@@ -25,6 +25,7 @@ WATCH = ('status', 'jobs', 'windows', 'workspace', 'audio', 'network', 'power',
 HELP = {
     'status': COMMAND_HELP['status'],
     'plan': ('REQUEST [--dry-run]', 'Turn a request into editable desktop steps'),
+    'recipe': ('[list|show NAME|run NAME [key=value…]]', 'Preview a reusable desktop plan'),
     'apps': ('[SEARCH]', 'Find applications in All Apps'),
     'open': ('APP… | --stdin --app Editor', 'Open apps or send piped text to Editor'),
     'windows': ('[list|focus TARGET|move TARGET DESK|tile TARGET POSITION]', 'Find, move and tile windows'),
@@ -63,6 +64,7 @@ INTERACTIVE = {
     'quit': ('', 'Return to your shell'),
 }
 CHOICES = {
+    'recipe': ('list', 'show', 'run'),
     'trigger': automation.TOPICS,
     'workflow': ('list', 'show', 'rename', 'insert', 'delete', 'move', 'remove'), 'recover': ('report',),
     'windows': ('list', 'focus', 'move', 'tile'),
@@ -138,6 +140,16 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if not words:
         return {**HELP, **INTERACTIVE} if interactive else HELP
     cmd, *args = words
+    if cmd == 'recipe':
+        import console_recipes as recipes
+        if not args:
+            return (*CHOICES[cmd], 'save', 'remove') if interactive else CHOICES[cmd]
+        if len(args) == 1 and args[0] in ('show', 'run', 'remove'):
+            return recipes.names()
+        if len(args) >= 2 and args[0] == 'run':
+            bound = {arg.partition('=')[0] for arg in args[2:]}
+            return [name + '=' for name in recipes.parameters(args[1]) if name not in bound]
+        return ()
     if interactive and cmd == 'session' and args in ([], ['forget']):
         from console_sessions import Sessions
         return ([] if args else ['list', 'off', 'forget']) + list(Sessions.names())
@@ -236,6 +248,10 @@ def usage(args):
         if cmd == 'diagnose':
             lines.extend(["Try “Why aren't my headphones working?”",
                           'This report is read-only. Use /diagnose in Lumen to review a proposed fix.'])
+        if cmd == 'recipe':
+            lines.extend(['In Lumen, use /recipe save NAME REQUEST or /recipe remove NAME.',
+                          'Try /recipe save Focus Switch to dark mode and silence notifications for {duration}',
+                          'Use /recipe run Focus duration=30m for an editable plan. Shell output is preview only.'])
         if cmd == 'plan':
             lines.extend(['Try “Switch to dark mode and silence notifications for one hour”.',
                           'Use --dry-run or --json for a local preview. A terminal opens the editor.',
@@ -290,6 +306,15 @@ def piped_text():
 
 def execute(argv, *, interactive=False):
     verb, *args = argv
+    if verb == 'recipe':
+        import console_recipes as recipes
+        if args and args[0] not in CHOICES[verb]:
+            raise ValueError('Use /recipe save or /recipe remove inside Lumen to review the change.')
+        data = recipes.handle(args)
+        if 'commands' in data:
+            import console_plans as plans
+            return plans.prepare(data['commands'], rpc).report()
+        return data
     if verb == 'diagnose':
         return console_diagnose.diagnose(' '.join(args), execute)
     if not interactive and verb == 'scene' and len(args) == 1 and args[0] not in CHOICES['scene']:
@@ -436,7 +461,7 @@ def main(args):
                 return 1
             return subprocess.call(data['exec'], cwd=data['checkout'])
         emit(data, as_json)
-        return int(bool(data.get('error')) or (args[0] == 'plan' and not data['ready']))
+        return int(bool(data.get('error')) or (args[0] in ('plan', 'recipe') and data.get('ready') is False))
     except (ValueError, RuntimeError, OSError, EOFError) as exc:
         emit({'error': str(exc)}, as_json)
         return 2 if isinstance(exc, ValueError) else 1

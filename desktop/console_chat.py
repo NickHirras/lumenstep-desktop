@@ -4,7 +4,10 @@ import curses
 import time
 
 from console_art import reduced_motion
+from console_chat_menu import ChatMenu
 from console_cli import execute, rpc
+import console_context
+import console_tools
 from console_rich import markdown
 
 
@@ -14,6 +17,7 @@ def model_line(provider, model, effort):
 
 class Chat:
     def __init__(self, target):
+        self.menu = ChatMenu()
         self.review = None
         self.expanded = False
         self.note = ''
@@ -132,7 +136,7 @@ class Chat:
 
     def review_prompt(self):
         label, request = self.review
-        if request[1] == 'picker':
+        if request[1] in ('picker', 'menu'):
             return ' ↑↓  Move   Return  Select   Esc  Cancel'
         if request[1] == 'answer':
             return ' y  Allow once   n  Deny   Esc  Later'
@@ -141,7 +145,9 @@ class Chat:
     def _review_rows(self):
         label, request = self.review
         action = request[1]
-        if action == 'send':
+        if action in ('menu', 'confirm-menu'):
+            yield from self.menu.rows(self)
+        elif action == 'send':
             yield 'warning', 'Send to this conversation'
             for line in request[-1].split('\n'):
                 yield 'text', line
@@ -193,6 +199,13 @@ class Chat:
             yield 'text', ''
             yield 'accent', 'Start a conversation'
             yield 'text', 'Type a message below. Return opens a review before sending.'
+            if prompts := console_context.starters(s):
+                yield 'text', ''
+                yield 'title', 'Ideas for this desktop    ·    Tab to choose'
+                for prompt, _ in prompts:
+                    yield 'text', '  ›  ' + prompt
+                yield 'text', ''
+                yield 'muted', 'Use @context: to add a desktop summary to your draft.'
         for m in s['messages']:
             yield 'text', ''
             if m['role'] == 'user':
@@ -202,16 +215,21 @@ class Chat:
                 continue
             provider = s['name'] if m['provider'] == s['provider'] else m['provider']
             yield 'title', model_line(provider, m['model_label'], m['effort']) or 'Assistant'
-            for i, (label, state) in enumerate(m['tools']):
-                marker = '▾' if self.expanded else '▸'
-                yield 'muted', f'  {marker} {label}   {state}'
-                if self.expanded and m['details'][i]:
-                    for line in m['details'][i].splitlines():
-                        yield 'muted', '    │ ' + line
+            yield from console_tools.rows(m, self.expanded, cells, motion and s['running'])
             yield from markdown(m['text'], cells)
             if m['failed']:
                 yield 'error', 'Turn failed. Open Assistant with Ctrl+O for details.'
-        if s['approval']:
+        if q := s.get('question'):
+            yield 'text', ''
+            yield 'warning', 'Needs an answer    ·    Ctrl+P to choose'
+            yield 'title', q['question']
+            for i, option in enumerate(q['options'], 1):
+                yield 'text', f'  {i}   {option}'
+            if q['allow_custom']:
+                yield 'muted', 'Or type an answer and press Return to review.'
+        elif s.get('question_blocked'):
+            yield 'warning', 'Open Assistant with Ctrl+O to answer the pending question.'
+        elif s['approval']:
             yield 'warning', 'Permission requested · Ctrl+P to review here · Ctrl+O for Assistant'
         elif s['running']:
             chars = s['messages'][-1]['chars'] if s['messages'] else 0
@@ -229,6 +247,10 @@ class Chat:
     def hint(self):
         if self.review:
             action = self.review[1][1]
+            if action == 'menu':
+                return ' ↑↓ select   Return choose   Esc dismiss   PgUp/PgDn scroll'
+            if action == 'confirm-menu':
+                return ' PgUp/PgDn review   Esc cancel'
             if action == 'stop':
                 return ' Esc  Keep running'
             if action == 'answer':
@@ -236,7 +258,10 @@ class Chat:
             if action in ('picker', 'choose'):
                 return ' Esc  Keep current agent and model'
             return ' PgUp/PgDn  Review   Esc  Back to editing'
+        if self.state.get('question'):
+            return ' Ctrl+P  Answer or skip   Ctrl+X  Stop   Ctrl+O  Assistant   Esc  Leave running'
         tools = ' Ctrl+T  Tools  ' if any(m['tools'] for m in self.state['messages']) else ''
+        tools += ' Ctrl+K  Results  ' if console_tools.actions(self.state) else ' Ctrl+K  Actions  '
         if self.state['running']:
             return tools + ' Ctrl+X  Stop   Ctrl+O  Assistant   Esc  Leave running'
         return ' Return  Review  ' + tools + ' Ctrl+Y  Plan   Ctrl+G  Agent   Ctrl+O  Assistant   Ctrl+R  Refresh   Esc  Back'

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import select
+import socket
 import subprocess
 import time
 
@@ -377,6 +378,99 @@ def main():
     wait_for(lambda: not call('assistant', 'read', tid)['running'])
     assert len(call('assistant', 'read', tid)['messages']) == 6
     type_in('', 'Escape')
+    # Read the actual Terminal pane, including the confirmation boundaries.
+    def pane():
+        return subprocess.check_output(['tmux', '-L', 'lumenstep-terminal', 'capture-pane', '-p'], text=True)
+
+    def expect(label):
+        try:
+            wait_for(lambda: label in pane())
+        except AssertionError:
+            raise AssertionError((label, pane())) from None
+
+    type_in('/recipe save Night Switch to dark mode and silence notifications for {duration}', 'Return')
+    shot('recipe-save')
+    type_in('y')
+    assert call('recipe', 'show', 'Night')['parameters'] == ['duration']
+    before = call('theme')['value'], call('quiet')['dnd']
+    preview = call('recipe', 'run', 'Night', 'duration=30m')
+    assert preview['ready'] and preview['preview'] and len(preview['steps']) == 2
+    type_in('/recipe run Night duration=30m', 'Return')
+    expect('Edit plan')
+    shot('recipe')
+    type_in('', 'Escape')
+    assert before == (call('theme')['value'], call('quiet')['dnd'])
+    fixture = runtime / 'lumen-assistant-test.json'
+    fixture.write_text(json.dumps({'reply': 'Your desktop is ready for writing.'}))
+    type_in('/chat new', 'Return')
+    parent = call('assistant', 'list')['threads'][0]['id']
+    expect('Ideas for this desktop')
+    shot('starters')
+    type_in('', 'Tab', 'Return')
+    ctrl('u')
+    type_in('Explain @context:')
+    shot('context')
+    type_in('', 'Tab')
+    expect('[Status')
+    type_in('', 'Return')
+    type_in('y')
+    expect('Your desktop is ready')
+    ctrl('k')
+    type_in('', 'Down', 'Return')
+    expect('Branch after')
+    shot('branch-points')
+    type_in('', 'Return')
+    expect('Create branch')
+    shot('branch-review')
+    type_in('y')
+    branch = call('assistant', 'list')['threads'][0]['id']
+    assert branch != parent
+    assert len(call('assistant', 'read', branch)['messages']) == 2
+    shot('branch')
+    ctrl('u')
+    ctrl('k')
+    type_in('', 'Down', 'Down', 'Return')
+    expect('Your desktop is ready')
+    type_in('', 'Escape')
+    # Only enable tools in this disposable, network-disabled test session.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(4)
+        peer.connect(str(runtime / 'lumen-assistant.sock'))
+        with peer.makefile('rb') as reader:
+            json.loads(reader.readline())
+            peer.sendall(b'{"op":"enable_mcp"}\n')
+            wait_for(lambda: json.loads(reader.readline())['mcp_enabled'])
+    type_in('/chat new', 'Return')
+    tid = call('assistant', 'list')['threads'][0]['id']
+    note = Path.home() / 'LumenStep/Assistant' / tid / 'Brief.md'
+    fixture.write_text(json.dumps({'mcp_calls': [
+        {'name': 'ask_question', 'arguments': {'question': 'Choose a format for the notes',
+                                               'options': ['Markdown', 'Plain text'], 'allow_custom': True}},
+        {'name': 'files_write_text', 'arguments': {'path': str(note), 'content': '# Field notes\n'}},
+    ], 'reply': 'Saved your notes.'}))
+    type_in('Prepare my notes.', 'Return')
+    type_in('y')
+    expect('Needs an answer')
+    shot('question')
+    ctrl('p')
+    type_in('', 'Return')
+    expect('Send answer')
+    shot('answer')
+    type_in('y')
+    expect('Permission requested')
+    assert not note.exists()
+    ctrl('p')
+    type_in('y')
+    expect('Saved your notes.')
+    assert note.read_text() == '# Field notes\n'
+    ctrl('t')
+    shot('tools')
+    ctrl('k')
+    expect('Open a tool result')
+    type_in('', 'Return', 'Return')
+    expect('Open result')
+    shot('outcome')
+    type_in('', 'Escape', 'Escape')
     type_in('/quit', 'Return')
     shot('exit')
     wait_for(lambda: Path('/tmp/console-exited').exists())

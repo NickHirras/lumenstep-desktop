@@ -24,6 +24,12 @@ Keep conversation surfaces quiet and task-oriented ([Principle 5](README.md#1-pr
 
 ## Terminal conversations
 
+Insert suggestions and desktop summaries as editable text only on selection. Hide desktop suggestions and summaries while sharing. Keep tool status legible without color or motion. Show counts in place of raw tool arguments and output. Offer only results recorded by the broker and revalidate the selected result before opening it.
+
+Keep a question separate from an approval. Review an option, custom answer or explicit skip against the same pending question. A click selects a row. Escape leaves the question unanswered. A branch starts in Safe Mode with a fresh scratch folder and a visible, editable excerpt. Leave grants, actions, attachments and remote sessions behind.
+
+**Acceptance.** Answer in Assistant during a terminal review and verify that a second answer fails. Check that pasting a confirmation character has no effect. Remove a file before opening a result. Branch after an earlier reply and verify that later text is absent and that no message is sent. Return to the original conversation.
+
 [Terminal chat](../console.md#chat-in-terminal) shares thread identity, provider and Live Activities with Assistant. Show the destination, model, effort, folder scope, Desktop MCP state and exact message before sending. A new terminal thread starts in Safe Mode with its own scratch folder. Keep Desktop MCP off when disabled. In Safe Mode, offer Allow Once and Deny only after displaying the exact pending request. Bind the decision to the live thread, turn, request and reviewed scope. Escape leaves it pending. Send incomplete requests, thread-wide grants and Full Access changes to Assistant. A text reference never grants folder access. Treat message text as data, exclude it from command recall and leave native drafts and attachments intact.
 
 A request for a desktop proposal uses the normal Safe Mode message review, with model, context and exact prompt visible. Import a complete structured reply only through a separate user action. Label the proposal as coming from Assistant. Apply the same local allowlist, target checks, editable preview and confirmation as for a typed request. Never execute a reply, code block or partial stream automatically.

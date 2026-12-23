@@ -11,6 +11,7 @@ from console_cli import (HELP, INTERACTIVE, CHOICES, WORKFLOW_EDITS, candidates,
                          execute, receive, rpc, stream_topic, subscribe)
 import console_automation as automation
 import console_composer as composer
+import console_context
 from console_composer import matches
 from console_dashboard import Dashboard
 import console_diagnose
@@ -18,6 +19,7 @@ import console_events
 from console_rich import width, clip, wrap
 from console_sessions import Sessions, snapshot, safe_command
 import console_plans as plans
+import console_recipes as recipes
 from console_plan_view import Planner
 import console_refs
 import console_services
@@ -281,10 +283,29 @@ class Console:
                 else:
                     lines.extend((style, part) for part in wrap(line, w-6, bool(reviewing)))
             space = top-2
+            if self.chat and reviewing and reviewing[1][1] == 'menu':
+                # A wrapped choice can fill a compact pane. Follow keyboard
+                # selection once, then let Page Up and the wheel scroll freely.
+                focus_row = (id(self.chat.menu.items), self.chat.menu.index, h, w)
+                if getattr(self, 'menu_focus', None) != focus_row:
+                    selected = f'item-{self.chat.menu.index}'
+                    first = next(i for i, (style, _) in enumerate(lines) if style == selected)
+                    self.offset = max(0, len(lines)-space-first)
+                    self.menu_focus = focus_row
+            else:
+                self.menu_focus = None
             self.offset = max(0, min(self.offset, len(lines)-space))
             end = len(lines)-self.offset
             for i, (style, line) in enumerate(lines[max(0, end-space):end]):
-                if isinstance(style, tuple):
+                if isinstance(style, str) and style.startswith('item-'):
+                    index = int(style[5:])
+                    self.picks[i+2] = ('menu', index)
+                    selected = self.chat.menu.index == index
+                    if selected:
+                        put(i+2, 2, '▌', 'accent')
+                        put(i+2, 3, ' ' * (w-5), 'chosen')
+                    put(i+2, 4, line, 'chosen' if selected else 'text')
+                elif isinstance(style, tuple):
                     x = 4
                     for role, part in style:
                         put(i+2, x, part, role)
@@ -350,10 +371,13 @@ class Console:
             hint = (' ↑↓ select   Return recall   Esc back' if count else ' No matches   Esc back')
         if self.chat and not count:
             hint = self.chat.hint()
+            while width(hint) > w-3 and '   ' in hint:
+                hint = hint.rsplit('   ', 1)[0]
         put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
-        if hint.startswith((' Return ', ' Ctrl+O ', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
-            for key in ('Return', 'Shift+Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', '/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
+        if hint.startswith((' Return ', ' Ctrl+', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
+            for key in ('Return', 'Shift+Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', 'Ctrl+K', 'Ctrl+T', 'Ctrl+P', 'Ctrl+G', 'Ctrl+Y',
+                        '/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
                 x = hint.find(' ' + key + ' ')
                 if x >= 0:
                     put(h-1, x+2, key, 'accent')
@@ -367,7 +391,23 @@ class Console:
         elif self.browsing:
             self.set_line(word + ' ')
         else:
-            self.set_line(composer.completion(self.line, word, self.message))
+            if self.message and word in console_context.CHOICES:
+                word = console_context.summary(word, rpc)
+            line = composer.completion(self.line, word, self.message)
+            if len(line) > 4096:
+                raise ValueError('Shorten the draft before inserting this item.')
+            self.set_line(line)
+        self.sweep.trigger()
+
+    def insert_message(self, text):
+        prefix, tail = self.line[:self.pos], self.line[self.pos:]
+        if prefix and not prefix[-1].isspace():
+            prefix += ' '
+        prefix += text + ' '
+        if len(prefix + tail) > 4096:
+            raise ValueError('Shorten the draft before inserting this item.')
+        self.set_line(prefix + tail)
+        self.pos = len(prefix)
         self.sweep.trigger()
 
     def external(self, command, cwd=None):
@@ -491,6 +531,16 @@ class Console:
     def submit(self):
         raw = self.line.strip()
         self.diagnosis = None
+        if raw.removeprefix('/').startswith('recipe save ') and '\n' in raw:
+            first, *rest = raw.removeprefix('/').splitlines()
+            fields = shlex.split(first)
+            if len(fields) < 3:
+                raise ValueError('Choose a recipe name on the first line.')
+            step = fields[3:]
+            head = shlex.join(step) if step and step[0].startswith('/') else ' '.join(step)
+            template = '\n'.join([head, *rest])
+            self.recipe(['save', fields[2], template])
+            return
         if '\n' in raw and not self.message:
             # Only a reviewed plan may contain several operations.
             rows = [line.strip() for line in raw.splitlines() if line.strip()]
@@ -519,6 +569,9 @@ class Console:
             self.set_line('/')
             return
         verb, *args = argv
+        if verb == 'recipe':
+            self.recipe(args)
+            return
         if verb == 'diagnose':
             self.set_line('/diagnose ')
             self.append(["Try “Why aren't my headphones working?” or “Why is Wi-Fi offline?”"], 'muted')
@@ -616,6 +669,23 @@ class Console:
         if not self.live:
             self.status()
 
+    def recipe(self, args):
+        if self.record:
+            raise ValueError('Finish recording before opening recipes.')
+        data = recipes.handle(args)
+        if 'commands' in data:
+            self.propose(data['commands'], source='Recipe · ' + data['name'])
+            return
+        self.set_line('')
+        self.last = self.last_result = None
+        self.recipe_result(data)
+
+    def recipe_result(self, data):
+        self.append(data['lines'])
+        self.actions = data['actions']
+        if 'confirm' in data:
+            self.pending = data['confirm'], lambda: self.recipe_result(data['apply']())
+
     def watch(self, topic, plan=None):
         self.live = topic
         self.anchor = len(self.rows)
@@ -657,7 +727,9 @@ class Console:
             self.offset -= 3
         elif event & curses.BUTTON1_CLICKED and y in self.picks:
             item = self.picks[y]
-            if isinstance(item, int):
+            if isinstance(item, tuple) and item[0] == 'menu':
+                self.chat.menu.index = item[1]
+            elif isinstance(item, int):
                 self.complete(item)
             else:
                 for left, command in reversed(item):
@@ -802,7 +874,7 @@ class Console:
                 self.propose(plans.suggestion(chat.state), source='Assistant proposal · ' + chat.state['name'])
             self.offset = 0
             return
-        if chat.control(key):
+        if chat.menu.control(self, key, rpc) or chat.control(key):
             self.offset = 0
             return
         if self.options and not chat.review:

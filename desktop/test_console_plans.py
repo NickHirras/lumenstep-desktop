@@ -65,6 +65,41 @@ class Planning(unittest.TestCase):
             planner.tick(self.view)
             self.view.draw()
 
+    def test_save_recipe_from_plan_requires_a_separate_run(self):
+        v = self.view
+        p = self.submit('Switch to dark mode and silence notifications for 30 minutes')
+        v.key('s')
+        v.set_line('Night')
+        v.key('\n')
+        self.assertEqual(p.phase, 'save')
+        v.draw()
+        self.assertEqual(tui.recipes.names(), [])
+        v.key('y')
+        self.assertEqual(tui.recipes.names(), ['Night'])
+        self.assertEqual(p.phase, 'draft')
+        v.key('\x1b')
+        p = self.submit('/recipe run Night')
+        v.key('\n')
+        self.assertEqual(p.phase, 'review')
+        self.assertEqual(self.changes, [])
+        v.key('y')
+        self.finish(p)
+        self.assertEqual([step[3] for step in self.changes], ['theme', 'quiet'])
+
+    def test_recipe_preserves_first_quoted_target_and_checks_removal(self):
+        v = self.view
+        self.submit('/recipe save Studio /open "System Settings"\n/theme {theme}')
+        v.key('y')
+        self.assertEqual(tui.recipes.handle(['run', 'Studio', 'theme=dark'])['commands'],
+                         [['open', 'System Settings'], ['theme', 'dark']])
+        self.submit('/recipe remove Studio')
+        v.key('\x1b')
+        self.assertEqual(tui.recipes.names(), ['Studio'])
+        self.submit('/recipe remove Studio')
+        v.key('y')
+        self.assertFalse(tui.recipes.names())
+        self.assertFalse(self.changes)
+
     def test_edit_reorder_review_paste_apply_undo(self):
         v = self.view
         p = self.submit('Set up my writing environment, mute audio and clean the entire house.')

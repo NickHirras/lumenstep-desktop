@@ -68,6 +68,33 @@ Check the exact scene, file and Bluetooth device in the proposal. Missing, ambig
 
 Press **u** at the results or use `/undo plan` in the same console to review reversal of the last reversible changes. Confirm with **y**. Undo works backwards, preserves later changes and restores only the time remaining on a previous quiet timer. Opened apps and documents stay open. Bluetooth changes stay in effect. Device and workspace requests can take time to settle. A replaced scene or a restarted desktop can make an undo unavailable.
 
+### Save a reusable plan
+
+In **Edit plan**, press **s**, give the recipe a name and press Return. Check the steps and press **y** to save. This returns to editing without running the plan. Use a new name for each version.
+
+For a setting that changes each time, try these commands in Lumen. Confirm the save before opening the recipe.
+
+```text
+/recipe save Focus Switch to dark mode and silence notifications for {duration}
+/recipe show Focus
+/recipe run Focus duration=30m
+```
+
+The last command opens an editable plan. Check the targets, press Return for the review, then **y** to run it. Esc backs out. Use `/recipe list` to find recipes and `/recipe remove Focus` to review deletion. Removing a recipe leaves completed actions in effect.
+
+For precise steps, use Shift+Return between lines and Return after the last line.
+
+```text
+/recipe save Studio
+/workspace switch {workspace}
+/open {app}
+/audio volume {volume}
+```
+
+Try `/recipe run Studio workspace=Writing app="System Settings" volume=30`. Each placeholder takes a complete value. Use `{theme}`, `{duration}`, `{volume}`, `{workspace}`, `{app}`, `{scene}`, `{output}` or `{device}` with the corresponding step below. Use device names in place of temporary IDs. File paths, nested workflows and shell commands are excluded. Recipes live in the private `lumenstep/recipes` directory under `$XDG_CONFIG_HOME` (normally `~/.config`).
+
+From a shell, `lumen recipe list`, `lumen recipe show Focus` and `lumen recipe run Focus duration=30m --json` are read-only. The last command previews the resolved plan. Use the interactive console to approve changes.
+
 ### Supported plan steps
 
 | Request | Editable command |
@@ -224,10 +251,19 @@ Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conv
 * Type **@** in chat or an `/ask` draft, choose a category with Tab, then filter and choose a target. For example, `@window:editor` inserts the app name and window ID. Titles help you choose locally. The provider sees only the reference text you send. Selecting a folder inserts its path without reading files or granting access.
 * Ctrl+G lets you choose a signed-in agent, model and available effort for an idle Safe Mode thread. Use the arrows and Return, then **y** to apply. Changing agents starts a new provider session and keeps local conversation history.
 * Ctrl+P reviews a pending Safe Mode permission request. Use **y** to allow once, **n** to deny or Escape to leave it pending. Open Assistant with Ctrl+O for requests with missing, incomplete, unprintable or lengthy details and for ongoing grants.
-* Ctrl+T expands or collapses summaries of the last three tools per message, up to 480 characters each. Headings, lists, quotes and fenced code receive text styling. Code is never executed by the renderer.
+* When Assistant asks a question, use **Ctrl+P** to choose an answer or skip it. If allowed, type a single line of your own instead. Press Return to review and **y** to confirm. Escape leaves the question pending. A question answered in Assistant or past its timeout can no longer be answered here. Tool permissions still require their own review.
+* **Ctrl+T** expands the last three tool calls per reply to as many as twelve. Check status and counts here, or open Assistant for details. **Ctrl+K** → **Open a tool result** lists verified actions, such as revealing a file or opening it in Editor. Choose one with Return and confirm with **y**. A matching line in a reply cannot create an action.
 * Recent replies and tool status appear in place while a turn is running. Fenced code uses simple syntax coloring. Markdown tables turn into labeled records in narrow windows. Page Up pauses following. Return to the bottom to resume. Ctrl+R refreshes an idle conversation. The terminal shows up to 12 recent messages within a size limit. Ctrl+O opens the full thread in Assistant for earlier messages, permissions and access changes.
 * Ctrl+X offers to stop the current turn. Escape cancels a review, clears an unsent line or leaves an empty chat. Leaving keeps any running turn in Live Activities. Use Ctrl+D at an empty prompt to exit Lumen.
 * Terminal replies require Safe Mode. Finish any unsent native draft or attachments in Assistant first. If the thread, provider settings or folder grants change during review, check the updated conversation before sending again. Sent messages belong to the Assistant thread and its provider. Terminal chat keeps no separate message history.
+
+### Add context or try another direction
+
+Press **Tab** on an empty new chat to choose a suggested prompt. Use **Ctrl+K** → **Insert desktop context** or type `@context:` and press Tab on a category. Choose status, workspace, audio, jobs, network or power. The summary appears as editable text. It omits window titles, network names and addresses. Context lookup is unavailable during screen sharing. Check the text before sending it to your provider.
+
+From an idle Safe Mode chat with an empty prompt, choose **Ctrl+K** → **Branch from a reply**. Select a completed reply and review the excerpt. Press **y** to create a separate thread using the same provider and model. It gets its own scratch folder and copies up to six pairs of messages as text. Attachments, tool actions, folder grants and remote sessions stay behind.
+
+The quoted excerpt also appears as an editable draft for the new provider session. Creating the branch sends nothing. Edit the quote, add your follow-up and review the message as usual. Clearing the draft with Ctrl+U leaves the local transcript intact. Use **Ctrl+K** → **Return to original conversation** with an empty prompt to go back.
 
 ## Assistant and privacy
 

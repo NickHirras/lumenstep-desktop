@@ -683,6 +683,7 @@ class AssistantBroker:
         provider: str | None = None,
         attachment: dict | None = None,
         scratch: bool = False,
+        initial: dict | None = None,
     ) -> dict:
         tid = f't-{uuid.uuid4().hex[:8]}'
         full_acc = not scratch and bool(self.config.full_access_default)
@@ -715,6 +716,10 @@ class AssistantBroker:
             'draft_text': '',
             'updated_at': time.time(),
         }
+        if initial and scratch:
+            for key in ('model', 'model_label', 'effort', 'messages', 'branch_parent'):
+                if key in initial:
+                    t[key] = initial[key]
         self.threads.insert(0, t)
         if not scratch:
             self.active_thread_id = tid
@@ -743,6 +748,8 @@ class AssistantBroker:
             item.setdefault('attached_folders', [])
             item.setdefault('attachments', [])
             item.setdefault('messages', [])
+            if raw.get('running') and item['messages'] and item['messages'][-1].get('role') == 'assistant':
+                item['messages'][-1]['stopped'] = True
             item.setdefault('mode', 'safe')
             loaded.append(item)
         if loaded:
@@ -814,7 +821,8 @@ class AssistantBroker:
         return scope
 
     def console_chat(self, target, *, details=False):
-        """Only include tool summaries on request. Never export thinking or drafts."""
+        """Expose bounded tool summaries. Never export raw tool payloads, thinking or drafts."""
+        import console_tools
         with self._lock:
             if target == 'new':
                 thread = self._create_thread_locked(scratch=True)
@@ -828,11 +836,11 @@ class AssistantBroker:
             for message in reversed(thread['messages'][-12:]):
                 row = {key: message.get(key, '') for key in
                        ('role', 'provider', 'model_label', 'effort', 'text')}
-                row['failed'] = bool(message.get('error'))
-                row['tools'] = [(str(t.get('label', ''))[:80], str(t.get('state', ''))[:24])
-                                for t in message.get('tools', [])[-3:]]
-                if details:
-                    row['details'] = [str(t.get('detail') or '')[:480] for t in message.get('tools', [])[-3:]]
+                row['failed'] = bool(message.get('error') or message.get('stopped'))
+                if message.get('copied'):
+                    row['copied'] = True
+                row.update(console_tools.summarize(message, details,
+                           tid=thread['id'] if thread.get('mode') == 'safe' else None))
                 row['chars'] = len(str(row['text'] or ''))
                 # Bound by wire size even for JSON-escaped Unicode replies.
                 text = str(row['text'] or '')
@@ -843,9 +851,23 @@ class AssistantBroker:
                 budget -= len(json.dumps(row))
                 if budget < 256:
                     break
+            # Provider tool labels and status strings may contain raw arguments.
+            status = thread.get('status')
+            if status not in ('Starting…', 'Responding…', 'Working…', 'Question skipped'):
+                status = 'Working…' if thread['running'] else ''
             view.update(messages=rows[::-1], older=len(rows) < len(thread['messages']),
-                        running=thread['running'], status=str(thread.get('status') or '')[:160],
+                        running=thread['running'], status=status, parent=thread.get('branch_parent', ''),
                         approval=(thread.get('pending_approval') or {}).get('id', ''))
+            if thread.get('pending_question'):
+                try:
+                    view['question'] = self._console_question_locked(thread, view)
+                except ValueError:
+                    view['question_blocked'] = True
+            if not rows and not view['problem'] and not view['running']:
+                notifications = getattr(self.desktop, 'notifications', None)
+                if not notifications or not notifications.private():
+                    view['starters'] = starter_prompts_for_thread(
+                        thread, self._open_desktop_app_ids(), home_dir=self.home_dir)
         if target == 'new':
             self._broadcast_state()
         return view
@@ -900,6 +922,24 @@ class AssistantBroker:
         revision = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
         return dict(request=pending.copy(), revision=revision)
 
+    def _console_question_locked(self, thread, scope):
+        pending = thread.get('pending_question') or {}
+        waiter = self._question_waiters.get(pending.get('id'))
+        turn = self._turn_handles.get(thread['id'])
+        options = pending.get('options') or []
+        if (scope['problem'] or not thread['running'] or not turn or turn._cancel_event.is_set()
+                or not waiter or waiter[0].is_set() or waiter[1]['turn'] is not turn
+                or time.monotonic() >= waiter[1]['expires'] or not thread['messages']
+                or thread['messages'][-1].get('provider') != thread['provider']
+                or options != waiter[1]['options'] or not 2 <= len(options) <= 5
+                or pending['allow_custom'] != waiter[1]['allow_custom']
+                or any(not v or not v.isprintable() for v in [pending['question'], *options])):
+            raise ValueError('Question unavailable. Refresh or open Assistant with Ctrl+O.')
+        context = [scope['revision'], pending]
+        revision = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+        return dict(question=pending['question'], options=list(options),
+                    allow_custom=pending['allow_custom'], revision=revision)
+
     def console_request(self, args):
         """Private interactive requests. Review and apply against the same locked state."""
         if self.lock_path.exists():
@@ -911,6 +951,18 @@ class AssistantBroker:
         action, tid, *values = args
         if action == 'details' and not values:
             return self.console_chat(tid, details=True)
+        if action == 'outcome' and len(values) == 2:
+            import console_tools
+            return console_tools.activate(self, tid, *values)
+        if action in ('branches', 'branch-preview', 'branch'):
+            import console_branch
+            if action == 'branches' and len(values) == 1:
+                return console_branch.choices(self, tid, *values)
+            if action == 'branch-preview' and len(values) == 2:
+                return console_branch.preview(self, tid, *values)
+            if action == 'branch' and len(values) == 3:
+                return console_branch.create(self, tid, *values)
+            raise ValueError('Invalid branch request.')
         if action == 'send' and len(values) == 2:
             return self.send_prompt(tid, values[1], console_revision=values[0])
         if action == 'stop' and len(values) == 1:
@@ -921,6 +973,22 @@ class AssistantBroker:
             thread = self._find_thread_locked(tid)
             if thread is None or thread['id'] != tid:
                 raise ValueError('Conversation closed.')
+            if action == 'respond' and len(values) == 3:
+                revision, kind, value = values
+                current = self._console_question_locked(thread, self._console_scope_locked(thread))
+                if revision != current['revision']:
+                    raise ValueError('Question changed. Review it again.')
+                if kind == 'option' and value in ('0', '1', '2', '3', '4'):
+                    answer = dict(option_index=int(value))
+                elif kind == 'custom' and value.isprintable() and 0 < len(value.strip()) <= 1000:
+                    answer = dict(custom_text=value.strip())
+                elif kind == 'skip' and not value:
+                    answer = dict(cancel=True)
+                else:
+                    raise ValueError('Choose an answer or skip this question.')
+                if not self.resolve_question(tid, thread['pending_question']['id'], **answer):
+                    raise ValueError('Answer unavailable. Refresh the conversation.')
+                return dict(ok=True)
             if action == 'permission' and len(values) == 2:
                 if self._console_scope_locked(thread)['revision'] != values[0]:
                     raise ValueError('Conversation changed. Refresh before reviewing.')
@@ -1514,11 +1582,13 @@ class AssistantBroker:
                         if m['id'] == msg_id:
                             if err_msg:
                                 m['error'] = err_msg
-                            elif handle._cancel_event.is_set() and not m['text']:
-                                m['text'] = 'Stopped.'
+                            elif handle._cancel_event.is_set():
+                                m['stopped'] = True
+                                if not m['text']:
+                                    m['text'] = 'Stopped.'
                             for tl in m.get('tools') or ():
                                 if tl.get('state') == 'running':
-                                    tl['state'] = 'done'
+                                    tl['state'] = 'error' if err_msg else 'cancelled' if m.get('stopped') else 'done'
                             break
                     # Drop non-JSON transient set before persisting
                     t.pop('_thread_allowed_tools', None)

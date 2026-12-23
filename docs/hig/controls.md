@@ -242,6 +242,10 @@ Refresh live panels only while visible. Keep selection on the same item across u
 
 Review a saved sequence with its exact steps and effects. Revalidate live targets at confirmation. On failure identify completed steps and stop before subsequent actions. Keep sensitive arguments out of recall and restore the terminal on exit.
 
+Save reusable plans separately from execution. Show each parameter in its step. Bind each value as a single argument and open the resulting plan for editing and a fresh review. Shell previews must leave the desktop unchanged.
+
+**Acceptance.** Save a recipe with a duration. Check that saving it and previewing it from a shell leave notifications unchanged. Try an invalid duration, then supply a valid one and cancel the review. Replace the saved recipe during a deletion review and verify that the replacement survives.
+
 For a desktop plan, show the source, resolved targets, effects and undo availability. Keep missing and unsupported steps visible and block execution until the user edits or removes them. Separate editing, review and confirmation. Check the entire plan before starting and bind each action to its reviewed state. Show progress, requests awaiting a service, partial results and skipped steps. Escape stops remaining work. Review undo in reverse order and preserve later changes.
 
 **Acceptance.** Plan a scene and a timed quiet period. Edit the duration and confirm that Return only opens the review. Change a later target before approval and verify that no earlier step runs. Review again, apply and undo. Verify that later changes survive. Repeat with narrow columns and no color.

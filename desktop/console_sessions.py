@@ -1,17 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Opt-in console recall. Never persist raw input, output, or chat messages."""
 from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import shlex
-import stat
 
 import console_local
 import console_services
+import console_storage as storage
 import console_workflows as workflows
 
 _LIMIT = 32
@@ -117,44 +116,9 @@ def _valid(data):
     return True
 
 
-@contextmanager
 def _directory(create=False):
-    """Pin every path component, including the XDG state root. No writes on list."""
     base = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
-    path = base/'lumenstep'/'console-sessions'
-    if not path.is_absolute() or '..' in path.parts:
-        raise ValueError('Use an absolute XDG state directory.')
-    flags = os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open('/', flags | os.O_PATH)
-    try:
-        for i, part in enumerate(path.parts[1:], 1):
-            if create:
-                try:
-                    os.mkdir(part, 0o700, dir_fd=fd)
-                except FileExistsError:
-                    pass
-            try:
-                # Ancestors may allow traversal without directory listing.
-                access = os.O_RDONLY if i == len(path.parts) - 1 else os.O_PATH
-                child = os.open(part, flags | access, dir_fd=fd)
-            except FileNotFoundError:
-                if create:
-                    raise
-                yield None
-                return
-            os.close(fd)
-            fd = child
-        info = os.fstat(fd)
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError('The console session folder must be private (0700) and owned by you.')
-        # A single short read-modify-write per operation. Release before any
-        # confirmation, workflow lookup, command dispatch or user interaction.
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield fd
-    except OSError:
-        raise ValueError('Cannot access console sessions. Check free space and folder permissions.') from None
-    finally:
-        os.close(fd)
+    return storage.private_directory(base/'lumenstep'/'console-sessions', 'session', create=create)
 
 
 def _name(name):
@@ -162,31 +126,13 @@ def _name(name):
 
 
 def _names(fd):
-    names = []
-    if fd is not None:
-        with os.scandir(fd) as entries:
-            for entry in entries:
-                if (entry.name.endswith('.json') and _name(entry.name[:-5])
-                        and entry.is_file(follow_symlinks=False)):
-                    names.append(entry.name[:-5])
-                    if len(names) > _LIMIT:
-                        raise ValueError('Too many files in the console sessions folder.')
-    return sorted(names)
+    return storage.names(fd, _name, _LIMIT, 'console sessions')
 
 
 def _load(fd, name):
-    if fd is None:
+    raw, info = storage.read(fd, name, 'session', _BYTES)
+    if raw is None:
         return None, None
-    try:
-        source = os.open(name + '.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-    except FileNotFoundError:
-        return None, None
-    with os.fdopen(source, 'rb') as stream:
-        info = os.fstat(source)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
-            raise ValueError('Use a private session file (0600) owned by you.')
-        raw = stream.read(_BYTES + 1)
     if len(raw) <= _BYTES:
         try:
             data = json.loads(raw)
@@ -203,15 +149,7 @@ def _save(fd, name, data):
     raw = json.dumps(data, ensure_ascii=False).encode()
     if len(raw) > _BYTES:
         raise ValueError('Session full.')
-    tmp = '.' + secrets.token_hex(16)
-    out = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600, dir_fd=fd)
-    try:
-        with os.fdopen(out, 'wb') as stream:
-            stream.write(raw)
-        os.replace(tmp, name + '.json', src_dir_fd=fd, dst_dir_fd=fd)
-    except BaseException:
-        os.unlink(tmp, dir_fd=fd)
-        raise
+    storage.publish(fd, name, raw, replace=True)
 
 
 class Sessions:

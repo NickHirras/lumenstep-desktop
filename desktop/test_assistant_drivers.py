@@ -37,6 +37,9 @@ from lumen_mcp import MCPController
 
 class AssistantDriversUnitTests(unittest.TestCase):
     def setUp(self):
+        # This unit suite has no GLib main loop. Use the controller's headless
+        # socket listener even when PyGObject is installed in the test image.
+        self.enterContext(patch('lumen_mcp.GLib', None))
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
         self.home = self.base / 'home'

@@ -4,6 +4,8 @@ from itertools import islice
 import os
 from pathlib import Path
 
+import console_context
+
 SHORTCUTS = {
     '@window': ('/windows focus @', 'Focus an open window'),
     '@app': ('/open @', 'Launch an application'),
@@ -20,6 +22,7 @@ KINDS = {
     '@audio:': ('', 'Speakers and microphones'),
     '@bluetooth:': ('', 'Paired devices'),
     '@workspace:': ('', 'Desktop names'),
+    '@context:': ('', 'Desktop summary'),
 }
 
 
@@ -44,6 +47,8 @@ def paths(documents=False):
 
 
 def message(kind, fetch):
+    if kind == '@context:':
+        return console_context.CHOICES
     if kind == '@folder:':
         return paths()
     if kind == '@window:':

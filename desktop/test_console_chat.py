@@ -113,6 +113,116 @@ class ConsoleChatTests(unittest.TestCase):
         self.enterContext(patch('console_chat.rpc', side_effect=lambda argv: self.broker.console_request(argv[1:])))
         return Chat(self.id)
 
+    def conversation(self):
+        self.enterContext(patch('console_tui.execute', return_value=dict(lines=['Desk'], dnd=False, personal=True)))
+        self.enterContext(patch('console_tui.rpc', side_effect=lambda argv: self.broker.console_request(argv[1:])))
+        screen = Mock()
+        screen.getmaxyx.return_value = (21, 70)
+        view = Console(screen)
+        view.chat = self.chat()
+        view.draw()
+        return view
+
+    def question(self, custom=True):
+        import threading
+        b = self.broker
+        b.console_request(['send', self.id, b.console_chat(self.id)['revision'], 'Notes'])
+        ready = threading.Event()
+        result = []
+        with patch.object(b, '_broadcast_state', side_effect=ready.set):
+            worker = threading.Thread(target=lambda: result.append(b._request_thread_question(
+                self.id, question='Choose a format', options=['Markdown', 'Text'], allow_custom=custom,
+                turn=b._turn_handles[self.id])), daemon=True)
+            worker.start()
+            self.addCleanup(worker.join, 2)
+            self.addCleanup(b.stop_turn, self.id)
+            self.assertTrue(ready.wait(2))
+        return worker, result
+
+    def test_question_click_and_paste_cannot_answer(self):
+        worker, result = self.question()
+        view = self.conversation()
+        view.set_line('An unrelated draft')
+        view.key('\x10')
+        view.draw()
+        row = next(y for y, item in view.picks.items() if item == ('menu', 1))
+        with patch('curses.getmouse', return_value=(0, 8, row, 0, curses.BUTTON1_CLICKED)):
+            view.key(curses.KEY_MOUSE)
+        view.key('\n')
+        view.screen.get_wch.side_effect = iter('[200~y\r\x1b[201~')
+        self.assertTrue(view.read_paste())
+        self.assertTrue(worker.is_alive())
+        self.assertEqual(view.chat.review[0], 'Send answer')
+        view.key('y')
+        worker.join(2)
+        self.assertEqual(result, [dict(answered=True, answer='Text', selected_index=1, custom=False)])
+        self.assertEqual(view.line, 'An unrelated draft')
+
+    def test_question_escape_skip_and_fixed_choices(self):
+        worker, result = self.question(custom=False)
+        view = self.conversation()
+        q = view.chat.state['question']
+        for kind, value in [('custom', 'Other'), ('option', '2'), ('skip', 'yes')]:
+            with self.assertRaises(ValueError):
+                self.broker.console_request(['respond', self.id, q['revision'], kind, value])
+        for key in ('\n', curses.KEY_UP, '\n', '\x1b'):
+            view.key(key)
+        self.assertTrue(worker.is_alive())
+        for key in ('\n', curses.KEY_UP, '\n', 'y'):
+            view.key(key)
+        worker.join(2)
+        self.assertEqual(result, [dict(answered=False, cancelled=True)])
+
+    def test_compact_actions_follow_selection_and_preserve_draft(self):
+        view = self.conversation()
+        view.screen.getmaxyx.return_value = (10, 26)
+        view.set_line('Before')
+        for key in ('\x0b', '\n', curses.KEY_UP, curses.KEY_DOWN):
+            view.key(key)
+            view.draw()
+            self.assertIn(('menu', view.chat.menu.index), view.picks.values())
+        view.key('\x1b')
+        self.assertEqual(view.line, 'Before')
+        self.submit.assert_not_called()
+
+    def test_question_custom_text_review(self):
+        worker, result = self.question()
+        view = self.conversation()
+        view.set_line('/theme light')
+        view.key('\n')
+        self.assertEqual(view.chat.review[0], 'Send answer')
+        self.assertTrue(worker.is_alive())
+        view.key('y')
+        worker.join(2)
+        self.assertEqual(result, [dict(answered=True, custom=True, answer='/theme light')])
+        self.assertEqual(view.line, '')
+
+    def test_question_scope_expiry_and_answer_from_assistant(self):
+        worker, result = self.question()
+        view = self.conversation()
+        view.set_line('Custom')
+        view.key('\n')
+        request = view.chat.review[1][2:]
+        b = self.broker
+        qid = self.thread['pending_question']['id']
+        for change in [dict(attached_folders=['/extra']), dict(mode='full_access'), dict(provider='other')]:
+            with patch.dict(self.thread, change), self.assertRaises(ValueError):
+                b.console_request(request)
+        with patch.dict(b._question_waiters[qid][1], expires=0), self.assertRaises(ValueError):
+            b.console_request(request)
+        b.lock_path.touch()
+        with self.assertRaises(RuntimeError):
+            b.console_request(request)
+        b.lock_path.unlink()
+        self.assertTrue(b.resolve_question(self.id, qid, option_index=0))
+        with self.assertRaises(ValueError):
+            view.key('y')
+        self.assertEqual(view.line, 'Custom')
+        self.assertIsNone(view.chat.review)
+        worker.join(2)
+        self.assertEqual(result[0]['answer'], 'Markdown')
+        self.assertNotIn('question', b.console_chat(self.id))
+
     def test_picker_uses_exact_catalog_and_preserves_local_history(self):
         self.thread.update(remote_session_id='old', messages=[dict(id='m', role='user', text='Hi')])
         chat = self.chat()
@@ -249,7 +359,7 @@ class ConsoleChatTests(unittest.TestCase):
         self.thread.update(running=True, messages=[
             dict(id='m1', role='user', text='# unchanged'),
             dict(id='m2', role='assistant', text='# Heading\n- item\n> note\n```sh\n/chat\n```',
-                 thinking='private', tools=[dict(label='Read', state='done', detail='report.txt')])])
+                 thinking='private', tools=[dict(label='Read', state='done', detail='{"path":"report.txt","count":3}')])])
         chat = self.chat()
         rows = list(chat.rows())
         self.assertIn(('text', '# unchanged'), rows)
@@ -263,7 +373,8 @@ class ConsoleChatTests(unittest.TestCase):
             self.assertEqual(rows, list(chat.rows(motion=True)))
         self.assertNotIn('report.txt', json.dumps(chat.state))
         self.assertTrue(chat.control('\x14'))
-        self.assertIn(('muted', '    │ report.txt'), list(chat.rows()))
+        self.assertIn(('muted', '    │ 3 items'), list(chat.rows()))
+        self.assertNotIn('report.txt', json.dumps(chat.state))
         self.assertNotIn('private', json.dumps(chat.state))
         chat.control('\x14')
         self.assertNotIn('report.txt', json.dumps(chat.state))

@@ -5,6 +5,7 @@ import curses
 import time
 
 import console_plans as plans
+import console_recipes as recipes
 from console_art import glow
 
 ENTER = ('\n', '\r', curses.KEY_ENTER)
@@ -69,6 +70,13 @@ class Planner:
                 view.set_line('')
             elif key in ENTER:
                 rows = [list(s.argv) for s in self.plan.steps]
+                if self.editing == 'name':
+                    self.recipe = recipes.save_draft(view.line.strip(), rows)
+                    self.phase = 'save'
+                    self.editing = None
+                    self.note = ''
+                    view.set_line('')
+                    return
                 at = self.index + int(self.editing == 'add')
                 rows[at:at + int(self.editing == 'edit')] = plans.edit(view.line)
                 self._replace(rows, at)
@@ -78,7 +86,7 @@ class Planner:
                 view.edit(key)
             return
         if key in ESC:
-            if self.phase == 'review':
+            if self.phase in ('review', 'save'):
                 self.phase = 'draft'
                 self.note = ''
             elif self.phase == 'undo' and self.plan:
@@ -105,7 +113,11 @@ class Planner:
         if key in (curses.KEY_UP, curses.KEY_DOWN):
             self.select(self.index + (1 if key == curses.KEY_DOWN else -1))
             return
-        if self.phase in ('review', 'undo') and key == 'y':
+        if self.phase == 'save' and key == 'y':
+            result = self.recipe['apply']()
+            self.phase = 'draft'
+            self.note = result['lines'][0]
+        elif self.phase in ('review', 'undo') and key == 'y':
             self._start(view)
         elif self.phase == 'done' and key == 'u' and self.receipts:
             self.phase = 'undo'
@@ -122,6 +134,10 @@ class Planner:
                 else:
                     self.select(next(j for j, s in enumerate(self.plan.steps) if s.error))
                     self.note = 'Edit or remove the highlighted step.'
+            elif key == 's':
+                self.editing = 'name'
+                self.note = 'Choose a name for this recipe.'
+                view.set_line('')
             elif key in ('e', 'a'):
                 self.note = ''
                 self.editing = 'edit' if key == 'e' else 'add'
@@ -216,10 +232,14 @@ class Planner:
             view.plan_undo = self.receipts[:self.size-len(self.outcomes)]
 
     def _controls(self):
+        if self.editing == 'name':
+            return 'Return  Review recipe    Ctrl+U  Clear    Esc  Cancel'
+        if self.phase == 'save':
+            return 'y  Save recipe   Esc  Cancel'
         if self.editing:
             return 'Return  Save step    Ctrl+U  Clear    Esc  Cancel edit'
         if self.phase == 'draft':
-            return 'Return  Review   e  Edit   a  Add   d  Remove   [ ]  Move   ↑↓  Select   Esc  Discard'
+            return 'Return Review   s Save recipe   e Edit   a Add   d Remove   [ ] Move   Esc Discard'
         if self.phase == 'review':
             return 'y  Run plan   Esc  Edit   PgUp/PgDn  Scroll'
         if self.phase == 'undo':
@@ -231,7 +251,7 @@ class Planner:
         return ('u  Review undo   ' if self.phase == 'done' and self.receipts else '') + 'Esc  Back   PgUp/PgDn  Scroll'
 
     def draw(self, view, put, h, w, wrap, clip, width, age=None):
-        title = {'draft': 'Edit plan', 'review': 'Review plan', 'checking': 'Checking targets',
+        title = {'draft': 'Edit plan', 'review': 'Review plan', 'save': 'Save recipe', 'checking': 'Checking targets',
                  'running': 'Running plan', 'undo': 'Review undo', 'reversing': 'Undoing changes',
                  'verifying': 'Checking device', 'done': 'Plan results', 'undone': 'Undo results'}[self.phase]
         put(0, 2, 'lumen   /   ' + title, 'title')
@@ -249,6 +269,8 @@ class Planner:
                 shine = glow(age, i/span)
                 ink = view.palette.ink(i/span, shine) if filled or shine else 'rule'
                 put(2, 10+i, '━' if filled else '─', ink)
+        elif self.phase == 'save':
+            put(2, 3, self.recipe['name'], 'warning')
         elif self.reversing:
             put(2, 3, 'Keep later changes. Apps and Bluetooth connections stay as they are.', 'warning')
         else:
@@ -311,22 +333,25 @@ class Planner:
             put(2, w-6, ('↑' if self.scroll else ' ') + ('↓' if self.scroll+space < len(rows) else ' '), 'accent')
         if self.note:
             put(top, 2, self.note, 'warning')
-        view.palette.rail(put, top+1, w, age, self.phase in ('review', 'undo'))
+        view.palette.rail(put, top+1, w, age, self.phase in ('review', 'undo', 'save'))
         cursor = 1
         if self.editing:
             put(top+2, 1, '❯', 'accent')
             before = clip(view.line[:view.pos][::-1], w-8)[::-1]
             cursor = 4 + width(before)
-            put(top+2, 4, before + view.line[view.pos:] or 'Describe a step or type /quiet 30m', 'text')
+            placeholder = 'Recipe name' if self.editing == 'name' else 'Describe a step or type /quiet 30m'
+            put(top+2, 4, before + view.line[view.pos:] or placeholder, 'text')
         else:
             controls = self._controls()
             if w < 89 and self.phase == 'draft':
                 controls = 'Enter Review  e Edit  a Add  d Remove  [ ] Move' if w >= 52 else 'Enter Review  e Edit'
-            put(top+2, 2, controls, 'warning' if self.phase in ('review', 'undo') else 'accent')
+            put(top+2, 2, controls, 'warning' if self.phase in ('review', 'undo', 'save') else 'accent')
         put(top+3, 1, '─' * (w-3), 'rule')
         hint = self._controls() if self.editing else 'PgUp/PgDn  Scroll   ·   Changes require confirmation'
         if self.phase == 'draft' and not self.editing:
-            hint = '↑↓ Select   Esc Discard   PgUp/PgDn Scroll' if w >= 52 else 'a Add  d Drop  [ ] Move  Esc Back'
+            hint = '↑↓ Select   Esc Discard   s Save recipe   PgUp/PgDn Scroll' if w >= 52 else 's Save  a Add  d Drop  Esc Back'
+        if self.phase == 'save':
+            hint = 'Save these steps locally. No desktop actions will run.'
         if self.phase == 'review':
             hint = 'PgUp/PgDn  Scroll   ·   Targets are checked again before running'
         if self.running or self.phase in ('done', 'undone'):

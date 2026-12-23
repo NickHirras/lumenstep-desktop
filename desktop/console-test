@@ -49,6 +49,7 @@ podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
         /usr/bin/lumen help dev
         python3 -B -m unittest test_console_cli test_console_intents test_console_plan_targets test_console_plan_guard test_console_plans \
             test_console_art test_console_composer test_console_dashboard test_console_diagnose test_console_sessions \
+            test_console_branch test_console_context test_console_recipes test_console_tools \
             test_console_events test_console_chat test_console_services test_console_scenes test_console_local test_console_workflows \
             test_notification_store test_notifications.Policy test_notifications.FullscreenHazardChimeTests test_capture_cli.Validation
     '

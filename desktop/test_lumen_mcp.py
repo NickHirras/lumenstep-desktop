@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -33,6 +34,9 @@ from lumen_mcp import (
 
 class LumenMCPUnitTests(unittest.TestCase):
     def setUp(self):
+        # Unit tests run without the desktop's GLib loop. Serve the real
+        # socket on the headless listener so stdio requests get a response.
+        self.enterContext(patch.object(lumen_mcp, 'GLib', None))
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
         self.home = self.base / 'home'

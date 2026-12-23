@@ -42,7 +42,7 @@ def suggestion(state):
     last = messages[-1] if messages else {}
     text = last.get('text', '')
     if (state['running'] or state['mode'] != 'safe' or last.get('role') != 'assistant'
-            or last.get('failed') or last.get('chars') != len(text)):
+            or last.get('failed') or last.get('copied') or last.get('chars') != len(text)):
         raise ValueError('Choose a complete reply in an idle Safe Mode conversation.')
     lines = text.strip().split('\n')
     if (len(lines) < 3 or lines[0] != '```lumen' or lines[-1] != '```'
