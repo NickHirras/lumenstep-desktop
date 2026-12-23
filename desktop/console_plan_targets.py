@@ -85,6 +85,12 @@ def _single(argv, fetch):
             return [argv[0], argv[1], _device(argv[0], target, fetch)]
         case ['theme', 'dark' | 'light' | 'auto'] | ['quiet', 'on' | 'off'] | ['audio', 'mute' | 'unmute']:
             return argv.copy()
+        case ['widgets', 'enable' | 'on']:
+            return ['widgets', 'enable']
+        case ['widgets', 'disable' | 'off']:
+            return ['widgets', 'disable']
+        case ['widgets', 'peek']:
+            return argv.copy()
         case ['quiet', duration]:
             if re.fullmatch(r'[1-9][0-9]{0,3}[mh]', duration) and int(duration[:-1]) <= (
                     24 if duration.endswith('h') else 1440):
