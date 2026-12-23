@@ -2806,7 +2806,10 @@ class DictationController:
             self._lock_monitor.connect('changed', self._on_lock_changed)
         except (GLib.Error, OSError):
             self._lock_monitor = None
-        self._poll_timer = GLib.timeout_add(300, self._on_poll_timer)
+        # Desktop.tick also checks health once a second. Active recordings
+        # independently check the lock and focus on every audio tick.
+        if self._trigger_monitor is None or self._lock_monitor is None:
+            self._poll_timer = GLib.timeout_add(300, self._on_poll_timer)
 
     def _on_trigger_changed(self, *_args) -> None:
         if self.trigger_path.exists():

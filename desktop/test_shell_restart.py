@@ -165,6 +165,25 @@ class ShellRestartWindowReuseTests(unittest.TestCase):
 
 
 class ShellRestartIntegrationComponentTests(unittest.TestCase):
+    def test_shortcut_retries_when_a_file_watch_is_unavailable(self):
+        import assistant_broker
+        broker = shell.AssistantBroker.__new__(shell.AssistantBroker)
+        broker._stopped = False
+        broker.show = MagicMock()
+        with tempfile.TemporaryDirectory() as output, \
+             patch.object(assistant_broker, 'Gio') as gio, patch.object(assistant_broker, 'GLib') as glib:
+            broker.out_dir = Path(output)
+            broker.trigger_path = broker.out_dir / 'show-assistant'
+            gio.File.new_for_path.return_value.monitor_file.side_effect = OSError('watch limit')
+            broker._start_trigger_watcher()
+            glib.timeout_add.assert_called_once_with(300, broker._poll_tick)
+            broker.trigger_path.touch()
+            self.assertTrue(broker._poll_tick())
+            self.assertTrue(broker._poll_tick())
+            broker.show.assert_called_once_with()
+            broker._stopped = True
+            self.assertFalse(broker._poll_tick())
+
     def test_registrar_owns_name_with_replace_flags(self) -> None:
         bus = MagicMock()
         with patch.object(registrar.Gio, 'bus_own_name_on_connection', return_value=1) as own:
@@ -208,10 +227,11 @@ class ShellRestartIntegrationComponentTests(unittest.TestCase):
                      patch.object(settings, 'Gtk', MagicMock()), \
                      patch.object(settings, 'Gdk', MagicMock()), \
                      patch.object(settings, 'GLib', MagicMock()), \
-                     patch.object(settings.media, 'MediaPopover', return_value=MagicMock()), \
+                     patch.object(settings.media, 'MediaPopover') as media_popover, \
                      patch.object(settings.media, 'load_selected_webcam', return_value=None), \
                      patch.object(settings.Settings, 'refresh', return_value=True):
                     settings.Settings(MagicMock(), desktop_stub, Path('/usr/lib/lumenstep'), '/theme')
+                    media_popover.assert_not_called()
                 if expect_restore:
                     outputs_mock.restore.assert_called_once()
                 else:

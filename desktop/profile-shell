@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Profile a disposable personal shell with no access to a login or real devices.
+set -euo pipefail
+if [[ $0 == /desktop/profile-shell ]]; then
+    trap '/opt/lumen/labwc-native --exit' EXIT
+    source /desktop/toolkit-env
+    export PATH="/opt/lumen:$PATH" LUMEN_RUN="$XDG_RUNTIME_DIR"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+    wlr-randr >/out/display.txt
+    export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+    pulseaudio --daemonize=no -n --exit-idle-time=-1 -L module-native-protocol-unix \
+        -L "module-null-sink sink_name=speakers" -L "module-null-source source_name=mic" >/out/pulse.log 2>&1 &
+    for i in {1..40}; do pactl info >/dev/null 2>&1 && break; sleep .1; done
+    pactl set-default-source mic
+    python3 -BEsu /tmp/desktop/profile_shell.py
+    exit
+fi
+
+cd "$(dirname "$0")/.."
+bash desktop/run build
+out="$PWD/build/shell-profile"
+mkdir -p "$out"
+rm -f "$out/result.json" "$out/ready"
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro" \
+    -v "$out:/out" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e GDK_BACKEND=wayland \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e WLR_RENDERER=pixman \
+    -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e LUMEN_NATIVE=1 -e LUMEN_SHELL_UI=appkit \
+    -e LUMEN_SHELL_RESTART=1 -e LUMEN_PERSONAL=1 -e LUMEN_LOGIN=1 -e LUMEN_POWER_SYSFS=/tmp/power \
+    -e LUMEN_PROFILE_BYTECODE="${LUMEN_PROFILE_BYTECODE:-1}" localhost/lumen-desktop bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR" /tmp/power
+        mkdir -p "$HOME/GNUstep/Library" "$HOME/.config" "$HOME/Documents"
+        cp -r /desktop /tmp/desktop
+        rm -rf /tmp/desktop/__pycache__
+        if [[ $LUMEN_PROFILE_BYTECODE == 1 ]]; then
+            python3 -m compileall -q -x "/test_" /tmp/desktop
+        fi
+        python3 -B /tmp/desktop/decorations.py
+        LD_LIBRARY_PATH=/opt/lumen timeout 100 dbus-run-session -- /opt/lumen/labwc-native \
+            -C /tmp/desktop/config -S "bash /desktop/profile-shell" >/out/session.log 2>&1
+    '
+test -s "$out/result.json" || { tail -n 30 "$out/session.log"; exit 1; }
+cat "$out/result.json"

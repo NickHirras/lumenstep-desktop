@@ -61,6 +61,7 @@ class Tray:
         for item in self.items.values():
             item.attach(box)
             item.refresh()
+        return box
 
     def _on_watcher_acquired(self, bus, _name):
         try:

@@ -2010,7 +2010,9 @@ static void refreshActiveControls(NSView *view) {
     palette = nil;
     [self colorFlush:nil state:-1];
     [super activate];
-    if (getenv("LUMEN_DESKTOP")) {
+    // The shell renders other apps' menus. It has no application menu to
+    // export, so don't start a second D-Bus bridge and its 25 Hz timer.
+    if (getenv("LUMEN_DESKTOP") && ![[[NSProcessInfo processInfo] processName] isEqualToString:@"LumenShell"]) {
         Class menus = [[NSBundle bundleWithPath:(getenv("LUMEN_INSTALLED") ? @"/usr/lib/lumenstep/opt/LumenMenus.bundle" : @"/opt/LumenMenus.bundle")] principalClass];
         [menus performSelector:@selector(start)];
     }

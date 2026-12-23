@@ -32,7 +32,7 @@ from unresponsive import UnresponsiveOverlay
 from media_keys import MediaKeys
 from clock_calendar import CalendarPopover
 from workspaces import WorkspaceController
-from privacy import PrivacyController
+from privacy import PrivacyController, SystemProbeBackend
 from activities import ActivitiesController
 from focus_session import FocusSessionController
 import printers
@@ -306,17 +306,23 @@ class MonitorView:
         self.desktop, self.monitor = desktop, monitor
         self.buttons = {}
         self.requested_bg = None
-        self.bg = None
+        self.bg = self.badge = None
+        self.panel = self.wall = self.dock = None
+        self.geometry_handler = monitor.connect('notify::geometry', self.resize)
+        if not desktop.layers:
+            self.show_gtk()
+
+    def show_gtk(self):
+        desktop, monitor = self.desktop, self.monitor
         edge = Layer.Edge
         self.wall = surface('background', Layer.Layer.BACKGROUND,
                             [edge.TOP, edge.BOTTOM, edge.LEFT, edge.RIGHT])
         Layer.set_exclusive_zone(self.wall,-1)
         Layer.set_monitor(self.wall, monitor)
         self.wall.connect('draw', self.paint)
-        if not desktop.layers:
-            self.wall.show_all()
-            # Let labwc handle the background consistently with the native shell.
-            self.wall.input_shape_combine_region(cairo.Region())
+        self.wall.show_all()
+        # Let labwc handle the background consistently with the native shell.
+        self.wall.input_shape_combine_region(cairo.Region())
         self.panel = surface('panel', Layer.Layer.TOP, [edge.LEFT,edge.TOP,edge.RIGHT])
         Layer.set_monitor(self.panel, monitor)
         Layer.auto_exclusive_zone_enable(self.panel)
@@ -368,8 +374,7 @@ class MonitorView:
         self.clock.connect('button-press-event', clock_button_press)
         bar.connect('size-allocate', fit_panel)
         bar.pack_end(self.clock, False, False, 4)
-        if not desktop.layers:
-            desktop.global_menu.attach(self.commands)
+        desktop.global_menu.attach(self.commands)
         desktop.settings.attach(bar)
         desktop.capture.attach(bar)
         desktop.clipboard.attach(bar)
@@ -377,8 +382,7 @@ class MonitorView:
         desktop.privacy.attach(self, bar)
         desktop.activities.attach(self, bar)
         desktop.workspaces.attach(self, bar)
-        if not desktop.layers:
-            self.panel.show_all()
+        self.panel.show_all()
         self.dock = surface('dock',Layer.Layer.TOP,[edge.BOTTOM])
         Layer.set_margin(self.dock, edge.BOTTOM, 8)
         Layer.set_monitor(self.dock, monitor)
@@ -386,8 +390,7 @@ class MonitorView:
         dock = Gtk.Box()
         dock.set_name('dock')
         self.dock.add(dock)
-        self.badge = None
-        self.geometry_handler = monitor.connect('notify::geometry', self.resize)
+        self.update_clock(self.panel.get_allocated_width())
 
     def identify(self, number, name):
         self.hide_badge()
@@ -420,7 +423,8 @@ class MonitorView:
         self.monitor.disconnect(self.geometry_handler)
         self.requested_bg = None
         for window in (self.panel, self.wall, self.dock):
-            window.destroy()
+            if window is not None:
+                window.destroy()
 
     def paint(self, win, ctx):
         w,h=win.get_allocated_width(),win.get_allocated_height()
@@ -504,7 +508,7 @@ class Desktop:
         self.clock_popover = CalendarPopover(self, surface)
         self.workspaces = WorkspaceController(self, surface)
         self.notifications = Notifications(self, OUT, PERSONAL)
-        self.privacy = PrivacyController(self, surface)
+        self.privacy = PrivacyController(self, surface, backend=SystemProbeBackend(pulse=self.settings.pulse))
         self.activities = ActivitiesController(self)
         self.focus_session = FocusSessionController(self)
         self.focus_session.add_listener(self.clock_popover.on_focus_changed)
@@ -570,8 +574,9 @@ class Desktop:
                 )
                 self.activity_monitor.connect('changed', self._check_activity_trigger)
             except GLib.Error:
-                pass
-            GLib.timeout_add(300, self._poll_activity_trigger)
+                GLib.timeout_add(300, self._poll_activity_trigger)
+            else:
+                GLib.idle_add(self._check_activity_trigger)
         if should_start_applet(NM, shutil.which('nm-applet'), restart=self.restart):
             GLib.timeout_add(800, self.start_applet)
         if os.getenv('LUMEN_SHELL_UI') == 'appkit':
@@ -580,6 +585,10 @@ class Desktop:
                 self.layers = NativeLayers(self, THEME, ROOT, PROGRAMS)
             except OSError as error:
                 print('Using GTK surfaces:', error, flush=True)
+        if self.layers:
+            # One shared tray supplies icon and action state to every native output.
+            self.tray_bridge = self.tray.attach(self.indicators)
+            self.notifications.changed()
         display = Gdk.Display.get_default()
         display.connect('monitor-added', self.monitor_added)
         display.connect('monitor-removed', self.monitor_removed)
@@ -671,7 +680,8 @@ class Desktop:
     def monitor_removed(self, display, monitor):
         view = self.views.pop(monitor, None)
         if view:
-            if hasattr(self, 'launcher') and Layer.get_monitor(self.launcher.window) == monitor:
+            if (hasattr(self, 'launcher') and self.launcher.window is not None
+                    and Layer.get_monitor(self.launcher.window) == monitor):
                 self.launcher.window.hide()
             if hasattr(self, 'launcher') and self.launcher.menu and Layer.get_monitor(self.launcher.menu) == monitor:
                 self.launcher.close_menu()
@@ -699,9 +709,15 @@ class Desktop:
             view.destroy()
             self.settings.displays.connection_changed(hotplug=True)
 
+    def restore_gtk(self):
+        self.tray_bridge.destroy()
+        for view in self.views.values():
+            view.show_gtk()
+            self.launcher.build_dock(view)
+
     def configure_dock(self):
         if self.layers:
-            self.layers.dock()
+            return self.layers.dock()
         for view in self.views.values():
             view.configure_dock()
 
@@ -1006,12 +1022,11 @@ class Desktop:
             self._was_locked = locked_now
         if self.console:
             self.console.events.check_access()
-        if getattr(self, 'continuity', None):
-            self.continuity.check_timers()
         if self.layers:
             self.layers.tick()
-        for view in self.views.values():
-            view.update_clock(view.panel.get_allocated_width())
+        else:
+            for view in self.views.values():
+                view.update_clock(view.panel.get_allocated_width())
         for name,proc in list(self.apps.items()):
             if proc.poll() is not None:
                 del self.apps[name]

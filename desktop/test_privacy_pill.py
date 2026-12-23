@@ -153,6 +153,24 @@ class PrivacyUnitTests(unittest.TestCase):
         self.assertEqual(found[0].app_name, 'Camera')
         self.assertEqual(found[0].pid, 300)
 
+    def test_screen_probe_reads_arguments_only_for_candidate_or_unknown_exe(self):
+        proc = self.root / 'proc'
+        for pid, exe, args in (
+            (100, 'other', b'ffmpeg\0-f\0x11grab\0'),
+            (101, 'ffmpeg', b'ffmpeg\0-f\0x11grab\0'),
+            (102, 'ffmpeg', b'ffmpeg\0-f\0wav\0'),
+            (103, None, b'/usr/bin/wf-recorder\0'),
+        ):
+            entry = proc / str(pid)
+            entry.mkdir(parents=True)
+            if exe:
+                (entry / 'exe').symlink_to('/usr/bin/' + exe)
+            (entry / 'cmdline').write_bytes(args)
+        with patch.object(privacy, '_read_proc_identity', wraps=privacy._read_proc_identity) as read:
+            streams = privacy.probe_screen_capture_processes(proc, resolver=self.resolver)
+        self.assertEqual({s.pid for s in streams}, {101, 103})
+        self.assertEqual({call.args[0].name for call in read.call_args_list}, {'101', '102', '103'})
+
     def test_pipewire_screencast_and_camera_and_sharing_marker(self):
         pw = [
             {'id': 42, 'type': 'PipeWire:Interface:Node',
@@ -373,6 +391,10 @@ def _run_integration(shell_ui: str) -> None:
             assert not pill.get_visible(), 'Privacy pill should start hidden'
         else:
             assert not desktop.privacy.panel_model()['visible']
+        pulse = desktop.settings.pulse
+        assert desktop.privacy.backend.pulse is pulse
+        pump(3, lambda: pulse._replies is not None and
+             ('pactl', '--format=json', 'list', 'source-outputs') in pulse._replies)
         print(f'[{shell_ui}] 1. Hidden idle state verified')
 
         # 1. Live PulseAudio recording stream (parec) -> green Privacy Pill + AT-SPI label + Mute toggle
@@ -414,6 +436,15 @@ def _run_integration(shell_ui: str) -> None:
         pump(2.5, lambda: (not pa_muted('virtual_mic')) and (not desktop.privacy.snapshot()['mic_muted']))
         desktop.privacy.hide()
         pump(0.3)
+        # Lose only our private event subscriber. A change made by another
+        # client must be picked up on the next poll, then events must resume.
+        desktop.privacy._pa_proc.terminate()
+        pump(1, lambda: pulse._replies is None)
+        subprocess.run(['pactl', 'set-source-mute', 'virtual_mic', '1'], check=True)
+        pump(1.8, lambda: desktop.privacy.snapshot()['mic_muted'])
+        pump(4, lambda: pulse._replies is not None)
+        subprocess.run(['pactl', 'set-source-mute', 'virtual_mic', '0'], check=True)
+        pump(2, lambda: not desktop.privacy.snapshot()['mic_muted'])
         print(f'[{shell_ui}] 2. Live parec mic pill, AT-SPI label, and real Mute/Unmute verified')
 
         # 2. Simultaneous Camera + controllable Screen Share alongside live parec Mic

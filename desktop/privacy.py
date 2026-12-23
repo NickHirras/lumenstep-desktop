@@ -520,16 +520,18 @@ def discover_camera_nodes(
     return nodes
 
 
-def _read_proc_identity(proc_pid_dir: Path) -> tuple[str, str, list[str]]:
+def _proc_exe(proc_pid_dir: Path) -> str:
+    try:
+        return os.readlink(proc_pid_dir / 'exe')
+    except OSError:
+        return ''
+
+
+def _read_proc_identity(proc_pid_dir: Path) -> tuple[str, list[str]]:
     comm = ''
-    exe = ''
     argv: list[str] = []
     try:
         comm = (proc_pid_dir / 'comm').read_text(encoding='utf-8', errors='replace').strip()
-    except OSError:
-        pass
-    try:
-        exe = os.readlink(proc_pid_dir / 'exe')
     except OSError:
         pass
     try:
@@ -537,7 +539,7 @@ def _read_proc_identity(proc_pid_dir: Path) -> tuple[str, str, list[str]]:
         argv = [part.decode('utf-8', 'replace') for part in raw.split(b'\0') if part]
     except OSError:
         pass
-    return comm, exe, argv
+    return comm, argv
 
 
 def probe_v4l2_camera_users(
@@ -570,14 +572,15 @@ def probe_v4l2_camera_users(
         pid = int(entry.name)
         if pid in own_set:
             continue
-        fd_dir = entry / 'fd'
+        # Avoid allocating a Path and DirEntry for every open descriptor.
+        fd_dir = str(entry / 'fd')
         try:
-            fds = list(fd_dir.iterdir())
+            fds = os.listdir(fd_dir)
         except OSError:
             continue
-        for fd_path in fds:
+        for fd in fds:
             try:
-                target = os.readlink(fd_path)
+                target = os.readlink(f'{fd_dir}/{fd}')
             except OSError:
                 continue
             target_clean = target.removesuffix(' (deleted)')
@@ -586,7 +589,8 @@ def probe_v4l2_camera_users(
             if (pid, target_clean) in seen_pid_dev:
                 continue
             seen_pid_dev.add((pid, target_clean))
-            comm, exe, argv = _read_proc_identity(entry)
+            exe = _proc_exe(entry)
+            comm, argv = _read_proc_identity(entry)
             binary = Path(exe).name if exe else (Path(argv[0]).name if argv else comm)
             app_id, app_name, icon_name = resolver.resolve(
                 binary=binary,
@@ -702,7 +706,13 @@ def probe_screen_capture_processes(
         pid = int(entry.name)
         if pid in own_set:
             continue
-        comm, exe, argv = _read_proc_identity(entry)
+        # Most processes can be ruled out without reading their arguments.
+        # Protected or missing exe links still need the argv[0] fallback.
+        exe = _proc_exe(entry)
+        name = os.path.basename(exe).casefold()
+        if exe and name not in _SCREEN_CAPTURE_BINS and name != 'ffmpeg':
+            continue
+        comm, argv = _read_proc_identity(entry)
         if not argv:
             continue
         binary = Path(exe).name if exe else Path(argv[0]).name
@@ -1145,12 +1155,14 @@ def build_popover_state(snapshot: dict, *, reduced_motion: bool = False) -> dict
 class SystemProbeBackend:
     """Non-blocking probe implementation using pactl, sysfs V4L2, /proc, pw-dump, and markers."""
 
-    def __init__(self, runtime_dir: Path | None = None, resolver: DesktopAppResolver | None = None):
+    def __init__(self, runtime_dir: Path | None = None, resolver: DesktopAppResolver | None = None,
+                 *, pulse=None):
         raw_rt = os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
         self.runtime_dir = Path(runtime_dir) if runtime_dir is not None else (Path(raw_rt) if raw_rt else None)
         self.resolver = resolver or DesktopAppResolver()
         self.test_hook_enabled = os.environ.get('LUMEN_PRIVACY_TEST') == '1'
         self._has_pactl = shutil.which('pactl') is not None
+        self.pulse = pulse or media.PulseQueries()
         self._has_pw_dump = shutil.which('pw-dump') is not None
         self._default_source = ''
 
@@ -1168,18 +1180,27 @@ class SystemProbeBackend:
         except (OSError, subprocess.SubprocessError, ValueError):
             return None
 
-    def _run_text(self, *args, timeout: float = 1.5) -> str:
+    def _pulse_status(self, capture_pids):
         try:
-            return subprocess.check_output(
-                args,
-                text=True,
-                errors='replace',
-                timeout=timeout,
-                stderr=subprocess.DEVNULL,
-                env=dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1'),
-            ).strip()
+            sources = json.loads(self.pulse.read('pactl', '--format=json', 'list', 'sources', timeout=1.5))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            # No server (common in Preview). Don't launch two more clients.
+            return [], False, False
+        try:
+            outputs = json.loads(self.pulse.read('pactl', '--format=json', 'list', 'source-outputs', timeout=1.5))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            outputs = []
+        try:
+            default = self.pulse.read('pactl', 'get-default-source', timeout=1.5)
         except (OSError, subprocess.SubprocessError):
-            return ''
+            default = ''
+        if default and not default.endswith('.monitor'):
+            self._default_source = default
+        return parse_pulse_source_outputs(
+            sources if isinstance(sources, list) else [],
+            outputs if isinstance(outputs, list) else [],
+            resolver=self.resolver, default_source=default, capture_pids=capture_pids,
+        )
 
     def _capture_pids(self, desktop) -> set[int]:
         pids: set[int] = set()
@@ -1202,20 +1223,8 @@ class SystemProbeBackend:
         mic_available = False
 
         if self._has_pactl:
-            sources = self._run_json('pactl', '--format=json', 'list', 'sources')
-            source_outputs = self._run_json('pactl', '--format=json', 'list', 'source-outputs')
-            default_source = self._run_text('pactl', 'get-default-source')
-            if default_source and not default_source.endswith('.monitor'):
-                self._default_source = default_source
-            if isinstance(sources, list):
-                pa_accesses, mic_muted, mic_available = parse_pulse_source_outputs(
-                    sources,
-                    source_outputs if isinstance(source_outputs, list) else [],
-                    resolver=self.resolver,
-                    default_source=default_source,
-                    capture_pids=capture_pids,
-                )
-                accesses.extend(pa_accesses)
+            pa_accesses, mic_muted, mic_available = self._pulse_status(capture_pids)
+            accesses.extend(pa_accesses)
 
         accesses.extend(probe_v4l2_camera_users(
             resolver=self.resolver,
@@ -1266,10 +1275,13 @@ class SystemProbeBackend:
             return False
         target = self._default_source or '@DEFAULT_SOURCE@'
         try:
-            default_now = self._run_text('pactl', 'get-default-source')
-            if default_now and not default_now.endswith('.monitor'):
-                target = default_now
-                self._default_source = default_now
+            default_now = media.command('pactl', 'get-default-source', timeout=1.5)
+        except (OSError, subprocess.SubprocessError):
+            default_now = ''
+        if default_now and not default_now.endswith('.monitor'):
+            target = default_now
+            self._default_source = default_now
+        try:
             subprocess.check_call(
                 ['pactl', 'set-source-mute', target, '1' if muted else '0'],
                 stdout=subprocess.DEVNULL,
@@ -1279,6 +1291,8 @@ class SystemProbeBackend:
             return True
         except (OSError, subprocess.SubprocessError):
             return False
+        finally:
+            self.pulse.invalidate()
 
     def stop_sharing(self, streams: list[PrivacyAccess], desktop=None) -> bool:
         stopped_any = False
@@ -1499,8 +1513,10 @@ class PrivacyController:
             self._pa_thread.start()
 
     def _watch_pulseaudio(self) -> None:
+        pulse = self.backend.pulse
         while not self._stopped:
             proc = None
+            connected = False
             try:
                 proc = subprocess.Popen(
                     ['pactl', 'subscribe'],
@@ -1508,18 +1524,30 @@ class PrivacyController:
                     stderr=subprocess.DEVNULL,
                     text=True,
                     errors='replace',
+                    env=dict(os.environ, LC_ALL='C.UTF-8'),
                 )
                 self._pa_proc = proc
                 if proc.stdout is not None:
                     for line in proc.stdout:
                         if self._stopped:
                             break
-                        if 'source' in line:
+                        # The first event proves that subscription is live.
+                        # Ignore subsequent client events from our own probes.
+                        first = not connected
+                        if first:
+                            connected = True
+                            pulse.subscription(True)
+                        elif any(name in line for name in (' on source', ' on server', ' on card', ' on sink ')):
+                            pulse.invalidate()
+                        if first or ' on source' in line or ' on server' in line:
                             GLib.idle_add(self._schedule_debounced_refresh)
                 proc.wait()
             except OSError:
                 break
             finally:
+                pulse.subscription(False)
+                if connected and not self._stopped:
+                    GLib.idle_add(self._schedule_debounced_refresh)
                 if proc is not None and proc.stdout is not None:
                     try:
                         proc.stdout.close()
@@ -1698,6 +1726,8 @@ class PrivacyController:
             notifications.set_sharing_privacy(sharing)
 
     def _on_state_updated(self, prev: dict, snap: dict) -> None:
+        if not prev.get('visible') and not snap['visible'] and self.window is None and self.native_output is None:
+            return
         if self._reveal_spring is not None:
             target = 1.0 if snap['visible'] else 0.0
             reduced = self.is_reduced_motion()
@@ -1985,7 +2015,7 @@ class PrivacyController:
         if getattr(self.desktop, 'workspaces', None) and self.desktop.workspaces.is_open():
             self.desktop.workspaces.hide()
         if getattr(self.desktop, 'settings', None):
-            if self.desktop.settings.popover.get_visible():
+            if self.desktop.settings.popover and self.desktop.settings.popover.get_visible():
                 self.desktop.settings.popover.popdown()
             pc = self.desktop.settings.power_controls
             if pc.popup is not None:

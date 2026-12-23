@@ -624,7 +624,7 @@ class WorkspaceController:
         if getattr(self.desktop, 'privacy', None) and self.desktop.privacy.is_open():
             self.desktop.privacy.hide()
         if getattr(self.desktop, 'settings', None):
-            if self.desktop.settings.popover.get_visible():
+            if self.desktop.settings.popover and self.desktop.settings.popover.get_visible():
                 self.desktop.settings.popover.popdown()
             pc = self.desktop.settings.power_controls
             if pc.popup is not None:

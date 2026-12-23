@@ -3733,8 +3733,9 @@ class Capture:
             )
             self.trigger_monitor.connect('changed', self._check_trigger_file)
         except GLib.Error:
-            pass
-        GLib.timeout_add(300, self._poll_trigger_file)
+            GLib.timeout_add(300, self._poll_trigger_file)
+        else:
+            GLib.idle_add(self._check_trigger_file)
         self.lock_monitor = None
         try:
             self.lock_monitor = Gio.File.new_for_path(str(self.lock_path())).monitor_file(0, None)

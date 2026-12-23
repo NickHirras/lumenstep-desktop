@@ -73,16 +73,11 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
         self.idle_queue = []
         self.timeouts = []
 
-        self.view = types.SimpleNamespace(
-            commands=MagicMock(),
-            panel=MagicMock(),
-            wall=MagicMock(),
-            dock=MagicMock(),
-        )
         self.desktop = types.SimpleNamespace(
             background='Dusk',
             layers=None,
-            views={'mon-1': self.view},
+            views={'mon-1': object()},
+            restore_gtk=MagicMock(),
             global_menu=types.SimpleNamespace(views=[], attach=MagicMock(), current=None),
             launcher=MagicMock(),
             leaving=MagicMock(),
@@ -248,7 +243,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             self._reply_pong(helper, layers)
             self._drain_idle()
 
-        self.view.panel.show_all.assert_not_called()
+        self.desktop.restore_gtk.assert_not_called()
 
     def test_genuine_helper_hang_triggers_gtk_fallback_after_active_timeout(self):
         """A deadlocked helper during active 1s ticks still falls back after 8s."""
@@ -270,9 +265,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
         layers.tick()
         self._drain_idle()
         self.assertIsNone(self.desktop.layers)
-        self.view.panel.show_all.assert_called_once()
-        self.view.wall.show_all.assert_called_once()
-        self.desktop.launcher.build_dock.assert_called_once_with(self.view)
+        self.desktop.restore_gtk.assert_called_once()
 
     def test_idle_callback_delay_does_not_false_positive_when_socket_replied(self):
         """Socket replies update heartbeat immediately even if GLib idle dispatch lags."""
@@ -351,12 +344,12 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             self.assertFalse(layers.recovering)
             self.assertEqual(len(self.helpers), expected_count)
             self.assertIs(self.desktop.layers, layers)
-            self.view.panel.show_all.assert_not_called()
+            self.desktop.restore_gtk.assert_not_called()
 
         # Third exit within the 60s window exhausts the budget and restores GTK.
         self.helpers[-1].exit_with(1)
         self._wait_idle_until(lambda: self.desktop.layers is None)
-        self.view.panel.show_all.assert_called_once()
+        self.desktop.restore_gtk.assert_called_once()
 
     def test_sigkill_falls_back_immediately_even_during_wake_grace(self):
         layers = self._make_layers()
@@ -364,7 +357,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
         self.helpers[-1].kill()
         self._wait_idle_until(lambda: self.desktop.layers is None)
         self.assertEqual(len(self.helpers), 1)
-        self.view.panel.show_all.assert_called_once()
+        self.desktop.restore_gtk.assert_called_once()
 
     def test_wake_burst_above_32_messages_does_not_overflow_queue(self):
         layers = self._make_layers()
@@ -407,15 +400,29 @@ class LayerTest(unittest.TestCase):
         outputs = {'HEADLESS-1', 'HEADLESS-2'}
         self.assertEqual({o.name for o in live}, outputs)
         self.addCleanup(backend.apply, live, live, include_modes=False)
-        with patch.object(shell, 'choose_startup_app', return_value=None):
+        # Handle a request written before the monitor is installed, then
+        # another delivered through the watch, exactly once each.
+        request = shell.OUT / 'show-capture'
+        request.touch()
+        with patch.dict(os.environ, LUMEN_DESKTOP='1'), patch.object(shell, 'choose_startup_app', return_value=None):
             desktop = shell.Desktop()
         layers = desktop.layers
         self.assertIsNotNone(layers)
         self.addCleanup(lambda: desktop.layers and desktop.layers.stop())
-        wait_for(lambda: layers.sizes.keys() == outputs)
+        with patch.object(desktop.capture, 'on_trigger') as trigger:
+            wait_for(lambda: trigger.called and layers.sizes.keys() == outputs)
+            request.touch()
+            wait_for(lambda: trigger.call_count == 2)
+            self.assertFalse(request.exists())
+        bundles = Path(f'/proc/{layers.process.pid}/maps').read_text()
+        self.assertIn('LumenAccessibility.bundle', bundles)
+        self.assertNotIn('LumenMenus.bundle', bundles)
         for view in desktop.views.values():
-            self.assertFalse(view.wall.get_mapped() or view.dock.get_mapped())
-            self.assertFalse(view.panel.get_mapped())
+            self.assertEqual((view.wall, view.panel, view.dock), (None, None, None))
+        self.assertIsNone(desktop.launcher.window)
+        self.assertIsNone(desktop.settings.media_popover)
+        self.assertEqual(len(desktop.tray.boxes), 1)
+        self.assertFalse(desktop.capture.indicators)
         self.assertFalse(subprocess.check_output(['wlrctl', 'toplevel', 'list']).strip())
         for output in outputs:
             wait_for(lambda: has_dock(capture(output)))
@@ -616,7 +623,7 @@ class LayerTest(unittest.TestCase):
             and layers.sizes.keys() == outputs
         ))
         for view in desktop.views.values():
-            self.assertFalse(view.panel.get_mapped() or view.dock.get_mapped() or view.wall.get_mapped())
+            self.assertEqual((view.wall, view.panel, view.dock), (None, None, None))
         wait_for(lambda: capture('HEADLESS-2').getpixel((100, 200))[0] > 120)
         wait_for(lambda: has_dock(capture('HEADLESS-2')))
 
@@ -625,7 +632,15 @@ class LayerTest(unittest.TestCase):
             v.bg and v.panel.get_mapped() and v.dock.get_mapped() and v.wall.get_mapped()
             for v in desktop.views.values()))
         self.assertEqual(len(desktop.global_menu.views), 2)
-        self.assertTrue(all(v.buttons for v in desktop.views.values()))
+        self.assertTrue(all(v.buttons and v.clock_label.get_text() for v in desktop.views.values()))
+        self.assertEqual(len(desktop.tray.boxes), 2)
+        self.assertEqual(len(desktop.capture.indicators), 2)
+        desktop.launcher.toggle()
+        wait_for(lambda: desktop.launcher.window.get_mapped())
+        pump(.15)
+        subprocess.run(['grim', '-s', '1', str(shell.OUT/'gtk-recovery.png')], check=True)
+        desktop.launcher.toggle()
+        self.assertFalse(desktop.launcher.window.get_visible())
 
 
 if __name__ == '__main__':

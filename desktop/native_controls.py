@@ -198,8 +198,7 @@ class NativeControls:
             self.pick._finish(None)
 
     def indicators(self):
-        # Use the primary GTK mirrors as a read-only view of the services. They
-        # remain unmapped, ready for fallback if the native process goes away.
+        # The tray and Settings share one set of indicators across outputs.
         d = self.desktop
         settings = d.settings
         icons = []
@@ -212,20 +211,19 @@ class NativeControls:
                               hint=clipboard.indicator_tooltip(), size=20,
                               image=artwork(clipboard.image)))
         capture = d.capture
-        if capture.indicators:
-            if getattr(capture, 'state', None) == 'recording':
-                inputs = getattr(capture, 'inputs', None) or {}
-                if 'micAudio' in inputs:
-                    step, muted, m_cap, m_title = capture.mic_indicator()
-                    icons.append(dict(key='captureMic', title=m_title, text=m_cap, size=22,
-                                      image=recording_mic_icon(step, muted)))
-                if 'webcam' in inputs:
-                    hidden, c_cap, c_title = capture.cam_indicator()
-                    icons.append(dict(key='captureCam', title=c_title, text=c_cap, size=22,
-                                      image=recording_cam_icon(hidden)))
-            state, caption, title = capture.indicator()
-            icons.append(dict(key='capture', title=title, text=caption, size=22,
-                              image=camera_icon(state, capture.countdown_left, False)))
+        if getattr(capture, 'state', None) == 'recording':
+            inputs = getattr(capture, 'inputs', None) or {}
+            if 'micAudio' in inputs:
+                step, muted, m_cap, m_title = capture.mic_indicator()
+                icons.append(dict(key='captureMic', title=m_title, text=m_cap, size=22,
+                                  image=recording_mic_icon(step, muted)))
+            if 'webcam' in inputs:
+                hidden, c_cap, c_title = capture.cam_indicator()
+                icons.append(dict(key='captureCam', title=c_title, text=c_cap, size=22,
+                                  image=recording_cam_icon(hidden)))
+        state, caption, title = capture.indicator()
+        icons.append(dict(key='capture', title=title, text=caption, size=22,
+                          image=camera_icon(state, capture.countdown_left, False)))
         for key in ('network', 'sound', 'battery'):
             button = getattr(settings, key)
             if button.get_visible():
@@ -273,7 +271,7 @@ class NativeControls:
                 self.tick()
                 settings.refresh()
             elif button in (4, 5):
-                settings.media_popover.step_output_volume(5 if button == 4 else -5)
+                settings.step_output_volume(5 if button == 4 else -5)
         elif key == 'capture':
             if button == 1:
                 self.desktop.capture.on_trigger()

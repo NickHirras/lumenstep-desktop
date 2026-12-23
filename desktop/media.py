@@ -16,6 +16,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import wave
 
@@ -46,6 +47,53 @@ def command(*args, timeout=5):
         stderr=subprocess.PIPE,
         env=dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1'),
     ).strip()
+
+
+class PulseQueries:
+    """Share read-only pactl replies while the subscription is delivering events."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._replies = None
+
+    def subscription(self, connected):
+        with self._lock:
+            self._replies = {} if connected else None
+
+    def invalidate(self):
+        with self._lock:
+            if self._replies is not None:
+                self._replies = {}
+
+    def read(self, *args, timeout=5):
+        # Never memoize commands that change state or retain recording metadata.
+        if args not in (
+            ('pactl', 'get-default-sink'), ('pactl', 'get-default-source'),
+            ('pactl', '--format=json', 'list', 'sinks'),
+            ('pactl', '--format=json', 'list', 'sources'),
+            ('pactl', '--format=json', 'list', 'source-outputs'),
+        ):
+            raise ValueError('Expected a PulseAudio device query')
+        now = time.monotonic()
+        with self._lock:
+            replies = self._replies
+            if replies is not None and args in replies:
+                expires, reply = replies[args]
+                if now < expires:
+                    return reply
+        reply = command(*args, timeout=timeout)
+        if replies is None or not reply:
+            return reply
+        if args[1] == '--format=json':
+            rows = json.loads(reply)
+            if not isinstance(rows, list) or (args[-1] == 'source-outputs' and rows):
+                return reply
+        with self._lock:
+            # An event during the query replaces the dictionary. Never refill
+            # the new one with a reply from before the change.
+            if self._replies is replies:
+                replies[args] = (now + 15, reply)
+        return reply
 
 
 def _route(item):
@@ -1651,13 +1699,6 @@ class MediaPopover:
                                     for d in self.pickers[kind].devices)):
             return
         self.on_device(kind, device_id)
-
-    def step_output_volume(self, delta: int):
-        scale = self.scales['sink']
-        if not scale.get_sensitive():
-            return
-        target = max(0, min(100, round(scale.get_value()) + delta))
-        scale.set_value(target)
 
     def popup(self):
         self.anchor.set_has_tooltip(False)

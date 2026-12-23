@@ -8,12 +8,51 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media
 
 
 class MediaLogicTests(unittest.TestCase):
+    def test_pulse_cache_requires_live_subscription_and_expires(self):
+        pulse = media.PulseQueries()
+        query = ('pactl', 'get-default-source')
+        with patch.object(media, 'command', side_effect=list('abcdef')), \
+                patch.object(media.time, 'monotonic', return_value=1) as clock:
+            self.assertEqual(pulse.read(*query), 'a')
+            self.assertEqual(pulse.read(*query), 'b')
+            pulse.subscription(True)
+            self.assertEqual(pulse.read(*query), 'c')
+            self.assertEqual(pulse.read(*query), 'c')
+            clock.return_value += 16
+            self.assertEqual(pulse.read(*query), 'd')
+            pulse.invalidate()
+            self.assertEqual(pulse.read(*query), 'e')
+            pulse.subscription(False)
+            self.assertEqual(pulse.read(*query), 'f')
+            with self.assertRaises(ValueError):
+                pulse.read('pactl', 'set-source-mute', 'mic', '1')
+
+    def test_pulse_does_not_cache_errors_recordings_or_superseded_results(self):
+        pulse = media.PulseQueries()
+        pulse.subscription(True)
+        query = ('pactl', '--format=json', 'list', 'source-outputs')
+
+        def interrupted(*args, **kwargs):
+            pulse.invalidate()
+            return '[]'
+
+        with patch.object(media, 'command', side_effect=interrupted):
+            self.assertEqual(pulse.read(*query), '[]')
+        with patch.object(media, 'command', side_effect=['bad', '[{}]', '[]']) as command:
+            with self.assertRaises(ValueError):
+                pulse.read(*query)
+            self.assertEqual(pulse.read(*query), '[{}]')
+            self.assertEqual(pulse.read(*query), '[]')
+            self.assertEqual(pulse.read(*query), '[]')
+            self.assertEqual(command.call_count, 3)
+
     def test_audio_devices_parses_sinks_and_filters_monitors(self):
         sinks = [
             {

@@ -333,9 +333,6 @@ class ActivitiesUnitTests(unittest.TestCase):
 
     def test_mpris_dedup_and_transport_actions(self):
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        player = MockMprisPlayer(bus)
-        self.addCleanup(player.stop)
-
         ctrl = ActivitiesController(
             SimpleNamespace(),
             desktop_dirs=[self.apps_dir],
@@ -344,7 +341,11 @@ class ActivitiesUnitTests(unittest.TestCase):
             enable_mpris=True,
         )
         self.addCleanup(ctrl.shutdown)
+        self.assertFalse(ctrl._mpris_poll_timer)
+        player = MockMprisPlayer(bus)
+        self.addCleanup(player.stop)
         _pump_until(lambda: any(i.source == 'mpris' for i in ctrl.items()))
+        self.assertTrue(ctrl._mpris_poll_timer)
 
         # Native generic playback activity from the same app is deduplicated behind MPRIS.
         s1, s2 = socket.socketpair()
@@ -374,6 +375,8 @@ class ActivitiesUnitTests(unittest.TestCase):
         self.assertTrue(ctrl.mpris_action(mp.id, 'pause'))
         _pump_until(lambda: not any(i.source == 'mpris' for i in ctrl.items()))
         self.assertEqual(player.calls, ['Next', 'Previous', 'Pause'])
+        player.stop()
+        _pump_until(lambda: not ctrl._mpris_poll_timer)
 
     def test_reduced_motion_and_bell_isolation(self):
         from notifications import Store

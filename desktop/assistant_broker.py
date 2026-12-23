@@ -2651,7 +2651,9 @@ class AssistantBroker:
             self._trigger_monitor.connect('changed', lambda *_a: self._consume_trigger())
         except Exception:
             self._trigger_monitor = None
-        self._poll_timer = GLib.timeout_add(300, self._poll_tick)
+            self._poll_timer = GLib.timeout_add(300, self._poll_tick)
+        else:
+            GLib.idle_add(self._consume_trigger)
 
     def _start_auth_watchers(self) -> None:
         if Gio is None or GLib is None:
@@ -2695,7 +2697,7 @@ class AssistantBroker:
         return False
 
     def _consume_trigger(self) -> None:
-        if self.trigger_path.exists():
+        if not self._stopped and self.trigger_path.exists():
             try:
                 self.trigger_path.unlink(missing_ok=True)
             except OSError:

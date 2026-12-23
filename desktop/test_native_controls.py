@@ -46,7 +46,7 @@ class ControlTests(unittest.TestCase):
 
     def test_shortcuts(self):
         self.indicator('sound', 4)
-        self.settings.media_popover.step_output_volume.assert_called_once_with(5)
+        self.settings.step_output_volume.assert_called_once_with(5)
         self.indicator('battery')
         self.settings.power_controls.native.assert_called_once()
         self.indicator('battery', 3)
@@ -62,7 +62,7 @@ class ControlTests(unittest.TestCase):
 
     def test_recording_presenter_indicators(self):
         cap = self.desktop.capture
-        cap.indicators = [Mock()]
+        cap.indicators = []  # No GTK output surfaces in a native session.
         cap.state = 'recording'
         cap.countdown_left = 0
         cap.inputs = {'micAudio': 'usb_mic', 'webcam': {'device': 'testsrc2'}}
@@ -269,6 +269,10 @@ class ControlIntegration(unittest.TestCase):
         with patch.object(desktop.settings, 'refresh'), patch.object(desktop.settings, 'set_media_volume') as set_volume:
             speaker = dict(id='speaker', label='Headphones', volume=35, mute=False)
             desktop.settings.data = dict(sink=dict(devices=[speaker], selected=speaker))
+            layers.controls.dispatch(dict(kind='panelIndicator', key='sound', button=4))
+            set_volume.assert_called_once_with('sink', 40)
+            set_volume.reset_mock()
+            self.assertIsNone(desktop.settings.media_popover)
             layers.controls.dispatch(dict(kind='panelIndicator', key='sound', x=450, button=1,
                                           output=right['name']))
             # Wait for the layer to map before the first synthetic keyboard

@@ -1521,7 +1521,9 @@ class CaptionsController:
             self._lock_monitor.connect('changed', lambda *_: self.check_health())
         except (GLib.Error, OSError):
             self._lock_monitor = None
-        self._poll_timer = GLib.timeout_add(300, self._on_poll_timer)
+        if (self._trigger_monitor is None or self._lock_monitor is None or
+                (self.out_trigger_path != self.trigger_path and self._out_trigger_monitor is None)):
+            self._poll_timer = GLib.timeout_add(300, self._on_poll_timer)
 
     def _on_poll_timer(self) -> bool:
         if self._stopped:

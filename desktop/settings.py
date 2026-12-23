@@ -133,7 +133,7 @@ _INDICATOR_CSS = b"""
 """
 
 
-def status(selected_webcam=None):
+def status(selected_webcam=None, audio_query=command):
     data = dict(device='', ip='', gateway='', connection='', internet='Unknown', wireless=None,
                 volume=None, mute=False, input_volume=None, input_mute=False)
     if PERSONAL:
@@ -172,7 +172,7 @@ def status(selected_webcam=None):
     if AUDIO:
         for kind in ('sink', 'source'):
             try:
-                data[kind] = audio_devices(kind)
+                data[kind] = audio_devices(kind, runner=audio_query)
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                 continue
         sink = data.get('sink', {}).get('selected')
@@ -298,6 +298,7 @@ class Settings:
         self.feedback_proc = None
         self._last_feedback_at = 0.0
         self.pending = self.updating = False
+        self.pulse = media.PulseQueries()
         self.revision = 0
         self.selected_webcam = media.load_selected_webcam(PERSONAL)
         self.data = {}
@@ -331,6 +332,11 @@ class Settings:
         self.bluetooth.set_no_show_all(True)
         self.bluetooth.connect('button-press-event', self.bluetooth_press)
         self._sync_bluetooth_indicator(self.bluetooth_service.state)
+        self.media_popover = self.popover = self._panel_keyboard = None
+        self.refresh()
+        GLib.timeout_add_seconds(4, self.refresh, True)
+
+    def _build_media_popover(self):
         self.media_popover = media.MediaPopover(
             self.sound,
             on_volume=self.set_media_volume,
@@ -345,14 +351,12 @@ class Settings:
             on_captions=self.toggle_captions,
         )
         self.popover = self.media_popover.popover
-        self._panel_keyboard = None
         self.popover.connect('closed', self._restore_panel_keyboard)
         self.popover.connect('hide', self._restore_panel_keyboard)
         self.popover.connect('unmap', self._restore_panel_keyboard)
         self.popover.connect('closed', lambda *_: (self.stop_microphone(), self.stop_output()))
         self.popover.connect('hide', lambda *_: (self.stop_microphone(), self.stop_output()))
-        self.refresh()
-        GLib.timeout_add_seconds(4, self.refresh)
+        self.media_popover.update(self.data)
 
     def attach(self, bar):
         # Keep one service model and media popover. Each panel needs its own
@@ -372,7 +376,7 @@ class Settings:
                     button.set_image(Gtk.Image.new_from_icon_name(*image.get_icon_name()))
                 button.set_tooltip_text(source.get_tooltip_text())
                 button.get_accessible().set_name(source.get_accessible().get_name())
-                if ((self.popover.get_visible() and self.media_popover.anchor == button)
+                if ((self.popover and self.popover.get_visible() and self.media_popover.anchor == button)
                         or (self.power_controls.popup is not None and self.power_controls.popup.anchor == button)
                         or (self.bluetooth_controls._anchor == button)
                         or (self.network_controls._anchor == button)):
@@ -383,7 +387,7 @@ class Settings:
             def detach(*_):
                 for handler in ids:
                     source.disconnect(handler)
-                if self.media_popover.anchor == button:
+                if self.media_popover and self.media_popover.anchor == button:
                     self.popover.hide()
                     self._restore_panel_keyboard()
                     self.popover.set_relative_to(self.sound)
@@ -537,6 +541,8 @@ class Settings:
         return b
 
     def quick_sound(self, anchor=None):
+        if self.media_popover is None:
+            self._build_media_popover()
         bt = getattr(self, 'bluetooth_controls', None)
         if bt is not None:
             bt.hide()
@@ -608,7 +614,8 @@ class Settings:
         captions = getattr(self.desktop, 'captions', None)
         if getattr(captions, '_is_captions_controller', False) is True:
             self.data = dict(self.data, captions=captions.media_control_state())
-        self.media_popover.update(self.data)
+        if self.media_popover is not None:
+            self.media_popover.update(self.data)
         layers = getattr(self.desktop, 'layers', None)
         if layers:
             layers.controls.tick()
@@ -903,7 +910,7 @@ class Settings:
                 layers = getattr(self.desktop, 'layers', None)
                 if layers and layers.controls.output is not None:
                     layers.send('mediaControls', serial=layers.controls.serial, peak=level)
-                else:
+                elif self.media_popover is not None:
                     self.media_popover.show_peak(level)
                 self._send_settings_mic_peak(level / 255.0)
                 active_leveler = self.mic_auto_leveler
@@ -1032,21 +1039,30 @@ class Settings:
             GLib.idle_add(self.refresh_once)
         self.pool.submit(run)
 
+    def step_output_volume(self, delta):
+        sink = (self.data.get('sink') or {}).get('selected')
+        if sink and sink.get('available', True):
+            target = max(0, min(100, round(sink['volume']) + delta))
+            if target != sink['volume']:
+                self.set_media_volume('sink', target)
+
     def scroll(self, widget, event):
-        if self.data.get('volume') is not None:
-            self.media_popover.step_output_volume(5 if event.direction == Gdk.ScrollDirection.UP else -5)
+        self.step_output_volume(5 if event.direction == Gdk.ScrollDirection.UP else -5)
         return True
 
     def refresh_once(self):
         self.refresh()
         return False
 
-    def refresh(self):
+    def refresh(self, periodic=False):
+        if not periodic:
+            # A user action may complete before its subscription event arrives.
+            self.pulse.invalidate()
         if not self.pending:
             self.pending = True
             revision = self.revision
             chosen_webcam = self.selected_webcam
-            self.pool.submit(status, chosen_webcam).add_done_callback(
+            self.pool.submit(status, chosen_webcam, self.pulse.read).add_done_callback(
                 lambda task: GLib.idle_add(self.update, task.result(), revision))
         return True
 
@@ -1112,7 +1128,7 @@ class Settings:
         volume = data['volume']
         self.sound.set_image(icon(media.volume_icon_name(volume, data['mute'], kind='sink')))
         self.sound.set_tooltip_text(media.format_tooltip(data))
-        if self.popover.get_visible():
+        if self.popover and self.popover.get_visible():
             self.media_popover.anchor.set_has_tooltip(False)
         self.publish_media()
         if isinstance(data.get('power_profiles'), dict):
@@ -1157,7 +1173,8 @@ class Settings:
                 page, tab = PAGES['input'], 4
             else:
                 page = PAGES.get(norm, 0)
-        self.popover.popdown()
+        if self.popover:
+            self.popover.popdown()
         bt = getattr(self, 'bluetooth_controls', None)
         if bt is not None:
             bt.hide()
@@ -1818,8 +1835,9 @@ class Settings:
                     self.desktop.background = result['current']
                     if self.desktop.layers:
                         self.desktop.layers.update_wallpaper()
-                    for view in self.desktop.views.values():
-                        view.wall.queue_draw()
+                    else:
+                        for view in self.desktop.views.values():
+                            view.wall.queue_draw()
                 if channel is self.channel:
                     self.gallery = result
             if channel is self.channel:

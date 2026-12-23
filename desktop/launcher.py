@@ -498,7 +498,28 @@ class Launcher:
         css = Gtk.CssProvider()
         css.load_from_data(STYLE)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 810)
-        self.window = surface('launcher', Layer.Layer.OVERLAY, [
+        self.window = None
+        self.focus_request = out / 'focus-dock'
+        self.focus_monitor = Gio.File.new_for_path(str(self.focus_request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.focus_monitor.connect('changed', self.focus_requested)
+        self.request = out / 'show-apps'
+        self.monitor = Gio.File.new_for_path(str(self.request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.monitor.connect('changed', self.requested)
+        self.settings_request = out / 'show-settings'
+        self.settings_monitor = Gio.File.new_for_path(str(self.settings_request)).monitor_file(
+            Gio.FileMonitorFlags.NONE, None)
+        self.settings_monitor.connect('changed', self.open_settings)
+        if programs is None:
+            self.changes = Gio.AppInfoMonitor.get()
+            self.changes.connect('changed', self.refresh)
+            if self.catalog.tree is not None:
+                self.catalog.tree.connect('changed', self.refresh)
+        self._setup_dock_watch()
+        self._sync_folder_monitors()
+        self.desktop.switcher.add_windows_listener(self.update_windows)
+
+    def _build_window(self):
+        self.window = self.surface('launcher', Layer.Layer.OVERLAY, [
             Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT])
         Layer.set_keyboard_mode(self.window, Layer.KeyboardMode.EXCLUSIVE)
         self.window.set_name('finder')
@@ -550,24 +571,6 @@ class Launcher:
         self.pin.connect('clicked', lambda *_: self.toggle_pin())
         footer.add(self.pin)
         self.box.add(footer)
-        self.focus_request = out / 'focus-dock'
-        self.focus_monitor = Gio.File.new_for_path(str(self.focus_request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
-        self.focus_monitor.connect('changed', self.focus_requested)
-        self.request = out / 'show-apps'
-        self.monitor = Gio.File.new_for_path(str(self.request)).monitor_file(Gio.FileMonitorFlags.NONE, None)
-        self.monitor.connect('changed', self.requested)
-        self.settings_request = out / 'show-settings'
-        self.settings_monitor = Gio.File.new_for_path(str(self.settings_request)).monitor_file(
-            Gio.FileMonitorFlags.NONE, None)
-        self.settings_monitor.connect('changed', self.open_settings)
-        if programs is None:
-            self.changes = Gio.AppInfoMonitor.get()
-            self.changes.connect('changed', self.refresh)
-            if self.catalog.tree is not None:
-                self.catalog.tree.connect('changed', self.refresh)
-        self._setup_dock_watch()
-        self._sync_folder_monitors()
-        self.desktop.switcher.add_windows_listener(self.update_windows)
 
     def _setup_dock_watch(self):
         watch_path = getattr(self.pins, 'watch_path', None)
@@ -855,7 +858,8 @@ class Launcher:
             except (OSError, UnicodeDecodeError):
                 page = ''
             self.settings_request.unlink(missing_ok=True)
-            self.window.hide()
+            if self.window:
+                self.window.hide()
             self.desktop.settings.show(page or 0)
 
     def requested(self, *_):
@@ -871,7 +875,7 @@ class Launcher:
         if self.desktop.layers:
             self.desktop.layers.launcher.refresh()
         self._sync_windows(rebuild=True)
-        if self.window.get_visible():
+        if self.window and self.window.get_visible():
             self.filters()
 
     def update_windows(self, windows):
@@ -1027,7 +1031,8 @@ class Launcher:
             layers = self.desktop.layers
             layers.send('dockFocus', output=self.active_output() or next(iter(layers.sizes), None))
         elif (view := self.desktop.views.get(self.target())):
-            self.window.hide()
+            if self.window:
+                self.window.hide()
             self.release_dock()
             Layer.set_keyboard_mode(view.dock, Layer.KeyboardMode.EXCLUSIVE)
             view.buttons[GRID].get_parent().grab_focus()
@@ -1040,6 +1045,8 @@ class Launcher:
         if self.desktop.layers:
             return self.desktop.layers.launcher.toggle(self.active_output())
         self.release_dock()
+        if self.window is None:
+            self._build_window()
         if self.window.get_visible():
             self.window.hide()
             return
@@ -1194,7 +1201,8 @@ class Launcher:
         workspace = getattr(self.desktop, 'workspace', None)
         if workspace is not None:
             workspace.skip_prompt()
-        self.window.hide()
+        if self.window:
+            self.window.hide()
         try:
             if key in self.catalog.native:
                 return subprocess.Popen(['/usr/bin/lumen-gnustep', self.catalog.native[key]])

@@ -465,11 +465,7 @@ class NativeLayers:
             cap_ctrl = getattr(self.desktop, 'captions', None)
             if cap_ctrl is not None and hasattr(cap_ctrl, 'on_native_fallback'):
                 cap_ctrl.on_native_fallback()
-            for view in self.desktop.views.values():
-                self.desktop.global_menu.attach(view.commands)
-                view.panel.show_all()
-                view.wall.show_all()
-                getattr(self.desktop, "launcher", self.desktop).build_dock(view)
+            self.desktop.restore_gtk()
 
     def stop(self):
         if self._stopped:

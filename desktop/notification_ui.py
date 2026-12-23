@@ -176,7 +176,8 @@ class Notifications(Store):
             self.mail.poll()
             GLib.timeout_add_seconds(1, self.mail.poll)
         self.monitors = []
-        for directory in {self.runtime, out}:
+        directories = {self.runtime, out}
+        for directory in directories:
             try:
                 monitor = Gio.File.new_for_path(str(directory)).monitor_directory(0, None)
                 monitor.connect('changed', self.request)
@@ -184,7 +185,13 @@ class Notifications(Store):
             except GLib.Error:
                 pass
         desktop.switcher.add_windows_listener(self.request)
-        GLib.timeout_add(200, self.poll)
+        self._fast_poll = 0
+        if len(self.monitors) == len(directories):
+            # File and window events drive updates. Retain a grouped backstop
+            # for theme changes, pre-existing requests and missed events.
+            GLib.timeout_add_seconds(1, self.poll)
+        else:
+            self._fast_poll = GLib.timeout_add(200, self.poll)
 
     def attach(self, view, bar):
         view.panel.connect("focus-in-event", self.panel_focused)
@@ -223,14 +230,15 @@ class Notifications(Store):
             self.label += f', {live_count} live activit{"y" if live_count == 1 else "ies"}'
         swing = 0.0 if reduced_motion() else self._bell_swing.value
         self.image = bell(palette, counts, swing)
-        for view in self.desktop.views.values():
-            view.bell.get_child().set_from_surface(self.image)
-            view.bell.get_accessible().set_name(self.label)
-            view.bell.get_accessible().set_description('Show notifications (Super+N)')
-            if act is not None:
-                act.sync_view(view)
         if self.desktop.layers:
             self.desktop.layers.panel.redraw()
+        else:
+            for view in self.desktop.views.values():
+                view.bell.get_child().set_from_surface(self.image)
+                view.bell.get_accessible().set_name(self.label)
+                view.bell.get_accessible().set_description('Show notifications (Super+N)')
+                if act is not None:
+                    act.sync_view(view)
         if self.history:
             self.history.dnd.set_active(self.dnd)
             self.history.sync()
@@ -273,7 +281,7 @@ class Notifications(Store):
         return (self.dnd or self.history or self.panel_focus or self.private()
                 or (self.runtime/'locked').exists() or self.focused().get('fullscreen')
                 or Gtk.grab_get_current() or (d.menu and d.menu.get_visible())
-                or d.settings.popover.get_visible()
+                or (d.settings.popover and d.settings.popover.get_visible())
                 or (getattr(d, 'clock_popover', None) and d.clock_popover.is_open())
                 or (getattr(d, 'privacy', None) and d.privacy.is_open())
                 or (d.layers and (d.layers.panel.popup or d.layers.controls.output or d.settings.power_controls.output)))
@@ -282,6 +290,17 @@ class Notifications(Store):
         if len(args) == 1 or args[1].get_basename() in (
                 'locked', 'sharing', 'presenting', 'focus-panel', 'show-notifications'):
             self.poll()
+
+    def _watch_visibility(self):
+        # A grab, lock or sharing change can hide a cue or history immediately.
+        if not self._fast_poll:
+            self._fast_poll = GLib.timeout_add(200, self._check_visibility)
+
+    def _check_visibility(self):
+        if self.cue or self.history:
+            return self.poll()
+        self._fast_poll = 0
+        return False
 
     def poll(self):
         if self.theme != self.desktop.settings.appearance.state:
@@ -397,10 +416,12 @@ class Notifications(Store):
             return False
         image, text = cue_image(self.desktop, entry, hints, width)
         self.cue = (entry, monitor, width, image, self.output())
+        self._watch_visibility()
         self.cue_text = text
-        status = self.desktop.views[monitor].cue.get_accessible()
-        status.set_name(text)
-        status.emit('visible-data-changed')
+        if not self.desktop.layers:
+            status = self.desktop.views[monitor].cue.get_accessible()
+            status.set_name(text)
+            status.emit('visible-data-changed')
         self.started = time.monotonic()
         self.animate = (Gtk.Settings.get_default().get_property('gtk-enable-animations')
                         and os.getenv('LUMEN_REDUCED_MOTION', '').lower() not in ('yes', '1', 'true'))
@@ -434,7 +455,7 @@ class Notifications(Store):
                 GLib.source_remove(self.animation)
                 self.animation = 0
             view = self.desktop.views.get(self.cue[1])
-            if view:
+            if view and not self.desktop.layers:
                 view.cue.get_accessible().set_name('')
             self.cue = None
             self.paint()
@@ -477,8 +498,9 @@ class Notifications(Store):
         if self.desktop.layers:
             self.desktop.layers.send('panelDismiss')
         self.history = History(self, monitor, focus_activities=focus_activities)
+        self._watch_visibility()
         view = self.desktop.views.get(monitor)
-        if view is not None:
+        if view is not None and not self.desktop.layers:
             appearance.highlight_panel_anchor(self.history.window, view.bell)
         act = _activities_controller(self.desktop)
         if act is not None:

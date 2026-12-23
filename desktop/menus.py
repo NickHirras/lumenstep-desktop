@@ -34,8 +34,12 @@ class GlobalMenu:
         self.generation = 0
         self.listeners = []
         self.registrar = Registrar(self.bus, self.refresh)
-        # The GTK module can publish its properties after the first focus event.
-        GLib.timeout_add(250, self.refresh)
+        # The compositor atomically publishes Wayland focus and menu changes.
+        # Keep a coalesced backstop for lost events and poll faster without a watch.
+        if self.monitor:
+            self._poll = GLib.timeout_add_seconds(1, self.refresh)
+        else:
+            self._poll = GLib.timeout_add(250, self.refresh)
 
     def add_listener(self, callback):
         if callback not in self.listeners:
@@ -51,6 +55,10 @@ class GlobalMenu:
 
     def connect_x(self):
         self.x = display.Display()
+        # X11 clients can publish menu properties after the first focus event.
+        if self.monitor:
+            GLib.source_remove(self._poll)
+            self._poll = GLib.timeout_add(250, self.refresh)
         self.root = self.x.screen().root
         self.atom = self.x.intern_atom('_NET_ACTIVE_WINDOW')
         self.root.change_attributes(event_mask=X.PropertyChangeMask)

@@ -994,7 +994,6 @@ class ActivitiesController:
             self._mpris_watches = [sub1, sub2]
         except Exception:
             self._mpris_watches = []
-        self._mpris_poll_timer = GLib.timeout_add_seconds(2, self._on_mpris_poll)
         self.refresh_mpris()
 
     def _on_name_owner_changed(self, _bus, _sender, _path, _iface, _signal, params) -> None:
@@ -1028,6 +1027,10 @@ class ActivitiesController:
         bus = self._session_bus()
         if bus is None or Gio is None or GLib is None:
             return
+        # Keep a retry while players exist, ListNames fails or a D-Bus watch
+        # is unavailable. Otherwise NameOwnerChanged wakes us for the first player.
+        if not self._mpris_poll_timer:
+            self._mpris_poll_timer = GLib.timeout_add_seconds(2, self._on_mpris_poll)
         try:
             names = sorted(
                 n for n in self._dbus_call(
@@ -1038,6 +1041,10 @@ class ActivitiesController:
             )
         except Exception:
             return
+
+        if not names and self._mpris_watches:
+            GLib.source_remove(self._mpris_poll_timer)
+            self._mpris_poll_timer = 0
 
         next_items: dict[str, ActivityItem] = {}
         for bus_name in names:

@@ -25,6 +25,8 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. The [repository]
 
 AppKit is the default in the [installed session](login/README.md#choosing-the-shell), Preview and the disposable desktop. Run `LUMEN_SHELL_UI=gtk ./lumen desktop` to exercise the GTK recovery path. You can change shells without converting your saved settings or pins.
 
+The Python service keeps the session bus, private sockets, hardware state and app lifetimes across renderer restarts. In an AppKit session it tracks each display without creating GTK wallpaper, panel or dock windows. It builds those surfaces if recovery needs them. GTK All Apps and the GTK sound popover are created on first use. See [shell profiling](docs/shell-performance.md) for the benchmark and remaining dependencies.
+
 ### Who owns each surface
 
 - [LumenShell](desktop/LumenShell.m) creates borderless GNUstep windows and uses LumenKit for drawing. [DesktopLayers](wayland/DesktopLayers.inc) assigns a Wayland layer role before each window is ordered front. The compositor supplies the logical output sizes. The panel reserves 36 points. In fixed mode the dock reserves its height plus the bottom margin. In dodge mode labwc moves the overlay as windows approach the bottom edge.
@@ -61,7 +63,7 @@ The [layer backend](wayland/DesktopLayers.inc) uses each output’s integer buff
 * **Displays.** Run `bash desktop/displays-test`. On physical displays with different scales, open search on each, move keyboard focus, change one scale and disconnect the display with the overlay open. Check for legible text, correct pointer targets, dismissal and continued operation on the surviving display.
 * **Seats.** AppKit selects one Wayland seat per process. On a compositor with multiple seats, start the session with `LUMEN_WAYLAND_SEAT` set to a compositor seat name. Check input, clipboard and drag on the selected seat, then repeat with the other seat. Simultaneous independent focus in one shell and live replacement of the selected seat remain unsupported.
 
-The service still uses GObject, GTK models, icon resolution, Cairo artwork and unmapped fallback views.
+Notification history and its live activity cards still use GTK in both modes. The native panel also uses a shared set of GTK tray and Settings indicators, themed icons and Cairo artwork. Client GTK menu support is independent of the recovery renderer.
 
 ## Native GNUstep
 
