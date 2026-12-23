@@ -92,12 +92,15 @@ static NSString *displayFolderLabel(NSString *path) {
 @public
     NSMutableArray *controllers;
     NSTimer *pollTimer;
+    NSTimeInterval voiceStarted;
+    NSInteger voiceSecond;
     BOOL forceTerminate;
 }
 - (AssistantWindowController *)primaryController;
 - (AssistantWindowController *)openWindowWithThreadID:(NSString *)threadID beside:(NSWindow *)sourceWin;
 - (void)controllerDidClose:(AssistantWindowController *)ctrl;
 - (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise;
+- (void)brokerDidReply:(NSDictionary *)reply;
 - (void)openSettingsActions:(id)sender;
 - (NSDictionary *)lumenMCPContext;
 - (NSDictionary *)lumenMCPPerform:(NSString *)action arguments:(NSDictionary *)args;
@@ -220,6 +223,8 @@ static NSString *displayFolderLabel(NSString *path) {
                 state = [msg retain];
                 BOOL shouldRaise = dictBool(msg, @"raise_window");
                 [delegate brokerDidUpdateState:msg raiseWindow:shouldRaise];
+            } else {
+                [delegate brokerDidReply:msg];
             }
         }
     }
@@ -303,7 +308,7 @@ static NSArray *assistantAttachablePaths(NSPasteboard *board) {
 @protocol AssistantComposerDelegate <NSObject, AssistantDropTarget>
 - (void)composerDidRequestSend;
 - (void)composerTextDidChange:(NSString *)text;
-- (BOOL)composerHandlesKey:(unichar)key; // an open playbook list takes its keys first
+- (BOOL)composerHandlesKey:(unichar)key; // an open suggestion list takes its keys first
 - (void)composerPasteImage;
 @end
 
@@ -407,21 +412,28 @@ static NSArray *assistantAttachablePaths(NSPasteboard *board) {
 }
 @end
 
-@protocol AssistantPlaybookOwner <NSObject>
-- (void)pickPlaybook:(NSString *)slug;
+@protocol AssistantSuggestionOwner <NSObject>
+- (void)pickSuggestion:(NSDictionary *)item;
 @end
 
-// Playbook suggestions above the composer. Keyboard focus never leaves the composer.
-@interface AssistantPlaybookList : LMRowList {
-@public
-    id<AssistantPlaybookOwner> owner;
-    NSArray *items;
-    NSString *selectedSlug;
+static NSDictionary *assistantSuggestion(NSString *key, NSString *name, NSString *detail, NSString *spoken) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:key, @"key", name, @"name", detail, @"detail", spoken, @"spoken", nil];
 }
-- (void)showItems:(NSArray *)matches;
+
+// Suggestions above the composer, for `/` playbooks and `@` context. Each row has a name and a
+// muted detail. Keyboard focus never leaves the composer.
+@interface AssistantSuggestionList : LMRowList {
+@public
+    id<AssistantSuggestionOwner> owner;
+    NSArray *items;
+    NSString *selectedKey;
+    NSString *label;
+}
+- (void)showItems:(NSArray *)matches label:(NSString *)name;
+- (NSDictionary *)selectedItem;
 - (void)moveBy:(NSInteger)delta;
 @end
-@implementation AssistantPlaybookList
+@implementation AssistantSuggestionList
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         items = [NSArray new];
@@ -431,48 +443,55 @@ static NSArray *assistantAttachablePaths(NSPasteboard *board) {
 }
 - (void)dealloc {
     [items release];
-    [selectedSlug release];
+    [selectedKey release];
+    [label release];
     [super dealloc];
 }
 - (BOOL)acceptsFirstResponder { return NO; }
-- (NSString *)accessibilityLabel { return @"Playbooks"; }
+- (NSString *)accessibilityLabel { return label; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
-    if (i >= [items count]) return nil;
-    NSDictionary *it = [items objectAtIndex:i];
-    return [NSString stringWithFormat:@"/%@, %@, %@", dictStr(it, @"slug"), dictStr(it, @"title"), dictStr(it, @"description")];
+    return i < [items count] ? dictStr([items objectAtIndex:i], @"spoken") : nil;
 }
 - (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i { return [self selectRow:i]; }
 - (NSRect)rectForRow:(NSUInteger)i {
     return i < [items count] ? NSMakeRect(0, i * (CGFloat)LMSizeRow, NSWidth([self bounds]), LMSizeRow) : NSZeroRect;
 }
+- (NSDictionary *)selectedItem {
+    NSUInteger i = selectedKey ? [[items valueForKey:@"key"] indexOfObject:selectedKey] : NSNotFound;
+    return i == NSNotFound ? nil : [items objectAtIndex:i];
+}
 - (BOOL)selectRow:(NSUInteger)i {
     if (i >= [items count]) return NO;
-    [selectedSlug release];
-    selectedSlug = [dictStr([items objectAtIndex:i], @"slug") copy];
-    [self publishRows:[items valueForKey:@"slug"] selected:selectedSlug];
+    [selectedKey release];
+    selectedKey = [dictStr([items objectAtIndex:i], @"key") copy];
+    [self publishRows:[items valueForKey:@"key"] selected:selectedKey];
     [self scrollRectToVisible:[self rectForRow:i]];
     return YES;
 }
 - (BOOL)activateRow:(NSUInteger)i {
     if (![self selectRow:i]) return NO;
-    [owner pickPlaybook:selectedSlug];
+    [owner pickSuggestion:[self selectedItem]];
     return YES;
 }
-- (void)showItems:(NSArray *)matches {
+- (void)showItems:(NSArray *)matches label:(NSString *)name {
+    if (![name isEqualToString:label ?: @""]) {
+        [label release];
+        label = [name copy];
+    }
     [items release];
     items = [matches copy];
     if (![items count]) {
-        [selectedSlug release];
-        selectedSlug = nil;
+        [selectedKey release];
+        selectedKey = nil;
         [self publishRows:items selected:nil];
         return;
     }
-    NSUInteger i = selectedSlug ? [[items valueForKey:@"slug"] indexOfObject:selectedSlug] : NSNotFound;
+    NSUInteger i = selectedKey ? [[items valueForKey:@"key"] indexOfObject:selectedKey] : NSNotFound;
     [self selectRow:i == NSNotFound ? 0 : i];
 }
 - (void)moveBy:(NSInteger)delta {
     NSInteger count = (NSInteger)[items count];
-    NSInteger i = (NSInteger)[[items valueForKey:@"slug"] indexOfObject:selectedSlug];
+    NSInteger i = (NSInteger)[[items valueForKey:@"key"] indexOfObject:selectedKey];
     if (count) [self selectRow:(NSUInteger)MIN(count - 1, MAX(0, i + delta))];
 }
 - (void)mouseDown:(NSEvent *)event {
@@ -483,22 +502,22 @@ static NSArray *assistantAttachablePaths(NSPasteboard *board) {
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
-    NSDictionary *slugA = [NSDictionary dictionaryWithObjectsAndKeys:
+    NSDictionary *nameA = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFont(LMTypeLabelSize, YES), NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
-    CGFloat slugW = 0;
+    CGFloat nameW = 0;
     for (NSDictionary *it in items)
-        slugW = MAX(slugW, ceil([[@"/" stringByAppendingString:dictStr(it, @"slug")] sizeWithAttributes:slugA].width));
-    slugW = MIN(slugW, floor(NSWidth([self bounds]) * 0.45));
+        nameW = MAX(nameW, ceil([dictStr(it, @"name") sizeWithAttributes:nameA].width));
+    nameW = MIN(nameW, floor(NSWidth([self bounds]) * 0.45));
     for (NSUInteger i = 0; i < [items count]; i++) {
         NSRect row = [self rectForRow:i];
         if (!NSIntersectsRect(row, dirty)) continue;
         NSDictionary *it = [items objectAtIndex:i];
         [self drawSelectionForRow:i inRect:NSInsetRect(row, LMSpace1, 2)];
         CGFloat y = NSMinY(row) + 9.0, x = LMSpace4;
-        LMDrawLabel([@"/" stringByAppendingString:dictStr(it, @"slug")], NSMakeRect(x, y, slugW + 2, 18),
+        LMDrawLabel(dictStr(it, @"name"), NSMakeRect(x, y, nameW + 2, 18),
                     LMFont(LMTypeLabelSize, YES), LMRawColor(p.ink));
-        x += slugW + LMSpace3;
-        LMDrawLabel(dictStr(it, @"description"), NSMakeRect(x, y, NSWidth(row) - x - LMSpace3, 18),
+        x += nameW + LMSpace3;
+        LMDrawLabel(dictStr(it, @"detail"), NSMakeRect(x, y, NSWidth(row) - x - LMSpace3, 18),
                     LMFont(LMTypeLabelSize, NO), LMRawColor(p.mutedStrong));
     }
 }
@@ -1392,7 +1411,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 @interface AssistantWindow : LMDocumentWindow
 @end
 
-@interface AssistantWindowController : NSObject <NSWindowDelegate, LMTabSidebarDelegate, AssistantComposerDelegate, AssistantPlaybookOwner> {
+@interface AssistantWindowController : NSObject <NSWindowDelegate, LMTabSidebarDelegate, AssistantComposerDelegate, AssistantSuggestionOwner> {
 @public
     AssistantWindow *window;
     AssistantRootView *root;
@@ -1412,9 +1431,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     LMChoice *effortChoice;
     LMBarButton *attachBtn;
     NSTextField *noticeLabel;
-    AssistantOverlayView *playbookBox;
-    LMScrollView *playbookScroll;
-    AssistantPlaybookList *playbookList;
+    AssistantOverlayView *suggestionBox;
+    LMScrollView *suggestionScroll;
+    AssistantSuggestionList *suggestionList;
+    LMBarButton *voiceBtn;
     LMBarButton *sendStopBtn;
     LMBarButton *mcpStatusBtn;
     LMBarButton *modeBtn;
@@ -1437,6 +1457,21 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     BOOL stickToBottom;
     BOOL syncingUI;
     BOOL playbooksDismissed;
+    // The `@` word under the insertion point, and the broker's answer for it.
+    NSUInteger mentionStart;
+    NSString *mentionQuery;
+    NSArray *mentionItems;
+    NSInteger mentionRequest;
+    BOOL mentionWaiting;
+    BOOL mentionDismissed;
+    NSTimeInterval mentionTime;
+    unichar mentionKey;  // Return, Tab or Send (as Enter), pressed before the answer arrived
+    // A picked item that the broker is still reading.
+    NSInteger pickRequest;
+    NSString *pickReference;
+    NSString *pickThreadID;
+    NSTimeInterval pickTime;
+    BOOL sendAfterPick;
 }
 - (id)initWithThreadID:(NSString *)tid;
 - (CGFloat)headerInset;
@@ -1454,9 +1489,19 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 - (BOOL)acceptDroppedFolders:(NSArray *)paths;
 - (void)branchConversation:(id)sender;
 - (void)exportMarkdown:(id)sender;
-- (BOOL)dismissPlaybooks;
-- (void)updatePlaybooks;
-- (void)layoutPlaybooks;
+- (BOOL)dismissSuggestions;
+- (void)updateSuggestions;
+- (void)layoutSuggestions;
+- (void)brokerDidReply:(NSDictionary *)reply;
+- (void)dictatePrompt:(id)sender;
+- (BOOL)cancelVoice;
+- (void)updateVoiceButton;
+- (NSString *)voiceNotice;
+- (NSDictionary *)voiceState;
+- (void)layoutVoiceButton;
+- (void)removeReference:(NSString *)ref;
+- (void)pickMention:(NSDictionary *)item;
+- (void)pickPlaybook:(NSString *)slug;
 - (void)setNotice:(NSString *)text;
 - (void)sendOrStop:(id)sender;
 - (void)openBeside:(id)sender;
@@ -1477,6 +1522,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [[m addItemWithTitle:@"New Thread" action:@selector(newTab:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@""] setTarget:ctrl];
+    [[m addItemWithTitle:@"Dictate Prompt" action:@selector(dictatePrompt:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Open Beside" action:@selector(openBeside:) keyEquivalent:@""] setTarget:ctrl];
     [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Branch Conversation" action:@selector(branchConversation:) keyEquivalent:@""] setTarget:ctrl];
@@ -1505,7 +1551,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             [ctrl->sidebar endSearch];
             return YES;
         }
-        if ([ctrl dismissPlaybooks]) return YES;
+        if ([ctrl dismissSuggestions]) return YES;
+        if ([ctrl cancelVoice]) return YES;
         NSDictionary *t = [ctrl currentThread];
         NSDictionary *pendingQ = dictSub(t, @"pending_question");
         if (pendingQ) {
@@ -1541,6 +1588,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         }
         if ([s isEqual:@"e"] && shift) {
             [ctrl exportMarkdown:nil];
+            return YES;
+        }
+        if ([s isEqual:@"d"] && shift) {
+            [ctrl dictatePrompt:nil];
             return YES;
         }
         if ([s isEqual:@"a"] && shift) {
@@ -1689,7 +1740,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [composerScroll setAutohidesScrollers:YES];
         composerText = [[[AssistantComposerTextView alloc] initWithFrame:NSMakeRect(0, 0, 400, 56)] autorelease];
         composerText->composerDelegate = self;
-        composerText->placeholder = [@"Ask your agent, or type / for playbooks… (Ctrl+Enter to send)" copy];
+        composerText->placeholder = [@"Ask your agent… / for playbooks, @ for context (Ctrl+Enter to send)" copy];
         [composerText setRichText:NO];
         [composerText setFont:LMFont(LMTypeLabelSize, NO)];
         [composerText setVerticallyResizable:YES];
@@ -1730,6 +1781,12 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [attachBtn setAction:@selector(showAttachMenu:)];
         [composerArea addSubview:attachBtn];
 
+        voiceBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [voiceBtn setOutlined:YES];
+        [voiceBtn setTarget:self];
+        [voiceBtn setAction:@selector(dictatePrompt:)];
+        [composerArea addSubview:voiceBtn];
+
         noticeLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
         [noticeLabel setEditable:NO];
         [noticeLabel setBezeled:NO];
@@ -1746,18 +1803,23 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [composerArea addSubview:sendStopBtn];
 
         // Last, so the list draws over the conversation without moving it.
-        playbookBox = [[[AssistantOverlayView alloc] initWithFrame:NSZeroRect] autorelease];
-        [playbookBox setHidden:YES];
-        [pageView addSubview:playbookBox];
-        playbookScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
-        [playbookScroll setBorderType:NSNoBorder];
-        [playbookScroll setDrawsBackground:NO];
-        [playbookScroll setHasVerticalScroller:YES];
-        [playbookScroll setAutohidesScrollers:YES];
-        playbookList = [[[AssistantPlaybookList alloc] initWithFrame:NSZeroRect] autorelease];
-        playbookList->owner = self;
-        [playbookScroll setDocumentView:playbookList];
-        [playbookBox addSubview:playbookScroll];
+        suggestionBox = [[[AssistantOverlayView alloc] initWithFrame:NSZeroRect] autorelease];
+        [suggestionBox setHidden:YES];
+        [pageView addSubview:suggestionBox];
+        suggestionScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+        [suggestionScroll setBorderType:NSNoBorder];
+        [suggestionScroll setDrawsBackground:NO];
+        [suggestionScroll setHasVerticalScroller:YES];
+        [suggestionScroll setAutohidesScrollers:YES];
+        suggestionList = [[[AssistantSuggestionList alloc] initWithFrame:NSZeroRect] autorelease];
+        suggestionList->owner = self;
+        [suggestionScroll setDocumentView:suggestionList];
+        [suggestionBox addSubview:suggestionScroll];
+        mentionStart = NSNotFound;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(composerSelectionDidChange:)
+                                                     name:NSTextViewDidChangeSelectionNotification
+                                                   object:composerText];
 
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(appearanceDidChange:)
@@ -1784,6 +1846,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [branchButtons release];
     [previewViews release];
     [noticeText release];
+    [mentionQuery release];
+    [mentionItems release];
+    [pickReference release];
+    [pickThreadID release];
     [providerIDs release];
     [modelIDs release];
     [effortIDs release];
@@ -1853,6 +1919,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 }
 
 - (void)windowWillClose:(NSNotification *)note {
+    // Closing the window that shows a recording ends it. The broker covers a crash.
+    if ([dictStr([self voiceState], @"thread_id") isEqualToString:selectedThreadID ?: @"-"]) [self cancelVoice];
     [(AssistantAppDelegate *)[NSApp delegate] controllerDidClose:self];
 }
 
@@ -2013,6 +2081,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 - (void)removeContextAttachment:(LMBarButton *)sender {
     NSDictionary *t = [self currentThread];
     if (!t) return;
+    NSArray *atts = dictArr(t, @"attachments");
+    if ([sender tag] >= 0 && (NSUInteger)[sender tag] < [atts count])
+        [self removeReference:dictStr([atts objectAtIndex:(NSUInteger)[sender tag]], @"mention_ref")];
     NSMutableDictionary *op = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"removeAttachment", @"op",
         dictStr(t, @"id"), @"thread_id",
@@ -2122,11 +2193,11 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         dictStr(t, @"id"), @"thread_id",
         text ?: @"", @"text", nil]];
     [self updateSendButtonForThread:t];
-    if ([noticeText length]) {
-        [self setNotice:nil];
+    if (![([self voiceNotice] ?: @"") isEqualToString:noticeText ?: @""]) {
+        [self setNotice:[self voiceNotice]];
         [self layoutInterface];
     }
-    [self updatePlaybooks];
+    [self updateSuggestions];
 }
 
 - (void)setNotice:(NSString *)text {
@@ -2139,7 +2210,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             [NSDictionary dictionaryWithObject:text forKey:NSAccessibilityAnnouncementKey]);
 }
 
-// --- Playbooks ---
+// --- Playbook and context suggestions ---
 
 // `/slug` or `/slug topic`. Paths such as /home/me never match, because a slug has no slash.
 - (NSString *)playbookQueryHasTopic:(BOOL *)hasTopic {
@@ -2165,47 +2236,136 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     return leading;
 }
 
-- (void)updatePlaybooks {
-    if (![[composerText string] hasPrefix:@"/"]) playbooksDismissed = NO;
-    NSArray *matches = playbooksDismissed ? [NSArray array] : [self matchingPlaybooks];
-    if (![matches count] && [playbookBox isHidden]) return;
-    [playbookList showItems:matches];
-    [self layoutPlaybooks];
+// The `@word` holding the insertion point. A name that is already attached is not a search.
+- (NSRange)mentionToken {
+    NSRange none = NSMakeRange(NSNotFound, 0), sel = [composerText selectedRange];
+    NSString *text = [composerText string];
+    if (sel.length || sel.location > [text length]) return none;
+    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSUInteger from = sel.location, to = sel.location;
+    while (from > 0 && ![space characterIsMember:[text characterAtIndex:from - 1]]) from--;
+    while (to < [text length] && ![space characterIsMember:[text characterAtIndex:to]]) to++;
+    if (from == sel.location || [text characterAtIndex:from] != '@') return none;
+    NSString *rest = [text substringFromIndex:from + 1];
+    for (NSDictionary *att in dictArr([self currentThread], @"attachments")) {
+        NSString *ref = dictStr(att, @"mention_ref");
+        if ([ref length] && [rest hasPrefix:ref]) return none;
+    }
+    return NSMakeRange(from, to - from);
 }
 
-- (void)layoutPlaybooks {
-    if (!playbookList) return;  // The header lays the page out before the composer exists.
-    NSUInteger count = [playbookList->items count];
-    [playbookBox setHidden:!count];
+- (void)forgetMention {
+    mentionStart = NSNotFound;
+    mentionWaiting = NO;
+    mentionKey = 0;
+    [mentionQuery release];
+    mentionQuery = nil;
+    [mentionItems release];
+    mentionItems = nil;
+}
+
+// The broker lists context. It reads local indexes only, and nothing is sent to an agent.
+- (void)updateMention:(NSRange)token {
+    if (token.location != mentionStart) {
+        [self forgetMention];
+        mentionStart = token.location;
+        mentionDismissed = NO;
+    }
+    if (mentionDismissed) return;
+    NSString *query = [[composerText string] substringWithRange:NSMakeRange(token.location + 1, token.length - 1)];
+    if ([query isEqualToString:mentionQuery ?: @"@"]) return;
+    [mentionQuery release];
+    mentionQuery = [query copy];
+    static NSInteger requests = 0;
+    mentionRequest = ++requests;
+    mentionWaiting = YES;
+    mentionTime = [NSDate timeIntervalSinceReferenceDate];
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"query_mentions", @"op", query, @"query", [NSNumber numberWithInteger:mentionRequest], @"request", nil]];
+}
+
+// A broker that restarted never answers, so a wait ends on its own.
+- (BOOL)awaitingMention {
+    return mentionWaiting && [NSDate timeIntervalSinceReferenceDate] - mentionTime < 2.0;
+}
+
+- (void)updateSuggestions {
+    if (![[composerText string] hasPrefix:@"/"]) playbooksDismissed = NO;
+    NSRange token = [self mentionToken];
+    NSArray *matches = [NSArray array];
+    BOOL mention = token.location != NSNotFound;
+    if (mention) {
+        [self updateMention:token];
+        if (mentionItems) matches = mentionItems;
+    } else {
+        [self forgetMention];
+        if (!playbooksDismissed) {
+            NSMutableArray *rows = [NSMutableArray array];
+            for (NSDictionary *pb in [self matchingPlaybooks]) {
+                NSString *name = [@"/" stringByAppendingString:dictStr(pb, @"slug")], *about = dictStr(pb, @"description");
+                [rows addObject:assistantSuggestion(dictStr(pb, @"slug"), name, about,
+                    [NSString stringWithFormat:@"%@, %@, %@", name, dictStr(pb, @"title"), about])];
+            }
+            matches = rows;
+        }
+    }
+    if (![matches count] && [suggestionBox isHidden]) return;
+    [suggestionList showItems:matches label:mention ? @"Context" : @"Playbooks"];
+    [self layoutSuggestions];
+    [pageView setNeedsDisplay:YES];
+}
+
+- (void)composerSelectionDidChange:(NSNotification *)note {
+    if (!syncingUI) [self updateSuggestions];
+}
+
+- (void)layoutSuggestions {
+    if (!suggestionList) return;  // The header lays the page out before the composer exists.
+    NSUInteger count = [suggestionList->items count];
+    [suggestionBox setHidden:!count];
     if (!count) return;
     NSRect feed = [feedScroll frame];
     CGFloat w = MIN(560.0, NSWidth(feed) - 24.0);
     NSUInteger fits = (NSUInteger)MAX(1.0, floor((NSHeight(feed) - 24.0) / LMSizeRow));
-    CGFloat h = MIN(MIN(count, 6u), fits) * (CGFloat)LMSizeRow;
-    [playbookBox setFrame:NSMakeRect(12.0, NSMaxY(feed) - h - 14.0, w, h + 8.0)];
-    [playbookScroll setFrame:NSMakeRect(1.0, 4.0, w - 2.0, h)];
-    [playbookList setFrame:NSMakeRect(0, 0, [playbookScroll contentSize].width, count * (CGFloat)LMSizeRow)];
+    CGFloat h = MIN(MIN(count, 8u), fits) * (CGFloat)LMSizeRow;
+    [suggestionBox setFrame:NSMakeRect(12.0, NSMaxY(feed) - h - 14.0, w, h + 8.0)];
+    [suggestionScroll setFrame:NSMakeRect(1.0, 4.0, w - 2.0, h)];
+    [suggestionList setFrame:NSMakeRect(0, 0, [suggestionScroll contentSize].width, count * (CGFloat)LMSizeRow)];
     [pageView setNeedsDisplay:YES];
 }
 
-- (BOOL)dismissPlaybooks {
-    if ([playbookBox isHidden]) return NO;
-    playbooksDismissed = YES;
-    [self updatePlaybooks];
-    [pageView setNeedsDisplay:YES];
+- (BOOL)dismissSuggestions {
+    if ([suggestionBox isHidden] && !mentionWaiting) return NO;
+    if (mentionStart != NSNotFound) {
+        NSUInteger start = mentionStart;
+        [self forgetMention];
+        mentionStart = start;  // stays closed until another word starts
+        mentionDismissed = YES;
+    } else {
+        playbooksDismissed = YES;
+    }
+    [self updateSuggestions];
     return YES;
 }
 
 - (BOOL)composerHandlesKey:(unichar)key {
-    if ([playbookBox isHidden]) return NO;
-    switch (key) {
-        case NSUpArrowFunctionKey: [playbookList moveBy:-1]; return YES;
-        case NSDownArrowFunctionKey: [playbookList moveBy:1]; return YES;
-        case '\r': case '\n': case NSEnterCharacter: case '\t':
-            [self pickPlaybook:playbookList->selectedSlug];
-            return YES;
-        default: return NO;
+    BOOL pick = key == '\r' || key == '\n' || key == NSEnterCharacter || key == '\t';
+    if (pick && [self awaitingMention]) {
+        mentionKey = key == '\t' ? key : '\r';  // act on the list for what was typed, not the one before it
+        return YES;
     }
+    if ([suggestionBox isHidden]) return NO;
+    if (key == NSUpArrowFunctionKey) [suggestionList moveBy:-1];
+    else if (key == NSDownArrowFunctionKey) [suggestionList moveBy:1];
+    else if (pick) [self pickSuggestion:[suggestionList selectedItem]];
+    else return NO;
+    return YES;
+}
+
+- (void)pickSuggestion:(NSDictionary *)item {
+    if (!item) return;
+    if ([dictStr(item, @"reference") length]) [self pickMention:item];
+    else [self pickPlaybook:dictStr(item, @"key")];
 }
 
 // The broker expands the template and returns it as the draft. Nothing is sent.
@@ -2214,8 +2374,165 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSRange space = [text rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *topic = space.location == NSNotFound ? @"" : [text substringFromIndex:space.location];
     [self sendThreadOp:@"expand_playbook" value:[NSString stringWithFormat:@"/%@%@", slug, topic] forKey:@"text"];
-    [self dismissPlaybooks];
+    [self dismissSuggestions];
     [window makeFirstResponder:composerText];
+}
+
+- (void)replaceComposerRange:(NSRange)range with:(NSString *)text cursor:(NSUInteger)cursor {
+    if (![composerText shouldChangeTextInRange:range replacementString:text]) return;
+    [composerText replaceCharactersInRange:range withString:text];
+    [composerText setSelectedRange:NSMakeRange(MIN(cursor, [[composerText string] length]), 0)];
+    [composerText didChangeText];
+}
+
+// Writes `@Name` in place of the typed word, then asks the broker for a private copy. Nothing is sent.
+- (void)pickMention:(NSDictionary *)item {
+    NSRange token = [self mentionToken];
+    if (token.location == NSNotFound) return;
+    [[item retain] autorelease];  // replacing the word clears the list that owns it
+    NSString *text = [composerText string], *ref = dictStr(item, @"reference");
+    BOOL spaced = NSMaxRange(token) < [text length];
+    [self replaceComposerRange:token with:[NSString stringWithFormat:@"@%@%@", ref, spaced ? @"" : @" "]
+                        cursor:token.location + [ref length] + 2];
+    static NSInteger picks = 0;
+    pickRequest = ++picks;
+    pickTime = [NSDate timeIntervalSinceReferenceDate];
+    [pickReference release];
+    pickReference = [ref copy];
+    [pickThreadID release];
+    pickThreadID = [dictStr([self currentThread], @"id") copy];
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"pick_mention", @"op", pickThreadID, @"thread_id", dictStr(item, @"key"), @"mention_id",
+        [NSNumber numberWithInteger:pickRequest], @"request", nil]];
+    [window makeFirstResponder:composerText];
+}
+
+// Takes `@Name` back out of the prompt when its attachment is gone.
+- (void)removeReference:(NSString *)ref {
+    if (![ref length]) return;
+    NSString *text = [composerText string], *mark = [@"@" stringByAppendingString:ref];
+    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSRange hit = [text rangeOfString:mark];
+    while (hit.location != NSNotFound) {
+        NSUInteger end = NSMaxRange(hit);
+        BOOL opens = hit.location == 0 || [space characterIsMember:[text characterAtIndex:hit.location - 1]];
+        BOOL closes = end == [text length] || ![[NSCharacterSet alphanumericCharacterSet] characterIsMember:[text characterAtIndex:end]];
+        if (opens && closes) break;
+        hit = [text rangeOfString:mark options:0 range:NSMakeRange(end, [text length] - end)];
+    }
+    if (hit.location == NSNotFound) return;
+    if (NSMaxRange(hit) < [text length] && [text characterAtIndex:NSMaxRange(hit)] == ' ') hit.length++;
+    NSUInteger cursor = [composerText selectedRange].location;
+    if (cursor >= NSMaxRange(hit)) cursor -= hit.length;
+    else if (cursor > hit.location) cursor = hit.location;
+    syncingUI = YES;
+    [self replaceComposerRange:hit with:@"" cursor:cursor];
+    syncingUI = NO;
+    NSDictionary *t = [self currentThread];
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"save_draft", @"op", dictStr(t, @"id"), @"thread_id", [composerText string] ?: @"", @"text",
+        [NSNumber numberWithBool:YES], @"keep_notice", nil]];
+    [self updateSendButtonForThread:t];
+    [self updateSuggestions];
+}
+
+- (void)brokerDidReply:(NSDictionary *)reply {
+    NSInteger request = dictInt(reply, @"request");
+    if ([dictStr(reply, @"op") isEqualToString:@"mentions"]) {
+        if (!mentionWaiting || request != mentionRequest) return;
+        NSMutableArray *rows = [NSMutableArray array];
+        for (NSDictionary *it in dictArr(reply, @"items")) {
+            NSString *name = dictStr(it, @"title"), *detail = dictStr(it, @"detail");
+            NSMutableDictionary *row = [NSMutableDictionary dictionaryWithDictionary:assistantSuggestion(
+                dictStr(it, @"id"), name, detail, [NSString stringWithFormat:@"%@, %@", name, detail])];
+            [row setObject:dictStr(it, @"reference") forKey:@"reference"];
+            [row setObject:dictStr(it, @"kind") forKey:@"kind"];
+            [rows addObject:row];
+        }
+        unichar key = mentionKey;
+        mentionKey = 0;
+        mentionWaiting = NO;
+        [mentionItems release];
+        mentionItems = [rows copy];
+        // The best match for the new word leads, wherever the last selection was.
+        [suggestionList->selectedKey release];
+        suggestionList->selectedKey = nil;
+        [self updateSuggestions];
+        if (key == NSEnterCharacter) [self sendOrStop:nil];
+        else if (key && [rows count]) [self pickSuggestion:[suggestionList selectedItem]];
+        else if (key && key != '\t') [composerText insertText:@"\n"];
+    } else if ([dictStr(reply, @"op") isEqualToString:@"mention_staged"] && request == pickRequest) {
+        BOOL send = sendAfterPick && dictBool(reply, @"ok");
+        BOOL here = [pickThreadID isEqualToString:dictStr([self currentThread], @"id")];
+        pickRequest = 0;
+        sendAfterPick = NO;
+        if (!dictBool(reply, @"ok") && here) [self removeReference:pickReference];
+        else if (send && here) [self sendOrStop:nil];
+    }
+}
+
+// --- Voice input ---
+
+- (NSDictionary *)voiceState {
+    return dictSub([AssistantBrokerClient shared]->state, @"voice");
+}
+
+- (BOOL)voiceIsActive {
+    NSString *phase = dictStr([self voiceState], @"state");
+    return [phase isEqualToString:@"recording"] || [phase isEqualToString:@"transcribing"];
+}
+
+// Starts a recording, or finishes the one in progress. Only the broker opens the microphone.
+- (void)dictatePrompt:(id)sender {
+    if ([LMReview activeIn:window]) return;
+    [window makeFirstResponder:composerText];
+    [self sendThreadOp:@"voice_toggle" value:nil forKey:nil];
+}
+
+- (BOOL)cancelVoice {
+    if (![self voiceIsActive]) return NO;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"voice_cancel" forKey:@"op"]];
+    return YES;
+}
+
+- (NSString *)voiceNotice {
+    NSDictionary *voice = [self voiceState];
+    if (![self voiceIsActive] || ![dictStr(voice, @"thread_id") isEqualToString:dictStr([self currentThread], @"id")]) return nil;
+    return [dictStr(voice, @"state") isEqualToString:@"recording"]
+        ? @"Listening. Your speech stays on this computer. Press Stop to add it to the prompt, or Esc to cancel."
+        : @"Turning your speech into text on this computer…";
+}
+
+// The microphone is shared, so every window shows a recording and can stop it.
+- (void)updateVoiceButton {
+    NSDictionary *voice = [self voiceState];
+    NSString *phase = dictStr(voice, @"state");
+    BOOL recording = [phase isEqualToString:@"recording"], busy = [phase isEqualToString:@"transcribing"];
+    NSString *label = busy ? @"Transcribing…" : @"Mic", *name = @"Dictate a prompt (Ctrl+Shift+D)";
+    if (recording) {
+        NSInteger sec = (NSInteger)MAX(0.0, [NSDate timeIntervalSinceReferenceDate]
+            - ((AssistantAppDelegate *)[NSApp delegate])->voiceStarted);
+        label = [NSString stringWithFormat:@"Stop %ld:%02ld", (long)(sec / 60), (long)(sec % 60)];
+        name = @"Stop and add your speech to the prompt (Ctrl+Shift+D)";
+    } else if (busy) {
+        name = @"Turning speech into text";
+    } else if (!dictBool(voice, @"available")) {
+        name = [@"Voice input unavailable. " stringByAppendingString:dictStr(voice, @"hint")];
+    }
+    [voiceBtn setIcon:recording ? LMIconStop : -1];
+    [voiceBtn setEnabled:recording || (!busy && dictBool(voice, @"available"))];
+    [voiceBtn configure:name label:label selected:recording palette:LMPaletteCurrent()];
+    [self layoutVoiceButton];
+}
+
+// Sits beside Send and grows toward the middle, so no other control moves.
+- (void)layoutVoiceButton {
+    CGFloat w = MAX(56.0, ceil([voiceBtn fittingSize].width / 8.0) * 8.0);
+    NSRect frame = NSMakeRect(NSMinX([sendStopBtn frame]) - 8.0 - w, NSMinY([sendStopBtn frame]), w, 32.0);
+    if (!NSEqualRects(frame, [voiceBtn frame])) {
+        [voiceBtn setFrame:frame];
+        [composerArea setNeedsDisplay:YES];
+    }
 }
 
 // --- Branch & Export ---
@@ -2225,6 +2542,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     if ([item action] == @selector(branchConversation:))
         return [dictArr(t, @"messages") count] > 0 && !dictBool(t, @"running");
     if ([item action] == @selector(exportMarkdown:)) return [dictArr(t, @"messages") count] > 0;
+    if ([item action] == @selector(dictatePrompt:))
+        return [voiceBtn isEnabled];
     return YES;
 }
 
@@ -2297,6 +2616,28 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSArray *atts = dictArr(t, @"attachments");
     if (![prompt length] && ![atts count]) return;
+    // Wait for context that is still being listed or read, so it goes with the prompt.
+    if ([self awaitingMention]) {
+        mentionKey = NSEnterCharacter;
+        return;
+    }
+    if (pickRequest && [NSDate timeIntervalSinceReferenceDate] - pickTime < 10.0) {
+        sendAfterPick = YES;
+        return;
+    }
+    // A name typed in full picks the selected row. When two files share the name, the list stays open for a choice.
+    NSDictionary *chosen = mentionStart != NSNotFound && !mentionDismissed ? [suggestionList selectedItem] : nil;
+    if (chosen && [dictStr(chosen, @"reference") caseInsensitiveCompare:mentionQuery ?: @""] == NSOrderedSame) {
+        NSUInteger same = 0;
+        for (NSDictionary *it in mentionItems)
+            if ([dictStr(it, @"reference") isEqualToString:dictStr(chosen, @"reference")] &&
+                [dictStr(it, @"kind") isEqualToString:dictStr(chosen, @"kind")]) same++;
+        if (same == 1) {
+            [self pickMention:chosen];
+            sendAfterPick = YES;
+        }
+        return;
+    }
     // A bare /playbook expands for review first. Provider CLIs would read it as their own command.
     BOOL hasTopic = NO;
     NSString *slug = [self playbookQueryHasTopic:&hasTopic];
@@ -2312,6 +2653,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         @"send", @"op",
         tid, @"thread_id",
         prompt ?: @"", @"text", nil]];
+    [self updateSuggestions];
 }
 
 - (void)approvalButtonClicked:(LMBarButton *)sender {
@@ -2459,7 +2801,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSDictionary *t = [self currentThread];
     NSArray *atts = dictArr(t, @"attachments");
     CGFloat attH = [atts count] ? [self layoutAttachmentChips:pw] : 0.0;
-    BOOL twoRowBar = (pw < 590.0);
+    BOOL twoRowBar = (pw < 690.0);
     CGFloat noticeH = 0.0;
     if ([noticeText length]) {
         NSRect fit = [[noticeLabel attributedStringValue]
@@ -2554,7 +2896,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY, sendW, 32.0)];
         [attachBtn configure:@"Attach a file, folder or image" label:@"Attach" selected:NO palette:p];
         CGFloat addW = MAX(86.0, [attachBtn fittingSize].width);
-        CGFloat leftAvail = MAX(220.0, pw - 24.0 - sendW - addW - 16.0);
+        // Leaves room for the widest voice label.
+        CGFloat leftAvail = MAX(220.0, pw - 24.0 - sendW - addW - 16.0 - 120.0);
         CGFloat cx = 12.0;
         CGFloat provW = MIN(164.0, floor(leftAvail * (hasModels ? 0.38 : 0.75)));
         [providerChoice setFrame:NSMakeRect(cx, barY + 1.0, provW, 30.0)];
@@ -2571,7 +2914,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         }
         [attachBtn setFrame:NSMakeRect(cx, barY, addW, 32.0)];
     }
-    if (![playbookBox isHidden]) [self layoutPlaybooks];
+    [self layoutVoiceButton];
+    if (![suggestionBox isHidden]) [self layoutSuggestions];
 }
 
 - (void)updateSendButtonForThread:(NSDictionary *)t {
@@ -2580,7 +2924,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSDictionary *pendingQ = dictSub(t, @"pending_question");
     NSString *wantPlaceholder = (running && pendingQ && dictBool(pendingQ, @"allow_custom"))
         ? @"Select an option above, or type a custom answer… (Ctrl+Enter to answer)"
-        : @"Ask your agent, or type / for playbooks… (Ctrl+Enter to send)";
+        : @"Ask your agent… / for playbooks, @ for context (Ctrl+Enter to send)";
     if (![wantPlaceholder isEqualToString:(composerText->placeholder ?: @"")]) {
         [composerText->placeholder release];
         composerText->placeholder = [wantPlaceholder copy];
@@ -2659,7 +3003,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                 feedDoc->emptySubtitle = [@"The image stays private on this device until you click Send." copy];
             } else if ([attKind isEqualToString:@"file"]) {
                 feedDoc->emptyHeading = [[NSString stringWithFormat:@"Ask about %@", attTitle] copy];
-                feedDoc->emptySubtitle = [@"The file's text stays private on this device until you click Send." copy];
+                BOOL context = [[NSArray arrayWithObjects:@"window", @"event", @"recording", nil]
+                    containsObject:dictStr(firstAtt, @"file_kind")];
+                feedDoc->emptySubtitle = [(context ? @"This copy stays private on this device until you click Send."
+                    : @"The file's text stays private on this device until you click Send.") copy];
             } else if ([attKind isEqualToString:@"ocr"]) {
                 feedDoc->emptyHeading = [@"Inspect screen capture with your agent" copy];
                 feedDoc->emptySubtitle = [@"The extracted screen text stays local on this device until you click Send." copy];
@@ -3284,10 +3631,11 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [composerText setSelectedRange:topic];
         [composerText scrollRangeToVisible:topic];
         [composerText setNeedsDisplay:YES];
-        [self updatePlaybooks];
+        [self updateSuggestions];
     }
     // While a turn runs, its status appears in the conversation instead.
-    [self setNotice:dictBool(cur, @"running") ? nil : dictStr(cur, @"status")];
+    [self setNotice:[self voiceNotice] ?: (dictBool(cur, @"running") ? nil : dictStr(cur, @"status"))];
+    [self updateVoiceButton];
 
     [self updateSendButtonForThread:cur];
     syncingUI = NO;
@@ -3351,6 +3699,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     NSMenu *threadMenu = LMSubmenu(bar, @"Thread");
     [threadMenu addItemWithTitle:@"Send / Stop" action:@selector(sendOrStop:) keyEquivalent:@""];
+    [threadMenu addItemWithTitle:@"Dictate Prompt" action:@selector(dictatePrompt:) keyEquivalent:@"D"];
     [threadMenu addItemWithTitle:@"Branch Conversation" action:@selector(branchConversation:) keyEquivalent:@"B"];
     [threadMenu addItemWithTitle:@"Toggle Full Access…" action:@selector(toggleSafetyMode:) keyEquivalent:@""];
 
@@ -3385,6 +3734,16 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
 - (void)pollTick:(NSTimer *)timer {
     [[AssistantBrokerClient shared] pollIncoming];
+    // Only the recording time changes between broker messages.
+    if (![dictStr(dictSub([AssistantBrokerClient shared]->state, @"voice"), @"state") isEqualToString:@"recording"]) return;
+    NSInteger second = (NSInteger)([NSDate timeIntervalSinceReferenceDate] - voiceStarted);
+    if (second == voiceSecond) return;
+    voiceSecond = second;
+    for (AssistantWindowController *c in controllers) [c updateVoiceButton];
+}
+
+- (void)brokerDidReply:(NSDictionary *)reply {
+    for (AssistantWindowController *c in [[controllers copy] autorelease]) [c brokerDidReply:reply];
 }
 
 - (AssistantWindowController *)primaryController {
@@ -3417,6 +3776,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 }
 
 - (void)brokerDidUpdateState:(NSDictionary *)newState raiseWindow:(BOOL)shouldRaise {
+    voiceStarted = [NSDate timeIntervalSinceReferenceDate]
+        - [[dictSub(newState, @"voice") objectForKey:@"elapsed"] doubleValue];
     if (![controllers count] && shouldRaise) {
         [self openWindowWithThreadID:dictStr(newState, @"active_thread_id") beside:nil];
     }
@@ -3531,6 +3892,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             if ([ol length]) [outcomeLabels addObject:ol];
         }
     }
+    BOOL listing = c && ![c->suggestionBox isHidden];
+    BOOL mentions = listing && c->mentionStart != NSNotFound;
     NSMutableArray *attachmentLabels = [NSMutableArray array];
     if (c) {
         for (NSButton *ab in c->attachmentButtons) {
@@ -3554,8 +3917,15 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [NSNumber numberWithUnsignedInteger:[msgs count]], @"message_count",
         [NSNumber numberWithUnsignedInteger:[dictArr(t, @"attachments") count]], @"attachment_count",
         attachmentLabels, @"attachment_labels",
-        (c && ![c->playbookBox isHidden] ? [c->playbookList->items valueForKey:@"slug"] : [NSArray array]), @"playbook_suggestions",
-        (c && ![c->playbookBox isHidden] ? c->playbookList->selectedSlug : @""), @"playbook_selected",
+        (listing && !mentions ? [c->suggestionList->items valueForKey:@"key"] : [NSArray array]), @"playbook_suggestions",
+        (listing && !mentions ? c->suggestionList->selectedKey : @""), @"playbook_selected",
+        (mentions ? [c->suggestionList->items valueForKey:@"spoken"] : [NSArray array]), @"mention_suggestions",
+        (mentions ? dictStr([c->suggestionList selectedItem], @"spoken") : @""), @"mention_selected",
+        dictStr(dictSub([AssistantBrokerClient shared]->state, @"voice"), @"state"), @"voice_state",
+        (c ? ([c->voiceBtn title] ?: @"") : @""), @"voice_button_label",
+        (c ? ([c->voiceBtn command] ?: @"") : @""), @"voice_button_help",
+        [NSNumber numberWithBool:(c && [c->voiceBtn isEnabled])], @"voice_button_enabled",
+        [NSNumber numberWithBool:(c && [c->window firstResponder] == c->composerText)], @"composer_focused",
         (c && c->noticeText ? c->noticeText : @""), @"notice_text",
         [NSNumber numberWithBool:(dictSub(t, @"pending_approval") != nil)], @"has_pending_approval",
         [NSNumber numberWithBool:(pendingQ != nil)], @"has_pending_question",
@@ -3602,6 +3972,7 @@ static NSButton *findConfirmButtonInView(NSView *v) {
     if ([action isEqualToString:@"set_composer"]) {
         NSString *txt = dictStr(args, @"text");
         [c->composerText setString:txt];
+        [c->composerText setSelectedRange:NSMakeRange([txt length], 0)];
         [c composerTextDidChange:txt];
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
     }
@@ -3637,6 +4008,10 @@ static NSButton *findConfirmButtonInView(NSView *v) {
     }
     if ([action isEqualToString:@"send"]) {
         [c sendOrStop:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"toggle_voice"]) {
+        [c dictatePrompt:nil];
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
     }
     if ([action isEqualToString:@"new_thread"]) {

@@ -231,6 +231,23 @@ class PrivacyUnitTests(unittest.TestCase):
         self.assertEqual(m_found[0].app_name, 'Firefox')
         self.assertEqual(m_found[0].stop_kind, 'marker')
 
+    def test_app_microphone_markers(self):
+        (self.apps / 'org.lumenstep.assistant.desktop').write_text(
+            '[Desktop Entry]\nName=Assistant (LumenStep)\nExec=start-assistant\nIcon=org.lumenstep.assistant\n',
+            encoding='utf-8')
+        probe = lambda: [(a.app_id, a.app_name, a.capability) for a in
+                         privacy.probe_runtime_mic_marker(self.root, resolver=self.resolver)]
+        self.assertEqual(probe(), [])
+        assistant = self.root / 'lumen-assistant-mic.json'
+        assistant.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
+        self.assertEqual(probe(), [('org.lumenstep.assistant', 'Assistant', privacy.CAP_MIC)])
+        (self.root / 'lumen-recorder-mic.json').write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
+        self.assertEqual([name for _, name, _ in probe()], ['Recorder', 'Assistant'])
+        # A marker left by a crash names a process that is gone, and a damaged one is ignored.
+        assistant.write_text(json.dumps({'pid': 2 ** 22 + 1}), encoding='utf-8')
+        (self.root / 'lumen-recorder-mic.json').write_text('{', encoding='utf-8')
+        self.assertEqual(probe(), [])
+
     def test_recent_linger_expiry_reactivation_and_labels(self):
         tracker = privacy.PrivacyTracker(linger_seconds=5.0)
         mic = privacy.PrivacyAccess('mic', 'org.mozilla.firefox', 'Browser')

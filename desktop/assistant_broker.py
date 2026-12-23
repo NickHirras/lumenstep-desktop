@@ -55,6 +55,7 @@ from assistant_drivers import (
     read_png_dimensions,
     resolve_lumen_mcp_command,
 )
+from assistant_mentions import MentionCatalog, VoicePrompt
 from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 
 
@@ -262,6 +263,20 @@ def _tagged(tag: str, body: str, **attrs: str) -> str:
     return f'<{tag}{head}>\n{body}\n</{tag}>'
 
 
+def _plain_mentions(prompt: str, attachments: list, quote: str = '"') -> str:
+    """Write each attached `@Name` as a quoted name. Agent CLIs read `@` as a file path of their own."""
+    names = {str(a.get('mention_ref') or '') for a in attachments if isinstance(a, dict)} - {''}
+    for name in sorted(names, key=len, reverse=True):
+        prompt = re.sub(rf'(?<!\S)@{re.escape(name)}(?!\w)', lambda _m, n=name: f'{quote}{n}{quote}', prompt)
+    return prompt
+
+
+def _only_mentions(prompt: str, attachments: list) -> bool:
+    """Whether the prompt is nothing but the names of its own attachments."""
+    marked = _plain_mentions(prompt, attachments, '\0')
+    return '\0' in marked and not re.sub(r'\0[^\0]*\0', '', marked).strip()
+
+
 def _clip_utf8(text: str, limit: int) -> str:
     return text.encode('utf-8')[:limit].decode('utf-8', errors='ignore')
 
@@ -415,6 +430,24 @@ def starter_prompts_for_thread(
                 'Summarize this document with page references',
                 'List the key dates, figures and action items',
                 'Draft a one-page brief in a new Editor note',
+            ]
+        if kind == 'file' and first.get('file_kind') == 'recording':
+            return [
+                'Summarize key takeaways and action items with [MM:SS] timestamps',
+                'Draft a structured meeting note in Editor',
+                'List the open questions and who raised them',
+            ]
+        if kind == 'file' and first.get('file_kind') == 'event':
+            return [
+                'Help me prepare for this event',
+                'Draft an agenda in a new Editor note',
+                'Draft a short message to the people attending',
+            ]
+        if kind == 'file' and first.get('file_kind') == 'window':
+            return [
+                'Summarize what this window shows',
+                'Explain any errors or problems here',
+                'Draft next steps in a new Editor note',
             ]
         if kind == 'file':
             return [
@@ -785,6 +818,12 @@ class AssistantBroker:
         self._question_waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._mcp_tokens: dict[str, str] = {}
         self._clients: set[socket.socket] = set()
+        self._send_lock = threading.Lock()  # one message at a time on each client socket
+        self.mentions = MentionCatalog(
+            home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal, desktop=desktop)
+        self.voice = VoicePrompt(
+            self.runtime_dir, personal=self.personal, desktop=desktop, on_main=self._run_on_desktop_main,
+            on_change=self._broadcast_state, on_text=self._append_voice_text, on_error=self._show_status)
         self._pool = ThreadPoolExecutor(max_workers=6)
         self._provider_cache: list[dict] | None = None
         self._last_note = ''
@@ -1321,23 +1360,27 @@ class AssistantBroker:
         self._save_threads_locked()
         return {'ok': True, 'thread_id': thread['id'], 'attachment': dict(att)}
 
-    def _stage_image(self, raw: bytes, name: str, thread_id: str | None) -> dict:
+    def _stage_image(self, raw: bytes, name: str, thread_id: str | None, **extra) -> dict:
         payload, kind, width, height = normalize_image(raw)
         title = f'{name} ({width}×{height})'
         att = {'kind': 'image', 'title': title, 'label': f'{title} · {kind}', 'format': kind,
-               'width': width, 'height': height, 'text': ''}
+               'width': width, 'height': height, 'text': '', **extra}
         with self._lock:
             return self._stage_locked(thread_id, att, payload, kind.lower())
 
-    def stage_file_attachment(self, path: str | Path, *, thread_id: str | None = None, open_ui: bool = False) -> dict:
-        """Stage a private copy of an image, PDF or text file. Nothing leaves the device before Send."""
+    def stage_file_attachment(self, path: str | Path, *, thread_id: str | None = None, open_ui: bool = False,
+                              **extra) -> dict:
+        """Stage a private copy of an image, PDF or text file. Nothing leaves the device before Send.
+
+        `extra` fields are kept with the attachment.
+        """
         if self.lock_path.exists():
             raise RuntimeError('Session is locked.')
         ext, raw = read_attachable_file(path, home=self.home_dir)
         name = _file_label(Path(path).name)
         try:
             if ext in IMAGE_EXTENSIONS:
-                result = self._stage_image(raw, name, thread_id)
+                result = self._stage_image(raw, name, thread_id, **extra)
             else:
                 if ext == 'pdf':
                     text, read, total = self._extract_pdf(raw)
@@ -1352,7 +1395,7 @@ class AssistantBroker:
                            'label': f'{name} · {count} line{"" if count == 1 else "s"}'}
                 with self._lock:
                     result = self._stage_locked(
-                        thread_id, {'kind': 'file', 'title': name, **att}, text.encode('utf-8'), 'txt')
+                        thread_id, {'kind': 'file', 'title': name, **att, **extra}, text.encode('utf-8'), 'txt')
         except UnicodeDecodeError as exc:
             raise ValueError(f'“{name}” is not UTF-8 text.') from exc
         except ValueError as exc:
@@ -1384,6 +1427,41 @@ class AssistantBroker:
         else:
             self._broadcast_state()
         return result
+
+    def stage_mention(self, mention_id: str, *, thread_id: str) -> dict:
+        """Stage the item picked from the `@` list. Nothing is sent."""
+        found = self.mentions.snapshot(mention_id)
+        extra = {'mention_id': mention_id, 'mention_ref': found['reference']}
+        if 'path' in found:
+            result = self.stage_file_attachment(found['path'], thread_id=thread_id, **extra)
+        else:
+            att = {'kind': 'file', 'file_kind': found['file_kind'], 'title': found['title'],
+                   'label': found['label'], **extra}
+            with self._lock:
+                result = self._stage_locked(thread_id, att, found['text'].encode('utf-8'), 'txt')
+        # Picking an item again refreshes it instead of attaching a second copy.
+        with self._lock:
+            thread = self._find_thread_locked(result['thread_id'])
+            for att in list(thread['attachments']) if thread else ():
+                if att.get('mention_id') == mention_id and att['id'] != result['attachment']['id']:
+                    self._unlink_staged_attachment_locked(att)
+                    thread['attachments'].remove(att)
+                    self._save_threads_locked()
+        return self._finish_staging(result, False)
+
+    def _append_voice_text(self, thread_id: str, text: str) -> None:
+        """Add a voice transcript to the end of the draft for review. Never sends it."""
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if t is None or self.lock_path.exists():
+                return
+            draft = str(t.get('draft_text') or '')
+            t['draft_text'] = draft + ('' if not draft or draft[-1].isspace() else ' ') + text
+            t['draft_revision'] = int(t.get('draft_revision') or 0) + 1
+            if not t.get('running'):
+                t['status'] = ''
+            self._save_threads_locked()
+        self._broadcast_state()
 
     def stage_files(self, paths: list[str], *, thread_id: str) -> None:
         """Stage each dropped or chosen file, then name any that could not be attached."""
@@ -2138,10 +2216,13 @@ class AssistantBroker:
                 elif att.get('text'):
                     label = str(att.get('title') or att.get('kind') or 'Context')
                     full_prompt_parts.append(f'<attached_context title="{label}">\n{att["text"]}\n</attached_context>')
-            if clean_prompt:
-                full_prompt_parts.append(clean_prompt)
+            if clean_prompt and not _only_mentions(clean_prompt, attachments):
+                full_prompt_parts.append(_plain_mentions(clean_prompt, attachments))
             elif image_paths:
                 full_prompt_parts.append('Inspect the attached image and help with what is shown.')
+            elif any(isinstance(a, dict) and a.get('file_kind') in ('window', 'event', 'recording')
+                     for a in attachments):
+                full_prompt_parts.append('Review the attached context and help with what it contains.')
             elif any(isinstance(a, dict) and a.get('kind') == 'file' for a in attachments):
                 full_prompt_parts.append('Review the attached file and help with what it contains.')
             full_prompt = '\n\n'.join(full_prompt_parts)
@@ -2158,7 +2239,7 @@ class AssistantBroker:
 
             if thread['title'] == 'New Thread':
                 if clean_prompt:
-                    first_line = clean_prompt.splitlines()[0].strip()
+                    first_line = _plain_mentions(clean_prompt, attachments, '').splitlines()[0].strip()
                     thread['title'] = (first_line[:38] + '…') if len(first_line) > 39 else first_line
                 elif attachments and isinstance(attachments[0], dict) and attachments[0].get('title'):
                     att_t = str(attachments[0]['title']).strip()
@@ -3292,6 +3373,8 @@ class AssistantBroker:
         return True
 
     def on_lock(self) -> None:
+        self.voice.cancel()
+        self.mentions.clear()
         with self._lock:
             for t in self.threads:
                 if t.get('mode') == 'full_access' and not self.config.full_access_default:
@@ -3334,7 +3417,14 @@ class AssistantBroker:
             'external_mcp_names': ext_names,
             'playbooks': self.playbooks.all(),
             'attachment_types': list(ATTACHMENT_EXTENSIONS),
+            'voice': self.voice.snapshot(),
         }
+
+    def _reply(self, conn: socket.socket | None, payload: dict) -> None:
+        """Answer the one client that asked."""
+        if conn is not None:
+            with self._send_lock:
+                conn.sendall((json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8'))
 
     def _broadcast_state(self, *, raise_window: bool = False) -> None:
         with self._lock:
@@ -3345,7 +3435,8 @@ class AssistantBroker:
         dead = []
         for c in clients:
             try:
-                c.sendall(raw)
+                with self._send_lock:
+                    c.sendall(raw)
             except OSError:
                 dead.append(c)
         if dead:
@@ -3420,7 +3511,8 @@ class AssistantBroker:
             self._clients.add(conn)
         try:
             init_raw = (json.dumps(self.ui_state_payload(), separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
-            conn.sendall(init_raw)
+            with self._send_lock:
+                conn.sendall(init_raw)
             buf = b''
             while not self._stopped:
                 chunk = conn.recv(16384)
@@ -3436,29 +3528,37 @@ class AssistantBroker:
                     except (UnicodeDecodeError, ValueError):
                         continue
                     if isinstance(msg, dict):
-                        self._dispatch_ui_op(msg)
+                        self._dispatch_ui_op(msg, conn)
         except OSError:
             pass
         finally:
             with self._lock:
                 self._clients.discard(conn)
+                unattended = not self._clients
             try:
                 conn.close()
             except OSError:
                 pass
+            if unattended:
+                self.voice.cancel()  # no window is left to show that the microphone is on
 
-    def _report_failure(self, thread_id: str, action) -> None:
+    def _show_status(self, thread_id: str, message: str) -> None:
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if t is not None:
+                t['status'] = message
+        self._broadcast_state()
+
+    def _report_failure(self, thread_id: str, action) -> bool:
         """Run one user command and show why it failed beside the composer."""
         try:
             action()
         except Exception as exc:
-            with self._lock:
-                t = self._find_thread_locked(thread_id)
-                if t is not None:
-                    t['status'] = str(exc)
-            self._broadcast_state()
+            self._show_status(thread_id, str(exc))
+            return False
+        return True
 
-    def _dispatch_ui_op(self, msg: dict) -> None:
+    def _dispatch_ui_op(self, msg: dict, conn: socket.socket | None = None) -> None:
         op = str(msg.get('op') or '')
         tid = str(msg.get('thread_id') or self.active_thread_id)
 
@@ -3488,6 +3588,8 @@ class AssistantBroker:
                 elif not any(t['id'] == self.active_thread_id for t in self.threads):
                     self.active_thread_id = self.threads[0]['id']
                 self._save_threads_locked()
+            if any(ct['id'] == self.voice.snapshot()['thread_id'] for ct in closing):
+                self.voice.cancel()
             self.activities.remove(tid)
             self._broadcast_state()
         elif op == 'set_provider':
@@ -3577,7 +3679,7 @@ class AssistantBroker:
                 t = self._find_thread_locked(tid)
                 if t is not None:
                     t['draft_text'] = str(msg.get('text') or '')
-                    if not t.get('running'):
+                    if not t.get('running') and not msg.get('keep_notice'):
                         t['status'] = ''  # the composer hides its notice on the next edit
                     self._save_threads_locked()
         elif op == 'attach_files':
@@ -3586,6 +3688,17 @@ class AssistantBroker:
             self._report_failure(tid, lambda: self.stage_files(paths, thread_id=tid))
         elif op == 'paste_image':
             self._report_failure(tid, lambda: self.stage_clipboard_image(thread_id=tid))
+        elif op == 'query_mentions':
+            self._reply(conn, {'op': 'mentions', 'request': msg.get('request'),
+                               'items': self.mentions.search(str(msg.get('query') or ''))})
+        elif op == 'pick_mention':
+            mention_id = str(msg.get('mention_id') or '')
+            ok = self._report_failure(tid, lambda: self.stage_mention(mention_id, thread_id=tid))
+            self._reply(conn, {'op': 'mention_staged', 'request': msg.get('request'), 'ok': ok})
+        elif op == 'voice_toggle':
+            self._report_failure(tid, lambda: self.voice.toggle(tid))
+        elif op == 'voice_cancel':
+            self.voice.cancel()
         elif op == 'expand_playbook':
             expanded = self.playbooks.expand(str(msg.get('text') or ''))
             with self._lock:
@@ -3663,6 +3776,7 @@ class AssistantBroker:
 
     def shutdown(self) -> None:
         self._stopped = True
+        self.voice.cancel()
         with self._lock:
             running_ids = list(self._turn_handles.keys())
         for tid in running_ids:

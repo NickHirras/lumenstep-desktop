@@ -237,7 +237,8 @@ class DesktopAppResolver:
                 if not parser.has_section('Desktop Entry'):
                     continue
                 sec = parser['Desktop Entry']
-                name = _sanitize_label(sec.get('Name', ''), '')
+                # Installed entries carry a suffix that the pill has no room or need for.
+                name = _sanitize_label(sec.get('Name', ''), '').removesuffix(' (LumenStep)')
                 if not name:
                     continue
                 icon = _sanitize_label(sec.get('Icon', ''), '', limit=128)
@@ -775,45 +776,49 @@ def probe_runtime_sharing_marker(
     )]
 
 
+# Microphone leases that apps publish in $LUMEN_RUN, with the identity to use when one is not stated.
+MIC_MARKERS = {
+    'lumen-recorder-mic.json': ('org.lumenstep.recorder', 'Recorder'),
+    'lumen-assistant-mic.json': ('org.lumenstep.assistant', 'Assistant'),
+}
+
+
 def probe_runtime_mic_marker(
     runtime_dir: str | Path | None,
     *,
     resolver: DesktopAppResolver,
 ) -> list[PrivacyAccess]:
-    """Read optional $LUMEN_RUN/lumen-recorder-mic.json microphone lease file."""
-    if not runtime_dir:
-        return []
-    path = Path(runtime_dir) / 'lumen-recorder-mic.json'
-    if not path.is_file():
-        return []
-    try:
-        parsed = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(parsed, dict):
-        return []
-    pid = _parse_int(parsed.get('pid'))
-    if pid is not None and pid > 0:
+    """Read the optional microphone lease files listed in MIC_MARKERS."""
+    accesses = []
+    for filename, (default_id, default_name) in MIC_MARKERS.items() if runtime_dir else ():
+        path = Path(runtime_dir) / filename
         try:
-            os.kill(pid, 0)
-        except OSError:
-            return []
-    app_id_hint = str(parsed.get('app_id') or 'org.lumenstep.recorder')
-    app_name_hint = str(parsed.get('app_name') or 'Recorder')
-    app_id, app_name, icon_name = resolver.resolve(
-        app_id=app_id_hint,
-        app_name=app_name_hint,
-        pid=pid,
-    )
-    return [PrivacyAccess(
-        capability=CAP_MIC,
-        app_id=app_id,
-        app_name=app_name,
-        icon_name=icon_name,
-        pid=pid,
-        stream_id=f'mic-lease:{path}',
-        controllable=False,
-    )]
+            parsed = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        pid = _parse_int(parsed.get('pid'))
+        if pid is not None and pid > 0:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                continue
+        app_id, app_name, icon_name = resolver.resolve(
+            app_id=str(parsed.get('app_id') or default_id),
+            app_name=str(parsed.get('app_name') or default_name),
+            pid=pid,
+        )
+        accesses.append(PrivacyAccess(
+            capability=CAP_MIC,
+            app_id=app_id,
+            app_name=app_name,
+            icon_name=icon_name,
+            pid=pid,
+            stream_id=f'mic-lease:{path}',
+            controllable=False,
+        ))
+    return accesses
 
 
 def probe_test_hook(
