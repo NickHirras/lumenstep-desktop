@@ -52,7 +52,7 @@ HELP = {
     'watch': ('TOPIC', 'Follow changes until Esc or Ctrl+C'),
     'events': ('[TOPIC]', 'Stream changed snapshots, one per line in JSON mode'),
     'assistant': ('[list|search TEXT|read ID|open ID]', 'Find or resume an Assistant conversation'),
-    'widgets': ('[list|show ID|enable|disable|peek|browse|create [PROMPT]|validate PATH|import PATH|scene ID SCENE|remove ID|undo]',
+    'widgets': ('[list|show ID|enable|disable|peek|browse|create [PROMPT]|validate PATH|import PATH|move ID DISPLAY|scene ID SCENE|remove ID|undo]',
                 'Inspect, create and arrange Desktop Widgets'),
     'chat': ('[new|ID]', 'Chat in a shared Assistant thread'),
     'chats': ('[SEARCH]', 'Search and organize conversations'),
@@ -307,10 +307,12 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if not args:
         return CHOICES.get(cmd, ())
     if cmd == 'widgets':
-        if args in (['show'], ['remove'], ['scene']):
+        if args in (['show'], ['remove'], ['scene'], ['move']):
             return {w['id']: ('', w['name']) for w in fetch(['widgets', 'list'])['widgets']}
         if len(args) == 2 and args[0] == 'scene':
             return ['all', *fetch(['scene'])['scenes']]
+        if len(args) == 2 and args[0] == 'move':
+            return {d['output']: ('', d['label']) for d in fetch(['widgets', 'list'])['displays']}
         if args in (['validate'], ['import']):
             return console_widgets.paths(archives=args == ['import'])
         return ()
@@ -394,6 +396,7 @@ def usage(args):
                           'or a .lumenwidget bundle. An invalid widget returns 1. Add --json for scripts.',
                           'import PATH opens a preview in Studio. Nothing is added or granted until you approve it.',
                           'disable hides every widget and keeps the layout. on and off also work.',
+                          'move ID DISPLAY takes a connector such as DP-1 or part of a display name.',
                           'scene ID all shows a widget in every scene again.'])
         if cmd == 'capture':
             lines.append('See lumen-capture COMMAND --help for capture options.')

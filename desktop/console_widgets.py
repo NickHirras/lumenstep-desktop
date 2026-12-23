@@ -7,11 +7,11 @@ import shlex
 
 ARCHIVE = '.lumenwidget'
 SUBCOMMANDS = ('list', 'show', 'enable', 'disable', 'peek', 'browse', 'create', 'validate',
-               'import', 'scene', 'remove', 'undo')
+               'import', 'move', 'scene', 'remove', 'undo')
 # On and off are accepted as aliases. Keep one spelling in completion and help.
 VISIBILITY = {'enable': True, 'on': True, 'disable': False, 'off': False}
 USAGE = ('Use widgets list, show ID, enable, disable, peek, browse, create [PROMPT], validate PATH, '
-         'import PATH, scene ID SCENE|all, remove ID or undo.')
+         'import PATH, move ID DISPLAY, scene ID SCENE|all, remove ID or undo.')
 MOMENTS = {'always': 'always', 'external_display': 'with an external display',
            'continuity_paired': 'with a paired device'}
 UNDO = ('/widgets undo', 'Restore the widget')
@@ -242,7 +242,9 @@ def _list(broker):
     if snap.get('can_undo_remove'):
         actions.append(UNDO)
     actions.append(('/widgets browse', 'Browse widgets'))
-    return dict(enabled=enabled, quick_peek=peek, active_scene=scene, widgets=rows, lines=lines, actions=actions)
+    displays = [dict(output=out['name'], label=out['label']) for out in snap['outputs'] if out['name']]
+    return dict(enabled=enabled, quick_peek=peek, active_scene=scene, widgets=rows, displays=displays,
+                lines=lines, actions=actions)
 
 
 def _show(broker, wid):
@@ -266,6 +268,9 @@ def _show(broker, wid):
     actions = [('/widgets scene ' + target, 'Choose a scene')]
     if row['scene'] != 'all':
         actions.append((f'/widgets scene {target} all', 'Show in every scene'))
+    if len(snap['outputs']) > 1:
+        actions += [(f'/widgets move {target} {shlex.quote(out["name"])}', 'Move to ' + out['label'])
+                    for out in snap['outputs'] if row['parked'] or out['name'] != row['output']]
     actions += [('/widgets peek', 'Toggle Quick Peek'), ('/widgets remove ' + target, 'Remove ' + row['name'])]
     return dict(widget=dict(row, settings=settings), lines=lines, actions=actions)
 
@@ -313,6 +318,32 @@ def _import(broker, path):
                 validation=dict(valid=validation['valid'], elapsed_ms=validation['elapsed_ms'], **_checks(validation)),
                 lines=[f'Previewing {draft["name"]} in Studio · nothing granted yet',
                        f'If you add it · {origin["reads"]} {origin["network"]}'])
+
+
+def _match_display(displays, text):
+    """Find a display by connector or label, or by any unambiguous part of either."""
+    wanted = text.casefold()
+    named = [(out, (out['name'].casefold(), out['label'].casefold())) for out in displays if out['name']]
+    found = ([out for out, names in named if wanted in names]
+             or [out for out, names in named if any(wanted in name for name in names)])
+    if wanted and len(found) == 1:
+        return found[0]
+    choices = ', '.join(f'{out["name"]} ({out["label"]})' for out in found or (out for out, _ in named))
+    problem = 'More than one display matches' if wanted and found else 'No connected display matches'
+    raise ValueError(f'{problem} “{text}”. Choose one of: {choices or "none connected"}.')
+
+
+def _move(broker, wid, target):
+    row, snap = _find(broker, wid)
+    out = _match_display(snap['outputs'], target)
+    already = not row['parked'] and row['output'] == out['name']
+    result = _ok(broker.set_widget_output(wid, out['name']), 'Could not move the widget.')
+    place = _position(_row(_find(broker, wid)[0], snap))
+    actions = [('/widgets show ' + shlex.quote(wid), 'Inspect ' + row['name'])]
+    if not already and not row['parked']:
+        actions.insert(0, (f'/widgets move {shlex.quote(wid)} {shlex.quote(row["output"])}', 'Move it back'))
+    return dict(id=wid, output=result['output'], display=out['label'], x=result['x'], y=result['y'],
+                lines=[f'{row["name"]} {"is already on" if already else "→"} {place}'], actions=actions)
 
 
 def _bind_scene(broker, wid, target):
@@ -369,6 +400,8 @@ def handle(desktop, args):
             return _create(broker, ' '.join(words).strip())
         case ['import', path]:
             return _import(broker, path)
+        case ['move', wid, *words] if words:
+            return _move(broker, wid, ' '.join(words).strip())
         case ['scene', wid, target]:
             return _bind_scene(broker, wid, target)
         case ['remove', wid]:

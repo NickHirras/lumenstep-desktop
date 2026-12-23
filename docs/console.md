@@ -286,6 +286,7 @@ Type `/widgets` to see each placed widget with its ID, size, display, position, 
 | `/widgets create Countdown to Mom's birthday` | Draft a widget and open it in Studio for review. Leave out the description to start in Studio |
 | `/widgets validate PATH` | Check a widget’s fields, contrast and all 12 layout cells |
 | `/widgets import PATH` | Preview a `.lumenwidget` bundle or widget folder in Studio. Nothing is placed or granted until you add it |
+| `/widgets move ID DISPLAY` | Move a widget to another display, by connector such as `DP-9` or part of its name. Press **Tab** to list the displays |
 | `/widgets scene ID Writing` | Show a widget only while the Writing scene is active. Use `all` for every scene |
 | `/widgets remove ID` and `/widgets undo` | Remove a widget at once, or restore the last one removed with its display, scene and state |
 
@@ -367,7 +368,7 @@ The last command prints an initial snapshot and changed snapshots until Ctrl+C. 
 | Use existing controls | `lumen audio volume 35`, `lumen audio input mute`, `lumen power awake 2h`, `lumen network open`, `lumen displays open` |
 | Check activity and privacy | `lumen jobs`, `lumen jobs show ID`, `lumen privacy`, `lumen notifications open` |
 | Capture or inspect | `lumen capture screenshot --window Editor`, `lumen capture inspect --window active` |
-| Manage [desktop widgets](#manage-desktop-widgets) | `lumen widgets --json`, `lumen widgets disable`, `lumen widgets import Clock.lumenwidget`, `lumen widgets scene ID Writing` |
+| Manage [desktop widgets](#manage-desktop-widgets) | `lumen widgets --json`, `lumen widgets disable`, `lumen widgets import Clock.lumenwidget`, `lumen widgets move ID DP-9`, `lumen widgets scene ID Writing` |
 | Post a silent history entry | `make build && lumen notify "Build complete"` |
 | Open a private text file in Editor | `git diff \| lumen open --stdin --app Editor` |
 | Investigate a failed login | `lumen doctor session`, `lumen recover`, `lumen logs --find supervisor`, `lumen packages` |

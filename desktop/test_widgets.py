@@ -1580,6 +1580,67 @@ def load(ctx):
         self.assertEqual(pinned['output'], 'DP-1')
         self.assertNotEqual((dropped['x'], dropped['y']), (pinned['x'], pinned['y']))
 
+    def test_35b_new_widgets_go_to_the_display_in_use(self) -> None:
+        # The second monitor sits to the left of the primary laptop panel.
+        laptop = {**self.LAPTOP, 'width': 1536, 'height': 960, 'x': 1920}
+        desk = {**self.DESK, 'name': 'DP-9', 'label': 'LEN P24q-20', 'width': 1920, 'height': 1080, 'x': 0}
+        editor = {'id': 1, 'app_id': 'LumenEditor', 'output': 'eDP-1', 'focused': False}
+        studio = {'id': 2, 'app_id': 'LumenWidgets', 'output': 'DP-9', 'focused': False}
+        switcher = SimpleNamespace(live_windows=[])
+        broker = self._bay_broker(laptop, desk, desktop=SimpleNamespace(switcher=switcher))
+        template = next(c['template_id'] for c in widgets.builtin_catalog())
+
+        def placed(**msg):
+            before = set(broker._placed)
+            broker._handle_client_op({'op': 'place_template', 'template_id': template, **msg})
+            wid, = set(broker._placed) - before
+            return broker._placed[wid].output
+
+        self.assertEqual(placed(), 'eDP-1')  # nothing focused: the primary display
+        switcher.live_windows = [editor, studio]
+        self.assertEqual(placed(), 'DP-9')  # no focus: the display showing the studio
+        editor['focused'] = True
+        self.assertEqual((placed(), broker.snapshot_for_ui()['placement_output']), ('eDP-1', 'eDP-1'))
+        editor['output'] = 'DP-9'
+        self.assertEqual((placed(), broker.snapshot_for_ui()['placement_output']), ('DP-9', 'DP-9'))
+        self.assertEqual(placed(output='eDP-1'), 'eDP-1')
+        self.assertEqual(placed(output='HDMI-A-9'), 'DP-9')
+        pinned = broker._handle_client_op({'op': 'pin_object', 'kind': 'note', 'title': 'A', 'text': 'B'})
+        self.assertEqual((pinned['output'], pinned['display_id']), ('DP-9', 'edid-desk'))
+        editor['output'] = 'HDMI-A-9'  # a window on an unknown display says nothing
+        self.assertEqual(broker._preferred_placement_output(), 'DP-9')
+
+        def commit(**msg):
+            broker._handle_client_op({'op': 'draft_commit', **msg})
+            return list(broker._placed.values())[-1]
+
+        broker.load_into_studio_draft(next(c['bundle'] for c in widgets.builtin_catalog()), None)
+        editor['output'] = 'eDP-1'
+        self.assertEqual(commit().output, 'eDP-1')
+        new = commit(output='DP-9')
+        self.assertEqual((new.output, new.display_id), ('DP-9', 'edid-desk'))
+        # An edit stays in its cell, whichever display has focus, unless one is named.
+        cell = (new.x, new.y)
+        broker.show_studio(edit_widget_id=new.widget_id)
+        broker._handle_client_op({'op': 'draft_commit'})
+        edited = broker._placed[new.widget_id]
+        self.assertEqual((edited.output, edited.x, edited.y), ('DP-9', *cell))
+        broker.show_studio(edit_widget_id=new.widget_id)
+        broker._handle_client_op({'op': 'draft_commit', 'output': 'eDP-1'})
+        self.assertEqual(broker._placed[new.widget_id].output, 'eDP-1')
+
+        # The studio is told when its window reaches another display, and only then.
+        switcher.live_windows = [{**studio, 'focused': True}]
+        with patch.object(broker, '_broadcast') as sent:
+            broker._on_compositor_windows_changed(switcher.live_windows)
+            broker._on_compositor_windows_changed(switcher.live_windows)
+            self.assertEqual([c.args[0]['placement_output'] for c in sent.call_args_list][-1:], ['DP-9'])
+            count = sent.call_count
+            switcher.live_windows[0]['output'] = 'eDP-1'
+            broker._on_compositor_windows_changed(switcher.live_windows)
+            self.assertEqual(sent.call_args.args[0]['placement_output'], 'eDP-1')
+            self.assertEqual(sent.call_count, count + 1)
+
     def test_36_registry_upgrade_and_headless_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2135,7 +2196,7 @@ def _collect_atspi_buttons(node, out: list) -> None:
     try:
         role = node.get_role_name()
         name = node.get_name() or ''
-        if 'button' in (role or '').lower() and name:
+        if any(kind in (role or '').lower() for kind in ('button', 'combo')) and name:
             out.append((name, node))
         for i in range(node.get_child_count()):
             _collect_atspi_buttons(node.get_child_at_index(i), out)
@@ -2424,6 +2485,186 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             shell_proc.kill()
 
 
+def run_display_integration(shots_dir: Path) -> None:
+    """Drag cards between two displays with a held pointer, then place and move them from the studio."""
+    out_dir = Path(os.environ['LUMEN_OUT'])
+    sock_path = Path(os.environ['LUMEN_RUN']) / 'lumen-widgets.sock'
+    left, right = 'HEADLESS-1', 'HEADLESS-2'  # 1920 x 1080 at 0,0 and 1536 x 960 at 1920,0
+    origin = {left: 0, right: 1920}
+    shell_proc = subprocess.Popen(['/usr/bin/python3', '-Bu', '/desktop/shell.py'],
+                                  stdout=open(out_dir / 'shell.log', 'w', encoding='utf-8'), stderr=subprocess.STDOUT)
+    pointer = subprocess.Popen(['/usr/bin/python3', '-B', '/desktop/pointer.py'], stdin=subprocess.PIPE, text=True)
+
+    def send(command: str) -> None:
+        print(command, file=pointer.stdin, flush=True)
+
+    def move(x: float, y: float) -> tuple[float, float]:
+        """pointer.py spreads a 1600 x 1000 range over the whole 3456 x 1080 layout. Returns the exact point."""
+        px, py = round(x * 1600 / 3456), round(y * 1000 / 1080)
+        send(f'{px} {py}')
+        return px * 3456 / 1600, py * 1080 / 1000
+
+    def click(x: float, y: float) -> None:
+        move(x, y)
+        time.sleep(0.15)
+        send('down')
+        time.sleep(0.06)
+        send('up')
+        time.sleep(0.5)
+
+    def widget(wid: str) -> dict:
+        return next(w for w in _widget_rpc(sock_path)['widgets'] if w['widget_id'] == wid)
+
+    def pixels(x: float, y: float, w: int, h: int) -> bytes:
+        return subprocess.run(['grim', '-t', 'ppm', '-g', f'{int(x)},{int(y)} {w}x{h}', '-'],
+                              capture_output=True, check=True).stdout
+
+    def changed(before: bytes, after: bytes) -> float:
+        return sum(a != b for a, b in zip(before, after)) / len(before)
+
+    def drag(wid: str, points: list[tuple[float, float]], *, pace: float = 0.02, held=None) -> None:
+        """Hold the card, visit each global point, and check that it lands in the cell under the pointer."""
+        row = widget(wid)
+        start = move(origin[row['output']] + row['x'] + 60, row['y'] + 120)
+        time.sleep(0.25)
+        send('down')
+        time.sleep(0.1)
+        grab = (start[0] - origin[row['output']] - row['x'], start[1] - row['y'])
+        at = start
+        for target in points:
+            for step in range(1, 25):
+                here = move(at[0] + (target[0] - at[0]) * step / 24, at[1] + (target[1] - at[1]) * step / 24)
+                time.sleep(pace)
+            at = target
+        time.sleep(0.4)
+        if held:
+            held()
+        send('up')
+        output = left if here[0] < 1920 else right
+        width, height = (1920, 1080) if output == left else (1536, 960)
+        gap = widgets.GRID_GAP
+        top = widgets.PANEL_RESERVATION + gap
+        cols = (width - row['width'] - 2 * gap) // gap
+        rows = (height - widgets.DOCK_RESERVATION - row['height'] - gap - top) // gap
+        want = (min(gap + cols * gap, max(gap, here[0] - origin[output] - grab[0])),
+                min(top + rows * gap, max(top, here[1] - grab[1])))
+
+        def landed() -> bool:
+            now = widget(wid)
+            on_grid = (now['x'] - gap) % gap == 0 and (now['y'] - top) % gap == 0
+            # Within half a cell, plus a unit for rounding when the pointer is between two cells.
+            return (now['output'] == output and on_grid
+                    and abs(now['x'] - want[0]) <= gap / 2 + 1 and abs(now['y'] - want[1]) <= gap / 2 + 1)
+
+        try:
+            _wait_until(landed, timeout=3.0)
+        except AssertionError:
+            now = widget(wid)
+            raise AssertionError(f'Expected {output} near {want}, got {now["output"]} {(now["x"], now["y"])}') from None
+        time.sleep(0.4)
+
+    try:
+        _wait_until(lambda: (out_dir / 'ready').exists() and sock_path.exists(), timeout=20.0)
+        _wait_until(lambda: subprocess.run(['wlrctl', 'toplevel', 'find', 'app_id:LumenEditor'],
+                                           capture_output=True, check=False).returncode == 0, timeout=12.0)
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:LumenEditor'], check=True)
+        outputs = _wait_until(lambda: (lambda o: o if len(o) == 2 and o[1]['x'] else None)(
+            _widget_rpc(sock_path)['outputs']), timeout=8.0)
+        assert [(o['name'], o['x'], o['width']) for o in outputs] == [(left, 0, 1920), (right, 1920, 1536)], outputs
+
+        _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'someones-sky', 'output': right})
+        wid = _widget_rpc(sock_path)['widgets'][0]['widget_id']
+        row = widget(wid)
+        assert row['output'] == right, row
+        _widget_rpc(sock_path, {'op': 'widget_move', 'widget_id': wid, 'output': right, 'x': 408, 'y': 252})
+        _wait_until(lambda: len(_pgrep_widgets()) == 1, timeout=10.0)
+        time.sleep(1.5)
+        _grim(shots_dir / 'widgets-displays-before.png')
+        host = _pgrep_widgets()
+
+        # Leftwards across the shared edge. While held, the card itself is on the other display.
+        target = (900.0, 500.0)
+        area = (target[0] - 40, target[1] - 100, 120, 120)
+        empty = pixels(*area)
+
+        def held() -> None:
+            _grim(shots_dir / 'widgets-displays-dragging.png')
+            assert widget(wid)['output'] == right, 'The move was committed before the release'
+            assert changed(empty, pixels(*area)) > 0.5, 'No card under the pointer on the other display'
+
+        drag(wid, [(1950, 420), target], held=held)
+        _grim(shots_dir / 'widgets-displays-dropped.png')
+        assert widget(wid)['output'] == left
+        row = widget(wid)
+        assert changed(pixels(1920 + 408, 252, 168, 168), pixels(row['x'], row['y'], 168, 168)) > 0.1
+        # Back over the edge and home again in one hold, then through the gap below the shorter display.
+        drag(wid, [(2300, 300), (700, 600)])
+        assert widget(wid)['output'] == left
+        drag(wid, [(1900, 1040), (2400, 1040), (2500, 700)])
+        assert widget(wid)['output'] == right
+        # Motion queued faster than the card can follow must not overshoot, on one display or across two.
+        for points in ([(2900, 400)], [(2200, 500), (3000, 300)], [(400, 400)], [(1500, 800), (300, 300)], [(3000, 500)]):
+            drag(wid, points, pace=0.0)
+        # The far corner stays inside the panel, dock and edges.
+        drag(wid, [(3455, 1079)])
+        assert _pgrep_widgets() == host, 'The widget host restarted during a drag'
+
+        # A new widget goes where the studio is, or where its display list says.
+        _widget_rpc(sock_path, {'op': 'studio_open', 'mode': 'browse'})
+        _wait_until(lambda: subprocess.run(['wlrctl', 'toplevel', 'find', 'app_id:LumenWidgets'],
+                                           capture_output=True, check=False).returncode == 0, timeout=10.0)
+        time.sleep(1.0)
+        _grim(shots_dir / 'widgets-displays-studio.png')
+        (out_dir / 'studio.json').write_text(json.dumps(_widget_rpc(sock_path)['placement_output']))
+        app = _wait_until(_find_atspi_widgets_app, timeout=8.0)
+
+        def button(match: str):
+            found: list = []
+            _collect_atspi_buttons(app, found)
+            node = next((node for name, node in found if match in name), None)
+            assert node is not None, f'{match!r} not in {[name for name, _ in found]}'
+            return node
+
+        home = _widget_rpc(sock_path)['placement_output']
+        other = right if home == left else left
+        before = {w['widget_id'] for w in _widget_rpc(sock_path)['widgets']}
+
+        def added() -> dict:
+            new = _wait_until(lambda: [w for w in _widget_rpc(sock_path)['widgets'] if w['widget_id'] not in before], timeout=4.0)
+            before.update(w['widget_id'] for w in new)
+            return new[0]
+
+        assert button('Add ').get_action_iface().do_action(0)
+        assert added()['output'] == home
+        node = button('Place new widgets on')
+        assert node.get_action_iface().do_action(0)
+        time.sleep(0.4)
+        _grim(shots_dir / 'widgets-displays-choice.png')
+        # The list opens on the current display. Both directions are safe: it does not wrap.
+        subprocess.run(['wtype', '-s', '300', '-k', 'Down' if other == right else 'Up', '-s', '100', '-k', 'Return'], check=True)
+        time.sleep(0.5)
+        assert button('Add ').get_action_iface().do_action(0)
+        assert added()['output'] == other
+
+        _widget_rpc(sock_path, {'op': 'studio_mode', 'mode': 'installed'})
+        time.sleep(0.6)
+        _grim(shots_dir / 'widgets-displays-installed.png')
+        first = _widget_rpc(sock_path)['widgets'][0]
+        assert button(f'Move {first["name"]} to').get_action_iface().do_action(0)
+        _wait_until(lambda: widget(first['widget_id'])['output'] != first['output'], timeout=4.0)
+        _widget_rpc(sock_path, {'op': 'studio_mode', 'mode': 'create'})
+        time.sleep(0.6)
+        _grim(shots_dir / 'widgets-displays-create.png')
+    finally:
+        pointer.stdin.close()
+        pointer.wait(5)
+        shell_proc.terminate()
+        try:
+            shell_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            shell_proc.kill()
+
+
 if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
     if mode == 'unit':
@@ -2436,5 +2677,7 @@ if __name__ == '__main__':
         ui = sys.argv[2] if len(sys.argv) > 2 else 'appkit'
         sdir = Path(sys.argv[3]) if len(sys.argv) > 3 else Path('/tmp')
         run_wayland_integration(ui, sdir)
+    elif mode == 'displays':
+        run_display_integration(Path(sys.argv[2]))
     else:
         raise SystemExit(f'Unknown test mode: {mode}')

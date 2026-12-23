@@ -3798,6 +3798,7 @@ class WidgetBroker:
         self._outputs_serial = 0
         self._outputs_timer_id = 0
         self._host_outputs: list[str] = []
+        self._shown_placement = ''  # placement display in the last published state
         self._display_signals: list[tuple[Any, int]] = []
 
         self._load_persisted()
@@ -4099,13 +4100,22 @@ class WidgetBroker:
         if set(self._host_outputs) != {out['name'] for out in self._outputs}:
             self.refresh_outputs()
 
+    def _window_output(self, matches: Callable[[dict[str, Any]], Any]) -> str:
+        """The connected display showing the first matching window, or an empty string."""
+        names = {out['name'] for out in self._outputs}
+        switcher = getattr(self.desktop, 'switcher', None)
+        return next((str(win['output']) for win in getattr(switcher, 'live_windows', ()) or ()
+                     if win.get('output') in names and matches(win)), '')
+
     def _studio_output(self) -> str:
         """The connector showing the Widgets studio, or the primary display."""
-        switcher = getattr(self.desktop, 'switcher', None)
-        for win in getattr(switcher, 'live_windows', ()) or ():
-            if win.get('app_id') == 'LumenWidgets' and any(out['name'] == win.get('output') for out in self._outputs):
-                return str(win['output'])
-        return self._outputs[0]['name']
+        return self._window_output(lambda win: win.get('app_id') == 'LumenWidgets') or self._outputs[0]['name']
+
+    def _preferred_placement_output(self, explicit_output: str = '') -> str:
+        """Where a new widget goes: the requested display, the focused window's, the studio's, then the primary."""
+        if any(out['name'] == explicit_output for out in self._outputs):
+            return explicit_output
+        return self._window_output(lambda win: win.get('focused')) or self._studio_output()
 
     def set_widget_output(self, widget_id: str, output: str = '') -> dict[str, Any]:
         """Move a widget to the next free cell on another display, or bring a parked one back."""
@@ -4488,6 +4498,10 @@ class WidgetBroker:
         occ_changed = self.compute_occlusion()
         if occ_changed:
             self._schedule_next_minute_tick()
+        # The studio shows where a new widget will go, so it follows the window to another display.
+        with self._lock:
+            moved = self._studio_open and self._preferred_placement_output() != self._shown_placement
+        if occ_changed or moved:
             self.publish_state()
 
     def _on_session_geometry_snapshot(self, session_wins: list[dict[str, Any]] | None) -> None:
@@ -5446,8 +5460,8 @@ class WidgetBroker:
         settings: dict[str, Any] | None = None,
         restored: PlacedWidget | None = None,
     ) -> dict[str, Any]:
-        """Place or update a widget. An unknown `output` falls back to the primary display, but a
-        `display_id` whose monitor is disconnected keeps the widget parked in that bay. `restored` is a
+        """Place or update a widget. A new one without a connected `output` goes to the display in use, but
+        a `display_id` whose monitor is disconnected keeps the widget parked in that bay. `restored` is a
         removed widget whose saved state, scene and moment win over the defaults in its bundle.
         """
         if self.is_locked():
@@ -5465,6 +5479,8 @@ class WidgetBroker:
             saved_bay = bool(display_id)
             if existing is not None and not output and not display_id:
                 output, display_id, saved_bay = existing.output, existing.display_id, True
+            elif self._outputs_known and not display_id:
+                output = self._preferred_placement_output(output)
             home = self._live_output(output, display_id)
             parked = home is None and self._outputs_known and saved_bay
             home = home or self._outputs[0]
@@ -6643,6 +6659,7 @@ class WidgetBroker:
                     for item in builtin_catalog()
                 ],
                 'outputs': self.list_active_outputs(),
+                'placement_output': self._preferred_placement_output(),
                 'widgets': widgets_payload,
                 'draft': draft_payload,
                 'can_undo_remove': len(self._removed_undo) > 0,
@@ -6783,7 +6800,7 @@ class WidgetBroker:
                 if bool(msg.get('customize_first')):
                     self.load_into_studio_draft(item['bundle'], None, note=item['prompt_card'], stamp='Curated Template')
                 else:
-                    self.install_widget(item['bundle'])
+                    self.install_widget(item['bundle'], output=str(msg.get('output') or ''))
         elif op == 'draft_prompt':
             self.generate_studio_draft(
                 str(msg.get('prompt') or ''),
@@ -6821,8 +6838,12 @@ class WidgetBroker:
                 src = self._draft_source_py
                 edit_id = self._draft_editing_id
                 sz = self._draft_size
-            res = self.install_widget(bnd, source_py=src, widget_id=edit_id or None, size=sz)
+            output = str(msg.get('output') or '')
+            res = self.install_widget(bnd, source_py=src, widget_id=edit_id or None, size=sz,
+                                      output='' if edit_id else output)
             if res.get('ok'):
+                if edit_id and output:  # An edit keeps its cell unless it changes displays.
+                    self.set_widget_output(edit_id, output)
                 with self._lock:
                     self._draft_editing_id = ''
                     self._studio_mode = 'installed'
@@ -6980,6 +7001,7 @@ class WidgetBroker:
                                          or self._wallpaper_drop_active):
                 self._surface_commit_serial += 1
             snap = self.snapshot_for_ui(raise_studio=raise_studio)
+            self._shown_placement = snap['placement_output']
         self._broadcast(snap)
 
     def sync_appearance(self) -> None:

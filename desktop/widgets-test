@@ -16,11 +16,13 @@
 #              `SIGKILL` shell survival, 10-second 0-wakeup occlusion & lock freeze,
 #              `Super+W` Quick Peek `OVERLAY` promotion + live AT-SPI action dispatch,
 #              and Light / Dark / 2x high-craft captures.
+#   - Suite 4: The same session with two displays: cards dragged across the shared
+#              edge with a held pointer, and placement from the studio.
 set -euo pipefail
 
 if [[ ${1:-} == session ]]; then
     exec </dev/null
-    shell_ui=appkit
+    suite=$2
     out=/out
     cleanup() {
         /opt/lumen/labwc-native --exit 2>/dev/null || true
@@ -34,8 +36,15 @@ if [[ ${1:-} == session ]]; then
     export NO_AT_BRIDGE=0 GTK_A11Y=atspi
     mkdir -p "$HOME/.local/share/applications" "$HOME/GNUstep/Library" "$HOME/Documents" "$LUMEN_TRASH"
     /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
-    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
-    python3 -Bu /desktop/test_widgets.py wayland "$shell_ui" /shots | tee "$out/widgets.log"
+    if [[ $suite == displays ]]; then
+        # A 1536 x 960 laptop panel to the right of a 1920 x 1080 monitor.
+        wlr-randr --output HEADLESS-1 --custom-mode 1920x1080 --pos 0,0 \
+            --output HEADLESS-2 --custom-mode 1536x960 --pos 1920,0
+        python3 -Bu /desktop/test_widgets.py displays /shots | tee "$out/widgets.log"
+    else
+        wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+        python3 -Bu /desktop/test_widgets.py wayland "$suite" /shots | tee "$out/widgets.log"
+    fi
     touch "$out/passed"
     exit 0
 fi
@@ -84,18 +93,19 @@ podman run --rm --init --network=none --cpus=4 \
         cp -r build/editor/LumenEditor.app /out/
     '
 
-shell_ui=appkit
-out=$root_out/native-${shell_ui}
+run_session() {
+suite=$1
+out=$root_out/native-$suite
 mkdir -p "$out"
-echo "=== Suite 3: Headless Wayland Desktop Widgets Integration ($shell_ui) ==="
-podman run --rm --init --network=none --cpus=4 \
+echo "=== Headless Wayland Desktop Widgets Integration ($suite, $2 display(s)) ==="
+podman run --rm --init --network=none --cpus=3 \
     --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     --security-opt mask=/usr/bin/Xwayland \
     -e HOME=/home/lumen \
     -e XDG_RUNTIME_DIR=/tmp/runtime \
     -e WLR_RENDERER=pixman \
     -e WLR_BACKENDS=headless \
-    -e WLR_HEADLESS_OUTPUTS=1 \
+    -e WLR_HEADLESS_OUTPUTS="$2" \
     -e LUMEN_SESSION=1 \
     -e NO_AT_BRIDGE=0 \
     -e GTK_A11Y=atspi \
@@ -124,10 +134,19 @@ podman run --rm --init --network=none --cpus=4 \
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
         LD_LIBRARY_PATH=/opt/lumen timeout 240 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
-            -S "bash /desktop/widgets-test session '"$shell_ui"'" 2>/out/labwc.log
+            -S "bash /desktop/widgets-test session '"$suite"'" 2>/out/labwc.log
     '
 test -f "$out/passed" || { tail -60 "$out/labwc.log"; exit 1; }
-echo "=== Wayland Desktop Widgets ($shell_ui) PASSED ==="
+echo "=== Wayland Desktop Widgets ($suite) PASSED ==="
+}
+# Each session has its own container and compositor, so they can share the wait.
+run_session appkit 1 >"$root_out/appkit.log" 2>&1 & appkit=$!
+run_session displays 2 >"$root_out/displays.log" 2>&1 & displays=$!
+result=0
+wait "$appkit" || result=1
+wait "$displays" || result=1
+cat "$root_out/appkit.log" "$root_out/displays.log"
+((result == 0)) || exit 1
 
 ls -lh "$root_out"/*.png
 echo "=== desktop/widgets-test ALL SUITES PASSED ==="

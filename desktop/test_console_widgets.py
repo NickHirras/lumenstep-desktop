@@ -274,6 +274,41 @@ class Live(Fixture):
         self.place(output='DP-2')
         self.assertIn('U2723QE (DP-2) (', '\n'.join(self.call()['lines']))
 
+    def test_move_to_a_display_by_connector_or_label(self):
+        laptop = dict(name='eDP-1', display_id='edid-laptop', label='Built-in Display', width=1536, height=960,
+                      x=1920, primary=True)
+        desk = dict(name='DP-9', display_id='edid-desk', label='LEN P24q-20', width=1920, height=1080)
+        self.broker.set_mock_outputs([laptop, desk])
+        wid = self.place()
+        self.assertEqual(self.rows()[0]['output'], 'eDP-1')
+        self.assertIn(f'/widgets move {wid} DP-9', [a[0] for a in self.call('show', wid)['actions']])
+        for target, output in (('DP-9', 'DP-9'), ('built-in', 'eDP-1'), ('LEN P24q-20', 'DP-9'),
+                               ('edp-1', 'eDP-1'), ('p24Q', 'DP-9')):
+            with self.subTest(target=target):
+                data = self.call('move', wid, target)
+                self.assertEqual((data['output'], self.rows()[0]['output']), (output, output))
+                self.assertIn('→', data['lines'][0])
+        self.assertEqual(self.call('move', wid, 'LEN', 'P24q-20')['output'], 'DP-9')  # unquoted
+        again = self.call('move', wid, 'DP-9')
+        self.assertIn('already on LEN P24q-20 [DP-9]', again['lines'][0])
+        self.assertNotIn('Move it back', [a[1] for a in again['actions']])
+        with self.assertRaisesRegex(ValueError, 'No connected display.*eDP-1 .Built-in Display., DP-9 .LEN P24q-20.'):
+            self.call('move', wid, 'HDMI-A-1')
+        with self.assertRaisesRegex(ValueError, 'More than one'):
+            self.call('move', wid, 'DP')
+        with self.assertRaisesRegex(ValueError, 'No widget'):
+            self.call('move', 'w-missing', 'DP-9')
+        for args in (['move'], ['move', wid]):
+            with self.assertRaisesRegex(ValueError, 'Use widgets'):
+                self.call(*args)
+        self.assertEqual(self.rows()[0]['output'], 'DP-9')
+
+        # A parked widget can be brought back this way too.
+        self.broker.set_mock_outputs([laptop])
+        self.assertTrue(self.rows()[0]['parked'])
+        self.assertEqual(self.call('move', wid, 'eDP-1')['output'], 'eDP-1')
+        self.assertFalse(self.rows()[0]['parked'])
+
     def test_missing_service(self):
         self.desktop.widgets = None
         with self.assertRaisesRegex(RuntimeError, 'unavailable'):
@@ -325,10 +360,14 @@ class Live(Fixture):
             return list(cli.candidates(['widgets', *words], self.rpc))
 
         self.assertEqual(complete(), ['list', 'show', 'enable', 'disable', 'peek', 'browse', 'create',
-                                      'validate', 'import', 'scene', 'remove', 'undo'])
-        for word in ('show', 'remove', 'scene'):
+                                      'validate', 'import', 'move', 'scene', 'remove', 'undo'])
+        for word in ('show', 'remove', 'scene', 'move'):
             self.assertEqual(complete(word), [wid])
         self.assertEqual(complete('scene', wid), ['all', 'Writing'])
+        self.assertEqual(complete('move', wid), [])
+        self.broker.set_mock_outputs([dict(name='eDP-1', label='Built-in Display'), dict(name='DP-9', label='LEN P24q-20')])
+        self.assertEqual(cli.candidates(['widgets', 'move', wid], self.rpc),
+                         {'eDP-1': ('', 'Built-in Display'), 'DP-9': ('', 'LEN P24q-20')})
         for words in (['list'], ['show', wid], ['create'], ['scene', wid, 'all'], ['validate', 'x']):
             self.assertEqual(complete(*words), [])
         with chdir(self.root/'Here'):
