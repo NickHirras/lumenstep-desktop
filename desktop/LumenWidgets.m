@@ -2347,13 +2347,16 @@ static NSImage *wCachedImage(NSString *path) {
         [rightStage setFrame:NSMakeRect(24 + catW + 16, bodyY, NSWidth(b) - catW - 64, bodyH)];
 
         NSArray *cats = wArr(state, @"categories");
-        FlippedContainerView *catView = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, catW - 14, MAX(bodyH, [cats count] * 38 + 20))] autorelease];
+        CGFloat catsContentH = [cats count] * 36 + 12;
+        [leftScroll setHasVerticalScroller:(catsContentH > bodyH)];
+        CGFloat catClipW = MAX(140, [leftScroll contentSize].width - (catsContentH > bodyH ? 8 : 0));
+        FlippedContainerView *catView = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, catClipW, MAX(bodyH, catsContentH))] autorelease];
         CGFloat cy = 4;
         NSString *selCat = [controller->selectedCategory length] ? controller->selectedCategory : @"all";
         for (NSDictionary *cat in cats) {
             NSString *cid = wStr(cat, @"id");
             BOOL active = [cid isEqualToString:selCat];
-            LMBarButton *cb = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, cy, catW - 18, 32)] autorelease];
+            LMBarButton *cb = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, cy, catClipW - 4, 32)] autorelease];
             [cb configure:cid label:wStr(cat, @"label") selected:active palette:pal];
             [cb setToolTip:wStr(cat, @"label")];
             [cb setTonal:active];
@@ -2376,8 +2379,8 @@ static NSImage *wCachedImage(NSString *path) {
         [searchField setAction:@selector(searchChanged:)];
         [rightStage addSubview:searchField];
 
-        NSScrollView *gridScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 42, rw, bodyH - 42)] autorelease];
-        [gridScroll setHasVerticalScroller:YES];
+        CGFloat gridH = MAX(120, bodyH - 42);
+        NSScrollView *gridScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 42, rw, gridH)] autorelease];
         [gridScroll setDrawsBackground:NO];
 
         NSArray *catalog = wArr(state, @"catalog");
@@ -2394,28 +2397,38 @@ static NSImage *wCachedImage(NSString *path) {
         }
 
         CGFloat cardH = 108;
-        CGFloat docH = MAX(bodyH - 46, [filtered count] * (cardH + 12) + 12);
-        FlippedContainerView *cardsDoc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, rw - 18, docH)] autorelease];
+        CGFloat cardsTotalH = [filtered count] * (cardH + 12);
+        BOOL gridNeedsScroll = cardsTotalH > gridH;
+        [gridScroll setHasVerticalScroller:gridNeedsScroll];
+        CGFloat gridClipW = MAX(280, [gridScroll contentSize].width);
+        CGFloat boxW = gridClipW - (gridNeedsScroll ? 12 : 0);
+        CGFloat docH = MAX(gridH, cardsTotalH + 4);
+        FlippedContainerView *cardsDoc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, gridClipW, docH)] autorelease];
         CGFloat iy = 0;
         for (NSDictionary *item in filtered) {
-            FlippedCardBox *box = [[[FlippedCardBox alloc] initWithFrame:NSMakeRect(0, iy, rw - 20, cardH)] autorelease];
+            FlippedCardBox *box = [[[FlippedCardBox alloc] initWithFrame:NSMakeRect(0, iy, boxW, cardH)] autorelease];
             box->radius = 12.0;
 
-            NSTextField *tLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 12, rw - 250, 22)] autorelease];
+            CGFloat addW = 98, custW = 96;
+            CGFloat addX = boxW - 18 - addW;
+            CGFloat custX = addX - 8 - custW;
+            CGFloat copyW = MAX(120, custX - 18 - 12);
+
+            NSTextField *tLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 12, copyW, 22)] autorelease];
             [tLbl setEditable:NO]; [tLbl setBezeled:NO]; [tLbl setDrawsBackground:NO];
             [tLbl setFont:LMFontWeight(15, 600)];
             [tLbl setTextColor:LMRawColor(pal.ink)];
             [tLbl setStringValue:wStr(item, @"name")];
             [box addSubview:tLbl];
 
-            NSTextField *dLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 36, rw - 250, 20)] autorelease];
+            NSTextField *dLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 36, copyW, 20)] autorelease];
             [dLbl setEditable:NO]; [dLbl setBezeled:NO]; [dLbl setDrawsBackground:NO];
             [dLbl setFont:LMFontWeight(13, 400)];
             [dLbl setTextColor:LMRawColor(pal.muted)];
             [dLbl setStringValue:wStr(item, @"description")];
             [box addSubview:dLbl];
 
-            NSTextField *pLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 62, rw - 44, 34)] autorelease];
+            NSTextField *pLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 62, boxW - 36, 34)] autorelease];
             [pLbl setEditable:NO]; [pLbl setBezeled:NO]; [pLbl setDrawsBackground:NO];
             [pLbl setFont:LMFontWeight(12, 500)];
             [pLbl setTextColor:LMRawColor(pal.accentText)];
@@ -2423,7 +2436,7 @@ static NSImage *wCachedImage(NSString *path) {
             [box addSubview:pLbl];
 
             NSString *tid = wStr(item, @"template_id");
-            CatalogCardButton *custBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(rw - 236, 14, 96, 32)] autorelease];
+            CatalogCardButton *custBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(custX, 14, custW, 32)] autorelease];
             custBtn->templateID = [tid copy];
             custBtn->customizeMode = YES;
             [custBtn configure:[@"Customize " stringByAppendingString:wStr(item, @"name")] label:@"Customize…" selected:NO palette:pal];
@@ -2432,7 +2445,7 @@ static NSImage *wCachedImage(NSString *path) {
             [custBtn setAction:@selector(placeOrCustomizeTemplate:)];
             [box addSubview:custBtn];
 
-            CatalogCardButton *addBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(rw - 132, 14, 98, 32)] autorelease];
+            CatalogCardButton *addBtn = [[[CatalogCardButton alloc] initWithFrame:NSMakeRect(addX, 14, addW, 32)] autorelease];
             addBtn->templateID = [tid copy];
             addBtn->customizeMode = NO;
             [addBtn configure:[@"Add " stringByAppendingString:wStr(item, @"name")] label:@"Add" selected:NO palette:pal];
@@ -2610,7 +2623,8 @@ static NSImage *wCachedImage(NSString *path) {
         CGFloat rw = NSWidth([rightStage bounds]);
 
         NSArray *placed = wArr(state, @"widgets");
-        if (wBool(state, @"can_undo_remove")) {
+        BOOL hasUndoBar = wBool(state, @"can_undo_remove");
+        if (hasUndoBar) {
             LMBarButton *undoRem = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rw - 148, 0, 148, 32)] autorelease];
             [undoRem configure:@"Restore the last removed widget" label:@"Undo Remove" selected:NO palette:pal];
             [undoRem setTonal:YES];
@@ -2619,14 +2633,20 @@ static NSImage *wCachedImage(NSString *path) {
             [rightStage addSubview:undoRem];
         }
 
-        NSScrollView *listScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 38, rw, bodyH - 38)] autorelease];
-        [listScroll setHasVerticalScroller:YES];
+        CGFloat listY = hasUndoBar ? 40 : 4;
+        CGFloat listH = MAX(120, bodyH - listY);
+        NSScrollView *listScroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, listY, rw, listH)] autorelease];
+        CGFloat rowsTotalH = [placed count] * 86;
+        BOOL listNeedsScroll = rowsTotalH > listH;
+        [listScroll setHasVerticalScroller:listNeedsScroll];
         [listScroll setDrawsBackground:NO];
 
-        CGFloat docH = MAX(bodyH - 42, [placed count] * 86 + 24);
-        FlippedContainerView *listDoc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, rw - 18, docH)] autorelease];
+        CGFloat listClipW = MAX(320, [listScroll contentSize].width);
+        CGFloat rowW = listClipW - (listNeedsScroll ? 12 : 0);
+        CGFloat docH = MAX(listH, rowsTotalH + 4);
+        FlippedContainerView *listDoc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, listClipW, docH)] autorelease];
         if (![placed count]) {
-            NSTextField *empty = [[[NSTextField alloc] initWithFrame:NSMakeRect(12, 24, rw - 40, 24)] autorelease];
+            NSTextField *empty = [[[NSTextField alloc] initWithFrame:NSMakeRect(12, 24, rowW - 24, 24)] autorelease];
             [empty setEditable:NO]; [empty setBezeled:NO]; [empty setDrawsBackground:NO];
             [empty setFont:LMFontWeight(14, 500)];
             [empty setTextColor:LMRawColor(pal.muted)];
@@ -2635,39 +2655,46 @@ static NSImage *wCachedImage(NSString *path) {
         } else {
             CGFloat py = 0;
             for (NSDictionary *wm in placed) {
-                FlippedCardBox *row = [[[FlippedCardBox alloc] initWithFrame:NSMakeRect(0, py, rw - 20, 76)] autorelease];
+                FlippedCardBox *row = [[[FlippedCardBox alloc] initWithFrame:NSMakeRect(0, py, rowW, 76)] autorelease];
                 row->radius = 12.0;
 
                 NSString *wid = wStr(wm, @"widget_id");
+                NSString *name = wStr(wm, @"name");
                 BOOL parked = wBool(wm, @"parked");
                 NSArray *others = parked ? nil : wOtherDisplays(state, wid);
-                LMBarButton *moveBtn = nil;
-                CGFloat textW = rw - (parked ? 330 : 300);
+
+                CGFloat rmW = 86, edW = 82, flW = parked ? 100 : 72;
+                CGFloat rmX = rowW - 20 - rmW;
+                CGFloat edX = rmX - 8 - edW;
+                CGFloat flX = edX - 8 - flW;
+                CGFloat leadBtnX = flX;
+
                 if ([others count]) {
                     NSString *other = wStr([others objectAtIndex:0], @"label");
                     BOOL several = [others count] > 1;
-                    moveBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, 22, 100, 32)] autorelease];
+                    LMBarButton *moveBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, 22, 100, 32)] autorelease];
                     [moveBtn configure:wid label:(several ? @"Move to…" : [@"Move to " stringByAppendingString:other])
                               selected:NO palette:pal];
-                    [moveBtn setToolTip:(several ? [NSString stringWithFormat:@"Move %@ to Another Display", wStr(wm, @"name")]
-                                                 : [NSString stringWithFormat:@"Move %@ to %@", wStr(wm, @"name"), other])];
+                    [moveBtn setToolTip:(several ? [NSString stringWithFormat:@"Move %@ to Another Display", name]
+                                                 : [NSString stringWithFormat:@"Move %@ to %@", name, other])];
                     [moveBtn setTonal:YES];
                     [moveBtn setTarget:self];
                     [moveBtn setAction:@selector(movePlacedWidget:)];
-                    CGFloat moveW = MIN(MAX(96, [moveBtn fittingSize].width), MAX(96, MIN(200, rw - 520)));
-                    [moveBtn setFrame:NSMakeRect(rw - 286 - moveW, 22, moveW, 32)];
+                    CGFloat moveW = MIN(MAX(96, [moveBtn fittingSize].width), MAX(96, MIN(200, rowW - 500)));
+                    leadBtnX = flX - 8 - moveW;
+                    [moveBtn setFrame:NSMakeRect(leadBtnX, 22, moveW, 32)];
                     [row addSubview:moveBtn];
-                    textW -= moveW + 8;
                 }
-                NSTextField *nm = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 12, textW, 22)] autorelease];
+                CGFloat textW = MAX(120, leadBtnX - 20 - 12);
+                NSTextField *nm = [[[NSTextField alloc] initWithFrame:NSMakeRect(20, 12, textW, 22)] autorelease];
                 [nm setEditable:NO]; [nm setBezeled:NO]; [nm setDrawsBackground:NO];
                 [nm setFont:LMFontWeight(15, 600)];
                 [nm setTextColor:LMRawColor(pal.ink)];
-                [nm setStringValue:[NSString stringWithFormat:@"%@  (%@)", wStr(wm, @"name"), wStr(wm, @"size")]];
+                [nm setStringValue:[NSString stringWithFormat:@"%@  (%@)", name, wStr(wm, @"size")]];
                 [row addSubview:nm];
 
                 NSDictionary *prov = wSub(wm, @"provenance");
-                NSTextField *pr = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 38, textW, 20)] autorelease];
+                NSTextField *pr = [[[NSTextField alloc] initWithFrame:NSMakeRect(20, 38, textW, 20)] autorelease];
                 [pr setEditable:NO]; [pr setBezeled:NO]; [pr setDrawsBackground:NO];
                 [pr setFont:LMFontWeight(12, 400)];
                 [pr setTextColor:LMRawColor(pal.muted)];
@@ -2679,19 +2706,17 @@ static NSImage *wCachedImage(NSString *path) {
                 [row addSubview:pr];
 
                 // A parked card has no visible face to flip, so its slot offers the way back.
-                LMBarButton *flBtn = [[[LMBarButton alloc] initWithFrame:
-                    (parked ? NSMakeRect(rw - 306, 22, 100, 32) : NSMakeRect(rw - 278, 22, 72, 32))] autorelease];
+                LMBarButton *flBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(flX, 22, flW, 32)] autorelease];
                 [flBtn configure:wid label:(parked ? @"Bring Here" : @"Flip")
                         selected:(!parked && wBool(wm, @"flipped")) palette:pal];
                 // LMBarButton reads its command, here a widget id, to screen readers without a tooltip.
-                NSString *name = wStr(wm, @"name");
                 [flBtn setToolTip:[NSString stringWithFormat:(parked ? @"Bring %@ Here" : @"Flip %@"), name]];
                 [flBtn setTonal:YES];
                 [flBtn setTarget:self];
                 [flBtn setAction:(parked ? @selector(bringPlacedWidgetHere:) : @selector(flipPlacedWidget:))];
                 [row addSubview:flBtn];
 
-                LMBarButton *edBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rw - 198, 22, 82, 32)] autorelease];
+                LMBarButton *edBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(edX, 22, edW, 32)] autorelease];
                 [edBtn configure:wid label:@"Edit…" selected:NO palette:pal];
                 [edBtn setToolTip:[NSString stringWithFormat:@"Edit %@", name]];
                 [edBtn setOutlined:YES];
@@ -2699,7 +2724,7 @@ static NSImage *wCachedImage(NSString *path) {
                 [edBtn setAction:@selector(editPlacedWidget:)];
                 [row addSubview:edBtn];
 
-                LMBarButton *rmBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rw - 108, 22, 86, 32)] autorelease];
+                LMBarButton *rmBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rmX, 22, rmW, 32)] autorelease];
                 [rmBtn configure:wid label:@"Remove" selected:NO palette:pal];
                 [rmBtn setToolTip:[NSString stringWithFormat:@"Remove %@", name]];
                 [rmBtn setDestructive:YES];
