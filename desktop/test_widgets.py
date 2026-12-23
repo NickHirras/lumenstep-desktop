@@ -14,8 +14,9 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lumen_mcp
@@ -626,6 +627,278 @@ def load(ctx):
             self.assertTrue(_wait_until(lambda: len(broker._draft_undo) == 2, timeout=1, step=0.02))
             self.assertFalse((out / 'import-widget-path').exists())
             self.assertEqual(len(broker._placed), 2)
+
+    def _widget_broker(self, desktop=None) -> tuple[widgets.WidgetBroker, Path]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        broker = widgets.WidgetBroker(desktop, widgets_dir=root / 'widgets',
+                                      runtime_dir=root / 'run', out_dir=root / 'out', personal=False)
+        self.addCleanup(broker.shutdown)
+        broker.home_dir = root
+        return broker, root
+
+    def _install_template(self, broker: widgets.WidgetBroker, template_id: str, size='small') -> str:
+        bundle = next(item['bundle'] for item in widgets.builtin_catalog() if item['template_id'] == template_id)
+        result = broker.install_widget(bundle, size=size)
+        self.assertTrue(result['ok'], result)
+        return result['widget_id']
+
+    def test_12_image_primitive_layout_and_local_path_validation(self) -> None:
+        image = {'type': 'image', 'path': '$art_path', 'width': 60, 'height': 44, 'radius': 7,
+                 'fallbackIcon': 'music', 'alt': 'Album artwork'}
+        bundle = {
+            'widget': 1, 'name': 'Artwork', 'sizes': ['small', 'wide', 'large'],
+            'sample': {'art_path': ''}, 'empty': 'No artwork',
+            'view': {'type': 'row', 'align': 'start', 'children': [image, {'type': 'text', 'text': 'Track'}]},
+        }
+        self.assertTrue(widgets.validate_widget_bundle(bundle)['valid'])
+        for path in ('https://evil.example/a.png', 'http://example.test/a.png', 'data:image/png,foo',
+                     'javascript:test', '  //example.test/a.png', '~/.ssh/id_ed25519'):
+            with self.subTest(path=path):
+                bad = {**bundle, 'view': {**image, 'path': path}}
+                self.assertFalse(widgets.validate_widget_bundle(bad)['valid'])
+                solved = widgets.solve_widget_layout(bundle, 'small', {'art_path': path})
+                self.assertEqual(solved['tree']['children'][0]['path'], '')
+        self.assertFalse(widgets.validate_widget_bundle({**bundle, 'view': {**image, 'unknown': 1}})['valid'])
+        self.assertFalse(widgets.validate_widget_bundle({**bundle, 'view': {**image, 'size': 'huge'}})['valid'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            art = Path(tmp) / 'art.png'
+            if widgets.cairo is not None:
+                surface = widgets.cairo.ImageSurface(widgets.cairo.FORMAT_RGB24, 16, 8)
+                ctx = widgets.cairo.Context(surface)
+                ctx.set_source_rgb(1, 0, 0)
+                ctx.paint()
+                surface.write_to_png(str(art))
+            else:
+                art.touch()
+            solved = widgets.solve_widget_layout(bundle, 'small', {'art_path': str(art)})
+            node, label = solved['tree']['children']
+            self.assertEqual(node['path'], str(art))
+            self.assertEqual(node['frame'], {'x': 14.0, 'y': 14.0, 'w': 60.0, 'h': 44.0})
+            self.assertEqual(node['alt'], 'Album artwork')
+            self.assertGreater(label['frame']['x'], node['frame']['x'] + node['frame']['w'])
+            self.assertEqual((solved['clip_px'], solved['overlap_px']), (0, 0))
+            if widgets.cairo is not None:
+                painted = widgets.cairo.ImageSurface(widgets.cairo.FORMAT_RGB24, 168, 168)
+                ctx = widgets.cairo.Context(painted)
+                widgets._paint_resolved_tree_cairo(ctx, node, 0, 0, widgets._palette_colors('light'))
+                painted.flush()
+                offset = 36 * painted.get_stride() + 44 * 4
+                self.assertEqual(int.from_bytes(painted.get_data()[offset:offset + 4], sys.byteorder) & 0xffffff, 0xff0000)
+
+            broker, root = self._widget_broker()
+            local_bundle = {**bundle, 'view': {**image, 'path': str(art)}, 'sample': {'art_path': str(art)}}
+            installed = broker.install_widget(local_bundle)
+            self.assertTrue(installed['ok'], installed)
+            archive = root / 'artwork.lumenwidget'
+            self.assertTrue(broker.export_widget_bundle(installed['widget_id'], archive)['ok'])
+            self.assertNotIn(str(art), archive.read_text(encoding='utf-8'))
+
+    def test_13_now_playing_fixture_actions_and_empty_state(self) -> None:
+        broker, root = self._widget_broker()
+        art = root / 'cover.png'
+        art.touch()
+        fixture = broker.runtime_dir / widgets.MEDIA_FIXTURE
+        fixture.write_text(json.dumps({
+            'title': 'Night Drive', 'artist': 'Sample Artist',
+            'album': 'Mix?token=secret https://example.test/cover', 'playing': True,
+            'progress': 42, 'art_path': str(art), 'track_index': 3,
+        }), encoding='utf-8')
+        wid = self._install_template(broker, 'now-playing')
+        placed = broker._placed[wid]
+        data = placed.last_good_data
+        self.assertEqual((data['title'], data['artist'], data['album']), ('Night Drive', 'Sample Artist', 'Mix'))
+        self.assertEqual((data['status'], data['play_label'], data['play_icon']), ('Playing', 'Pause', 'pause'))
+        self.assertEqual((data['art_path'], data['progress']), (str(art), 42))
+        self.assertNotIn('media.mpris', widgets.PRIVATE_LOCAL_SOURCES)
+
+        for size in widgets.SIZE_DIMENSIONS:
+            tree = widgets.solve_widget_layout(placed.bundle, size, data)['tree']
+            controls = next(n['children'] for n in tree['children'] if n['type'] == 'row'
+                            and n['children'][0]['type'] == 'button')
+            self.assertEqual([b['label'] for b in controls], ['Prev', 'Pause', 'Next'])
+            self.assertTrue(all(b['frame']['w'] >= 32 and b['frame']['h'] >= 32 for b in controls))
+
+        self.assertTrue(broker.perform_widget_action(wid, 'media.play_pause')['ok'])
+        paused = json.loads(fixture.read_text(encoding='utf-8'))
+        self.assertFalse(paused['playing'])
+        self.assertEqual(paused['last_action'], 'play_pause')
+        self.assertEqual(placed.last_good_data['play_label'], 'Play')
+        self.assertTrue(broker.perform_widget_action(wid, 'media.next')['ok'])
+        self.assertEqual(json.loads(fixture.read_text(encoding='utf-8'))['track_index'], 4)
+        self.assertTrue(broker.perform_widget_action(wid, 'media.previous')['ok'])
+        self.assertEqual(json.loads(fixture.read_text(encoding='utf-8'))['track_index'], 3)
+        fixture.write_text('{"empty": true}', encoding='utf-8')
+        broker._refresh_all_visible(reason='mpris')
+        self.assertIsNone(placed.last_good_data)
+        empty = broker.snapshot_for_ui()['widgets'][0]['tree']['children']
+        self.assertEqual(empty[1]['fullText'], 'Nothing playing — open Listen')
+        self.assertEqual(empty[2]['action'], 'media.open_listen')
+        with patch.object(broker, '_launch_desktop_target') as launch:
+            self.assertTrue(broker.perform_widget_action(wid, empty[2]['action'])['ok'])
+            launch.assert_called_once_with('Listen', [])
+
+    def test_14_paired_phone_fixture_hotspot_drop_and_credential_shield(self) -> None:
+        broker, root = self._widget_broker()
+        downloads = root / 'Downloads'
+        downloads.mkdir()
+        photo = downloads / 'Camera.jpg'
+        photo.touch()
+        fixture = broker.runtime_dir / widgets.CONTINUITY_FIXTURE
+        fixture.write_text(json.dumps({
+            'device': 'Pixel 9', 'device_id': 'pixel', 'network': '5G', 'battery': 84,
+            'hotspot_active': False, 'recent_file': 'Camera.jpg', 'recent_photo': str(photo),
+        }), encoding='utf-8')
+        wid = self._install_template(broker, 'continuity-phone', 'large')
+        placed = broker._placed[wid]
+        data = placed.last_good_data
+        self.assertEqual((data['device'], data['battery'], data['status']), ('Pixel 9', 84, 'Connected · 5G'))
+        self.assertEqual((data['recent_file'], data['recent_photo']), ('Camera.jpg', str(photo)))
+        for size in widgets.SIZE_DIMENSIONS:
+            tree = widgets.solve_widget_layout(placed.bundle, size, data)['tree']
+            self.assertEqual(any(node['type'] == 'dropTarget' for node in tree['children']), size == 'large')
+
+        self.assertTrue(broker.perform_widget_action(wid, 'continuity.toggle_hotspot')['ok'])
+        self.assertEqual(placed.last_good_data['status'], 'Hotspot Active · 5G')
+        self.assertEqual(placed.last_good_data['hotspot_label'], 'Disconnect')
+        self.assertTrue(broker.perform_widget_action(wid, 'continuity.toggle_hotspot')['ok'])
+        self.assertEqual(placed.last_good_data['hotspot_label'], 'Hotspot')
+        self.assertTrue(broker.perform_widget_action(wid, 'continuity.send_files', dropped_paths=[str(photo)])['ok'])
+        self.assertEqual(json.loads(fixture.read_text(encoding='utf-8'))['sent_files'], [str(photo)])
+
+        secret = root / '.ssh' / 'id_ed25519'
+        secret.parent.mkdir()
+        secret.touch()
+        linked = downloads / 'linked.jpg'
+        linked.symlink_to(secret)
+        for path in ('~/.ssh/id_ed25519', str(linked)):
+            result = broker.perform_widget_action(wid, 'continuity.send_files', dropped_paths=[str(photo), path])
+            self.assertFalse(result['ok'])
+            self.assertEqual(json.loads(fixture.read_text(encoding='utf-8'))['sent_files'], [str(photo)])
+
+    def test_15_wallpaper_drag_wake_trigger_placement_and_expiry(self) -> None:
+        broker, root = self._widget_broker()
+        folder = root / 'Folder'
+        folder.mkdir()
+        wake = {'op': 'wallpaper_drop_wake', 'active': True, 'paths': [str(folder), '~/.ssh/id_ed25519']}
+        with patch.object(broker, '_ensure_host_process') as spawn, patch.object(broker, '_retire_host_if_idle') as retire:
+            self.assertTrue(broker._handle_client_op(wake)['ok'])
+            spawn.assert_called_once()
+            state = broker.snapshot_for_ui()
+            self.assertTrue(state['wallpaper_drop_active'])
+            self.assertEqual(state['wallpaper_drop_paths'], [str(folder)])
+            self.assertTrue(broker._should_keep_host_alive())
+
+            broker._handle_client_op({'op': 'wallpaper_drop_wake', 'active': False})
+            self.assertFalse(broker.snapshot_for_ui()['wallpaper_drop_active'])
+            self.assertFalse(broker._should_keep_host_alive())
+            retire.assert_called_once()
+
+            trigger = broker.runtime_dir / widgets.WALLPAPER_DRAG_FILE
+            trigger.write_text(json.dumps(wake), encoding='utf-8')
+            with patch.object(widgets.threading, 'Timer', wraps=threading.Timer) as timer:
+                broker._drain_trigger_files()
+                timer.assert_called_once_with(12, broker._expire_wallpaper_drop, args=(broker._wallpaper_drop_until,))
+            self.assertFalse(trigger.exists())
+            self.assertTrue(broker.snapshot_for_ui()['wallpaper_drop_active'])
+            expired_deadline = broker._wallpaper_drop_until
+            broker._cancel_wallpaper_drop_timer()
+            broker._expire_wallpaper_drop(expired_deadline)
+            self.assertFalse(broker.snapshot_for_ui()['wallpaper_drop_active'])
+            self.assertEqual(broker.snapshot_for_ui()['wallpaper_drop_paths'], [])
+            self.assertEqual(retire.call_count, 2)
+
+            broker._handle_client_op(wake)
+            self.assertNotEqual(expired_deadline, broker._wallpaper_drop_until)
+            broker._expire_wallpaper_drop(expired_deadline)
+            self.assertTrue(broker.snapshot_for_ui()['wallpaper_drop_active'])
+            placed = broker._handle_client_op({'op': 'drop_bind', 'paths': [str(folder)]})
+            self.assertTrue(placed['ok'], placed)
+            state = broker.snapshot_for_ui()
+            self.assertEqual(state['widgets'][0]['widget_id'], placed['widget_id'])
+            self.assertFalse(state['wallpaper_drop_active'])
+            self.assertEqual(state['wallpaper_drop_paths'], [])
+
+    @unittest.skipIf(widgets.Gio is None, 'Gio and GLib are required')
+    def test_16_mpris_selects_playing_peer_and_refreshes_on_signal(self) -> None:
+        broker, root = self._widget_broker()
+        art = root / 'Local Cover.png'
+        art.touch()
+        paused = widgets.MPRIS_PREFIX + 'A'
+        playing = widgets.MPRIS_PREFIX + 'B'
+        props = {
+            paused: {'PlaybackStatus': 'Paused'},
+            playing: {
+                'PlaybackStatus': 'Playing', 'Position': 50,
+                'Metadata': {'xesam:title': 'Playing', 'xesam:artist': ['One', 'Two'],
+                             'mpris:length': 200, 'mpris:artUrl': art.as_uri()},
+            },
+        }
+        bus = Mock()
+        bus.is_closed.return_value = False
+
+        def call_sync(name, _path, _interface, method, *_args):
+            if method == 'ListNames':
+                return Mock(unpack=lambda: ([paused, playing],))
+            if method == 'GetAll':
+                return Mock(unpack=lambda: (props[name],))
+            self.assertEqual(name, playing)
+            self.assertEqual(method, 'Next')
+
+        bus.call_sync.side_effect = call_sync
+        with patch.object(widgets.Gio, 'bus_get_sync', return_value=bus) as get_bus:
+            wid = self._install_template(broker, 'now-playing')
+            self.assertTrue(broker.perform_widget_action(wid, 'media.next')['ok'])
+            get_bus.assert_called_once()
+        placed = broker._placed[wid]
+        self.assertEqual(placed.last_good_data['progress'], 25)
+        self.assertEqual(placed.last_good_data['artist'], 'One, Two')
+        self.assertEqual(placed.last_good_data['art_path'], str(art))
+        properties_changed = bus.signal_subscribe.call_args_list[0].args[-1]
+        start_wakes = placed.wakeup_count
+        properties_changed(bus, ':1.3', widgets.MPRIS_PATH, widgets.DBUS_PROPERTIES,
+                           'PropertiesChanged', Mock(unpack=lambda: (widgets.MPRIS_PLAYER, {'Volume': 1}, [])))
+        self.assertEqual(placed.wakeup_count, start_wakes)
+        props[playing]['Metadata']['mpris:artUrl'] = 'https://example.test/art.png?key=secret'
+        properties_changed(bus, ':1.3', widgets.MPRIS_PATH, widgets.DBUS_PROPERTIES,
+                           'PropertiesChanged', Mock(unpack=lambda: (widgets.MPRIS_PLAYER, {}, ['Metadata'])))
+        self.assertEqual(placed.wakeup_count, start_wakes + 1)
+        self.assertEqual(placed.last_good_data['art_path'], '')
+
+    @unittest.skipIf(widgets.GLib is None, 'GLib is required')
+    def test_17_continuity_attaches_to_service_after_shell_startup(self) -> None:
+        desktop = SimpleNamespace()
+        broker, root = self._widget_broker(desktop)
+        downloads = root / 'Downloads'
+        downloads.mkdir()
+        photo = downloads / 'Latest.png'
+        photo.touch()
+        device = {'id': 'phone', 'name': 'Pixel', 'category': 'phone', 'battery': 80, 'networkType': '5G'}
+        prior = Mock()
+        svc = SimpleNamespace(
+            snapshot=lambda: {'pairedDevices': [device]},
+            phone_hotspot=lambda: {'deviceId': 'phone', 'connected': False},
+            on_change=prior, downloads_dir=downloads, _completed_drops=[],
+        )
+        desktop.continuity = svc
+        main_context = widgets.GLib.MainContext.default()
+        while main_context.pending():
+            main_context.iteration(False)
+        wid = self._install_template(broker, 'continuity-phone', 'large')
+        placed = broker._placed[wid]
+        self.assertEqual(placed.last_good_data['recent_file'], 'Ready for drops')
+        svc._completed_drops.append({'filename': photo.name, 'path': str(photo), 'source_name': 'Pixel'})
+        device['battery'] = 81
+        svc.on_change()
+        while main_context.pending():
+            main_context.iteration(False)
+        self.assertEqual(placed.last_good_data['battery'], 81)
+        self.assertEqual(placed.last_good_data['recent_photo'], str(photo))
+        prior.assert_called_once_with()
+        broker.shutdown()
+        self.assertIs(svc.on_change, prior)
 
 
 def _wait_until(predicate, timeout: float = 12.0, step: float = 0.1):

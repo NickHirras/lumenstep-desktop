@@ -47,7 +47,7 @@ import threading
 import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 from zoneinfo import ZoneInfo
@@ -95,10 +95,22 @@ PANEL_RESERVATION = 36
 DOCK_RESERVATION = 72
 CARD_PADDING = 14
 MIN_TARGET = 32
+MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
+MPRIS_PATH = '/org/mpris/MediaPlayer2'
+MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player'
+DBUS_PROPERTIES = 'org.freedesktop.DBus.Properties'
+MPRIS_ACTIONS = {
+    'media.play_pause': 'PlayPause',
+    'media.previous': 'Previous',
+    'media.next': 'Next',
+}
+MEDIA_FIXTURE = 'lumen-mpris-test.json'
+CONTINUITY_FIXTURE = 'lumen-continuity-widget-test.json'
+WALLPAPER_DRAG_FILE = 'lumen-widget-drag.json'
 
 PRIMITIVE_TYPES = frozenset({
     'column', 'row', 'grid', 'stack', 'spacer',
-    'text', 'number', 'countdown', 'symbol',
+    'text', 'number', 'countdown', 'symbol', 'image',
     'progress', 'sparkline', 'list',
     'button', 'switch', 'dropTarget',
 })
@@ -124,6 +136,7 @@ ALLOWED_SYMBOLS = frozenset({
     'star', 'clock', 'calendar', 'folder', 'person', 'check', 'plus', 'minus',
     'refresh', 'sun', 'moon', 'cloud', 'bolt', 'heart', 'trophy', 'chart',
     'disk', 'phone', 'bookmark', 'play', 'pause', 'mail', 'drop', 'sparkle',
+    'music', 'photo',
 })
 
 BUILTIN_SOURCES = frozenset({
@@ -138,6 +151,7 @@ BUILTIN_SOURCES = frozenset({
     'bookmark.work',
     'habit.checkin',
     'system.disk',
+    'media.mpris',
     'continuity.peer',
     'python',
 })
@@ -234,6 +248,35 @@ def _atomic_write_private(path: Path, payload: bytes, mode: int = 0o600) -> None
         except OSError:
             pass
         raise
+
+
+def _local_path(raw: Any, home: Path | None = None) -> Path | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    if raw.lstrip().startswith('//') or re.match(r'\s*[a-zA-Z][a-zA-Z0-9+.-]*:', raw):
+        return None
+    try:
+        path = (home / raw[2:] if home is not None and raw.startswith('~/') else Path(raw).expanduser())
+        if is_protected_path(path) or (home is not None and is_protected_path(path, home)):
+            return None
+        return path.absolute()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _local_image(raw: Any, home: Path | None = None) -> str:
+    path = _local_path(raw, home)
+    if path is None or path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tiff', '.tif', '.avif', '.heic'}:
+        return ''
+    return str(path) if path.is_file() and os.access(path, os.R_OK) else ''
+
+
+def _percent(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return max(0.0, min(100.0, number)) if math.isfinite(number) else 0.0
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[float, float, float]:
@@ -611,6 +654,21 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
         sym = node.get('name', 'star')
         if sym not in ALLOWED_SYMBOLS:
             errors.append({'path': f'{path}.name', 'error': f'Unknown symbol {sym!r}.', 'fix': f'Allowed symbols: {sorted(ALLOWED_SYMBOLS)}'})
+    elif ntype == 'image':
+        allowed = {'type', 'path', 'size', 'width', 'height', 'radius', 'fallbackIcon', 'alt', 'keep', 'showIf'}
+        for key in sorted(node.keys() - allowed):
+            errors.append({'path': f'{path}.{key}', 'error': 'Unknown image property.', 'fix': 'Remove the property.'})
+        raw = node.get('path', '')
+        binding = isinstance(raw, str) and re.fullmatch(r'\$[A-Za-z0-9_.-]+', raw)
+        if raw != '' and not binding and _local_path(raw) is None:
+            errors.append({'path': f'{path}.path', 'error': 'Image path must be local and outside shielded credential storage.',
+                           'fix': 'Use a local filesystem path or a $binding.'})
+        for key in ('size', 'width', 'height', 'radius'):
+            if key in node and (type(node[key]) is not int or node[key] < (0 if key == 'radius' else 1)):
+                errors.append({'path': f'{path}.{key}', 'error': 'Invalid image dimension.', 'fix': 'Use a positive integer (radius may be zero).'})
+        icon = node.get('fallbackIcon', 'photo')
+        if not isinstance(icon, str) or icon not in ALLOWED_SYMBOLS:
+            errors.append({'path': f'{path}.fallbackIcon', 'error': 'Unknown image fallback symbol.', 'fix': 'Use a supported symbol such as "photo".'})
     elif ntype == 'progress':
         pstyle = node.get('style', 'linear')
         if pstyle not in PROGRESS_STYLES:
@@ -644,6 +702,54 @@ def _check_action_string(action: Any, path: str, errors: list[dict[str, str]]) -
         })
 
 
+def _row_child_widths(children: list[dict[str, Any]], gap: float, w: float,
+                      context: dict[str, Any]) -> list[float]:
+    n = max(1, len(children))
+    total_gaps = gap * max(0, n - 1)
+    avail = max(0.0, w - total_gaps)
+    # Allocate natural widths for fixed controls/symbols, share remainder across text/flex items.
+    widths: list[float] = []
+    flex_slots: list[int] = []
+    for idx, c in enumerate(children):
+        ct = c.get('type')
+        if ct == 'symbol':
+            widths.append(float(max(16, min(36, int(c.get('size', 20))))))
+        elif ct == 'image':
+            widths.append(float(min(c.get('width', c.get('size', 48)), avail)))
+        elif ct == 'button':
+            lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
+            has_icon = bool(c.get('icon')) and not lbl.startswith('+')
+            bw = max(float(MIN_TARGET), _estimate_text_width(lbl, 13) + (34 if has_icon else 12))
+            widths.append(min(bw, max(float(MIN_TARGET), avail / n + 24)))
+        elif ct == 'switch':
+            lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
+            sw = 38.0 + (_estimate_text_width(lbl, 14) + 8 if lbl else 0.0)
+            widths.append(min(sw, avail))
+        elif ct == 'progress' and c.get('style') == 'circular':
+            widths.append(36.0)
+        elif ct == 'spacer' and not c.get('flex', True):
+            widths.append(float(max(4, min(32, int(c.get('size', 8))))))
+        else:
+            widths.append(0.0)
+            flex_slots.append(idx)
+    fixed_sum = sum(widths)
+    if fixed_sum > avail:
+        floors = [float(MIN_TARGET) if child.get('type') in ('button', 'switch') else min(12.0, width)
+                  for child, width in zip(children, widths)]
+        floor_sum = sum(floors)
+        if floor_sum >= avail:
+            widths = floors
+        else:
+            scale = (avail - floor_sum) / (fixed_sum - floor_sum)
+            widths = [floor + (width - floor) * scale for floor, width in zip(floors, widths)]
+    rem = max(0.0, avail - sum(widths))
+    if flex_slots:
+        per = rem / len(flex_slots)
+        for idx in flex_slots:
+            widths[idx] = per
+    return widths
+
+
 def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dict[str, Any], now_ts: float) -> float:
     ntype = node['type']
     if ntype == 'spacer':
@@ -668,6 +774,8 @@ def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dic
     if ntype == 'symbol':
         sz = max(16, min(36, int(node.get('size', 20))))
         return float(sz)
+    if ntype == 'image':
+        return float(min(node.get('height', node.get('size', 48)), SIZE_DIMENSIONS['large'][1]))
     if ntype == 'progress':
         style = node.get('style', 'linear')
         if style == 'circular':
@@ -691,8 +799,8 @@ def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dic
         if not children:
             return 0.0
         gap = float(max(4, min(16, int(node.get('gap', 8)))))
-        per_w = max(24.0, (avail_w - gap * (len(children) - 1)) / max(1, len(children)))
-        return max(_measure_intrinsic_height(c, per_w, context, now_ts) for c in children)
+        widths = _row_child_widths(children, gap, avail_w, context)
+        return max(_measure_intrinsic_height(c, max(20.0, w), context, now_ts) for c, w in zip(children, widths))
     if ntype == 'grid':
         children = node.get('children', [])
         cols = max(1, min(4, int(node.get('columns', 2))))
@@ -715,15 +823,17 @@ def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dic
     return 20.0
 
 
-def _prune_by_keep(node: dict[str, Any], max_keep: int) -> dict[str, Any] | None:
+def _prune_by_keep(node: dict[str, Any], max_keep: int, context: dict[str, Any]) -> dict[str, Any] | None:
     keep = int(node.get('keep', 1))
     if keep > max_keep:
         return None
     ntype = node['type']
+    if ntype == 'image' and not _resolve_path_value(node.get('showIf', True), context):
+        return None
     if ntype in ('column', 'row', 'grid', 'stack'):
         pruned_children = []
         for c in node.get('children', []):
-            pc = _prune_by_keep(c, max_keep)
+            pc = _prune_by_keep(c, max_keep, context)
             if pc is not None:
                 pruned_children.append(pc)
         if not pruned_children:
@@ -764,6 +874,7 @@ def solve_widget_layout(
         **(data if isinstance(data, dict) else {}),
         'settings': eff_settings,
         'state': eff_state,
+        'layout': {'large': size_name == 'large', 'compact': size_name != 'large'},
     }
 
     if is_empty and bundle.get('empty'):
@@ -775,12 +886,14 @@ def solve_widget_layout(
                 {'type': 'text', 'text': str(bundle.get('empty')), 'role': 'medium', 'tone': 'secondary', 'maxLines': 3, 'keep': 1},
             ],
         }
+        if (bundle.get('source') or {}).get('type') == 'media.mpris':
+            root_view['children'].append({'type': 'button', 'label': 'Open Listen', 'action': 'media.open_listen'})
     else:
         root_view = bundle.get('view') or {'type': 'column', 'children': [{'type': 'text', 'text': 'Empty'}]}
 
-    chosen = root_view
+    chosen = {'type': 'spacer'}
     for max_keep in (5, 4, 3, 2, 1):
-        cand = _prune_by_keep(root_view, max_keep)
+        cand = _prune_by_keep(root_view, max_keep, context)
         if cand is None:
             continue
         chosen = cand
@@ -901,42 +1014,7 @@ def _layout_node(
     if ntype == 'row':
         children = node.get('children', [])
         gap = float(max(4, min(16, int(node.get('gap', 8)))))
-        n = max(1, len(children))
-        total_gaps = gap * max(0, n - 1)
-        avail = max(0.0, w - total_gaps)
-        # Allocate natural widths for fixed controls/symbols, share remainder across text/flex items.
-        widths: list[float] = []
-        flex_slots: list[int] = []
-        for idx, c in enumerate(children):
-            ct = c.get('type')
-            if ct == 'symbol':
-                widths.append(float(max(16, min(36, int(c.get('size', 20))))))
-            elif ct == 'button':
-                lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
-                has_icon = bool(c.get('icon')) and not lbl.startswith('+')
-                bw = max(float(MIN_TARGET), _estimate_text_width(lbl, 13.5) + (20 if has_icon else 0) + 20)
-                widths.append(min(bw, max(float(MIN_TARGET), avail / n + 24)))
-            elif ct == 'switch':
-                lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
-                sw = 38.0 + (_estimate_text_width(lbl, 14) + 8 if lbl else 0.0)
-                widths.append(min(sw, avail))
-            elif ct == 'progress' and c.get('style') == 'circular':
-                widths.append(36.0)
-            elif ct == 'spacer' and not c.get('flex', True):
-                widths.append(float(max(4, min(32, int(c.get('size', 8))))))
-            else:
-                widths.append(0.0)
-                flex_slots.append(idx)
-        fixed_sum = sum(widths)
-        if fixed_sum > avail and fixed_sum > 0:
-            scale = avail / fixed_sum
-            widths = [max(float(MIN_TARGET) if children[i].get('type') in ('button', 'switch') else 12.0, bw * scale)
-                      for i, bw in enumerate(widths)]
-        rem = max(0.0, avail - sum(widths))
-        if flex_slots:
-            per = rem / len(flex_slots)
-            for idx in flex_slots:
-                widths[idx] = per
+        widths = _row_child_widths(children, gap, w, context)
         cur_x = x
         out_children = []
         for idx, child in enumerate(children):
@@ -985,7 +1063,20 @@ def _layout_node(
                 'fix': 'Place fewer buttons per row or show extra buttons only in wide/large.',
             })
 
+    if ntype == 'image':
+        frame['w'] = min(frame['w'], node.get('width', node.get('size', 48)))
+        frame['h'] = min(frame['h'], _measure_intrinsic_height(node, w, context, now_ts))
     boxes.append({**frame, 'path': path, 'type': ntype, 'leaf': ntype != 'spacer'})
+
+    if ntype == 'image':
+        return {
+            'type': 'image',
+            'frame': frame,
+            'path': _local_image(_resolve_path_value(node.get('path'), context)),
+            'radius': min(node.get('radius', 8), frame['w'] / 2, frame['h'] / 2),
+            'fallbackIcon': node.get('fallbackIcon', 'photo'),
+            'alt': str(_resolve_path_value(node.get('alt', ''), context) or ''),
+        }
 
     if ntype == 'spacer':
         return {'type': 'spacer', 'frame': frame}
@@ -1172,7 +1263,7 @@ def _layout_node(
             'type': 'button',
             'frame': frame,
             'id': str(node.get('id') or lbl.lower().replace(' ', '_')),
-            'label': _truncate_text_to_width(lbl, max(16.0, w - (34.0 if icon else 16.0)), 13),
+            'label': _truncate_text_to_width(lbl, max(16.0, w - (34.0 if icon else 12.0)), 13),
             'fullLabel': lbl,
             'icon': icon,
             'style': node.get('style', 'tonal'),
@@ -1504,6 +1595,70 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
     if ntype == 'spacer':
         return
 
+    if ntype == 'image':
+        if w <= 0 or h <= 0:
+            return
+        ctx.save()
+        _cairo_rounded_rect(ctx, x, y, w, h, node['radius'])
+        ctx.clip()
+        ctx.set_source_rgb(*_hex_to_rgb(pal['surface']))
+        ctx.paint()
+        path = _local_image(node.get('path'))
+        art = None
+        if path and Path(path).suffix.lower() == '.png':
+            try:
+                with open(path, 'rb') as image_file:
+                    header = image_file.read(24)
+                    if len(header) == 24 and header.startswith(b'\x89PNG\r\n\x1a\n'):
+                        sw, sh = struct.unpack('>II', header[16:24])
+                        if 0 < sw <= 4096 and 0 < sh <= 4096:
+                            image_file.seek(0)
+                            art = cairo.ImageSurface.create_from_png(image_file)
+            except (OSError, cairo.Error):
+                pass
+        if art is not None:
+            scale = max(w / art.get_width(), h / art.get_height())
+            ctx.translate(x + (w - art.get_width() * scale) / 2, y + (h - art.get_height() * scale) / 2)
+            ctx.scale(scale, scale)
+            ctx.set_source_surface(art)
+            ctx.paint()
+        else:
+            tile = _mix_srgb_hex(pal['surface'], pal['accent'], 0.09)
+            accent = _ensure_contrast_hex(pal['accent'], tile, 4.5, _rel_luminance(_hex_to_rgb(tile)) < 0.5)
+            ctx.set_source_rgb(*_hex_to_rgb(tile))
+            ctx.paint()
+            ctx.set_source_rgb(*_hex_to_rgb(accent))
+            ctx.translate(x + w / 2, y + h / 2)
+            scale = min(w, h) / 48
+            ctx.scale(scale, scale)
+            ctx.set_line_width(1.6)
+            ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+            ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+            icon = node.get('fallbackIcon')
+            if icon == 'music':
+                ctx.move_to(-4, 6)
+                ctx.line_to(-4, -7)
+                ctx.line_to(8, -10)
+                ctx.line_to(8, 3)
+                ctx.stroke()
+                for cx, cy in ((-7, 7), (5, 4)):
+                    ctx.new_sub_path()
+                    ctx.arc(cx, cy, 3.3, 0, 2 * math.pi)
+                ctx.fill()
+            else:
+                _cairo_rounded_rect(ctx, -10, -8, 20, 16, 2.5)
+                ctx.stroke()
+                ctx.arc(4, -3, 1.5, 0, 2 * math.pi)
+                ctx.fill()
+                ctx.move_to(-9, 6)
+                ctx.line_to(-3, 0)
+                ctx.line_to(2, 5)
+                ctx.line_to(6, 2)
+                ctx.line_to(9, 6)
+                ctx.stroke()
+        ctx.restore()
+        return
+
     tone = node.get('tone', 'ink')
     fg = _hex_to_rgb(pal.get(tone, pal['ink']))
 
@@ -1656,8 +1811,10 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         ctx.set_font_size(12.5)
         ctx.set_source_rgb(*txt_rgb)
-        ctx.move_to(x + 10, y + h * 0.5 + 4)
-        ctx.show_text(str(node.get('label') or ''))
+        label = str(node.get('label') or '')
+        ext = ctx.text_extents(label)
+        ctx.move_to(x + (w - ext.width) / 2 - ext.x_bearing, y + h * 0.5 + 4)
+        ctx.show_text(label)
         ctx.restore()
     elif ntype == 'switch':
         ctx.save()
@@ -2288,6 +2445,85 @@ def builtin_catalog() -> list[dict[str, Any]]:
             },
         },
         {
+            'template_id': 'now-playing',
+            'category': 'tools',
+            'prompt_card': 'Show what is playing and control playback from the desktop',
+            'bundle': {
+                'widget': 1,
+                'name': 'Now Playing',
+                'description': 'Track artwork and playback controls for your active media player.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'media.mpris'},
+                'sample': {
+                    'title': 'Blue in Green', 'artist': 'Miles Davis', 'album': 'Kind of Blue',
+                    'status': 'Playing', 'playing': True, 'progress': 42,
+                    'play_label': 'Pause', 'play_icon': 'pause', 'art_path': '',
+                },
+                'empty': 'Nothing playing — open Listen',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'Now Playing', 'role': 'caption', 'tone': 'secondary'},
+                        {'type': 'row', 'children': [
+                            {'type': 'image', 'path': '$art_path', 'fallbackIcon': 'music', 'alt': 'Album artwork',
+                             'showIf': '$layout.compact'},
+                            {'type': 'image', 'path': '$art_path', 'size': 128, 'fallbackIcon': 'music',
+                             'alt': 'Album artwork', 'showIf': '$layout.large'},
+                            {'type': 'column', 'gap': 2, 'children': [
+                                {'type': 'text', 'text': '$title', 'role': 'medium'},
+                                {'type': 'text', 'text': '$artist', 'role': 'caption', 'tone': 'secondary'},
+                            ]},
+                        ]},
+                        {'type': 'progress', 'value': '$progress', 'max': 100},
+                        {'type': 'row', 'gap': 4, 'children': [
+                            {'type': 'button', 'label': 'Prev', 'action': 'media.previous'},
+                            {'type': 'button', 'label': '$play_label', 'action': 'media.play_pause', 'style': 'primary'},
+                            {'type': 'button', 'label': 'Next', 'action': 'media.next'},
+                        ]},
+                        {'type': 'text', 'text': '$album', 'role': 'label', 'tone': 'secondary', 'keep': 3},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'continuity-phone',
+            'category': 'tools',
+            'prompt_card': 'See your paired phone battery, control its hotspot, and send files',
+            'bundle': {
+                'widget': 1,
+                'name': 'Paired Phone',
+                'description': 'Battery, hotspot and file transfers for your paired phone.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'continuity.peer'},
+                'grants': {'local_sources': ['continuity.peer']},
+                'sample': {
+                    'device_id': 'sample-phone', 'device': 'Pixel 9', 'battery': 84,
+                    'status': 'Connected · 5G', 'hotspot_active': False, 'hotspot_label': 'Hotspot',
+                    'recent_photo': '', 'recent_file': 'Ready for drops',
+                },
+                'empty': 'Pair a phone in System Settings → Continuity',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': '$device', 'role': 'heading', 'icon': 'phone'},
+                        {'type': 'text', 'text': '$status', 'role': 'caption', 'tone': 'secondary'},
+                        {'type': 'progress', 'value': '$battery', 'max': 100, 'label': 'Battery'},
+                        {'type': 'button', 'label': '$hotspot_label', 'action': 'continuity.toggle_hotspot',
+                         'args': {'device_id': '$device_id'}},
+                        {'type': 'dropTarget', 'label': 'Drop file or photo to send to phone', 'accept': 'files',
+                         'action': 'continuity.send_files', 'args': {'device_id': '$device_id'}, 'keep': 3},
+                        {'type': 'row', 'keep': 3, 'children': [
+                            {'type': 'image', 'path': '$recent_photo', 'showIf': '$recent_photo', 'fallbackIcon': 'photo',
+                             'alt': 'Recently received photo'},
+                            {'type': 'text', 'text': '$recent_file', 'role': 'caption', 'tone': 'secondary'},
+                        ]},
+                    ],
+                },
+            },
+        },
+        {
             'template_id': 'live-job-watcher',
             'category': 'tools',
             'prompt_card': 'Pin active desktop Live Activities or builds until they finish',
@@ -2733,6 +2969,16 @@ class WidgetBroker:
         self._desktop_enabled: bool = True
         self._studio_open: bool = False
         self._studio_mode: str = 'browse'  # 'browse' | 'create' | 'installed'
+        self._wallpaper_drop_active: bool = False
+        self._wallpaper_drop_paths: list[str] = []
+        self._wallpaper_drop_until: float = 0.0
+        self._wallpaper_drop_timer: int | threading.Timer | None = None
+        self._wallpaper_drag_monitor: Any = None
+        self._mpris_bus: Any = None
+        self._mpris_subscriptions: list[int] = []
+        self._continuity_hook: tuple[Any, Any, Any] | None = None
+        self._continuity_attach_id = 0
+        self._continuity_refresh_id = 0
 
         # Studio draft session ("Create My Widget") with full Undo / Redo stack
         first_tpl = builtin_catalog()[0]
@@ -2763,6 +3009,9 @@ class WidgetBroker:
         self._load_persisted()
         self._start_socket_server()
         self._arm_triggers()
+        if self.desktop is not None and not self._attach_continuity_updates() and GLib is not None:
+            # The shell constructs Continuity just after WidgetBroker.
+            self._continuity_attach_id = GLib.idle_add(self._attach_continuity_after_startup)
         if self._placed:
             self._refresh_all_visible(reason='startup')
             self._ensure_host_process()
@@ -2824,16 +3073,7 @@ class WidgetBroker:
     def _has_paired_continuity_peer(self) -> bool:
         if os.environ.get('LUMEN_WIDGET_TEST_CONTINUITY_PAIRED') == '1':
             return True
-        if self.desktop is not None and getattr(self.desktop, 'continuity', None) is not None:
-            cont = self.desktop.continuity
-            peers = getattr(cont, 'peers', None) or getattr(cont, 'paired_devices', None)
-            if callable(peers):
-                try:
-                    return bool(peers())
-                except Exception:
-                    return False
-            return bool(peers)
-        return False
+        return self._resolve_continuity_peer() is not None
 
     def compute_occlusion(self) -> bool:
         """Update per-widget `occluded` flags from live compositor window state.
@@ -2898,7 +3138,7 @@ class WidgetBroker:
     def _should_keep_host_alive(self) -> bool:
         with self._lock:
             has_active = any(not w.retired for w in self._placed.values())
-            return bool(self._studio_open or self._quick_peek or has_active)
+            return bool(self._studio_open or self._quick_peek or has_active or self._wallpaper_drop_active)
 
     def _ensure_host_process(self) -> None:
         if os.environ.get('LUMEN_WIDGETS_NO_SPAWN') == '1':
@@ -3155,6 +3395,10 @@ class WidgetBroker:
                     Gio.FileMonitorFlags.NONE, None
                 )
                 self._out_monitor.connect('changed', lambda *_a: self._drain_trigger_files())
+                self._wallpaper_drag_monitor = Gio.File.new_for_path(
+                    str(self.runtime_dir / WALLPAPER_DRAG_FILE)
+                ).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+                self._wallpaper_drag_monitor.connect('changed', lambda *_a: self._drain_wallpaper_drag())
             except Exception:
                 self._trigger_timer_id = GLib.timeout_add(300, self._poll_triggers)
         else:
@@ -3228,6 +3472,7 @@ class WidgetBroker:
     def _drain_trigger_files(self) -> None:
         if self._stopping or self.is_locked():
             return
+        self._drain_wallpaper_drag()
         for name, mode in (
             ('show-widgets', 'browse'),
             ('show-widgets-create', 'create'),
@@ -3284,14 +3529,74 @@ class WidgetBroker:
         self._drain_trigger_files()
         return True
 
+    def _drain_wallpaper_drag(self) -> None:
+        path = self.runtime_dir / WALLPAPER_DRAG_FILE
+        if self._stopping or not path.is_file():
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix='.widget-drag-', dir=self.runtime_dir) as claim:
+                batch = Path(claim) / WALLPAPER_DRAG_FILE
+                path.replace(batch)
+                msg = json.loads(batch.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if isinstance(msg, dict):
+            self._handle_client_op({**msg, 'op': 'wallpaper_drop_wake'})
+
+    def _cancel_wallpaper_drop_timer(self) -> None:
+        timer = self._wallpaper_drop_timer
+        self._wallpaper_drop_timer = None
+        if isinstance(timer, int):
+            GLib.source_remove(timer)
+        elif timer is not None:
+            timer.cancel()
+
+    def _expire_wallpaper_drop(self, until: float) -> bool:
+        with self._lock:
+            if not self._stopping and self._wallpaper_drop_until == until:
+                self._wallpaper_drop_timer = None
+                self._set_wallpaper_drop(False)
+        return False
+
+    def _set_wallpaper_drop(self, active: bool, paths: Any = None) -> None:
+        safe_paths = []
+        if active and isinstance(paths, list):
+            safe_paths = [str(path) for raw in paths if (path := _local_path(raw, self.home_dir)) is not None]
+        with self._lock:
+            changed = (active, safe_paths) != (self._wallpaper_drop_active, self._wallpaper_drop_paths)
+            self._cancel_wallpaper_drop_timer()
+            self._wallpaper_drop_active = active
+            self._wallpaper_drop_paths = safe_paths
+            self._wallpaper_drop_until = time.monotonic() + 12 if active else 0.0
+            if active:
+                if self.desktop is not None and GLib is not None:
+                    self._wallpaper_drop_timer = GLib.timeout_add(12000, self._expire_wallpaper_drop, self._wallpaper_drop_until)
+                else:
+                    timer = threading.Timer(12, self._expire_wallpaper_drop, args=(self._wallpaper_drop_until,))
+                    timer.daemon = True
+                    self._wallpaper_drop_timer = timer
+                    timer.start()
+                self._ensure_host_process()
+            if changed:
+                self.publish_state()
+                if not active:
+                    self._retire_host_if_idle()
+
     def _refresh_all_visible(self, *, reason: str) -> None:
         if self.is_locked() or not self._widgets_shown():
             return
-        self.compute_occlusion()
+        changed = self.compute_occlusion()
+        event_source = {'mpris': 'media.mpris', 'continuity': 'continuity.peer'}.get(reason)
         with self._lock:
             for w in self._placed.values():
+                if event_source and (w.bundle.get('source') or {}).get('type') != event_source:
+                    if reason != 'continuity' or w.moment != 'continuity_paired':
+                        continue
                 if not w.retired and not w.occluded and self._matches_context(w):
                     self._refresh_widget(w, reason=reason)
+                    changed = True
+        if event_source and changed:
+            self.publish_state()
 
     def _refresh_widget(
         self,
@@ -3371,6 +3676,10 @@ class WidgetBroker:
                 w.last_error = ''
             elif src_type == 'continuity.peer':
                 w.last_good_data = self._resolve_continuity_peer()
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'media.mpris':
+                w.last_good_data = self._resolve_media_mpris(eff_settings)
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'python':
@@ -3680,18 +3989,226 @@ class WidgetBroker:
             'detail': f'{used / (1024 ** 3):.0f} GB of {total / (1024 ** 3):.0f} GB used',
         }
 
+    def _read_widget_fixture(self, name: str) -> dict[str, Any] | None:
+        try:
+            data = json.loads((self.runtime_dir / name).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _mpris_connection(self) -> Any:
+        if self._mpris_bus is not None and not self._mpris_bus.is_closed():
+            return self._mpris_bus
+        if Gio is None:
+            return None
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except GLib.Error:
+            return None
+        self._mpris_bus = bus
+        self._mpris_subscriptions = [
+            bus.signal_subscribe(None, DBUS_PROPERTIES, 'PropertiesChanged', MPRIS_PATH, MPRIS_PLAYER,
+                                 Gio.DBusSignalFlags.NONE, self._on_mpris_changed),
+            bus.signal_subscribe(None, MPRIS_PLAYER, 'Seeked', MPRIS_PATH, None,
+                                 Gio.DBusSignalFlags.NONE, self._on_mpris_changed),
+            bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                                 '/org/freedesktop/DBus', MPRIS_PREFIX.rstrip('.'),
+                                 Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE, self._on_mpris_changed),
+        ]
+        return bus
+
+    def _on_mpris_changed(self, _bus: Any, _sender: str, _path: str, _interface: str, signal: str,
+                          params: Any) -> None:
+        if self._stopping:
+            return
+        if signal == 'PropertiesChanged':
+            _, changed, invalidated = params.unpack()
+            if not {'Metadata', 'PlaybackStatus'}.intersection(changed.keys() | set(invalidated)):
+                return
+        self._refresh_all_visible(reason='mpris')
+
+    def _active_mpris_player(self, bus: Any) -> tuple[str, dict[str, Any]] | None:
+        flags = Gio.DBusCallFlags.NO_AUTO_START
+        try:
+            (names,) = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                     'org.freedesktop.DBus', 'ListNames', None, None, flags, 100, None).unpack()
+        except GLib.Error:
+            return None
+        paused = None
+        deadline = time.monotonic() + 0.2
+        args = GLib.Variant('(s)', (MPRIS_PLAYER,))
+        for name in sorted(n for n in names if n.startswith(MPRIS_PREFIX)):
+            remaining = int((deadline - time.monotonic()) * 1000)
+            if remaining <= 0:
+                break
+            try:
+                (props,) = bus.call_sync(name, MPRIS_PATH, DBUS_PROPERTIES, 'GetAll', args, None,
+                                         flags, min(remaining, 100), None).unpack()
+            except GLib.Error:
+                continue
+            status = props.get('PlaybackStatus')
+            if status == 'Playing':
+                return name, props
+            if status == 'Paused' and paused is None:
+                paused = (name, props)
+        return paused
+
+    def _resolve_media_mpris(self, settings: dict[str, Any]) -> dict[str, Any] | None:
+        data = self._read_widget_fixture(MEDIA_FIXTURE)
+        if data is None:
+            bus = self._mpris_connection()
+            player = self._active_mpris_player(bus) if bus is not None else None
+            if player is None:
+                return None
+            _, props = player
+            metadata = props.get('Metadata')
+            if not isinstance(metadata, dict):
+                metadata = {}
+            art_url = metadata.get('mpris:artUrl')
+            art_path = ''
+            if isinstance(art_url, str) and art_url.startswith('file:///'):
+                uri = urlparse(art_url)
+                if not uri.netloc and not uri.query and not uri.fragment:
+                    art_path = unquote(uri.path)
+            length = metadata.get('mpris:length')
+            position = props.get('Position')
+            data = {
+                'title': metadata.get('xesam:title'),
+                'artist': metadata.get('xesam:artist'),
+                'album': metadata.get('xesam:album'),
+                'playing': props['PlaybackStatus'] == 'Playing',
+                'progress': 100 * position / length if isinstance(position, int) and isinstance(length, int) and length > 0 else 0,
+                'art_path': art_path,
+            }
+        if data.get('empty'):
+            return None
+
+        def display_text(value: Any) -> str:
+            if isinstance(value, (list, tuple)):
+                value = ', '.join(item for item in value if isinstance(item, str))
+            if not isinstance(value, str):
+                return ''
+            text = re.sub(r'(?i)(?:\b(?:[a-z][a-z0-9+.-]*://|data:|javascript:)|(?<!\w)//)\S+', '', value)
+            return ' '.join(text.partition('?')[0].replace('\x00', '').split())[:256]
+
+        playing = bool(data.get('playing'))
+        raw_art = data.get('art_path')
+        return {
+            'title': display_text(data.get('title')) or 'Unknown Track',
+            'artist': display_text(data.get('artist')),
+            'album': display_text(data.get('album')),
+            'status': 'Playing' if playing else 'Paused',
+            'playing': playing,
+            'play_label': 'Pause' if playing else 'Play',
+            'play_icon': 'pause' if playing else 'play',
+            'progress': _percent(data.get('progress')),
+            'art_path': _local_image(raw_art, self.home_dir) if isinstance(raw_art, str) and '?' not in raw_art else '',
+        }
+
+    def _attach_continuity_updates(self) -> bool:
+        svc = getattr(self.desktop, 'continuity', None)
+        if svc is None or not hasattr(svc, 'on_change'):
+            return False
+        prior = svc.on_change
+
+        def on_change() -> None:
+            try:
+                if callable(prior):
+                    prior()
+            finally:
+                if GLib is None:
+                    self._refresh_continuity_widgets()
+                elif not self._continuity_refresh_id:
+                    self._continuity_refresh_id = GLib.idle_add(self._refresh_continuity_widgets)
+
+        self._continuity_hook = (svc, prior, on_change)
+        svc.on_change = on_change
+        return True
+
+    def _attach_continuity_after_startup(self) -> bool:
+        self._continuity_attach_id = 0
+        if not self._stopping and self._attach_continuity_updates():
+            self._refresh_continuity_widgets()
+        return False
+
+    def _refresh_continuity_widgets(self) -> bool:
+        self._continuity_refresh_id = 0
+        if not self._stopping:
+            self._refresh_all_visible(reason='continuity')
+        return False
+
     def _resolve_continuity_peer(self) -> dict[str, Any] | None:
-        if self.desktop is not None and getattr(self.desktop, 'continuity', None) is not None:
-            peers = getattr(self.desktop.continuity, 'peers', None)
-            if isinstance(peers, dict) and peers:
-                first = next(iter(peers.values()))
-                if isinstance(first, dict):
-                    return {
-                        'device_name': str(first.get('name') or 'Paired Phone'),
-                        'battery': int(first.get('battery', 85)),
-                        'network': str(first.get('network') or 'Connected'),
-                    }
-        return None
+        svc = getattr(self.desktop, 'continuity', None)
+        downloads = Path(getattr(svc, 'downloads_dir', self.home_dir / 'Downloads'))
+        if svc is not None:
+            data = svc.snapshot()
+            hotspot = svc.phone_hotspot() or {}
+            # Older Continuity snapshots do not expose completed transfers.
+            drops = data.get('completedDrops', getattr(svc, '_completed_drops', []))
+            if getattr(svc, 'sharing_privacy', False):
+                drops = []
+        else:
+            from continuity import load_continuity_fixture
+
+            data = self._read_widget_fixture(CONTINUITY_FIXTURE)
+            if data is None:
+                data = load_continuity_fixture()
+            if data is None:
+                return None
+            hotspot = {}
+            drops = data.get('completedDrops') or []
+        if data.get('empty') or data.get('locked') or data.get('enabled') is False:
+            return None
+
+        peers = [p for p in (data.get('pairedDevices') or []) if isinstance(p, dict)
+                 and p.get('id') and p.get('category', 'phone') == 'phone']
+        if peers:
+            peer = next((p for p in peers if p['id'] == hotspot.get('deviceId')), None)
+            peer = peer or next((p for p in peers if p.get('online', True)), peers[0])
+        elif svc is None and (data.get('device_id') or data.get('device')):
+            peer = data
+        else:
+            return None
+        device_id = str(peer.get('id') or peer.get('device_id') or 'phone')
+        device = str(peer.get('name') or peer.get('device') or 'Paired Phone')
+        active = bool(peer.get('hotspot_active') or peer.get('hotspotConnected')
+                      or (hotspot.get('deviceId') == device_id and hotspot.get('connected'))
+                      or data.get('hotspotConnectedDevice') == device_id)
+        online = bool(peer.get('online', True))
+        network = peer.get('networkType') or peer.get('network') or hotspot.get('networkType')
+        status = 'Hotspot Active' if active else ('Connected' if online else 'Offline')
+        if isinstance(peer.get('status'), str) and ' · ' in peer['status'] and not network:
+            network = peer['status'].split(' · ', 1)[1]
+        if network and online:
+            status = f'{status} · {network}'
+
+        recent_file = str(peer.get('recent_file') or 'Ready for drops')
+        photo_paths = [peer.get('recent_photo')]
+        for drop in reversed(drops or []):
+            if not isinstance(drop, dict) or drop.get('source_name', device) != device:
+                continue
+            if recent_file == 'Ready for drops' and isinstance(drop.get('filename'), str):
+                recent_file = Path(drop['filename']).name
+            photo_paths.append(drop.get('path'))
+        recent_photo = ''
+        for path in photo_paths:
+            image = _local_image(path, self.home_dir)
+            if image and Path(image).resolve().is_relative_to(downloads.resolve()):
+                recent_photo = image
+                break
+
+        return {
+            'device_id': device_id,
+            'device': device,
+            'device_name': device,
+            'battery': _percent(peer.get('battery')),
+            'network': str(network or status),
+            'status': status,
+            'hotspot_active': active,
+            'hotspot_label': 'Disconnect' if active else 'Hotspot',
+            'recent_photo': recent_photo,
+            'recent_file': recent_file,
+        }
 
     # ------------------------------------------------------------------
     # CRUD, Placement, Drop-to-Bind, Bi-Directional Drops & Actions
@@ -3996,6 +4513,79 @@ class WidgetBroker:
                 settings[key] = defaults[key]
         return self.install_widget(bundle, size='wide', settings=settings)
 
+    def _perform_mpris_action(self, action: str) -> str | None:
+        path = self.runtime_dir / MEDIA_FIXTURE
+        if path.exists():
+            data = self._read_widget_fixture(MEDIA_FIXTURE)
+            if data is None or data.get('empty'):
+                return 'No active media player.'
+            if action == 'media.play_pause':
+                data['playing'] = not data.get('playing')
+            else:
+                index = data.get('track_index', 0)
+                step = 1 if action == 'media.next' else -1
+                data['track_index'] = max(0, (index if isinstance(index, int) else 0) + step)
+            data['last_action'] = action.removeprefix('media.')
+            try:
+                _atomic_write_private(path, json.dumps(data).encode('utf-8'))
+            except OSError:
+                return 'Could not update playback.'
+            return None
+
+        bus = self._mpris_connection()
+        player = self._active_mpris_player(bus) if bus is not None else None
+        if player is None:
+            return 'No active media player.'
+        try:
+            bus.call_sync(player[0], MPRIS_PATH, MPRIS_PLAYER, MPRIS_ACTIONS[action], None, None,
+                          Gio.DBusCallFlags.NO_AUTO_START, 150, None)
+        except GLib.Error:
+            return 'The media player did not accept the action.'
+        return None
+
+    def _perform_continuity_action(self, action: str, device_id: str, dropped_paths: list[str]) -> str | None:
+        svc = getattr(self.desktop, 'continuity', None)
+        peer = self._resolve_continuity_peer()
+        if peer is None or peer['device_id'] != device_id:
+            return 'The paired phone has changed.'
+        path = self.runtime_dir / CONTINUITY_FIXTURE
+        fixture = self._read_widget_fixture(CONTINUITY_FIXTURE) if svc is None else None
+        if svc is None and fixture is None:
+            return 'Continuity is unavailable.'
+
+        try:
+            if action == 'continuity.toggle_hotspot':
+                connect = not peer['hotspot_active']
+                if svc is not None:
+                    if not svc.toggle_phone_hotspot(device_id, connect):
+                        return 'The phone hotspot is unavailable.'
+                elif fixture.get('pairedDevices'):
+                    fixture['hotspotConnectedDevice'] = device_id if connect else ''
+                    for entry in fixture['pairedDevices']:
+                        if isinstance(entry, dict) and entry.get('id') == device_id:
+                            entry['hotspotConnected'] = connect
+                else:
+                    fixture['hotspot_active'] = connect
+            else:
+                valid_paths = []
+                for raw in dropped_paths:
+                    dropped = _local_path(raw, self.home_dir)
+                    if dropped is None:
+                        return 'Protected or invalid file path denied.'
+                    if dropped.is_file() and not dropped.is_symlink():
+                        valid_paths.append(str(dropped))
+                if not valid_paths:
+                    return 'Drop a local file to send to the phone.'
+                if svc is not None:
+                    svc.send_files_to_peer(device_id, valid_paths)
+                else:
+                    fixture['sent_files'] = valid_paths
+            if fixture is not None:
+                _atomic_write_private(path, json.dumps(fixture).encode('utf-8'))
+        except (OSError, ValueError):
+            return 'Continuity could not complete the action.'
+        return None
+
     def perform_widget_action(
         self,
         widget_id: str,
@@ -4021,6 +4611,29 @@ class WidgetBroker:
             target_state = {} if is_draft else w.state
             target_bundle = self._draft_bundle if is_draft else w.bundle
             target_settings = _effective_settings(target_bundle, {} if is_draft else w.settings)
+            src_type = (target_bundle.get('source') or {}).get('type')
+
+            if src_type == 'media.mpris' and act == 'media.open_listen':
+                self._launch_desktop_target('Listen', [])
+                return {'ok': True}
+            media_action = src_type == 'media.mpris' and act in MPRIS_ACTIONS
+            phone_action = src_type == 'continuity.peer' and act in ('continuity.toggle_hotspot', 'continuity.send_files')
+            if media_action:
+                error = self._perform_mpris_action(act)
+            elif phone_action:
+                if w is None or not w.last_good_data:
+                    return {'ok': False, 'error': 'No paired phone is shown.'}
+                shown_device = w.last_good_data.get('device_id')
+                if (args or {}).get('device_id', shown_device) != shown_device:
+                    return {'ok': False, 'error': 'The paired phone has changed.'}
+                error = self._perform_continuity_action(act, shown_device, dropped_paths or [])
+            if media_action or phone_action:
+                if error:
+                    return {'ok': False, 'error': error}
+                if w is not None:
+                    self._refresh_widget(w, reason='action')
+                self.publish_state()
+                return {'ok': True}
 
             if act == 'state.increment':
                 today = date.today().isoformat()
@@ -4227,6 +4840,8 @@ class WidgetBroker:
                 self.desktop.open('Files')
             elif 'editor' in cmd_name:
                 self.desktop.open('Editor')
+            elif cmd_name == 'Listen':
+                self.desktop.open('Listen')
 
     # ------------------------------------------------------------------
     # "Create My Widget" Studio Conversational Flow (Agent + Local)
@@ -4265,6 +4880,20 @@ class WidgetBroker:
             for spec in (bundle.get('settings') or {}).values():
                 if 'default' in spec:
                     spec['default'] = strip_path(spec['default'])
+            pending = [bundle['view']]
+            has_image = False
+            while pending:
+                node = pending.pop()
+                kind = node.get('type')
+                if kind == 'image':
+                    has_image = True
+                    raw_path = node.get('path', '')
+                    if not raw_path.startswith('$'):
+                        node['path'] = ''
+                elif kind in ('column', 'row', 'grid', 'stack'):
+                    pending.extend(node['children'])
+            if has_image:
+                bundle['sample'] = strip_path(bundle['sample'])
             archive = {'format': 'lumenwidget/1', 'bundle': bundle, 'source_py': source_py}
             _atomic_write_private(dest, (json.dumps(archive, indent=2, ensure_ascii=False) + '\n').encode('utf-8'))
         except (OSError, ValueError, RuntimeError) as exc:
@@ -4593,7 +5222,8 @@ class WidgetBroker:
             'bookmark.work': 'Reads saved window layout snapshot.',
             'habit.checkin': 'Stores daily check-ins privately on this device.',
             'system.disk': 'Reads local volume free space.',
-            'continuity.peer': 'Reads paired Continuity device battery & link.',
+            'media.mpris': 'Reads playback state and local album artwork.',
+            'continuity.peer': 'Reads your paired phone status and recent received files.',
             'python': 'Runs one-shot Bubblewrap Python 3 sandbox.',
         }
         wake_map = {
@@ -4608,6 +5238,7 @@ class WidgetBroker:
             'bookmark.work': 'Wakes only on Capture or Resume.',
             'habit.checkin': 'Wakes only when you tap.',
             'system.disk': 'Wakes when revealed.',
+            'media.mpris': 'Wakes when the player, track or playback state changes.',
             'continuity.peer': 'Wakes on paired device updates.',
             'python': 'Wakes on refresh while visible; 0 wakeups when covered.',
         }
@@ -4662,7 +5293,12 @@ class WidgetBroker:
                 visible_now = (self._widgets_shown()
                                and (not locked or not self._is_private_widget(w))
                                and self._matches_context(w))
-                data_for_render = w.last_good_data if w.last_good_data is not None else w.bundle.get('sample')
+                src_type = (w.bundle.get('source') or {}).get('type')
+                data_for_render = w.last_good_data
+                if locked and src_type == 'continuity.peer':
+                    data_for_render = None
+                elif data_for_render is None and src_type not in ('media.mpris', 'continuity.peer'):
+                    data_for_render = w.bundle.get('sample')
                 solved = solve_widget_layout(
                     w.bundle,
                     w.size,
@@ -4734,6 +5370,8 @@ class WidgetBroker:
                 'desktop_enabled': self._desktop_enabled,
                 'placed_count': len(self._placed),
                 'quick_peek': self._quick_peek and not locked,
+                'wallpaper_drop_active': self._wallpaper_drop_active and not locked,
+                'wallpaper_drop_paths': list(self._wallpaper_drop_paths) if not locked else [],
                 'studio_open': self._studio_open and not locked,
                 'studio_mode': self._studio_mode,
                 'raise_studio': raise_studio,
@@ -4853,6 +5491,9 @@ class WidgetBroker:
             return self.set_desktop_enabled(enabled)
         elif op == 'background_drain':
             self._drain_trigger_files()
+        elif op == 'wallpaper_drop_wake':
+            self._set_wallpaper_drop(bool(msg.get('active')), msg.get('paths'))
+            return {'ok': True}
         elif op == 'studio_close':
             with self._lock:
                 self._studio_open = False
@@ -5023,8 +5664,14 @@ class WidgetBroker:
         elif op == 'drop_bind':
             paths = msg.get('paths')
             raw_path = paths[0] if isinstance(paths, list) and paths else msg.get('path')
-            if isinstance(raw_path, str) and raw_path:
-                return self.bind_dropped_object(raw_path, place_immediately=bool(msg.get('place', True)))
+            drag_until = self._wallpaper_drop_until
+            try:
+                if isinstance(raw_path, str) and raw_path:
+                    return self.bind_dropped_object(raw_path, place_immediately=bool(msg.get('place', True)))
+            finally:
+                with self._lock:
+                    if drag_until and self._wallpaper_drop_until == drag_until:
+                        self._set_wallpaper_drop(False)
         return None
 
     def _send_to_client(self, conn: socket.socket, payload: dict[str, Any]) -> bool:
@@ -5059,7 +5706,8 @@ class WidgetBroker:
                 not w.retired and not w.occluded and self._matches_context(w)
                 for w in self._placed.values()
             )
-            if not self.is_locked() and (self._studio_open or self._quick_peek or any_visible_unoccluded):
+            if not self.is_locked() and (self._studio_open or self._quick_peek or any_visible_unoccluded
+                                         or self._wallpaper_drop_active):
                 self._surface_commit_serial += 1
             snap = self.snapshot_for_ui(raise_studio=raise_studio)
         self._broadcast(snap)
@@ -5072,6 +5720,7 @@ class WidgetBroker:
             with self._lock:
                 self._quick_peek = False
                 self._studio_open = False
+                self._set_wallpaper_drop(False)
             if self._minute_timer_id and GLib is not None:
                 GLib.source_remove(self._minute_timer_id)
                 self._minute_timer_id = 0
@@ -5083,6 +5732,21 @@ class WidgetBroker:
 
     def shutdown(self) -> None:
         self._stopping = True
+        with self._lock:
+            self._cancel_wallpaper_drop_timer()
+        if self._wallpaper_drag_monitor is not None:
+            self._wallpaper_drag_monitor.cancel()
+            self._wallpaper_drag_monitor = None
+        if self._mpris_bus is not None:
+            for subscription in self._mpris_subscriptions:
+                self._mpris_bus.signal_unsubscribe(subscription)
+            self._mpris_subscriptions.clear()
+            self._mpris_bus = None
+        if self._continuity_hook is not None:
+            svc, prior, on_change = self._continuity_hook
+            if svc.on_change is on_change:
+                svc.on_change = prior
+            self._continuity_hook = None
         if self._out_monitor is not None and hasattr(self._out_monitor, 'cancel'):
             self._out_monitor.cancel()
             self._out_monitor = None
@@ -5090,6 +5754,12 @@ class WidgetBroker:
             if hasattr(self.desktop.switcher, 'remove_windows_listener'):
                 self.desktop.switcher.remove_windows_listener(self._on_compositor_windows_changed)
         if GLib is not None:
+            if self._continuity_attach_id:
+                GLib.source_remove(self._continuity_attach_id)
+                self._continuity_attach_id = 0
+            if self._continuity_refresh_id:
+                GLib.source_remove(self._continuity_refresh_id)
+                self._continuity_refresh_id = 0
             if self._minute_timer_id:
                 GLib.source_remove(self._minute_timer_id)
                 self._minute_timer_id = 0
