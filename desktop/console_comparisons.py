@@ -188,8 +188,8 @@ def restore(broker, kind, refs):
                                 model=reply['model'], label=reply['model_label'], effort=reply['effort']))
         result = dict(kind=kind, refs=refs, question=question, options=options)
         if kind == 'team':
-            from console_team import ROLES
-            result['roles'] = list(ROLES[:len(refs)])
+            from console_team import assignment
+            result['roles'] = [assignment(t)[0] for t in threads]
         return result
 
 

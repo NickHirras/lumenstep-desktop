@@ -1,0 +1,5 @@
+{
+  "format": "lumen-recipe-1",
+  "name": "Presentation",
+  "steps": [["quiet", "{duration}"], ["power", "awake", "{duration}"], ["audio", "volume", "{volume}"]]
+}

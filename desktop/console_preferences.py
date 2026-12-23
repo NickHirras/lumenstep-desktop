@@ -10,7 +10,7 @@ import console_art
 from console_rich import clip, width, wrap
 import console_storage as storage
 
-THEMES = ('system', 'ocean', 'violet', 'amber', 'mono')
+THEMES = ('system', *console_art.HUES, *console_art.SKIES, 'mono')
 MOTION = ('system', 'reduced')
 _DEFAULTS = ('/chats', '/agents', '/chat new', '/status', '/preferences')
 _ACTIONS = (*_DEFAULTS, '/windows', '/jobs', '/audio', '/network', '')
@@ -85,6 +85,7 @@ class Preferences:
         self.note = _INVALID if self.damaged else ''
         self.row = self.index = 0
         self.cells = {}
+        self.buttons = {}
         self.page = 1
         self.menu = ''
         self.revision = None
@@ -168,16 +169,22 @@ class Preferences:
     def key(self, key):
         """Return saved settings, False for cancel or None to continue editing."""
         if key == curses.KEY_MOUSE:
-            _, _, y, _, event = curses.getmouse()
-            if event & curses.BUTTON1_CLICKED and y in self.cells:
-                if self.menu:
-                    self.index = self.cells[y]
+            _, x, y, _, event = curses.getmouse()
+            if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
+                if y in self.cells and 1 <= x < self.row_end:
+                    if self.menu:
+                        self.index = self.cells[y]
+                    else:
+                        self.row = self.cells[y]
+                    if not event & curses.BUTTON1_DOUBLE_CLICKED:
+                        return
+                    key = curses.KEY_ENTER
                 else:
-                    self.row = self.cells[y]
+                    key = self.buttons.get((x, y))
+            elif event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
+                key = curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN
+            else:
                 return
-            if not event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
-                return
-            key = curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN
         if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE):
             step = 1 if key in (curses.KEY_UP, curses.KEY_DOWN) else self.page
             delta = step if key in (curses.KEY_DOWN, curses.KEY_NPAGE) else -step
@@ -247,7 +254,12 @@ class Preferences:
         self.page = h-8
         start = max(0, min(selected-self.page+1, len(rows)-self.page))
         self.cells = {}
+        preview = self.items[self.index][0] if self.menu == 'theme' else self.values['theme']
+        if self.values['motion'] == 'reduced' or preview == 'mono':
+            age = None
+        sample = palette.preview(preview)
         swatches = self.menu == 'theme' and palette.rich and w >= 42
+        self.row_end = 38 if swatches else w-3
         y = 3
         for i in range(start, min(start+self.page, len(rows))):
             if roomy and i == 3:
@@ -258,21 +270,29 @@ class Preferences:
             if width(row) > w-5:
                 row = clip(row, w-6) + '…'
             if selected == i:
-                put(y, 1, '▌', 'accent')
+                put(y, 1, '▌', palette.ink(0, console_art.glow(age, 0)))
                 span = 18 if swatches else w-5
                 put(y, 2, row + ' '*(span-width(row)), palette.selection(0))
             else:
                 put(y, 2, row, 'text')
             if swatches:
                 theme = self.items[i][0]
-                if theme in console_art.HUES:
-                    wheel = console_art.LIGHT if palette.light else console_art.SPECTRUM
-                    hue = console_art.HUES[theme]
-                    for k in range(12):
-                        put(y, 23+k, '━', palette.pair(wheel[(hue+k-5) % len(wheel)]))
+                if theme not in ('system', 'mono'):
+                    for k, ink in enumerate(console_art.ramp(theme, palette.light)):
+                        put(y, 23+k, '━', palette.pair(ink))
                 else:
                     put(y, 23, 'Desktop accent' if theme == 'system' else 'Terminal ink', 'muted')
             y += 1
+        if swatches and w >= 96 and h >= 16:
+            # Keep the column fixed even as the picker scrolls at smaller heights.
+            left = 38 + (w-96)//2
+            put(3, left+4, 'Preview   ·   ' + preview.capitalize(), 'muted')
+            sample.banner(lambda row, x, ch, style: put(row, x+left, ch, style),
+                          5, 58, age, landscape=False)
+            if h >= 19:
+                for i, (cmd, label) in enumerate((('/status', 'System activity'), ('/jobs', 'Live Activities'))):
+                    put(11+i, left+4, cmd, sample.ink(.2+i*.6))
+                    put(11+i, left+16, label, 'text')
         detail = self.note
         if not detail:
             if width(rows[selected]) > w-7:
@@ -291,11 +311,24 @@ class Preferences:
             if i == 2:
                 break
             put(h-5+i, 2, line, 'warning' if self.note else 'muted')
-        palette.rail(put, h-3, w, age)
-        controls = '↑↓ Move   Return Choose' if w >= 32 else '↑↓ Move  Enter Pick'
+        sample.rail(put, h-3, w, age)
+        self.buttons = {}
+
+        def button(y, x, label, key):
+            put(y, x, label, 'accent' if y == h-2 else 'muted')
+            for column in range(x, x+width(label)):
+                self.buttons[column, y] = key
+
+        button(h-2, 2, '↑', curses.KEY_UP)
+        button(h-2, 3, '↓', curses.KEY_DOWN)
+        put(h-2, 5, 'Move', 'accent')
+        button(h-2, 12 if w >= 32 else 11, 'Return Choose' if w >= 32 else 'Enter Pick', curses.KEY_ENTER)
         if not self.menu and w >= 44:
-            controls += '   r Defaults'
-        put(h-2, 2, controls, 'accent')
-        put(h-1, 2, 'Esc Back' if self.menu else 's Save   Esc Cancel', 'muted')
+            button(h-2, 28, 'r Defaults', 'r')
+        if self.menu:
+            button(h-1, 2, 'Esc Back', '\x1b')
+        else:
+            button(h-1, 2, 's Save', 's')
+            button(h-1, 11, 'Esc Cancel', '\x1b')
         view.screen.move(h-2, 1)
         view.screen.refresh()

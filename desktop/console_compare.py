@@ -9,6 +9,7 @@ import time
 from console_art import glow
 from console_library import _state, _TONES
 from console_rich import clip, width, wrap
+from console_team_editor import Draft, validate
 
 _CHANGED = 'Comparison changed. Choose the models again.'
 _ERRORS = (ValueError, RuntimeError, OSError)
@@ -41,9 +42,10 @@ def _catalog(broker):
     if len(options) < 2:
         raise ValueError('Connect at least two models in System Settings → Actions & AI.')
     options.sort(key=lambda o: not o['default'])
-    data = dict(options=options, mcp=bool(mcp and mcp.config.enabled),
+    external = broker.active_external_mcp_servers()
+    data = dict(options=options, external=[server['name'] for server in external], mcp=bool(mcp and mcp.config.enabled),
                 location='On this device · test agents' if test_mode_enabled() else 'Online')
-    return dict(data, revision=_digest([catalog['revision'], data]))
+    return dict(data, revision=_digest([catalog['revision'], data, external]))
 
 
 def _check_question(question):
@@ -80,7 +82,7 @@ def _approve(broker, token, fingerprint, *, review):
         raise ValueError(_CHANGED)
 
 
-def _start(broker, selected, question, mcp, *, prompts=None):
+def _start(broker, selected, question, mcp, *, prompts=None, roles=None):
     import console_comparisons
     # The shared turn pool runs these concurrently. A failed submission never
     # causes earlier destinations to be retried or the rest to start silently.
@@ -94,8 +96,7 @@ def _start(broker, selected, question, mcp, *, prompts=None):
             initial = dict(model=row['model'], model_label=row['label'], effort=row['effort'])
             title = 'New Thread'
             if prompts:
-                from console_team import ROLES
-                title = ROLES[i] + ' · ' + question.splitlines()[0][:28]
+                title = roles[i] + ' · ' + question.splitlines()[0][:28]
             thread = broker._create_thread_locked(scratch=True, title=title, provider=row['provider'], initial=initial)
             scope = broker._console_scope_locked(thread)
             if (scope['problem'] or scope['mcp'] != mcp or scope['folders'] != [thread['cwd']]
@@ -129,8 +130,10 @@ def _reply(broker, tid, mid):
             state = _state(broker, thread if len(messages) == 2 else dict(running=False, messages=[reply]))
             text = reply.get('text') or ''
             # Worst case: three responses escaped as UTF-16 surrogate pairs.
-            return dict(state=state, text=text[:1500], more=len(text) > 1500,
-                        running=len(messages) == 2 and thread['running'])
+            running = len(messages) == 2 and thread['running']
+            elapsed = max(0, int(time.time()-thread['updated_at'])) if running else 0
+            return dict(state=state, text=text[:1500], more=len(text) > 1500, running=running,
+                        chars=len(text), tools=len(reply.get('tools') or []), elapsed=elapsed)
     return dict(state='Unavailable', text='', running=False)
 
 
@@ -187,6 +190,10 @@ class Compare:
         self.page = 1
         self._columns = {}
         self.picks = []
+        self.tasks = {}
+        self.draft = self.followup = None
+        self.rounds = [None]
+        self.round = 0
         self.targets = []
         if restored:
             self.phase = 'results'
@@ -219,14 +226,87 @@ class Compare:
             self.replies = []
             self.note = str(exc)
 
+    def _assignment(self, index):
+        if index in self.tasks:
+            return self.tasks[index]
+        slot = self.picks.index(index)
+        return self.catalog['roles'][slot], self.catalog['tasks'][slot]
+
+    def paste(self, text):
+        # Pasted keys must never select a destination or authorize a send.
+        if self.phase in ('task', 'followup'):
+            self.note = self.draft.paste(text)
+
+    def _edit(self, key):
+        task = self.phase == 'task'
+        if self.draft.context is not None:
+            try:
+                self.note = self.draft.context_key(key, self.rpc)
+            except _ERRORS as exc:
+                self.note = str(exc)
+            return
+        if key in _BACK:
+            self.phase, self.draft, self.note = ('choose' if task else 'results'), None, ''
+            if not task:
+                self.refresh()
+        elif key in _ENTER:
+            try:
+                if task:
+                    role, work = (s.strip() for s in self.draft.fields)
+                    validate(role, work)
+                    self.tasks[self.index] = role, work
+                    self.phase, self.draft = 'choose', None
+                else:
+                    question = self.draft.fields[0].strip()
+                    _check_question(question)
+                    self.frozen = [question, *(v for pair in self.refs for v in pair)]
+                    self.followup = self.rpc(['_chat', 'team', 'followup-review', *self.frozen])
+                    self.phase, self.scroll = 'followup-review', 0
+                self.note = ''
+            except _ERRORS as exc:
+                self.note = str(exc)
+        else:
+            self.note = self.draft.key(key)
+
+    def _remember(self):
+        # Retain only the round's local navigation and identities. Re-read
+        # replies on every switch, respecting removals and screen sharing.
+        self.rounds[self.round] = (self.catalog, self.picks, self.question, self.refs,
+                                   self.bookmark, self.combined, self.problem, self.index)
+
+    def _switch(self, step):
+        index = self.round + step
+        if 0 <= index < len(self.rounds):
+            self._remember()
+            self.round, self.scroll, self.replies = index, 0, []
+            (self.catalog, self.picks, self.question, self.refs,
+             self.bookmark, self.combined, self.problem, self.index) = self.rounds[index]
+            self.note = self.problem
+            self.refresh()
+
     def _send(self):
         # Switch state before RPC. A lost acknowledgement is not evidence that
         # the request failed and must not leave the review open for another y.
+        if self.phase == 'followup-review':
+            self._remember()
+            self.rounds.append(None)
+            self.round += 1
+            action, token = 'followup-send', self.followup['token']
+            self.catalog = {k: self.followup[k] for k in ('options', 'roles')}
+            self.picks = list(range(len(self.catalog['options'])))
+            self.question = self.frozen[0]
+            self.bookmark, self.combined = '', None
+            self.draft = self.followup = None
+        else:
+            action, token = ('tasks-send' if self.tasks else 'send'), self.token
+            if self.kind == 'team':
+                self.catalog = dict(self.catalog, roles=[self._assignment(i)[0] for i in self.picks])
         self.phase = 'results'
+        self.prompts = None
         self.index = self.scroll = 0
         self.refs, self.replies = [], []
         try:
-            result = self.rpc(['_chat', self.kind, 'send', self.token, *self.frozen])
+            result = self.rpc(['_chat', self.kind, action, token, *self.frozen])
             self.refs = result['refs']
             self.problem = result.get('error', '')
         except _ERRORS as exc:
@@ -291,6 +371,8 @@ class Compare:
             self.note = f'{exc} Check /agents before sending again.'
 
     def key(self, key):
+        if self.phase in ('task', 'followup'):
+            return self._edit(key)
         if self.phase in ('name', 'save'):
             return self._save_key(key)
         if key == curses.KEY_MOUSE:
@@ -308,6 +390,9 @@ class Compare:
                         break
             return None if key == curses.KEY_MOUSE else self.key(key)
         if key in _BACK:
+            if self.phase == 'followup-review':
+                self.phase, self.followup = 'followup', None
+                return
             if self.phase == 'synthesis':
                 self.phase, self.synthesis, self.scroll = 'results', None, 0
                 self.refresh()
@@ -321,13 +406,24 @@ class Compare:
             if self.phase == 'choose':
                 self.index = min(len(self.catalog['options'])-1, self.scroll)
             return
-        if self.phase in ('review', 'synthesis'):
+        if self.phase in ('review', 'synthesis', 'followup-review'):
             if key == 'y' and self.phase == 'synthesis':
                 return self._confirm_merge()
             if key == 'y':
                 self._send()
             return
         if self.phase == 'results':
+            if self.kind == 'team' and key in ('[', ']'):
+                return self._switch(-1 if key == '[' else 1)
+            if self.kind == 'team' and key == 'f':
+                if self.round != len(self.rounds)-1:
+                    self.note = 'Use ] to return to the latest round.'
+                elif len(self.replies) != len(self.picks) or any(r['state'] != 'Completed' for r in self.replies):
+                    self.note = 'A follow-up needs a completed answer from each member.'
+                else:
+                    self.phase, self.note, self.next_tick = 'followup', '', None
+                    self.draft = Draft('Each member gets only their own previous reply.')
+                return
             if key == 's':
                 if self.bookmark:
                     self.note = 'Already saved as ' + self.bookmark
@@ -352,21 +448,35 @@ class Compare:
                 try:
                     self.catalog = self.rpc(['_chat', self.kind, 'choices'])
                     self.picks.clear()
+                    self.tasks.clear()
                     self.index = self.scroll = 0
                 except _ERRORS as exc:
                     self.note = str(exc)
                 return
+            if key == 'e' and self.kind == 'team':
+                if self.index not in self.picks:
+                    self.note = 'Mark a model with Space first.'
+                else:
+                    self.phase = 'task'
+                    self.draft = Draft(_label(self.catalog['options'][self.index]), self._assignment(self.index))
+                return
             if key == ' ':
                 if self.index in self.picks:
                     self.picks.remove(self.index)
+                    self.tasks.pop(self.index, None)
                 elif len(self.picks) == 3:
                     self.note = 'Choose at most three models.'
                 else:
                     self.picks.append(self.index)
             elif key in _ENTER:
-                self.frozen = [self.question, *map(str, self.picks)]
+                self.frozen = [self.question]
+                for i in self.picks:
+                    self.frozen.append(str(i))
+                    if self.tasks:
+                        self.frozen.extend(self._assignment(i))
                 try:
-                    result = self.rpc(['_chat', self.kind, 'review', self.catalog['revision'], *self.frozen])
+                    action = 'tasks-review' if self.tasks else 'review'
+                    result = self.rpc(['_chat', self.kind, action, self.catalog['revision'], *self.frozen])
                 except _ERRORS as exc:
                     self.note = str(exc)
                     return
@@ -374,8 +484,8 @@ class Compare:
                 self.token = result['token']
                 self.phase, self.scroll = 'review', 0
                 return
-        if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_LEFT, curses.KEY_RIGHT):
-            self.index = (self.index + (1 if key in (curses.KEY_DOWN, curses.KEY_RIGHT) else -1)) % count
+        if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_LEFT, curses.KEY_RIGHT, '\t', curses.KEY_BTAB):
+            self.index = (self.index + (1 if key in (curses.KEY_DOWN, curses.KEY_RIGHT, '\t') else -1)) % count
             if self.phase == 'results':
                 self.scroll = 0
 
@@ -386,24 +496,32 @@ class Compare:
             yield 'title', 'Send all quoted replies to ' + _label(o)
             yield 'muted', o['provider'] + ' / ' + o['model'] + '   ·   ' + data['location']
             yield 'warning', 'New Safe Mode chat and scratch folder   ·   Desktop MCP ' + ('on' if data['mcp'] else 'off')
+            if data.get('external'):
+                yield 'warning', 'External MCP · ' + ', '.join(data['external'])
             yield 'text', 'This extra request may use your quota. Review the complete message below.'
             yield 'text', ''
             for line in data['prompt'].split('\n'):
                 yield 'text', line
             return
+        catalog = self.followup or self.catalog
+        prompts = self.followup['prompts'] if self.followup else self.prompts
+        if self.followup:
+            yield 'accent', 'Each member gets only their own previous reply.'
         for slot, index in enumerate(self.picks):
-            o = self.catalog['options'][index]
+            o = catalog['options'][slot if self.followup else index]
             yield 'title', _label(o)
             yield 'muted', o['provider'] + ' / ' + o['model']
-            if self.prompts:
-                for line in self.prompts[slot].split('\n'):
+            if prompts:
+                for line in prompts[slot].split('\n'):
                     yield 'text', line
                 yield 'text', ''
         yield 'text', ''
-        yield 'warning', f"Safe Mode   ·   {self.catalog['location']}   ·   Desktop MCP " + (
-            'on' if self.catalog['mcp'] else 'off')
+        yield 'warning', f"Safe Mode   ·   {catalog['location']}   ·   Desktop MCP " + (
+            'on' if catalog['mcp'] else 'off')
+        if catalog.get('external'):
+            yield 'warning', 'External MCP · ' + ', '.join(catalog['external'])
         yield 'text', 'Each model gets a new chat and scratch folder. Each request may use your quota.'
-        if self.prompts:
+        if prompts:
             return
         yield 'text', ''
         yield 'accent', 'Question'
@@ -414,6 +532,7 @@ class Compare:
         palette = view.palette
         team = self.kind == 'team'
         title = {'choose': 'Choose a team' if team else 'Choose models',
+                 'task': 'Assign task', 'followup': 'Team follow-up', 'followup-review': 'Review follow-up',
                  'review': 'Review team' if team else 'Review comparison',
                  'results': 'Team replies' if team else 'Compare replies',
                  'synthesis': 'Review synthesis', 'name': 'Save comparison', 'save': 'Save comparison'}[self.phase]
@@ -434,37 +553,43 @@ class Compare:
         self.targets = []
         options = self.catalog['options']
         self.page = h-7
+        if self.phase in ('task', 'followup'):
+            return self.draft.draw(view, put, h, w, age, self.note)
         if self.phase in ('name', 'save'):
             return self._draw_save(view, put, h, w)
         if self.phase == 'choose':
             summary = f'{len(self.picks)} selected · Pick 2–3'
             if team and w >= 68:
-                summary += '    ' + '  →  '.join(self.catalog['roles'])
+                roles = [self._assignment(i)[0] for i in self.picks] or self.catalog['roles']
+                summary += '    ' + '  →  '.join(roles)
             put(2, 2, summary, 'accent')
-            put(3, 2, clip(self.question, w-5), 'muted')
+            put(3, 2, clip(' '.join(self.question.splitlines()), w-5), 'muted')
             self.scroll = max(0, self.index+1-self.page, min(self.index, self.scroll, len(options)-self.page))
             for y, i in enumerate(range(self.scroll, min(len(options), self.scroll+self.page)), 4):
                 selected = i == self.index
                 label = _label(options[i]) if w >= 40 else options[i]['label']
                 marked = i in self.picks
                 if marked and team:
-                    label = self.catalog['roles'][self.picks.index(i)] + ' · ' + label
+                    label = self._assignment(i)[0] + ' · ' + label
                 row = ('❯ ' if selected else '  ') + ('[x] ' if marked else '[ ] ') + label
                 text = clip(row, w-5)
                 tone = palette.selection(glow(age, .1)) if selected else 'good' if marked else 'text'
                 put(y, 2, text + ' '*(w-5-width(text)), tone)
                 self.targets.append((2, y, w-2, y+1, i))
             controls = 'Space Mark   Enter Review   ↑↓ Move   Esc Back'
-            hint = 'Ctrl+R Refresh   ·   ' + ('Roles follow the order you mark models' if team else 'Review before sending')
+            hint = 'e Edit assignment   Ctrl+R Refresh' if team else 'Ctrl+R Refresh   ·   Review before sending'
             if w < 51:
-                controls, hint = 'Space Mark  Enter Go', '↑↓ Move    Esc Back'
-        elif self.phase in ('review', 'synthesis'):
+                controls = 'Space Mark  Enter Go'
+                hint = 'e Edit task  Esc Back' if team else '↑↓ Move    Esc Back'
+        elif self.phase in ('review', 'synthesis', 'followup-review'):
             rows = [(role, part) for role, line in self._review() for part in wrap(line, w-5, True)]
             self.page = h-6
             self.scroll = min(self.scroll, max(0, len(rows)-self.page))
             for y, (role, text) in enumerate(rows[self.scroll:self.scroll+self.page], 3):
                 put(y, 2, text, role)
             controls = f'y  Send to {len(self.picks)} models   Esc  Edit selection'
+            if self.phase == 'followup-review':
+                controls = f'y  Send to {len(self.picks)} models   Esc  Edit follow-up'
             hint = 'PgUp/PgDn  Review the question and destinations'
             if w < 51:
                 controls, hint = 'y Send    Esc Back', 'PgUp/PgDn Review'
@@ -478,15 +603,17 @@ class Compare:
             controls = '↑↓ Select   Enter Open   PgUp/PgDn Scroll   Esc Back'
             save = '◆ Saved' if self.bookmark else 's Save'
             merge = ('m Open synthesis' if self.combined else 'm Synthesize') if team else ''
-            hint = '   '.join(filter(None, (save, merge, 'Ctrl+R Refresh', '/agents tracks live turns')))
+            follow = 'f Follow up' if team else ''
+            hint = '   '.join(filter(None, (save, follow, merge, 'Ctrl+R Refresh')))
+            if width(hint) + 32 <= w:
+                hint += '   /agents tracks live turns'
             if w < 59:
                 controls = '↑↓ Pick   Enter Open'
                 if team and w < 34:
-                    hint = 'm Open' if self.combined else 'm Merge'
-                    hint += '  ' + save + ' Esc'
+                    hint = 'f Ask m Merge s Save'
                 else:
-                    hint = '  '.join(filter(None, (merge, save, 'Esc Back')))
-        review = self.phase in ('review', 'synthesis')
+                    hint = '  '.join(filter(None, (follow, merge, save, 'Esc Back')))
+        review = self.phase in ('review', 'synthesis', 'followup-review')
         palette.rail(put, h-3, w, age, review)
         put(h-2, 2, controls, 'warning' if review else 'accent')
         put(h-1, 2, self.note or hint, 'warning' if self.note else 'muted')
@@ -519,8 +646,10 @@ class Compare:
         view.screen.refresh()
 
     def _results(self, put, h, w, options, palette, age):
-        put(2, 2, clip(self.question, w-5), 'muted')
-        start_row = 7 if h >= 14 else 6
+        history = f'[ ] Round {self.round+1}/{len(self.rounds)}   ' if len(self.rounds) > 1 else ''
+        put(2, 2, clip(history+' '.join(self.question.splitlines()), w-5), 'muted')
+        stats = self.kind == 'team' and h >= 15
+        start_row = 8 if stats else 7 if h >= 14 else 6
         self.page = h-3-start_row
         n = len(self.picks)
         columns = n if w >= 35*n else 1
@@ -553,9 +682,14 @@ class Compare:
                 put(5, x, clip(provider, cells), 'muted')
             else:
                 put(5, x, clip(state, cells), _TONES.get(state, 'warning'))
-            for c in range(cells if start_row == 7 else 0):
+            if stats and row and 'chars' in row:
+                elapsed = f"{row['elapsed']}s · " if row['running'] else ''
+                chars, tools = row['chars'], row['tools']
+                progress = elapsed + f"{chars} char{'s' if chars != 1 else ''} · {tools} tool{'s' if tools != 1 else ''}"
+                put(6, x, clip(progress, cells), 'muted')
+            for c in range(cells if start_row >= 7 else 0):
                 f = (c + i*cells) / (cells*n-1)
-                put(6, x+c, '━' if self.index == i else '─', palette.ink(f, glow(age, f)))
+                put(start_row-1, x+c, '━' if self.index == i else '─', palette.ink(f, glow(age, f)))
             if not row:
                 continue
             key = (cells, row['text'], row.get('more'))

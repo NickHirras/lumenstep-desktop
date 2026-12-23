@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Parameterized desktop plans. Only a reviewed Planner may run their steps."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
+import stat
 
 import console_plans as plans
 import console_storage as storage
@@ -200,13 +203,17 @@ def handle(args):
             saved = names()
             return dict(recipes=saved, lines=saved or ['No recipes. Use /recipe save NAME REQUEST.'],
                         actions=[('/recipe show ' + shlex.quote(n), 'Inspect recipe') for n in saved])
+        case ['import', path] | ['import', path, _]:
+            return _import(path, args[2] if len(args) == 3 else None)
+        case ['export', name, path]:
+            return _export(name, path)
         case ['save', name, *parts]:
             return save_draft(name, _parse(parts))
         case ['run', name, *_] | ['show' | 'remove', name]:
             with _directory() as fd:
                 steps, params, identity = _load(fd, name)
         case _:
-            raise ValueError('Use /recipe list, save NAME REQUEST, show NAME, run NAME [key=value…] or remove NAME.')
+            raise ValueError('Use /recipe list, save NAME REQUEST, show NAME, run NAME [key=value…], import FILE [NAME], export NAME FILE or remove NAME.')
 
     if args[0] == 'run':
         commands = _bind(steps, params, args[2:])
@@ -225,3 +232,118 @@ def handle(args):
 
     data['lines'].append('Permanently remove this saved recipe. Completed actions stay in effect.')
     return dict(data, confirm='Remove recipe', apply=remove)
+
+
+def _path(value):
+    if (not value.isprintable() or '://' in value or value.startswith(('file:', '//'))
+            or value.startswith('~') and not value.startswith('~/')):
+        raise ValueError('Choose one local recipe file.')
+    path = Path(value).expanduser().absolute()
+    if '..' in path.parts or not path.name.endswith(('.lumenrecipe', '.lumenrecipe.json')):
+        raise ValueError('Choose a local .lumenrecipe file without parent traversal.')
+    return path
+
+
+@contextmanager
+def _parent(path):
+    fd = os.open('/', os.O_DIRECTORY | os.O_PATH)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_DIRECTORY | os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        info = os.fstat(fd)
+        yield fd, (info.st_dev, info.st_ino)
+    except OSError:
+        raise ValueError('Check the local recipe path and permissions. Links are unsupported.') from None
+    finally:
+        os.close(fd)
+
+
+def _read_file(path):
+    with _parent(path) as (fd, _):
+        source = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            info = os.fstat(source)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or not 0 < info.st_size <= _BYTES):
+                raise ValueError('Choose a regular recipe file up to 64 KiB without links.')
+            with open(f'/proc/self/fd/{source}', 'rb') as stream:
+                raw = stream.read(_BYTES + 1)
+            if len(raw) != info.st_size or info.st_ctime_ns != os.fstat(source).st_ctime_ns:
+                raise ValueError(_CHANGED)
+            return raw, info.st_dev, info.st_ino, info.st_ctime_ns
+        finally:
+            os.close(source)
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('Duplicate recipe fields.')
+    return obj
+
+
+def _import(value, name):
+    path = _path(value)
+    original = _read_file(path)
+    try:
+        data = json.loads(original[0].decode('utf-8'), object_pairs_hook=_unique_fields)
+        if (not isinstance(data, dict) or set(data) != {'format', 'name', 'steps'}
+                or data['format'] != 'lumen-recipe-1' or not isinstance(data['name'], str)):
+            raise ValueError
+        workflows.location(data['name'])
+        _validate(data['steps'])
+    except (ValueError, RecursionError):
+        raise ValueError('Invalid recipe file. Check the format, name and supported steps.') from None
+
+    review = save_draft(data['name'] if name is None else name, data['steps'])
+    save = review['apply']
+
+    def accept():
+        if _read_file(path) != original:
+            raise ValueError(_CHANGED)
+        return save()
+
+    review['lines'].insert(0, f'Import from {path}')
+    return dict(review, confirm='Import recipe', apply=accept)
+
+
+def _export(name, value):
+    path = _path(value)
+    with _directory() as fd:
+        steps, params, original = _load(fd, name)
+    raw = json.dumps(dict(format='lumen-recipe-1', name=name, steps=steps),
+                     ensure_ascii=False, indent=2).encode() + b'\n'
+    if len(raw) > _BYTES:
+        raise ValueError('Recipe file exceeds 64 KiB.')
+    with _parent(path) as (fd, parent):
+        try:
+            os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError('File already exists. Choose a new filename.')
+
+    def write():
+        with _directory() as fd:
+            if _load(fd, name)[2] != original:
+                raise ValueError(_CHANGED)
+        with _parent(path) as (fd, current):
+            if current != parent:
+                raise ValueError('The destination folder changed. Review it again.')
+            temp = '.' + secrets.token_hex(16)
+            out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+            try:
+                with os.fdopen(out, 'wb') as stream:
+                    stream.write(raw)
+                os.link(temp, path.name, src_dir_fd=fd, dst_dir_fd=fd)
+            except FileExistsError:
+                raise ValueError('File already exists. Choose a new filename.') from None
+            finally:
+                os.unlink(temp, dir_fd=fd)
+        return dict(lines=[f'Exported recipe to {path}.'], actions=[])
+
+    review = _preview(name, steps, params)
+    review['lines'].extend([f'Export to {path}', 'The file includes these names and values. Nothing will run.'])
+    return dict(review, confirm='Export recipe', apply=write)

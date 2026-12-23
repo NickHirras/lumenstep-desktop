@@ -181,3 +181,82 @@ class Recipes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_recipe('duration=30m')
         self.assertTrue(victim.is_file())
+
+    def test_portable_file_round_trip_and_read_only_shell(self):
+        from console_cli import execute
+        self.preview()['apply']()
+        path = self.root/'Shared plan.lumenrecipe'
+        export = ['export', 'Focus', str(path)]
+        review = recipes.handle(export)
+        self.assertIn('{duration}', '\n'.join(review['lines']))
+        json.dumps(execute(['recipe', *export]))
+        self.assertFalse(path.exists())
+        review['apply']()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        data = json.loads(path.read_bytes())
+        self.assertEqual(set(data), {'format', 'name', 'steps'})
+        self.assertEqual(data['steps'], json.loads(self.file.read_bytes()))
+        args = ['import', str(path), 'Copy']
+        json.dumps(execute(['recipe', *args]))
+        review = recipes.handle(args)
+        self.assertEqual(review['confirm'], 'Import recipe')
+        self.assertEqual(recipes.names(), ['Focus'])
+        review['apply']()
+        self.assertEqual(recipes.handle(['run', 'Copy', 'duration=20m'])['commands'][-1], ['quiet', '20m'])
+        with self.assertRaisesRegex(ValueError, 'already'):
+            recipes.handle(['import', str(path)])
+
+    def test_portable_file_rechecks_source_and_destination(self):
+        self.preview()['apply']()
+        folder = self.root/'Exports'
+        folder.mkdir()
+        path = folder/'Focus.lumenrecipe'
+        args = ['export', 'Focus', str(path)]
+        review = recipes.handle(args)
+        folder.rename(self.root/'Changed')
+        folder.mkdir()
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            review['apply']()
+        review = recipes.handle(args)
+        path.write_bytes(b'keep')
+        with self.assertRaisesRegex(ValueError, 'already'):
+            review['apply']()
+        self.assertEqual(path.read_bytes(), b'keep')
+        path.unlink()
+        review = recipes.handle(args)
+        self.file.write_text('[["theme", "auto"]]')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            review['apply']()
+        recipes.handle(args)['apply']()
+        review = recipes.handle(['import', str(path), 'Copy'])
+        replacement = path.with_suffix('.tmp')
+        replacement.write_bytes(path.read_bytes())
+        replacement.replace(path)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            review['apply']()
+        self.assertEqual(recipes.names(), ['Focus'])
+
+    def test_portable_file_rejects_untrusted_data_before_preview(self):
+        path = self.root/'Test.lumenrecipe'
+        data = dict(format='lumen-recipe-1', name='Test', steps=[['quiet', '30m']])
+        for invalid in (dict(data, steps=[['dev', 'build']]), dict(data, steps=[['open', '/tmp/app']]),
+                        dict(data, steps=[['quiet', '25h']]), dict(data, arms=True),
+                        dict(data, name='../escape'), dict(data, format='future')):
+            path.write_text(json.dumps(invalid))
+            with self.assertRaises(ValueError):
+                recipes.handle(['import', str(path)])
+        for raw in (b'['*5000, b'\xff', b'x'*65537, b'{}', b'{"name":"a",' + json.dumps(data).encode()[1:]):
+            path.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                recipes.handle(['import', str(path)])
+        path.write_text(json.dumps(data))
+        link = self.root/'Link.lumenrecipe'
+        link.symlink_to(path)
+        parent = self.root/'Link'
+        parent.symlink_to(self.root, target_is_directory=True)
+        fifo = self.root/'Pipe.lumenrecipe'
+        os.mkfifo(fifo)
+        for bad in (link, parent/path.name, fifo, 'https://example.org/file.lumenrecipe', 'file:///x', '../x'):
+            with self.assertRaises(ValueError):
+                recipes.handle(['import', str(bad)])
+        self.assertFalse(self.config.exists())

@@ -240,3 +240,27 @@ class ReplyTests(unittest.TestCase):
         path, = self.drafts.iterdir()
         self.assertIn(str(path), self.viewer.note)
         self.assertEqual(path.read_text(), self.viewer.blocks[0].text)
+
+    def test_diff_shares_highlighting_but_review_keeps_source(self):
+        from console_rich import markdown
+        patch_text = ('--- a/path\n+++ b/path\n@@ -1,2 +1,2 @@\n'
+                      '-city = "London"\n-price = 132\n+city = "Paris"\n+price = 152\n+hello = "你好"\n')
+        text = '~~~diff\n' + patch_text + '~~~'
+        self.viewer = panel = Results(state(text), self.rpc)
+        for cells in (18, 30, 90):
+            rows = list(panel._rows(cells))
+            self.assertEqual(rows, list(markdown(text, cells))[1:-1])
+            self.assertTrue(all(width(line) <= cells for _, line in rows))
+            self.assertEqual(''.join(line[4:] for _, line in rows), patch_text.replace('\n', ''))
+        self.assertIn(('title', '--- a/path'), rows[0][0])
+        self.assertIn(('accent', '@@ -1,2 +1,2 @@'), rows[2][0])
+        self.assertIn(('error', 'London'), rows[3][0])
+        self.assertIn(('error', '3'), rows[4][0])
+        self.assertIn(('good', 'Paris'), rows[5][0])
+        self.assertIn(('good', '5'), rows[6][0])
+        self.assertIn(('good', '+hello = "你好"'), rows[7][0])
+        self.draw(12, 24)
+        panel.key('e')
+        self.assertEqual([line for _, line in panel._rows(90)], patch_text.splitlines())
+        panel.key('\x1b')
+        self.rpc.assert_not_called()

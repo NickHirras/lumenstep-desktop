@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Terminal palette, half-cell artwork and short, input-independent light effects."""
 import colorsys
+from copy import copy
 import curses
 import json
 import math
@@ -24,10 +25,27 @@ FRAME_MS = 33
 # Sample the xterm cube around the hue circle in 15° steps. Its darker
 # greens are sparse. Repeat those stops to keep text legible on light surfaces.
 HUES = {'ocean': 12, 'violet': 18, 'amber': 2}
+# The themed skies use the same two contrast-adjusted wheels as System.
+# Nonlinear paths let the horizon and wordmark share a narrower hue range.
+SKIES = {
+    'aurora': (7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20),
+    'ember': (4, 3, 2, 1, 0, 23, 22, 21, 20, 21, 22, 23),
+    'orchid': (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 0, 1),
+}
+_SELECTIONS = {'violet': 54, 'amber': 94, 'ocean': 23, 'aurora': 29, 'ember': 89, 'orchid': 55}
+
 SPECTRUM = (210, 209, 215, 221, 228, 191, 155, 119, 120, 84, 85, 86,
             123, 81, 75, 69, 105, 141, 135, 171, 213, 206, 205, 204)
 LIGHT = (124, 88, 94, 94, 58, 58, 58, 22, 22, 22, 23, 23,
          23, 24, 25, 26, 61, 55, 54, 91, 90, 89, 125, 161)
+
+
+def ramp(theme, light, hue=15):
+    wheel = LIGHT if light else SPECTRUM
+    hue = HUES.get(theme, hue)
+    return [wheel[i % len(wheel)] for i in SKIES.get(theme, range(hue-5, hue+7))]
+
+
 LOGO = (
     '    ▄      ██',
     '   ▄█▄     ██  ▄▄   ▄▄  ▄▄▄▄▄▄▄▄▄   ▄▄▄▄▄   ▄▄▄▄▄▄',
@@ -118,6 +136,7 @@ class Palette:
     def __init__(self, theme='system'):
         self.variant = theme
         self.styles = dict(text=0, muted=curses.A_DIM, accent=curses.A_BOLD,
+                           emphasis=getattr(curses, 'A_ITALIC', curses.A_UNDERLINE),
                            title=curses.A_BOLD, error=curses.A_BOLD, chosen=curses.A_REVERSE,
                            good=curses.A_BOLD, warning=curses.A_BOLD, rule=curses.A_DIM)
         self.pairs = {}
@@ -144,13 +163,12 @@ class Palette:
         native = (os.getenv('TERM_PROGRAM') == 'LumenStepTerminal'
                   or os.getenv('TMUX', '').split(',')[0].endswith('/lumenstep-terminal'))
         light = bg in ('7', '15', '231') if bg.isdecimal() else scheme == 'light' and not native
-        hue = HUES.get(self.variant, _hue(accent))
+        hue = _hue(accent)
         if getattr(self, 'theme', None) == (light, hue):
             return
         self.theme = light, hue
         self.light = light
-        wheel = LIGHT if light else SPECTRUM
-        self.ramp = [wheel[i % len(wheel)] for i in range(hue-5, hue+7)]
+        self.ramp = ramp(self.variant, light, hue)
         # Reuse pair IDs after a theme change. Curses may expose only 255.
         self.pairs.clear()
         inks = (124, 22, 94, 240, 250) if light else (210, 115, 222, 146, 60)
@@ -166,6 +184,17 @@ class Palette:
             self.pairs[fg, bg] = curses.color_pair(index)
         return self.pairs[fg, bg]
 
+    def preview(self, theme):
+        """Use the live pair cache without redefining any colors on screen."""
+        if theme == self.variant or not self.rich:
+            return self
+        if theme == 'mono':
+            return Palette('mono')
+        sample = copy(self)
+        sample.variant = theme
+        sample.ramp = ramp(theme, self.light, self.theme[1])
+        return sample
+
     def ink(self, fraction, shine=0):
         if not self.rich:
             return self.styles['accent' if fraction < .4 else 'title']
@@ -179,9 +208,8 @@ class Palette:
             return self.styles['chosen']
         if self.light:
             return self.pair(17, (153, 153, 117, 117)[shine])
-        if self.variant in ('violet', 'amber', 'ocean'):
-            base = {'violet': 54, 'amber': 94, 'ocean': 23}[self.variant]
-            return self.pair(231, base)
+        if self.variant in _SELECTIONS:
+            return self.pair(231, _SELECTIONS[self.variant])
         return self.pair(231, (24, 24, 25, 25)[shine])
 
     def stream(self, put, w, tick, moving):
@@ -226,6 +254,8 @@ class Palette:
         progress = 1 if age is None else min(1, max(0, age / SWEEP - .28) / .72)
         sun_y = radius - 1 + round(radius * (1-progress)**2)
         colors = dict(n=153, s=self.ramp[6], v=99, b=61, a=105, y=229, o=222, p=216)
+        if self.variant in SKIES:
+            colors.update(s=self.ramp[2], v=self.ramp[7], b=self.ramp[9], a=self.ramp[4])
         if self.light:
             colors.update(n=117, y=214, o=208, p=203)
 

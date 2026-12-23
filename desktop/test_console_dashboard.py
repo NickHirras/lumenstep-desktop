@@ -2,18 +2,22 @@
 """Exercise the live views with disposable shell snapshots and synthetic counters."""
 import curses
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
 from console_art import Palette
 from console_dashboard import Dashboard
+from console_monitor import METRICS, process_rows, trace
 from console_tui import actions, wrap, clip, width
 
 
 class Dashboards(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, NO_COLOR='1'))
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, NO_COLOR='1', XDG_CONFIG_HOME=str(self.root)))
         self.status = dict(personal_login=False, lines=['Studio · 2 windows', 'Activities  1'])
         self.state = dict(status=self.status)
         self.fetch = Mock(side_effect=lambda argv: self.state[argv[0]])
@@ -55,7 +59,7 @@ class Dashboards(unittest.TestCase):
 
     def test_cpu_disk_memory_and_missing_samples(self):
         self.status.update(personal_login=True, battery=82)
-        usage = NS(used=23, total=100)
+        usage = NS(used=23, total=100, free=74)
         memory = 'MemTotal: 200 kB\nMemAvailable: 80 kB'
         with patch('console_dashboard.Path.read_text', side_effect=[
                 'cpu  5 0 1 9 0 0 0 0 1', memory, 'cpu  8 0 1 16 0 0 0 0 3', memory,
@@ -258,3 +262,203 @@ class Dashboards(unittest.TestCase):
         dash.refresh()
         self.assertFalse(dash.items)
         self.assertNotIn('Copy', self.draw(dash))
+
+    def test_status_split_and_zoom_keep_samples_and_selection(self):
+        dash = self.open('status')
+        screen = self.draw(dash, 100, 24)
+        self.assertIn('Peak 57%', screen)
+        self.assertIn('│', screen)
+        event = (0, 3, 5, 0, curses.BUTTON1_CLICKED)
+        with patch('console_monitor.curses.getmouse', return_value=event):
+            dash.key(curses.KEY_MOUSE)
+        self.assertEqual(dash.monitor.selected, 'Memory')
+        self.assertNotIn('Peak', self.draw(dash, 48, 16))
+        dash.key('\n')
+        self.assertIn('Peak 41%', self.draw(dash, 24, 12))
+        dash.key(curses.KEY_DOWN)
+        self.assertIn('Home volume', self.draw(dash))
+        self.assertTrue(dash.back())
+        self.assertEqual(dash.monitor.selected, 'Disk')
+        self.assertFalse(dash.back())
+        self.assertEqual(len(dash.samples.series['Memory']), 48)
+        self.fetch.assert_called_once_with(['status'])
+
+    def test_graph_gaps_zero_and_rollover(self):
+        dash = self.open('status')
+        dash.key('\n')
+        cpu = dash.samples.series['CPU']
+        cpu.clear()
+        self.assertIn('No readings yet', self.draw(dash))
+        cpu.append(0)
+        first = self.draw(dash, 24, 12)
+        self.assertIn('0%', first)
+        self.assertEqual(first.count('▁'), 1)
+        cpu.extend([None, 100])
+        self.assertIn('▁ █', self.draw(dash, 24, 12))
+        cpu.extend([5] * 60)
+        self.assertEqual(trace(dash.samples, 'CPU', 60)[0], [5] * 60)
+        self.assertIn('Peak 5%', self.draw(dash, 124, 40))
+
+    def test_disk_breakdown_is_local_and_preview_uses_only_samples(self):
+        with patch('console_dashboard.shutil.disk_usage', side_effect=AssertionError), \
+                patch('console_monitor.process_rows', side_effect=AssertionError):
+            dash = self.open('status')
+            dash.key('d')
+            screen = self.draw(dash, 24, 12)
+            for label in ('Home volume', '400 GiB', 'Used', 'Available', 'Reserved', '18.0 GiB'):
+                self.assertIn(label, screen)
+            dash.back()
+            dash.key('p')
+            self.assertIn('LumenMusic', self.draw(dash))
+            self.assertNotIn('LumenMusic', repr(dash.data))
+            self.assertTrue(dash.back())
+            self.assertFalse(dash.monitor.processes)
+        self.status.update(personal_login=True)
+        with patch('console_dashboard.Path.read_text', side_effect=OSError), \
+                patch('console_dashboard.shutil.disk_usage', return_value=NS(total=100, used=75, free=19)):
+            dash.refresh()
+            dash.key('d')
+            self.assertIn('6.0%', self.draw(dash))
+
+    def test_pause_keeps_polling_privacy_and_drops_data_when_locked(self):
+        self.status.update(personal_login=True)
+        with patch('console_dashboard.Samples.system') as system, \
+                patch('console_monitor.process_rows', return_value=([], {'private': 1}, '')) as sample:
+            dash = self.open('status')
+            dash.key('p')
+            dash.key(' ')
+            dash.refresh()
+            self.assertIn('Paused', self.draw(dash, 24, 12))
+            self.assertIn('Resume', self.draw(dash, 24, 12))
+            sample.assert_called_once()
+            self.assertEqual(system.call_count, 1)
+            self.assertEqual(self.fetch.call_count, 3)
+            self.status['locked'] = True
+            dash.refresh()
+            self.assertIn('hidden', self.draw(dash))
+            self.assertFalse(dash.monitor.previous)
+            self.assertFalse(dash.monitor.paused)
+            self.assertFalse(dash.monitor.processes)
+            dash.key('p')
+            sample.assert_called_once()
+            self.status.update(locked=False, sharing=True)
+            dash.refresh()
+            self.assertIn('sharing', self.draw(dash))
+            self.assertEqual(system.call_count, 1)
+
+    def test_process_identity_sampling_and_sort(self):
+        # Fields 3 to 24 from /proc/PID/stat. The process controls its own name.
+        proc = self.root/'421'
+        proc.mkdir()
+
+        def write_stat(start, cpu):
+            stats = ['S'] + ['0'] * 21
+            stats[11], stats[17], stats[19], stats[21] = map(str, (cpu, 3, start, 10))
+            (proc/'stat').write_text('421 (Sample)\n\x1b[0m) ' + ' '.join(stats))
+
+        write_stat(9, 10)
+        with patch('console_monitor.time.monotonic', return_value=1) as now:
+            rows, before, _ = process_rows({}, self.root)
+            self.assertTrue(rows[0].name.isprintable())
+            self.assertIsNone(rows[0].cpu)
+            self.assertEqual(rows[0].threads, 3)
+            write_stat(9, 10+os.sysconf('SC_CLK_TCK'))
+            now.return_value = 3
+            rows, before, _ = process_rows(before, self.root)
+            self.assertEqual(rows[0].cpu, 50)
+            write_stat(14, 1204)
+            now.return_value = 4
+            rows, _, _ = process_rows(before, self.root)
+            self.assertIsNone(rows[0].cpu)
+        dash = self.open('status')
+        dash.key('p')
+        dash.key(curses.KEY_DOWN)
+        monitor = dash.monitor
+        selected = monitor.processes[monitor.index]
+        dash.key('s')
+        self.assertEqual(monitor.processes[monitor.index], selected)
+        dash.refresh()
+        self.assertEqual(monitor.processes[monitor.index], selected)
+        self.assertIn(f'PID {selected.identity[0]}', self.draw(dash, 24, 12))
+
+    def test_customize_panels_save_cancel_and_concurrent_change(self):
+        dash = self.open('status')
+        other = self.open('status')
+        path = self.root/'lumenstep'/'console'/'dashboard.json'
+        dash.key('c')
+        dash.key(' ')
+        dash.back()
+        self.assertFalse(path.exists())
+        dash.key('c')
+        dash.key(curses.KEY_RIGHT)
+        dash.key(curses.KEY_DOWN)
+        dash.key(' ')
+        dash.key('s')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        reopened = self.open('status')
+        self.assertEqual(reopened.monitor.visible[:2], ['Memory', 'CPU'])
+        self.assertNotIn('Disk', reopened.monitor.visible)
+        other.key('c')
+        other.key('s')
+        self.assertIn('Changed', self.draw(other))
+        reopened.key('c')
+        reopened.key('r')
+        for _ in METRICS:
+            reopened.key(' ')
+            reopened.key(curses.KEY_DOWN)
+        self.assertIn('Keep one panel visible', self.draw(reopened))
+        reopened.key('r')
+        reopened.key('s')
+        self.assertEqual(self.open('status').monitor.visible, list(METRICS))
+
+    def test_monitor_resize_sweep_and_resume(self):
+        dash = self.open('status')
+        for key in ('\n', 'p', 'd', 'c'):
+            dash.key(key)
+            for w in (24, 26, 30, 33, 49, 60, 82, 120, 180):
+                for h in (12, 16, 25):
+                    self.draw(dash, w, h)
+            dash.back()
+        original = dash.samples
+        dash.key(' ')
+        dash.key(' ')
+        self.assertIsNot(dash.samples, original)
+
+    def test_process_filter_returns_to_identity_and_sharing_forgets_query(self):
+        dash = self.open('status')
+        dash.key('p')
+        dash.key(curses.KEY_DOWN)
+        monitor = dash.monitor
+        selected = monitor.processes[monitor.index]
+        for key in '\x06music\n':
+            dash.key(key)
+        dash.refresh()
+        self.assertEqual([p.name for p in monitor.processes], ['LumenMusic'])
+        self.assertTrue(dash.back())
+        self.assertEqual(selected, monitor.processes[monitor.index])
+        for key in '\x06934':
+            dash.key(key)
+        self.assertEqual([p.name for p in monitor.processes], ['LumenMusic'])
+        dash.key('6')
+        self.assertIn('No processes', self.draw(dash, 24, 12))
+        self.status['sharing'] = True
+        dash.refresh()
+        self.assertFalse(monitor.query)
+        self.assertFalse(monitor.source)
+        self.assertFalse(monitor.processes)
+        self.assertFalse(monitor.origin)
+
+    def test_invalid_panels_require_explicit_reset(self):
+        path = self.root/'lumenstep'/'console'/'dashboard.json'
+        path.parent.mkdir(parents=True, mode=0o700)
+        path.write_text('["Memory","Memory"]')
+        path.chmod(0o600)
+        dash = self.open('status')
+        self.assertEqual(dash.monitor.visible, list(METRICS))
+        dash.key('c')
+        dash.key('s')
+        self.assertIn('reset', self.draw(dash))
+        self.assertEqual(path.read_text(), '["Memory","Memory"]')
+        dash.key('r')
+        dash.key('s')
+        self.assertIn('CPU', path.read_text())

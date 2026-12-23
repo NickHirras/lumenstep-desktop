@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Keyboard-first terminal view. All effects go through the CLI command handlers."""
 import curses
+import os
+import socket
 import select
 import shlex
 import subprocess
@@ -185,6 +187,7 @@ class Console:
         self.rows = []
         self.sessions = Sessions()
         self.last = self.last_result = None
+        self.remotes = None
         self.dashboard = self.search = self.diagnosis = None
         self.ghost = ''
         self.options = []
@@ -362,7 +365,7 @@ class Console:
                     attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        overlay = self.image_view or self.results or (self.compare if not self.chat else None)
+        overlay = self.remotes or self.image_view or self.results or (self.compare if not self.chat else None)
         panel = overlay or self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
         self.compact = h < (12 if panel else 7) or w < 24
         if self.compact:
@@ -396,6 +399,8 @@ class Console:
             self.dashboard.draw(self, put, h, w, wrap, clip, width)
             return
         context = 'Chat   /   ' + self.chat.state['title'] if self.chat else self.context
+        if os.getenv('SSH_CONNECTION'):
+            context = f'SSH · {socket.gethostname()}   /   {context}'
         label = f'lumen   /   {context}'
         state = f'REC  {self.record} · {len(self.steps)}' if self.record else self.session
         if self.sessions.name and not self.record:
@@ -566,6 +571,7 @@ class Console:
         hint, guide = self._footer(hint, w, count, reviewing)
         if guide:
             put(h-1, w-9, 'F1 Help', 'accent')
+            self.picks[h-1] = ('help', w-9)
         put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
         if hint.startswith((' Return ', ' Ctrl+', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
@@ -698,6 +704,8 @@ class Console:
 
     def dashboard_key(self, key):
         panel = self.dashboard
+        if key == '\x1b' and panel.back():
+            return
         command = None
         if key not in ('\x1b', '\x03', '\x04', '\t', '/', '@', '\x12'):
             command = panel.key(key)
@@ -791,6 +799,25 @@ class Console:
             self.set_line('/')
             return
         verb, *args = argv
+        if verb in ('edit', 'schedule', 'remote'):
+            if self.record:
+                raise ValueError('Finish recording before opening this view.')
+            if verb == 'edit':
+                from console_workflow_view import WorkflowEditor
+                if len(args) != 1:
+                    raise ValueError('Use /edit NAME to create or edit a workflow.')
+                self.planner = WorkflowEditor(args[0])
+            elif verb == 'schedule':
+                self.recipe_result(automation.schedule(args))
+            else:
+                import console_remote
+                if args[:1] in (['add'], ['remove']):
+                    self.recipe_result(console_remote.change(args))
+                else:
+                    self.remotes = console_remote.Remotes(args)
+            self.last = self.last_result = None
+            self.set_line('')
+            return
         if verb == 'comparisons' and args and args != ['list']:
             if self.record:
                 raise ValueError('Finish recording before managing comparisons.')
@@ -974,6 +1001,9 @@ class Console:
         self.refresh()
 
     def stop(self):
+        if self.remotes:
+            self.remotes.close()
+            self.remotes = None
         self.shortcuts = self.image_view = self.compare = self.results = None
         self.library = self.preferences = None
         self.dashboard = None
@@ -1006,7 +1036,10 @@ class Console:
             self.offset -= 3
         elif event & curses.BUTTON1_CLICKED and y in self.picks:
             item = self.picks[y]
-            if isinstance(item, tuple) and item[0] == 'menu':
+            if isinstance(item, tuple) and item[0] == 'help':
+                if item[1] <= x < item[1]+7:
+                    self.key(curses.KEY_F1)
+            elif isinstance(item, tuple) and item[0] == 'menu':
                 self.chat.menu.index = item[1]
             elif isinstance(item, int):
                 self.complete(item)
@@ -1026,6 +1059,16 @@ class Console:
         if self.image_view:
             if self.image_view.key(key) == 'back':
                 self.image_view = None
+            return
+        if self.remotes:
+            target = self.remotes.key(key)
+            if target in ('back', 'add'):
+                self.remotes.close()
+                self.remotes = None
+                self.set_line('/remote add ' if target == 'add' else '')
+            elif target:
+                self.external(target)
+                self.status()
             return
         if self.results:
             if self.results.key(key) == 'back':
@@ -1050,7 +1093,13 @@ class Console:
         if self.dashboard:
             return self.dashboard_key(key)
         if self.preferences:
-            saved = self.preferences.key(key)
+            panel = self.preferences
+            before = (panel.menu, panel.row, panel.index)
+            saved = panel.key(key)
+            if panel.values['motion'] == 'reduced':
+                self.sweep.start = None
+            elif saved is None and before != (panel.menu, panel.row, panel.index):
+                self.sweep.trigger()
             if saved is not None:
                 self.preferences = None
                 if saved:
@@ -1280,6 +1329,8 @@ class Console:
             self.edit(key)
 
     def deadline(self):
+        if self.remotes:
+            return self.remotes.next_tick
         if self.planner or self.preferences or self.results or self.image_view or self.shortcuts:
             return None
         if self.compare and not self.chat:
@@ -1329,7 +1380,9 @@ class Console:
                     self.refresh()
                 due = self.deadline()
                 if due is not None and time.monotonic() >= due:
-                    if self.dashboard:
+                    if self.remotes:
+                        self.remotes.refresh()
+                    elif self.dashboard:
                         self.refresh_dashboard()
                     elif self.chat:
                         self.chat.refresh()
@@ -1387,12 +1440,13 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
-        if self.image_view or self.shortcuts:
+        if self.image_view or self.shortcuts or self.remotes:
             return True
         if self.results:
             self.results.paste(text)
             return True
         if self.compare and not self.chat:
+            self.compare.paste(text)
             return True
         if self.preferences or self.dashboard or self.planner and not self.planner.editing:
             return True

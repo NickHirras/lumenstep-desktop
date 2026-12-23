@@ -210,3 +210,49 @@ class ConsolePreferences(unittest.TestCase):
         self.assertFalse(view.focus.enabled)
         self.assertEqual(Console(screen).prefs, view.prefs)
         self.assertTrue(all(c.args == (['status'],) for c in execute.call_args_list))
+
+    def test_pointer_theme_changes_stay_private_until_save(self):
+        view = SimpleNamespace(palette=Palette(), screen=Mock())
+        def click(x, y, button=curses.BUTTON1_CLICKED):
+            self.panel.draw(view, lambda *args: None, 24, 90)
+            with patch.object(curses, 'getmouse', return_value=(0, x, y, 0, button)):
+                return self.keys(curses.KEY_MOUSE)
+        click(4, 3, curses.BUTTON1_DOUBLE_CLICKED)
+        self.assertEqual(self.panel.menu, 'theme')
+        click(3, 22)
+        self.assertEqual(self.panel.index, 1)
+        click(23, 3 + prefs.THEMES.index('orchid'))
+        self.assertEqual(self.panel.values['theme'], 'system')
+        click(15, 22)
+        self.assertEqual(self.panel.values['theme'], 'orchid')
+        self.assertIsNone(click(8, 23))
+        self.assertFalse(self.path.exists())
+        self.assertEqual(click(3, 23)['theme'], 'orchid')
+        self.assertEqual(prefs.load()['theme'], 'orchid')
+
+    def test_compact_and_wide_theme_preview_respect_reduced_motion(self):
+        del os.environ['NO_COLOR']
+        self.enterContext(patch.multiple(curses, COLORS=256, COLOR_PAIRS=256, create=True))
+        self.enterContext(patch('curses.has_colors', return_value=True))
+        self.enterContext(patch('curses.use_default_colors'))
+        self.enterContext(patch('curses.init_pair'))
+        self.enterContext(patch('curses.color_pair', side_effect=lambda i: i))
+        view = SimpleNamespace(palette=Palette(), screen=Mock())
+        self.panel.values['motion'] = 'reduced'
+        self.keys(ENTER)
+        for h, w in ((12, 24), (16, 96), (25, 122)):
+            def frame(age):
+                cells = {}
+                def put(y, x, text, style):
+                    self.assertTrue(0 <= y < h and 0 <= x < w-1)
+                    self.assertLessEqual(x+width(text), w-1)
+                    cells[y, x] = text, style
+                self.panel.draw(view, put, h, w, age)
+                return cells
+            for i, theme in enumerate(prefs.THEMES):
+                self.panel.index = i
+                settled = frame(None)
+                self.assertEqual(settled, frame(.2))
+                self.assertEqual(any('Preview' in text for text, _ in settled.values()), w >= 96)
+        self.assertEqual(self.panel.values['theme'], 'system')
+        self.assertFalse(self.path.exists())

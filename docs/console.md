@@ -53,7 +53,7 @@ Press **Esc** at an empty chat prompt to leave a request running. Use **F3** at 
 
 Use `/preferences` or **F6** at an empty command prompt. Select a row with the arrows or a click. Press Return, choose a value, then press Return again. **s** saves your changes. Escape backs out. **r** restores the defaults for review.
 
-* **Theme** offers System, Ocean, Violet, Amber and Mono. System follows the desktop accent. Mono and `NO_COLOR` keep the console readable without color. The streaming indicator uses the active conversation’s refresh cycle and stops on review. Select Reduced under Motion to disable animation in Lumen. System Reduce Motion always takes precedence.
+* **Theme** offers System, Ocean, Violet, Amber, Aurora, Ember, Orchid and Mono. See [theme previews and reply formatting](console-appearance.md) for syntax highlighting and inline diffs. System follows the desktop accent. Mono and `NO_COLOR` keep the console readable without color. The streaming indicator uses the active conversation’s refresh cycle and stops on review. Select Reduced under Motion to disable animation in Lumen. System Reduce Motion always takes precedence.
 * **New chats** lets you pick a signed-in agent, model and available effort. This affects new terminal conversations only. If the model becomes unavailable, choose another or return to Assistant default. Ctrl+G still changes the current conversation separately.
 * **Shortcuts** open views from an empty command prompt. The defaults are **F2** Conversations, **F3** Background agents, **F4** New chat, **F5** Status and **F6** Preferences. Remap or disable individual keys here. A shortcut cannot send a prompt or run an arbitrary command.
 
@@ -62,6 +62,8 @@ Preferences are stored in `$XDG_CONFIG_HOME/lumenstep/console/preferences.json`,
 In a 256-color terminal the sunrise and wordmark light up briefly on launch. Wider windows show the full landscape and two columns of clickable shortcuts. Start with `LUMEN_REDUCED_MOTION=1 lumen` for a still display or `NO_COLOR=1 lumen` for monochrome output.
 
 ## Sign in over SSH
+
+To check another machine from Lumen, use [**/remote**](console-remote.md). Save an SSH destination, switch between reports or open a console on the selected machine.
 
 An interactive SSH login opens with the Lumen artwork, the LumenStep and Debian versions and a snapshot of the machine: address, uptime, kernel, load, temperature, memory, disk and battery. Failed system services, a pending restart and firmware updates appear below with the command to run next. Everything is read locally. The artwork adapts to the width of the terminal and `NO_COLOR`.
 
@@ -72,6 +74,8 @@ The greeting comes with `lumenstep-shell` and works whether you install OpenSSH 
 On first installation the package silences Debian's stock kernel line, warranty text and firmware notice, which the greeting replaces. A customized `/etc/motd` is kept and appears above it. Later upgrades leave these settings alone, and removing the package restores them. To bring back Debian's text yourself, run `sudo cp /usr/share/base-files/motd /etc/motd`.
 
 ## Live dashboards
+
+Try **F5** and press **Return** to expand a graph, **p** to search your processes, **d** for home disk usage or **c** to choose and reorder panels. [Explore the status dashboard](console-dashboard.md).
 
 Type a command below without arguments. The view refreshes once a second while open. Press Escape to return to the prompt, Tab to browse available actions, or **/** to begin another command. A shell command such as `lumen windows --json` still returns a single snapshot. For a stream use `lumen watch windows`.
 
@@ -251,6 +255,8 @@ Use `off` for launch, document or audio to clear that option. The scene file sto
 
 ## Reuse a sequence
 
+Use [**/edit** and **/schedule**](console-automation.md) to prepare a workflow without running it and review a recurring time or event. Scheduled workflows support appearance and Do Not Disturb changes. To share an editable plan, [import or export a recipe file](console-automation.md#export-a-recipe-or-use-a-downloaded-file).
+
 ```text
 /record Morning
 /quiet 30m
@@ -344,9 +350,9 @@ Wide terminals show replies side by side. In a narrow window, use the arrows to 
 
 ### Ask a team
 
-Try `/team How should we plan a morning hike?` from the main prompt. Mark two or three distinct models with Space. The first model takes the **Designer** role and proposes a solution. The second is the **Critic** and challenges it. An optional third model acts as **Verifier** and suggests checks. To change an assignment, unmark the model and select it again in the order you want.
+Try `/team How should we plan a morning hike?` from the main prompt. Mark two or three distinct models with Space. The first model takes the **Designer** role and proposes a solution. The second is the **Critic** and challenges it. An optional third model acts as **Verifier** and suggests checks. Press **e** on a marked model to change its role and task. Use **Ctrl+K** in the task editor to insert a desktop summary for that model. [Try a battery investigation with individual assignments](console-teams.md).
 
-Press Return and review the exact instructions for each role. **y** starts an independent Safe Mode chat for each model. The instructions ask for advice only. The normal Desktop MCP and permission rules still apply. Each model gets the original question and its own assignment. Use Return on a result to ask a follow-up, then Escape from an empty prompt to return to the team.
+Press Return and review the exact instructions for each role. **y** starts an independent Safe Mode chat for each model. The instructions ask for advice only. The normal Desktop MCP and permission rules still apply. Each model gets the original question and its own assignment. Press Return on a result to continue with one member. Press **f** in the team view to review a new round for everyone. Each member receives its own prior answer. Use **[** and **]** to switch rounds.
 
 After the replies finish, **m** shows a separate synthesis request. Review the first model’s destination, the question and the complete quoted answers with Page Up and Page Down. The initial replies can include private information from other providers. **y** shares those replies with the first model in a new conversation and can use additional quota. Escape cancels. A changed, missing, failed or oversized answer can prevent synthesis. Later follow-ups stay in their original conversations.
 

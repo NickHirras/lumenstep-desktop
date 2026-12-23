@@ -90,3 +90,43 @@ class ArtTests(unittest.TestCase):
         p.rail(lambda y, x, ch, style: cells.append(ch), 10, 80, SWEEP/2)
         self.assertIn('━', cells)
         self.assertEqual(len(cells), 77)
+
+    def test_contrast_adjusted_skies_and_pair_budget_include_image_reserve(self):
+        from console_preferences import THEMES
+        for theme in ('aurora', 'ember', 'orchid'):
+            palette = Palette(theme)
+            dark = palette.ramp
+            palette.adapt('light', '1766D8')
+            self.assertNotEqual(palette.ramp, dark)
+            for scheme in ('light', 'dark'):
+                palette.adapt(scheme, '1268FE')
+                def frame(age):
+                    cells = {}
+                    def put(y, x, ch, style):
+                        cells[y, x] = ch, style
+                    palette.banner(put, 4, 120, age, True)
+                    palette.banner(put, 15, 80, age, False)
+                    for preview in THEMES:
+                        sample = palette.preview(preview)
+                        sample.rail(put, 22, 120, age)
+                        sample.banner(put, 4, 58, age, False)
+                    return cells
+                settled = frame(None)
+                for index in range(16):
+                    frame(index * SWEEP / 16)
+                self.assertEqual(settled, frame(SWEEP+1))
+                self.assertLess(len(palette.pairs), 84)
+
+    def test_theme_preview_does_not_replace_saved_palette(self):
+        p = Palette('ocean')
+        original = p.ramp
+        def rail(theme, age=None):
+            cells = []
+            sample = p.preview(theme) if theme else p
+            sample.rail(lambda y, x, ch, style: cells.append((ch, style)), 10, 50, age if sample.rich else None)
+            return cells
+        self.assertNotEqual(rail('ember'), rail('aurora'))
+        self.assertNotEqual(rail('ember'), rail('ember', SWEEP/2))
+        self.assertEqual(rail('mono'), rail('mono', SWEEP/2))
+        self.assertEqual(rail('ocean'), rail(None))
+        self.assertIs(p.ramp, original)

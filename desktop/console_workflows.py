@@ -135,13 +135,33 @@ def _read(directory, filename):
     raise ValueError('Unsupported workflow. No commands were run.')
 
 
-def load(name):
+def snapshot(name):
+    """Keep the file identity and exact bytes for review, without holding its lock."""
     filename = location(name).name
     try:
         with _library() as directory:
-            return _read(directory, filename)[0]
+            steps, raw, info = _read(directory, filename)
+            return steps, (_identity(info), raw)
     except FileNotFoundError:
         raise ValueError('No saved workflows. Use /record NAME to create one.') from None
+
+
+def load(name):
+    return snapshot(name)[0]
+
+
+def save_edits(name, steps, original):
+    """Publish visual edits only over the exact recording the editor opened."""
+    if original is None:
+        return save(name, steps)
+    filename = location(name).name
+    if not _valid(steps):
+        raise ValueError('Keep between 1 and 32 supported desktop actions.')
+    with _library(writing=True) as directory:
+        _, raw, info = _read(directory, filename)
+        if (_identity(info), raw) != original:
+            raise ValueError(_CHANGED)
+        _publish(directory, filename, steps, info)
 
 
 def _identity(info):

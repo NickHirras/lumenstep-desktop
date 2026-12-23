@@ -8,11 +8,10 @@ import textwrap
 import time
 
 import console_services as services
+from console_monitor import BLOCKS, METRICS, Monitor, rate as _rate
 
 
 ENTER = ('\n', '\r', curses.KEY_ENTER)
-METRICS = ('CPU', 'Memory', 'Disk', 'Battery', '↓ Down', '↑ Up')
-BLOCKS = '▁▂▃▄▅▆▇█'
 
 
 def _interface(path, device):
@@ -26,13 +25,6 @@ def _interface(path, device):
 
 def _percent(used, total):
     return round(100 * used / total) if 0 <= used <= total and total else None
-
-
-def _rate(value):
-    for unit in ('B/s', 'KiB/s', 'MiB/s', 'GiB/s'):
-        if value < 1024 or unit == 'GiB/s':
-            return f'{value:.0f} {unit}' if value >= 10 or unit == 'B/s' else f'{value:.1f} {unit}'
-        value /= 1024
 
 
 def _placement(name):
@@ -89,12 +81,13 @@ class Samples:
     """Short, in-memory history. A gap is distinct from zero utilization."""
     def __init__(self):
         self.series = {key: deque(maxlen=60) for key in METRICS}
-        self.cpu = self.traffic = self.signal = self.device = None
+        self.cpu = self.traffic = self.signal = self.device = self.disk = None
 
     def preview(self):
         if self.series['CPU']:
             return
         # Fixed example, labeled on screen. No procfs or disk access in preview.
+        self.disk = tuple(n * 2**30 for n in (400, 212, 170))
         cpu = [12, 15, 27, 31, 22, 16, 18, 42, 57, 30, 15, 21, 19, 15, 13, 20]
         for i in range(48):
             values = (cpu[i % 16], 36 + i // 9, 53, 82 - i // 24,
@@ -103,7 +96,7 @@ class Samples:
                 self.series[key].append(value)
 
     def system(self, battery):
-        cpu = memory = disk = current = None
+        cpu = memory = disk = current = self.disk = None
         try:
             ticks = list(map(int, Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
             total, idle = sum(ticks), ticks[3] + ticks[4]
@@ -123,6 +116,7 @@ class Samples:
         try:
             usage = shutil.disk_usage(Path.home())
             disk = _percent(usage.used, usage.total)
+            self.disk = usage.total, usage.used, usage.free
         except OSError:
             pass
         for key, value in zip(METRICS, (cpu, memory, disk, battery)):
@@ -170,23 +164,34 @@ class Dashboard:
         self.peek = False
         self.page = 1
         self.note = ''
+        self.monitor = Monitor() if topic == 'status' else None
 
-    def refresh(self):
+    def back(self):
+        return self.monitor is not None and self.monitor.back()
+
+    def refresh(self, *, detail_only=False):
         status = self.fetch(['status'])
-        if status.get('personal_login') != self.status.get('personal_login'):
+        hidden = status.get('sharing') or status.get('locked') or status.get('redacted')
+        if hidden or status.get('personal_login') != self.status.get('personal_login'):
             self.samples = Samples()
+            if self.monitor:
+                self.monitor.reset()
+        if self.monitor and self.monitor.paused:
+            return self.data
         self.status = status
-        if status.get('sharing'):
-            data = dict(lines=['Details hidden while sharing'], redacted=True)
+        if hidden:
+            message = 'Details hidden while sharing' if status.get('sharing') else 'Details hidden'
+            data = dict(lines=[message], redacted=True)
         elif self.topic == 'status':
             data = status
+            self.monitor.refresh(status.get('personal_login'))
         else:
             data = self.fetch([self.topic])
         if data.get('redacted'):
             self.samples = Samples()
         elif self.topic == 'windows':
             data = dict(data, workspaces=self.fetch(['workspace'])['workspaces'])
-        elif self.topic in ('status', 'network'):
+        elif self.topic in ('status', 'network') and not detail_only:
             if status.get('personal_login'):
                 if self.topic == 'status':
                     self.samples.system(status.get('battery'))
@@ -221,6 +226,13 @@ class Dashboard:
         return data
 
     def key(self, key):
+        if self.monitor and not self.data.get('redacted'):
+            action = self.monitor.key(key)
+            if action == 'resume':
+                self.samples = Samples()
+            if action:
+                self.refresh(detail_only=action == 'refresh')
+            return
         if key == curses.KEY_MOUSE:
             _, _, y, _, event = curses.getmouse()
             if event & curses.BUTTON1_CLICKED and y in self.cells:
@@ -301,8 +313,6 @@ class Dashboard:
     def _controls(self, w):
         if self.data.get('redacted'):
             return ''
-        if self.topic == 'status':
-            return 'Disk · Home volume' if w < 54 else 'Disk · Home volume    Network · Bytes per second'
         if self.topic == 'network':
             return 'Enter  Fill settings' if w < 30 else 'Enter  Fill /network open'
         if not self.items:
@@ -333,20 +343,17 @@ class Dashboard:
         toggle = 'Unmute' if row['mute'] else 'Mute'
         return ('↑↓  ←→ ±5  m ' if w < 42 else '↑↓ Select   ←→ Volume ±5   m ') + toggle
 
-    def _graphs(self, w, roomy):
-        system = self.topic == 'status'
-        demo = system and not self.status.get('personal_login')
+    def _network(self, w, roomy):
         lines = self.data['lines']
-        summary = 'Sample metrics' if demo else lines[0]
+        summary = lines[0]
         rows = []
         span = min(60, max(0, w-28))
-        for key in METRICS if system else METRICS[-2:]:
+        for key in METRICS[-2:]:
             history = self.samples.series[key]
             value = history[-1] if history else None
-            rate = key in METRICS[-2:]
-            label = '—' if value is None else _rate(value) if rate else f'{value}%'
+            label = '—' if value is None else _rate(value)
             visible = list(history)[-span:] if span else []
-            scale = max([1] + [x for x in visible if x is not None]) if rate else 100
+            scale = max([1] + [x for x in visible if x is not None])
             spark = ''.join('·' if v is None else BLOCKS[round(min(v/scale, 1)*7)] for v in visible)
             rows.append((f'{key:<8} {label:>10}', None, spark.rjust(span, '·')))
             if roomy:
@@ -355,7 +362,7 @@ class Dashboard:
             level = self.samples.signal
             signal = f'{level} dBm' if level is not None else 'Unavailable'
             rows.append(('Signal    ' + signal, None, ''))
-        rows.extend((line, None, '') for line in lines[0 if demo else 1:])
+        rows.extend((line, None, '') for line in lines[1:])
         return summary, rows
 
     def _power(self, w, roomy):
@@ -426,10 +433,15 @@ class Dashboard:
 
     def draw(self, view, put, h, w, wrap, clip, width):
         palette, data = view.palette, self.data
-        put(0, 2, 'lumen  /  ' + self.topic.capitalize(), 'title')
+        label = 'lumen  /  ' + self.topic.capitalize()
+        if self.monitor and self.monitor.paused and w < 27:
+            label = 'lumen'
+        put(0, 2, label, 'title')
         for i, letter in enumerate('lumen'):
             put(0, 2+i, letter, palette.ink(i/4))
-        if w >= 34 and not data.get('redacted'):
+        if self.monitor and self.monitor.paused:
+            put(0, w-8, 'Paused', 'warning')
+        elif w >= 34 and not data.get('redacted'):
             if self.topic == 'status' and not self.status.get('personal_login'):
                 put(0, w-9, 'Preview', 'muted')
             else:
@@ -439,9 +451,15 @@ class Dashboard:
         roomy = space >= 12
         if data.get('redacted'):
             summary = ''
-            rows = [(part, None, '') for part in wrap('Details hidden while sharing', w-6)]
-        elif self.topic in ('status', 'network'):
-            summary, rows = self._graphs(w, roomy)
+            message = 'Details hidden while sharing' if self.status.get('sharing') else 'Details hidden'
+            rows = [(part, None, '') for part in wrap(message, w-6)]
+        elif self.monitor:
+            self.monitor.draw(put, palette, self.samples, self.status, h, w)
+            view.screen.move(h-2, 0)
+            view.screen.refresh()
+            return
+        elif self.topic == 'network':
+            summary, rows = self._network(w, roomy)
         elif self.topic == 'power':
             # Keep every control on one screen when a single gap would not fit.
             summary, rows = self._power(w, roomy)

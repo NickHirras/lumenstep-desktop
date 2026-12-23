@@ -570,3 +570,38 @@ class ConsoleChatTests(unittest.TestCase):
             self.assertIsNone(view.deadline())
             self.assertEqual(screen.move.call_args.args, (h-3, 4))
         command.assert_called_once_with(['status'])
+
+    def test_rich_text_wraps_and_keeps_links_visible(self):
+        sample = ('Use **two** paths, *one* per `file`. [Read](https://example.org/help)\n'
+                  '1. [x] Save **this**\n   - [ ] 你好 world\n---\n> A long *quote* about a path\n'
+                  '**First** then **second**')
+        rows = list(markdown(sample, 90))
+        self.assertIn(('title', 'two'), rows[0][0])
+        self.assertIn(('emphasis', 'one'), rows[0][0])
+        self.assertIn(('accent', 'file'), rows[0][0])
+        self.assertIn('https://example.org/help', rows[0][1])
+        self.assertEqual(rows[1][1], '  ✓ Save this')
+        self.assertEqual(rows[2][1], '     □ 你好 world')
+        self.assertEqual(rows[3], ('rule', '─'*90))
+        self.assertEqual(rows[5][1], 'First then second')
+        for spans, line in markdown(sample, 18):
+            self.assertLessEqual(width(line), 18)
+            if isinstance(spans, tuple):
+                self.assertEqual(''.join(part for _, part in spans), line)
+        for fragment in ('**partial', 'Use `foo', '[this](https://examp', 'a * b * c'):
+            self.assertEqual(list(markdown(fragment, 35)), [('text', fragment)])
+
+    def test_language_tags_do_not_execute_or_change_code(self):
+        samples = [('python', 'n = 7 // 2  # pairs', ('muted', '# pairs')),
+                   ('javascript', 'return x; // a note', ('muted', '// a note')),
+                   ('json', '{"path": "https://example.org"}', ('accent', '"path"')),
+                   ('sql', 'SELECT id FROM entries -- row', ('title', 'SELECT')),
+                   ('bash', 'echo "${HOME}" # note', ('good', '"${HOME}"'))]
+        for lang, source, highlight in samples:
+            with self.subTest(lang=lang):
+                rows = list(markdown(f'~~~{lang}\n{source}\n~~~', 60))
+                self.assertEqual(rows[1][1], '  │ ' + source)
+                self.assertIn(highlight, rows[1][0])
+        reply = '~~~sh\x1b[2J\n/quiet on\n~~~'
+        self.assertNotIn('\x1b', ''.join(line for _, line in markdown(reply, 18)))
+        self.submit.assert_not_called()

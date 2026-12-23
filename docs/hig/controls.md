@@ -276,9 +276,21 @@ For a desktop plan, show the source, resolved targets, effects and undo availabi
 
 **Acceptance.** Plan a scene and a timed quiet period. Edit the duration and confirm that Return only opens the review. Change a later target before approval and verify that no earlier step runs. Review again, apply and undo. Verify that later changes survive. Repeat with narrow columns and no color.
 
-Incoming updates may run only the frozen steps of an explicitly armed foreground workflow. Show the condition and steps before arming. Keep the armed state and Escape shortcut visible. A first snapshot, a repeated snapshot and a redacted update do nothing. Disarm on lock, disconnect, failure or exit.
+For **/trigger**, incoming updates may run only the frozen steps of an explicitly armed foreground workflow. Show the condition and steps before arming. Keep the armed state and Escape shortcut visible. A first snapshot, a repeated snapshot and a redacted update do nothing. Disarm on lock, disconnect, failure or exit.
 
 **Acceptance test** — Type @, choose a target with Tab and check that it fills the prompt without dispatch. Cancel a connection review. Arm a workspace workflow, edit its recording elsewhere and switch workspaces. Verify that the original steps run. Press Escape and switch again. Verify that nothing runs.
+
+**Recurring schedules.** Keep a persistent schedule separate from a foreground trigger. Require a dedicated review naming the local time or event, frozen steps, continued operation across sessions and how to stop it. Limit scheduled actions to appearance and Do Not Disturb. Skip locked and shared sessions, establish a fresh baseline when resuming and never replay missed events. Record a claim before acting, stop on a failure, and show completed steps or an unknown outcome. Editing the source cannot change a schedule. File imports and CLI previews grant no authority to run anything.
+
+**Acceptance.** Review a daily schedule, change the source and confirm that the stale review fails. Arm a new copy and close the console. Check lock, unlock, repeated observations, an interrupted run and disarming from another console. Verify the original workflow survives. Import a recipe and cancel a separate run review.
+
+**Remote consoles.** Browsing saved machines makes no connection. Keep each snapshot with its machine. Require an explicit destination review before opening an interactive session. Never accept a pasted confirmation. Check the saved destination again, use OpenSSH with verified host keys, identify the remote prompt and restore the local list on exit.
+
+**Acceptance.** Switch between two saved hosts, cancel an in-flight check, then replace a destination during review. Confirm that the old selection cannot open the replacement. Return from a trusted session and verify that the next local command stays local.
+
+**Team rounds.** Keep each role, assignment and selected desktop summary with its intended destination. Show every outgoing prompt before sending. Use actual turn state and output counts for progress. In a follow-up round quote only each member’s own answer. Require separate review to send all answers to the first model for synthesis.
+
+**Acceptance.** Edit a role, include a summary in one task and verify its absence from the other prompts. Return to a prior round, cancel synthesis and check that no new conversation starts.
 
 Keep terminal effects inside fixed character cells. Respect the available palette and `NO_COLOR`. Show the selected row immediately with a visible mark. Stop requesting frames when feedback settles or Reduce Motion is on. Redrawing must leave the cursor, completion targets and live query schedule alone.
 

@@ -54,6 +54,22 @@ class TeamTests(unittest.TestCase):
             self.submit.reset_mock()
         return plan
 
+    def panel(self):
+        return Compare(self.question, lambda argv: self.broker.console_request(argv[1:]), kind='team')
+
+    def render(self, panel, w=120, h=36):
+        labels = []
+
+        def put(y, x, value, style):
+            self.assertTrue(0 <= x < w-1 and 0 <= y < h, (x, y, value))
+            labels.append(clip(value, w-1-x))
+
+        view = Mock(palette=Palette())
+        panel.draw(view, put, h, w)
+        y, x = view.screen.move.call_args.args
+        self.assertTrue(0 <= x < w-1 and 0 <= y < h)
+        return '\n'.join(labels)
+
     def test_role_prompts_and_destinations_match_the_review(self):
         self.selection.append('2')
         review = self.start(complete=False)
@@ -128,29 +144,19 @@ class TeamTests(unittest.TestCase):
         prepare('Morning walk', 'team', self.refs)()
         panel = Compare.restore('Morning walk', lambda argv: self.broker.console_request(argv[1:]))
 
-        def render(w, h):
-            labels = []
-
-            def put(y, x, value, style):
-                self.assertTrue(0 <= x < w-1 and 0 <= y < h)
-                labels.append(clip(value, w-1-x))
-
-            panel.draw(Mock(palette=Palette()), put, h, w)
-            return '\n'.join(labels)
-
         for role in ROLES[:2]:
-            self.assertIn(role, render(108, 22))
+            self.assertIn(role, self.render(panel, 108, 22))
         self.assertEqual(panel.phase, 'results')
         self.assertEqual(panel.kind, 'team')
         panel.key('m')
         self.assertEqual(panel.phase, 'synthesis', panel.note)
-        self.assertIn('Review synthesis', render(24, 12))
+        self.assertIn('Review synthesis', self.render(panel, 24, 12))
         for _ in range(20):
             panel.key(curses.KEY_NPAGE)
-        self.assertIn('End of quoted', render(24, 12))
+        self.assertIn('End of quoted', self.render(panel, 24, 12))
         for _ in range(20):
             panel.key(curses.KEY_PPAGE)
-        lines = render(124, 38)
+        lines = self.render(panel, 124, 38)
         self.assertIn(panel.synthesis['prompt'], lines)
         self.assertIn(panel.synthesis['destination']['model'], lines)
         panel.key('\x1b')
@@ -227,4 +233,211 @@ class TeamTests(unittest.TestCase):
         b.lock_path.unlink()
         with patch.object(b, 'threads', (b.threads*14)[:40]), self.assertRaises(ValueError):
             self.rpc('synthesis-review', *self.flat)
+        self.submit.assert_not_called()
+
+    def test_assignments_bound_to_model_independent_review_and_restore(self):
+        p = self.panel()
+        p.key('e')
+        self.assertEqual(p.phase, 'choose')
+        p.key(' ')
+        p.key(curses.KEY_DOWN)
+        p.key(' ')
+        p.key('e')
+        self.assertIn('Assign task', self.render(p, 24, 12))
+        p.key('\x15')
+        p.paste('Check supply and\npricing.')
+        p.key('\t')
+        p.key('\x15')
+        p.paste('Market analyst')
+        p.key('\n')
+        p.key(curses.KEY_UP)
+        p.key(' ')
+        p.key(curses.KEY_DOWN)
+        p.key(curses.KEY_DOWN)
+        p.key(' ')
+        p.key('\n')
+        self.assertEqual(p.phase, 'review', p.note)
+        self.assertIn('Market analyst · Check supply and pricing.', self.render(p))
+        self.assertIn(self.question, self.render(p))
+        p.paste('y\n')
+        self.submit.assert_not_called()
+        p.key('y')
+        self.assertEqual(self.submit.call_count, 2)
+        first, second = self.submit.call_args_list
+        self.assertEqual(first.args[3].model, self.catalog['options'][1]['model'])
+        self.assertIn('Market analyst · Check supply and pricing.', first.args[3].prompt)
+        self.assertNotIn('Market analyst', second.args[3].prompt)
+        team = restore(self.broker, 'team', p.refs)
+        self.assertEqual(team['roles'], ['Market analyst', 'Critic'])
+        self.assertEqual(team['question'], self.question)
+        self.assertIn('Market analyst', self.render(p))
+        agents = self.broker.console_request(['library', 'agents', 'Market analyst'])
+        self.assertEqual(agents['threads'][0]['id'], p.refs[0][0])
+
+    def test_edit_cancel_unicode_and_compact_caret(self):
+        p = self.panel()
+        p.key(' ')
+        p.key('e')
+        p.key('\x15')
+        p.paste('界' * 510)
+        for key in (curses.KEY_HOME, curses.KEY_RIGHT, curses.KEY_DC, curses.KEY_END, curses.KEY_BACKSPACE):
+            p.key(key)
+            self.render(p, 24, 12)
+        p.paste('More than four characters')
+        self.assertIn('512', p.note)
+        p.key('\x1b')
+        self.assertEqual(p.tasks, {})
+        p.key('e')
+        p.key('\x15')
+        p.key('\n')
+        self.assertEqual(p.phase, 'task')
+        self.assertIn('task', p.note)
+        self.submit.assert_not_called()
+
+    def test_reject_invalid_or_changed_task_and_external_servers(self):
+        values = [self.question, '0', 'Power', 'Inspect power.', '1', 'CPU', 'Inspect CPU.']
+        for field, value in [(2, 'x'*25), (2, 'A · B'), (3, ''), (3, 'a\nb'), (3, 'x'*513), (5, 'power')]:
+            bad = values.copy()
+            bad[field] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.rpc('tasks-review', self.catalog['revision'], *bad)
+        for index in (2, 3):
+            changed = values.copy()
+            changed[index] = 'Other'
+            token = self.rpc('tasks-review', self.catalog['revision'], *values)['token']
+            with self.assertRaises(ValueError):
+                self.rpc('tasks-send', token, *changed)
+            with self.assertRaises(ValueError):
+                self.rpc('tasks-send', token, *values)
+        token = self.rpc('tasks-review', self.catalog['revision'], *values)['token']
+        self.broker.config.external_mcp_servers = [dict(id='tools', name='Tools', command='private')]
+        self.assertNotIn('private', json.dumps(self.rpc('choices')))
+        with self.assertRaises(ValueError):
+            self.rpc('tasks-send', token, *values)
+        self.submit.assert_not_called()
+
+    def test_live_metrics_never_expose_tool_data_and_followup_waits(self):
+        p = self.panel()
+        for key in (' ', curses.KEY_DOWN, ' ', '\n', 'y'):
+            p.key(key)
+        t = self.broker._find_thread_locked(p.refs[0][0])
+        t['messages'][1].update(text='partial', tools=[dict(label='private')], thinking='private')
+        with patch('console_compare.time.time', return_value=t['updated_at']+24):
+            p.refresh()
+        self.assertEqual(p.replies[0]['chars'], 7)
+        self.assertEqual(p.replies[0]['tools'], 1)
+        self.assertNotIn('private', str(p.replies))
+        self.assertIn('24s · 7 chars', self.render(p))
+        p.key('f')
+        self.assertEqual(p.phase, 'results')
+        self.assertEqual(self.submit.call_count, 2)
+
+    def test_followup_review_cancel_send_switch_rounds_and_synthesize(self):
+        self.start()
+        prepare('First', 'team', self.refs)()
+        panel = Compare.restore('First', lambda argv: self.broker.console_request(argv[1:]))
+        question = 'Which route is drier?'
+        panel.key('f')
+        panel.paste(question)
+        self.assertIn('Team follow-up', self.render(panel, 24, 12))
+        panel.key('\n')
+        self.assertIn('Review follow-up', self.render(panel))
+        panel.key('\x1b')
+        self.assertIn(question, self.render(panel))
+        panel.key('\n')
+        review = panel.followup
+        self.assertEqual(len(review['prompts']), 2)
+        for i, prompt in enumerate(review['prompts']):
+            self.assertIn('> Which trail?', prompt)
+            self.assertIn(f'> Answer {i}', prompt)
+            self.assertNotIn(f'> Answer {1-i}', prompt)
+            self.assertNotIn('private', prompt)
+            self.assertTrue(prompt.endswith(question))
+        panel.paste('y')
+        self.submit.assert_not_called()
+        panel.key('y')
+        panel.key('y')
+        self.assertEqual(self.submit.call_count, 2)
+        second = panel.refs
+        self.assertNotEqual(second, self.refs)
+        self.assertEqual(panel.bookmark, '')
+        for i, call in enumerate(self.submit.call_args_list):
+            self.assertEqual(call.args[3].prompt, review['prompts'][i])
+            self.assertEqual(call.args[3].model, self.threads[i]['model'])
+            self.assertNotIn(call.args[1], self.flat)
+            self.assertFalse(call.args[3].full_access or call.args[3].attached_folders)
+            t = self.broker._find_thread_locked(second[i][0])
+            t['running'] = False
+            t['messages'][1]['text'] = f'Dry route {i}'
+        self.assertEqual(restore(self.broker, 'team', second)['question'], question)
+        panel.key('[')
+        self.assertIn('Round 1/2', self.render(panel, 24, 12))
+        self.assertEqual(panel.bookmark, 'First')
+        self.assertEqual(panel.refs, self.refs)
+        self.assertIsNone(panel.next_tick)
+        panel.key('f')
+        self.assertEqual(panel.phase, 'results')
+        panel.key(']')
+        self.assertEqual(panel.refs, second)
+        panel.key('m')
+        self.assertIn('> Dry route 0', panel.synthesis['prompt'])
+        self.assertNotIn('> Answer', panel.synthesis['prompt'])
+        self.assertEqual(self.submit.call_count, 2)
+
+    def test_followup_revalidates_sources_and_rejects_replay(self):
+        self.start()
+        args = ['Another question?', *self.flat]
+        t = self.threads[0]
+        for obj, delta in [(t, dict(running=True)), (t, dict(mode='full_access')),
+                           (t['messages'][1], dict(text='Changed')),
+                           (t['messages'][1], dict(stopped=True)),
+                           (t, dict(draft_text='private'))]:
+            token = self.rpc('followup-review', *args)['token']
+            with self.subTest(delta=delta), patch.dict(obj, **delta), self.assertRaises(ValueError):
+                self.rpc('followup-send', token, *args)
+            with self.assertRaises(ValueError):
+                self.rpc('followup-send', token, *args)
+        token = self.rpc('followup-review', *args)['token']
+        with self.assertRaises(ValueError):
+            self.rpc('followup-send', token, 'New question?', *self.flat)
+        with self.assertRaises(ValueError):
+            self.rpc('followup-review', 'Different team?', *self.flat[2:], *self.flat[:2])
+        with patch.object(self.broker, 'threads', (self.broker.threads*14)[:39]), self.assertRaises(ValueError):
+            self.rpc('followup-review', *args)
+        self.submit.assert_not_called()
+
+    def test_local_summary_requires_selection_and_reaches_only_one_member(self):
+        queries = []
+        sharing = False
+
+        def rpc(args):
+            if args[0] == '_chat':
+                return self.broker.console_request(args[1:])
+            queries.append(args)
+            if args == ['status']:
+                return dict(sharing=sharing)
+            self.assertEqual(args, ['power'])
+            return dict(available=True, hasBattery=True, capacity=38, acOnline=False, serial='private')
+
+        p = Compare('Why is battery life short?', rpc, kind='team')
+        for key in (' ', 'e', '\x0b', curses.KEY_UP):
+            p.key(key)
+        self.assertIn('Power', self.render(p, 24, 12))
+        self.assertEqual(queries, [])
+        p.key('\n')
+        self.assertEqual(queries, [['status'], ['power'], ['status']])
+        self.assertIn('battery 38%', p.draft.fields[1])
+        p.key('\n')
+        for key in ('\t', ' ', 'e', '\x0b', curses.KEY_UP):
+            p.key(key)
+        sharing = True
+        p.key('\n')
+        self.assertIn('sharing', p.note)
+        self.assertNotIn('battery 38%', p.draft.fields[1])
+        sharing = False
+        p.key('\x1b')
+        p.key('\n')
+        self.assertIn('battery 38%', p.prompts[0])
+        self.assertNotIn('battery 38%', p.prompts[1])
+        self.assertNotIn('private', str(p.prompts))
         self.submit.assert_not_called()

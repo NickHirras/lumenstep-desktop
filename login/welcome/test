@@ -41,9 +41,19 @@ install -d -m700 -o alex /home/alex/.ssh
 install -m600 -o alex ~/.ssh/id_ed25519.pub /home/alex/.ssh/authorized_keys
 mkdir -p /run/sshd /run/motd.d
 echo '1 device has a firmware upgrade available.' >/run/motd.d/85-fwupd
-/usr/sbin/sshd
+/usr/sbin/sshd -o ListenAddress=127.0.0.1
 trap 'echo "Failed at line $LINENO" >&2; cat -v /tmp/greeting >&2' ERR
 export TERM=xterm-256color
+# A remote probe must refuse a new host without prompting, then accept the
+# test server's exact key. Its JSON stream must stay free of the greeting.
+install -d -m700 ~/.config/lumenstep/remotes
+printf '"alex@127.0.0.1"\n' >~/.config/lumenstep/remotes/studio.json
+chmod 600 ~/.config/lumenstep/remotes/studio.json
+if lumen remote doctor studio storage --json >/tmp/greeting; then exit 1; fi
+grep -q 'SSH failed' /tmp/greeting
+awk '{print "127.0.0.1", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub >~/.ssh/known_hosts
+lumen remote doctor studio storage --json >/tmp/greeting
+python3 -c 'import json; r=json.load(open("/tmp/greeting")); assert r["report"]["checks"]["storage"]["total_bytes"] > 0'
 login >/tmp/greeting
 grep -q LumenStep /tmp/greeting
 [[ $(grep -c 'firmware upgrade' /tmp/greeting) == 1 ]]

@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Manage disposable workflow files without starting a desktop or executing any steps."""
+import curses
+from datetime import datetime
 import fcntl
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import console_automation as automation
 import console_workflows as workflows
@@ -278,6 +280,215 @@ class TriggerTests(unittest.TestCase):
             trigger.feed(dict(attention=0, new=12))
         clock.return_value += 60
         self.assertFalse(trigger.feed(dict(attention=0, new=13)))
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root), HOME=str(self.root),
+                                     XDG_STATE_HOME=str(self.root), NO_COLOR='1', LUMEN_REDUCED_MOTION='1'))
+        self.status = self.enterContext(patch('console_cli.rpc', return_value=dict(sharing=False)))
+        self.clock = self.enterContext(patch('console_automation.datetime'))
+        self.clock.now.return_value = datetime(2026, 1, 1, 8, 59)
+        self.handle = self.enterContext(patch('console_services.handle'))
+        self.desktop = d = Mock()
+        d.capture.locked.return_value = d.notifications.private.return_value = False
+        d.file_manager._session_modal_blocking.return_value = False
+        d.workspaces.workspaces = [dict(id=1), dict(id=2)]
+        d.workspaces.active = 0
+        d.notifications.counts.return_value = (0, 0)
+        self.scheduler = automation.Scheduler(d)
+        self.steps = [['theme', 'dark'], ['quiet', '30m']]
+        workflows.save('Focus', self.steps)
+        self.path = self.root/'lumenstep'/'schedules'/'Focus.json'
+
+    def arm(self, kind='on', when='workspace'):
+        automation.schedule([kind, when, 'Focus'])['apply']()
+
+    def test_review_identity_shell_preview_and_disarm(self):
+        from console_cli import execute
+        args = ['on', 'workspace', 'Focus']
+        json.dumps(execute(['schedule', *args]))
+        review = automation.schedule(args)
+        self.assertIn(' 1   /theme dark', review['lines'])
+        self.assertFalse(self.path.exists())
+        workflows.handle(['delete', 'Focus', '1'])
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            review['apply']()
+        self.arm()
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(automation.schedule([])['schedules'], ['Focus'])
+        stop = automation.schedule(['stop', 'Focus'])['apply']
+        self.scheduler.tick()
+        workflows.handle(['remove', 'Focus'])
+        self.desktop.workspaces.active = 1
+        self.scheduler.tick()
+        self.handle.assert_called_once_with(self.desktop, ['quiet', '30m'])
+        stop()
+        self.desktop.workspaces.active = 0
+        self.scheduler.tick()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.handle.call_count, 1)
+
+    def test_stop_does_not_disarm_a_replacement(self):
+        self.arm()
+        stop = automation.schedule(['stop', 'Focus'])['apply']
+        automation.schedule(['stop', 'Focus'])['apply']()
+        self.arm()
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            stop()
+        self.assertEqual(automation.names(), ['Focus'])
+
+    def test_private_or_offline_session_can_stop_but_never_arm(self):
+        for status in ({}, dict(sharing=True), dict(sharing=False, offline=True), dict(sharing=False, locked=True)):
+            self.status.return_value = status
+            with self.assertRaises(ValueError):
+                self.arm()
+        self.assertFalse(self.path.exists())
+        self.status.return_value = dict(sharing=False)
+        self.arm()
+        self.status.side_effect = RuntimeError('Disconnected')
+        automation.schedule(['stop', 'Focus'])['apply']()
+        with self.assertRaises(RuntimeError):
+            self.arm()
+        self.assertFalse(self.path.exists())
+
+    def test_daily_once_across_restarts_and_no_catchup(self):
+        self.arm('daily', '09:00')
+        for day, hour, minute, locked in ((1, 8, 59, False), (1, 9, 0, False), (1, 9, 0, False),
+                                          (1, 8, 59, False), (1, 9, 0, False), (2, 9, 0, True),
+                                          (2, 9, 0, False), (2, 9, 1, False), (3, 9, 0, False)):
+            if (day, hour, minute) == (1, 8, 59):
+                self.scheduler = automation.Scheduler(self.desktop)
+            self.clock.now.return_value = datetime(2026, 1, day, hour, minute)
+            self.desktop.capture.locked.return_value = locked
+            self.assertTrue(self.scheduler.tick())
+        self.assertEqual(self.handle.call_args_list, [call(self.desktop, step) for step in self.steps]*2)
+
+    def test_reset_baseline_on_lock_modal_sharing_and_busy_folder(self):
+        self.arm()
+        d = self.desktop
+        for check in (d.capture.locked, d.file_manager._session_modal_blocking, d.notifications.private):
+            self.scheduler.tick()
+            check.return_value = True
+            d.workspaces.active ^= 1
+            self.scheduler.tick()
+            check.return_value = False
+            self.scheduler.tick()
+        with automation._directory():
+            d.workspaces.active ^= 1
+            self.scheduler.tick()
+        self.scheduler.tick()
+        self.handle.assert_not_called()
+        d.workspaces.active ^= 1
+        self.scheduler.tick()
+        self.assertEqual(self.handle.call_count, 2)
+
+    def test_burst_and_partial_failure_stay_disarmed(self):
+        self.arm('on', 'notifications')
+        for i in range(8):
+            self.desktop.notifications.counts.return_value = (i, 0)
+            self.scheduler.tick()
+        self.assertEqual(self.handle.call_count, 10)
+        self.assertIn('repeated events', automation.schedule([])['lines'][0])
+        automation.schedule(['stop', 'Focus'])['apply']()
+        self.arm()
+        self.handle.side_effect = [None, ValueError('failed')]
+        self.scheduler.tick()
+        self.desktop.workspaces.active = 1
+        self.scheduler.tick()
+        self.assertIn('1 of 2 completed', automation.schedule([])['lines'][0])
+        self.desktop.workspaces.active = 0
+        self.scheduler.tick()
+        self.assertEqual(self.handle.call_count, 12)
+
+    def test_action_allowlist_rechecked_on_disk_and_no_unreviewed_run(self):
+        for i, step in enumerate((['open', 'Mail'], ['settings', 'set', 'appearance.mode', 'light'],
+                                  ['quiet', '25h'], ['theme', 'invalid'], ['audio', 'unmute'])):
+            workflows.save(str(i), [step])
+            with self.assertRaises(ValueError):
+                automation.schedule(['on', 'jobs', str(i)])
+        for args in (['daily', '24:00', 'Focus'], ['on', 'wifi', 'Focus'], ['daily', '9:00', 'Focus']):
+            with self.assertRaises(ValueError):
+                automation.schedule(args)
+        self.arm()
+        self.scheduler.tick()
+        data = json.loads(self.path.read_text())
+        data['steps'] = [['open', 'Terminal']]
+        self.path.write_text(json.dumps(data))
+        self.desktop.workspaces.active = 1
+        self.scheduler.tick()
+        self.handle.assert_not_called()
+
+    def editor(self, name):
+        from console_tui import Console
+        execute = self.enterContext(patch('console_tui.execute', return_value=dict(
+            lines=['Desk'], personal=False, dnd=False)))
+        view = Console(Mock())
+        view.set_line('/edit ' + name)
+        view.submit()
+        view.screen.getmaxyx.return_value = 12, 24
+        view.draw()
+        execute.assert_called_once_with(['status'])
+        return view
+
+    def test_visual_long_name_and_compact_terminal(self):
+        name = '夜'*48
+        view = self.editor(name)
+        view.key('a')
+        view.set_line('/quiet 15m')
+        view.key('\n')
+        view.key('s')
+        view.screen.reset_mock()
+        view.draw()
+        rendered = ''.join(c.args[2] for c in view.screen.addstr.call_args_list)
+        self.assertEqual(rendered.count('夜'), 48)
+        self.assertIn('/quiet 15m', rendered)
+        self.assertIn('y Save', rendered)
+
+    def test_visual_edit_review_and_cancel_paste(self):
+        view = self.editor('Focus')
+        view.key(']')
+        view.key('d')
+        view.key('u')
+        view.key('a')
+        view.set_line('/run nested')
+        view.key('\n')
+        self.assertTrue(view.planner.note)
+        view.key('\x1b')
+        view.key('e')
+        view.set_line('/theme light')
+        view.key('\n')
+        view.key('\n')
+        self.assertEqual(view.planner.phase, 'review')
+        view.draw()
+        view.screen.get_wch.side_effect = iter('[200~y\r\x1b[201~')
+        self.assertTrue(view.read_paste())
+        self.assertEqual(workflows.load('Focus'), self.steps)
+        view.key('\x1b')
+        view.key('\n')
+        view.key('y')
+        self.assertIsNone(view.planner)
+        self.assertEqual(workflows.load('Focus'), [['quiet', '30m'], ['theme', 'light']])
+        self.handle.assert_not_called()
+
+    def test_visual_create_and_conflict_preserve_draft(self):
+        view = self.editor('New')
+        view.key('a')
+        view.set_line('/quiet 15m')
+        view.key('\n')
+        view.key('\n')
+        view.key('y')
+        self.assertEqual(workflows.load('New'), [['quiet', '15m']])
+        view = self.editor('Focus')
+        view.key(curses.KEY_DOWN)
+        view.key('d')
+        view.key('\n')
+        workflows.handle(['delete', 'Focus', '1'])
+        view.key('y')
+        self.assertIn('changed', view.planner.note)
+        self.assertEqual(workflows.load('Focus'), self.steps[1:])
+        self.assertEqual(view.planner.rows, self.steps[:1])
 
 
 if __name__ == '__main__':

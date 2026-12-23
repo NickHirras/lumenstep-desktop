@@ -76,6 +76,13 @@ class ConsoleServer(SeatServer):
         self.programs = programs
         self.events = Subscriptions(self)
         super().__init__(glib, 'console')
+        from console_automation import Scheduler
+        self.scheduler = Scheduler(desktop)
+        self.schedule_source = glib.timeout_add_seconds(2, self.scheduler.tick)
+
+    def shutdown(self):
+        self.glib.source_remove(self.schedule_source)
+        super().shutdown()
 
     def _close(self, peer):
         self.events.remove(peer)

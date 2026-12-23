@@ -24,10 +24,12 @@ WATCH = ('status', 'jobs', 'windows', 'workspace', 'audio', 'network', 'power',
          'bluetooth', 'displays', 'privacy', 'notifications', 'logs')
 HELP = {
     'status': COMMAND_HELP['status'],
+    'remote': ('[list|status NAME|doctor NAME [TOPIC]]', 'Check a saved LumenStep machine over SSH'),
+    'schedule': ('[list|show NAME|daily HH:MM NAME|on TOPIC NAME|stop NAME]', 'Inspect schedules or preview changes'),
     'plan': ('REQUEST [--dry-run]', 'Turn a request into editable desktop steps'),
     'comparisons': ('[list]', 'List saved comparisons and teams'),
     'commands': ('[list|show NAME]', 'Inspect custom slash commands'),
-    'recipe': ('[list|show NAME|run NAME [key=value…]]', 'Preview a reusable desktop plan'),
+    'recipe': ('[list|show NAME|run NAME [key=value…]|import FILE [NAME]|export NAME FILE]', 'Preview a reusable desktop plan'),
     'apps': ('[SEARCH]', 'Find applications in All Apps'),
     'open': ('APP… | --stdin --app Editor', 'Open apps or send piped text to Editor'),
     'windows': ('[list|focus TARGET|move TARGET DESK|tile TARGET POSITION]', 'Find, move and tile windows'),
@@ -59,6 +61,7 @@ HELP = {
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
 INTERACTIVE = {
+    'edit': ('NAME', 'Create or edit a workflow without running it'),
     'team': ('QUESTION', 'Assign roles and combine replies'),
     'compare': ('QUESTION', 'Compare replies from two or three models'),
     'preferences': ('', 'Choose colors, shortcuts and a model'),
@@ -72,7 +75,9 @@ INTERACTIVE = {
     'quit': ('', 'Return to your shell'),
 }
 CHOICES = {
-    'recipe': ('list', 'show', 'run'),
+    'recipe': ('list', 'show', 'run', 'import', 'export'),
+    'schedule': ('list', 'show', 'daily', 'on', 'stop'),
+    'remote': ('list', 'status', 'doctor'),
     'trigger': automation.TOPICS,
     'workflow': ('list', 'show', 'rename', 'insert', 'delete', 'move', 'remove'), 'recover': ('report',),
     'windows': ('list', 'focus', 'move', 'tile'),
@@ -178,6 +183,22 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if custom is not None:
         return custom
     cmd, *args = words
+    if cmd == 'remote':
+        import console_remote
+        if not args:
+            return (*CHOICES[cmd], 'add', 'remove', 'connect') if interactive else CHOICES[cmd]
+        if len(args) == 1 and args[0] in ('status', 'doctor', 'connect', 'remove'):
+            return tuple(console_remote.machines())
+        return console_local.TOPICS if len(args) == 2 and args[0] == 'doctor' else ()
+    if cmd == 'schedule':
+        if args == ['on']:
+            return automation.TOPICS
+        if args in (['stop'], ['show']):
+            return automation.names()
+        if len(args) == 2 and args[0] in ('daily', 'on'):
+            return workflows.names()
+    if cmd == 'edit' and interactive and not args:
+        return workflows.names()
     if cmd == 'comparisons':
         if not args:
             return ('list', 'open', 'remove') if interactive else ('list',)
@@ -189,7 +210,7 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
         import console_recipes as recipes
         if not args:
             return (*CHOICES[cmd], 'save', 'remove') if interactive else CHOICES[cmd]
-        if len(args) == 1 and args[0] in ('show', 'run', 'remove'):
+        if len(args) == 1 and args[0] in ('show', 'run', 'remove', 'export'):
             return recipes.names()
         if len(args) >= 2 and args[0] == 'run':
             bound = {arg.partition('=')[0] for arg in args[2:]}
@@ -290,6 +311,14 @@ def usage(args):
         lines = [f'lumen {cmd} {syntax}'.rstrip(), purpose]
         if cmd in ('doctor', 'explain', 'watch', 'events', 'dev'):
             lines.append(' · '.join(CHOICES[cmd]))
+        if cmd == 'remote':
+            lines.extend(['In Lumen use /remote add NAME [USER@]HOST or /remote remove NAME.',
+                          'Open /remote to switch machines or /remote connect NAME to review an SSH session.',
+                          'Use an existing, trusted SSH destination. Checks require noninteractive login.'])
+        if cmd == 'schedule':
+            lines.extend(['Use /edit NAME in Lumen to prepare a workflow with theme and quiet steps.',
+                          'Review and confirm in Lumen. CLI previews never arm or stop a schedule.',
+                          'Event topics · ' + ', '.join(automation.TOPICS)])
         if cmd == 'diagnose':
             lines.extend(["Try “Why aren't my headphones working?”",
                           'This report is read-only. Use /diagnose in Lumen to review a proposed fix.'])
@@ -361,6 +390,13 @@ def piped_text():
 
 def execute(argv, *, interactive=False):
     verb, *args = argv
+    if verb == 'remote':
+        import console_remote
+        return console_remote.handle(args)
+    if verb == 'schedule':
+        data = automation.schedule(args)
+        data.pop('apply', None)
+        return data
     if verb in ('chats', 'agents'):
         return rpc(['_chat', 'library', verb, ' '.join(args)])
     if verb == 'comparisons':
@@ -380,6 +416,7 @@ def execute(argv, *, interactive=False):
         if args and args[0] not in CHOICES[verb]:
             raise ValueError('Use /recipe save or /recipe remove inside Lumen to review the change.')
         data = recipes.handle(args)
+        data.pop('apply', None)
         if 'commands' in data:
             import console_plans as plans
             return plans.prepare(data['commands'], rpc).report()

@@ -34,6 +34,7 @@ class Block:
     kind: str
     label: str
     text: str
+    language: str = ''
 
 
 def _blocks(text):
@@ -61,7 +62,7 @@ def _blocks(text):
             code = ''.join(lines[i+1:start])
             if code.strip():
                 lang = fence[2].strip()
-                yield Block('Code', 'Code' + (' · ' + lang if lang else ''), code)
+                yield Block('Code', 'Code' + (' · ' + lang if lang else ''), code, lang)
             else:
                 yield Block('Text', 'Text', ''.join(lines[i:start+1]))
             i = start + 1
@@ -225,8 +226,7 @@ class Results:
                 for part in wrap(line.expandtabs(4), cells, True):
                     yield 'chosen' if i == target else 'text', part
         elif block.kind == 'Code':
-            for line in block.text.splitlines():
-                yield from rich._code(line, cells)
+            yield from rich.code_rows(block.text.splitlines(), cells, block.language)
         else:
             for style, line in rich.markdown(block.text, cells):
                 if isinstance(style, tuple) or width(line) <= cells:

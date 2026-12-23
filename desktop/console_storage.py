@@ -8,7 +8,7 @@ import stat
 
 
 @contextmanager
-def private_directory(path, kind, *, create=False):
+def private_directory(path, kind, *, create=False, nonblocking=False):
     """Pin every path component, including the XDG root. No writes on list."""
     if not path.is_absolute() or '..' in path.parts:
         raise ValueError('Use an absolute XDG state directory.' if kind == 'session' else
@@ -38,7 +38,7 @@ def private_directory(path, kind, *, create=False):
             raise ValueError(f'The console {kind} folder must be private (0700) and owned by you.')
         # A single short read-modify-write per operation. Release before any
         # confirmation, workflow lookup, command dispatch or user interaction.
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
         yield fd
     except OSError:
         raise ValueError(f'Cannot access console {kind}s. Check free space and folder permissions.') from None

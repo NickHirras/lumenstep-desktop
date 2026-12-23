@@ -1,0 +1,5 @@
+{
+  "format": "lumen-recipe-1",
+  "name": "Break",
+  "steps": [["theme", "dark"], ["quiet", "{duration}"]]
+}
