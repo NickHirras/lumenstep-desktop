@@ -319,16 +319,28 @@ typedef enum {
     BOOL startupOpenInspector;
     BOOL startupOpenMarkup;
     NSString *startupSearchQuery;
+    NSUInteger startupPage;
+    BOOL awaitingPassword;
+    NSString *awaitingPasswordPath;
 }
 
 - (void)startApplication;
+- (void)parseLaunchArgumentsFromArray:(NSArray *)args;
+- (NSString *)startupDocumentPath;
+- (NSString *)startupSearchQuery;
+- (NSUInteger)startupPage;
 - (CGFloat)additionalBarHeight;
 - (void)cycleTab:(BOOL)backward;
 - (void)closeTab:(id)sender;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 - (BOOL)openDocumentAtPath:(NSString *)path;
+- (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt;
+- (BOOL)attachDocumentTab:(LPDocument *)doc;
+- (void)applySearchQuery:(NSString *)query preferringPage:(NSInteger)preferredPageIndex;
 - (BOOL)openURLs:(NSArray *)urls;
 - (void)activateWindow;
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args;
 
 // State accessors for subviews
 - (LPDocument *)document;

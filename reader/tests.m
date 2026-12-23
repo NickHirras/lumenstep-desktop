@@ -249,6 +249,76 @@ int main(int argc, const char *argv[]) {
         [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:NULL];
     }
 
+    // 7b. CLI `-SelectArticle` & Desktop MCP (`org.lumenstep.MCP`) JSON Handlers + Token Privacy + Undoable Markers
+    {
+        NSString *mcpStorePath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lumen-reader-test-mcp.plist"];
+        [[NSFileManager defaultManager] removeItemAtPath:mcpStorePath error:NULL];
+        LRStore *mcpStore = [[[LRStore alloc] initWithStoragePath:mcpStorePath] autorelease];
+        [mcpStore seedDemoLibrary];
+        LRFeed *secretFeed = [mcpStore addFeedWithURL:@"https://vip.example.org/rss.xml?token=SUPER_SECRET_FEED_TOKEN_42"
+                                                title:@"VIP Research"
+                                               folder:@"Private Folder"];
+        LRArticle *vipArt = [[[LRArticle alloc] initWithId:@"vip-art-99"
+                                                    feedId:[secretFeed feedId]
+                                                     title:@"Quantum Photometer Notes"
+                                                      link:@"https://vip.example.org/articles/photometer"
+                                                    author:@"Dr. Mei Lin"
+                                                   summary:@"Summary"
+                                               contentHTML:@"<p>Calibrated low-noise avalanche photodiodes at 77K.</p><script>LEAK()</script>"
+                                               publishedAt:[NSDate date]] autorelease];
+        [secretFeed mergeArticles:[NSArray arrayWithObject:vipArt]];
+
+        LRReaderController *mcpReader = [[[LRReaderController alloc] initWithHeadlessStore:mcpStore] autorelease];
+        check([mcpReader selectArticleMatching:@"Winter Solstice Twilight"],
+              @"-SelectArticle matches article by title query");
+        check([[[mcpReader selectedArticle] articleId] isEqualToString:@"demo-fn-1"],
+              @"-SelectArticle selects demo-fn-1");
+
+        // Select feed with secret token URL and verify GetContext NEVER exposes raw feedURL
+        NSDictionary *openVip = [mcpReader lumenMCPPerform:@"open_article"
+            arguments:[NSDictionary dictionaryWithObject:@"vip-art-99" forKey:@"article_id"]];
+        check([[openVip objectForKey:@"ok"] boolValue] == YES, @"MCP open_article by article_id succeeds");
+
+        NSDictionary *ctx = [mcpReader lumenMCPContext];
+        NSData *ctxData = [NSJSONSerialization dataWithJSONObject:ctx options:0 error:NULL];
+        NSString *ctxJSONStr = ctxData ? [[[NSString alloc] initWithData:ctxData encoding:NSUTF8StringEncoding] autorelease] : @"";
+        check([ctxJSONStr length] > 0 && [ctxJSONStr rangeOfString:@"SUPER_SECRET_FEED_TOKEN_42"].location == NSNotFound,
+              @"Reader GetContext serializes cleanly and NEVER exposes secret feed query tokens");
+        NSDictionary *selDict = [ctx objectForKey:@"selected_article"];
+        check([[selDict objectForKey:@"article_id"] isEqualToString:@"vip-art-99"] &&
+              [[selDict objectForKey:@"feed_title"] isEqualToString:@"VIP Research"] &&
+              [[selDict objectForKey:@"excerpt"] rangeOfString:@"photodiodes"].location != NSNotFound &&
+              [[selDict objectForKey:@"excerpt"] rangeOfString:@"LEAK"].location == NSNotFound,
+              @"Reader GetContext selected_article exposes sanitized plain-text excerpt");
+
+        // Undoable set_marker via MCP + Ctrl+Z undo verification
+        check(![vipArt isFavorite], @"Article starts unstarred");
+        NSDictionary *markRes = [mcpReader lumenMCPPerform:@"set_marker"
+            arguments:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"vip-art-99", @"article_id",
+                [NSNumber numberWithBool:NO], @"read",
+                [NSNumber numberWithBool:YES], @"starred",
+                nil]];
+        check([[markRes objectForKey:@"ok"] boolValue] == YES && ![vipArt isRead] && [vipArt isFavorite],
+              @"MCP set_marker updates read and starred flags");
+        [mcpReader undo:nil];
+        check([vipArt isRead] && ![vipArt isFavorite],
+              @"Single undo reverts combined MCP set_marker toggle");
+
+        // set_scope via MCP
+        NSDictionary *scopeRes = [mcpReader lumenMCPPerform:@"set_scope"
+            arguments:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"favorites", @"scope",
+                @"Solstice", @"search",
+                nil]];
+        check([[scopeRes objectForKey:@"ok"] boolValue] == YES &&
+              [[scopeRes objectForKey:@"scope"] isEqualToString:@"favorites"] &&
+              [[scopeRes objectForKey:@"visible_count"] unsignedIntegerValue] == 1,
+              @"MCP set_scope switches to favorites and filters by search query");
+
+        [[NSFileManager defaultManager] removeItemAtPath:mcpStorePath error:NULL];
+    }
+
     // 8. Real safe async HTTP feed updates (optional local test server passed via env LUMEN_READER_TEST_HTTP)
     {
         // Always test unsafe scheme rejection and offline mode

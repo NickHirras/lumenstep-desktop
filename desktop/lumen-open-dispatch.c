@@ -93,6 +93,9 @@ int main(int argc, char **argv) {
 
     const char *app_id = argv[1];
     const char *action = NULL;
+    const char *mcp_page = NULL;
+    const char *mcp_find = NULL;
+    const char *mcp_select_article = NULL;
     bool literal = false;
 
     const char *caller_pwd = getenv("LUMEN_CALLER_PWD");
@@ -112,6 +115,18 @@ int main(int argc, char **argv) {
             }
             if (!strcmp(arg, "--properties")) {
                 action = "properties";
+                continue;
+            }
+            if (!strcmp(arg, "-Page") && i + 1 < argc) {
+                mcp_page = argv[++i];
+                continue;
+            }
+            if (!strcmp(arg, "-Find") && i + 1 < argc) {
+                mcp_find = argv[++i];
+                continue;
+            }
+            if (!strcmp(arg, "-SelectArticle") && i + 1 < argc) {
+                mcp_select_article = argv[++i];
                 continue;
             }
             if (is_cold_only_flag(arg)) {
@@ -173,6 +188,64 @@ int main(int argc, char **argv) {
     }
 
     gchar *obj_path = object_path_for_app(app_id);
+
+    if ((mcp_page || mcp_find) && !strcmp(app_id, "org.lumenstep.preview")) {
+        long parsed_page = mcp_page ? strtol(mcp_page, NULL, 10) : 0;
+        gchar *first_path = NULL;
+        if (uris->len > 0) {
+            first_path = g_filename_from_uri((const gchar *)uris->pdata[0], NULL, NULL);
+        }
+        GString *json = g_string_new("{");
+        bool comma = false;
+        if (first_path && *first_path) {
+            gchar *esc = g_strescape(first_path, NULL);
+            g_string_append_printf(json, "\"path\":\"%s\"", esc);
+            g_free(esc);
+            comma = true;
+        }
+        if (parsed_page > 0) {
+            g_string_append_printf(json, "%s\"page\":%ld", comma ? "," : "", parsed_page);
+            comma = true;
+        }
+        if (mcp_find && *mcp_find) {
+            gchar *esc = g_strescape(mcp_find, NULL);
+            g_string_append_printf(json, "%s\"find\":\"%s\"", comma ? "," : "", esc);
+            g_free(esc);
+        }
+        g_string_append_c(json, '}');
+        g_free(first_path);
+        GVariant *mcp_reply = g_dbus_connection_call_sync(
+            bus, app_id, obj_path, "org.lumenstep.MCP", "Perform",
+            g_variant_new("(ss)", "open_page", json->str),
+            G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2500, NULL, NULL);
+        g_string_free(json, TRUE);
+        if (mcp_reply) {
+            g_variant_unref(mcp_reply);
+            g_free(obj_path);
+            g_object_unref(bus);
+            g_ptr_array_free(uris, TRUE);
+            return 0;
+        }
+    }
+
+    if (mcp_select_article && *mcp_select_article && !strcmp(app_id, "org.lumenstep.reader")) {
+        gchar *esc = g_strescape(mcp_select_article, NULL);
+        gchar *json_str = g_strdup_printf("{\"article_id\":\"%s\",\"query\":\"%s\"}", esc, esc);
+        g_free(esc);
+        GVariant *mcp_reply = g_dbus_connection_call_sync(
+            bus, app_id, obj_path, "org.lumenstep.MCP", "Perform",
+            g_variant_new("(ss)", "open_article", json_str),
+            G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2500, NULL, NULL);
+        g_free(json_str);
+        if (mcp_reply) {
+            g_variant_unref(mcp_reply);
+            g_free(obj_path);
+            g_object_unref(bus);
+            g_ptr_array_free(uris, TRUE);
+            return 0;
+        }
+    }
+
     GVariant *params = NULL;
     const char *method = NULL;
 

@@ -26,6 +26,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 import email
 from email.policy import default as email_default_policy
 import fnmatch
+from html.parser import HTMLParser
 import json
 import mailbox
 import os
@@ -43,14 +44,22 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import uuid
+import zlib
 
 try:
     from gi.repository import Gio, GLib
 except ImportError:  # pragma: no cover - headless unit tests without GI
     Gio = None
     GLib = None
+
+try:
+    import gi as _gi_mod
+    _gi_mod.require_version('Poppler', '0.18')
+    from gi.repository import Poppler as _Poppler
+except Exception:  # pragma: no cover - headless unit tests without Poppler GI
+    _Poppler = None
 
 try:
     import clock_calendar
@@ -519,6 +528,94 @@ TOOL_DEFINITIONS: list[dict] = [
                 'tab_id': {'type': 'string', 'description': 'Optional target tab_id (defaults to active tab).'},
             },
             ['text'],
+        ),
+    },
+    # --- Preview (PDF & Image Viewer, Page-Jump Citations) ---
+    {
+        'name': 'preview_get_active_window',
+        'tier': TIER_READ,
+        'description': 'Inspect open tabs, active document path, filename, kind (pdf or image), page count, current 1-based page, zoom mode, dirty state, annotation count, and active page plain-text excerpt in LumenPreview (omits text if password-locked).',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'preview_read_pdf_pages',
+        'tier': TIER_READ,
+        'description': 'Read plain text per page with [Page N] citations from an allowed local PDF file (default pages 1..5, max 15 pages / 64 KiB per call; works even when LumenPreview is closed).',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Local PDF file path inside allowed folders.'},
+                'start_page': {'type': 'integer', 'description': '1-based start page (default 1).'},
+                'end_page': {'type': 'integer', 'description': '1-based inclusive end page (default start_page + 4, max 15 pages per call).'},
+            },
+            ['path'],
+        ),
+    },
+    {
+        'name': 'preview_search_pdf',
+        'tier': TIER_READ,
+        'description': 'Search all pages of an allowed local PDF file for a keyword or phrase and return matching 1-based page numbers with [Page N] snippets (works even when LumenPreview is closed).',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Local PDF file path inside allowed folders.'},
+                'query': {'type': 'string', 'description': 'Case-insensitive text to search for.'},
+                'max_results': {'type': 'integer', 'description': 'Maximum matches to return (1..100, default 20).'},
+            },
+            ['path', 'query'],
+        ),
+    },
+    {
+        'name': 'preview_open_page',
+        'tier': TIER_DRAFT,
+        'description': 'Open a PDF or image in LumenPreview directly at a 1-based cited page, optionally highlighting a search query or tiling beside Assistant.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Optional local PDF or image path inside allowed folders (defaults to active Preview document if already open).'},
+                'page': {'type': 'integer', 'description': '1-based page number to navigate to (default 1).'},
+                'find': {'type': 'string', 'description': 'Optional search highlight query in the PDF.'},
+                'open_beside': {'type': 'boolean', 'description': 'Tile LumenPreview beside Assistant (default false).'},
+            }
+        ),
+    },
+    # --- Reader (RSS / Atom Offline Articles) ---
+    {
+        'name': 'reader_get_active_window',
+        'tier': TIER_READ,
+        'description': 'Inspect active scope (all/unread/favorites), selected folder or feed title, unread and favorite counts, and currently selected article in LumenReader without exposing secret feed URLs.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'reader_list_articles',
+        'tier': TIER_READ,
+        'description': 'List or search RSS/Atom articles from LumenReader (works offline when Reader is closed via Library.plist or queries live Reader), filtering by scope, feed/folder, and keyword while stripping secret feed query tokens and HTML tags.',
+        'inputSchema': _schema(
+            {
+                'scope': {'type': 'string', 'enum': ['all', 'unread', 'favorites'], 'description': 'Filter scope (default all).'},
+                'feed': {'type': 'string', 'description': 'Optional case-insensitive feed title, folder name, or feed ID filter.'},
+                'query': {'type': 'string', 'description': 'Optional case-insensitive keyword filter across title, author, feed, and text.'},
+                'max_results': {'type': 'integer', 'description': 'Maximum articles to return (1..100, default 25).'},
+            }
+        ),
+    },
+    {
+        'name': 'reader_read_article',
+        'tier': TIER_READ,
+        'description': 'Read the full sanitized plain text (bounded to 64 KiB) and metadata of a LumenReader article by article_id or title query (works even when Reader is closed).',
+        'inputSchema': _schema(
+            {
+                'article_id': {'type': 'string', 'description': 'Exact article_id from reader_list_articles or reader_get_active_window.'},
+                'query': {'type': 'string', 'description': 'Case-insensitive article title or keyword query if article_id is omitted.'},
+            }
+        ),
+    },
+    {
+        'name': 'reader_open_article',
+        'tier': TIER_DRAFT,
+        'description': 'Open LumenReader directly to a cited article by article_id or title query and raise the Reader window.',
+        'inputSchema': _schema(
+            {
+                'article_id': {'type': 'string', 'description': 'Exact article_id from reader_list_articles or reader_read_article.'},
+                'query': {'type': 'string', 'description': 'Case-insensitive article title or keyword query if article_id is omitted.'},
+            }
         ),
     },
     # --- Calendar ---
@@ -1090,6 +1187,67 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
                 {'label': 'Reveal in Files', 'action': 'reveal_file', 'path': p, 'icon': 'folder'},
             ]
         return []
+
+    if name == 'preview_open_page':
+        p = str(result.get('path') or args.get('path') or '').strip()
+        raw_pg = result.get('page') if result.get('page') is not None else args.get('page')
+        pg = int(raw_pg) if isinstance(raw_pg, (int, float)) and int(raw_pg) > 0 else 0
+        find_q = str(result.get('find') or args.get('find') or '').strip()
+        if p and pg > 0:
+            chip = {'label': f'Open p. {pg} in Preview', 'action': 'open_preview', 'path': p, 'page': pg, 'icon': 'document'}
+            if find_q:
+                chip['find'] = find_q
+            return [chip]
+        if p:
+            return [{'label': f'Open {Path(p).name} in Preview', 'action': 'open_preview', 'path': p, 'icon': 'document'}]
+        return [{'label': 'Show in Preview', 'action': 'focus_app', 'app': 'Preview', 'icon': 'document'}]
+
+    if name == 'preview_read_pdf_pages':
+        p = str(result.get('path') or args.get('path') or '').strip()
+        if not p:
+            return []
+        pages = result.get('pages') if isinstance(result.get('pages'), list) else []
+        first_pg = pages[0].get('page') if (pages and isinstance(pages[0], dict)) else None
+        raw_pg = first_pg if first_pg is not None else (result.get('start_page') or args.get('start_page') or 1)
+        pg = int(raw_pg) if isinstance(raw_pg, (int, float)) and int(raw_pg) > 0 else 1
+        return [{'label': f'Open p. {pg} in Preview', 'action': 'open_preview', 'path': p, 'page': pg, 'icon': 'document'}]
+
+    if name == 'preview_search_pdf':
+        p = str(result.get('path') or args.get('path') or '').strip()
+        matches = result.get('matches') if isinstance(result.get('matches'), list) else []
+        if not p or not matches:
+            return []
+        find_q = str(result.get('query') or args.get('query') or '').strip()
+        chips = []
+        seen_pages: set[int] = set()
+        for item in matches:
+            if not isinstance(item, dict):
+                continue
+            raw_pg = item.get('page')
+            pg = int(raw_pg) if isinstance(raw_pg, (int, float)) else 0
+            if pg <= 0 or pg in seen_pages:
+                continue
+            seen_pages.add(pg)
+            chip = {'label': f'Open p. {pg} in Preview', 'action': 'open_preview', 'path': p, 'page': pg, 'icon': 'document'}
+            if find_q:
+                chip['find'] = find_q
+            chips.append(chip)
+            if len(chips) >= 2:
+                break
+        return chips
+
+    if name in ('reader_open_article', 'reader_read_article'):
+        art = result.get('article') if isinstance(result.get('article'), dict) else result
+        aid = str(art.get('article_id') or args.get('article_id') or '').strip()
+        title = str(art.get('title') or args.get('query') or '').strip()
+        if aid or title:
+            chip = {'label': 'Open in Reader', 'action': 'open_reader', 'app': 'Reader', 'icon': 'list'}
+            if aid:
+                chip['article_id'] = aid
+            if title:
+                chip['query'] = title
+            return [chip]
+        return [{'label': 'Open in Reader', 'action': 'focus_app', 'app': 'Reader', 'icon': 'list'}]
 
     if name in ('watch_play_channel', 'watch_record_stream'):
         return [{'label': 'Show Watch', 'action': 'focus_app', 'app': 'Watch', 'icon': 'video'}]
@@ -2128,6 +2286,793 @@ def read_offline_listen_library(home: Path) -> dict:
 
 
 # ============================================================================
+# Offline PDF Extraction & Search + Offline LumenReader (`Library.plist`)
+# ============================================================================
+
+def _bound_utf8_text(text: str, max_bytes: int) -> tuple[str, bool]:
+    raw = (text or '').encode('utf-8', errors='replace')
+    if len(raw) <= max_bytes:
+        return text or '', False
+    end = max_bytes
+    while end > 0 and (raw[end] & 0xC0) == 0x80:
+        end -= 1
+    return raw[:end].decode('utf-8', errors='ignore'), True
+
+
+def _decode_pdf_literal_string(raw: bytes) -> str:
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    while i < n:
+        b = raw[i]
+        if b == 0x5C and i + 1 < n:  # backslash
+            nxt = raw[i + 1]
+            if nxt in (0x6E,):  # \n
+                out.append(0x0A)
+                i += 2
+            elif nxt in (0x72,):  # \r
+                out.append(0x0D)
+                i += 2
+            elif nxt in (0x74,):  # \t
+                out.append(0x09)
+                i += 2
+            elif nxt in (0x62,):  # \b
+                out.append(0x08)
+                i += 2
+            elif nxt in (0x66,):  # \f
+                out.append(0x0C)
+                i += 2
+            elif nxt in (0x0A, 0x0D):  # line continuation
+                i += 2
+                if nxt == 0x0D and i < n and raw[i] == 0x0A:
+                    i += 1
+            elif 0x30 <= nxt <= 0x37:  # octal \ddd
+                oct_digits = bytes([nxt])
+                i += 2
+                for _ in range(2):
+                    if i < n and 0x30 <= raw[i] <= 0x37:
+                        oct_digits += bytes([raw[i]])
+                        i += 1
+                    else:
+                        break
+                out.append(int(oct_digits, 8) & 0xFF)
+            else:
+                out.append(nxt)
+                i += 2
+        else:
+            out.append(b)
+            i += 1
+    if out.startswith(b'\xfe\xff'):
+        return bytes(out[2:]).decode('utf-16-be', errors='replace')
+    try:
+        return bytes(out).decode('utf-8')
+    except UnicodeDecodeError:
+        return bytes(out).decode('latin-1', errors='replace')
+
+
+def _decode_pdf_hex_string(hex_bytes: bytes) -> str:
+    cleaned = re.sub(rb'\s+', b'', hex_bytes)
+    if len(cleaned) % 2 == 1:
+        cleaned += b'0'
+    try:
+        data = bytes.fromhex(cleaned.decode('ascii'))
+    except ValueError:
+        return ''
+    if data.startswith(b'\xfe\xff'):
+        return data[2:].decode('utf-16-be', errors='replace')
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError:
+        return data.decode('latin-1', errors='replace')
+
+
+def _extract_text_from_pdf_content_stream(stream_bytes: bytes) -> str:
+    """Pure-Python PDF content stream text operator decoder (Tj, TJ, ', ", Td, TD, T*)."""
+    parts: list[str] = []
+    i = 0
+    n = len(stream_bytes)
+    pending_items: list[tuple[str, object]] = []
+
+    def _read_literal(pos: int) -> tuple[bytes, int]:
+        depth = 1
+        j = pos + 1
+        buf = bytearray()
+        while j < n and depth > 0:
+            c = stream_bytes[j]
+            if c == 0x5C and j + 1 < n:
+                buf.append(c)
+                buf.append(stream_bytes[j + 1])
+                j += 2
+                continue
+            if c == 0x28:  # (
+                depth += 1
+                buf.append(c)
+            elif c == 0x29:  # )
+                depth -= 1
+                if depth > 0:
+                    buf.append(c)
+            else:
+                buf.append(c)
+            j += 1
+        return bytes(buf), j
+
+    while i < n:
+        ch = stream_bytes[i]
+        if ch in b' \t\r\n\x00\x0c':
+            i += 1
+            continue
+        if ch == 0x25:  # % comment
+            while i < n and stream_bytes[i] not in (0x0A, 0x0D):
+                i += 1
+            continue
+        if ch == 0x28:  # (literal)
+            lit, i = _read_literal(i)
+            pending_items.append(('str', _decode_pdf_literal_string(lit)))
+            continue
+        if ch == 0x3C:  # <hex> or <<dict>>
+            if i + 1 < n and stream_bytes[i + 1] == 0x3C:
+                i += 2
+                continue
+            end_hex = stream_bytes.find(b'>', i + 1)
+            if end_hex == -1:
+                break
+            pending_items.append(('str', _decode_pdf_hex_string(stream_bytes[i + 1:end_hex])))
+            i = end_hex + 1
+            continue
+        if ch == 0x3E and i + 1 < n and stream_bytes[i + 1] == 0x3E:
+            i += 2
+            continue
+        if ch == 0x5B:  # [array for TJ]
+            arr_items: list[tuple[str, object]] = []
+            i += 1
+            while i < n and stream_bytes[i] != 0x5D:
+                c2 = stream_bytes[i]
+                if c2 in b' \t\r\n\x00\x0c':
+                    i += 1
+                elif c2 == 0x28:
+                    lit, i = _read_literal(i)
+                    arr_items.append(('str', _decode_pdf_literal_string(lit)))
+                elif c2 == 0x3C and not (i + 1 < n and stream_bytes[i + 1] == 0x3C):
+                    eh = stream_bytes.find(b'>', i + 1)
+                    if eh == -1:
+                        i = n
+                        break
+                    arr_items.append(('str', _decode_pdf_hex_string(stream_bytes[i + 1:eh])))
+                    i = eh + 1
+                else:
+                    j = i
+                    while j < n and stream_bytes[j] not in b' \t\r\n\x00\x0c()<>[]/%':
+                        j += 1
+                    tok = stream_bytes[i:j]
+                    try:
+                        arr_items.append(('num', float(tok)))
+                    except ValueError:
+                        pass
+                    i = max(i + 1, j)
+            if i < n and stream_bytes[i] == 0x5D:
+                i += 1
+            pending_items.append(('arr', arr_items))
+            continue
+        if ch == 0x2F:  # /Name
+            j = i + 1
+            while j < n and stream_bytes[j] not in b' \t\r\n\x00\x0c()<>[]/%':
+                j += 1
+            pending_items.append(('name', stream_bytes[i:j]))
+            i = j
+            continue
+
+        j = i
+        while j < n and stream_bytes[j] not in b' \t\r\n\x00\x0c()<>[]/%':
+            j += 1
+        tok_bytes = stream_bytes[i:j]
+        i = max(i + 1, j)
+        try:
+            num_val = float(tok_bytes)
+            pending_items.append(('num', num_val))
+            continue
+        except ValueError:
+            pass
+
+        op = tok_bytes.decode('latin-1', errors='ignore')
+        if op in ('Tj', "'", '"'):
+            if op in ("'", '"') and parts and not parts[-1].endswith('\n'):
+                parts.append('\n')
+            for kind, val in reversed(pending_items):
+                if kind == 'str' and isinstance(val, str):
+                    parts.append(val)
+                    break
+            pending_items.clear()
+        elif op == 'TJ':
+            for kind, val in reversed(pending_items):
+                if kind == 'arr' and isinstance(val, list):
+                    chunk = []
+                    for ak, av in val:
+                        if ak == 'str' and isinstance(av, str):
+                            chunk.append(av)
+                        elif ak == 'num' and isinstance(av, float) and av < -120.0:
+                            if not chunk or not chunk[-1].endswith((' ', '\n')):
+                                chunk.append(' ')
+                    parts.append(''.join(chunk))
+                    break
+            pending_items.clear()
+        elif op in ('T*', 'ET'):
+            if parts and not parts[-1].endswith('\n'):
+                parts.append('\n')
+            pending_items.clear()
+        elif op in ('Td', 'TD'):
+            nums = [v for k, v in pending_items if k == 'num' and isinstance(v, float)]
+            if len(nums) >= 2 and abs(nums[-1]) > 0.5:
+                if parts and not parts[-1].endswith('\n'):
+                    parts.append('\n')
+            elif len(nums) >= 2 and nums[-2] > 2.0:
+                if parts and not parts[-1].endswith((' ', '\n')):
+                    parts.append(' ')
+            pending_items.clear()
+        else:
+            pending_items.clear()
+
+    joined = ''.join(parts)
+    lines = [re.sub(r'[ \t]+', ' ', ln).strip() for ln in joined.splitlines()]
+    return '\n'.join(ln for ln in lines if ln).strip()
+
+
+def _extract_pdf_stream_bytes(obj_body: bytes) -> bytes:
+    m = re.search(rb'stream(?:\r\n|\n|\r)', obj_body)
+    if not m:
+        return b''
+    start = m.end()
+    end = obj_body.rfind(b'endstream')
+    if end == -1 or end < start:
+        return b''
+    raw_stream = obj_body[start:end]
+    if raw_stream.endswith(b'\r\n'):
+        raw_stream = raw_stream[:-2]
+    elif raw_stream.endswith((b'\n', b'\r')):
+        raw_stream = raw_stream[:-1]
+    hdr = obj_body[:m.start()]
+    if re.search(rb'/FlateDecode\b', hdr):
+        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+            try:
+                return zlib.decompress(raw_stream, wbits)
+            except zlib.error:
+                continue
+        return b''
+    return raw_stream
+
+
+def _extract_pdf_pages_pure_python(pdf_bytes: bytes) -> list[str]:
+    """Pure-Python PDF page text extractor fallback for headless unit tests."""
+    if not pdf_bytes.lstrip().startswith(b'%PDF-'):
+        raise ValueError('File is not a valid PDF document.')
+    if re.search(rb'/Encrypt\s+(?:\d+\s+\d+\s+R|<<)', pdf_bytes):
+        raise PermissionError('PDF is password-protected.')
+
+    objects: dict[int, bytes] = {}
+    obj_order: list[int] = []
+    for m in re.finditer(rb'(\d+)\s+(\d+)\s+obj\b(.*?)endobj', pdf_bytes, flags=re.DOTALL):
+        obj_num = int(m.group(1))
+        objects[obj_num] = m.group(3)
+        obj_order.append(obj_num)
+
+    # Decompress /Type /ObjStm object streams if present (PDF 1.5+)
+    for obj_num in list(obj_order):
+        body = objects[obj_num]
+        if re.search(rb'/Type\s*/ObjStm\b', body):
+            stm = _extract_pdf_stream_bytes(body)
+            n_m = re.search(rb'/N\s+(\d+)', body)
+            first_m = re.search(rb'/First\s+(\d+)', body)
+            if stm and n_m and first_m:
+                count = int(n_m.group(1))
+                first_off = int(first_m.group(1))
+                toks = stm[:first_off].split()
+                pairs = []
+                for idx in range(0, min(len(toks) - 1, count * 2), 2):
+                    try:
+                        pairs.append((int(toks[idx]), int(toks[idx + 1])))
+                    except ValueError:
+                        pass
+                for p_idx, (sub_num, rel_off) in enumerate(pairs):
+                    abs_start = first_off + rel_off
+                    abs_end = (first_off + pairs[p_idx + 1][1]) if (p_idx + 1 < len(pairs)) else len(stm)
+                    if sub_num not in objects and 0 <= abs_start <= abs_end <= len(stm):
+                        objects[sub_num] = stm[abs_start:abs_end]
+                        obj_order.append(sub_num)
+
+    def _is_page_obj(b: bytes) -> bool:
+        return bool(re.search(rb'/Type\s*/Page\b(?![A-Za-z])', b))
+
+    def _collect_kids(node_num: int, visited: set[int]) -> list[int]:
+        if node_num in visited or node_num not in objects:
+            return []
+        visited.add(node_num)
+        body = objects[node_num]
+        if _is_page_obj(body):
+            return [node_num]
+        kids_m = re.search(rb'/Kids\s*\[([^\]]*)\]', body, flags=re.DOTALL)
+        if not kids_m:
+            return []
+        out_pages: list[int] = []
+        for km in re.finditer(rb'(\d+)\s+\d+\s+R\b', kids_m.group(1)):
+            out_pages.extend(_collect_kids(int(km.group(1)), visited))
+        return out_pages
+
+    ordered_page_objs: list[int] = []
+    for onum in obj_order:
+        body = objects[onum]
+        if re.search(rb'/Type\s*/Catalog\b', body):
+            pm = re.search(rb'/Pages\s+(\d+)\s+\d+\s+R\b', body)
+            if pm:
+                ordered_page_objs = _collect_kids(int(pm.group(1)), set())
+                break
+    if not ordered_page_objs:
+        ordered_page_objs = [onum for onum in obj_order if _is_page_obj(objects[onum])]
+
+    pages_text: list[str] = []
+    for p_obj in ordered_page_objs:
+        p_body = objects.get(p_obj, b'')
+        content_streams: list[bytes] = []
+        arr_m = re.search(rb'/Contents\s*\[([^\]]*)\]', p_body, flags=re.DOTALL)
+        ref_m = re.search(rb'/Contents\s+(\d+)\s+\d+\s+R\b', p_body)
+        if arr_m:
+            for cm in re.finditer(rb'(\d+)\s+\d+\s+R\b', arr_m.group(1)):
+                c_body = objects.get(int(cm.group(1)), b'')
+                content_streams.append(_extract_pdf_stream_bytes(c_body))
+        elif ref_m:
+            c_body = objects.get(int(ref_m.group(1)), b'')
+            content_streams.append(_extract_pdf_stream_bytes(c_body))
+        elif b'stream' in p_body:
+            content_streams.append(_extract_pdf_stream_bytes(p_body))
+
+        combined = b'\n'.join(s for s in content_streams if s)
+        pages_text.append(_extract_text_from_pdf_content_stream(combined) if combined else '')
+
+    return pages_text
+
+
+def extract_pdf_pages_text(
+    pdf_path: Path,
+    *,
+    start_page: int | None = None,
+    end_page: int | None = None,
+) -> tuple[int, list[tuple[int, str]]]:
+    """Return `(page_count, [(1_based_page, plain_text), ...])` for `pdf_path`.
+
+    Uses `gi.repository.Poppler`, falling back to `pdftotext`, then to the
+    pure-Python PDF stream extractor when neither is installed.
+    """
+    if not pdf_path.is_file():
+        raise FileNotFoundError(f'PDF file not found: {pdf_path}')
+    with pdf_path.open('rb') as fh:
+        head = fh.read(1024)
+    if b'%PDF-' not in head:
+        raise ValueError(f'Not a valid PDF document: {pdf_path.name}')
+
+    # 1. Poppler GI
+    if _Poppler is not None:
+        try:
+            doc = _Poppler.Document.new_from_file(pdf_path.resolve().as_uri(), None)
+        except Exception as exc:
+            msg = str(exc).lower()
+            if 'encrypt' in msg or 'password' in msg:
+                raise PermissionError('PDF is password-protected.') from exc
+            doc = None
+        if doc is not None:
+            total = int(doc.get_n_pages())
+            if total <= 0:
+                return 0, []
+            s_pg = max(1, min(total, int(start_page or 1)))
+            e_pg = max(s_pg, min(total, int(end_page or total)))
+            out: list[tuple[int, str]] = []
+            for p1 in range(s_pg, e_pg + 1):
+                pg = doc.get_page(p1 - 1)
+                txt = (pg.get_text() or '').strip() if pg is not None else ''
+                out.append((p1, txt))
+            return total, out
+
+    # 2. Poppler `pdftotext` CLI fallback
+    pdftotext_bin = shutil.which('pdftotext')
+    if pdftotext_bin:
+        total_pages: int | None = None
+        pdfinfo_bin = shutil.which('pdfinfo')
+        if pdfinfo_bin:
+            info_proc = subprocess.run(
+                [pdfinfo_bin, '--', str(pdf_path)],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+            )
+            err_low = (info_proc.stderr or '').lower()
+            if 'incorrect password' in err_low or 'encrypted' in err_low:
+                raise PermissionError('PDF is password-protected.')
+            if info_proc.returncode == 0:
+                m_pg = re.search(r'(?m)^Pages:\s*(\d+)\s*$', info_proc.stdout or '')
+                if m_pg:
+                    total_pages = int(m_pg.group(1))
+
+        cmd = [pdftotext_bin, '-enc', 'UTF-8']
+        s_req = max(1, int(start_page or 1))
+        if total_pages is not None and total_pages > 0:
+            s_pg = min(total_pages, s_req)
+            e_pg = max(s_pg, min(total_pages, int(end_page or total_pages)))
+            cmd.extend(['-f', str(s_pg), '-l', str(e_pg)])
+        else:
+            s_pg = 1
+            e_pg = None
+        cmd.extend(['--', str(pdf_path), '-'])
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15.0, check=False)
+        stderr_low = (proc.stderr or '').lower()
+        if 'incorrect password' in stderr_low or 'password' in stderr_low or 'encrypted' in stderr_low:
+            raise PermissionError('PDF is password-protected.')
+        if proc.returncode != 0 and re.search(rb'/Encrypt\s+(?:\d+\s+\d+\s+R|<<)', pdf_path.read_bytes()):
+            raise PermissionError('PDF is password-protected.')
+        if proc.returncode == 0:
+            raw_out = proc.stdout or ''
+            chunks = raw_out.split('\x0c')
+            if raw_out.endswith('\x0c'):
+                chunks = chunks[:-1]
+            if total_pages is not None and total_pages > 0:
+                expected = (e_pg - s_pg + 1) if e_pg is not None else total_pages
+                while len(chunks) < expected:
+                    chunks.append('')
+                chunks = chunks[:expected]
+                return total_pages, [(s_pg + idx, c.strip()) for idx, c in enumerate(chunks)]
+            total = len(chunks)
+            if total == 0:
+                return 0, []
+            s_clamped = max(1, min(total, int(start_page or 1)))
+            e_clamped = max(s_clamped, min(total, int(end_page or total)))
+            return total, [(p1, chunks[p1 - 1].strip()) for p1 in range(s_clamped, e_clamped + 1)]
+
+    # 3. Pure-Python PDF fallback
+    all_pages = _extract_pdf_pages_pure_python(pdf_path.read_bytes())
+    total = len(all_pages)
+    if total == 0:
+        return 0, []
+    s_pg = max(1, min(total, int(start_page or 1)))
+    e_pg = max(s_pg, min(total, int(end_page or total)))
+    return total, [(p1, all_pages[p1 - 1].strip()) for p1 in range(s_pg, e_pg + 1)]
+
+
+def _build_pdf_search_snippet(page_text: str, start_idx: int, match_len: int, page_num: int) -> str:
+    lead = max(0, start_idx - 72)
+    trail = min(len(page_text), start_idx + match_len + 108)
+    excerpt = re.sub(r'\s+', ' ', page_text[lead:trail]).strip()
+    if lead > 0:
+        excerpt = '…' + excerpt
+    if trail < len(page_text):
+        excerpt = excerpt + '…'
+    return f'[Page {page_num}] {excerpt}'
+
+
+_SUPPRESSED_READER_HTML_TAGS = frozenset({
+    'script', 'style', 'iframe', 'object', 'embed', 'applet',
+    'svg', 'math', 'form', 'input', 'button', 'select',
+    'textarea', 'noscript', 'template', 'head', 'title',
+    'canvas', 'audio', 'video',
+})
+
+_BLOCK_READER_HTML_TAGS = frozenset({
+    'p', 'div', 'section', 'article', 'header', 'footer',
+    'blockquote', 'pre', 'ul', 'ol', 'li', 'tr', 'table',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr',
+})
+
+
+class _SafeReaderHTMLStripper(HTMLParser):
+    """Non-executing HTML-to-plain-text extractor mirroring `LRHTMLRenderer`."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._suppressed_stack: list[str] = []
+        self._chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        t = (tag or '').lower()
+        if self._suppressed_stack:
+            if t in _SUPPRESSED_READER_HTML_TAGS:
+                self._suppressed_stack.append(t)
+            return
+        if t in _SUPPRESSED_READER_HTML_TAGS:
+            # Self-closing suppressed tags like <input> don't stay on stack unless paired,
+            # except container tags. `input` has no closing tag in HTML.
+            if t != 'input':
+                self._suppressed_stack.append(t)
+            return
+        if t == 'br':
+            self._chunks.append('\n')
+        elif t == 'li':
+            self._chunks.append('\n• ')
+        elif t in _BLOCK_READER_HTML_TAGS:
+            self._chunks.append('\n\n')
+
+    def handle_startendtag(self, tag: str, attrs) -> None:
+        t = (tag or '').lower()
+        if self._suppressed_stack or t in _SUPPRESSED_READER_HTML_TAGS:
+            return
+        if t in ('br', 'hr'):
+            self._chunks.append('\n')
+
+    def handle_endtag(self, tag: str) -> None:
+        t = (tag or '').lower()
+        if self._suppressed_stack:
+            if t in self._suppressed_stack:
+                while self._suppressed_stack:
+                    popped = self._suppressed_stack.pop()
+                    if popped == t:
+                        break
+            return
+        if t in _BLOCK_READER_HTML_TAGS:
+            self._chunks.append('\n')
+
+    def handle_data(self, data: str) -> None:
+        if not self._suppressed_stack and data:
+            self._chunks.append(data)
+
+    def get_text(self) -> str:
+        raw = ''.join(self._chunks).replace('\r\n', '\n').replace('\r', '\n').replace('\xa0', ' ')
+        lines = [re.sub(r'[ \t]+', ' ', ln).strip() for ln in raw.split('\n')]
+        cleaned = '\n'.join(lines)
+        cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
+        return cleaned.strip()
+
+
+def sanitize_reader_html_to_text(html_text: str) -> str:
+    """Safely strip HTML tags and dangerous subtrees without executing markup or fetching URLs."""
+    if not html_text:
+        return ''
+    parser = _SafeReaderHTMLStripper()
+    parser.feed(str(html_text))
+    parser.close()
+    return parser.get_text()
+
+
+def sanitize_public_http_url(raw_url: str, *, strip_query: bool = False) -> str:
+    """Validate an http/https URL, dropping unsafe schemes/userinfo and optionally stripping query tokens."""
+    s = (raw_url or '').strip()
+    if not s or len(s) > 2048:
+        return ''
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        return ''
+    try:
+        parts = urlsplit(s)
+    except ValueError:
+        return ''
+    scheme = (parts.scheme or '').lower()
+    if scheme not in ('http', 'https') or not parts.hostname:
+        return ''
+    if not strip_query and (parts.username or parts.password):
+        return ''
+    host = parts.hostname
+    if ':' in host and not host.startswith('['):
+        host = f'[{host}]'
+    try:
+        port = parts.port
+    except ValueError:
+        return ''
+    netloc = f'{host}:{port}' if port else host
+    path = parts.path or ''
+    if strip_query:
+        return f'{scheme}://{netloc}{path}'
+    q = f'?{parts.query}' if parts.query else ''
+    frag = f'#{parts.fragment}' if parts.fragment else ''
+    return f'{scheme}://{netloc}{path}{q}{frag}'
+
+
+def _reader_library_plist_path(home: Path) -> Path:
+    env_dir = (os.environ.get('LUMEN_READER_DATA_DIR') or '').strip()
+    base = Path(env_dir) if env_dir else (home / 'GNUstep/Library/LumenReader')
+    return base / 'Library.plist'
+
+
+def _format_reader_published(raw_val) -> tuple[str, float]:
+    if isinstance(raw_val, datetime):
+        dt = raw_val if raw_val.tzinfo else raw_val.replace(tzinfo=timezone.utc)
+        dt_utc = dt.astimezone(timezone.utc)
+        return dt_utc.strftime('%Y-%m-%dT%H:%M:%SZ'), float(dt_utc.timestamp())
+    if isinstance(raw_val, (int, float)):
+        ts = float(raw_val)
+        dt_utc = datetime.fromtimestamp(ts, tz=timezone.utc)
+        return dt_utc.strftime('%Y-%m-%dT%H:%M:%SZ'), ts
+    return '', 0.0
+
+
+def _load_offline_reader_articles(home: Path) -> dict:
+    plist_path = _reader_library_plist_path(home)
+    if not plist_path.is_file():
+        return {'feeds': [], 'articles': [], 'unread_count': 0, 'favorite_count': 0}
+    try:
+        root = plistlib.loads(plist_path.read_bytes())
+    except Exception:
+        return {'feeds': [], 'articles': [], 'unread_count': 0, 'favorite_count': 0}
+    if not isinstance(root, dict):
+        return {'feeds': [], 'articles': [], 'unread_count': 0, 'favorite_count': 0}
+
+    raw_feeds = root.get('feeds') if isinstance(root.get('feeds'), list) else []
+    feeds_meta: list[dict] = []
+    articles: list[dict] = []
+    unread_count = 0
+    favorite_count = 0
+
+    for f_item in raw_feeds:
+        if not isinstance(f_item, dict):
+            continue
+        fid = str(f_item.get('feedId') or '').strip()
+        ftitle = str(f_item.get('title') or '').strip()
+        ffolder = str(f_item.get('folderName') or 'Subscriptions').strip() or 'Subscriptions'
+        safe_feed_source = sanitize_public_http_url(str(f_item.get('feedURL') or ''), strip_query=True)
+        safe_site_url = sanitize_public_http_url(str(f_item.get('siteURL') or ''), strip_query=True)
+        feeds_meta.append(
+            {
+                'feed_id': fid,
+                'title': ftitle,
+                'folder': ffolder,
+                'feed_source': safe_feed_source,
+                'site_url': safe_site_url,
+            }
+        )
+        raw_arts = f_item.get('articles') if isinstance(f_item.get('articles'), list) else []
+        for a_item in raw_arts:
+            if not isinstance(a_item, dict):
+                continue
+            aid = str(a_item.get('articleId') or '').strip()
+            title = str(a_item.get('title') or a_item.get('Headline') or 'Untitled Article').strip()
+            author = str(a_item.get('author') or '').strip()
+            summary = str(a_item.get('summary') or '').strip()
+            html_body = str(a_item.get('contentHTML') or a_item.get('Description') or summary or '')
+            plain = sanitize_reader_html_to_text(html_body if html_body.strip() else summary)
+            pub_iso, pub_ts = _format_reader_published(a_item.get('publishedAt') or a_item.get('Date'))
+            is_read = bool(a_item.get('read') if 'read' in a_item else a_item.get('Read', False))
+            if 'favorite' in a_item:
+                is_star = bool(a_item.get('favorite'))
+            else:
+                rating = a_item.get('Rating')
+                is_star = isinstance(rating, (int, float)) and int(rating) >= 4
+            if not is_read:
+                unread_count += 1
+            if is_star:
+                favorite_count += 1
+            safe_link = sanitize_public_http_url(str(a_item.get('link') or a_item.get('URL') or ''), strip_query=False)
+            words = len(plain.split())
+            reading_mins = max(1, (words + 199) // 200)
+            articles.append(
+                {
+                    'article_id': aid,
+                    'feed_id': fid,
+                    'title': title,
+                    'feed_title': ftitle,
+                    'folder': ffolder,
+                    'feed_source': safe_feed_source,
+                    'author': author,
+                    'published': pub_iso,
+                    'published_timestamp': pub_ts,
+                    'read': is_read,
+                    'starred': is_star,
+                    'reading_minutes': reading_mins,
+                    'link': safe_link,
+                    '_plain_text': plain,
+                }
+            )
+
+    articles.sort(key=lambda a: a['published_timestamp'], reverse=True)
+    return {
+        'feeds': feeds_meta,
+        'articles': articles,
+        'unread_count': unread_count,
+        'favorite_count': favorite_count,
+    }
+
+
+def list_offline_reader_articles(
+    home: Path,
+    *,
+    scope: str = 'all',
+    feed: str = '',
+    query: str = '',
+    max_results: int = 25,
+) -> dict:
+    st = _load_offline_reader_articles(home)
+    sc = (scope or 'all').strip().lower()
+    if sc not in ('all', 'unread', 'favorites'):
+        raise ValueError(f'Invalid Reader scope: {scope}')
+    feed_low = (feed or '').strip().casefold()
+    q_low = (query or '').strip().casefold()
+    limit = max(1, min(100, int(max_results or 25)))
+
+    matched: list[dict] = []
+    total_matches = 0
+    for art in st['articles']:
+        if sc == 'unread' and art['read']:
+            continue
+        if sc == 'favorites' and not art['starred']:
+            continue
+        if feed_low:
+            if (
+                feed_low not in art['feed_title'].casefold()
+                and feed_low not in art['folder'].casefold()
+                and feed_low != art['feed_id'].casefold()
+            ):
+                continue
+        if q_low:
+            hay = '\n'.join((art['title'], art['author'], art['feed_title'], art['_plain_text'])).casefold()
+            if q_low not in hay:
+                continue
+        total_matches += 1
+        if len(matched) < limit:
+            excerpt, trunc = _bound_utf8_text(art['_plain_text'], 360)
+            entry = {k: v for k, v in art.items() if k != '_plain_text'}
+            entry['excerpt'] = excerpt
+            entry['truncated'] = trunc
+            matched.append(entry)
+
+    return {
+        'ok': True,
+        'running': False,
+        'scope': sc,
+        'total_matches': total_matches,
+        'unread_count': st['unread_count'],
+        'favorite_count': st['favorite_count'],
+        'articles': matched,
+    }
+
+
+def read_offline_reader_article(
+    home: Path,
+    *,
+    article_id: str = '',
+    query: str = '',
+) -> dict | None:
+    st = _load_offline_reader_articles(home)
+    aid = (article_id or '').strip()
+    q = (query or '').strip()
+    if not aid and not q:
+        raise ValueError('Provide article_id or query to reader_read_article.')
+
+    chosen = None
+    if aid:
+        for art in st['articles']:
+            if art['article_id'] == aid:
+                chosen = art
+                break
+
+    needle = q or aid
+    if chosen is None and needle:
+        low = needle.casefold()
+        for art in st['articles']:
+            if art['title'].casefold() == low:
+                chosen = art
+                break
+        if chosen is None:
+            for art in st['articles']:
+                if art['title'].casefold().startswith(low):
+                    chosen = art
+                    break
+        if chosen is None:
+            for art in st['articles']:
+                if low in art['title'].casefold():
+                    chosen = art
+                    break
+        if chosen is None:
+            for art in st['articles']:
+                hay = '\n'.join((art['title'], art['author'], art['feed_title'], art['_plain_text'])).casefold()
+                if low in hay:
+                    chosen = art
+                    break
+
+    if chosen is None:
+        return None
+
+    full_txt, trunc = _bound_utf8_text(chosen['_plain_text'], 65536)
+    excerpt, _ = _bound_utf8_text(full_txt, 400)
+    out = {k: v for k, v in chosen.items() if k != '_plain_text'}
+    out['ok'] = True
+    out['text'] = full_txt
+    out['excerpt'] = excerpt
+    out['truncated'] = trunc
+    return out
+
+
+# ============================================================================
 # Shell-Side MCP Broker (`MCPController`)
 # ============================================================================
 
@@ -2810,6 +3755,199 @@ class MCPController:
                 raise RuntimeError('LumenEditor is not currently open.')
             return res
 
+        # --- Preview (PDF & Image Viewer, Page-Jump Citations) ---
+        if name == 'preview_get_active_window':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.preview')
+            return ctx or {
+                'running': False,
+                'tabs': [],
+                'tab_count': 0,
+                'path': '',
+                'filename': '',
+                'kind': '',
+                'page_count': 0,
+                'current_page': 0,
+                'locked': False,
+            }
+        if name == 'preview_read_pdf_pages':
+            target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
+            req_start = max(1, int(args.get('start_page') or 1))
+            req_end_raw = args.get('end_page')
+            req_end = int(req_end_raw) if req_end_raw is not None else (req_start + 4)
+            if req_end < req_start:
+                req_end = req_start
+            # Enforce max 15 pages per call
+            req_end = min(req_end, req_start + 14)
+            page_count, extracted = extract_pdf_pages_text(target, start_page=req_start, end_page=req_end)
+            pages_out: list[dict] = []
+            budget_left = 65536
+            truncated = False
+            for pg_num, pg_txt in extracted:
+                header = f'[Page {pg_num}]'
+                formatted = f'{header}\n{pg_txt}' if pg_txt else header
+                if budget_left <= 0:
+                    truncated = True
+                    break
+                bounded_txt, was_trunc = _bound_utf8_text(formatted, budget_left)
+                budget_left -= len(bounded_txt.encode('utf-8'))
+                if was_trunc:
+                    truncated = True
+                pages_out.append(
+                    {
+                        'page': pg_num,
+                        'citation': header,
+                        'text': bounded_txt,
+                    }
+                )
+                if was_trunc:
+                    break
+            return {
+                'ok': True,
+                'path': str(target),
+                'filename': target.name,
+                'page_count': page_count,
+                'start_page': pages_out[0]['page'] if pages_out else req_start,
+                'end_page': pages_out[-1]['page'] if pages_out else min(req_end, max(1, page_count)),
+                'truncated': truncated,
+                'pages': pages_out,
+            }
+        if name == 'preview_search_pdf':
+            target = self._check_safe_path(args['path'], full_access=full_access, allowed_folders=allowed_folders)
+            q = str(args.get('query') or '').strip()
+            if not q:
+                raise ValueError('query is required for preview_search_pdf.')
+            limit = max(1, min(100, int(args.get('max_results') or 20)))
+            page_count, all_pages = extract_pdf_pages_text(target)
+            q_low = q.casefold()
+            matches: list[dict] = []
+            total_hits = 0
+            for pg_num, pg_txt in all_pages:
+                if not pg_txt:
+                    continue
+                low_txt = pg_txt.casefold()
+                pos = 0
+                while pos < len(low_txt):
+                    idx = low_txt.find(q_low, pos)
+                    if idx == -1:
+                        break
+                    total_hits += 1
+                    if len(matches) < limit:
+                        matches.append(
+                            {
+                                'page': pg_num,
+                                'citation': f'[Page {pg_num}]',
+                                'snippet': _build_pdf_search_snippet(pg_txt, idx, len(q), pg_num),
+                            }
+                        )
+                    pos = idx + max(1, len(q_low))
+            return {
+                'ok': True,
+                'path': str(target),
+                'filename': target.name,
+                'page_count': page_count,
+                'query': q,
+                'total_matches': total_hits,
+                'matches': matches,
+            }
+        if name == 'preview_open_page':
+            raw_path = str(args.get('path') or '').strip()
+            target_path: Path | None = None
+            if raw_path:
+                target_path = self._check_safe_path(raw_path, full_access=full_access, allowed_folders=allowed_folders)
+                if not target_path.is_file():
+                    raise FileNotFoundError(f'File not found: {target_path}')
+            page = max(1, int(args.get('page') or 1))
+            find_q = str(args.get('find') or '').strip()
+            open_beside = bool(args.get('open_beside', False))
+
+            perform_args: dict = {'page': page}
+            if target_path is not None:
+                perform_args['path'] = str(target_path)
+            if find_q:
+                perform_args['find'] = find_q
+
+            res = self._dbus_app_mcp_perform('org.lumenstep.preview', 'open_page', perform_args)
+            if res is None:
+                if target_path is None:
+                    raise ValueError('Provide path when LumenPreview is not already open.')
+                cli_args = ['-Document', str(target_path), '-Page', str(page)]
+                if find_q:
+                    cli_args.extend(['-Find', find_q])
+                self._launch_native_app('Preview', cli_args, fallback_script='preview/start')
+                res = {
+                    'ok': True,
+                    'path': str(target_path),
+                    'filename': target_path.name,
+                    'page': page,
+                    'find': find_q,
+                }
+            if open_beside and res.get('ok'):
+                res['open_beside'] = True
+                res['tiled_beside'] = self._call_on_main(lambda: self._tile_app_beside_assistant('LumenPreview'))
+            return res
+
+        # --- Reader (RSS / Atom Offline Articles) ---
+        if name == 'reader_get_active_window':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.reader')
+            if ctx is not None:
+                return ctx
+            st = _load_offline_reader_articles(self.home_dir)
+            return {
+                'running': False,
+                'scope': 'all',
+                'selected_folder': '',
+                'selected_feed_title': '',
+                'unread_count': st['unread_count'],
+                'favorite_count': st['favorite_count'],
+                'total_count': len(st['articles']),
+            }
+        if name == 'reader_list_articles':
+            res = self._dbus_app_mcp_perform('org.lumenstep.reader', 'list_articles', args)
+            if res is not None:
+                return res
+            return list_offline_reader_articles(
+                self.home_dir,
+                scope=str(args.get('scope') or 'all'),
+                feed=str(args.get('feed') or ''),
+                query=str(args.get('query') or ''),
+                max_results=int(args.get('max_results') or 25),
+            )
+        if name == 'reader_read_article':
+            aid = str(args.get('article_id') or '').strip()
+            q = str(args.get('query') or '').strip()
+            if not aid and not q:
+                live_ctx = self._dbus_app_mcp_get_context('org.lumenstep.reader')
+                if isinstance(live_ctx, dict) and isinstance(live_ctx.get('selected_article'), dict):
+                    aid = str(live_ctx['selected_article'].get('article_id') or '').strip()
+            if not aid and not q:
+                raise ValueError('Provide article_id or query to reader_read_article.')
+            res = self._dbus_app_mcp_perform('org.lumenstep.reader', 'read_article', {'article_id': aid, 'query': q})
+            if res is not None:
+                if res.get('ok') is False:
+                    raise FileNotFoundError(str(res.get('error') or 'Article not found in Reader.'))
+                return res
+            offline_art = read_offline_reader_article(self.home_dir, article_id=aid, query=q)
+            if offline_art is None:
+                raise FileNotFoundError(f"Article not found in LumenReader Library.plist: {aid or q}")
+            return offline_art
+        if name == 'reader_open_article':
+            aid = str(args.get('article_id') or '').strip()
+            q = str(args.get('query') or '').strip()
+            if not aid and not q:
+                raise ValueError('Provide article_id or query to reader_open_article.')
+            res = self._dbus_app_mcp_perform('org.lumenstep.reader', 'open_article', {'article_id': aid, 'query': q})
+            if res is not None:
+                return res
+            matched = read_offline_reader_article(self.home_dir, article_id=aid, query=q)
+            selector = matched['article_id'] if (matched and matched.get('article_id')) else (aid or q)
+            self._launch_native_app('Reader', ['-SelectArticle', selector], fallback_script='reader/start')
+            out = {'ok': True, 'article_id': selector}
+            if matched:
+                out['article'] = {k: v for k, v in matched.items() if k not in ('ok', 'text')}
+            elif q:
+                out['title'] = q
+            return out
+
         # --- Calendar ---
         if name == 'calendar_get_active_window':
             ctx = self._dbus_app_mcp_get_context('org.lumenstep.calendar')
@@ -3459,6 +4597,58 @@ class MCPController:
                 if ctx is not None:
                     return ctx
         return None
+
+    def _launch_native_app(self, app_name: str, cli_args: list[str], *, fallback_script: str) -> bool:
+        if self.desktop is not None:
+            self._call_on_main(lambda: self.desktop and self.desktop.open(app_name, args=cli_args))
+            return True
+        bin_name = f'lumen-{app_name.lower()}'
+        if shutil.which(bin_name):
+            subprocess.Popen(
+                [bin_name, *cli_args],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        repo_script = Path(__file__).resolve().parent.parent / fallback_script
+        if repo_script.is_file():
+            subprocess.Popen(
+                ['bash', str(repo_script), *cli_args],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        return False
+
+    def _tile_app_beside_assistant(self, target_app_id: str) -> bool:
+        if self.desktop is None:
+            return False
+        sw = getattr(self.desktop, 'switcher', None)
+        if sw is None:
+            return False
+        wins = self._tool_windows_list()
+        asst_win = next(
+            (w for w in wins if 'assistant' in w['app_id'].casefold() or 'assistant' in w['title'].casefold()),
+            None,
+        )
+        tgt_win = next(
+            (w for w in wins if target_app_id.casefold() in w['app_id'].casefold()),
+            None,
+        )
+        if not os.environ.get('WAYLAND_DISPLAY'):
+            if tgt_win and tgt_win.get('view_id') and hasattr(sw, 'focus_view'):
+                sw.focus_view(tgt_win['view_id'])
+            return bool((asst_win or tgt_win) and hasattr(sw, 'send_command') and sw.send_command('arrange_windows'))
+        tiled = False
+        if asst_win and asst_win.get('view_id'):
+            self._tool_windows_arrange({'view_id': asst_win['view_id'], 'placement': 'left'})
+            tiled = True
+        if tgt_win and tgt_win.get('view_id'):
+            self._tool_windows_arrange({'view_id': tgt_win['view_id'], 'placement': 'right'})
+            tiled = True
+        return tiled
 
     # --- Shell Helper Implementations ---
 

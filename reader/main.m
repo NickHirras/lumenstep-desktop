@@ -213,6 +213,7 @@ static NSString *LRDecodeLocalPath(NSString *entry) {
         if (!literal && [arg hasPrefix:@"-"]) {
             if (([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"] ||
                  [arg isEqual:@"-ImportOPML"] || [arg isEqual:@"-SubscribeURL"] ||
+                 [arg isEqual:@"-SelectArticle"] ||
                  [arg isEqual:@"-ReaderSize"] || [arg isEqual:@"-ReaderPalette"] ||
                  [arg isEqual:@"-Theme"] || [arg isEqual:@"-Serif"] ||
                  [arg isEqual:@"-ReadingMode"]) &&
@@ -253,6 +254,20 @@ static NSString *LRDecodeLocalPath(NSString *entry) {
         if ([path length] && [self application:NSApp openFile:path]) opened = YES;
     }
     return opened;
+}
+
+- (NSDictionary *)lumenMCPContext {
+    return controller ? [controller lumenMCPContext] : nil;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    if (!controller) {
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:NO], @"ok",
+            @"Reader controller is not initialized.", @"error",
+            nil];
+    }
+    return [controller lumenMCPPerform:op arguments:args];
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)app { return [controller prepareToQuit]; }

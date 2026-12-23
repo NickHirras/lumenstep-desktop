@@ -135,6 +135,7 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
     NSString *metaCreationDate;
     NSString *metaModDate;
     BOOL isEncrypted;
+    BOOL isLocked;
 
     NSMutableArray *pageStates; // LPPageState per page
     NSMutableArray *outlineItems; // LPOutlineItem
@@ -163,6 +164,7 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 + (LPExportFormat)exportFormatForPath:(NSString *)path fallback:(LPExportFormat)fallback;
 + (NSString *)humanReadableFileSize:(unsigned long long)bytes;
 
++ (LPDocument *)lockedPDFDocumentWithFilePath:(NSString *)path;
 - (id)initWithFilePath:(NSString *)path password:(NSString *)password error:(NSError **)outError;
 
 - (LPDocumentKind)kind;
@@ -173,6 +175,7 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 - (NSDate *)fileModifiedDate;
 - (NSUInteger)pageCount;
 - (BOOL)isDirty;
+- (BOOL)isLocked;
 
 // Metadata getters
 - (NSString *)metaTitle;

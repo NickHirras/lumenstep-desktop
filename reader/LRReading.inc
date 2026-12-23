@@ -120,10 +120,11 @@
     }
     NSArray *keys = [arts valueForKey:@"rowKey"];
     if (!selectedArticleId || ![keys containsObject:selectedArticleId]) {
-        NSString *neighbor = LMCollectionNeighborKey([list lumenAccessibilityItemIDs],[self index],[NSSet setWithArray:keys]);
+        NSString *neighbor = list ? LMCollectionNeighborKey([list lumenAccessibilityItemIDs],[self index],[NSSet setWithArray:keys]) : nil;
         [selectedArticleId release]; selectedArticleId = [(neighbor ?: [keys firstObject]) copy];
     }
     [visibleArticles release]; visibleArticles = [arts copy];
+    if (!window) return;
     [self publishNavigation];
     [list publish:arts selected:selectedArticleId];
     [self render]; [self layoutAll];
@@ -133,7 +134,7 @@
 }
 - (void)saveVisit {
     if ([searchQuery length] || !selectedArticleId) return;
-    [visits setObject:[NSArray arrayWithObjects:selectedArticleId,[NSNumber numberWithDouble:NSMinY([list visibleRect])],nil]
+    [visits setObject:[NSArray arrayWithObjects:selectedArticleId,[NSNumber numberWithDouble:(list ? NSMinY([list visibleRect]) : 0.0)],nil]
                forKey:[self visitKey]];
 }
 - (void)restoreVisit {
@@ -156,7 +157,7 @@
 - (void)setFilter:(LRArticleFilter)filter {
     [filters[filter] acknowledgePress];
     [self saveVisit]; activeFilter = filter; animatingFilter = YES;
-    if ([searchQuery length]) [self reload]; else [self restoreVisit];
+    if ([searchQuery length] || !window) [self reload]; else [self restoreVisit];
     animatingFilter = NO;
 }
 - (void)filterAllAction:(id)sender { [self setFilter:LRFilterAll]; }
@@ -168,8 +169,9 @@
     [selectedArticleId release]; selectedArticleId = [[a rowKey] copy];
     // Previewing Unread must not evict the row under keyboard focus.
     if (activeFilter != LRFilterUnread && ![a isRead]) {
-        [a setRead:YES]; [self saveLibrary]; [self publishNavigation];
+        [a setRead:YES]; [self saveLibrary]; if (window) [self publishNavigation];
     }
+    if (!window) return;
     [list publish:visibleArticles selected:selectedArticleId];
     [list revealSelection];
     [self render]; [self layoutAll];

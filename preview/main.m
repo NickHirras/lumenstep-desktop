@@ -35,6 +35,20 @@
     return YES;
 }
 
+- (NSDictionary *)lumenMCPContext {
+    return controller ? [controller lumenMCPContext] : nil;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    if (!controller) {
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:NO], @"ok",
+            @"Preview controller is not initialized.", @"error",
+            nil];
+    }
+    return [controller lumenMCPPerform:op arguments:args];
+}
+
 - (BOOL)lumenPrepareSessionExit {
     return controller ? [controller lumenPrepareSessionExit] : YES;
 }

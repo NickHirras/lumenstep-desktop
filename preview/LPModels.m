@@ -989,6 +989,38 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     return YES;
 }
 
++ (LPDocument *)lockedPDFDocumentWithFilePath:(NSString *)path {
+    NSString *expanded = [path stringByStandardizingPath];
+    if (![expanded length]) return nil;
+    LPDocument *doc = [[LPDocument alloc] init];
+    if (!doc) return nil;
+    doc->pageStates = [[NSMutableArray alloc] init];
+    doc->outlineItems = [[NSMutableArray alloc] init];
+    doc->pageCache = [[NSMutableDictionary alloc] init];
+    doc->pageCacheOrder = [[NSMutableArray alloc] init];
+    doc->thumbCache = [[NSMutableDictionary alloc] init];
+    doc->undoStack = [NSMutableArray new];
+    doc->redoStack = [NSMutableArray new];
+    doc->adjustments = LPDefaultAdjustments();
+    doc->filePath = [expanded copy];
+    doc->fileName = [[expanded lastPathComponent] copy];
+    doc->formatLabel = [@"PDF Document (Locked)" copy];
+    doc->kind = LPDocumentKindPDF;
+    doc->pageCount = 0;
+    doc->isEncrypted = YES;
+    doc->isLocked = YES;
+    doc->metaTitle = [@"" copy];
+    doc->metaAuthor = [@"" copy];
+    doc->metaSubject = [@"" copy];
+    doc->metaKeywords = [@"" copy];
+    doc->metaCreator = [@"" copy];
+    doc->metaProducer = [@"" copy];
+    doc->metaPDFVersion = [@"PDF" copy];
+    doc->metaCreationDate = [@"" copy];
+    doc->metaModDate = [@"" copy];
+    return [doc autorelease];
+}
+
 - (id)initWithFilePath:(NSString *)path password:(NSString *)password error:(NSError **)outError {
     self = [super init];
     if (!self) return nil;
@@ -1109,6 +1141,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 - (NSString *)metaCreationDate { return metaCreationDate ?: @""; }
 - (NSString *)metaModDate { return metaModDate ?: @""; }
 - (BOOL)isEncrypted { return isEncrypted; }
+- (BOOL)isLocked { return isLocked; }
 
 - (NSInteger)imageWidth {
     if (kind != LPDocumentKindImage) return 0;

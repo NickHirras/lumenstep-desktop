@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Headless unit & integration tests for Lumen Preview's PDF/Image/Export engine.
 #import "LPModels.h"
+#import "LPViews.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -230,6 +231,75 @@ int main(int argc, const char *argv[]) {
     [imgDoc rotatePage:0 byDegrees:90];
     CHECK(![imgDoc canRedo], "New edit invalidates redo");
     [imgDoc release];
+
+    // 9. CLI Launch Flags (-Page, -Find) & Desktop MCP (`org.lumenstep.MCP`) JSON Handlers + Locked PDF Privacy
+    {
+        LPWindowController *mcpCtrl = [[[LPWindowController alloc] init] autorelease];
+        [mcpCtrl parseLaunchArgumentsFromArray:[NSArray arrayWithObjects:
+            @"LumenPreview", @"-GSBackend", @"libgnustep-wayland",
+            @"-Page", @"3", @"-Find", @"Calibration", pdfPath, nil]];
+        CHECK([[mcpCtrl startupDocumentPath] isEqualToString:[pdfPath stringByStandardizingPath]],
+              "-Page/-Find CLI parser resolves target PDF path");
+        CHECK([mcpCtrl startupPage] == 3, "-Page CLI flag parses 1-based page number");
+        CHECK([[mcpCtrl startupSearchQuery] isEqualToString:@"Calibration"],
+              "-Find CLI flag sets startup PDF search highlight query");
+
+        // Open multi-page PDF + PNG in headless controller and exercise GetContext & Perform
+        CHECK([mcpCtrl openDocumentAtPath:pdfPath allowPasswordPrompt:NO], "MCP controller opens PDF fixture");
+        CHECK([mcpCtrl openDocumentAtPath:pngPath allowPasswordPrompt:NO], "MCP controller opens second image tab");
+
+        NSDictionary *openPageRes = [mcpCtrl lumenMCPPerform:@"open_page"
+            arguments:[NSDictionary dictionaryWithObjectsAndKeys:
+                pdfPath, @"path",
+                [NSNumber numberWithInt:3], @"page",
+                @"LumenStep", @"find",
+                nil]];
+        CHECK([[openPageRes objectForKey:@"ok"] boolValue] == YES, "MCP open_page succeeds");
+        CHECK([[openPageRes objectForKey:@"page"] unsignedIntegerValue] == 3,
+              "MCP open_page lands on cited 1-based page 3 even when find term also appears on page 1");
+        CHECK([[openPageRes objectForKey:@"match_count"] unsignedIntegerValue] >= 2,
+              "MCP open_page populates PDF search highlight matches");
+
+        NSDictionary *ctx = [mcpCtrl lumenMCPContext];
+        NSData *ctxJSON = [NSJSONSerialization dataWithJSONObject:ctx options:0 error:NULL];
+        CHECK(ctxJSON != nil && [ctxJSON length] > 0, "Preview lumenMCPContext serializes to valid JSON");
+        CHECK([[ctx objectForKey:@"tab_count"] unsignedIntegerValue] == 2, "Preview MCP context reports 2 open tabs");
+        CHECK([[ctx objectForKey:@"kind"] isEqualToString:@"pdf"], "Active MCP document kind is pdf");
+        CHECK([[ctx objectForKey:@"current_page"] unsignedIntegerValue] == 3, "Active MCP page is 1-based page 3");
+        CHECK([[ctx objectForKey:@"locked"] boolValue] == NO, "Unlocked PDF reports locked=false");
+        NSString *excerpt = [ctx objectForKey:@"page_text_excerpt"];
+        CHECK([excerpt isKindOfClass:[NSString class]] && [excerpt length] > 0 &&
+              [[excerpt dataUsingEncoding:NSUTF8StringEncoding] length] <= 4096,
+              "Unlocked PDF context includes <= 4 KiB active page plain-text excerpt");
+
+        NSDictionary *searchRes = [mcpCtrl lumenMCPPerform:@"search_pdf"
+            arguments:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"LumenStep", @"query",
+                [NSNumber numberWithInt:10], @"max_results",
+                nil]];
+        CHECK([[searchRes objectForKey:@"ok"] boolValue] == YES &&
+              [[searchRes objectForKey:@"matches"] count] >= 2,
+              "MCP search_pdf returns matching 1-based pages and snippets");
+        NSDictionary *firstHit = [[searchRes objectForKey:@"matches"] objectAtIndex:0];
+        CHECK([[firstHit objectForKey:@"page"] unsignedIntegerValue] >= 1 &&
+              [[firstHit objectForKey:@"snippet"] length] > 0,
+              "MCP search_pdf match includes 1-based page number and snippet");
+
+        // Privacy invariant: locked / awaiting-password PDF tab MUST omit page text and mark locked=true
+        LPDocument *lockedDoc = [LPDocument lockedPDFDocumentWithFilePath:@"/tmp/locked-confidential.pdf"];
+        CHECK([lockedDoc isLocked] && [lockedDoc isEncrypted], "Locked PDF placeholder marks locked & encrypted");
+        CHECK([mcpCtrl attachDocumentTab:lockedDoc], "Attach locked PDF tab");
+        NSDictionary *lockedCtx = [mcpCtrl lumenMCPContext];
+        CHECK([[lockedCtx objectForKey:@"locked"] boolValue] == YES,
+              "Locked PDF tab marks locked=true in GetContext");
+        CHECK([lockedCtx objectForKey:@"page_text_excerpt"] == nil,
+              "Locked PDF tab omits page_text_excerpt in GetContext");
+        NSDictionary *lockedSearch = [mcpCtrl lumenMCPPerform:@"search_pdf"
+            arguments:[NSDictionary dictionaryWithObject:@"LumenStep" forKey:@"query"]];
+        CHECK([[lockedSearch objectForKey:@"ok"] boolValue] == NO &&
+              [[lockedSearch objectForKey:@"locked"] boolValue] == YES,
+              "MCP search_pdf refuses searching a password-locked PDF tab");
+    }
 
     fprintf(stderr, "Engine test summary: %d passed, %d failed\n", gPassed, gFailed);
     [pool drain];

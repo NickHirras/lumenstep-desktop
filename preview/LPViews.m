@@ -2394,6 +2394,7 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
     [bannerText release];
     [startupDocumentPath release];
     [startupSearchQuery release];
+    [awaitingPasswordPath release];
     [super dealloc];
 }
 
@@ -2433,8 +2434,36 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     return entry;
 }
 
-- (void)parseLaunchArguments {
-    NSArray *args = [[NSProcessInfo processInfo] arguments];
+- (id)init {
+    self = [super init];
+    if (self) {
+        draftLock = -1;
+        pendingOpen = [NSMutableArray new];
+        tabs = [NSMutableArray new];
+        additionalFiles = [NSMutableArray new];
+        zoomScale = 1.0;
+        fitting = YES;
+        fitToWidth = YES;
+        continuousScroll = YES;
+        searchQuery = [@"" copy];
+        mutableSearchMatches = [[NSMutableArray alloc] init];
+        searchMatches = [[NSArray alloc] init];
+        currentMatchIndex = -1;
+    }
+    return self;
+}
+
+- (NSString *)startupDocumentPath { return startupDocumentPath; }
+- (NSString *)startupSearchQuery { return startupSearchQuery; }
+- (NSUInteger)startupPage { return startupPage; }
+
+- (void)parseLaunchArgumentsFromArray:(NSArray *)args {
+    [startupDocumentPath release]; startupDocumentPath = nil;
+    [startupSearchQuery release]; startupSearchQuery = nil;
+    [additionalFiles removeAllObjects];
+    startupOpenInspector = NO;
+    startupOpenMarkup = NO;
+    startupPage = 0;
     BOOL literal = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
         NSString *arg = [args objectAtIndex:i];
@@ -2463,9 +2492,14 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
             startupOpenMarkup = [[[args objectAtIndex:++i] uppercaseString] isEqualToString:@"YES"];
             continue;
         }
-        if (!literal && [arg isEqualToString:@"-Search"] && i + 1 < [args count]) {
+        if (!literal && ([arg isEqualToString:@"-Search"] || [arg isEqualToString:@"-Find"]) && i + 1 < [args count]) {
             [startupSearchQuery release];
             startupSearchQuery = [[args objectAtIndex:++i] copy];
+            continue;
+        }
+        if (!literal && [arg isEqualToString:@"-Page"] && i + 1 < [args count]) {
+            NSInteger parsedPage = [[args objectAtIndex:++i] integerValue];
+            startupPage = parsedPage > 0 ? (NSUInteger)parsedPage : 0;
             continue;
         }
         if (literal || ![arg hasPrefix:@"-"]) {
@@ -2475,6 +2509,10 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
             else [additionalFiles addObject:decoded];
         }
     }
+}
+
+- (void)parseLaunchArguments {
+    [self parseLaunchArgumentsFromArray:[[NSProcessInfo processInfo] arguments]];
 }
 
 - (void)loadLumenTheme {
@@ -2611,10 +2649,9 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 }
 
 - (void)startApplication {
-    draftLock = -1;
-    pendingOpen = [NSMutableArray new];
-    tabs = [NSMutableArray new];
-    additionalFiles = [NSMutableArray new];
+    if (!pendingOpen) pendingOpen = [NSMutableArray new];
+    if (!tabs) tabs = [NSMutableArray new];
+    if (!additionalFiles) additionalFiles = [NSMutableArray new];
     sessionCheckpoint = [[LMCheckpoint alloc] initWithPath:
         [[self stateDirectory] stringByAppendingPathComponent:@"session.plist"] byteLimit:1024*1024];
     [self parseLaunchArguments];
@@ -2630,9 +2667,9 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     activeTool = LPToolSelect;
     activeColorHex = 0xef4444;
     activeStrokeWidth = 2.4;
-    searchQuery = [@"" copy];
-    mutableSearchMatches = [[NSMutableArray alloc] init];
-    searchMatches = [[NSArray alloc] init];
+    if (!searchQuery) searchQuery = [@"" copy];
+    if (!mutableSearchMatches) mutableSearchMatches = [[NSMutableArray alloc] init];
+    if (!searchMatches) searchMatches = [[NSArray alloc] init];
     currentMatchIndex = -1;
     toolButtons = [[NSMutableArray alloc] init];
     swatchButtons = [[NSMutableArray alloc] init];
@@ -2855,12 +2892,24 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     if ([startupDocumentPath length] || [additionalFiles count]) {
         if ([startupDocumentPath length]) {
             [self openDocumentAtPath:startupDocumentPath];
-            if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF) {
-                [searchField setStringValue:startupSearchQuery];
-                [self searchSubmitted:searchField];
+            NSInteger prefPage = -1;
+            if (startupPage > 0 && document && [document pageCount] > 0) {
+                NSUInteger clamped = MIN(startupPage, [document pageCount]);
+                prefPage = (NSInteger)(clamped - 1);
+                [self scrollToPage:(NSUInteger)prefPage];
+                if (activeTab) activeTab->page = currentPage;
+            }
+            if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF && ![document isLocked]) {
+                [self applySearchQuery:startupSearchQuery preferringPage:prefPage];
             }
         }
         for (NSString *path in additionalFiles) [self openDocumentAtPath:path];
+        if (startupPage > 0 && [additionalFiles count] > 0 && [tabs count] > 0) {
+            [self activateTab:[tabs objectAtIndex:0]];
+            if ([startupSearchQuery length] && document && [document kind] == LPDocumentKindPDF && ![document isLocked]) {
+                [self applySearchQuery:startupSearchQuery preferringPage:(NSInteger)currentPage];
+            }
+        }
     } else {
         [self restoreSession];
     }
@@ -3104,6 +3153,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 }
 
 - (void)handleWindowResize {
+    if (!tabStrip || !canvasScroll) return;
     resizingWindow = YES;
     [self syncSubbarDisclosuresAnimated:NO];
     [self layoutMainWindow];
@@ -3112,45 +3162,8 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 
 // --- Document Opening ---
 
-- (BOOL)openDocumentAtPath:(NSString *)path {
-    if (![path length]) return NO;
-    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
-    if (operation) {
-        if (![pendingOpen containsObject:path]) [pendingOpen addObject:path];
-        return YES;
-    }
-    NSString *identity = [path stringByResolvingSymlinksInPath];
-    for (LPPreviewTab *tab in tabs)
-        if ([[[tab->doc filePath] stringByResolvingSymlinksInPath] isEqual:identity]) {
-            [self activateTab:tab];
-            return YES;
-        }
-    BOOL hadNoDoc = (document == nil);
-    if (hadNoDoc) {
-        loadingDocument = YES;
-        [welcomeOpenBtn setHidden:YES];
-        [surface setNeedsDisplay:YES];
-    }
-    NSError *err = nil;
-    LPDocument *doc = [[[LPDocument alloc] initWithFilePath:path password:nil error:&err] autorelease];
-    if (!doc && err && [err code] == 201) {
-        // Password-protected PDF: prompt user
-        NSString *pw = [self promptForAnnotationTextTitle:@"Password-Protected PDF" defaultText:@""];
-        if ([pw length]) {
-            err = nil;
-            doc = [[[LPDocument alloc] initWithFilePath:path password:pw error:&err] autorelease];
-        }
-    }
-    loadingDocument = NO;
-    [self refreshProgressIndicator];
-    if (!doc) {
-        if (hadNoDoc) [self layoutMainWindow];
-        [self setStatusBanner:[NSString stringWithFormat:@"Could not open %@: %@",
-            [path lastPathComponent], err ? [err localizedDescription] : @"Unsupported format"]
-                      isError:YES];
-        return NO;
-    }
-
+- (BOOL)attachDocumentTab:(LPDocument *)doc {
+    if (!doc) return NO;
     LPPreviewTab *tab = [[[LPPreviewTab alloc] init] autorelease];
     tab->doc = [doc retain];
     if ([doc kind] == LPDocumentKindImage && [doc pageCount] == 1) {
@@ -3165,20 +3178,85 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
             }
         }
     }
-    tab->button = [[[LPTabItemButton alloc] initWithFrame:NSZeroRect] autorelease];
-    tab->button->previewTab = tab;
-    tab->button->controller = self;
-    [tab->button setDragDelegate:tabStrip];
-    tab->closeButton = [[[LMTabCloseButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [tab->button setCloseControl:tab->closeButton];
-    [tab->button setTarget:self];
-    [tab->button setAction:@selector(chooseTab:)];
-    [tab->closeButton setTarget:self];
-    [tab->closeButton setAction:@selector(closeTab:)];
-    [tabStrip->docView addSubview:tab->button];
-    [tabStrip->docView addSubview:tab->closeButton];
+    if (tabStrip) {
+        tab->button = [[[LPTabItemButton alloc] initWithFrame:NSZeroRect] autorelease];
+        tab->button->previewTab = tab;
+        tab->button->controller = self;
+        [tab->button setDragDelegate:tabStrip];
+        tab->closeButton = [[[LMTabCloseButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [tab->button setCloseControl:tab->closeButton];
+        [tab->button setTarget:self];
+        [tab->button setAction:@selector(chooseTab:)];
+        [tab->closeButton setTarget:self];
+        [tab->closeButton setAction:@selector(closeTab:)];
+        [tabStrip->docView addSubview:tab->button];
+        [tabStrip->docView addSubview:tab->closeButton];
+    }
     [tabs addObject:tab];
     [self activateTab:tab];
+    return YES;
+}
+
+- (BOOL)openDocumentAtPath:(NSString *)path {
+    return [self openDocumentAtPath:path allowPasswordPrompt:YES];
+}
+
+- (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt {
+    if (![path length]) return NO;
+    if (window && ([LMReview activeIn:window] || [LMPrintSheet activeIn:window])) return NO;
+    if (operation) {
+        if (![pendingOpen containsObject:path]) [pendingOpen addObject:path];
+        return YES;
+    }
+    NSString *identity = [path stringByResolvingSymlinksInPath];
+    for (LPPreviewTab *tab in tabs)
+        if ([[[tab->doc filePath] stringByResolvingSymlinksInPath] isEqual:identity]) {
+            [self activateTab:tab];
+            return ![tab->doc isLocked];
+        }
+    BOOL hadNoDoc = (document == nil);
+    if (hadNoDoc && window) {
+        loadingDocument = YES;
+        [welcomeOpenBtn setHidden:YES];
+        [surface setNeedsDisplay:YES];
+    }
+    NSError *err = nil;
+    LPDocument *doc = [[[LPDocument alloc] initWithFilePath:path password:nil error:&err] autorelease];
+    if (!doc && err && [err code] == 201) {
+        if (allowPrompt && window) {
+            // Password-protected PDF: mark awaiting password while modal prompt is active
+            awaitingPassword = YES;
+            [awaitingPasswordPath release];
+            awaitingPasswordPath = [identity copy];
+            NSString *pw = [self promptForAnnotationTextTitle:@"Password-Protected PDF" defaultText:@""];
+            awaitingPassword = NO;
+            [awaitingPasswordPath release];
+            awaitingPasswordPath = nil;
+            if ([pw length]) {
+                err = nil;
+                doc = [[[LPDocument alloc] initWithFilePath:path password:pw error:&err] autorelease];
+            }
+        } else {
+            loadingDocument = NO;
+            if (window) [self refreshProgressIndicator];
+            LPDocument *lockedDoc = [LPDocument lockedPDFDocumentWithFilePath:path];
+            [self attachDocumentTab:lockedDoc];
+            return NO;
+        }
+    }
+    loadingDocument = NO;
+    if (window) [self refreshProgressIndicator];
+    if (!doc) {
+        if (hadNoDoc && window) [self layoutMainWindow];
+        if (window) {
+            [self setStatusBanner:[NSString stringWithFormat:@"Could not open %@: %@",
+                [path lastPathComponent], err ? [err localizedDescription] : @"Unsupported format"]
+                          isError:YES];
+        }
+        return NO;
+    }
+
+    [self attachDocumentTab:doc];
 
     fprintf(stderr, "Opened document: %s (%lu pages, %s)\n",
             [[document fileName] UTF8String],
@@ -3589,6 +3667,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         [canvasView clearSelectedAnnotation];
     }
     currentPage = pageIndex;
+    if (!window) return;
     if (!layingOut && (!continuousScroll || fitting)) {
         [self refreshDocumentViews];
     }
@@ -4426,6 +4505,360 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         default: return NO;
     }
     return YES;
+}
+
+// --- Desktop MCP (`org.lumenstep.MCP`) Live App Bridge ---
+
+static NSString *lpBoundedUTF8String(NSString *raw, NSUInteger maxBytes, BOOL *outTruncated) {
+    if (![raw length]) {
+        if (outTruncated) *outTruncated = NO;
+        return @"";
+    }
+    NSData *utf8 = [raw dataUsingEncoding:NSUTF8StringEncoding];
+    if ([utf8 length] <= maxBytes) {
+        if (outTruncated) *outTruncated = NO;
+        return raw;
+    }
+    if (outTruncated) *outTruncated = YES;
+    const unsigned char *bytes = (const unsigned char *)[utf8 bytes];
+    NSUInteger end = maxBytes;
+    while (end > 0 && (bytes[end] & 0xC0) == 0x80) {
+        end--;
+    }
+    NSString *sliced = [[[NSString alloc] initWithBytes:bytes length:end encoding:NSUTF8StringEncoding] autorelease];
+    return sliced ?: @"";
+}
+
+static NSString *lpCollapsedSnippetAroundMatch(NSString *pageText, NSRange matchRange) {
+    if (![pageText length]) return @"";
+    NSUInteger len = [pageText length];
+    NSUInteger lead = 72;
+    NSUInteger trail = 108;
+    NSUInteger start = (matchRange.location != NSNotFound && matchRange.location > lead)
+        ? (matchRange.location - lead) : 0;
+    NSUInteger end = (matchRange.location != NSNotFound)
+        ? MIN(len, NSMaxRange(matchRange) + trail) : MIN(len, 180);
+    if (start > 0) {
+        NSRange seq = [pageText rangeOfComposedCharacterSequenceAtIndex:start];
+        start = seq.location;
+    }
+    if (end < len && end > 0) {
+        NSRange seq = [pageText rangeOfComposedCharacterSequenceAtIndex:(end - 1)];
+        end = NSMaxRange(seq);
+    }
+    NSString *slice = [pageText substringWithRange:NSMakeRange(start, end - start)];
+    NSArray *parts = [slice componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSMutableArray *nonEmpty = [NSMutableArray array];
+    for (NSString *part in parts) {
+        if ([part length]) [nonEmpty addObject:part];
+    }
+    NSString *joined = [nonEmpty componentsJoinedByString:@" "];
+    if (start > 0) joined = [@"…" stringByAppendingString:joined];
+    if (end < len) joined = [joined stringByAppendingString:@"…"];
+    return joined;
+}
+
+static NSString *lpKindString(LPDocument *doc) {
+    if (!doc) return @"";
+    switch ([doc kind]) {
+        case LPDocumentKindPDF: return @"pdf";
+        case LPDocumentKindImage: return @"image";
+        default: return @"";
+    }
+}
+
+static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
+    if (!fit) return @"manual";
+    return widthOnly ? @"fit_width" : @"fit_page";
+}
+
+- (void)applySearchQuery:(NSString *)query preferringPage:(NSInteger)preferredPageIndex {
+    if (!document || [document kind] != LPDocumentKindPDF || [document isLocked]) return;
+    NSString *q = [[query ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] retain];
+    [self cancelPDFSearch];
+    if (window) {
+        if (!finding && [q length]) {
+            searchOrigin = [canvasView visibleRect].origin;
+            searchPage = currentPage;
+            finding = YES;
+            [self syncSubbarDisclosuresAnimated:NO];
+            [self layoutMainWindow];
+        }
+        [searchField setStringValue:q];
+    }
+    [searchQuery release];
+    searchQuery = q;
+    [mutableSearchMatches removeAllObjects];
+    if ([q length]) {
+        NSArray *all = [document searchText:q];
+        if ([all count]) [mutableSearchMatches addObjectsFromArray:all];
+    }
+    [searchMatches release];
+    searchMatches = [[NSArray alloc] initWithArray:mutableSearchMatches];
+    currentMatchIndex = -1;
+    if ([searchMatches count] > 0) {
+        NSInteger chosen = -1;
+        if (preferredPageIndex >= 0) {
+            for (NSUInteger idx = 0; idx < [searchMatches count]; idx++) {
+                LPSearchMatch *m = [searchMatches objectAtIndex:idx];
+                if ((NSInteger)m->pageIndex == preferredPageIndex) {
+                    chosen = (NSInteger)idx;
+                    break;
+                }
+            }
+        }
+        if (chosen >= 0) {
+            currentMatchIndex = chosen;
+            if (window) [self revealMatch:[searchMatches objectAtIndex:(NSUInteger)chosen]];
+        } else if (preferredPageIndex < 0) {
+            currentMatchIndex = 0;
+            if (window) [self revealMatch:[searchMatches objectAtIndex:0]];
+            else currentPage = ((LPSearchMatch *)[searchMatches objectAtIndex:0])->pageIndex;
+        } else {
+            currentMatchIndex = 0;
+        }
+    }
+    if (window) {
+        [canvasView setNeedsDisplay:YES];
+        [self updateToolbarStates];
+        [surface setNeedsDisplay:YES];
+    }
+}
+
+- (NSDictionary *)lumenMCPContext {
+    NSMutableArray *tabRows = [NSMutableArray arrayWithCapacity:[tabs count] + 1];
+    for (NSUInteger idx = 0; idx < [tabs count]; idx++) {
+        LPPreviewTab *t = [tabs objectAtIndex:idx];
+        LPDocument *tdoc = t->doc;
+        BOOL isActive = (t == activeTab);
+        BOOL tabLocked = [tdoc isLocked];
+        NSUInteger tPages = tabLocked ? 0 : [tdoc pageCount];
+        NSUInteger tCurPage = (tPages > 0) ? ((isActive ? currentPage : t->page) + 1) : 0;
+        NSString *tZoom = isActive
+            ? lpZoomModeString(fitting, fitToWidth)
+            : lpZoomModeString(t->fit, t->widthOnly);
+        CGFloat tScale = isActive ? zoomScale : t->zoom;
+        [tabRows addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithUnsignedInteger:(idx + 1)], @"index",
+            ([tdoc filePath] ?: @""), @"path",
+            ([tdoc fileName] ?: @""), @"filename",
+            ([self titleForTab:t] ?: @"Untitled"), @"title",
+            lpKindString(tdoc), @"kind",
+            [NSNumber numberWithUnsignedInteger:tPages], @"page_count",
+            [NSNumber numberWithUnsignedInteger:tCurPage], @"current_page",
+            tZoom, @"zoom_mode",
+            [NSNumber numberWithInteger:(NSInteger)llround(tScale * 100.0)], @"zoom_percent",
+            [NSNumber numberWithBool:(!tabLocked && [tdoc isDirty])], @"dirty",
+            [NSNumber numberWithUnsignedInteger:(tabLocked ? 0 : [tdoc totalAnnotationCount])], @"annotation_count",
+            [NSNumber numberWithBool:tabLocked], @"locked",
+            [NSNumber numberWithBool:isActive], @"active",
+            nil]];
+    }
+    if (awaitingPassword && [awaitingPasswordPath length]) {
+        [tabRows addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithUnsignedInteger:([tabRows count] + 1)], @"index",
+            awaitingPasswordPath, @"path",
+            ([awaitingPasswordPath lastPathComponent] ?: @""), @"filename",
+            ([awaitingPasswordPath lastPathComponent] ?: @"Locked PDF"), @"title",
+            @"pdf", @"kind",
+            [NSNumber numberWithUnsignedInteger:0], @"page_count",
+            [NSNumber numberWithUnsignedInteger:0], @"current_page",
+            @"fit_width", @"zoom_mode",
+            [NSNumber numberWithInteger:100], @"zoom_percent",
+            [NSNumber numberWithBool:NO], @"dirty",
+            [NSNumber numberWithUnsignedInteger:0], @"annotation_count",
+            [NSNumber numberWithBool:YES], @"locked",
+            [NSNumber numberWithBool:YES], @"active",
+            nil]];
+    }
+
+    BOOL activeLocked = awaitingPassword || (document != nil && [document isLocked]);
+    NSString *actPath = awaitingPassword ? (awaitingPasswordPath ?: @"") : ([document filePath] ?: @"");
+    NSString *actName = awaitingPassword
+        ? ([awaitingPasswordPath lastPathComponent] ?: @"")
+        : ([document fileName] ?: @"");
+    NSString *actKind = awaitingPassword ? @"pdf" : lpKindString(document);
+    NSUInteger actPageCount = (!activeLocked && document) ? [document pageCount] : 0;
+    NSUInteger actCurPage = (actPageCount > 0) ? (currentPage + 1) : 0;
+
+    NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"running",
+        [NSNumber numberWithBool:(window != nil && [window isVisible])], @"window_visible",
+        tabRows, @"tabs",
+        [NSNumber numberWithUnsignedInteger:[tabRows count]], @"tab_count",
+        actPath, @"path",
+        actName, @"filename",
+        actKind, @"kind",
+        [NSNumber numberWithUnsignedInteger:actPageCount], @"page_count",
+        [NSNumber numberWithUnsignedInteger:actCurPage], @"current_page",
+        lpZoomModeString(fitting, fitToWidth), @"zoom_mode",
+        [NSNumber numberWithInteger:(NSInteger)llround(zoomScale * 100.0)], @"zoom_percent",
+        [NSNumber numberWithBool:(!activeLocked && document != nil && [document isDirty])], @"dirty",
+        [NSNumber numberWithUnsignedInteger:((!activeLocked && document) ? [document totalAnnotationCount] : 0)], @"annotation_count",
+        (searchQuery ?: @""), @"search_query",
+        [NSNumber numberWithUnsignedInteger:(!activeLocked ? [searchMatches count] : 0)], @"search_match_count",
+        [NSNumber numberWithBool:activeLocked], @"locked",
+        nil];
+
+    // Privacy invariant: NEVER expose page text if the PDF tab is password-locked / awaiting password.
+    if (!activeLocked && document && [document kind] == LPDocumentKindPDF && actPageCount > 0) {
+        NSString *rawPageText = [document textForPage:currentPage] ?: @"";
+        BOOL truncated = NO;
+        NSString *excerpt = lpBoundedUTF8String(rawPageText, 4096, &truncated);
+        [ctx setObject:excerpt forKey:@"page_text_excerpt"];
+        [ctx setObject:[NSNumber numberWithBool:truncated] forKey:@"page_text_truncated"];
+    }
+    return ctx;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    NSDictionary *safeArgs = [args isKindOfClass:[NSDictionary class]] ? args : [NSDictionary dictionary];
+
+    if ([op isEqualToString:@"open_page"]) {
+        NSString *rawPath = [[safeArgs objectForKey:@"path"] isKindOfClass:[NSString class]]
+            ? [[safeArgs objectForKey:@"path"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : nil;
+        if ([rawPath length]) {
+            NSString *decoded = LPDecodeLocalPath(rawPath);
+            if (![decoded length]) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    @"Invalid document path.", @"error",
+                    nil];
+            }
+            BOOL ok = [self openDocumentAtPath:decoded allowPasswordPrompt:NO];
+            if (!ok) {
+                if (document && [document isLocked] && [[[document filePath] stringByResolvingSymlinksInPath]
+                        isEqualToString:[decoded stringByResolvingSymlinksInPath]]) {
+                    if (window) [self activateWindow];
+                    return [NSDictionary dictionaryWithObjectsAndKeys:
+                        [NSNumber numberWithBool:NO], @"ok",
+                        [NSNumber numberWithBool:YES], @"locked",
+                        ([document filePath] ?: decoded), @"path",
+                        @"PDF is password-locked.", @"error",
+                        nil];
+                }
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok",
+                    [NSString stringWithFormat:@"Could not open document: %@", [decoded lastPathComponent]], @"error",
+                    nil];
+            }
+        }
+
+        if (!document) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"No document is open in Preview.", @"error",
+                nil];
+        }
+        if (awaitingPassword || [document isLocked]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                [NSNumber numberWithBool:YES], @"locked",
+                ([document filePath] ?: @""), @"path",
+                @"PDF tab is password-locked.", @"error",
+                nil];
+        }
+
+        NSInteger targetZeroPage = -1;
+        id pageVal = [safeArgs objectForKey:@"page"];
+        if ([pageVal respondsToSelector:@selector(integerValue)]) {
+            NSInteger reqOneBased = [pageVal integerValue];
+            if (reqOneBased > 0 && [document pageCount] > 0) {
+                NSUInteger clamped = MIN((NSUInteger)reqOneBased, [document pageCount]);
+                targetZeroPage = (NSInteger)(clamped - 1);
+                [self scrollToPage:(NSUInteger)targetZeroPage];
+                if (activeTab) activeTab->page = currentPage;
+            }
+        }
+
+        NSString *findStr = [[safeArgs objectForKey:@"find"] isKindOfClass:[NSString class]]
+            ? [[safeArgs objectForKey:@"find"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : @"";
+        if ([findStr length] && [document kind] == LPDocumentKindPDF) {
+            [self applySearchQuery:findStr preferringPage:targetZeroPage];
+        }
+
+        if (window) [self activateWindow];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            ([document filePath] ?: @""), @"path",
+            ([document fileName] ?: @""), @"filename",
+            lpKindString(document), @"kind",
+            [NSNumber numberWithUnsignedInteger:([document pageCount] > 0 ? (currentPage + 1) : 0)], @"page",
+            [NSNumber numberWithUnsignedInteger:[document pageCount]], @"page_count",
+            findStr, @"find",
+            [NSNumber numberWithUnsignedInteger:[searchMatches count]], @"match_count",
+            nil];
+    }
+
+    if ([op isEqualToString:@"search_pdf"]) {
+        if (!document || [document kind] != LPDocumentKindPDF) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"No PDF document is currently active in Preview.", @"error",
+                nil];
+        }
+        if (awaitingPassword || [document isLocked]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                [NSNumber numberWithBool:YES], @"locked",
+                @"PDF tab is password-locked.", @"error",
+                nil];
+        }
+        NSString *q = [[safeArgs objectForKey:@"query"] isKindOfClass:[NSString class]]
+            ? [[safeArgs objectForKey:@"query"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : @"";
+        if (![q length]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"query is required for search_pdf.", @"error",
+                nil];
+        }
+        NSInteger maxRes = [[safeArgs objectForKey:@"max_results"] respondsToSelector:@selector(integerValue)]
+            ? [[safeArgs objectForKey:@"max_results"] integerValue] : 20;
+        if (maxRes < 1) maxRes = 1;
+        if (maxRes > 100) maxRes = 100;
+
+        NSMutableArray *hits = [NSMutableArray array];
+        NSUInteger totalHits = 0;
+        NSUInteger nPages = [document pageCount];
+        for (NSUInteger p = 0; p < nPages; p++) {
+            NSString *ptxt = [document textForPage:p];
+            if (![ptxt length]) continue;
+            NSRange searchRange = NSMakeRange(0, [ptxt length]);
+            while (searchRange.location < [ptxt length] && searchRange.length > 0) {
+                NSRange found = [ptxt rangeOfString:q options:NSCaseInsensitiveSearch range:searchRange];
+                if (found.location == NSNotFound) break;
+                totalHits++;
+                if ((NSInteger)[hits count] < maxRes) {
+                    NSString *snippet = lpCollapsedSnippetAroundMatch(ptxt, found);
+                    [hits addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                        [NSNumber numberWithUnsignedInteger:(p + 1)], @"page",
+                        [NSString stringWithFormat:@"[Page %lu]", (unsigned long)(p + 1)], @"citation",
+                        snippet, @"snippet",
+                        nil]];
+                }
+                NSUInteger nextStart = NSMaxRange(found);
+                if (nextStart >= [ptxt length]) break;
+                searchRange = NSMakeRange(nextStart, [ptxt length] - nextStart);
+            }
+        }
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            ([document filePath] ?: @""), @"path",
+            ([document fileName] ?: @""), @"filename",
+            [NSNumber numberWithUnsignedInteger:nPages], @"page_count",
+            q, @"query",
+            [NSNumber numberWithUnsignedInteger:totalHits], @"total_matches",
+            hits, @"matches",
+            nil];
+    }
+
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:NO], @"ok",
+        [NSString stringWithFormat:@"Unknown Preview MCP operation: %@", op ?: @""], @"error",
+        nil];
 }
 
 @end

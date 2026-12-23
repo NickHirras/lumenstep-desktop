@@ -983,7 +983,30 @@ static NSString *lrFullDateString(NSDate *date) {
     return [self isTypePopoverOpen] && [typePopover isThemeMarkAnimating];
 }
 - (NSUInteger)index {
-    return selectedArticleId ? [[list lumenAccessibilityItemIDs] indexOfObject:selectedArticleId] : NSNotFound;
+    if (list) {
+        return selectedArticleId ? [[list lumenAccessibilityItemIDs] indexOfObject:selectedArticleId] : NSNotFound;
+    }
+    if (!selectedArticleId) return NSNotFound;
+    for (NSUInteger i = 0; i < [visibleArticles count]; i++) {
+        if ([[[visibleArticles objectAtIndex:i] rowKey] isEqualToString:selectedArticleId]) return i;
+    }
+    return NSNotFound;
+}
+- (id)initWithHeadlessStore:(LRStore *)customStore {
+    self = [super init];
+    if (self) {
+        store = [customStore retain];
+        visits = [NSMutableDictionary new];
+        positions = [NSMutableDictionary new];
+        history = [NSUndoManager new];
+        [history setLevelsOfUndo:50];
+        scale = 1.0;
+        target = LMSizeTarget;
+        barHeight = target + 2 * LMSpace2;
+        readerFontSize = LMTypeBodySize;
+        [self reload];
+    }
+    return self;
 }
 - (LRArticle *)selectedArticle {
     NSUInteger i = [self index];
@@ -1140,6 +1163,10 @@ static NSString *lrFullDateString(NSDate *date) {
     [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
     [self appearanceChanged:nil];
     [self reload];
+    NSString *initialSelect = [ud stringForKey:@"SelectArticle"];
+    if ([initialSelect length]) {
+        [self selectArticleMatching:initialSelect];
+    }
     [window center]; [self reopen:nil];
     [[LMLifetime shared] handleTerminationOnMainThread];
     // Let AppKit finish mapping the window before a fast local feed can
@@ -1150,9 +1177,13 @@ static NSString *lrFullDateString(NSDate *date) {
     if (![window isVisible]) return;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *path = [ud stringForKey:@"ImportOPML"], *url = [ud stringForKey:@"SubscribeURL"];
+    NSString *selArt = [ud stringForKey:@"SelectArticle"];
     if ([store libraryUnreadable]) return;
     if ([path length]) [self importOPMLFromPath:path];
     if ([url length]) [self subscribeToURL:url title:nil folder:@"Subscriptions"];
+    if ([selArt length] && ([path length] || [url length])) {
+        [self selectArticleMatching:selArt];
+    }
 }
 - (void)reopen:(id)sender {
     [window makeKeyAndOrderFront:nil];
@@ -1312,6 +1343,382 @@ static NSString *lrFullDateString(NSDate *date) {
         @"• XXE-hardened RSS 2.0, RSS 1.0/RDF, Atom 1.0 & OPML 2.0\n"
         @"• Licensed under GPL-3.0-or-later",
         @"OK", nil, nil);
+}
+
+// ============================================================================
+// Desktop MCP (`org.lumenstep.MCP`) Live App Bridge & CLI `-SelectArticle`
+// ============================================================================
+
+static NSString *lrISO8601DateString(NSDate *date) {
+    if (!date) return @"";
+    NSDateFormatter *df = [[[NSDateFormatter alloc] init] autorelease];
+    [df setTimeZone:[NSTimeZone timeZoneWithAbbreviation:@"UTC"]];
+    [df setDateFormat:@"yyyy-MM-dd'T'HH:mm:ss'Z'"];
+    return [df stringFromDate:date] ?: @"";
+}
+
+static NSString *lrBoundedUTF8Text(NSString *raw, NSUInteger maxBytes, BOOL *outTruncated) {
+    if (![raw length]) {
+        if (outTruncated) *outTruncated = NO;
+        return @"";
+    }
+    NSData *utf8 = [raw dataUsingEncoding:NSUTF8StringEncoding];
+    if ([utf8 length] <= maxBytes) {
+        if (outTruncated) *outTruncated = NO;
+        return raw;
+    }
+    if (outTruncated) *outTruncated = YES;
+    const unsigned char *bytes = (const unsigned char *)[utf8 bytes];
+    NSUInteger end = maxBytes;
+    while (end > 0 && (bytes[end] & 0xC0) == 0x80) {
+        end--;
+    }
+    NSString *sliced = [[[NSString alloc] initWithBytes:bytes length:end encoding:NSUTF8StringEncoding] autorelease];
+    return sliced ?: @"";
+}
+
+static NSString *lrScopeNameForFilter(LRArticleFilter f) {
+    switch (f) {
+        case LRFilterUnread: return @"unread";
+        case LRFilterFavorites: return @"favorites";
+        case LRFilterAll:
+        default: return @"all";
+    }
+}
+
+- (LRArticle *)mcpResolveArticleById:(NSString *)rawId query:(NSString *)rawQuery {
+    NSString *aid = [rawId isKindOfClass:[NSString class]]
+        ? [rawId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : @"";
+    NSString *q = [rawQuery isKindOfClass:[NSString class]]
+        ? [rawQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : @"";
+
+    if ([aid length]) {
+        for (LRFeed *f in [store feeds]) {
+            for (LRArticle *a in [f articles]) {
+                if ([[a articleId] isEqualToString:aid] || [[a rowKey] isEqualToString:aid]) {
+                    return a;
+                }
+            }
+        }
+    }
+
+    NSString *needle = [q length] ? q : aid;
+    if (![needle length]) return nil;
+    NSString *low = [needle lowercaseString];
+
+    // 1. Exact case-insensitive title match across visibleArticles then all feeds
+    for (LRArticle *a in visibleArticles) {
+        if ([[[a title] lowercaseString] isEqualToString:low]) return a;
+    }
+    LRArticle *prefixHit = nil;
+    LRArticle *subHit = nil;
+    for (LRFeed *f in [store feeds]) {
+        for (LRArticle *a in [f articles]) {
+            NSString *tLow = [[a title] lowercaseString] ?: @"";
+            if ([tLow isEqualToString:low]) return a;
+            if (!prefixHit && [tLow hasPrefix:low]) prefixHit = a;
+            if (!subHit && [tLow rangeOfString:low].location != NSNotFound) subHit = a;
+        }
+    }
+    if (prefixHit) return prefixHit;
+    if (subHit) return subHit;
+
+    // 2. Full-text search fallback (sorted newest-first by articlesForFeedId)
+    NSArray *fullMatches = [store articlesForFeedId:nil filter:LRFilterAll searchQuery:needle];
+    return [fullMatches count] ? [fullMatches objectAtIndex:0] : nil;
+}
+
+- (BOOL)selectArticleMatching:(NSString *)idOrQuery {
+    NSString *clean = [idOrQuery isKindOfClass:[NSString class]]
+        ? [idOrQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : @"";
+    if (![clean length]) return NO;
+    LRArticle *targetArt = [self mcpResolveArticleById:clean query:clean];
+    if (!targetArt) return NO;
+
+    NSUInteger visIdx = [visibleArticles indexOfObjectIdenticalTo:targetArt];
+    if (visIdx == NSNotFound) {
+        [selectedFeedId release]; selectedFeedId = nil;
+        [folder release]; folder = nil;
+        activeFilter = LRFilterAll;
+        [searchQuery release]; searchQuery = nil;
+        if (searchField) [searchField setStringValue:@""];
+        [self reload];
+        visIdx = [visibleArticles indexOfObjectIdenticalTo:targetArt];
+    }
+    if (visIdx == NSNotFound) return NO;
+    [self selectArticleAtIndex:visIdx];
+    if (window) {
+        [self showDetail:nil];
+        if ([window isMiniaturized]) [window deminiaturize:nil];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+    return YES;
+}
+
+- (NSDictionary *)mcpArticleDictionary:(LRArticle *)a maxTextBytes:(NSUInteger)maxBytes fullTextKey:(BOOL)fullKey {
+    if (!a) return nil;
+    LRFeed *f = [store feedWithId:[a feedId]];
+    NSString *safeLink = [LRStore isSafeWebURL:[a link]] ? [a link] : @"";
+    BOOL truncated = NO;
+    NSString *bounded = lrBoundedUTF8Text([a plainText], maxBytes, &truncated);
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        ([a articleId] ?: @""), @"article_id",
+        ([a feedId] ?: @""), @"feed_id",
+        ([a title] ?: @""), @"title",
+        ([f title] ?: @""), @"feed_title",
+        ([f folderName] ?: @""), @"folder",
+        ([a author] ?: @""), @"author",
+        lrISO8601DateString([a publishedAt]), @"published",
+        [NSNumber numberWithDouble:[[a publishedAt] timeIntervalSince1970]], @"published_timestamp",
+        [NSNumber numberWithBool:[a isRead]], @"read",
+        [NSNumber numberWithBool:[a isFavorite]], @"starred",
+        [NSNumber numberWithInteger:[a readingMinutes]], @"reading_minutes",
+        safeLink, @"link",
+        [NSNumber numberWithBool:truncated], @"truncated",
+        nil];
+    if (fullKey) {
+        [d setObject:bounded forKey:@"text"];
+        [d setObject:lrBoundedUTF8Text(bounded, 400, NULL) forKey:@"excerpt"];
+    } else {
+        [d setObject:bounded forKey:@"excerpt"];
+    }
+    return d;
+}
+
+- (NSDictionary *)lumenMCPContext {
+    LRFeed *selFeed = selectedFeedId ? [store feedWithId:selectedFeedId] : nil;
+    // Privacy invariant: NEVER expose raw feedURL (which may carry secret query tokens).
+    NSString *folderTitle = folder ?: ([selFeed folderName] ?: @"");
+    NSString *feedTitle = [selFeed title] ?: @"";
+    NSString *scopeLabel = selFeed ? feedTitle : (folder ? folder :
+        (activeFilter == LRFilterUnread ? @"Unread" :
+         (activeFilter == LRFilterFavorites ? @"Favorites" : @"All Articles")));
+
+    NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"running",
+        [NSNumber numberWithBool:(window != nil && [window isVisible])], @"window_visible",
+        [NSNumber numberWithBool:readingMode], @"reading_mode",
+        lrScopeNameForFilter(activeFilter), @"scope",
+        folderTitle, @"selected_folder",
+        (selectedFeedId ?: @""), @"selected_feed_id",
+        feedTitle, @"selected_feed_title",
+        scopeLabel, @"scope_title",
+        (searchQuery ?: @""), @"search_query",
+        [NSNumber numberWithUnsignedInteger:[[store feeds] count]], @"feed_count",
+        [NSNumber numberWithUnsignedInteger:[store totalArticleCount]], @"total_count",
+        [NSNumber numberWithUnsignedInteger:[store totalUnreadCount]], @"unread_count",
+        [NSNumber numberWithUnsignedInteger:[store totalFavoriteCount]], @"favorite_count",
+        [NSNumber numberWithUnsignedInteger:[visibleArticles count]], @"visible_count",
+        nil];
+
+    LRArticle *selArt = [self selectedArticle];
+    if (selArt) {
+        [ctx setObject:[self mcpArticleDictionary:selArt maxTextBytes:4096 fullTextKey:NO]
+                forKey:@"selected_article"];
+    }
+    return ctx;
+}
+
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    NSDictionary *safeArgs = [args isKindOfClass:[NSDictionary class]] ? args : [NSDictionary dictionary];
+
+    if ([op isEqualToString:@"open_article"]) {
+        NSString *aid = [[safeArgs objectForKey:@"article_id"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"article_id"] : @"";
+        NSString *q = [[safeArgs objectForKey:@"query"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"query"] : @"";
+        LRArticle *targetArt = [self mcpResolveArticleById:aid query:q];
+        if (!targetArt) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"No matching article found in Reader.", @"error",
+                nil];
+        }
+        NSUInteger visIdx = [visibleArticles indexOfObjectIdenticalTo:targetArt];
+        if (visIdx == NSNotFound) {
+            [selectedFeedId release]; selectedFeedId = nil;
+            [folder release]; folder = nil;
+            activeFilter = LRFilterAll;
+            [searchQuery release]; searchQuery = nil;
+            if (searchField) [searchField setStringValue:@""];
+            [self reload];
+            visIdx = [visibleArticles indexOfObjectIdenticalTo:targetArt];
+        }
+        if (visIdx != NSNotFound) {
+            [self selectArticleAtIndex:visIdx];
+        }
+        if (window) {
+            [self showDetail:nil];
+            if ([window isMiniaturized]) [window deminiaturize:nil];
+            [window makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            [self mcpArticleDictionary:targetArt maxTextBytes:4096 fullTextKey:NO], @"article",
+            nil];
+    }
+
+    if ([op isEqualToString:@"set_scope"]) {
+        NSString *sc = [[safeArgs objectForKey:@"scope"] isKindOfClass:[NSString class]]
+            ? [[[safeArgs objectForKey:@"scope"] lowercaseString]
+                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : @"all";
+        LRArticleFilter wantFilter = LRFilterAll;
+        if (![sc length] || [sc isEqualToString:@"all"]) {
+            wantFilter = LRFilterAll;
+        } else if ([sc isEqualToString:@"unread"]) {
+            wantFilter = LRFilterUnread;
+        } else if ([sc isEqualToString:@"favorites"] || [sc isEqualToString:@"starred"]) {
+            wantFilter = LRFilterFavorites;
+        } else {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                [NSString stringWithFormat:@"Invalid Reader scope: %@", sc], @"error",
+                nil];
+        }
+
+        if ([safeArgs objectForKey:@"search"] != nil && [safeArgs objectForKey:@"search"] != [NSNull null]) {
+            NSString *sq = [[safeArgs objectForKey:@"search"] isKindOfClass:[NSString class]]
+                ? [[safeArgs objectForKey:@"search"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                : @"";
+            [searchQuery release];
+            searchQuery = [sq length] ? [sq copy] : nil;
+            if (searchField) [searchField setStringValue:(sq ?: @"")];
+        }
+        [self setFilter:wantFilter];
+        [self reload];
+        NSMutableDictionary *res = [NSMutableDictionary dictionaryWithDictionary:[self lumenMCPContext]];
+        [res setObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        return res;
+    }
+
+    if ([op isEqualToString:@"set_marker"]) {
+        NSString *aid = [[safeArgs objectForKey:@"article_id"] isKindOfClass:[NSString class]]
+            ? [[safeArgs objectForKey:@"article_id"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : @"";
+        LRArticle *targetArt = [aid length]
+            ? [self mcpResolveArticleById:aid query:nil]
+            : [self selectedArticle];
+        if (!targetArt) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"No matching article found or selected in Reader.", @"error",
+                nil];
+        }
+        id readObj = [safeArgs objectForKey:@"read"];
+        id starObj = [safeArgs objectForKey:@"starred"] ?: [safeArgs objectForKey:@"favorite"];
+        BOOL hasRead = (readObj != nil && readObj != [NSNull null] && [readObj respondsToSelector:@selector(boolValue)]);
+        BOOL hasStar = (starObj != nil && starObj != [NSNull null] && [starObj respondsToSelector:@selector(boolValue)]);
+        if (!hasRead && !hasStar) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"Provide read and/or starred boolean to set_marker.", @"error",
+                nil];
+        }
+
+        NSString *rKey = [targetArt rowKey];
+        BOOL wantChangeRead = hasRead && ([targetArt isRead] != [readObj boolValue]);
+        BOOL wantChangeStar = hasStar && ([targetArt isFavorite] != [starObj boolValue]);
+        if (wantChangeRead && wantChangeStar) [history beginUndoGrouping];
+        if (wantChangeRead) {
+            [self applyFlags:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:[readObj boolValue]] forKey:rKey]
+                    favorite:NO];
+        }
+        if (wantChangeStar) {
+            [self applyFlags:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:[starObj boolValue]] forKey:rKey]
+                    favorite:YES];
+        }
+        if (wantChangeRead && wantChangeStar) [history endUndoGrouping];
+
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            [self mcpArticleDictionary:targetArt maxTextBytes:4096 fullTextKey:NO], @"article",
+            [NSNumber numberWithUnsignedInteger:[store totalUnreadCount]], @"unread_count",
+            [NSNumber numberWithUnsignedInteger:[store totalFavoriteCount]], @"favorite_count",
+            nil];
+    }
+
+    if ([op isEqualToString:@"list_articles"]) {
+        NSString *sc = [[safeArgs objectForKey:@"scope"] isKindOfClass:[NSString class]]
+            ? [[[safeArgs objectForKey:@"scope"] lowercaseString]
+                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : @"all";
+        LRArticleFilter filt = LRFilterAll;
+        if ([sc isEqualToString:@"unread"]) filt = LRFilterUnread;
+        else if ([sc isEqualToString:@"favorites"] || [sc isEqualToString:@"starred"]) filt = LRFilterFavorites;
+
+        NSString *feedFilter = [[safeArgs objectForKey:@"feed"] isKindOfClass:[NSString class]]
+            ? [[[safeArgs objectForKey:@"feed"] lowercaseString]
+                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : @"";
+        NSString *q = [[safeArgs objectForKey:@"query"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"query"] : @"";
+        NSInteger maxRes = [[safeArgs objectForKey:@"max_results"] respondsToSelector:@selector(integerValue)]
+            ? [[safeArgs objectForKey:@"max_results"] integerValue] : 25;
+        if (maxRes < 1) maxRes = 1;
+        if (maxRes > 100) maxRes = 100;
+
+        NSArray *pool = [store articlesForFeedId:nil filter:filt searchQuery:q];
+        NSMutableArray *items = [NSMutableArray array];
+        NSUInteger totalMatched = 0;
+        for (LRArticle *a in pool) {
+            if ([feedFilter length]) {
+                LRFeed *f = [store feedWithId:[a feedId]];
+                NSString *ft = [[f title] lowercaseString] ?: @"";
+                NSString *fn = [[f folderName] lowercaseString] ?: @"";
+                NSString *fi = [[f feedId] lowercaseString] ?: @"";
+                if ([ft rangeOfString:feedFilter].location == NSNotFound &&
+                    [fn rangeOfString:feedFilter].location == NSNotFound &&
+                    ![fi isEqualToString:feedFilter]) {
+                    continue;
+                }
+            }
+            totalMatched++;
+            if ((NSInteger)[items count] < maxRes) {
+                [items addObject:[self mcpArticleDictionary:a maxTextBytes:360 fullTextKey:NO]];
+            }
+        }
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            [NSNumber numberWithBool:YES], @"running",
+            lrScopeNameForFilter(filt), @"scope",
+            [NSNumber numberWithUnsignedInteger:totalMatched], @"total_matches",
+            [NSNumber numberWithUnsignedInteger:[store totalUnreadCount]], @"unread_count",
+            [NSNumber numberWithUnsignedInteger:[store totalFavoriteCount]], @"favorite_count",
+            items, @"articles",
+            nil];
+    }
+
+    if ([op isEqualToString:@"read_article"]) {
+        NSString *aid = [[safeArgs objectForKey:@"article_id"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"article_id"] : @"";
+        NSString *q = [[safeArgs objectForKey:@"query"] isKindOfClass:[NSString class]]
+            ? [safeArgs objectForKey:@"query"] : @"";
+        LRArticle *targetArt = [self mcpResolveArticleById:aid query:q];
+        if (!targetArt && ![aid length] && ![q length]) {
+            targetArt = [self selectedArticle];
+        }
+        if (!targetArt) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:NO], @"ok",
+                @"Article not found in Reader.", @"error",
+                nil];
+        }
+        NSMutableDictionary *res = [NSMutableDictionary dictionaryWithDictionary:
+            [self mcpArticleDictionary:targetArt maxTextBytes:65536 fullTextKey:YES]];
+        [res setObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        return res;
+    }
+
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:NO], @"ok",
+        [NSString stringWithFormat:@"Unknown Reader MCP operation: %@", op ?: @""], @"error",
+        nil];
 }
 
 @end

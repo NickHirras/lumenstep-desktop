@@ -32,6 +32,7 @@ Preview uses the unified 48-unit header, `LPPillButton` squircle press morphing 
 - **Native Wayland & LumenStep Integration**:
   - Shared document header with the filename, a modified indicator and a separate Close target
   - Full global menu bar exported over DBusMenu via `LumenMenus.bundle`
+  - Live `org.lumenstep.MCP` (`org.lumenstep.preview`) bridge for **Assistant** (`Super+A`) and **Desktop MCP (`lumen-mcp`)** (`preview_get_active_window`, `preview_read_pdf_pages`, `preview_search_pdf`, and `preview_open_page`), omitting page text with `"locked": true` whenever a PDF tab is password-locked or awaiting a password
   - Drag-and-drop file opening (`NSFilenamesPboardType`)
 
 ## Using Preview
@@ -67,8 +68,9 @@ The suite checks the engine, exported formats, clipboard contents, draft recover
 
 ### Launching
 
-`preview/start` checks `$LUMEN_PREVIEW_APP`, then `/opt/LumenPreview.app/LumenPreview`, then `build/preview/LumenPreview.app/LumenPreview`, and forwards `-GSBackend libgnustep-wayland` and document paths:
+`preview/start` checks `$LUMEN_PREVIEW_APP`, then `/opt/LumenPreview.app/LumenPreview`, then `build/preview/LumenPreview.app/LumenPreview`, and forwards `-GSBackend libgnustep-wayland`, `-Page <N>` (1-based page jump), `-Find <text>` (PDF search highlight), and document paths:
 
 ```bash
 bash preview/start -GSBackend libgnustep-wayland /path/to/document.pdf
+bash preview/start -GSBackend libgnustep-wayland -Page 14 -Find "Wayland" /path/to/document.pdf
 ```

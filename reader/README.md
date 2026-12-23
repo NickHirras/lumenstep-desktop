@@ -15,6 +15,7 @@ Reader features the unified 48-unit header, an interruptible Reading Mode spring
 * **R** or **Ctrl+Shift+R** enters Focus. Use **Aa** (**T** or **Ctrl+Shift+T**) for type size, serif and paper choices. **Ctrl++**, **Ctrl+−** and **Ctrl+0** adjust or reset size. System follows the live desktop palette. In the article use **Tab** and **Shift+Tab** for links, then Return. **Ctrl+O** opens the original article, **Ctrl+Shift+L** copies its address, and **Ctrl+P** (**Article → Print Article…**) opens the Print sheet with **Editorial Serif** or **Sans-Serif** paper typography.
 * **Ctrl+R** refreshes subscriptions. Reader checks up to two feeds at once, with conditional requests for unchanged feeds. The status area shows progress, Cancel and Retry. Closing stops outstanding reads. Completed articles stay available. The offline switch disables feed requests.
 * **Ctrl+I** imports OPML, skipping existing addresses. **Ctrl+E** exports active subscriptions to an OPML file. **Reader → Import Classic Grr Library…** also imports saved articles from a Grr Database.plist. Large libraries can take time to import or save.
+* Reader exports `org.lumenstep.MCP` (`org.lumenstep.reader`) for **Assistant** (`Super+A`) and **Desktop MCP (`lumen-mcp`)** (`reader_get_active_window`, `reader_list_articles`, `reader_read_article`, and `reader_open_article`), supporting live and offline article search, sanitized plain-text reading, undoable marker toggles, and 1-click **Open in Reader** citations without exposing feed URLs that may carry secret query tokens.
 
 ## Local storage
 
@@ -69,7 +70,7 @@ bash reader/start -ReadingMode YES -Theme Sepia -Serif YES
 - `LUMEN_READER_BACKEND`: Override GNUstep backend (default: `libgnustep-wayland`).
 - `LUMEN_READER_DATA_DIR`: Override offline persistence directory (default: `~/GNUstep/Library/LumenReader`).
 - `LUMEN_READER_OFFLINE=1`: Disable outbound network fetches and serve cached/demo articles.
-- `-ReadingMode YES`, `-Theme Auto|Light|Sepia|Dark`, `-Serif YES`, `-ImportOPML <path>`, `-SubscribeURL <url>`
+- `-ReadingMode YES`, `-Theme Auto|Light|Sepia|Dark`, `-Serif YES`, `-ImportOPML <path>`, `-SubscribeURL <url>`, `-SelectArticle <id_or_query>`
 
 ## Verification
 

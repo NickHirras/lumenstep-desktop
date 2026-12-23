@@ -23,6 +23,7 @@
 }
 
 - (void)layoutTabs {
+    if (!tabStrip) return;
     NSUInteger total = [tabs count];
     BOOL multiple = (total > 1);
     CGFloat minHeader = LMTabStripHeaderMinimum(total,
@@ -195,13 +196,13 @@
     if (!activeTab) return;
     if (checkpoint && [document isDirty]) [checkpoint flush:[document draft]];
     activeTab->page = currentPage;
-    activeTab->origin = [canvasView visibleRect].origin;
+    activeTab->origin = canvasView ? [canvasView visibleRect].origin : NSZeroPoint;
     activeTab->zoom = zoomScale;
     activeTab->floor = zoomFloor;
     activeTab->fit = fitting;
     activeTab->widthOnly = fitToWidth;
     activeTab->continuous = continuousScroll;
-    activeTab->outline = [thumbnailView showOutline];
+    activeTab->outline = thumbnailView ? [thumbnailView showOutline] : NO;
     activeTab->writer = checkpoint;
     activeTab->lock = draftLock;
     checkpoint = nil;
@@ -217,7 +218,7 @@
     activeTab = tab;
     [document release];
     document = [tab->doc retain];
-    [window setRepresentedFilename:[document filePath]];
+    [window setRepresentedFilename:[document filePath] ?: @""];
     activeTool = LPToolSelect;
     finding = NO;
     fitting = tab->fit;
@@ -231,9 +232,13 @@
     [searchMatches release]; searchMatches = [NSArray new];
     currentMatchIndex = -1;
     [searchField setStringValue:@""];
+    if (!window) {
+        tab->loaded = YES;
+        return;
+    }
     [canvasView clearPendingCrop];
     [canvasView clearSelectedAnnotation];
-    [self setStatusBanner:nil isError:NO];
+    [self setStatusBanner:([document isLocked] ? @"This PDF is password-protected." : nil) isError:NO];
     if (tab->loaded) {
         checkpoint = tab->writer;
         draftLock = tab->lock;

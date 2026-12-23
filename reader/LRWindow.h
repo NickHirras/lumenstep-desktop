@@ -134,9 +134,13 @@ typedef enum {
 - (CGFloat)readerFontSize;
 - (BOOL)readerUseSerif;
 
-// Programmatic helpers (used by CLI flags & tests)
+// Programmatic helpers (used by CLI flags, Desktop MCP & tests)
+- (id)initWithHeadlessStore:(LRStore *)customStore;
 - (BOOL)importOPMLFromPath:(NSString *)path;
 - (BOOL)exportOPMLToPath:(NSString *)path;
 - (BOOL)subscribeToURL:(NSString *)url title:(NSString *)title folder:(NSString *)folder;
+- (BOOL)selectArticleMatching:(NSString *)idOrQuery;
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args;
 
 @end

@@ -1627,6 +1627,7 @@ class AssistantBroker:
                     str(outcome.get('app') or ''),
                     str(outcome.get('path') or ''),
                     str(outcome.get('page') or ''),
+                    str(outcome.get('article_id') or outcome.get('query') or ''),
                 )
                 already = any(
                     (
@@ -1634,6 +1635,7 @@ class AssistantBroker:
                         str(x.get('app') or ''),
                         str(x.get('path') or ''),
                         str(x.get('page') or ''),
+                        str(x.get('article_id') or x.get('query') or ''),
                     ) == dedup_key
                     for x in outcomes
                 )
@@ -1675,6 +1677,29 @@ class AssistantBroker:
                 self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Editor', args=[raw_path]))
                 return {'ok': True, 'action': action, 'path': raw_path}
             if action == 'open_preview':
+                raw_pg = outcome.get('page')
+                pg = int(raw_pg) if isinstance(raw_pg, (int, float)) and int(raw_pg) > 0 else 0
+                find_q = str(outcome.get('find') or '').strip()
+                mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+                if (pg > 0 or find_q) and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                    perf_args = {'path': raw_path}
+                    if pg > 0:
+                        perf_args['page'] = pg
+                    if find_q:
+                        perf_args['find'] = find_q
+                    res = mcp._dbus_app_mcp_perform('org.lumenstep.preview', 'open_page', perf_args)
+                    if isinstance(res, dict) and res.get('ok'):
+                        return {'ok': True, 'action': action, 'path': raw_path, 'page': pg}
+                if pg > 0 or find_q:
+                    cli_args = ['-Document', raw_path]
+                    if pg > 0:
+                        cli_args.extend(['-Page', str(pg)])
+                    if find_q:
+                        cli_args.extend(['-Find', find_q])
+                    self._run_on_desktop_main(
+                        lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Preview', args=cli_args)
+                    )
+                    return {'ok': True, 'action': action, 'path': raw_path, 'page': pg}
                 self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Preview', args=[raw_path]))
                 return {'ok': True, 'action': action, 'path': raw_path}
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
@@ -1684,6 +1709,20 @@ class AssistantBroker:
                     return {'ok': True, 'action': action, 'path': raw_path}
             self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Files', args=['--select', raw_path]))
             return {'ok': True, 'action': action, 'path': raw_path}
+
+        if action == 'open_reader':
+            aid = str(outcome.get('article_id') or '').strip()
+            q = str(outcome.get('query') or outcome.get('title') or '').strip()
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if (aid or q) and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                res = mcp._dbus_app_mcp_perform('org.lumenstep.reader', 'open_article', {'article_id': aid, 'query': q})
+                if isinstance(res, dict) and res.get('ok'):
+                    return {'ok': True, 'action': action, 'article_id': aid or q}
+            sel = aid or q
+            self._run_on_desktop_main(
+                lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Reader', args=(['-SelectArticle', sel] if sel else None))
+            )
+            return {'ok': True, 'action': action, 'article_id': sel}
 
         if action == 'focus_app':
             app_name = str(outcome.get('app') or '').strip()
@@ -1695,6 +1734,7 @@ class AssistantBroker:
                 'Contacts': ('LumenContacts', 'org.lumenstep.contacts'),
                 'Preview': ('LumenPreview', 'org.lumenstep.preview'),
                 'Listen': ('LumenListen', 'org.lumenstep.music'),
+                'Reader': ('LumenReader', 'org.lumenstep.reader'),
                 'Watch': ('LumenWatch', 'org.lumenstep.tv'),
                 'Terminal': ('LumenTerminal', 'org.lumenstep.terminal'),
             }

@@ -16,13 +16,15 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lumen_mcp
 from lumen_mcp import (
     MCPController,
+    _extract_pdf_pages_pure_python,
     external_mcp_config_snippet,
     handle_mcp_jsonrpc_message,
     is_protected_credential_path,
@@ -30,6 +32,82 @@ from lumen_mcp import (
     outcomes_for_mcp_tool,
     run_stdio_server,
 )
+
+
+def _build_test_pdf(page_texts: list[str], *, flate: bool = True, encrypted: bool = False) -> bytes:
+    """Build a valid multi-page PDF 1.4 fixture with extractable text streams."""
+    objects: dict[int, bytes] = {}
+    objects[1] = b'<< /Type /Catalog /Pages 2 0 R >>'
+    objects[3] = b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+
+    page_obj_nums: list[int] = []
+    next_obj = 4
+    for txt in page_texts:
+        p_num = next_obj
+        c_num = next_obj + 1
+        next_obj += 2
+        page_obj_nums.append(p_num)
+
+        cmds = ['BT', '/F1 12 Tf', '48 730 Td']
+        for idx, line in enumerate(txt.splitlines() or ['']):
+            esc = line.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
+            if idx > 0:
+                cmds.append('0 -18 Td')
+            cmds.append(f'({esc}) Tj')
+        cmds.append('ET')
+        raw_stream = ('\n'.join(cmds) + '\n').encode('utf-8')
+        if flate:
+            comp = zlib.compress(raw_stream)
+            objects[c_num] = (
+                f'<< /Length {len(comp)} /Filter /FlateDecode >>\nstream\n'.encode('ascii')
+                + comp
+                + b'\nendstream'
+            )
+        else:
+            objects[c_num] = (
+                f'<< /Length {len(raw_stream)} >>\nstream\n'.encode('ascii')
+                + raw_stream
+                + b'endstream'
+            )
+        objects[p_num] = (
+            f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+            f'/Resources << /Font << /F1 3 0 R >> >> /Contents {c_num} 0 R >>'
+        ).encode('ascii')
+
+    kids_refs = ' '.join(f'{n} 0 R' for n in page_obj_nums)
+    objects[2] = f'<< /Type /Pages /Kids [{kids_refs}] /Count {len(page_obj_nums)} >>'.encode('ascii')
+
+    enc_ref = b''
+    if encrypted:
+        enc_num = next_obj
+        next_obj += 1
+        o_hex = '01' * 32
+        u_hex = '02' * 32
+        objects[enc_num] = (
+            f'<< /Filter /Standard /V 1 /R 2 /Length 40 /P -4 /O <{o_hex}> /U <{u_hex}> >>'
+        ).encode('ascii')
+        enc_ref = f' /Encrypt {enc_num} 0 R /ID [<11223344556677889900aabbccddeeff> <11223344556677889900aabbccddeeff>]'.encode('ascii')
+
+    buf = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n')
+    offsets: dict[int, int] = {}
+    max_num = max(objects)
+    for num in range(1, max_num + 1):
+        offsets[num] = len(buf)
+        buf.extend(f'{num} 0 obj\n'.encode('ascii'))
+        buf.extend(objects[num])
+        buf.extend(b'\nendobj\n')
+
+    xref_pos = len(buf)
+    buf.extend(f'xref\n0 {max_num + 1}\n'.encode('ascii'))
+    buf.extend(b'0000000000 65535 f \n')
+    for num in range(1, max_num + 1):
+        buf.extend(f'{offsets[num]:010d} 00000 n \n'.encode('ascii'))
+    buf.extend(
+        f'trailer\n<< /Size {max_num + 1} /Root 1 0 R'.encode('ascii')
+        + enc_ref
+        + f' >>\nstartxref\n{xref_pos}\n%%EOF\n'.encode('ascii')
+    )
+    return bytes(buf)
 
 
 class LumenMCPUnitTests(unittest.TestCase):
@@ -52,6 +130,7 @@ class LumenMCPUnitTests(unittest.TestCase):
         os.environ['LUMEN_RUN'] = str(self.runtime)
         os.environ['XDG_RUNTIME_DIR'] = str(self.runtime)
         os.environ['LUMEN_TRASH'] = str(self.trash)
+        os.environ.pop('WAYLAND_DISPLAY', None)
         self.ctrl = MCPController(
             None,
             runtime_dir=self.runtime,
@@ -651,6 +730,266 @@ class LumenMCPUnitTests(unittest.TestCase):
         outcome_labels = [o['label'] for o in recorded_outcomes]
         self.assertIn('Show Listen', outcome_labels)
         self.assertIn('Show Focus Session', outcome_labels)
+
+    def test_preview_pdf_extraction_search_scope_outcomes_and_lock(self):
+        pages = [
+            f'Field Manual Section {idx}\nWayland Compositor Architecture notes for chapter {idx}.'
+            + ('\nCalibration matrix alpha-14 verified.' if idx == 14 else '')
+            for idx in range(1, 19)
+        ]
+        pdf_path = self.project / 'FieldManual.pdf'
+        pdf_path.write_bytes(_build_test_pdf(pages, flate=True))
+
+        outside_pdf = self.home / 'Unattached.pdf'
+        outside_pdf.write_bytes(_build_test_pdf(['Outside folder scope']))
+
+        ssh_dir = self.home / '.ssh'
+        ssh_dir.mkdir(parents=True, exist_ok=True)
+        cred_pdf = ssh_dir / 'keys-backup.pdf'
+        cred_pdf.write_bytes(_build_test_pdf(['TOP SECRET SSH BACKUP']))
+
+        locked_pdf = self.project / 'EncryptedPayroll.pdf'
+        locked_pdf.write_bytes(_build_test_pdf(['Hidden salary table'], encrypted=True))
+
+        # Verify pure-Python PDF extractor directly as well
+        pure_pages = _extract_pdf_pages_pure_python(pdf_path.read_bytes())
+        self.assertEqual(len(pure_pages), 18)
+        self.assertIn('Calibration matrix alpha-14 verified.', pure_pages[13])
+        with self.assertRaises(PermissionError):
+            _extract_pdf_pages_pure_python(locked_pdf.read_bytes())
+
+        self.ctrl.set_enabled(True)
+        recorded_outcomes: list[dict] = []
+        tok = self.ctrl.register_session(
+            thread_id='t-preview',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [str(self.project)],
+            outcome_recorder=recorded_outcomes.append,
+        )
+
+        # 1. Closed-app preview_get_active_window gracefully reports running: False
+        win_closed = self.ctrl.execute_tool('preview_get_active_window', {}, session_token=tok)
+        self.assertFalse(win_closed['running'])
+        self.assertEqual(win_closed['tabs'], [])
+
+        # 2. Default preview_read_pdf_pages reads pages 1..5 with [Page N] citations
+        read_def = self.ctrl.execute_tool('preview_read_pdf_pages', {'path': str(pdf_path)}, session_token=tok)
+        self.assertEqual(read_def['page_count'], 18)
+        self.assertEqual([p['page'] for p in read_def['pages']], [1, 2, 3, 4, 5])
+        self.assertTrue(read_def['pages'][0]['text'].startswith('[Page 1]\n'))
+        self.assertIn('Field Manual Section 1', read_def['pages'][0]['text'])
+
+        # 3. Max 15-page clamp per call & pure-Python fallback path when Poppler/pdftotext absent
+        with patch.object(lumen_mcp, '_Poppler', None), patch.object(lumen_mcp.shutil, 'which', return_value=None):
+            read_clamped = self.ctrl.execute_tool(
+                'preview_read_pdf_pages',
+                {'path': str(pdf_path), 'start_page': 2, 'end_page': 18},
+                session_token=tok,
+            )
+            self.assertEqual(len(read_clamped['pages']), 15)
+            self.assertEqual(read_clamped['pages'][0]['page'], 2)
+            self.assertEqual(read_clamped['pages'][-1]['page'], 16)
+            self.assertIn('[Page 14]', read_clamped['pages'][12]['text'])
+            self.assertIn('alpha-14', read_clamped['pages'][12]['text'])
+
+        # 4. preview_search_pdf locates page 14 with [Page 14] snippet and emits "Open p. 14 in Preview" chip
+        recorded_outcomes.clear()
+        search_res = self.ctrl.execute_tool(
+            'preview_search_pdf',
+            {'path': str(pdf_path), 'query': 'alpha-14'},
+            session_token=tok,
+        )
+        self.assertEqual(search_res['total_matches'], 1)
+        self.assertEqual(search_res['matches'][0]['page'], 14)
+        self.assertIn('[Page 14]', search_res['matches'][0]['snippet'])
+        self.assertEqual(len(recorded_outcomes), 1)
+        self.assertEqual(recorded_outcomes[0]['label'], 'Open p. 14 in Preview')
+        self.assertEqual(recorded_outcomes[0]['action'], 'open_preview')
+        self.assertEqual(recorded_outcomes[0]['page'], 14)
+        self.assertEqual(recorded_outcomes[0]['find'], 'alpha-14')
+
+        # 5. preview_open_page cold launch + open_beside tiling + outcome chip
+        desktop_mock = Mock()
+        desktop_mock.switcher.live_windows = [
+            {'id': 11, 'app_id': 'org.lumenstep.assistant', 'title': 'Assistant', 'focused': True},
+            {'id': 22, 'app_id': 'org.lumenstep.preview', 'title': 'FieldManual.pdf', 'focused': False},
+        ]
+        desktop_mock.switcher.send_command.return_value = True
+        self.ctrl.desktop = desktop_mock
+        recorded_outcomes.clear()
+        try:
+            open_res = self.ctrl.execute_tool(
+                'preview_open_page',
+                {'path': str(pdf_path), 'page': 14, 'find': 'alpha-14', 'open_beside': True},
+                session_token=tok,
+            )
+            self.assertTrue(open_res['ok'])
+            self.assertEqual(open_res['page'], 14)
+            self.assertTrue(open_res['open_beside'])
+            desktop_mock.open.assert_called_once_with(
+                'Preview',
+                args=['-Document', str(pdf_path), '-Page', '14', '-Find', 'alpha-14'],
+            )
+            self.assertEqual(recorded_outcomes[-1]['label'], 'Open p. 14 in Preview')
+        finally:
+            self.ctrl.desktop = None
+
+        # 6. Folder scope, credential shield, encrypted PDF, and screen-lock enforcement
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool('preview_read_pdf_pages', {'path': str(outside_pdf)}, session_token=tok)
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool('preview_search_pdf', {'path': str(outside_pdf), 'query': 'Outside'}, session_token=tok)
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool('preview_open_page', {'path': str(outside_pdf), 'page': 1}, session_token=tok)
+
+        tok_home = self.ctrl.register_session(
+            thread_id='t-home-pdf',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [str(self.home)],
+        )
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool('preview_read_pdf_pages', {'path': str(cred_pdf)}, session_token=tok_home)
+        with self.assertRaises(PermissionError):
+            self.ctrl.execute_tool('preview_read_pdf_pages', {'path': str(locked_pdf)}, session_token=tok)
+
+        lock_file = self.runtime / 'locked'
+        lock_file.write_text('1\n', encoding='utf-8')
+        try:
+            with self.assertRaisesRegex(PermissionError, 'locked'):
+                self.ctrl.execute_tool('preview_read_pdf_pages', {'path': str(pdf_path)}, session_token=tok)
+        finally:
+            lock_file.unlink(missing_ok=True)
+
+    def test_reader_offline_library_html_sanitization_token_redaction_and_outcomes(self):
+        reader_dir = self.home / 'GNUstep/Library/LumenReader'
+        reader_dir.mkdir(parents=True, exist_ok=True)
+        plist_path = reader_dir / 'Library.plist'
+
+        library_payload = {
+            'schemaVersion': 1,
+            'application': 'LumenReader',
+            'feeds': [
+                {
+                    'feedId': 'feed-sec',
+                    'title': 'Systems Dispatch',
+                    'subtitle': 'Private engineering feed',
+                    'feedURL': 'https://alice:feedpass99@feeds.example.org/private.xml?token=secret_query_tok_777&key=vip',
+                    'siteURL': 'https://feeds.example.org/?utm_token=strip_me',
+                    'folderName': 'Engineering',
+                    'articles': [
+                        {
+                            'articleId': 'art-wayland-1',
+                            'feedId': 'feed-sec',
+                            'title': 'Zero-Copy Wayland Subsurfaces',
+                            'link': 'https://feeds.example.org/posts/wayland-subsurfaces',
+                            'author': 'Elena Vance',
+                            'summary': 'Short summary',
+                            'contentHTML': (
+                                '<p>Wayland subsurfaces &mdash; fast &ldquo;direct scanout&rdquo; pipelines.</p>'
+                                '<script>alert("XSS_EXEC_TOKEN")</script>'
+                                '<style>.hidden { content: "CSS_SECRET"; }</style>'
+                                '<iframe src="https://evil.invalid/frame">IFRAME_SECRET</iframe>'
+                                '<svg><text>SVG_SECRET</text></svg>'
+                                '<ul><li>Damage tracking</li><li>Presentation feedback</li></ul>'
+                            ),
+                            'publishedAt': 1766400000.0,
+                            'read': False,
+                            'favorite': True,
+                        },
+                        {
+                            'articleId': 'art-unsafe-2',
+                            'feedId': 'feed-sec',
+                            'title': 'Legacy Archive Entry',
+                            'link': 'javascript:alert(document.cookie)',
+                            'author': 'Devon Patel',
+                            'summary': 'Plain summary fallback.',
+                            'contentHTML': '<p>Offline property lists keep archives readable anywhere.</p>',
+                            'publishedAt': 1766300000.0,
+                            'read': True,
+                            'favorite': False,
+                        },
+                    ],
+                }
+            ],
+            'removed': [],
+        }
+        plist_path.write_bytes(plistlib.dumps(library_payload, fmt=plistlib.FMT_XML))
+
+        self.ctrl.set_enabled(True)
+        recorded_outcomes: list[dict] = []
+        tok = self.ctrl.register_session(
+            thread_id='t-reader',
+            mode_getter=lambda: 'safe',
+            outcome_recorder=recorded_outcomes.append,
+        )
+
+        # 1. Closed-app reader_get_active_window summarizes counts with zero feed token leakage
+        win_ctx = self.ctrl.execute_tool('reader_get_active_window', {}, session_token=tok)
+        self.assertFalse(win_ctx['running'])
+        self.assertEqual(win_ctx['unread_count'], 1)
+        self.assertEqual(win_ctx['favorite_count'], 1)
+        self.assertEqual(win_ctx['total_count'], 2)
+
+        # 2. reader_list_articles filters by scope, feed, and query + strips tokens & dangerous HTML
+        unread_res = self.ctrl.execute_tool(
+            'reader_list_articles',
+            {'scope': 'unread', 'feed': 'Engineering'},
+            session_token=tok,
+        )
+        self.assertEqual(unread_res['total_matches'], 1)
+        self.assertEqual(unread_res['articles'][0]['article_id'], 'art-wayland-1')
+        self.assertEqual(unread_res['articles'][0]['feed_source'], 'https://feeds.example.org/private.xml')
+
+        all_res = self.ctrl.execute_tool('reader_list_articles', {'scope': 'all'}, session_token=tok)
+        self.assertEqual(all_res['total_matches'], 2)
+        by_id = {a['article_id']: a for a in all_res['articles']}
+        self.assertEqual(by_id['art-unsafe-2']['link'], '')
+        self.assertEqual(by_id['art-wayland-1']['link'], 'https://feeds.example.org/posts/wayland-subsurfaces')
+
+        # 3. reader_read_article by article_id and by title query + outcome chip
+        recorded_outcomes.clear()
+        full_art = self.ctrl.execute_tool(
+            'reader_read_article',
+            {'query': 'Zero-Copy Wayland'},
+            session_token=tok,
+        )
+        self.assertEqual(full_art['article_id'], 'art-wayland-1')
+        self.assertIn('Wayland subsurfaces — fast “direct scanout” pipelines.', full_art['text'])
+        self.assertIn('• Damage tracking', full_art['text'])
+        for forbidden in ('XSS_EXEC_TOKEN', 'CSS_SECRET', 'IFRAME_SECRET', 'SVG_SECRET', 'secret_query_tok_777', 'feedpass99', 'strip_me'):
+            self.assertNotIn(forbidden, json.dumps({'win': win_ctx, 'list': all_res, 'art': full_art}))
+        self.assertEqual(len(recorded_outcomes), 1)
+        self.assertEqual(recorded_outcomes[0]['label'], 'Open in Reader')
+        self.assertEqual(recorded_outcomes[0]['action'], 'open_reader')
+        self.assertEqual(recorded_outcomes[0]['article_id'], 'art-wayland-1')
+
+        # 4. reader_open_article cold-launches Reader with -SelectArticle
+        desktop_mock = Mock()
+        self.ctrl.desktop = desktop_mock
+        recorded_outcomes.clear()
+        try:
+            open_art = self.ctrl.execute_tool(
+                'reader_open_article',
+                {'query': 'Zero-Copy Wayland'},
+                session_token=tok,
+            )
+            self.assertTrue(open_art['ok'])
+            desktop_mock.open.assert_called_once_with('Reader', args=['-SelectArticle', 'art-wayland-1'])
+            self.assertEqual(recorded_outcomes[-1]['label'], 'Open in Reader')
+        finally:
+            self.ctrl.desktop = None
+
+        # 5. Lock-state immediately blocks reader_* tools even in full_access mode
+        tok_full = self.ctrl.register_session(thread_id='t-reader-full', mode_getter=lambda: 'full_access')
+        lock_file = self.runtime / 'locked'
+        lock_file.write_text('1\n', encoding='utf-8')
+        try:
+            with self.assertRaisesRegex(PermissionError, 'locked'):
+                self.ctrl.execute_tool('reader_list_articles', {}, session_token=tok_full)
+            with self.assertRaisesRegex(PermissionError, 'locked'):
+                self.ctrl.execute_tool('reader_read_article', {'article_id': 'art-wayland-1'}, session_token=tok_full)
+        finally:
+            lock_file.unlink(missing_ok=True)
 
 
 def run_live_wayland_bridge_test() -> None:
