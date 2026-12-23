@@ -126,6 +126,7 @@ static NSArray *findOptions(void) {
     [self add:@"Move Tab to New Window" to:windowsMenu key:nil];
     [self add:@"Close Window" to:file key:@"W"];
     [self add:@"Export Plain Text…" to:file key:nil];
+    [self add:@"Print…" to:file key:@"p"];
     [self add:@"Close Tab" to:file key:@"w"];
     [self add:@"Undo" to:edit key:@"z"];
     [self add:@"Redo" to:edit key:@"Z"];
@@ -166,9 +167,9 @@ static NSArray *findOptions(void) {
 }
 - (BOOL)validateMenuItem:(id)item {
     if (self == root && front && front != self) return [front validateMenuItem:item];
-    if ([LMReview activeIn:window]) return NO;
+    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if (comparison && ![[[item menu] title] isEqual:@"Appearance"]) return NO;
-    if ([[item title] isEqual:@"Move Tab to New Window"]) return [tabs count] > 1 && !busy && ![LMReview activeIn:window];
+    if ([[item title] isEqual:@"Move Tab to New Window"]) return [tabs count] > 1 && !busy && ![LMReview activeIn:window] && ![LMPrintSheet activeIn:window];
     if (!tab) return YES;
     NSString *key = [item title], *group = [[item menu] title], *pref = [self preference:key];
     if ([key isEqual:@"Undo"]) return [tab->doc->history canUndo];
@@ -207,7 +208,7 @@ static NSArray *findOptions(void) {
 }
 - (void)action:(id)item {
     if (self == root && front && front != self) { [front action:item]; return; }
-    if ([LMReview activeIn:window]) return;
+    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
     if (comparison && ![[[item menu] title] isEqual:@"Appearance"]) return;
     NSString *group = [[item menu] title], *key = [item title];
     if ([group isEqual:@"Open with Encoding"]) {
@@ -263,7 +264,7 @@ static NSArray *findOptions(void) {
 }
 - (void)command:(NSString *)key {
 #define Is(s) [key isEqual:@s]
-    if ([LMReview activeIn:window]) return;
+    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
     if (comparison) {
         if (Is("Close Tab")) [self endHistory];
         else if (Is("System") || Is("Light") || Is("Dark")) {
@@ -273,6 +274,7 @@ static NSArray *findOptions(void) {
         return;
     }
     if (Is("Version History")) { [self showHistory]; return; }
+    if (Is("Print…")) { [self printDocument]; return; }
     if (Is("New Window")) { [self openWindowFor:nil beside:NO]; return; }
     if (Is("Move Tab to New Window") || Is("Open Beside")) {
         [self openWindowFor:tab beside:Is("Open Beside")];

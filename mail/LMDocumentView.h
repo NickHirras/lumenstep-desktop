@@ -16,9 +16,11 @@
     NSPoint anchor;
     BOOL tracking, dragging;
     NSString *text, *selection;
+    NSData *pdfData;
 }
 - (void)setController:(id)c;
 - (NSString *)string;
+- (NSData *)loadedPDFData;
 - (BOOL)loadPDF:(NSData *)data;
 - (void)fitWidth:(CGFloat)width;
 - (void)clearDocument;

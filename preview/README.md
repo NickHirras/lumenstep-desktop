@@ -26,8 +26,8 @@ Preview uses the unified 48-unit header, `LPPillButton` squircle press morphing 
   - Imports existing PDF annotations and saves native Poppler annotations or vector Cairo PDF exports
 - **Document Inspector (`Ctrl+I`)**:
   - Displays real file info, geometry, image color space/DPI/bit depth, PDF metadata (Title, Author, Subject, Creator, Producer, PDF Version, Creation Date, Encryption), and page annotations list
-- **Safe Atomic Save As / Export**:
-  - Save As PDF (`Ctrl+Shift+S`) and Export (`Ctrl+E`) to PDF, PNG, JPEG, or TIFF
+- **Safe Atomic Save As / Export & Print**:
+  - Save As PDF (`Ctrl+Shift+S`), Export (`Ctrl+E`) to PDF, PNG, JPEG, or TIFF, and **Print…** (`Ctrl+P`) via `LMPrintSheet` with live physical-paper preview, **Save as PDF**, vector Poppler/Cairo page spooling, current-page and page-range selection, and an **Include annotations** option when markup is present
   - Writes to a sibling temporary file (`mkstemp`), calls `fsync`, refuses overwriting symbolic links or non-regular files, and atomically `rename()`s into place so the original file is never corrupted on failure
 - **Native Wayland & LumenStep Integration**:
   - Shared document header with the filename, a modified indicator and a separate Close target

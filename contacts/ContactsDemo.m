@@ -22,6 +22,8 @@
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenCheckpoint.inc"
 #import "../kit/LumenLifetime.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 
@@ -976,6 +978,14 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSUInteger mods = [event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask | NSAlternateKeyMask | NSShiftKeyMask);
+    LMPrintSheet *printSheet = [LMPrintSheet activeIn:[self window]];
+    if (printSheet) {
+        NSString *k = [[event charactersIgnoringModifiers] lowercaseString];
+        BOOL ctrlOnly = (mods == NSCommandKeyMask || mods == NSControlKeyMask);
+        if (ctrlOnly && [k isEqual:@"w"]) { [printSheet cancel:self]; return YES; }
+        if (ctrlOnly && [k isEqual:@"q"]) { [NSApp terminate:self]; return YES; }
+        return [printSheet performKeyEquivalent:event];
+    }
     if ([LMReview activeIn:[self window]]) return [super performKeyEquivalent:event];
     NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
     unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
@@ -1005,6 +1015,10 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     }
     if (ctrl && key=='f' && [self canBrowse]) {
         [self focusSearch:nil];
+        return YES;
+    }
+    if (ctrl && key=='p' && [self canBrowse]) {
+        if (![event isARepeat]) [self performSelector:@selector(printContacts:) withObject:nil];
         return YES;
     }
     if (ctrl && key=='m' && [self canBrowse]) {
@@ -3039,12 +3053,12 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 }
 
 - (BOOL)lumenPrepareSessionExit {
-    return !saving && !onlineWriting && ![LMReview activeIn:[self window]]
+    return !saving && !onlineWriting && ![LMReview activeIn:[self window]] && ![LMPrintSheet activeIn:[self window]]
         && ([self checkpoint:YES] || ![self hasDirtyDraft]);
 }
 - (BOOL)canCloseNow:(BOOL)showFailureSheet {
     if (discardRecovery) return YES;
-    if ([LMReview activeIn:[self window]]) return NO;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
     if (saving || onlineWriting) return NO;
     if (![self checkpoint:YES] && [self hasDirtyDraft]) {
         if (showFailureSheet) {
@@ -3059,6 +3073,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 }
 - (BOOL)windowShouldClose:(id)sender {
     if (discardRecovery) return YES;
+    if ([LMPrintSheet cancelActiveIn:[self window]]) return NO;
     if ([LMReview cancelActiveIn:[self window]]) return NO;
     return [self canCloseNow:YES];
 }
@@ -3517,6 +3532,191 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     }
 }
 
+static NSAttributedString *contactsBuildCardAttributed(NSString *name,
+                                                       NSString *roleLine,
+                                                       NSArray *pairs,
+                                                       NSString *notes) {
+    NSMutableAttributedString *doc = [[[NSMutableAttributedString alloc] init] autorelease];
+    NSColor *ink = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+    NSColor *muted = [NSColor colorWithCalibratedRed:0.35 green:0.40 blue:0.49 alpha:1.0];
+
+    NSMutableParagraphStyle *headPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [headPara setParagraphSpacing:4.0];
+    [doc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:[([name length] ? name : @"Unnamed contact") stringByAppendingString:@"\n"]
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(18.0, YES), NSFontAttributeName,
+                ink, NSForegroundColorAttributeName,
+                headPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+
+    if ([roleLine length]) {
+        NSMutableParagraphStyle *subPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+        [subPara setParagraphSpacing:10.0];
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[roleLine stringByAppendingString:@"\n"]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(12.0, NO), NSFontAttributeName,
+                    muted, NSForegroundColorAttributeName,
+                    subPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+    } else {
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:@"\n"
+                attributes:[NSDictionary dictionaryWithObject:LMFont(6.0, NO) forKey:NSFontAttributeName]] autorelease]];
+    }
+
+    NSMutableParagraphStyle *rowPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [rowPara setLineSpacing:2.5];
+    [rowPara setParagraphSpacing:5.0];
+    for (NSArray *pair in pairs) {
+        if ([pair count] < 2 || ![[pair objectAtIndex:1] length]) continue;
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@:  ", [pair objectAtIndex:0]]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(10.5, YES), NSFontAttributeName,
+                    muted, NSForegroundColorAttributeName,
+                    rowPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[[pair objectAtIndex:1] stringByAppendingString:@"\n"]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(11.0, NO), NSFontAttributeName,
+                    ink, NSForegroundColorAttributeName,
+                    rowPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+    }
+
+    NSString *trimmedNotes = [(notes ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmedNotes length]) {
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:@"\nNotes\n"
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(10.5, YES), NSFontAttributeName,
+                    muted, NSForegroundColorAttributeName, nil]] autorelease]];
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[trimmedNotes stringByAppendingString:@"\n"]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(11.0, NO), NSFontAttributeName,
+                    ink, NSForegroundColorAttributeName,
+                    rowPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+    }
+    return doc;
+}
+
+- (void)printContacts:(id)sender {
+    (void)sender;
+    if (![self canBrowse] || [LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return;
+
+    NSColor *ink = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+    NSColor *muted = [NSColor colorWithCalibratedRed:0.35 green:0.40 blue:0.49 alpha:1.0];
+    NSMutableParagraphStyle *dirNamePara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [dirNamePara setParagraphSpacing:1.5];
+    NSMutableParagraphStyle *dirMetaPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [dirMetaPara setParagraphSpacing:8.0];
+    [dirMetaPara setLineSpacing:1.5];
+
+    NSAttributedString *cardDoc = nil;
+    NSString *cardTitle = nil;
+    NSMutableAttributedString *dirDoc = [[[NSMutableAttributedString alloc] init] autorelease];
+    NSString *scopeName = @"Contacts";
+
+    if ([self isOnlineMode]) {
+        scopeName = jsonString(activeOnlineSource, @"name");
+        if (![scopeName length]) scopeName = @"Online Contacts";
+        NSDictionary *cur = [self currentOnlineContact];
+        if (cur) {
+            cardTitle = onlineRowTitle(cur);
+            NSString *job = jsonString(cur, @"job");
+            NSString *org = jsonString(cur, @"company");
+            NSString *role = ([job length] && [org length]) ? [NSString stringWithFormat:@"%@ · %@", job, org] : ([job length] ? job : org);
+            NSMutableArray *pairs = [NSMutableArray array];
+            NSArray *emails = jsonStringList(cur, @"emails");
+            if (![emails count] && [jsonString(cur, @"email") length]) emails = [NSArray arrayWithObject:jsonString(cur, @"email")];
+            for (NSString *em in emails) [pairs addObject:[NSArray arrayWithObjects:@"Email", em, nil]];
+            if ([jsonString(cur, @"phone") length]) [pairs addObject:[NSArray arrayWithObjects:@"Phone", jsonString(cur, @"phone"), nil]];
+            cardDoc = contactsBuildCardAttributed(cardTitle, role, pairs, jsonString(cur, @"note"));
+        }
+        NSUInteger limit = MIN((NSUInteger)500, [onlineRows count]);
+        for (NSUInteger i = 0; i < limit; i++) {
+            NSDictionary *r = [onlineRows objectAtIndex:i];
+            NSString *nm = onlineRowTitle(r);
+            NSMutableArray *bits = [NSMutableArray array];
+            if ([jsonString(r, @"company") length]) [bits addObject:jsonString(r, @"company")];
+            if ([jsonString(r, @"email") length]) [bits addObject:jsonString(r, @"email")];
+            if ([jsonString(r, @"phone") length]) [bits addObject:jsonString(r, @"phone")];
+            [dirDoc appendAttributedString:[[[NSAttributedString alloc]
+                initWithString:[nm stringByAppendingString:@"\n"]
+                    attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                        LMFont(11.5, YES), NSFontAttributeName, ink, NSForegroundColorAttributeName,
+                        dirNamePara, NSParagraphStyleAttributeName, nil]] autorelease]];
+            NSString *sub = [bits count] ? [bits componentsJoinedByString:@"   ·   "] : @"—";
+            [dirDoc appendAttributedString:[[[NSAttributedString alloc]
+                initWithString:[sub stringByAppendingString:@"\n"]
+                    attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                        LMFont(10.0, NO), NSFontAttributeName, muted, NSForegroundColorAttributeName,
+                        dirMetaPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+        }
+    } else {
+        scopeName = favoritesOnly ? @"Favorites" : (group ? property(group, ADGroupNameProperty) : @"All Contacts");
+        if (selection) {
+            cardTitle = personName(selection);
+            NSString *job = property(selection, ADJobTitleProperty);
+            NSString *org = property(selection, ADOrganizationProperty);
+            NSString *role = ([job length] && [org length]) ? [NSString stringWithFormat:@"%@ · %@", job, org] : ([job length] ? job : org);
+            NSMutableArray *pairs = [NSMutableArray array];
+            for (NSString *em in multiEntries(selection, ADEmailProperty))
+                [pairs addObject:[NSArray arrayWithObjects:@"Email", em, nil]];
+            for (NSString *ph in multiEntries(selection, ADPhoneProperty))
+                [pairs addObject:[NSArray arrayWithObjects:@"Phone", ph, nil]];
+            cardDoc = contactsBuildCardAttributed(cardTitle, role, pairs, property(selection, ADNoteProperty));
+        }
+        NSUInteger limit = MIN((NSUInteger)500, [visible count]);
+        for (NSUInteger i = 0; i < limit; i++) {
+            ADPerson *p = [visible objectAtIndex:i];
+            NSString *nm = personName(p);
+            NSMutableArray *bits = [NSMutableArray array];
+            NSString *org = property(p, ADOrganizationProperty);
+            NSString *em = primaryText(p, ADEmailProperty);
+            NSString *ph = primaryText(p, ADPhoneProperty);
+            if ([org length]) [bits addObject:org];
+            if ([em length]) [bits addObject:em];
+            if ([ph length]) [bits addObject:ph];
+            [dirDoc appendAttributedString:[[[NSAttributedString alloc]
+                initWithString:[nm stringByAppendingString:@"\n"]
+                    attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                        LMFont(11.5, YES), NSFontAttributeName, ink, NSForegroundColorAttributeName,
+                        dirNamePara, NSParagraphStyleAttributeName, nil]] autorelease]];
+            NSString *sub = [bits count] ? [bits componentsJoinedByString:@"   ·   "] : @"—";
+            [dirDoc appendAttributedString:[[[NSAttributedString alloc]
+                initWithString:[sub stringByAppendingString:@"\n"]
+                    attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                        LMFont(10.0, NO), NSFontAttributeName, muted, NSForegroundColorAttributeName,
+                        dirMetaPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+        }
+    }
+
+    if (!cardDoc && ![dirDoc length]) return;
+    LMTextPrintSource *src = nil;
+    if (cardDoc && [dirDoc length]) {
+        src = [LMTextPrintSource sourceWithTitle:cardTitle attributedText:cardDoc subtitle:scopeName];
+        [src setAlternateAttributedText:dirDoc
+                            optionLabel:@"Content"
+                           primaryTitle:@"Selected Contact"
+                         alternateTitle:[NSString stringWithFormat:@"%@ Directory", scopeName]
+                           defaultIndex:0];
+    } else if (cardDoc) {
+        src = [LMTextPrintSource sourceWithTitle:cardTitle attributedText:cardDoc subtitle:scopeName];
+    } else {
+        src = [LMTextPrintSource sourceWithTitle:scopeName attributedText:dirDoc subtitle:@"Contact Directory"];
+    }
+
+    LMPrintSheet *ps = [LMPrintSheet presentIn:[self window]
+                                        header:(LMHeaderClass() ? LMSizeHeader : 0)
+                                        source:src
+                                      delegate:nil];
+    if (ps) {
+        CGFloat sc = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+        [ps setTextScale:sc touch:NO rightToLeft:LMViewIsRTL(self)];
+    }
+}
+
 - (BOOL)personHasContent:(ADPerson *)person {
     return property(person, ADFirstNameProperty).length > 0 ||
            property(person, ADLastNameProperty).length > 0 ||
@@ -3818,7 +4018,7 @@ static NSString *contactsPercentDecode(NSString *raw) {
 
 - (BOOL)validateMenuItem:(id<NSMenuItem>)item {
     SEL action = [item action];
-    if ([LMReview activeIn:[self window]]) return NO;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
     if (sel_isEqual(action,@selector(undoContact:)) || sel_isEqual(action,@selector(redoContact:))) {
         BOOL undo = sel_isEqual(action,@selector(undoContact:));
         NSUndoManager *manager = [self currentHistory];
@@ -3832,6 +4032,9 @@ static NSString *contactsPercentDecode(NSString *raw) {
     if (sel_isEqual(action,@selector(beginNew:))) return [add isEnabled];
     if (sel_isEqual(action,@selector(exportContact:)))
         return [self isOnlineMode] ? [self currentOnlineContact] != nil : selection != nil;
+    if (sel_isEqual(action,@selector(printContacts:)))
+        return [self isOnlineMode] ? ([self currentOnlineContact] != nil || [onlineRows count] > 0)
+                                   : (selection != nil || [visible count] > 0);
     if (!store) return NO;
     if (sel_isEqual(action,@selector(beginNewGroup:)) || sel_isEqual(action,@selector(showTrash:))) return YES;
     if (sel_isEqual(action,@selector(importVCard:))) return !activeOnlineSource;
@@ -3903,6 +4106,8 @@ static NSString *contactsPercentDecode(NSString *raw) {
     [[main addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:file];
     [self menuItem:@"Import vCard…" in:file action:@selector(importVCard:) target:surface key:@"" mask:0];
     [self menuItem:@"Export vCard…" in:file action:@selector(exportContact:) target:surface key:@"" mask:0];
+    [file addItem:[NSMenuItem separatorItem]];
+    [self menuItem:@"Print…" in:file action:@selector(printContacts:) target:surface key:@"p" mask:cmd];
     [file addItem:[NSMenuItem separatorItem]];
     [self menuItem:@"Close" in:file action:@selector(performClose:) target:nil key:@"w" mask:cmd];
 

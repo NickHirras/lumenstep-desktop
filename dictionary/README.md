@@ -16,7 +16,7 @@ Use **Ctrl+1** for Search, **Ctrl+2** for History and **Ctrl+3** for Favorites. 
 
 - Click an underlined word, or use Tab and Shift+Tab in the reader and press Return. **Ctrl+4** lists the entry’s cross-references as individually accessible rows. Links stay local and respect the selected dictionary.
 - Use **Ctrl++**, **Ctrl+-**, **Ctrl+0** or Ctrl+scroll over the definition to change reading size. Back (**Ctrl+[**) and Forward (**Ctrl+]**) return to a visit’s source, zoom and passage.
-- **Ctrl+C** copies selected text or the current definition when reading without a selection. **Ctrl+Shift+C** copies the headword.
+- **Ctrl+C** copies selected text or the current definition when reading without a selection. **Ctrl+Shift+C** copies the headword. **Ctrl+P** (**Dictionary → Print Definition…**) prints the current entry in formatted or plain-text layout.
 - History and favorites remain string arrays in `$XDG_CONFIG_HOME/lumenstep/dictionary.plist` (normally under `~/.config`). The optional `reading` record restores the last entry, source, query, pane, zoom and character position. **Go → Clear History…** removes recent lookups and the reading record while retaining favorites. If saving fails, fix the settings folder and press **Ctrl+S** to retry.
 
 ## Local sources

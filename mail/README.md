@@ -12,7 +12,7 @@ Click **Mail** beside the system star for **Reading Settings…**, **Accounts…
 
 At the default text size Mail shows three panes from 872 units, two from 680 and one below 680. Open **Folders** to change mailbox in a narrower window. Use the arrows to select a message, Return to enter the reader and Escape to return. Ctrl+F searches the mailbox. Clear the query to return to the previous selection and scroll position. In HTML, Tab and Shift+Tab move between links and Return opens the selected link under your Reading Settings.
 
-Choose an attachment to save it to Downloads, or use **Message → Save Attachments**. Duplicate names get a number. An active save finishes even if you close the last window. Mail’s status area shows the current account, sync information and results without moving the message.
+Choose an attachment to save it to Downloads, or use **Message → Save Attachments**. Duplicate names get a number. An active save finishes even if you close the last window. Press **Ctrl+P** (**File → Print…** or **Message → Print Message…**) to print the selected message—with paginated **Formatted HTML** or **Plain Text** layout and envelope headers—or the active composer draft. Mail’s status area shows the current account, sync information and results without moving the message.
 
 ## New mail
 

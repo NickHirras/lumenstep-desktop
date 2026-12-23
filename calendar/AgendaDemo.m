@@ -16,6 +16,8 @@
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenLifetime.inc"
 #import "../kit/LumenCheckpoint.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "../kit/GoogleView.h"
 #import "../kit/AccountClient.h"
 #import "LMAgendaStore.h"
@@ -1231,6 +1233,175 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (void)appointmentEditorClosed:(id)editor;
 - (void)setInspectorMenuItem:(NSMenuItem *)item;
 - (void)setTrashMenu:(NSMenuItem *)item;
+- (void)printCalendar:(id)sender;
+@end
+
+@interface LMCalendarPrintSource : NSObject <LMPrintSource> {
+@public
+    NSString *jobTitle;
+    NSString *monthLabel;
+    NSString *yearLabel;
+    NSArray *legendItems;
+    NSArray *gridDays;
+    NSUInteger weeksCount;
+    LMTextPrintSource *agendaSource;
+    NSInteger defaultOption;
+}
+@end
+
+@implementation LMCalendarPrintSource
+- (void)dealloc {
+    [jobTitle release];
+    [monthLabel release];
+    [yearLabel release];
+    [legendItems release];
+    [gridDays release];
+    [agendaSource release];
+    [super dealloc];
+}
+- (NSString *)printJobTitle { return [jobTitle length] ? jobTitle : @"Calendar"; }
+- (NSString *)appOptionLabel { return @"Format"; }
+- (NSArray *)appOptionChoices { return [NSArray arrayWithObjects:@"Month Calendar", @"Agenda Schedule", nil]; }
+- (NSInteger)defaultAppOptionIndex { return defaultOption; }
+- (NSUInteger)printPageCountForSettings:(LMPrintSettings *)settings {
+    if ([settings appOptionIndex] == 1) return [agendaSource printPageCountForSettings:settings];
+    return 1;
+}
+static NSColor *calPrintHexColor(int hex, BOOL mono) {
+    CGFloat r = ((hex >> 16) & 0xff) / 255.0;
+    CGFloat g = ((hex >> 8) & 0xff) / 255.0;
+    CGFloat b = (hex & 0xff) / 255.0;
+    if (mono) {
+        CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return [NSColor colorWithCalibratedWhite:lum alpha:1.0];
+    }
+    return [NSColor colorWithCalibratedRed:r green:g blue:b alpha:1.0];
+}
+- (void)drawPrintPage:(NSUInteger)oneBasedPage inRect:(NSRect)paperRect settings:(LMPrintSettings *)settings {
+    if ([settings appOptionIndex] == 1) {
+        [agendaSource drawPrintPage:oneBasedPage inRect:paperRect settings:settings];
+        return;
+    }
+    if (oneBasedPage != 1 || ![gridDays count]) return;
+    BOOL mono = [settings monochrome];
+    NSRect box = NSInsetRect(paperRect, 28.0, 28.0);
+    if (NSWidth(box) < 120.0 || NSHeight(box) < 120.0) return;
+
+    NSColor *inkCol = calPrintHexColor(0x1e2636, mono);
+    NSColor *mutedCol = calPrintHexColor(0x5c687e, mono);
+    NSColor *dimCol = calPrintHexColor(0x9ca3af, mono);
+    NSColor *borderCol = [NSColor colorWithCalibratedWhite:0.82 alpha:1.0];
+    NSColor *weekendBg = [NSColor colorWithCalibratedWhite:0.975 alpha:1.0];
+    NSColor *otherMonthBg = [NSColor colorWithCalibratedWhite:0.955 alpha:1.0];
+
+    // Header: Month Year on left, visible calendar legend on right
+    CGFloat y = NSMinY(box);
+    NSDictionary *mAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(20.0, YES), NSFontAttributeName, inkCol, NSForegroundColorAttributeName, nil];
+    NSDictionary *yAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(20.0, NO), NSFontAttributeName, mutedCol, NSForegroundColorAttributeName, nil];
+    NSSize ms = [monthLabel sizeWithAttributes:mAttrs];
+    [monthLabel drawAtPoint:NSMakePoint(NSMinX(box), y) withAttributes:mAttrs];
+    [yearLabel drawAtPoint:NSMakePoint(NSMinX(box) + ms.width + 7.0, y) withAttributes:yAttrs];
+
+    NSDictionary *legAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(8.5, YES), NSFontAttributeName, mutedCol, NSForegroundColorAttributeName, nil];
+    CGFloat legRight = NSMaxX(box);
+    for (NSInteger li = (NSInteger)[legendItems count] - 1; li >= 0; li--) {
+        NSDictionary *leg = [legendItems objectAtIndex:(NSUInteger)li];
+        NSString *cname = [leg objectForKey:@"name"];
+        int markHex = [[leg objectForKey:@"mark"] intValue];
+        NSSize cs = [cname sizeWithAttributes:legAttrs];
+        if (legRight - cs.width - 20.0 < NSMinX(box) + ms.width + 70.0) break;
+        [cname drawAtPoint:NSMakePoint(legRight - cs.width, y + 7.0) withAttributes:legAttrs];
+        [calPrintHexColor(markHex, mono) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(legRight - cs.width - 10.0, y + 9.5, 6.0, 6.0)] fill];
+        legRight -= (cs.width + 20.0);
+    }
+    y += 30.0;
+
+    // Weekday column headers
+    static NSString *const wk[] = { @"SUN", @"MON", @"TUE", @"WED", @"THU", @"FRI", @"SAT" };
+    CGFloat colW = NSWidth(box) / 7.0;
+    NSDictionary *wkAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(8.5, YES), NSFontAttributeName, mutedCol, NSForegroundColorAttributeName, nil];
+    for (int c = 0; c < 7; c++) {
+        [wk[c] drawAtPoint:NSMakePoint(NSMinX(box) + c * colW + 5.0, y) withAttributes:wkAttrs];
+    }
+    y += 15.0;
+
+    NSUInteger rows = MAX((NSUInteger)4, weeksCount);
+    CGFloat gridH = MAX(80.0, NSMaxY(box) - y);
+    CGFloat rowH = gridH / (CGFloat)rows;
+    NSRect gridRect = NSMakeRect(NSMinX(box), y, NSWidth(box), gridH);
+
+    NSDictionary *dayInAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(9.5, YES), NSFontAttributeName, inkCol, NSForegroundColorAttributeName, nil];
+    NSDictionary *dayOutAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(9.5, NO), NSFontAttributeName, dimCol, NSForegroundColorAttributeName, nil];
+    NSDictionary *moreAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(7.5, YES), NSFontAttributeName, mutedCol, NSForegroundColorAttributeName, nil];
+
+    for (NSUInteger idx = 0; idx < [gridDays count] && idx < rows * 7; idx++) {
+        NSDictionary *cell = [gridDays objectAtIndex:idx];
+        NSUInteger c = idx % 7, r = idx / 7;
+        NSRect cellRect = NSMakeRect(NSMinX(gridRect) + c * colW, NSMinY(gridRect) + r * rowH, colW, rowH);
+        BOOL inMonth = [[cell objectForKey:@"inMonth"] boolValue];
+        if (!inMonth) {
+            [otherMonthBg setFill];
+            NSRectFill(cellRect);
+        } else if (c == 0 || c == 6) {
+            [weekendBg setFill];
+            NSRectFill(cellRect);
+        }
+
+        NSString *dayNum = [cell objectForKey:@"dayNumber"];
+        [dayNum drawAtPoint:NSMakePoint(NSMinX(cellRect) + 5.0, NSMinY(cellRect) + 3.5)
+             withAttributes:(inMonth ? dayInAttrs : dayOutAttrs)];
+
+        NSArray *evs = [cell objectForKey:@"events"];
+        CGFloat evY = NSMinY(cellRect) + 18.0;
+        CGFloat pillH = 12.5;
+        NSUInteger maxSlots = (rowH > 34.0) ? (NSUInteger)floor((rowH - 20.0) / (pillH + 2.0)) : 1;
+        if (maxSlots < 1) maxSlots = 1;
+        BOOL overflow = [evs count] > maxSlots;
+        NSUInteger drawCount = overflow ? (maxSlots > 1 ? maxSlots - 1 : 0) : [evs count];
+
+        for (NSUInteger ei = 0; ei < drawCount; ei++) {
+            NSDictionary *ev = [evs objectAtIndex:ei];
+            int fillHex = [[ev objectForKey:@"fill"] intValue];
+            int textHex = [[ev objectForKey:@"text"] intValue];
+            int markHex = [[ev objectForKey:@"mark"] intValue];
+            NSRect pill = NSMakeRect(NSMinX(cellRect) + 3.0, evY, MAX(10.0, colW - 6.0), pillH);
+            [calPrintHexColor(fillHex, mono) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:2.5 yRadius:2.5] fill];
+            [calPrintHexColor(markHex, mono) setFill];
+            NSRectFill(NSMakeRect(NSMinX(pill) + 1.5, NSMinY(pill) + 2.0, 2.0, pillH - 4.0));
+
+            NSDictionary *evAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(7.5, YES), NSFontAttributeName,
+                calPrintHexColor(textHex, mono), NSForegroundColorAttributeName, nil];
+            NSString *evLabel = LMFit([ev objectForKey:@"label"], MAX(8.0, NSWidth(pill) - 7.0), evAttrs);
+            [evLabel drawAtPoint:NSMakePoint(NSMinX(pill) + 5.5, NSMinY(pill) + 1.5) withAttributes:evAttrs];
+            evY += pillH + 2.0;
+        }
+        if (overflow) {
+            NSString *moreStr = [NSString stringWithFormat:@"+%lu more", (unsigned long)([evs count] - drawCount)];
+            [moreStr drawAtPoint:NSMakePoint(NSMinX(cellRect) + 5.0, evY) withAttributes:moreAttrs];
+        }
+    }
+
+    // Crisp outer & inner grid lines
+    [borderCol setFill];
+    for (NSUInteger r = 0; r <= rows; r++) {
+        CGFloat ly = (r == rows) ? (NSMaxY(gridRect) - 0.5) : (NSMinY(gridRect) + r * rowH);
+        NSRectFill(NSMakeRect(NSMinX(gridRect), ly, NSWidth(gridRect), 0.5));
+    }
+    for (NSUInteger c = 0; c <= 7; c++) {
+        CGFloat lx = (c == 7) ? (NSMaxX(gridRect) - 0.5) : (NSMinX(gridRect) + c * colW);
+        NSRectFill(NSMakeRect(lx, NSMinY(gridRect), 0.5, NSHeight(gridRect)));
+    }
+}
 @end
 
 static NSComparisonResult compareItems(AgendaItem *a, AgendaItem *b, void *context) {
@@ -4050,7 +4221,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
 }
 
 - (void)performAction:(NSButton *)sender {
-    if ([LMReview activeIn:[self window]]) return;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return;
     [self closeRemindersPopover];
     switch ([sender tag]) {
         case PreviousPeriod:
@@ -4139,25 +4310,182 @@ static NSString *agendaPercentDecode(NSString *raw) {
 - (void)menuViewAgenda:(id)sender { [self setViewMode:AgendaListView]; [modeSegments acknowledgeModeShortcut]; }
 - (void)appointmentEditorClosed:(id)editor { [appointmentEditors removeObjectIdenticalTo:editor]; }
 
+- (void)printCalendar:(id)sender {
+    (void)sender;
+    if (![self window] || [LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return;
+    [self closeRemindersPopover];
+
+    NSCalendarDate *first = [self firstVisibleDay];
+    NSUInteger weeks = [self weeksShown];
+    NSMutableArray *cells = [NSMutableArray arrayWithCapacity:weeks * 7];
+    for (NSUInteger i = 0; i < weeks * 7; i++) {
+        NSCalendarDate *day = shift(first, 0, (NSInteger)i);
+        BOOL inMonth = ([day monthOfYear] == [month monthOfYear]);
+        NSArray *dayEvents = [self eventsOn:day];
+        NSMutableArray *frozenEvs = [NSMutableArray arrayWithCapacity:[dayEvents count]];
+        for (AgendaItem *ev in dayEvents) {
+            CalendarPalette pal = itemPalette(ev);
+            NSString *lbl = [ev allDay]
+                ? ([ev summary] ?: @"Event")
+                : [NSString stringWithFormat:@"%@ %@", eventTime(ev), ([ev summary] ?: @"Event")];
+            [frozenEvs addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                lbl, @"label",
+                [NSNumber numberWithInt:pal.fill], @"fill",
+                [NSNumber numberWithInt:pal.text], @"text",
+                [NSNumber numberWithInt:pal.mark], @"mark", nil]];
+        }
+        [cells addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [NSString stringWithFormat:@"%ld", (long)[day dayOfMonth]], @"dayNumber",
+            [NSNumber numberWithBool:inMonth], @"inMonth",
+            frozenEvs, @"events", nil]];
+    }
+
+    NSMutableArray *legends = [NSMutableArray array];
+    for (AgendaCalendar *cal in [self localCalendars]) {
+        if (![cal visible]) continue;
+        CalendarPalette pal = palettes[cal->colorIndex % PaletteCount];
+        [legends addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            (cal->name ?: @"Calendar"), @"name",
+            [NSNumber numberWithInt:pal.mark], @"mark", nil]];
+    }
+    for (AgendaCalendar *cal in ([accounts calendars] ?: [NSArray array])) {
+        if (![cal visible]) continue;
+        CalendarPalette pal = palettes[cal->colorIndex % PaletteCount];
+        [legends addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            (cal->name ?: @"Calendar"), @"name",
+            [NSNumber numberWithInt:pal.mark], @"mark", nil]];
+    }
+
+    // Build chronological Agenda Schedule across the active view range
+    NSCalendarDate *rangeStart = (viewMode == AgendaDayView) ? selectedDay
+        : ((viewMode == AgendaWeekView) ? [self weekStartFor:selectedDay] : atDate(month, 1, 0, 0));
+    NSInteger spanDays = (viewMode == AgendaDayView) ? 1
+        : ((viewMode == AgendaWeekView) ? 7
+        : ((viewMode == AgendaListView) ? 30 : 32));
+
+    NSColor *inkCol = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+    NSColor *mutedCol = [NSColor colorWithCalibratedRed:0.36 green:0.41 blue:0.50 alpha:1.0];
+    NSMutableAttributedString *sched = [[[NSMutableAttributedString alloc] init] autorelease];
+    NSMutableParagraphStyle *dayHeadPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [dayHeadPara setParagraphSpacingBefore:8.0];
+    [dayHeadPara setParagraphSpacing:3.0];
+    NSMutableParagraphStyle *evPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [evPara setFirstLineHeadIndent:10.0];
+    [evPara setHeadIndent:10.0];
+    [evPara setParagraphSpacing:4.0];
+    [evPara setLineSpacing:1.5];
+
+    NSUInteger totalScheduled = 0;
+    for (NSInteger d = 0; d < spanDays; d++) {
+        NSCalendarDate *day = shift(rangeStart, 0, d);
+        if (viewMode == AgendaMonthView && [day monthOfYear] != [month monthOfYear]) continue;
+        NSArray *evs = [self eventsOn:day];
+        if (![evs count] && viewMode != AgendaDayView) continue;
+        [sched appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@\n", format(day, @"%A, %B %e, %Y")]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(12.0, YES), NSFontAttributeName, inkCol, NSForegroundColorAttributeName,
+                    dayHeadPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+        if (![evs count]) {
+            [sched appendAttributedString:[[[NSAttributedString alloc]
+                initWithString:@"No events scheduled\n"
+                    attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                        LMFont(10.5, NO), NSFontAttributeName, mutedCol, NSForegroundColorAttributeName,
+                        evPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+            continue;
+        }
+        for (AgendaItem *ev in evs) {
+            totalScheduled++;
+            NSString *timeStr = [ev allDay] ? @"All day" : eventTimeRange(ev);
+            NSString *loc = eventLocation(ev);
+            NSString *calName = [ev calendarName];
+            NSMutableString *line = [NSMutableString stringWithFormat:@"%@   ·   %@", timeStr, [ev summary] ?: @"Event"];
+            if ([loc length]) [line appendFormat:@"   ·   %@", loc];
+            if ([calName length]) [line appendFormat:@"   [%@]", calName];
+            [line appendString:@"\n"];
+            [sched appendAttributedString:[[[NSAttributedString alloc]
+                initWithString:line
+                    attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                        LMFont(10.5, NO), NSFontAttributeName, inkCol, NSForegroundColorAttributeName,
+                        evPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+        }
+    }
+    if (!totalScheduled && ![sched length]) {
+        [sched appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:@"No events scheduled in this period.\n"
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(11.0, NO), NSFontAttributeName, mutedCol, NSForegroundColorAttributeName, nil]] autorelease]];
+    }
+
+    NSString *titleStr = [NSString stringWithFormat:@"Calendar — %@", format(month, @"%B %Y")];
+    LMCalendarPrintSource *src = [[[LMCalendarPrintSource alloc] init] autorelease];
+    src->jobTitle = [titleStr copy];
+    src->monthLabel = [format(month, @"%B") copy];
+    src->yearLabel = [format(month, @"%Y") copy];
+    src->legendItems = [legends copy];
+    src->gridDays = [cells copy];
+    src->weeksCount = weeks;
+    src->agendaSource = [[LMTextPrintSource sourceWithTitle:titleStr
+                                             attributedText:sched
+                                                   subtitle:@"Schedule"] retain];
+    src->defaultOption = (viewMode == AgendaMonthView) ? 0 : 1;
+
+    LMPrintSheet *ps = [LMPrintSheet presentIn:[self window]
+                                        header:(LMHeaderClass() ? LMSizeHeader : 0)
+                                        source:src
+                                      delegate:nil];
+    if (ps) {
+        if (viewMode == AgendaMonthView) {
+            [[ps settings] setLandscape:YES];
+            [ps performSelector:@selector(recomputePaginationAndControls)];
+            [ps setNeedsDisplay:YES];
+        }
+        CGFloat sc = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+        [ps setTextScale:sc touch:NO rightToLeft:LMViewIsRTL(self)];
+    }
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    (void)item;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
+    return YES;
+}
+
 #ifdef CALENDAR_TEST_FIXTURES
 #include "ReminderFixture.inc"
 #endif
 #include "AgendaNavigation.inc"
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
+    LMPrintSheet *printSheet=[LMPrintSheet activeIn:[self window]];
+    if (printSheet) {
+        NSString *k=[[event charactersIgnoringModifiers] lowercaseString];
+        if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && [k isEqual:@"w"]) {
+            [printSheet cancel:self];
+            return YES;
+        }
+        return [printSheet performKeyEquivalent:event];
+    }
     LMReview *review=[LMReview activeIn:[self window]];
     if (review) return [review performKeyEquivalent:event];
     NSString *chars=[event charactersIgnoringModifiers];
-    if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && !([event modifierFlags] & NSAlternateKeyMask) &&
-        ([chars isEqual:@"i"] || [chars isEqual:@"I"])) {
-        [inspectorButton acknowledgePress];
-        [self toggleInspector:self];
-        return YES;
+    if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && !([event modifierFlags] & NSAlternateKeyMask)) {
+        if (!([event modifierFlags] & NSShiftKeyMask) && ([chars isEqual:@"p"] || [chars isEqual:@"P"])) {
+            [self printCalendar:self];
+            return YES;
+        }
+        if ([chars isEqual:@"i"] || [chars isEqual:@"I"]) {
+            [inspectorButton acknowledgePress];
+            [self toggleInspector:self];
+            return YES;
+        }
     }
     return [super performKeyEquivalent:event];
 }
 
 - (void)keyDown:(NSEvent *)event {
+    LMPrintSheet *printSheet=[LMPrintSheet activeIn:[self window]];
+    if (printSheet) { [printSheet keyDown:event]; return; }
     LMReview *review=[LMReview activeIn:[self window]];
     if (review) { [review keyDown:event]; return; }
     NSString *text=[event charactersIgnoringModifiers];
@@ -4886,7 +5214,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
 }
 
 - (void)rightMouseDown:(NSEvent *)event {
-    if ([LMReview activeIn:[self window]]) return;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return;
     [self cycleColorAt:[self convertPoint:[event locationInWindow] fromView:nil]];
 }
 
@@ -4902,7 +5230,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
 }
 
 - (void)mouseDown:(NSEvent *)event {
-    if ([LMReview activeIn:[self window]]) return;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return;
     NSPoint point=[self convertPoint:[event locationInWindow] fromView:nil];
     [[self window] makeFirstResponder:self];
     filterIndex=-1;
@@ -6802,6 +7130,8 @@ static NSString *liveFieldString(NSTextField *field) {
     [[fileMenu addItemWithTitle:@"New Local Appointment with Notes or Repeat…" action:@selector(advancedNew:) keyEquivalent:@""] setTarget:owner];
     [[fileMenu addItemWithTitle:@"Refresh" action:@selector(menuRefresh:) keyEquivalent:@""] setTarget:owner];
     [fileMenu addItem:[NSMenuItem separatorItem]];
+    [[fileMenu addItemWithTitle:@"Print…" action:@selector(printCalendar:) keyEquivalent:@"p"] setTarget:owner];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
     [fileMenu addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
 
     NSMenuItem *editItem=(id)[main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""];
@@ -6991,6 +7321,7 @@ static NSString *liveFieldString(NSTextField *field) {
 
 - (BOOL)windowShouldClose:(id)sender {
     if (sender!=mainWindow) return YES;
+    if ([LMPrintSheet cancelActiveIn:sender]) return NO;
     if ([LMReview cancelActiveIn:sender]) return NO;
     return surface?[surface prepareMainWindowClose]:YES;
 }

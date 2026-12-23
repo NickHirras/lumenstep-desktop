@@ -38,5 +38,6 @@ typedef enum { Search, History, Favorites, Links } LMDictTab;
 - (void)showWindow;
 - (void)finish;
 - (BOOL)prepareToQuit;
+- (void)printDefinition:(id)sender;
 - (LMDictStore *)store;
 @end

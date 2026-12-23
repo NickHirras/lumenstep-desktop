@@ -5,7 +5,21 @@
 #import "LumenMotion.h"
 #import "LumenLifetime.inc"
 
+@interface NSObject (LMSheetCancelProbe)
++ (BOOL)cancelActiveIn:(NSWindow *)owner;
+@end
+
 @implementation LMWindow
+- (BOOL)windowShouldClose:(id)sender {
+    (void)sender;
+    Class printCls = NSClassFromString(@"LMPrintSheet");
+    if (printCls && [printCls respondsToSelector:@selector(cancelActiveIn:)] && [printCls cancelActiveIn:self])
+        return NO;
+    Class reviewCls = NSClassFromString(@"LMReview");
+    if (reviewCls && [reviewCls respondsToSelector:@selector(cancelActiveIn:)] && [reviewCls cancelActiveIn:self])
+        return NO;
+    return YES;
+}
 - (BOOL)utilityMaximized {
     return LMWindowIsMaximized(self);
 }

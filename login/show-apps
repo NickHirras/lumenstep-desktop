@@ -23,7 +23,7 @@ case "${1:-}" in
     --notifications) touch "$out/show-notifications" ;;
     --settings)
         case "${2:-}" in
-            ''|network|sound|lock|displays|appearance|typography|power|desktop|defaults|accounts|input|users|notifications|clipboard|about|bluetooth|continuity|actions|ai) ;;
+            ''|network|sound|lock|displays|appearance|typography|power|desktop|defaults|accounts|input|users|notifications|clipboard|about|bluetooth|continuity|actions|ai|printers) ;;
             *) exit 2 ;;
         esac
         # Publish complete requests, including an explicitly empty destination.

@@ -16,11 +16,16 @@
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenLifetime.inc"
 #import "../kit/LumenProgress.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "../kit/AccountClient.h"
 #import "../kit/GoogleView.h"
 #import "LMailCore.h"
 #import "LMDocumentView.h"
 #import "LMLayoutJob.h"
+#include <poppler.h>
+#include <cairo.h>
+#include <cairo-pdf.h>
 #include <math.h>
 #include <execinfo.h>
 #include <signal.h>
@@ -1426,8 +1431,12 @@ static void LMSetDirectLinks(BOOL direct) {
 }
 - (void)setMailController:(LMMailController *)c;
 @end
+@interface NSObject (LMMailPrintForward)
+- (void)printSelectedMessage:(id)sender;
+@end
 @implementation LMWindow
 - (void)undo:(id)sender { [mailController undoDiscard:sender]; }
+- (void)printCurrentMail:(id)sender { [mailController printSelectedMessage:sender]; }
 - (void)sendEvent:(NSEvent *)event {
     if ([event type] == NSKeyDown && [mailController handlePanelKey:event]) return;
     if ([event type] == NSScrollWheel && [event respondsToSelector:@selector(lumenIsMouseWheel)] &&
@@ -1499,6 +1508,7 @@ static void LMSetDirectLinks(BOOL direct) {
 - (BOOL)canEdit;
 - (BOOL)advanceField;
 - (void)discard:(id)sender;
+- (void)printDraft:(id)sender;
 - (void)layoutAll;
 @end
 
@@ -1599,18 +1609,47 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
 @end
 @implementation LMComposeWindow
 - (void)setComposer:(LMComposer *)c { composer = c; }
+- (void)printCurrentMail:(id)sender { [composer printDraft:sender]; }
 - (void)sendEvent:(NSEvent *)event {
-    if ([event type] == NSKeyDown && ![LMReview activeIn:self] &&
-        [[event charactersIgnoringModifiers] isEqual:@"\t"] &&
-        !([event modifierFlags] & (NSShiftKeyMask|NSControlKeyMask|NSAlternateKeyMask|NSCommandKeyMask)) &&
-        [composer advanceField]) return;
+    if ([event type] == NSKeyDown) {
+        LMPrintSheet *ps = [LMPrintSheet activeIn:self];
+        if (ps) {
+            NSString *k = [[event charactersIgnoringModifiers] lowercaseString];
+            if (([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) && [k isEqual:@"w"]) {
+                [ps cancel:nil];
+                return;
+            }
+            if ([ps performKeyEquivalent:event]) return;
+            if (!([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask))) {
+                [super sendEvent:event];
+            }
+            return;
+        }
+        if (![LMReview activeIn:self] &&
+            [[event charactersIgnoringModifiers] isEqual:@"\t"] &&
+            !([event modifierFlags] & (NSShiftKeyMask|NSControlKeyMask|NSAlternateKeyMask|NSCommandKeyMask)) &&
+            [composer advanceField]) return;
+    }
     [super sendEvent:event];
 }
 - (void)attach:(id)sender { [composer attach:sender]; }
 - (void)sendOnline:(id)sender { [composer sendOnline:sender]; }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
+    LMPrintSheet *ps = [LMPrintSheet activeIn:self];
+    if (ps) {
+        NSString *k = [[event charactersIgnoringModifiers] lowercaseString];
+        if (([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) && [k isEqual:@"w"]) {
+            [ps cancel:nil];
+            return YES;
+        }
+        return [ps performKeyEquivalent:event];
+    }
     if ([LMReview activeIn:self]) return [super performKeyEquivalent:event];
     NSString *chars = [event charactersIgnoringModifiers];
+    if (([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) &&
+        !([event modifierFlags] & NSShiftKeyMask) && [[chars lowercaseString] isEqual:@"p"]) {
+        [composer printDraft:nil]; return YES;
+    }
     if (([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) && [[chars lowercaseString] isEqual:@"u"]) {
         [composer attach:nil]; return YES;
     }
@@ -2196,7 +2235,7 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
 
 - (void)send:(id)sender {
     if (!sender) [sendBtn acknowledgePress];
-    if (sending || finished || authorization || [LMReview activeIn:window]) return;
+    if (sending || finished || authorization || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
     if ([delivery isEqual:@"unknown"]) { [controller checkSent:sourceId]; return; }
     if (![self filesReady]) return;
     BOOL available = NO;
@@ -2272,7 +2311,7 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
 }
 
 - (void)discard:(id)sender {
-    if (sending || [LMReview activeIn:window]) return;
+    if (sending || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
     if (authorization) [self contentChanged:nil];
     BOOL empty = ![files count] && ![[[toField stringValue] stringByAppendingString:[subjectField stringValue]] length] &&
         !(ccField && [[ccField stringValue] length]) && !(bccField && [[bccField stringValue] length]) && ![[bodyView string] length];
@@ -2289,10 +2328,109 @@ static void LMComposeColumn(CGFloat w, CGFloat *outX, CGFloat *outW) {
     [window close];
 }
 
+static NSAttributedString *LMMailBuildPrintableAttributedMessage(NSString *subject,
+                                                                 NSArray *metaPairs,
+                                                                 NSString *body) {
+    NSMutableAttributedString *doc = [[[NSMutableAttributedString alloc] init] autorelease];
+    NSColor *ink = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+    NSColor *muted = [NSColor colorWithCalibratedRed:0.35 green:0.40 blue:0.49 alpha:1.0];
+
+    NSMutableParagraphStyle *titlePara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [titlePara setParagraphSpacing:8.0];
+    NSString *subj = [subject length] ? subject : @"(No subject)";
+    [doc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:[subj stringByAppendingString:@"\n"]
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(16.0, YES), NSFontAttributeName,
+                ink, NSForegroundColorAttributeName,
+                titlePara, NSParagraphStyleAttributeName, nil]] autorelease]];
+
+    NSMutableParagraphStyle *metaPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [metaPara setLineSpacing:2.0];
+    for (NSArray *pair in metaPairs) {
+        if ([pair count] < 2) continue;
+        NSString *k = [pair objectAtIndex:0];
+        NSString *v = [pair objectAtIndex:1];
+        if (![v length]) continue;
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@: ", k]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(10.5, YES), NSFontAttributeName,
+                    muted, NSForegroundColorAttributeName,
+                    metaPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[v stringByAppendingString:@"\n"]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(10.5, NO), NSFontAttributeName,
+                    ink, NSForegroundColorAttributeName,
+                    metaPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+    }
+
+    [doc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:@"\n"
+            attributes:[NSDictionary dictionaryWithObject:LMFont(8.0, NO) forKey:NSFontAttributeName]] autorelease]];
+
+    NSString *cleanBody = [(body ?: @"") stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    cleanBody = [cleanBody stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    if (![[cleanBody stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
+        cleanBody = @"(No message text)";
+    }
+    NSMutableParagraphStyle *bodyPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [bodyPara setLineSpacing:3.0];
+    NSMutableParagraphStyle *quotePara = [[bodyPara mutableCopy] autorelease];
+    [quotePara setFirstLineHeadIndent:14.0];
+    [quotePara setHeadIndent:14.0];
+    NSDictionary *plainAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(11.0, NO), NSFontAttributeName,
+        ink, NSForegroundColorAttributeName,
+        bodyPara, NSParagraphStyleAttributeName, nil];
+    NSDictionary *quoteAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(10.5, NO), NSFontAttributeName,
+        muted, NSForegroundColorAttributeName,
+        quotePara, NSParagraphStyleAttributeName, nil];
+
+    NSArray *lines = [cleanBody componentsSeparatedByString:@"\n"];
+    for (NSUInteger i = 0; i < [lines count]; i++) {
+        NSString *line = [lines objectAtIndex:i];
+        NSString *piece = (i + 1 < [lines count]) ? [line stringByAppendingString:@"\n"] : line;
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:piece
+                attributes:([line hasPrefix:@">"] ? quoteAttrs : plainAttrs)] autorelease]];
+    }
+    return doc;
+}
+
+- (void)printDraft:(id)sender {
+    (void)sender;
+    if (sending || finished || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
+    NSString *subj = [[subjectField stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSMutableArray *meta = [NSMutableArray array];
+    if ([[self fromText] length]) [meta addObject:[NSArray arrayWithObjects:@"From", [self fromText], nil]];
+    if ([[toField stringValue] length]) [meta addObject:[NSArray arrayWithObjects:@"To", [toField stringValue], nil]];
+    if (ccField && [[ccField stringValue] length]) [meta addObject:[NSArray arrayWithObjects:@"Cc", [ccField stringValue], nil]];
+    if (bccField && [[bccField stringValue] length]) [meta addObject:[NSArray arrayWithObjects:@"Bcc", [bccField stringValue], nil]];
+    if ([files count]) {
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSDictionary *f in files) {
+            NSString *n = LMailString([f objectForKey:@"name"]);
+            if ([n length]) [names addObject:n];
+        }
+        if ([names count]) [meta addObject:[NSArray arrayWithObjects:@"Attachments", [names componentsJoinedByString:@", "], nil]];
+    }
+    NSAttributedString *attr = LMMailBuildPrintableAttributedMessage(
+        [subj length] ? subj : @"Draft Message", meta, [bodyView string]);
+    LMTextPrintSource *src = [LMTextPrintSource sourceWithTitle:([subj length] ? subj : @"Draft Message")
+                                                 attributedText:attr
+                                                       subtitle:@"Draft"];
+    LMPrintSheet *ps = [LMPrintSheet presentIn:window header:0 source:src delegate:nil];
+    if (ps) [ps setTextScale:MailScale() touch:NO rightToLeft:MailRTL(surface)];
+}
+
 - (BOOL)lumenPrepareSessionExit {
-    return !sending && ![LMReview activeIn:window] && (finished || !dirty || [self saveDraftNow]);
+    return !sending && ![LMReview activeIn:window] && ![LMPrintSheet activeIn:window] && (finished || !dirty || [self saveDraftNow]);
 }
 - (BOOL)windowShouldClose:(id)sender {
+    if ([LMPrintSheet cancelActiveIn:window]) return NO;
     LMReview *active = [LMReview activeIn:window];
     if (active) { [active cancel:nil]; return NO; }
     if (sending) { [self setStatus:@"Waiting for delivery confirmation before closing." error:NO]; return NO; }
@@ -2354,6 +2492,221 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
 - (void)finishAttachment:(NSDictionary *)reply context:(NSDictionary *)ctx;
 - (void)searchFired:(NSTimer *)timer;
 - (void)showDrafts:(id)sender;
+@end
+
+@interface LMMailHTMLPrintSource : NSObject <LMPrintSource> {
+@public
+    NSString *jobTitle;
+    NSArray *metaPairs;
+    NSData *htmlPDFData;
+    LMTextPrintSource *plainFallback;
+    struct _PopplerDocument *popplerDoc;
+    struct _PopplerPage *popplerPage;
+    NSSize htmlSize;
+}
+@end
+
+@implementation LMMailHTMLPrintSource
+- (void)dealloc {
+    if (popplerPage) g_object_unref(popplerPage);
+    if (popplerDoc) g_object_unref(popplerDoc);
+    [jobTitle release];
+    [metaPairs release];
+    [htmlPDFData release];
+    [plainFallback release];
+    [super dealloc];
+}
+- (BOOL)ensureLoaded {
+    if (popplerPage) return YES;
+    if (![htmlPDFData length]) return NO;
+    GBytes *bytes = g_bytes_new([htmlPDFData bytes], [htmlPDFData length]);
+    popplerDoc = poppler_document_new_from_bytes(bytes, NULL, NULL);
+    g_bytes_unref(bytes);
+    if (popplerDoc && poppler_document_get_n_pages(popplerDoc) >= 1) {
+        popplerPage = poppler_document_get_page(popplerDoc, 0);
+        if (popplerPage) {
+            double w = 0, h = 0;
+            poppler_page_get_size(popplerPage, &w, &h);
+            htmlSize = NSMakeSize(MAX(1.0, w), MAX(1.0, h));
+        }
+    }
+    return popplerPage != NULL;
+}
+- (NSString *)printJobTitle { return [jobTitle length] ? jobTitle : @"Mail Message"; }
+- (NSString *)appOptionLabel { return @"Format"; }
+- (NSArray *)appOptionChoices { return [NSArray arrayWithObjects:@"Formatted HTML", @"Plain Text", nil]; }
+- (NSInteger)defaultAppOptionIndex { return 0; }
+
+- (CGFloat)envelopeHeightForWidth:(CGFloat)availW {
+    (void)availW;
+    CGFloat h = 24.0;
+    for (NSArray *pair in metaPairs) {
+        if ([pair count] >= 2 && [[pair objectAtIndex:1] length]) h += 15.0;
+    }
+    return h + 14.0;
+}
+
+- (NSUInteger)htmlPageCountForSettings:(LMPrintSettings *)settings
+                             outScale:(CGFloat *)outScale
+                           outPage1H:(CGFloat *)outPage1H
+                           outPageNH:(CGFloat *)outPageNH {
+    if (![self ensureLoaded]) return 1;
+    NSSize paper = [settings orientedPaperSize];
+    NSRect printable = NSMakeRect(36.0, 36.0, MAX(72.0, paper.width - 72.0), MAX(72.0, paper.height - 72.0));
+    CGFloat userFactor = ([settings scaleMode] == LMPrintScaleCustom) ? ([settings scalePercent] / 100.0) : 1.0;
+    CGFloat fitScale = (NSWidth(printable) / MAX(1.0, htmlSize.width)) * userFactor;
+    if (!isfinite(fitScale) || fitScale <= 0.05) fitScale = 1.0;
+    CGFloat runningH = 20.0;
+    CGFloat envH = [self envelopeHeightForWidth:NSWidth(printable)];
+    CGFloat p1H = MAX(72.0, NSHeight(printable) - runningH - envH);
+    CGFloat pNH = MAX(72.0, NSHeight(printable) - runningH);
+    CGFloat totalScaledH = htmlSize.height * fitScale;
+    NSUInteger pages = 1;
+    if (totalScaledH > p1H + 1.0) {
+        pages += (NSUInteger)ceil((totalScaledH - p1H) / pNH);
+    }
+    if (outScale) *outScale = fitScale;
+    if (outPage1H) *outPage1H = p1H;
+    if (outPageNH) *outPageNH = pNH;
+    return MAX((NSUInteger)1, pages);
+}
+
+- (NSUInteger)printPageCountForSettings:(LMPrintSettings *)settings {
+    if ([settings appOptionIndex] == 1) return [plainFallback printPageCountForSettings:settings];
+    return [self htmlPageCountForSettings:settings outScale:NULL outPage1H:NULL outPageNH:NULL];
+}
+
+- (void)drawEnvelopeAndRunningHeaderPage:(NSUInteger)oneBasedPage
+                              totalPages:(NSUInteger)totalPages
+                                  inRect:(NSRect)printable
+                              monochrome:(BOOL)mono
+                              outBodyTop:(CGFloat *)outBodyTop {
+    NSColor *ink = mono ? [NSColor colorWithCalibratedWhite:0.12 alpha:1.0]
+                        : [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+    NSColor *muted = mono ? [NSColor colorWithCalibratedWhite:0.38 alpha:1.0]
+                          : [NSColor colorWithCalibratedRed:0.35 green:0.40 blue:0.49 alpha:1.0];
+    NSColor *rule = [NSColor colorWithCalibratedWhite:0.84 alpha:1.0];
+
+    CGFloat y = NSMinY(printable);
+    NSDictionary *runAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(9.0, NO), NSFontAttributeName, muted, NSForegroundColorAttributeName, nil];
+    NSString *pageStr = [NSString stringWithFormat:@"Page %lu of %lu",
+                         (unsigned long)oneBasedPage, (unsigned long)totalPages];
+    NSSize ps = [pageStr sizeWithAttributes:runAttrs];
+    [pageStr drawAtPoint:NSMakePoint(NSMaxX(printable) - ps.width, y) withAttributes:runAttrs];
+    NSString *headLeft = LMFit([self printJobTitle], MAX(40.0, NSWidth(printable) - ps.width - 12.0), runAttrs);
+    [headLeft drawAtPoint:NSMakePoint(NSMinX(printable), y) withAttributes:runAttrs];
+    y += 16.0;
+    [rule setFill];
+    NSRectFill(NSMakeRect(NSMinX(printable), y, NSWidth(printable), 0.5));
+    y += 6.0;
+
+    if (oneBasedPage == 1) {
+        NSDictionary *subjAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(15.0, YES), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+        NSString *subjFit = LMFit([self printJobTitle], NSWidth(printable), subjAttrs);
+        [subjFit drawAtPoint:NSMakePoint(NSMinX(printable), y) withAttributes:subjAttrs];
+        y += 22.0;
+
+        NSDictionary *kAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(10.0, YES), NSFontAttributeName, muted, NSForegroundColorAttributeName, nil];
+        NSDictionary *vAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(10.0, NO), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+        for (NSArray *pair in metaPairs) {
+            if ([pair count] < 2 || ![[pair objectAtIndex:1] length]) continue;
+            NSString *kStr = [NSString stringWithFormat:@"%@: ", [pair objectAtIndex:0]];
+            NSSize ks = [kStr sizeWithAttributes:kAttrs];
+            [kStr drawAtPoint:NSMakePoint(NSMinX(printable), y) withAttributes:kAttrs];
+            NSString *vFit = LMFit([pair objectAtIndex:1], MAX(40.0, NSWidth(printable) - ks.width), vAttrs);
+            [vFit drawAtPoint:NSMakePoint(NSMinX(printable) + ks.width, y) withAttributes:vAttrs];
+            y += 15.0;
+        }
+        y += 5.0;
+        [rule setFill];
+        NSRectFill(NSMakeRect(NSMinX(printable), y, NSWidth(printable), 0.75));
+        y += 8.0;
+    }
+    if (outBodyTop) *outBodyTop = y;
+}
+
+- (void)drawPrintPage:(NSUInteger)oneBasedPage inRect:(NSRect)paperRect settings:(LMPrintSettings *)settings {
+    if ([settings appOptionIndex] == 1 || ![self ensureLoaded]) {
+        [plainFallback drawPrintPage:oneBasedPage inRect:paperRect settings:settings];
+        return;
+    }
+    CGFloat fitScale = 1.0, p1H = 0, pNH = 0;
+    NSUInteger totalPages = [self htmlPageCountForSettings:settings outScale:&fitScale outPage1H:&p1H outPageNH:&pNH];
+    if (oneBasedPage < 1 || oneBasedPage > totalPages) return;
+
+    NSRect printable = NSInsetRect(paperRect, 36.0, 36.0);
+    CGFloat bodyTop = NSMinY(printable);
+    BOOL mono = [settings monochrome];
+    [self drawEnvelopeAndRunningHeaderPage:oneBasedPage
+                                totalPages:totalPages
+                                    inRect:printable
+                                monochrome:mono
+                                outBodyTop:&bodyTop];
+
+    CGFloat sliceY = (oneBasedPage == 1) ? 0.0 : (p1H + (CGFloat)(oneBasedPage - 2) * pNH);
+    CGFloat sliceH = MIN((oneBasedPage == 1) ? p1H : pNH, MAX(0.0, htmlSize.height * fitScale - sliceY));
+    CGFloat sliceW = MIN(NSWidth(printable), htmlSize.width * fitScale);
+    if (sliceH <= 1.0 || sliceW <= 1.0) return;
+
+    CGFloat density = 2.5;
+    int pxW = (int)MAX(1, llround(sliceW * density));
+    int pxH = (int)MAX(1, llround(sliceH * density));
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, pxW, pxH);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return;
+    }
+    cairo_t *cr = cairo_create(surf);
+    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+    cairo_paint(cr);
+    cairo_scale(cr, density, density);
+    cairo_translate(cr, 0.0, -sliceY);
+    cairo_scale(cr, fitScale, fitScale);
+    poppler_page_render_for_printing((PopplerPage *)popplerPage, cr);
+    BOOL ok = (cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+    cairo_destroy(cr);
+    cairo_surface_flush(surf);
+
+    if (ok && cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+        NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:pxW pixelsHigh:pxH bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO
+            isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:3 * pxW bitsPerPixel:24] autorelease];
+        unsigned char *dst = [rep bitmapData];
+        const unsigned char *src = cairo_image_surface_get_data(surf);
+        int stride = cairo_image_surface_get_stride(surf);
+        if (dst && src) {
+            for (int j = 0; j < pxH; j++) {
+                const uint32_t *row = (const uint32_t *)(src + j * stride);
+                for (int x = 0; x < pxW; x++) {
+                    unsigned char r = (row[x] >> 16) & 0xff;
+                    unsigned char g = (row[x] >> 8) & 0xff;
+                    unsigned char b = row[x] & 0xff;
+                    if (mono) {
+                        unsigned char lum = (unsigned char)((2126u * r + 7152u * g + 722u * b + 5000u) / 10000u);
+                        r = g = b = lum;
+                    }
+                    *dst++ = r;
+                    *dst++ = g;
+                    *dst++ = b;
+                }
+            }
+            NSImage *img = [[[NSImage alloc] initWithSize:NSMakeSize(sliceW, sliceH)] autorelease];
+            [rep setSize:NSMakeSize(sliceW, sliceH)];
+            [img addRepresentation:rep];
+            [img drawInRect:NSMakeRect(NSMinX(printable), bodyTop, sliceW, sliceH)
+                   fromRect:NSZeroRect
+                  operation:NSCompositeCopy
+                   fraction:1.0
+             respectFlipped:YES
+                      hints:nil];
+        }
+    }
+    cairo_surface_destroy(surf);
+}
 @end
 
 @implementation LMMailController
@@ -2833,6 +3186,11 @@ static NSString *LMResolveSeedDirectory(void) {
 }
 
 - (void)windowDidResize:(NSNotification *)n { [self layoutAll]; }
+
+- (BOOL)windowShouldClose:(id)sender {
+    if (sender == window && [LMPrintSheet cancelActiveIn:window]) return NO;
+    return YES;
+}
 
 - (void)windowWillClose:(NSNotification *)n {
     if ([n object] != window) return;
@@ -4438,7 +4796,69 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [self showBanner:@"Sent is unavailable. Check the original account with your provider." kind:1];
 }
 
+- (void)printSelectedMessage:(id)sender {
+    (void)sender;
+    if (phase != LMPhaseReady || !selectedRow || bodyLoading || ![linkSheet isHidden] || [LMPrintSheet activeIn:window]) return;
+    if (![readingPanel isHidden]) [self readingSettings:nil];
+
+    NSString *subj = LMailCollapse(LMailString([selectedRow objectForKey:@"title"]));
+    if (![subj length]) subj = @"(No subject)";
+    BOOL sentLike = [[self sourceKind] isEqualToString:@"sent"] || [self isDraftView];
+    NSString *senderText = LMailString([selectedRow objectForKey:@"subtitle"]);
+    NSString *addrText = LMailString([selectedRow objectForKey:@"address"]);
+    NSString *who = ([senderText length] && [addrText length] && ![senderText isEqualToString:addrText])
+        ? [NSString stringWithFormat:@"%@ <%@>", senderText, addrText]
+        : ([senderText length] ? senderText : addrText);
+
+    NSMutableArray *meta = [NSMutableArray array];
+    if ([who length]) {
+        [meta addObject:[NSArray arrayWithObjects:(sentLike ? @"To" : @"From"), who, nil]];
+    }
+    NSString *toVal = LMailString([selectedRow objectForKey:@"to"]);
+    if (!sentLike && [toVal length]) [meta addObject:[NSArray arrayWithObjects:@"To", toVal, nil]];
+    NSString *ccVal = LMailString([selectedRow objectForKey:@"cc"]);
+    if ([ccVal length]) [meta addObject:[NSArray arrayWithObjects:@"Cc", ccVal, nil]];
+    NSString *dateVal = LMailString([selectedRow objectForKey:@"date"]);
+    if ([dateVal length]) [meta addObject:[NSArray arrayWithObjects:@"Date", dateVal, nil]];
+    NSArray *atts = [selectedRow objectForKey:@"attachments"];
+    if ([atts isKindOfClass:[NSArray class]] && [atts count]) {
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSDictionary *att in atts) {
+            NSString *n = LMailString([att objectForKey:@"name"]);
+            if ([n length]) [names addObject:n];
+        }
+        if ([names count]) [meta addObject:[NSArray arrayWithObjects:@"Attachments", [names componentsJoinedByString:@", "], nil]];
+    }
+
+    NSString *plainBody = LMailString([selectedRow objectForKey:@"detail"]);
+    if (![plainBody length] && [bodyScroll documentView] == documentView) {
+        plainBody = [documentView string] ?: @"";
+    }
+    NSAttributedString *attrMsg = LMMailBuildPrintableAttributedMessage(subj, meta, plainBody);
+    LMTextPrintSource *textSrc = [LMTextPrintSource sourceWithTitle:subj
+                                                     attributedText:attrMsg
+                                                           subtitle:[self sourceTitle]];
+
+    id<LMPrintSource> finalSource = textSrc;
+    NSData *htmlPDF = ([bodyScroll documentView] == documentView) ? [documentView loadedPDFData] : nil;
+    if ([htmlPDF length] > 0) {
+        LMMailHTMLPrintSource *htmlSrc = [[[LMMailHTMLPrintSource alloc] init] autorelease];
+        htmlSrc->jobTitle = [subj copy];
+        htmlSrc->metaPairs = [meta copy];
+        htmlSrc->htmlPDFData = [htmlPDF copy];
+        htmlSrc->plainFallback = [textSrc retain];
+        finalSource = htmlSrc;
+    }
+
+    LMPrintSheet *ps = [LMPrintSheet presentIn:window header:LMHeaderHeight() source:finalSource delegate:nil];
+    if (ps) [ps setTextScale:MailScale() touch:NO rightToLeft:MailRTL(surface)];
+}
+
 - (BOOL)prepareQuit {
+    if ([LMPrintSheet activeIn:window]) {
+        [self showMail:nil];
+        return NO;
+    }
     if ([[[LMLifetime shared] activities] count]) {
         [self showMail:nil];
         [self showBanner:@"Wait for attachments to finish saving before quitting." kind:0];
@@ -4576,9 +4996,23 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 // ---- Keyboard and menus -------------------------------------------------------
 
 - (BOOL)handlePanelKey:(NSEvent *)event {
+    LMPrintSheet *ps = [LMPrintSheet activeIn:window];
+    if (ps) {
+        NSString *k = [[event charactersIgnoringModifiers] lowercaseString];
+        if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && [k isEqual:@"w"]) {
+            [ps cancel:nil];
+            return YES;
+        }
+        return [ps performKeyEquivalent:event];
+    }
     if (![linkSheet isHidden]) { [linkSheet handleKey:event]; return YES; }
     if ([readingPanel isHidden]) {
         NSString *chars = [event charactersIgnoringModifiers];
+        if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) &&
+            !([event modifierFlags] & NSShiftKeyMask) && [[chars lowercaseString] isEqual:@"p"]) {
+            [self printSelectedMessage:nil];
+            return YES;
+        }
         if ([chars isEqual:@"\033"] && [searchField currentEditor]) { [self clearSearch:nil]; return YES; }
         if ([chars isEqual:@"\033"] && page == LMPageMailboxes) { [self showMessages:nil]; return YES; }
         if ([chars isEqual:@"\033"] && [window firstResponder] == [bodyScroll documentView]) { [self showMessages:nil]; return YES; }
@@ -4604,6 +5038,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)handleKey:(NSEvent *)event {
+    if ([LMPrintSheet activeIn:window]) return NO;
     NSString *chars = [event charactersIgnoringModifiers];
     NSUInteger mods = [event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask | NSAlternateKeyMask);
     id first = [window firstResponder];
@@ -4633,10 +5068,12 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (![linkSheet isHidden]) return NO;
+    if (![linkSheet isHidden] || [LMPrintSheet activeIn:window]) return NO;
     SEL a = [item action];
     BOOL ready = phase == LMPhaseReady;
     BOOL message = ready && selectedRow != nil && ![self isDraftView];
+    if (sel_isEqual(a,@selector(printCurrentMail:)) || sel_isEqual(a,@selector(printSelectedMessage:)))
+        return ready && selectedRow != nil && !bodyLoading;
     if (sel_isEqual(a,@selector(saveAttachments:))) return message && [[selectedRow objectForKey:@"attachments"] count] > 0;
     if (sel_isEqual(a,@selector(undoDiscard:))) return [discarded count] > 0;
     if (sel_isEqual(a,@selector(composeMessage:))) return YES;
@@ -4739,6 +5176,8 @@ static void LMQuitSignal(int sig) {
     [self item:@"Send When Online" in:file action:@selector(sendOnline:) target:nil key:@"\r" mask:cmdShift];
     [self item:@"Get New Mail" in:file action:@selector(refreshMail:) target:controller key:@"N" mask:cmdShift];
     [file addItem:[NSMenuItem separatorItem]];
+    [self item:@"Print…" in:file action:@selector(printCurrentMail:) target:nil key:@"p" mask:cmd];
+    [file addItem:[NSMenuItem separatorItem]];
     [self item:@"Open Local Mail" in:file action:@selector(openLocalMail:) target:controller key:@"" mask:0];
 
     NSMenu *edit = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
@@ -4757,6 +5196,8 @@ static void LMQuitSignal(int sig) {
     NSMenu *msg = [[[NSMenu alloc] initWithTitle:@"Message"] autorelease];
     [[main addItemWithTitle:@"Message" action:NULL keyEquivalent:@""] setSubmenu:msg];
     [self item:@"Save Attachments" in:msg action:@selector(saveAttachments:) target:controller key:@"" mask:0];
+    [self item:@"Print Message…" in:msg action:@selector(printSelectedMessage:) target:controller key:@"" mask:0];
+    [msg addItem:[NSMenuItem separatorItem]];
     [self item:@"Reply" in:msg action:@selector(replyToMessage:) target:controller key:@"r" mask:cmd];
     [self item:@"Reply All" in:msg action:@selector(replyAllToMessage:) target:controller key:@"R" mask:cmdShift];
     [self item:@"Forward" in:msg action:@selector(forwardMessage:) target:controller key:@"F" mask:cmdShift];

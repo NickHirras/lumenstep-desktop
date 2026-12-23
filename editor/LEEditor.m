@@ -6,6 +6,8 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenTabStrip.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 
 // Only this slice enters AppKit's layout system. All document commands use
 // absolute offsets, including undo, search, and transformations across pages.
@@ -87,7 +89,7 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
     return duplicate ? F(@"%@ · %lu",title,(unsigned long)ordinal) : title;
 }
 - (void)moveTab:(LETab *)item to:(NSUInteger)index {
-    if (![tabs containsObject:item] || index >= [tabs count] || [LMReview activeIn:window]) return;
+    if (![tabs containsObject:item] || index >= [tabs count] || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
     [item retain];
     [tabs removeObjectIdenticalTo:item];
     [tabs insertObject:item atIndex:index];
@@ -95,6 +97,44 @@ static NSString *lePathSuffix(NSString *dir, NSUInteger depth) {
     pending = YES;
     [strip arrange];
 }
+- (void)printDocument {
+    if (!tab || comparison || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
+    NSString *raw = [NSString stringWithString:(NSString *)tab->doc->buffer ?: @""];
+    NSString *docTitle = [self titleForTab:tab];
+    LMTextPrintSource *src = nil;
+    NSFont *monoFont = [NSFont userFixedPitchFontOfSize:10.5] ?: LMFont(10.5, NO);
+    if ([self showsMarkdownControls]) {
+        LMPalette paperPal = LMPaletteForAppearance(LMAppearanceDefault());
+        LEMarkdown *md = [[[LEMarkdown alloc] initWithPage:raw zoom:100 palette:paperPal] autorelease];
+        NSAttributedString *formatted = [md display];
+        NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
+        [ps setLineSpacing:2.0];
+        NSDictionary *monoAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            monoFont, NSFontAttributeName,
+            LMRawColor(paperPal.ink), NSForegroundColorAttributeName,
+            ps, NSParagraphStyleAttributeName, nil];
+        NSAttributedString *mono = [[[NSAttributedString alloc] initWithString:raw attributes:monoAttrs] autorelease];
+        src = [LMTextPrintSource sourceWithTitle:docTitle attributedText:formatted subtitle:@"Markdown"];
+        [src setAlternateAttributedText:mono
+                            optionLabel:@"Format"
+                           primaryTitle:@"Formatted Markdown"
+                         alternateTitle:@"Markdown Source"
+                           defaultIndex:(tab->sourceView ? 1 : 0)];
+    } else {
+        src = [LMTextPrintSource sourceWithTitle:docTitle
+                                       plainText:raw
+                                            font:monoFont
+                               lineNumbersOption:YES
+                              defaultLineNumbers:tab->numbers];
+    }
+    CGFloat hdr = LMHeaderClass() ? (LMSizeHeader + ([tabs count] > 1 && ![strip isHidden] && NSMinY([strip frame]) >= LMSizeHeader ? LMSizeHeader : 0)) : 0;
+    LMPrintSheet *sheet = [LMPrintSheet presentIn:window header:hdr source:src delegate:nil];
+    if (sheet) {
+        CGFloat scale = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+        [sheet setTextScale:scale touch:NO rightToLeft:[strip isRTL]];
+    }
+}
+
 - (void)updateChrome {
     if (!tab) return;
     if (LMHeaderClass()) {

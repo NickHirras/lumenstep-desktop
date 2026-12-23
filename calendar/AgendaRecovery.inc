@@ -539,7 +539,7 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
 }
 
 - (BOOL)prepareSessionExit {
-    if ([self window] && [LMReview activeIn:[self window]]) return NO;
+    if ([self window] && ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]])) return NO;
     for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
         if ([ed isSaving] || ([ed window] && [LMReview activeIn:[ed window]])) return NO;
     }
@@ -547,7 +547,7 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
 }
 
 - (BOOL)validateSessionExit {
-    if ([self window] && [LMReview activeIn:[self window]]) return NO;
+    if ([self window] && ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]])) return NO;
     for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
         if ([ed isSaving] || ([ed window] && [LMReview activeIn:[ed window]])) return NO;
     }
@@ -561,7 +561,7 @@ static NSComparisonResult compareDraftRecords(NSDictionary *a, NSDictionary *b, 
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if (discardRecoveryOnQuit) return NSTerminateNow;
-    if ([self window] && [LMReview activeIn:[self window]]) return NSTerminateCancel;
+    if ([self window] && ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]])) return NSTerminateCancel;
     for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) {
         if ([ed isSaving] || ([ed window] && [LMReview activeIn:[ed window]])) return NSTerminateCancel;
     }

@@ -37,9 +37,9 @@
 @implementation LEWindow
 - (NSMenu *)lumenDocumentMenu {
     LEEditor *editor = [self delegate];
-    if (!editor || !editor->tab || editor->comparison || [LMReview activeIn:self]) return nil;
+    if (!editor || !editor->tab || editor->comparison || [LMReview activeIn:self] || [LMPrintSheet activeIn:self]) return nil;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Document"] autorelease];
-    for (NSString *name in List(@"Save As…", @"Save a Copy…", @"Version History", @"Open Beside")) {
+    for (NSString *name in List(@"Save As…", @"Save a Copy…", @"Print…", @"Version History", @"Open Beside")) {
         id item = [menu addItemWithTitle:name action:@selector(documentAction:) keyEquivalent:@""];
         [item setTarget:self];
         [item setRepresentedObject:editor->tab];
@@ -48,7 +48,7 @@
 }
 - (void)documentAction:(id)sender {
     LEEditor *editor = [self delegate];
-    if (editor && editor->tab == [sender representedObject] && !editor->comparison && ![LMReview activeIn:self])
+    if (editor && editor->tab == [sender representedObject] && !editor->comparison && ![LMReview activeIn:self] && ![LMPrintSheet activeIn:self])
         [editor command:[sender title]];
 }
 - (NSString *)lumenDocumentTitle {
@@ -57,6 +57,13 @@
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     LEEditor *c = [self delegate];
+    LMPrintSheet *printSheet = [LMPrintSheet activeIn:self];
+    if (printSheet) {
+        if ([[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"] &&
+            ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask))) [printSheet cancel:self];
+        else if (![printSheet performKeyEquivalent:event] && !([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask))) return NO;
+        return YES;
+    }
     LMReview *sheet = [LMReview activeIn:self];
     if (sheet) {
         if ([[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"] &&
@@ -103,10 +110,10 @@
             return YES;
         }
         NSArray *keys =
-            List(@"=", @"+", @"-", @"0", @"n", @"t", @"w", @"s", @"f", @"g", @"o", @"[", @"]", @"q");
+            List(@"=", @"+", @"-", @"0", @"n", @"t", @"w", @"s", @"p", @"f", @"g", @"o", @"[", @"]", @"q");
         NSArray *commands =
             List(@"Zoom In", @"Zoom In", @"Zoom Out", @"Reset Zoom", @"New Tab", @"New Tab", @"Close Tab",
-                 @"Save", @"Find…", @"Go to Line…", @"Open…", @"Previous Tab", @"Next Tab", @"Quit Editor");
+                 @"Save", @"Print…", @"Find…", @"Go to Line…", @"Open…", @"Previous Tab", @"Next Tab", @"Quit Editor");
         NSUInteger index = [keys indexOfObject:s];
         if (index != NSNotFound) {
             [c command:[commands objectAtIndex:index]];
@@ -155,7 +162,7 @@
     if ([event type] == NSKeyDown) {
         LEEditor *editor = [self delegate];
         if (editor && [[event charactersIgnoringModifiers] isEqual:@"\033"] && [editor->strip cancelTabDrag]) return;
-        if ((editor && editor->comparison) || [LMReview activeIn:self] || ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) ||
+        if ((editor && editor->comparison) || [LMReview activeIn:self] || [LMPrintSheet activeIn:self] || ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) ||
             [[event charactersIgnoringModifiers] isEqual:@"\033"]) {
             if ([self performKeyEquivalent:event]) return;
         } else if ([editor navigateBars:event]) return;

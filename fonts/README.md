@@ -19,7 +19,7 @@ Click a star, press Space on a family row or use **Ctrl+D** to toggle a favorite
 | Ctrl+3 | **Glyphs** shows a Latin and punctuation sample. Click a cell or use arrows, Home and End. The inspector gives the character and Unicode value. A cross marks missing coverage. Ctrl+C copies a supported character. |
 | Ctrl+4 | **Info** shows the face, source file, version, Unicode coverage, language tags and available designer, manufacturer, copyright and license records. Coverage counts encoded Unicode characters. |
 
-Fontconfig supplies the catalog, face indexes and coverage. AppKit renders the samples and may substitute a fallback when a face or script is unavailable. The Font menu also copies the full name or the sample text. The view controls use LumenKit's selection mark and respect reduced motion. Feedback stays in the footer.
+Fontconfig supplies the catalog, face indexes and coverage. AppKit renders the samples and may substitute a fallback when a face or script is unavailable. The Font menu also copies the full name or the sample text, or opens **Print Specimen…** (`Ctrl+P`) to print a vector character set, optical waterfall and optional font metadata sheet. The view controls use LumenKit's selection mark and respect reduced motion. Feedback stays in the footer.
 
 ## Install and recover
 

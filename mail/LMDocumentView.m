@@ -25,6 +25,7 @@ enum { TileHeight = 384 };
 }
 
 - (void)setController:(id)c { controller = c; }
+- (NSData *)loadedPDFData { return pdfData; }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -39,6 +40,7 @@ enum { TileHeight = 384 };
     [self resetSelection];
     tracking = dragging = NO;
     [text release]; text = nil;
+    [pdfData release]; pdfData = nil;
     focusedLink = NSNotFound;
     [links release]; links = nil;
     [tiles removeAllObjects];
@@ -77,6 +79,7 @@ enum { TileHeight = 384 };
         return NO;
     }
     [self discardPage];
+    pdfData = [data copy];
     document = next;
     page = first;
     paper = NSMakeSize(w, h);

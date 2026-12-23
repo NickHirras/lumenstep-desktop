@@ -150,6 +150,7 @@
     [self updateStatus];
 }
 - (BOOL)windowShouldClose:(id)sender {
+    if ([LMPrintSheet cancelActiveIn:window]) return NO;
     LMReview *review = [LMReview activeIn:window];
     if (review) { [review cancel:nil]; return NO; }
     if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];

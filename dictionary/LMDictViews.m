@@ -7,6 +7,8 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "../kit/LumenChoice.h"
 #import "../kit/LumenClipboard.h"
 #import <GNUstepGUI/GSTheme.h>
@@ -48,6 +50,13 @@ static NSString *headword(id item) {
 // Preserve shifted shortcuts before GNUstep matches a lowercase menu key.
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
+        if ([LMPrintSheet activeIn:self]) {
+            if ([[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) {
+                [LMPrintSheet cancelActiveIn:self];
+                return YES;
+            }
+            return [[LMPrintSheet activeIn:self] performKeyEquivalent:event];
+        }
         if ([LMReview activeIn:self]) {
             if ([[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) [self performClose:nil];
             return YES;
@@ -122,6 +131,8 @@ static NSString *headword(id item) {
     [[menu addItemWithTitle:@"Copy Headword" action:@selector(copyHeadword:) keyEquivalent:@"C"] setTarget:owner];
     [[menu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"] setTarget:self];
     [[menu addItemWithTitle:@"Cross-references" action:@selector(selectLinksTab:) keyEquivalent:@"4"] setTarget:owner];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Print Definition…" action:@selector(printDefinition:) keyEquivalent:@"p"] setTarget:owner];
     return menu;
 }
 - (NSString *)accessibilityHelp { return @"Ctrl+4 lists cross-references. Press Return on a word to open it."; }
@@ -830,6 +841,7 @@ static NSString *headword(id item) {
 }
 - (BOOL)prepareToQuit {
     if (closing || discard) return YES;
+    if ([LMPrintSheet cancelActiveIn:window]) return NO;
     if ([LMReview cancelActiveIn:window]) return NO;
     if (word) [self retrySave:self];
     if (![history saveFailed]) return YES;
@@ -1004,6 +1016,51 @@ static NSString *headword(id item) {
         LMCopyPlainText(word,copyButton,[copyButton bounds]);
     }
 }
+- (void)printDefinition:(id)sender {
+    (void)sender;
+    if (![definitions count] || ![word length] || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
+    NSAttributedString *formatted = [LMDictFormatter formatDefinitions:definitions
+                                                               forWord:word
+                                                          baseFontSize:11.5
+                                                     usingFallbackOnly:[store usingFallbackOnly]];
+    NSMutableAttributedString *paperDoc = [[formatted mutableCopy] autorelease];
+    NSColor *paperInk = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+    NSColor *paperLink = [NSColor colorWithCalibratedRed:0.14 green:0.36 blue:0.78 alpha:1.0];
+    NSUInteger len = [paperDoc length];
+    NSRange run;
+    for (NSUInteger i = 0; i < len; i = NSMaxRange(run)) {
+        [paperDoc removeAttribute:NSBackgroundColorAttributeName range:NSMakeRange(i, 1)];
+        id link = [paperDoc attribute:NSLinkAttributeName atIndex:i effectiveRange:&run];
+        if (link) {
+            [paperDoc removeAttribute:NSLinkAttributeName range:run];
+            [paperDoc addAttribute:NSForegroundColorAttributeName value:paperLink range:run];
+        } else {
+            NSColor *fg = [paperDoc attribute:NSForegroundColorAttributeName atIndex:i effectiveRange:&run];
+            NSColor *rgb = [fg colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+            if (!rgb || ([rgb redComponent] * 0.2126 + [rgb greenComponent] * 0.7152 + [rgb blueComponent] * 0.0722) > 0.62) {
+                [paperDoc addAttribute:NSForegroundColorAttributeName value:paperInk range:run];
+            }
+        }
+    }
+    NSString *plain = [LMDictFormatter plainTextForDefinitions:definitions word:word] ?: @"";
+    NSAttributedString *plainDoc = [[[NSAttributedString alloc] initWithString:plain
+        attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(11.0, NO), NSFontAttributeName, paperInk, NSForegroundColorAttributeName, nil]] autorelease];
+
+    LMTextPrintSource *src = [LMTextPrintSource sourceWithTitle:word
+                                                 attributedText:paperDoc
+                                                       subtitle:@"Dictionary"];
+    [src setAlternateAttributedText:plainDoc
+                        optionLabel:@"Format"
+                       primaryTitle:@"Formatted Entry"
+                     alternateTitle:@"Plain Text"
+                       defaultIndex:0];
+    LMPrintSheet *ps = [LMPrintSheet presentIn:window
+                                        header:(LMHeaderClass() ? LMSizeHeader : 0)
+                                        source:src
+                                      delegate:nil];
+    if (ps) [ps setTextScale:scale touch:NO rightToLeft:LMViewIsRTL(surface)];
+}
 - (void)zoomTo:(CGFloat)steps at:(NSPoint)point {
     CGFloat next = MIN(4,MAX(.5,steps ? LMZoomBySteps(zoom,steps) : 1));
     if (zoom == next || !word) return;
@@ -1054,6 +1111,8 @@ static NSString *headword(id item) {
 - (void)selectFavoritesTab:(id)sender { [self selectTab:Favorites]; [window makeFirstResponder:list]; }
 - (void)selectLinksTab:(id)sender { [self selectTab:Links]; [window makeFirstResponder:list]; }
 - (BOOL)handleKey:(NSEvent *)event {
+    LMPrintSheet *printSheet = [LMPrintSheet activeIn:window];
+    if (printSheet) return [printSheet performKeyEquivalent:event];
     LMReview *review = [LMReview activeIn:window];
     if (review) return [review performKeyEquivalent:event];
     NSString *s = [event charactersIgnoringModifiers];
@@ -1067,6 +1126,10 @@ static NSString *headword(id item) {
         return NO;
     }
     if ([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) {
+        if ([[s lowercaseString] isEqual:@"p"] && !([event modifierFlags] & NSShiftKeyMask)) {
+            [self printDefinition:self];
+            return YES;
+        }
         if ([[s lowercaseString] isEqual:@"c"]) {
             if ([event modifierFlags] & NSShiftKeyMask) [self copyHeadword:self];
             else [self copyDefinition:self];
@@ -1140,7 +1203,8 @@ static NSString *headword(id item) {
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL act = [item action];
-    if ([LMReview activeIn:window]) return NO;
+    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
+    if (sel_isEqual(act,@selector(printDefinition:))) return [definitions count] > 0;
     if (sel_isEqual(act,@selector(retrySave:))) return [history saveFailed];
     if (sel_isEqual(act,@selector(clearHistory:))) return [[history recentWords] count] > 0;
     if (sel_isEqual(act,@selector(copyHeadword:))) return [definitions count] > 0;

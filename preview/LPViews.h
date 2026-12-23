@@ -15,6 +15,7 @@
 #import "../kit/LumenProgress.h"
 #import "../kit/LumenLifetime.h"
 #import "../kit/LumenCheckpoint.h"
+#import "../kit/LumenPrint.h"
 
 @class LPWindowController, LPPreviewTab, LPTabStripView;
 @class LPSurfaceView;
@@ -381,6 +382,7 @@ typedef enum {
 - (void)saveAsPDFAction:(id)sender;
 - (void)exportDocumentPanel:(id)sender;
 - (void)exportCurrentPagePNG:(id)sender;
+- (void)printDocumentAction:(id)sender;
 - (void)toggleSidebar:(id)sender;
 - (void)toggleInspector:(id)sender;
 - (void)toggleMarkupBar:(id)sender;

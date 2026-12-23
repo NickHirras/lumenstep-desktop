@@ -709,7 +709,7 @@
 
 - (BOOL)isBusyForExternalOpen
 {
-    return ([LMReview activeIn:[self window]] != nil) || (renamingPath != nil);
+    return ([LMReview activeIn:[self window]] != nil) || ([LMPrintSheet activeIn:[self window]] != nil) || (renamingPath != nil);
 }
 
 - (void)ensureInspectorVisible:(BOOL)animated

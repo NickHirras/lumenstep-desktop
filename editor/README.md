@@ -22,7 +22,7 @@ Right-click inside a selection to keep it and open editing commands. A right-cli
 | Move tab left or right | Ctrl+Shift+Page Up or Ctrl+Shift+Page Down |
 | Change region, then move between controls | F6 or Shift+F6, then Tab or Shift+Tab |
 | Close window and resume later, quit | Ctrl+Shift+W, Ctrl+Q |
-| Save, Save As | Ctrl+S, Ctrl+Shift+S |
+| Save, Save As, Print | Ctrl+S, Ctrl+Shift+S, Ctrl+P |
 | Undo, redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
 | Find, replace, go to line | Ctrl+F, Ctrl+H, Ctrl+G |
 | Zoom in, out, reset | Ctrl+= or Ctrl++, Ctrl+-, Ctrl+0 |

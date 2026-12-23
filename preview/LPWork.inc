@@ -187,6 +187,7 @@
 
 - (BOOL)requestCloseAll:(BOOL)all {
     if (operation) { [window makeKeyAndOrderFront:nil]; return NO; }
+    if ([LMPrintSheet cancelActiveIn:window]) return NO;
     if ([LMReview cancelActiveIn:window]) return NO;
     NSMutableArray *names = [NSMutableArray array];
     for (LPPreviewTab *tab in tabs) {
@@ -214,6 +215,7 @@
 }
 
 - (BOOL)windowShouldClose:(id)sender {
+    if ([LMPrintSheet cancelActiveIn:window]) return NO;
     if ([LMReview cancelActiveIn:window]) return NO;
     if (operation) { [window makeKeyAndOrderFront:nil]; return NO; }
     if (discardRecovery) return YES;
@@ -228,7 +230,7 @@
 - (BOOL)canLeave {
     if (discardRecovery || windowClosed) return YES;
     if (operation) { [window makeKeyAndOrderFront:nil]; return NO; }
-    if ([LMReview activeIn:window]) { [window makeKeyAndOrderFront:nil]; return NO; }
+    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) { [window makeKeyAndOrderFront:nil]; return NO; }
     NSString *error = nil;
     if (![self flushWorkspace:&error]) {
         [self presentCheckpointFailure:error terminating:YES];
@@ -239,7 +241,7 @@
 
 - (BOOL)lumenPrepareSessionExit {
     if (windowClosed) return YES;
-    if (operation || [LMReview activeIn:window]) return NO;
+    if (operation || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     NSString *error = nil;
     if (![self flushWorkspace:&error]) {
         if ([error length]) [self setStatusBanner:error isError:YES];

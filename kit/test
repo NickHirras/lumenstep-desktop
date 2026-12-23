@@ -11,7 +11,7 @@ compile() {
     # shellcheck disable=SC2046
     gcc $(gnustep-config --objc-flags) -std=gnu11 -Werror -I"$stage" "$@" $(gnustep-config --gui-libs)
 }
-unit_tests=(date people selection preferences row-list table-columns progress chart versions transport comparison segments tab-sidebar tab-strip bar-group typography lifetime-activities form-sheet archive)
+unit_tests=(date people selection preferences row-list table-columns progress chart versions transport comparison segments tab-sidebar tab-strip bar-group typography lifetime-activities form-sheet archive print)
 compile_workers=${LUMEN_JOBS:-4}
 compile_logs=$(mktemp -d)
 declare -a compile_pids=()

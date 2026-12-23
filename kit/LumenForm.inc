@@ -588,6 +588,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector {
     NSView *root = [owner contentView];
     if (!root || [self activeIn:owner]) return nil;
+    Class printCls = NSClassFromString(@"LMPrintSheet");
+    if (printCls && [printCls respondsToSelector:@selector(activeIn:)] && [printCls performSelector:@selector(activeIn:) withObject:owner])
+        return nil;
     NSRect frame = [root bounds];
     inset = MAX(0, MIN(inset, NSHeight(frame)));
     if ([root isFlipped]) frame.origin.y += inset;

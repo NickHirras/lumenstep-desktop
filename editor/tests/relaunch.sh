@@ -172,3 +172,42 @@ timeout 10 tail --pid="$pid" -f /dev/null
 wait "$pid"
 pid=
 echo 'Editor cross-page navigation, find, selection and replacement passed'
+
+# Exercise Ctrl+P Print sheet: Escape cancels without spooling; Return queues vector PDF.
+spool="$tmp/spool"
+mkdir -p "$spool"
+cat >"$tmp/fixture.json" <<EOF
+{
+  "spoolDir": "$spool",
+  "default": "Office_Laser",
+  "printers": [
+    {"id": "Office_Laser", "name": "Office LaserJet", "status": "Ready", "detail": "2nd Floor", "default": true, "duplex": true, "color": true}
+  ]
+}
+EOF
+cat >"$tmp/printable.md" <<'EOF'
+# Quarterly Field Report
+
+Printing from **Editor** captures an immutable revision on crisp paper.
+EOF
+export LUMEN_PRINT_FIXTURE="$tmp/fixture.json" LUMEN_REDUCED_MOTION=YES
+start_editor "$tmp/printable.md"
+sleep .3
+xdotool key ctrl+p
+sleep .25
+xdotool key Escape
+sleep .2
+[[ ! -e "$spool/job-41.pdf" ]]
+xdotool key ctrl+p
+sleep .25
+xdotool key Return
+wait_for test -s "$spool/job-41.json"
+[[ -s "$spool/job-41.pdf" && $(head -c 5 "$spool/job-41.pdf") == '%PDF-' ]]
+grep -Fq 'Office_Laser' "$spool/job-41.json"
+unset LUMEN_PRINT_FIXTURE LUMEN_REDUCED_MOTION
+sleep .15
+xdotool key ctrl+q
+timeout 10 tail --pid="$pid" -f /dev/null
+wait "$pid"
+pid=
+echo 'Editor Ctrl+P Print sheet cancel and vector PDF spooling passed'

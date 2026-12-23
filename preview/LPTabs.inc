@@ -5,7 +5,7 @@
 - (LPPreviewTab *)activePreviewTab { return activeTab; }
 - (LMTabScrollView *)tabScrollView { return tabStrip ? tabStrip->tabScroll : nil; }
 - (LMTabOverflowButton *)allTabsButton { return tabStrip ? tabStrip->allTabsButton : nil; }
-- (BOOL)isBusyForTabs { return operation != nil || [LMReview activeIn:window] != nil; }
+- (BOOL)isBusyForTabs { return operation != nil || [LMReview activeIn:window] != nil || [LMPrintSheet activeIn:window] != nil; }
 
 - (NSString *)titleForTab:(LPPreviewTab *)item {
     NSString *title = [item->doc fileName] ?: @"Untitled";

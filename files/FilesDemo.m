@@ -16,6 +16,8 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenChoice.h"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "FilesTypes.inc"
 #include <sys/inotify.h>
 #include <sys/socket.h>
@@ -3574,6 +3576,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)closeTab:(id)sender
 {
+    if ([LMPrintSheet cancelActiveIn:[self window]]) return;
     if ([tabs count] > 1) {
         [self closeTabAtIndex:activeTabIndex];
     } else {
@@ -5314,6 +5317,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             if (!(inArchive && !singleDir)) {
                 [self addContextItemTo:entries title:@"Quick Look" shortcut:@"Space" action:@selector(toggleQuickLook:) enabled:YES checked:NO destructive:NO];
             }
+            if (!inArchive && lead && ![lead isDirectory] && ![lead isLink] && !driveRoot([lead path]) &&
+                (isImageExtension(extension(lead)) || isTextExtension(extension(lead)))) {
+                [self addContextItemTo:entries title:@"Print…" shortcut:@"Ctrl+P" action:@selector(printSelected:) enabled:YES checked:NO destructive:NO];
+            }
             [self addContextSeparatorTo:entries];
         }
 
@@ -5818,7 +5825,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
 - (BOOL)lumenCanScrollMomentumAtPoint:(NSPoint)windowPoint
 {
-    if ([LMReview activeIn:[self window]]) return NO;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
     NSPoint location = [self convertPoint:windowPoint fromView:nil];
     if ([self pointInSidebar:location]) return [self sidebarScrollLimit] > 0;
     FilesTab *tab = [self activeTab];
@@ -7055,10 +7062,113 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     }
 }
 
+static BOOL filesIsPrintableNode(FSNode *node)
+{
+    if (!node || [node isDirectory] || [node isLink] || driveRoot([node path]) || LMArchiveIsVirtualPath([node path])) return NO;
+    NSString *ext = extension(node);
+    return isImageExtension(ext) || isTextExtension(ext);
+}
+
+static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input)
+{
+    if (![input length]) return input;
+    NSMutableAttributedString *out = [[input mutableCopy] autorelease];
+    NSColor *paperInk = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+    NSUInteger len = [out length];
+    NSRange run;
+    for (NSUInteger i = 0; i < len; i = NSMaxRange(run)) {
+        NSColor *fg = [out attribute:NSForegroundColorAttributeName atIndex:i effectiveRange:&run];
+        if (fg) {
+            NSColor *rgb = [fg colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+            if (rgb && ([rgb redComponent] * 0.2126 + [rgb greenComponent] * 0.7152 + [rgb blueComponent] * 0.0722) > 0.65) {
+                [out addAttribute:NSForegroundColorAttributeName value:paperInk range:run];
+            }
+        } else {
+            [out addAttribute:NSForegroundColorAttributeName value:paperInk range:run];
+        }
+    }
+    return out;
+}
+
+- (void)printSelected:(id)sender
+{
+    (void)sender;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return;
+    NSArray *sel = [self selectedNodes];
+    if ([sel count] != 1) return;
+    FSNode *node = [sel objectAtIndex:0];
+    if (!filesIsPrintableNode(node) || !isInsideRoot([node path])) return;
+    if ([node fileSize] > 16ULL * 1024ULL * 1024ULL) {
+        [self showStatus:@"File is too large to print directly from Files. Open it in its application."];
+        return;
+    }
+
+    NSString *path = [node path];
+    NSString *title = displayNodeName(node);
+    NSString *ext = extension(node);
+    id<LMPrintSource> src = nil;
+
+    if (isImageExtension(ext)) {
+        NSImage *img = [[[NSImage alloc] initWithContentsOfFile:path] autorelease];
+        if (!img || [img size].width <= 0 || [img size].height <= 0) {
+            [self showStatus:@"Could not decode image for printing."];
+            return;
+        }
+        src = [LMImagePrintSource sourceWithTitle:title image:img];
+    } else if ([ext isEqualToString:@"rtf"]) {
+        NSData *raw = [NSData dataWithContentsOfFile:path];
+        NSAttributedString *rtf = [raw length]
+            ? [[[NSAttributedString alloc] initWithRTF:raw documentAttributes:NULL] autorelease] : nil;
+        if (!rtf) {
+            [self showStatus:@"Could not read Rich Text document."];
+            return;
+        }
+        src = [LMTextPrintSource sourceWithTitle:title
+                                  attributedText:filesPaperRecolorAttributed(rtf)
+                                        subtitle:@"Rich Text"];
+    } else {
+        NSData *raw = [NSData dataWithContentsOfFile:path];
+        NSString *text = raw ? [[[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding] autorelease] : nil;
+        if (!text && raw) text = [[[NSString alloc] initWithData:raw encoding:NSISOLatin1StringEncoding] autorelease];
+        if (!text) {
+            [self showStatus:@"Could not read text file for printing."];
+            return;
+        }
+        NSFont *mono = [NSFont userFixedPitchFontOfSize:10.5] ?: LMFont(10.5, NO);
+        if (isMarkdownExtension(ext)) {
+            NSAttributedString *md = filesPaperRecolorAttributed(renderMarkdown(text));
+            NSColor *paperInk = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+            NSAttributedString *rawAttr = [[[NSAttributedString alloc] initWithString:text
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    mono, NSFontAttributeName, paperInk, NSForegroundColorAttributeName, nil]] autorelease];
+            LMTextPrintSource *ts = [LMTextPrintSource sourceWithTitle:title attributedText:md subtitle:@"Markdown"];
+            [ts setAlternateAttributedText:rawAttr
+                               optionLabel:@"Format"
+                              primaryTitle:@"Formatted Markdown"
+                            alternateTitle:@"Markdown Source"
+                              defaultIndex:0];
+            src = ts;
+        } else {
+            src = [LMTextPrintSource sourceWithTitle:title
+                                           plainText:text
+                                                font:mono
+                                   lineNumbersOption:isCodeExtension(ext)
+                                  defaultLineNumbers:NO];
+        }
+    }
+
+    if (!src) return;
+    LMPrintSheet *ps = [LMPrintSheet presentIn:[self window] header:[self reviewHeaderHeight] source:src delegate:nil];
+    if (ps) {
+        CGFloat sc = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+        [ps setTextScale:sc touch:NO rightToLeft:LMViewIsRTL(self)];
+    }
+}
+
 - (BOOL)validateMenuItem:(NSMenuItem *)item
 {
     SEL action = [item action];
-    if ([LMReview activeIn:[self window]]) return NO;
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
     if (sel_isEqual(action,@selector(undoFiles:)) || sel_isEqual(action,@selector(redoFiles:))) {
         BOOL redo = sel_isEqual(action,@selector(redoFiles:));
         NSArray *batch = [(redo ? redoBatches : undoBatches) lastObject];
@@ -7140,6 +7250,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         return hasSel && !inTrash && !inArchive && continuityBaseDir() != nil;
     }
     if (sel_isEqual(action, @selector(openSelected:))) return singleSel;
+    if (sel_isEqual(action, @selector(printSelected:))) return singleSel && filesIsPrintableNode([sel objectAtIndex:0]);
     if (sel_isEqual(action, @selector(toggleQuickLook:))) return YES;
     if (sel_isEqual(action, @selector(createNewFolder:))) return !inTrash && writableDir;
     if (sel_isEqual(action, @selector(beginRenameSelected:))) {
@@ -7245,6 +7356,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
             [menu addItemWithTitle:@"New Folder" action:@selector(createNewFolder:) keyEquivalent:@"N"];
             [menu addItemWithTitle:@"Open Selection" action:@selector(openSelected:) keyEquivalent:@"o"];
             [menu addItemWithTitle:@"Quick Look" action:@selector(toggleQuickLook:) keyEquivalent:@"y"];
+            [menu addItemWithTitle:@"Print…" action:@selector(printSelected:) keyEquivalent:@"p"];
             [menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"];
             [menu addItemWithTitle:@"Close Tab" action:@selector(closeTab:) keyEquivalent:@"w"];
             [menu addItem:[NSMenuItem separatorItem]];
@@ -7347,6 +7459,14 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     id firstResp = [[self window] firstResponder];
     BOOL editingText = [firstResp isKindOfClass:[NSTextView class]];
 
+    LMPrintSheet *printSheet = [LMPrintSheet activeIn:[self window]];
+    if (printSheet) {
+        if (primary && !shifted && [[chars lowercaseString] isEqual:@"w"]) {
+            [printSheet cancel:self];
+            return YES;
+        }
+        return [printSheet performKeyEquivalent:event];
+    }
     LMReview *review = [LMReview activeIn:[self window]];
     if (review) return [review performKeyEquivalent:event];
     if ([chars length] == 1 && [chars characterAtIndex:0] == NSF6FunctionKey) {
@@ -7411,6 +7531,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         if ([lower isEqual:@"n"] && shifted) { [self createNewFolder:self]; return YES; }
         if ([lower isEqual:@"t"]) { [self newTab:self]; return YES; }
         if ([lower isEqual:@"w"]) { [self closeTab:self]; return YES; }
+        if (!shifted && [lower isEqual:@"p"]) { [self printSelected:self]; return YES; }
         if ([lower isEqual:@"i"]) { [self toggleInspector:self]; return YES; }
         if ([lower isEqual:@"d"]) {
             if (shifted) [self duplicateSelected:self];
@@ -7765,7 +7886,7 @@ static void parseLaunchOpenArguments(void)
     if ([FilesActivity shared]->registration) return NO;
     if ([[[LMLifetime shared] activities] count]) return NO;
     for (NSWindow *win in [NSApp windows]) {
-        if (([win isVisible] || [win isMiniaturized]) && [LMReview activeIn:win]) return NO;
+        if (([win isVisible] || [win isMiniaturized]) && ([LMReview activeIn:win] || [LMPrintSheet activeIn:win])) return NO;
     }
     return YES;
 }

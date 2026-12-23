@@ -263,6 +263,22 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
          currentPage:(NSUInteger)pageIndex
              quality:(float)quality
                error:(NSError **)outError;
+
+// Print preview & vector PDF spooling on an exportSnapshot
+- (void)drawPrintPage:(NSUInteger)pageIndex
+               inRect:(NSRect)printableRect
+          scaleFactor:(CGFloat)scaleFactor
+       fitToPrintable:(BOOL)fitToPrintable
+   includeAnnotations:(BOOL)includeAnnotations
+           monochrome:(BOOL)monochrome;
+- (NSData *)printPDFDataForPages:(NSArray *)oneBasedPages
+                       paperSize:(NSSize)paperSize
+                   printableRect:(NSRect)printableRect
+                     scaleFactor:(CGFloat)scaleFactor
+                  fitToPrintable:(BOOL)fitToPrintable
+              includeAnnotations:(BOOL)includeAnnotations
+                      monochrome:(BOOL)monochrome
+                           error:(NSString **)outError;
 @end
 
 // Safe atomic file helper exposed for unit testing as well

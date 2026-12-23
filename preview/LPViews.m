@@ -11,6 +11,8 @@
 #import "../kit/LumenViewport.h"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenProgress.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "../kit/LumenLayout.h"
 #import <GNUstepGUI/GSTheme.h>
 #include <math.h>
@@ -2267,14 +2269,91 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 @end
 
+@interface LPPrintSource : NSObject <LMPrintSource> {
+@public
+    LPDocument *snapshot;
+    NSString *jobTitle;
+    NSUInteger initialPage;
+    BOOL hasAnnotations;
+}
+@end
+
+@implementation LPPrintSource
+- (void)dealloc {
+    [snapshot release];
+    [jobTitle release];
+    [super dealloc];
+}
+- (NSString *)printJobTitle {
+    return [jobTitle length] ? jobTitle : ([snapshot fileName] ?: @"Document");
+}
+- (NSUInteger)printPageCountForSettings:(LMPrintSettings *)settings {
+    (void)settings;
+    return MAX((NSUInteger)1, [snapshot pageCount]);
+}
+- (NSUInteger)initialCurrentPage {
+    return MAX((NSUInteger)1, initialPage);
+}
+- (LMPrintScaleMode)defaultScaleMode {
+    return LMPrintScaleFit;
+}
+- (NSString *)appOptionLabel {
+    return hasAnnotations ? @"Options" : nil;
+}
+- (NSArray *)appOptionChoices {
+    return hasAnnotations ? [NSArray arrayWithObject:@"Include annotations"] : nil;
+}
+- (NSInteger)defaultAppOptionIndex {
+    return hasAnnotations ? 1 : 0;
+}
+static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, BOOL *outFit) {
+    LMPrintScaleMode mode = [settings scaleMode];
+    *outFit = (mode == LMPrintScaleFit);
+    *outFactor = (mode == LMPrintScaleCustom) ? ([settings scalePercent] / 100.0) : 1.0;
+}
+- (void)drawPrintPage:(NSUInteger)oneBasedPage inRect:(NSRect)paperRect settings:(LMPrintSettings *)settings {
+    if (!snapshot || oneBasedPage < 1 || oneBasedPage > [snapshot pageCount]) return;
+    NSRect printable = NSInsetRect(paperRect, 24.0, 24.0);
+    CGFloat factor = 1.0;
+    BOOL fit = YES;
+    lpResolvePrintScale(settings, &factor, &fit);
+    BOOL incl = !hasAnnotations || ([settings appOptionIndex] != 0);
+    [snapshot drawPrintPage:(oneBasedPage - 1)
+                     inRect:printable
+                scaleFactor:factor
+             fitToPrintable:fit
+         includeAnnotations:incl
+                 monochrome:[settings monochrome]];
+}
+- (NSData *)printPDFDataForPages:(NSArray *)oneBasedPages
+                        settings:(LMPrintSettings *)settings
+                           error:(NSString **)errorOut {
+    NSSize paperSize = [settings orientedPaperSize];
+    NSRect printable = [settings printableRectWithMargin:24.0];
+    CGFloat factor = 1.0;
+    BOOL fit = YES;
+    lpResolvePrintScale(settings, &factor, &fit);
+    BOOL incl = !hasAnnotations || ([settings appOptionIndex] != 0);
+    return [snapshot printPDFDataForPages:oneBasedPages
+                                paperSize:paperSize
+                            printableRect:printable
+                              scaleFactor:factor
+                           fitToPrintable:fit
+                       includeAnnotations:incl
+                               monochrome:[settings monochrome]
+                                    error:errorOut];
+}
+@end
+
 @interface LPWindow : LMDocumentWindow
 @end
 @implementation LPWindow
 - (NSMenu *)lumenDocumentMenu {
-    if (![[self representedFilename] isAbsolutePath] || [LMReview activeIn:self]) return nil;
+    if (![[self representedFilename] isAbsolutePath] || [LMReview activeIn:self] || [LMPrintSheet activeIn:self]) return nil;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Document"] autorelease];
     [[menu addItemWithTitle:@"Save a Copy…" action:@selector(saveCopyAction:) keyEquivalent:@""] setTarget:[self delegate]];
     [[menu addItemWithTitle:@"Export…" action:@selector(exportDocumentPanel:) keyEquivalent:@""] setTarget:[self delegate]];
+    [[menu addItemWithTitle:@"Print…" action:@selector(printDocumentAction:) keyEquivalent:@""] setTarget:[self delegate]];
     [[menu addItemWithTitle:@"File Information" action:@selector(toggleInspector:) keyEquivalent:@""] setTarget:[self delegate]];
     return menu;
 }
@@ -2447,6 +2526,8 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [self addMenuItem:fileMenu title:@"Save As PDF…" action:@selector(saveAsPDFAction:) key:@"S" target:self];
     [self addMenuItem:fileMenu title:@"Export…" action:@selector(exportDocumentPanel:) key:@"e" target:self];
     [self addMenuItem:fileMenu title:@"Export Current Page as PNG…" action:@selector(exportCurrentPagePNG:) key:@"" target:self];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
+    [self addMenuItem:fileMenu title:@"Print…" action:@selector(printDocumentAction:) key:@"p" target:self];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:fileMenu title:@"Close Tab" action:@selector(closeTab:) key:@"w" target:self];
     [self addMenuItem:fileMenu title:@"Close Window" action:@selector(performClose:) key:@"W" target:window];
@@ -2830,7 +2911,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 }
 
 - (BOOL)openURLs:(NSArray *)urls {
-    if (!window || [LMReview activeIn:window]) return NO;
+    if (!window || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if (![urls count]) {
         [self activateWindow];
         return YES;
@@ -3033,7 +3114,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
 
 - (BOOL)openDocumentAtPath:(NSString *)path {
     if (![path length]) return NO;
-    if ([LMReview activeIn:window]) return NO;
+    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if (operation) {
         if (![pendingOpen containsObject:path]) [pendingOpen addObject:path];
         return YES;
@@ -3137,6 +3218,9 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [savePDF setTarget:self]; [savePDF setEnabled:canExport];
     NSMenuItem *savePNG = [menu addItemWithTitle:@"Export Current Page as PNG…" action:@selector(exportCurrentPagePNG:) keyEquivalent:@""];
     [savePNG setTarget:self]; [savePNG setEnabled:canExport];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *printItem = [menu addItemWithTitle:@"Print…" action:@selector(printDocumentAction:) keyEquivalent:@"p"];
+    [printItem setTarget:self]; [printItem setEnabled:canExport];
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *copyItem = [menu addItemWithTitle:(isPDF ? @"Copy Page Text" : @"Copy Image with Edits")
                                            action:@selector(copyPageTextAction:) keyEquivalent:@"c"];
@@ -3777,7 +3861,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 - (void)redoAction:(id)sender { [self history:YES]; }
 
 - (void)copyPageTextAction:(id)sender {
-    if ([document kind] == LPDocumentKindImage && !operation && ![LMReview activeIn:window]) {
+    if ([document kind] == LPDocumentKindImage && !operation && ![LMReview activeIn:window] && ![LMPrintSheet activeIn:window]) {
         [self startOutput:nil format:LPExportFormatPNG save:NO clipboard:YES];
         return;
     }
@@ -4038,7 +4122,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
 }
 
 - (void)runSavePanelWithDefaultFormat:(LPExportFormat)defaultFmt title:(NSString *)panelTitle save:(BOOL)save {
-    if (!document || operation || [LMReview activeIn:window]) return;
+    if (!document || operation || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
     NSSavePanel *panel = [NSSavePanel savePanel];
     [panel setTitle:panelTitle];
     if ([document isEncrypted]) {
@@ -4113,6 +4197,36 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [self runSavePanelWithDefaultFormat:LPExportFormatPNG title:@"Export Page as PNG" save:NO];
 }
 
+- (void)printDocumentAction:(id)sender {
+    (void)sender;
+    if (!document || operation || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
+    LPPrintSource *src = [[[LPPrintSource alloc] init] autorelease];
+    src->snapshot = [[document exportSnapshot] retain];
+    src->jobTitle = [(activeTab ? [self titleForTab:activeTab] : [document fileName]) copy];
+    src->initialPage = currentPage + 1;
+    src->hasAnnotations = ([document totalAnnotationCount] > 0);
+    CGFloat hdr = LMHeaderClass() ? (LMSizeHeader + tabRowHeight) : 0;
+    LMPrintSheet *ps = [LMPrintSheet presentIn:window header:hdr source:src delegate:nil];
+    if (ps) {
+        CGFloat scale = MAX(1.0, MIN(2.0, [[NSUserDefaults standardUserDefaults] doubleForKey:@"LumenTextScale"]));
+        [ps setTextScale:scale touch:NO rightToLeft:LPRTL(surface)];
+    }
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if ([LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
+    SEL act = [item action];
+    if (sel_isEqual(act, @selector(openDocumentPanel:))) return !operation;
+    if (sel_isEqual(act, @selector(printDocumentAction:)) ||
+        sel_isEqual(act, @selector(saveCopyAction:)) ||
+        sel_isEqual(act, @selector(saveAsPDFAction:)) ||
+        sel_isEqual(act, @selector(exportDocumentPanel:)) ||
+        sel_isEqual(act, @selector(exportCurrentPagePNG:))) {
+        return document != nil && !operation;
+    }
+    return YES;
+}
+
 - (BOOL)handleKey:(NSEvent *)event {
     NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
     if (![key length]) return NO;
@@ -4120,6 +4234,13 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     unichar c = [key characterAtIndex:0];
     BOOL shift = (flags & NSShiftKeyMask)!=0 || c==NSBackTabCharacter;
     BOOL control = (flags & (NSControlKeyMask|NSCommandKeyMask))!=0;
+    LMPrintSheet *printSheet = [LMPrintSheet activeIn:window];
+    if (printSheet) {
+        if (control && c=='w') [printSheet cancel:self];
+        else if (control && c=='q') [NSApp terminate:nil];
+        else if (![printSheet performKeyEquivalent:event] && !control) return NO;
+        return YES;
+    }
     LMReview *sheet = [LMReview activeIn:window];
     if (sheet) {
         if (control && c=='w') [sheet cancel:self];
@@ -4284,6 +4405,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         case 'o': [openBtn acknowledge]; [self openDocumentPanel:nil]; break;
         case 's': if (shift) [self saveAsPDFAction:nil]; else [self saveCopyAction:nil]; break;
         case 'e': [exportBtn acknowledgePress]; [self exportDocumentPanel:nil]; break;
+        case 'p': if (shift) return NO; [self printDocumentAction:nil]; break;
         case 'i': [inspectorBtn acknowledge]; [self toggleInspector:nil]; break;
         case '1': [sidebarBtn acknowledge]; [self toggleSidebar:nil]; break;
         case 'f': [self focusSearch:nil]; break;

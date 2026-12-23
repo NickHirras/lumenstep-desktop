@@ -1959,6 +1959,7 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 - (LPDocument *)exportSnapshot {
     LPDocument *copy = [[[LPDocument alloc] init] autorelease];
     copy->filePath = [filePath copy];
+    copy->fileName = [fileName copy];
     copy->sourceVersion = [sourceVersion copy];
     copy->pageCount = pageCount;
     copy->pageStates = [[NSMutableArray alloc] initWithArray:pageStates copyItems:YES];
@@ -1975,6 +1976,232 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     copy->isEncrypted = isEncrypted;
     copy->pdfPassword = [pdfPassword copy];
     return copy;
+}
+
+static void lpGrayscaleCairoARGB32Surface(cairo_surface_t *surf) {
+    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) return;
+    cairo_surface_flush(surf);
+    int w = cairo_image_surface_get_width(surf);
+    int h = cairo_image_surface_get_height(surf);
+    int stride = cairo_image_surface_get_stride(surf);
+    unsigned char *data = cairo_image_surface_get_data(surf);
+    if (!data || w <= 0 || h <= 0) return;
+    for (int y = 0; y < h; y++) {
+        uint32_t *row = (uint32_t *)(data + y * stride);
+        for (int x = 0; x < w; x++) {
+            uint32_t px = row[x];
+            uint32_t a = (px >> 24) & 0xff;
+            uint32_t r = (px >> 16) & 0xff;
+            uint32_t g = (px >> 8) & 0xff;
+            uint32_t b = px & 0xff;
+            uint32_t lum = (2126u * r + 7152u * g + 722u * b + 5000u) / 10000u;
+            if (lum > a) lum = a;
+            row[x] = (a << 24) | (lum << 16) | (lum << 8) | lum;
+        }
+    }
+    cairo_surface_mark_dirty(surf);
+}
+
+static int lpGrayscaleHex(int hex) {
+    int r = (hex >> 16) & 0xff;
+    int g = (hex >> 8) & 0xff;
+    int b = hex & 0xff;
+    int lum = (int)((2126 * r + 7152 * g + 722 * b + 5000) / 10000);
+    if (lum < 0) lum = 0;
+    if (lum > 255) lum = 255;
+    return (lum << 16) | (lum << 8) | lum;
+}
+
+static cairo_status_t lpCairoWriteToNSData(void *closure, const unsigned char *data, unsigned int length) {
+    NSMutableData *out = (NSMutableData *)closure;
+    if (!out) return CAIRO_STATUS_WRITE_ERROR;
+    if (length > 0 && data) [out appendBytes:data length:length];
+    return CAIRO_STATUS_SUCCESS;
+}
+
+- (BOOL)ensurePopplerLoaded {
+    if (kind != LPDocumentKindPDF) return YES;
+    if (popplerDoc) return YES;
+    if (![filePath length]) return NO;
+    gchar *uri = g_filename_to_uri([filePath fileSystemRepresentation], NULL, NULL);
+    if (!uri) return NO;
+    popplerDoc = poppler_document_new_from_file(uri, [pdfPassword length] ? [pdfPassword UTF8String] : NULL, NULL);
+    g_free(uri);
+    return popplerDoc != NULL;
+}
+
+static NSRect lpFittedPrintBox(NSSize docPoints, NSRect printableRect, CGFloat scaleFactor, BOOL fitToPrintable, CGFloat *outScale) {
+    CGFloat dw = MAX(1.0, docPoints.width);
+    CGFloat dh = MAX(1.0, docPoints.height);
+    CGFloat s = fitToPrintable
+        ? MIN(NSWidth(printableRect) / dw, NSHeight(printableRect) / dh)
+        : MAX(0.1, MIN(4.0, scaleFactor));
+    if (!isfinite(s) || s <= 0.0) s = 1.0;
+    if (outScale) *outScale = s;
+    CGFloat w = dw * s;
+    CGFloat h = dh * s;
+    CGFloat x = NSMinX(printableRect) + (NSWidth(printableRect) - w) * 0.5;
+    CGFloat y = NSMinY(printableRect) + (NSHeight(printableRect) - h) * 0.5;
+    return NSMakeRect(x, y, w, h);
+}
+
+- (void)drawPrintPage:(NSUInteger)pageIndex
+               inRect:(NSRect)printableRect
+          scaleFactor:(CGFloat)scaleFactor
+       fitToPrintable:(BOOL)fitToPrintable
+   includeAnnotations:(BOOL)includeAnnotations
+           monochrome:(BOOL)monochrome {
+    if (pageIndex >= pageCount || NSIsEmptyRect(printableRect)) return;
+    if (![self ensurePopplerLoaded]) return;
+
+    NSSize dsize = [self displaySizeForPage:pageIndex];
+    if (dsize.width <= 0 || dsize.height <= 0) return;
+    CGFloat baseScale = 1.0;
+    if (kind == LPDocumentKindImage) {
+        CGFloat dpi = baseDPI > 1.0 ? baseDPI : 72.0;
+        baseScale = 72.0 / dpi;
+    }
+    NSSize docPts = NSMakeSize(dsize.width * baseScale, dsize.height * baseScale);
+    CGFloat appliedScale = 1.0;
+    NSRect destBox = lpFittedPrintBox(docPts, printableRect, scaleFactor, fitToPrintable, &appliedScale);
+
+    CGFloat renderScale = MAX(0.25, MIN(2.5, (NSWidth(destBox) / MAX(1.0, dsize.width)) * 2.0));
+    cairo_surface_t *surf = [self renderPageToCairoSurface:pageIndex
+                                                     scale:renderScale
+                                        includeAnnotations:includeAnnotations
+                                               forPrinting:YES];
+    if (!surf) return;
+    if (monochrome) lpGrayscaleCairoARGB32Surface(surf);
+    NSImage *img = imageFromCairoARGB32Surface(surf, destBox.size);
+    cairo_surface_destroy(surf);
+    if (!img) return;
+
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(printableRect);
+    [img drawInRect:destBox
+           fromRect:NSZeroRect
+          operation:NSCompositeSourceOver
+           fraction:1.0
+     respectFlipped:YES
+              hints:nil];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (NSData *)printPDFDataForPages:(NSArray *)oneBasedPages
+                       paperSize:(NSSize)paperSize
+                   printableRect:(NSRect)printableRect
+                     scaleFactor:(CGFloat)scaleFactor
+                  fitToPrintable:(BOOL)fitToPrintable
+              includeAnnotations:(BOOL)includeAnnotations
+                      monochrome:(BOOL)monochrome
+                           error:(NSString **)outError {
+    if (outError) *outError = nil;
+    if (![oneBasedPages count] || pageCount == 0) {
+        if (outError) *outError = @"No pages selected to print.";
+        return nil;
+    }
+    if (![self ensurePopplerLoaded]) {
+        if (outError) *outError = @"Could not open PDF document for printing.";
+        return nil;
+    }
+
+    double pw = MAX(36.0, paperSize.width);
+    double ph = MAX(36.0, paperSize.height);
+    NSMutableData *pdfData = [NSMutableData dataWithCapacity:32768];
+    cairo_surface_t *pdfSurf = cairo_pdf_surface_create_for_stream(lpCairoWriteToNSData, pdfData, pw, ph);
+    if (cairo_surface_status(pdfSurf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(pdfSurf);
+        if (outError) *outError = @"Could not initialize PDF print stream.";
+        return nil;
+    }
+    if ([metaTitle length]) {
+        cairo_pdf_surface_set_metadata(pdfSurf, CAIRO_PDF_METADATA_TITLE, [metaTitle UTF8String]);
+    }
+    cairo_pdf_surface_set_metadata(pdfSurf, CAIRO_PDF_METADATA_CREATOR, "Lumen Preview");
+
+    LPImageAdjustments savedAdj = adjustments;
+    if (kind == LPDocumentKindImage && monochrome) {
+        adjustments.grayscale = YES;
+    }
+    cairo_surface_t *imgSurf = (kind == LPDocumentKindImage) ? [self createAdjustedImageCairoSurface] : NULL;
+    adjustments = savedAdj;
+
+    cairo_t *cr = cairo_create(pdfSurf);
+    BOOL ok = (kind == LPDocumentKindPDF || imgSurf != NULL);
+
+    for (NSNumber *num in oneBasedPages) {
+        if (!ok) break;
+        NSUInteger oneBased = [num unsignedIntegerValue];
+        if (oneBased < 1 || oneBased > pageCount) continue;
+        NSUInteger idx = oneBased - 1;
+
+        cairo_pdf_surface_set_size(pdfSurf, pw, ph);
+        NSSize dsize = [self displaySizeForPage:idx];
+        NSSize ssize = [self sourceSizeForPage:idx];
+        CGFloat baseScale = 1.0;
+        if (kind == LPDocumentKindImage) {
+            CGFloat dpi = baseDPI > 1.0 ? baseDPI : 72.0;
+            baseScale = 72.0 / dpi;
+        }
+        NSSize docPts = NSMakeSize(MAX(1.0, dsize.width * baseScale), MAX(1.0, dsize.height * baseScale));
+        CGFloat fitScale = 1.0;
+        NSRect destBox = lpFittedPrintBox(docPts, printableRect, scaleFactor, fitToPrintable, &fitScale);
+        double totalScale = baseScale * fitScale;
+
+        cairo_save(cr);
+        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+        cairo_paint(cr);
+
+        NSRect clipBox = NSIntersectionRect(printableRect, destBox);
+        if (!NSIsEmptyRect(clipBox)) {
+            cairo_rectangle(cr, NSMinX(clipBox), NSMinY(clipBox), NSWidth(clipBox), NSHeight(clipBox));
+            cairo_clip(cr);
+
+            cairo_translate(cr, NSMinX(destBox), NSMinY(destBox));
+            LPPageState *st = [pageStates objectAtIndex:idx];
+            applyPageTransformToCairo(cr, st, ssize, totalScale);
+
+            if (kind == LPDocumentKindPDF && popplerDoc) {
+                PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)idx);
+                if (page) {
+                    poppler_page_render_for_printing(page, cr);
+                    g_object_unref(page);
+                } else {
+                    ok = NO;
+                }
+            } else if (kind == LPDocumentKindImage && imgSurf) {
+                cairo_set_source_surface(cr, imgSurf, 0.0, 0.0);
+                cairo_paint(cr);
+            }
+
+            if (includeAnnotations) {
+                for (LPAnnotation *a in st->annotations) {
+                    if (monochrome) {
+                        LPAnnotation *grayCopy = [[a copy] autorelease];
+                        grayCopy->colorHex = lpGrayscaleHex(a->colorHex);
+                        drawAnnotationCairo(cr, grayCopy);
+                    } else {
+                        drawAnnotationCairo(cr, a);
+                    }
+                }
+            }
+        }
+        cairo_restore(cr);
+        cairo_show_page(cr);
+    }
+
+    if (imgSurf) cairo_surface_destroy(imgSurf);
+    ok = ok && (cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+    cairo_destroy(cr);
+    cairo_surface_finish(pdfSurf);
+    cairo_status_t surfSt = cairo_surface_status(pdfSurf);
+    cairo_surface_destroy(pdfSurf);
+
+    if (!ok || surfSt != CAIRO_STATUS_SUCCESS || [pdfData length] < 8) {
+        if (outError) *outError = @"Could not render PDF pages for printing.";
+        return nil;
+    }
+    return pdfData;
 }
 
 - (BOOL)writeCopy:(NSString *)path format:(LPExportFormat)format page:(NSUInteger)page

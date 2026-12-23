@@ -9,6 +9,8 @@
 #import "../kit/LumenScroll.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "../kit/LumenClipboard.h"
 #import <GNUstepGUI/GSTheme.h>
 
@@ -565,6 +567,8 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     command(font,@"Copy Specimen Text",self,@selector(copy:),@"",1);
     command(font,@"Copy Character",self,@selector(copy:),@"",2);
     [font addItem:[NSMenuItem separatorItem]];
+    command(font,@"Print Specimen…",self,@selector(printSpecimen:),@"p",0);
+    [font addItem:[NSMenuItem separatorItem]];
     command(font,@"Move Font File to Trash",self,@selector(trash:),@"",0);
     NSMenu *view = LMSubmenu([NSApp mainMenu],@"View");
     for (int i=0;i<4;i++) command(view,views[i],self,@selector(selectMode:),[NSString stringWithFormat:@"%d",i+1],i);
@@ -576,7 +580,9 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     for (int i=0;i<7;i++) command(scopes,collections[i],self,@selector(scope:),@"",i);
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if ([LMPrintSheet activeIn:window]) return NO;
     SEL action = [item action];
+    if (sel_isEqual(action,@selector(printSpecimen:))) return face != nil;
     if (sel_isEqual(action,@selector(trash:))) return !job && !retryDirectory && [face isUserInstalled];
     if (sel_isEqual(action,@selector(refresh:))) return !job;
     if (sel_isEqual(action,@selector(openInstallPanel:))) return !job && !retryDirectory;
@@ -710,10 +716,16 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     if ([window isMiniaturized]) [window deminiaturize:nil];
     [window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
 }
+- (BOOL)windowShouldClose:(id)sender {
+    (void)sender;
+    if ([LMPrintSheet cancelActiveIn:window]) return NO;
+    return YES;
+}
 - (void)windowWillClose:(NSNotification *)note {
     [[NSUserDefaults standardUserDefaults] setObject:[window utilityGeometry] forKey:@"FontsWindow"];
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)app {
+    if ([LMPrintSheet activeIn:window]) return NSTerminateCancel;
     quitting = job!=nil;
     if (job) [job stop:self];
     return quitting ? NSTerminateLater : NSTerminateNow;
@@ -1075,7 +1087,115 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
         [self updateStage];
     }
 }
+- (void)printSpecimen:(id)sender {
+    (void)sender;
+    if (!face || !family || [LMPrintSheet activeIn:window]) return;
+    [face ensureMetadataLoaded];
+    NSString *famName = [family name] ?: @"Typeface";
+    NSString *styleName = [face style] ?: @"Regular";
+    NSString *specTitle = [NSString stringWithFormat:@"%@ — %@", famName, styleName];
+    NSString *sampleStr = [[sample stringValue] length] ? [sample stringValue] : samples[0];
+
+    NSColor *ink = [NSColor colorWithCalibratedRed:0.10 green:0.13 blue:0.19 alpha:1.0];
+    NSColor *muted = [NSColor colorWithCalibratedRed:0.36 green:0.41 blue:0.50 alpha:1.0];
+
+    NSMutableAttributedString *waterfallDoc = [[[NSMutableAttributedString alloc] init] autorelease];
+    NSMutableParagraphStyle *gapPara = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [gapPara setParagraphSpacing:6.0];
+    [gapPara setLineSpacing:2.0];
+
+    [waterfallDoc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"%@\n", specTitle]
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(18.0, YES), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil]] autorelease]];
+    NSString *metaSub = [NSString stringWithFormat:@"%@   ·   %@   ·   %ld Unicode characters\n\n",
+        [face fontFormat] ?: @"Font", [face weightLabel] ?: styleName, (long)[face glyphCount]];
+    [waterfallDoc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:metaSub
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(10.0, NO), NSFontAttributeName, muted, NSForegroundColorAttributeName, nil]] autorelease]];
+
+    [waterfallDoc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"%@\n\n", sampleStr]
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                ([face appKitFontOfSize:26.0] ?: LMFont(26.0, NO)), NSFontAttributeName,
+                ink, NSForegroundColorAttributeName, gapPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+
+    NSString *charset = @"ABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n0123456789   ! ? @ # $ % & * ( ) — – … « »\n\n";
+    [waterfallDoc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:@"CHARACTER SET\n"
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(9.0, YES), NSFontAttributeName, muted, NSForegroundColorAttributeName, nil]] autorelease]];
+    [waterfallDoc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:charset
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                ([face appKitFontOfSize:15.0] ?: LMFont(15.0, NO)), NSFontAttributeName,
+                ink, NSForegroundColorAttributeName, gapPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+
+    [waterfallDoc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:@"OPTICAL WATERFALL\n"
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(9.0, YES), NSFontAttributeName, muted, NSForegroundColorAttributeName, nil]] autorelease]];
+    static const int sizes[] = { 10, 12, 14, 18, 24, 32, 42 };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        [waterfallDoc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%d pt   ", sizes[i]]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(9.5, YES), NSFontAttributeName, muted, NSForegroundColorAttributeName, nil]] autorelease]];
+        [waterfallDoc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@\n", sampleStr]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    ([face appKitFontOfSize:(CGFloat)sizes[i]] ?: LMFont((CGFloat)sizes[i], NO)), NSFontAttributeName,
+                    ink, NSForegroundColorAttributeName, gapPara, NSParagraphStyleAttributeName, nil]] autorelease]];
+    }
+
+    NSMutableAttributedString *infoDoc = [[waterfallDoc mutableCopy] autorelease];
+    [infoDoc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:@"\nTECHNICAL METADATA\n"
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(9.0, YES), NSFontAttributeName, muted, NSForegroundColorAttributeName, nil]] autorelease]];
+    NSArray *keys = [NSArray arrayWithObjects:@"PostScript", @"Foundry", @"Version", @"Spacing", @"Designer", @"License", nil];
+    NSArray *vals = [NSArray arrayWithObjects:
+        [face postscriptName] ?: @"—", [face foundry] ?: @"—", [face versionString] ?: @"—",
+        [face spacingLabel] ?: @"—", [face designer] ?: @"—", [face licenseInfo] ?: @"—", nil];
+    for (NSUInteger i = 0; i < [keys count]; i++) {
+        NSString *v = [vals objectAtIndex:i];
+        if (![v length]) v = @"—";
+        [infoDoc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@: ", [keys objectAtIndex:i]]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(10.0, YES), NSFontAttributeName, muted, NSForegroundColorAttributeName, nil]] autorelease]];
+        [infoDoc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@\n", v]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(10.0, NO), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil]] autorelease]];
+    }
+
+    LMTextPrintSource *src = [LMTextPrintSource sourceWithTitle:specTitle
+                                                 attributedText:waterfallDoc
+                                                       subtitle:[family classificationLabel]];
+    [src setAlternateAttributedText:infoDoc
+                        optionLabel:@"Specimen"
+                       primaryTitle:@"Waterfall & Character Set"
+                     alternateTitle:@"Include Font Metadata"
+                       defaultIndex:(mode == LFViewMetadata ? 1 : 0)];
+    LMPrintSheet *ps = [LMPrintSheet presentIn:window
+                                        header:(LMHeaderClass() ? LMSizeHeader : 0)
+                                        source:src
+                                      delegate:nil];
+    if (ps) [ps setTextScale:scale touch:[[NSUserDefaults standardUserDefaults] boolForKey:@"LumenTouch"] rightToLeft:rtl];
+}
+
 - (BOOL)handleKey:(NSEvent *)event {
+    LMPrintSheet *printSheet = [LMPrintSheet activeIn:window];
+    if (printSheet) {
+        NSString *k = [[event charactersIgnoringModifiers] lowercaseString];
+        if (([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) && [k isEqual:@"w"]) {
+            [printSheet cancel:self];
+            return YES;
+        }
+        return [printSheet performKeyEquivalent:event];
+    }
     NSString *key = [event charactersIgnoringModifiers];
     if (![key length]) return NO;
     unichar c = [key characterAtIndex:0];
@@ -1087,6 +1207,7 @@ static NSString *lfDecodeLocalPath(NSString *entry) {
     }
     if (flags & (NSControlKeyMask|NSCommandKeyMask)) {
         if (c=='r') { if (!job && ![event isARepeat]) [self refresh:nil]; return YES; }
+        if (c=='p' && !(flags & NSShiftKeyMask)) { if (![event isARepeat]) [self printSpecimen:nil]; return YES; }
         if (c=='i') { if (![event isARepeat]) [self openInstallPanel:nil]; return YES; }
         if (c=='f') { [self find:nil]; return YES; }
         if (c=='d') { if (![event isARepeat]) [self favorite:nil]; return YES; }

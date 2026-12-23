@@ -9,6 +9,8 @@
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenProgress.inc"
+#define LUMEN_PRINT_EXTERNAL_PROGRESS 1
+#import "../kit/LumenPrint.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenIcons.h"

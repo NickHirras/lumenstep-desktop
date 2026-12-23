@@ -129,6 +129,9 @@
       keyEquivalent:@"L" modifierMask:cmdShift];
     [self addItemTo:artMenu title:@"Open Article Link" action:@selector(openSelectedLink:) target:controller
       keyEquivalent:@"o" modifierMask:cmd];
+    [artMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:artMenu title:@"Print Article…" action:@selector(printSelectedArticle:) target:controller
+      keyEquivalent:@"p" modifierMask:cmd];
 
     // View menu
     NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];

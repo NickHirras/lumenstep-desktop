@@ -145,7 +145,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
     if (quitting || !front || [NSApp modalWindow]) return;
     for (LEEditor *peer in windows)
         if (peer->pending && !recoveryError) { [self enqueueCheckpoint]; break; }
-    if (front->comparison || [LMReview activeIn:front->window]) return;
+    if (front->comparison || [LMReview activeIn:front->window] || [LMPrintSheet activeIn:front->window]) return;
     for (NSArray *paths in [session requests]) {
         for (NSString *path in paths)
             [front open:path];
@@ -198,9 +198,9 @@ static BOOL LEHasSessionContent(NSArray *items) {
 }
 - (LEEditor *)openTargetWindow {
     if (!front || quitting) return nil;
-    if (!front->comparison && ![LMReview activeIn:front->window]) return front;
+    if (!front->comparison && ![LMReview activeIn:front->window] && ![LMPrintSheet activeIn:front->window]) return front;
     for (LEEditor *peer in windows) {
-        if (!peer->comparison && ![LMReview activeIn:peer->window]) return peer;
+        if (!peer->comparison && ![LMReview activeIn:peer->window] && ![LMPrintSheet activeIn:peer->window]) return peer;
     }
     return nil;
 }
@@ -598,6 +598,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
 }
 - (void)requestClose:(NSArray *)targets {
     if (saving || quitting || ![targets count]) return;
+    if ([LMPrintSheet cancelActiveIn:window]) return;
     if ([LMReview cancelActiveIn:window]) return;
     if (comparison) { [self endHistory]; return; }
     if (busy) { [self message:@"Finish the current search before closing"]; return; }
@@ -656,6 +657,7 @@ static BOOL LEHasSessionContent(NSArray *items) {
 - (void)closeTab { if (tab) [self requestClose:List(tab)]; }
 - (void)closeWindow {
     if (saving || quitting || ![tabs count]) return;
+    if ([LMPrintSheet cancelActiveIn:window]) return;
     if ([LMReview cancelActiveIn:window]) return;
     if ([root->windows count] > 1) {
         [self requestClose:tabs];
@@ -691,14 +693,14 @@ static BOOL LEHasSessionContent(NSArray *items) {
 - (BOOL)lumenPrepareSessionExit {
     if (quitting) return NO;
     for (LEEditor *peer in windows)
-        if (peer->saving || peer->busy || [LMReview activeIn:peer->window]) return NO;
+        if (peer->saving || peer->busy || [LMReview activeIn:peer->window] || [LMPrintSheet activeIn:peer->window]) return NO;
     return [self checkpoint];
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)sender {
     if (!front || discardRecovery) return NSTerminateNow;
     if (quitting) return NSTerminateCancel;
     for (LEEditor *peer in windows)
-        if (peer->saving || [LMReview activeIn:peer->window] || peer->busy) return NSTerminateCancel;
+        if (peer->saving || [LMReview activeIn:peer->window] || [LMPrintSheet activeIn:peer->window] || peer->busy) return NSTerminateCancel;
     if (front->comparison) [front endHistory];
     [Preferences setObject:[(LEWindow *)front->window utilityGeometry] forKey:@"EditorWindow"];
     quitting = YES;

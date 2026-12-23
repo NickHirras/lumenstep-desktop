@@ -14,6 +14,7 @@
 #import "../kit/LumenTransition.h"
 #import "../kit/LumenProgress.h"
 #import "../kit/LumenTabStrip.h"
+#import "../kit/LumenPrint.h"
 enum { LETabTools = 2*LMSizeTarget + LMSpace3 + 2*LMSpace1 };
 typedef enum {
     LEIconNone = 0,
@@ -183,6 +184,7 @@ typedef enum {
 - (void)updateMatchCount:(id)sender;
 - (void)search:(NSString *)name;
 - (void)start;
+- (void)printDocument;
 - (BOOL)save:(LETab *)target as:(BOOL)saveAs;
 - (BOOL)checkpoint;
 @end

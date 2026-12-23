@@ -296,8 +296,71 @@
 - (void)setThemeSepia:(id)sender { (void)sender; readerTheme = LRThemeSepia; [self styleChanged]; }
 - (void)setThemeDark:(id)sender  { (void)sender; readerTheme = LRThemeDark;  [self styleChanged]; }
 
+static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, BOOL serif) {
+    LRReaderPalette pal = [LRHTMLRenderer paletteForTheme:LRThemeLight];
+    NSMutableAttributedString *doc = [[[NSMutableAttributedString alloc] init] autorelease];
+    NSString *headline = [[a title] length] ? [a title] : @"Untitled Article";
+    NSString *source = [[a contentHTML] length] ? [a contentHTML] : ([a summary] ?: @"");
+    NSString *byline = [NSString stringWithFormat:@"%@%@%@   ·   %@   ·   %ld min read",
+        [feed title] ?: @"Feed",
+        [[a author] length] ? @"   /   " : @"",
+        [a author] ?: @"",
+        lrFullDateString([a publishedAt]),
+        (long)[a readingMinutes]];
+
+    [doc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:[headline stringByAppendingString:@"\n"]
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(18.0, YES), NSFontAttributeName,
+                LMRawColor(pal.ink), NSForegroundColorAttributeName, nil]] autorelease]];
+    [doc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"\n%@\n", byline]
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(10.5, YES), NSFontAttributeName,
+                LMRawColor(pal.muted), NSForegroundColorAttributeName, nil]] autorelease]];
+    if ([[a link] length] && [LRStore isSafeWebURL:[a link]]) {
+        [doc appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@\n", [a link]]
+                attributes:[NSDictionary dictionaryWithObjectsAndKeys:
+                    LMFont(9.5, NO), NSFontAttributeName,
+                    LMRawColor(pal.link), NSForegroundColorAttributeName, nil]] autorelease]];
+    }
+    [doc appendAttributedString:[[[NSAttributedString alloc]
+        initWithString:@"\n"
+            attributes:[NSDictionary dictionaryWithObject:LMFont(8.0, NO) forKey:NSFontAttributeName]] autorelease]];
+    [doc appendAttributedString:[LRHTMLRenderer attributedStringFromHTML:source
+                                                                fontSize:11.5
+                                                                useSerif:serif
+                                                                   theme:LRThemeLight]];
+    return doc;
+}
+
+- (void)printSelectedArticle:(id)sender {
+    (void)sender;
+    LRArticle *a = [self selectedArticle];
+    if (!a || form || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return;
+    if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];
+    LRFeed *feed = [store feedWithId:[a feedId]];
+    NSString *headline = [[a title] length] ? [a title] : @"Article";
+    NSAttributedString *serifDoc = lrBuildPrintableArticle(a, feed, YES);
+    NSAttributedString *sansDoc = lrBuildPrintableArticle(a, feed, NO);
+    LMTextPrintSource *src = [LMTextPrintSource sourceWithTitle:headline
+                                                 attributedText:serifDoc
+                                                       subtitle:([feed title] ?: @"Reader")];
+    [src setAlternateAttributedText:sansDoc
+                        optionLabel:@"Typography"
+                       primaryTitle:@"Editorial Serif"
+                     alternateTitle:@"Sans-Serif"
+                       defaultIndex:(readerUseSerif ? 0 : 1)];
+    LMPrintSheet *ps = [LMPrintSheet presentIn:window
+                                        header:(LMHeaderClass() ? LMSizeHeader : 0)
+                                        source:src
+                                      delegate:nil];
+    if (ps) [ps setTextScale:scale touch:touch rightToLeft:rtl];
+}
+
 - (BOOL)available:(SEL)action {
-    if (form || [LMReview activeIn:window]) return NO;
+    if (form || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if ([store libraryUnreadable] && (sel_isEqual(action,@selector(showSubscribePanel:)) ||
         sel_isEqual(action,@selector(importOPMLAction:)) || sel_isEqual(action,@selector(importLegacyGrrAction:)) ||
         sel_isEqual(action,@selector(exportOPMLAction:)))) return NO;
@@ -310,7 +373,8 @@
     LRArticle *a = [self selectedArticle];
     if (sel_isEqual(action,@selector(selectNextArticle:))) return a && [self index]+1<[visibleArticles count];
     if (sel_isEqual(action,@selector(selectPreviousArticle:))) return a && [self index]>0;
-    if (sel_isEqual(action,@selector(toggleSelectedRead:)) || sel_isEqual(action,@selector(toggleSelectedFavorite:))) return a!=nil;
+    if (sel_isEqual(action,@selector(toggleSelectedRead:)) || sel_isEqual(action,@selector(toggleSelectedFavorite:)) ||
+        sel_isEqual(action,@selector(printSelectedArticle:))) return a!=nil;
     if (sel_isEqual(action,@selector(toggleReadingMode:))) return readingMode || a;
     if (sel_isEqual(action,@selector(openSelectedLink:)) || sel_isEqual(action,@selector(copySelectedLink:)))
         return [LRStore isSafeWebURL:[a link]];
@@ -386,6 +450,15 @@
     return NO;
 }
 - (BOOL)handleKey:(NSEvent *)event {
+    LMPrintSheet *printSheet = [LMPrintSheet activeIn:window];
+    if (printSheet) {
+        if (([event modifierFlags] & (NSCommandKeyMask|NSControlKeyMask)) &&
+            [[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"]) {
+            [printSheet cancel:self];
+            return YES;
+        }
+        return [printSheet performKeyEquivalent:event];
+    }
     LMReview *review = [LMReview activeIn:window];
     if (review) return [review performKeyEquivalent:event];
     NSString *key = [[event charactersIgnoringModifiers] lowercaseString];
@@ -440,6 +513,7 @@
         case 'u': action = @selector(toggleSelectedRead:); break;
         case 'd': action = @selector(toggleSelectedFavorite:); break;
         case 'o': action = @selector(openSelectedLink:); break;
+        case 'p': if (!shift) action = @selector(printSelectedArticle:); break;
         case 't': if (shift) action = @selector(showType:); break;
         case 'l': if (shift) action = @selector(copySelectedLink:); break;
         case 'a': if (shift) action = @selector(markAllReadAction:); break;

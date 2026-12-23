@@ -68,6 +68,9 @@
     [self addItemTo:appMenu title:@"Random Word" action:@selector(openRandomWord:) target:controller
       keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
     [appMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:appMenu title:@"Print Definition…" action:@selector(printDefinition:) target:controller
+      keyEquivalent:@"p" modifierMask:NSCommandKeyMask];
+    [appMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:appMenu title:@"Close" action:@selector(performClose:) target:nil keyEquivalent:@"w" modifierMask:NSCommandKeyMask];
     [self addItemTo:appMenu title:@"Retry Save" action:@selector(retrySave:) target:controller
       keyEquivalent:@"s" modifierMask:NSCommandKeyMask];

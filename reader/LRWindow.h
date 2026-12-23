@@ -12,6 +12,7 @@
 #import "../kit/LumenLifetime.h"
 #import "../kit/LumenProgress.h"
 #import "../kit/LumenRowList.h"
+#import "../kit/LumenPrint.h"
 
 typedef enum {
     LRGlyphNone = 0,
@@ -118,6 +119,7 @@ typedef enum {
 - (void)filterFavoritesAction:(id)sender;
 - (void)copySelectedLink:(id)sender;
 - (void)openSelectedLink:(id)sender;
+- (void)printSelectedArticle:(id)sender;
 - (void)showAboutPanel:(id)sender;
 - (void)dismissBanner:(id)sender;
 - (void)showType:(id)sender;

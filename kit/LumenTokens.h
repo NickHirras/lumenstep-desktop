@@ -57,6 +57,8 @@ enum {
     LMSizeDividerHit = 8,
     LMSizeSheet = 440,
     LMSizeFileSheet = 720,
+    LMSizePrintSheet = 760,
+    LMSizePrintSplitMin = 560,
     LMSizePopover = 320,
     LMSizeToast = 360,
     LMSizeTextMenu = 184,
