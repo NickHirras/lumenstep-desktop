@@ -36,7 +36,7 @@ The script verifies and installs the LumenStep archive key and APT source, refre
 
 For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.7 packages install Lumen Greeter on Wayland using greetd. Upgrades from 0.5 can keep using SDDM. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
-On Debian systems using GRUB, the optional [LumenStep boot theme](login/README.md#startup-and-shutdown) carries the Dusk wallpaper and greeter star through the boot menu, startup, restart and shutdown. Installing the desktop alone leaves boot settings unchanged.
+The full desktop includes the [LumenStep boot theme](login/README.md#startup-and-shutdown) even with `--no-install-recommends`. It applies the greeter’s Dusk artwork to GRUB and Plymouth system-wide. The minimal session leaves boot settings unchanged.
 
 [Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.7.md) for the Debian 13 install commands.
 
@@ -48,8 +48,8 @@ Install on **Debian 13 (Trixie), on amd64 or arm64,** with systemd-logind. Debia
    ```bash
    sudo apt update
    # On a minimal Debian system, include ./lumenstep-greeter_*.deb
-# in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+   # in the same command below if you need a graphical login.
+   sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.

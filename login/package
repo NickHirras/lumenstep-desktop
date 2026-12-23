@@ -290,7 +290,7 @@ fi
 finish 'Optional direct Google API client' accounts
 
 begin desktop all
-finish 'LumenStep complete desktop and applications' session accounts calendar contacts files mail store controls "${extra[@]}"
+finish 'LumenStep complete desktop and applications' session boot accounts calendar contacts files mail store controls "${extra[@]}"
 
 begin projectcenter
 mkdir -p "$root/opt" "$root/local/lib/GNUstep/Applications" "$root/local/lib/GNUstep/Frameworks"

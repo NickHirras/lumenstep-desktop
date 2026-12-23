@@ -62,7 +62,7 @@ if [[ $profile = desktop ]]; then
 fi
 dpkg-query -W -f='${Package}\n' 'lumenstep-*' >/tmp/installed
 if [[ $profile = desktop ]]; then
-    for app in calendar contacts files mail store controls editor preview reader music camera fonts activity calculator dictionary chess developer projectcenter interface-builder kit-dev; do
+    for app in boot calendar contacts files mail store controls editor preview reader music camera fonts activity calculator dictionary chess developer projectcenter interface-builder kit-dev; do
         grep -qx "lumenstep-$app" /tmp/installed
     done
     for binary in /usr/lib/lumenstep/opt/Lumen*.app/Lumen*; do

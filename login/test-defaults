@@ -4,15 +4,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source login/suite
-test -s "$packages/lumenstep-desktop_${version}_all.deb"
+desktop="$packages/lumenstep-desktop_${version}_all.deb"
+# The local install below names boot explicitly, so also check the archive dependency.
+dpkg-deb -f "$desktop" Depends | sed 's/, */\n/g' | grep -Fx "lumenstep-boot (= $version)"
 podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     -v "$packages:/packages:ro" -w /packages "docker.io/library/debian:$suite-slim" bash -ec '
     apt-get -o APT::Update::Error-Mode=any update
     apt-get -s --no-remove --install-recommends install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb >/tmp/minimal
-    if grep -E "^Inst (cinnamon|lightdm|sddm|gdm3|xserver-xorg-core) " /tmp/minimal; then
+    if grep -E "^Inst (lumenstep-boot|cinnamon|lightdm|sddm|gdm3|xserver-xorg-core) " /tmp/minimal; then
         echo "Unexpected dependency in minimal session"; exit 1
     fi
-    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,greeter,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,boot,greeter,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
     apt-get check
     command -v lumen-editor
     command -v lumen-watch
@@ -21,7 +23,7 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     desktop-file-validate /usr/share/applications/org.lumenstep.tv.desktop
     test -x /usr/lib/lumenstep/opt/LumenEditor.app/LumenEditor
     test -x /usr/lib/lumenstep/opt/LumenWatch.app/LumenWatch
-    for pkg in greetd lumenstep-greeter firefox-esr mate-polkit cups cups-pk-helper python3-cups ipp-usb printer-driver-cups-pdf printer-driver-hpcups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
+    for pkg in lumenstep-boot greetd lumenstep-greeter firefox-esr mate-polkit cups cups-pk-helper python3-cups ipp-usb printer-driver-cups-pdf printer-driver-hpcups rtkit dbus-user-session libpam-systemd polkitd xdg-desktop-portal \
         xdg-desktop-portal-gtk xdg-user-dirs gvfs-backends gvfs-fuse udisks2 udiskie \
         desktop-base pipewire-audio wireplumber upower power-profiles-daemon avahi-daemon \
         libnss-mdns fonts-noto-color-emoji gstreamer1.0-plugins-good gstreamer1.0-libav; do

@@ -8,13 +8,13 @@ LumenStep runs on Debian 13 (amd64 or arm64) as your normal Linux account. The d
 
 ## Startup and shutdown
 
-The optional `lumenstep-boot` package uses the greeter’s Dusk landscape and four-point star in the GRUB menu and Plymouth. It applies to the whole machine, including other desktops. **Log Out** still returns to the login screen. **Restart** and **Shut Down** show the matching screen once the system starts leaving the session.
+Installing or upgrading `lumenstep-desktop` automatically installs `lumenstep-boot`, even with `--no-install-recommends`. The theme uses the greeter’s Dusk landscape and four-point star in the GRUB menu and Plymouth. It applies to the whole machine, including other desktops. **Log Out** still returns to the login screen. **Restart** and **Shut Down** show the matching screen once the system starts leaving the session.
 
-On Debian 13 with GRUB and initramfs-tools, install it from the matching package bundle with `sudo apt install ./lumenstep-boot_*.deb` or from an archive containing the package with `sudo apt install lumenstep-boot`. Allow space in `/boot` for the initramfs rebuild. Wait for APT to finish before restarting.
+The minimal session and developer metapackage leave boot settings unchanged. For a full desktop install from local files, include the matching boot package as shown below. Allow space in `/boot` for the initramfs rebuild. Wait for APT to finish before restarting.
 
 * The package adds a GRUB defaults file and rebuilds the existing menu. It keeps the boot order, timeout, hidden-menu setting, terminal and any configured theme. The graphics need a GRUB graphics mode. Serial and text terminals retain their normal menus.
 * It adds `splash` to normal Linux boots unless already present or disabled by `nosplash` or `plymouth.enable=0`. It leaves recovery arguments alone. Press **Esc** during Plymouth to see startup details and again to return. If graphics fail, edit the GRUB entry for one boot with **e**, remove `quiet splash`, add `nosplash` to the Linux line and press **Ctrl+X**.
-* Installation selects LumenStep in Plymouth and refreshes installed initramfs images. Later Plymouth choices survive upgrades. To undo, run `sudo apt purge lumenstep-boot`. If LumenStep is still selected, removal restores the previous Plymouth theme when available or returns to the distribution default.
+* Installation selects LumenStep in Plymouth and refreshes installed initramfs images. Later Plymouth choices survive upgrades. To change the splash while keeping the desktop, list themes with `plymouth-set-default-theme --list` and run `sudo plymouth-set-default-theme -R THEME` with your choice. Removing `lumenstep-boot` also removes the desktop metapackage. If LumenStep is still selected, removal restores the previous Plymouth theme when available or returns to the distribution default.
 
 After building packages, run `bash login/boot/test` for isolated installation, upgrade and removal checks. For visual verification use a disposable graphical GRUB guest with the [power-cycle acceptance case](../docs/hig/README.md#sign-in-lock-and-leave).
 
@@ -154,7 +154,7 @@ Nested windows cannot secure the host. Use your host’s screen lock. `./lumen p
 
 ## What APT installs
 
-The desktop depends on the session, PAM and systemd login integration, D-Bus user sessions, polkit with a standalone MATE authentication agent, XDG tools, standard user directories, shared MIME data and the GTK desktop portal. Standard directories are initialized inside the personal profile. The minimal session retains its own smaller set of requirements.
+The desktop depends on the session, the [boot theme](#startup-and-shutdown), PAM and systemd login integration, D-Bus user sessions, polkit with a standalone MATE authentication agent, XDG tools, standard user directories, shared MIME data and the GTK desktop portal. Standard directories are initialized inside the personal profile. The minimal session retains its own smaller set of requirements.
 
 With APT’s default settings the [recommendations](recommends) also cover the following groups.
 
@@ -205,7 +205,7 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 # Desktop with standard applications
 # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,interface-builder,kit-dev}_*.deb
@@ -225,7 +225,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-tv` | Watch IPTV player, XMLTV program guide and live MPEG-TS recorder |
 | `lumenstep-controls`, `-store` | Controls gallery and Store |
-| `lumenstep-boot` | Optional GRUB menu and Plymouth startup, restart and shutdown screens |
+| `lumenstep-boot` | GRUB menu and Plymouth startup, restart and shutdown screens required by the full desktop |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |
@@ -242,7 +242,7 @@ The minimal session can start with no dock applications. Add application package
 
 From the checkout root, `./lumen console` opens the [interactive console](../docs/console.md#developer-tools). Use `/dev local-packages` to build, `/dev local-install` to preview and `/dev upgrade-local` to explicitly start the upgrade. The commands below also work directly.
 
-To test work-in-progress changes directly on a Debian workstation already running LumenStep without bumping `login/version`, tagging or publishing a release, build locally suffixed packages and upgrade only your currently installed `lumenstep-*` set:
+To test work-in-progress changes directly on a Debian workstation already running LumenStep without bumping `login/version`, tagging or publishing a release, build locally suffixed packages and upgrade your installed `lumenstep-*` packages and their required dependencies.
 
 ```bash
 # 1. Build packages with an automatic UTC timestamp suffix
@@ -259,7 +259,7 @@ To test work-in-progress changes directly on a Debian workstation already runnin
 How it works and useful options:
 
 - **Version ordering and release safety:** `login/suite` appends `+${LUMEN_LOCAL_SUFFIX}` to the version, leaving `login/version` untouched. Because `0.6.5-2 < 0.6.5-2+local.YYYYMMDD.HHMMSS < 0.6.5-3`, each local build upgrades cleanly over the previous one while the next published release (`0.6.5-3` or `0.6.6-1`) still replaces it via normal `sudo apt update && sudo apt upgrade`. `LUMEN_LOCAL_SUFFIX` accepts letters, digits, `.` and `+` (no hyphens `-`), and `login/sign-release` refuses to sign builds when it is set. Local builds also skip creating a `.tar.gz` bundle unless `LUMEN_BUNDLE=1` is set.
-- **Installed-set filtering:** `./lumen local-install` inspects `dpkg-query` for packages in state `install ok installed`, skips `lumenstep-archive` (managed by the signed repository) and leaves out uninstalled optional packages such as `lumenstep-xwayland`, `lumenstep-sddm-theme` or `lumenstep-developer`. Pass `--extra developer` (repeatable) to add an optional locally built package.
+- **Installed-set filtering:** `./lumen local-install` starts with packages in state `install ok installed`, includes new required LumenStep dependencies, skips `lumenstep-archive` (managed by the signed repository) and leaves out uninstalled optional packages such as `lumenstep-xwayland`, `lumenstep-sddm-theme` or `lumenstep-developer`. Pass `--extra developer` (repeatable) to add an optional locally built package.
 - **Custom suffix:** Override the automatic timestamp with e.g. `LUMEN_LOCAL_SUFFIX=local.dockfix.1 ./lumen local-packages`.
 - **Roll back to the published archive:** Run `sudo apt update`, then preview or execute the downgrade back to the base version in `login/version` (or another published version with `--version`):
   ```bash
