@@ -109,7 +109,7 @@ audio get-sink-volume @DEFAULT_SINK@
 audio set-sink-mute @DEFAULT_SINK@ 0
 grep 'Registered StatusNotifierItem' "$logs/session.log"
 # The login shell shares the VM network namespace, with no route to the public internet.
-shellpid=$(pgrep -u tester -f '^python3 -u /usr/lib/lumenstep/desktop/shell.py$')
+shellpid=$(pgrep -u tester -f '^/usr/bin/python3 (-B -E -s )?-u /usr/lib/lumenstep/desktop/shell.py$')
 test "$(readlink /proc/"$shellpid"/ns/mnt)" = "$(readlink /proc/1/ns/mnt)"
 test "$(readlink /proc/"$shellpid"/ns/net)" = "$(readlink /proc/1/ns/net)"
 guest env nmcli -c no -t device status | grep ethernet:connected

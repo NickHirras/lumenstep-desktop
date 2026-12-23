@@ -52,7 +52,7 @@ if [[ -n ${LUMEN_INSTALLED:-} ]]; then
     export XDG_DATA_DIRS="$root:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
     export DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SYSTEM_BUS_ADDRESS:-unix:path=/run/dbus/system_bus_socket}"
-    python3 "$root/migrate.py" || echo 'Profile migration incomplete. Original files retained.' >&2
+    /usr/bin/python3 -IB "$root/migrate.py" || echo 'Profile migration incomplete. Original files retained.' >&2
 else
     export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data" HOME="$runtime/home"
     mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
@@ -68,7 +68,7 @@ if [[ -z ${LUMEN_INSTALLED:-} ]]; then
     preview_config=$(mktemp -d "$LUMEN_SEAT_RUNTIME/lumenstep-config.XXXXXXXX")
 fi
 export LUMEN_CONFIG_ROOT=${preview_config:-$runtime}
-if LUMEN_RUN="$LUMEN_CONFIG_ROOT" python3 -IB "$root/desktop/input_devices.py"; then
+if LUMEN_RUN="$LUMEN_CONFIG_ROOT" /usr/bin/python3 -IB "$root/desktop/input_devices.py"; then
     config="$LUMEN_CONFIG_ROOT/input-config"
 fi
 compositor="$root/opt/lumen/labwc-native"
@@ -88,7 +88,7 @@ if [[ -n ${LUMEN_INSTALLED:-} ]]; then
 fi
 # Scope the patched wlroots to this compositor.
 LD_LIBRARY_PATH="$root/opt/lumen" "$compositor" \
-    -C "$config" -S "/usr/bin/python3 $root/seat.py" >&3 2>&3 3>&- &
+    -C "$config" -S "/usr/bin/python3 -B -E -s $root/seat.py" >&3 2>&3 3>&- &
 pid=$!
 status=0
 wait "$pid" || status=$?

@@ -237,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args and args[0] == '--':
         args = args[1:]
     if not args:
-        args = ['python3', '-u', '/usr/lib/lumenstep/desktop/shell.py']
+        args = ['/usr/bin/python3', '-B', '-E', '-s', '-u', '/usr/lib/lumenstep/desktop/shell.py']
     return supervise(args)
 
 

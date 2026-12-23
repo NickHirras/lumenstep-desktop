@@ -43,4 +43,4 @@ if [[ -f "$root/google/hub.py" ]]; then
 fi
 )
 cd "$root/work"
-exec python3 -u "$root/shell_supervisor.py" -- python3 -u "$root/desktop/shell.py"
+exec /usr/bin/python3 -B -E -s -u "$root/shell_supervisor.py" -- /usr/bin/python3 -B -E -s -u "$root/desktop/shell.py"

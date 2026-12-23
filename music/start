@@ -30,7 +30,7 @@ if [[ -z "${LUMEN_PERSONAL:-}" && -z "${LUMEN_MUSIC_LIBRARY:-}" ]]; then
     if [[ ! -d "$seed_dir/Northern Lights" ]]; then
         for script in /work/music/seed_fixtures.py /opt/lumen-music/seed_fixtures.py music/seed_fixtures.py; do
             if [[ -f "$script" ]]; then
-                python3 "$script" "$seed_dir" >/dev/null 2>&1 || true
+                /usr/bin/python3 -B -E -s "$script" "$seed_dir" >/dev/null 2>&1 || true
                 break
             fi
         done

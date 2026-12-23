@@ -22,7 +22,7 @@ if [[ -z "${LUMEN_PERSONAL:-}" && -z "${LUMEN_CAMERA_SOURCE:-}" ]]; then
     if [[ ! -d "$card_dir/DCIM/100LUMEN" ]]; then
         for script in /work/camera/seed_fixtures.py /opt/lumen-camera/seed_fixtures.py camera/seed_fixtures.py; do
             if [[ -f "$script" ]]; then
-                python3 "$script" "$card_dir" >/dev/null 2>&1 || true
+                /usr/bin/python3 -B -E -s "$script" "$card_dir" >/dev/null 2>&1 || true
                 break
             fi
         done

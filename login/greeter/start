@@ -8,7 +8,7 @@ root=/usr/lib/lumenstep
 [[ -n ${XDG_RUNTIME_DIR:-} && -O $XDG_RUNTIME_DIR ]]
 if [[ ${1:-} == --app ]]; then
     unset LD_LIBRARY_PATH
-    python3 -IB "$root/greeter/outputs.py" || :
+    /usr/bin/python3 -IB "$root/greeter/outputs.py" || :
     swaybg -i "$root/opt/LumenGreeter.app/Resources/Dusk.png" -m fill &
     export GNUSTEP_CONFIG_FILE="$root/runtime.conf"
     "$root/opt/lumen/gpbs" --no-fork &

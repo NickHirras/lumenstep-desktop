@@ -441,6 +441,109 @@ raise SystemExit(0)
         # One-time setup ran exactly once despite the shell restart!
         self.assertEqual(setup_runs.read_text().splitlines(), ['setup'])
 
+    def test_default_command_pins_isolated_system_python(self) -> None:
+        captured: list[list[str]] = []
+        orig = sup.supervise
+        try:
+            sup.supervise = lambda command, **kwargs: (captured.append(list(command)) or 0)  # type: ignore[assignment]
+            rc = sup.main([])
+        finally:
+            sup.supervise = orig
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            captured,
+            [['/usr/bin/python3', '-B', '-E', '-s', '-u', '/usr/lib/lumenstep/desktop/shell.py']],
+        )
+
+    def test_installed_entrypoints_ignore_custom_path_python_and_python_env(self) -> None:
+        repo_root = LOGIN_DIR.parent
+        for rel in ('login/installed-session', 'login/lumenstep-session', 'login/greeter/start'):
+            text = (repo_root / rel).read_text(encoding='utf-8')
+            for lineno, raw in enumerate(text.splitlines(), 1):
+                line = raw.strip()
+                if not line or line.startswith('#'):
+                    continue
+                for token in line.replace('"', ' ').replace("'", ' ').split():
+                    self.assertNotEqual(
+                        token,
+                        'python3',
+                        f'{rel}:{lineno} invokes bare python3 from PATH: {raw}',
+                    )
+
+        # Build a disposable root layout and poison PATH with a broken user python3
+        # (simulating mise/pyenv/conda ahead of /usr/bin without Debian python3-gi)
+        # plus bogus PYTHONPATH and PYTHONHOME.
+        bad_bin = self.tmp / 'user-shims'
+        bad_bin.mkdir()
+        poison_py = bad_bin / 'python3'
+        poison_py.write_text(
+            '#!/bin/sh\n'
+            'echo "poisoned user python3 invoked: $*" >&2\n'
+            'exit 97\n',
+            encoding='utf-8',
+        )
+        poison_py.chmod(0o755)
+        for stub in ('dbus-update-activation-environment', 'xdg-user-dirs-update', 'xdg-user-dir', 'pkill', 'udiskie'):
+            helper = bad_bin / stub
+            helper.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            helper.chmod(0o755)
+
+        fake_root = self.tmp / 'root'
+        (fake_root / 'desktop').mkdir(parents=True)
+        (fake_root / 'opt' / 'lumen').mkdir(parents=True)
+        (fake_root / 'work').mkdir(parents=True)
+        (fake_root / 'bin').mkdir(parents=True)
+        (fake_root / 'runtime.conf').write_text('', encoding='utf-8')
+        gpbs = fake_root / 'opt' / 'lumen' / 'gpbs'
+        gpbs.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+        gpbs.chmod(0o755)
+        (fake_root / 'desktop' / 'toolkit-env').write_text('# stub toolkit-env\n', encoding='utf-8')
+        (fake_root / 'shell_supervisor.py').write_text(
+            (LOGIN_DIR / 'shell_supervisor.py').read_text(encoding='utf-8'),
+            encoding='utf-8',
+        )
+        report = self.tmp / 'shell-report.txt'
+        (fake_root / 'desktop' / 'shell.py').write_text(
+            f'import os, pathlib, sys\n'
+            f'assert os.path.realpath(sys.executable) == os.path.realpath("/usr/bin/python3"), sys.executable\n'
+            f'assert sys.flags.ignore_environment == 1, sys.flags\n'
+            f'assert sys.flags.no_user_site == 1, sys.flags\n'
+            f'assert sys.flags.dont_write_bytecode == 1, sys.flags\n'
+            f'pathlib.Path({str(report)!r}).write_text("ok\\n", encoding="utf-8")\n',
+            encoding='utf-8',
+        )
+
+        script_src = (LOGIN_DIR / 'installed-session').read_text(encoding='utf-8')
+        self.assertIn('root=/usr/lib/lumenstep\n', script_src)
+        patched_installed = self.tmp / 'installed-session'
+        patched_installed.write_text(
+            script_src.replace('root=/usr/lib/lumenstep\n', f'root={str(fake_root)}\n', 1)
+            .replace('/usr/libexec/polkit-mate-authentication-agent-1', str(fake_root / 'no-polkit')),
+            encoding='utf-8',
+        )
+        patched_installed.chmod(0o755)
+
+        fake_home = self.tmp / 'home'
+        fake_home.mkdir()
+        env = self._base_env(
+            HOME=str(fake_home),
+            LUMEN_RUN=str(self.runtime),
+            LUMEN_LOGS=str(self.out),
+            PATH=f'{bad_bin}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+            PYTHONPATH=str(self.tmp / 'bogus-pythonpath'),
+            PYTHONHOME=str(self.tmp / 'bogus-pythonhome'),
+        )
+        completed = subprocess.run(
+            ['/bin/bash', str(patched_installed)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertNotIn('poisoned user python3', completed.stderr)
+        self.assertEqual(report.read_text(encoding='utf-8').strip(), 'ok')
+
 
 if __name__ == '__main__':
     unittest.main()
