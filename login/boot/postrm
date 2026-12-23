@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+if [ "$1" = remove ] && [ -f /boot/grub/grub.cfg ] && command -v update-grub >/dev/null; then
+    update-grub
+fi

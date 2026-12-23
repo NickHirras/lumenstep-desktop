@@ -27,4 +27,5 @@ terminal=libvterm0, bash, ncurses-base, libglib2.0-bin, tmux, openssh-client, li
 google=python3, python3-googleapi, python3-google-auth, python3-google-auth-oauthlib, python3-httplib2, python3-requests, python3-secretstorage, zenity, gnome-keyring, ca-certificates, xdg-utils
 accounts=python3-gi, python3-secretstorage, rclone, fuse3, gnome-online-accounts, gnome-online-accounts-gtk, gnome-keyring, evolution-data-server, gir1.2-goa-1.0, gir1.2-ebook-1.2, gir1.2-ecal-2.0, gvfs-backends, gvfs-fuse, zenity, ca-certificates, xdg-utils
 sddm-theme=sddm, qml6-module-qtquick-controls, qml6-module-qtqml-workerscript, fonts-dejavu-core
+boot=grub2-common, plymouth, plymouth-label, fonts-dejavu-core, initramfs-tools
 greeter=greetd, mate-polkit, python3-gi, swaybg, libpam-systemd, dbus-user-session, systemd, sed

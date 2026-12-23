@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=LumenStep
+Description=Dusk startup, restart and shutdown
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/lumenstep
+ScriptFile=/usr/share/plymouth/themes/lumenstep/lumenstep.script

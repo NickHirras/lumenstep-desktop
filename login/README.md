@@ -6,6 +6,18 @@ LumenStep runs on Debian 13 (amd64 or arm64) as your normal Linux account. The d
 
 **Lumen Greeter** (`login/greeter/LumenGreeter.m`) and the **Screen Locker** (`login/locker/indicator.c`) align with the Expressive HIG: a 36px frosted top status bar (`✦ LumenStep`, keyboard layout pill, Caps Lock warning pill, date & time), `LMBarButton` / `LMBarField` sign-in card with a tonal squircle avatar well, frosted **Restart / Shut Down** pills, contained shape-morphing `LMLoadingIndicator` verification feedback, `LMSpringImpulse` error nudges, and matching locker status pills with a pulsed dot halo.
 
+## Startup and shutdown
+
+The optional `lumenstep-boot` package uses the greeter’s Dusk landscape and four-point star in the GRUB menu and Plymouth. It applies to the whole machine, including other desktops. **Log Out** still returns to the login screen. **Restart** and **Shut Down** show the matching screen once the system starts leaving the session.
+
+On Debian 13 with GRUB and initramfs-tools, install it from the matching package bundle with `sudo apt install ./lumenstep-boot_*.deb` or from an archive containing the package with `sudo apt install lumenstep-boot`. Allow space in `/boot` for the initramfs rebuild. Wait for APT to finish before restarting.
+
+* The package adds a GRUB defaults file and rebuilds the existing menu. It keeps the boot order, timeout, hidden-menu setting, terminal and any configured theme. The graphics need a GRUB graphics mode. Serial and text terminals retain their normal menus.
+* It adds `splash` to normal Linux boots unless already present or disabled by `nosplash` or `plymouth.enable=0`. It leaves recovery arguments alone. Press **Esc** during Plymouth to see startup details and again to return. If graphics fail, edit the GRUB entry for one boot with **e**, remove `quiet splash`, add `nosplash` to the Linux line and press **Ctrl+X**.
+* Installation selects LumenStep in Plymouth and refreshes installed initramfs images. Later Plymouth choices survive upgrades. To undo, run `sudo apt purge lumenstep-boot`. If LumenStep is still selected, removal restores the previous Plymouth theme when available or returns to the distribution default.
+
+After building packages, run `bash login/boot/test` for isolated installation, upgrade and removal checks. For visual verification use a disposable graphical GRUB guest with the [power-cycle acceptance case](../docs/hig/README.md#sign-in-lock-and-leave).
+
 ## Choose a session
 
 | How to start | Files and permissions |
@@ -213,6 +225,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-tv` | Watch IPTV player, XMLTV program guide and live MPEG-TS recorder |
 | `lumenstep-controls`, `-store` | Controls gallery and Store |
+| `lumenstep-boot` | Optional GRUB menu and Plymouth startup, restart and shutdown screens |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |

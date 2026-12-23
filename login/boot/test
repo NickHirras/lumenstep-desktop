@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run after ./lumen packages. Only a disposable container may change /boot.
+set -euo pipefail
+if [[ ${1:-} != container ]]; then
+    exec podman run --rm -v "$PWD:/src:ro" debian:trixie-slim bash /src/login/boot/test container
+fi
+test -f /run/.containerenv
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -qqy --no-install-recommends grub2-common plymouth plymouth-label fonts-dejavu-core initramfs-tools
+package=(/src/build/packages/lumenstep-boot_*.deb)
+mkdir -p /boot/grub
+touch /boot/grub/grub.cfg
+# No block device or kernel in this container. Exercise the real theme
+# chooser and font generator, recording both refresh requests.
+printf '#!/bin/sh\necho "$@" >>/tmp/initrd\n' >/usr/local/sbin/update-initramfs
+printf '#!/bin/sh\necho grub >>/tmp/grub\n' >/usr/local/sbin/update-grub
+chmod +x /usr/local/sbin/update-{initramfs,grub}
+plymouth-set-default-theme tribar
+dpkg -i "${package[@]}"
+test "$(plymouth-set-default-theme)" = lumenstep
+test -s /boot/grub/themes/lumenstep/menu.pf2
+test -s /usr/share/plymouth/themes/lumenstep/lumenstep.script
+for asset in dusk.png name.png star.png; do
+    test -s "/usr/share/plymouth/themes/lumenstep/$asset"
+done
+dropin=/etc/default/grub.d/60_lumenstep.cfg
+GRUB_CMDLINE_LINUX_DEFAULT="quiet test=1"
+source "$dropin"
+source "$dropin"
+test "$GRUB_THEME" = /boot/grub/themes/lumenstep/theme.txt
+test "$GRUB_CMDLINE_LINUX_DEFAULT" = "quiet test=1 splash"
+GRUB_THEME=/custom/theme.txt
+GRUB_CMDLINE_LINUX_DEFAULT=nosplash
+source "$dropin"
+test "$GRUB_THEME" = /custom/theme.txt
+test "$GRUB_CMDLINE_LINUX_DEFAULT" = nosplash
+GRUB_CMDLINE_LINUX=plymouth.enable=0
+GRUB_CMDLINE_LINUX_DEFAULT=quiet
+source "$dropin"
+test "$GRUB_CMDLINE_LINUX_DEFAULT" = quiet
+dpkg -i "${package[@]}"
+dpkg --remove lumenstep-boot
+test "$(plymouth-set-default-theme)" = tribar
+test ! -e /boot/grub/themes/lumenstep/menu.pf2
+unset GRUB_THEME GRUB_CMDLINE_LINUX_DEFAULT
+source "$dropin"
+test -z "${GRUB_THEME-}${GRUB_CMDLINE_LINUX_DEFAULT-}"
+test "$(grep -cx -- '-u -k all' /tmp/initrd)" = 3
+test "$(wc -l </tmp/grub)" = 3
+plymouth-set-default-theme --reset
+default=$(plymouth-set-default-theme)
+dpkg -i "${package[@]}"
+dpkg --remove lumenstep-boot
+test "$(plymouth-set-default-theme)" = "$default"
+if grep -q "^Theme=" /etc/plymouth/plymouthd.conf; then exit 1; fi
+dpkg -i "${package[@]}"
+plymouth-set-default-theme details
+dpkg -i "${package[@]}"
+dpkg --purge lumenstep-boot
+test "$(plymouth-set-default-theme)" = details
+test ! -e "$dropin"
+test ! -e /var/lib/lumenstep-boot
+echo "Boot package install, upgrade, override and removal passed."

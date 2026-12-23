@@ -101,6 +101,17 @@ install -m644 login/greeter/{rc.xml,greetd.toml,outputs.py,power.py} "$root/gree
 install -Dm644 login/greeter/lumenstep.conf "$dest/usr/lib/systemd/system/greetd.service.d/lumenstep.conf"
 finish 'Native GNUstep Wayland login for greetd' session
 
+begin boot all
+grub="$dest/boot/grub/themes/lumenstep"
+plymouth="$dest/usr/share/plymouth/themes/lumenstep"
+PYTHONPATH=desktop python3 -B login/boot/artwork.py "$grub" "$plymouth"
+install -m644 login/boot/theme.txt "$grub/"
+install -m644 login/boot/lumenstep.{plymouth,script} "$plymouth/"
+install -Dm644 login/boot/grub.cfg "$dest/etc/default/grub.d/60_lumenstep.cfg"
+echo /etc/default/grub.d/60_lumenstep.cfg >"$dest/DEBIAN/conffiles"
+install -m755 login/boot/{postinst,prerm,postrm} "$dest/DEBIAN/"
+finish 'LumenStep Dusk themes for GRUB and Plymouth'
+
 begin sddm-theme all
 theme="$dest/usr/share/sddm/themes/lumenstep"
 mkdir -p "$theme"

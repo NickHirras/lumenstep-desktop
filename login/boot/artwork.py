@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Render the greeter's Dusk scene and star for GRUB and Plymouth."""
+import json
+import math
+import sys
+from pathlib import Path
+
+import cairo
+from PIL import Image, ImageDraw, ImageFont
+
+import art
+
+tokens = json.loads(Path("docs/hig/tokens.json").read_text())
+dark = tokens["palette"]["dark"]
+grub, plymouth = map(Path, sys.argv[1:])
+for directory in (grub, plymouth):
+    directory.mkdir(parents=True, exist_ok=True)
+
+
+def background():
+    scene = art.wallpaper(1600, 1000, False)
+    ctx = cairo.Context(scene)
+    ctx.set_source_rgba(*art.color(dark["canvas"][1:], .56))
+    ctx.paint()
+    return Image.frombuffer("RGB", (1600, 1000), scene.get_data(), "raw", "BGRX")
+
+
+def brand():
+    # Same four cubic segments as drawGreeterStar in LumenGreeter.m.
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 128, 128)
+    ctx = cairo.Context(surface)
+    ctx.translate(64, 64)
+    ctx.scale(64, 64)
+    ctx.move_to(0, -1)
+    for _ in range(4):
+        ctx.curve_to(.125, -.25, .25, -.125, 1, 0)
+        ctx.rotate(math.pi / 2)
+    ctx.set_source_rgb(1, 1, 1)
+    ctx.fill()
+    star = Image.frombuffer("RGBA", (128, 128), surface.get_data(), "raw", "BGRA")
+    image = Image.new("RGBA", (480, 248))
+    image.paste(star, (176, 0))
+    font = ImageFont.truetype("/usr/share/fonts/opentype/inter/InterDisplay-SemiBold.otf", 80)
+    ImageDraw.Draw(image).text((240, 192), "LumenStep", font=font, anchor="mm")
+    return image
+
+
+def box(name, radius, fill, outline=None):
+    # GRUB stretches the middle pixel of each nine-slice box.
+    size = radius * 2 + 1
+    image = Image.new("RGBA", (size * 4, size * 4))
+    ImageDraw.Draw(image).rounded_rectangle((0, 0, size * 4 - 1, size * 4 - 1),
+                                           radius * 4, fill, outline, width=4)
+    image = image.resize((size, size), Image.Resampling.LANCZOS)
+    starts = [0, radius, radius + 1, size]
+    for y, row in enumerate((("nw", "n", "ne"), ("w", "c", "e"), ("sw", "s", "se"))):
+        for x, part in enumerate(row):
+            image.crop((starts[x], starts[y], starts[x+1], starts[y+1])).save(grub / f"{name}_{part}.png")
+
+
+scene = background()
+logo = brand()
+for directory in (grub, plymouth):
+    scene.save(directory / "dusk.png")
+logo.resize((240, 124), Image.Resampling.LANCZOS).save(grub / "brand.png")
+logo.crop((176, 0, 304, 128)).save(plymouth / "star.png")
+logo.crop((0, 128, 480, 248)).save(plymouth / "name.png")
+box("panel", tokens["radius"]["overlay"], dark["header"] + "e8", dark["outline"])
+box("focus", tokens["radius"]["control"], dark["accentText"])
+# Both item states need the same insets or the label jumps on selection.
+box("idle", tokens["radius"]["control"], "#00000000")

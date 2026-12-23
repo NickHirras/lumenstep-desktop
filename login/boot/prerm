@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+[ "$1" = remove ] || exit 0
+state=/var/lib/lumenstep-boot
+if [ "$(plymouth-set-default-theme)" = lumenstep ]; then
+    previous=$(cat "$state/previous" 2>/dev/null || echo --reset)
+    if [ "$previous" != lumenstep ] && [ -f "/usr/share/plymouth/themes/$previous/$previous.plymouth" ]; then
+        plymouth-set-default-theme "$previous"
+    else
+        plymouth-set-default-theme --reset
+    fi
+    update-initramfs -u -k all
+fi
+rm -f "$state/previous" /boot/grub/themes/lumenstep/menu.pf2
+rmdir --ignore-fail-on-non-empty "$state" 2>/dev/null || true

@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+[ "$1" = configure ] || exit 0
+theme=/boot/grub/themes/lumenstep
+grub-mkfont -s 18 -o "$theme/menu.pf2" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+
+# Only take over Plymouth on first installation. Remember whether to return
+# to distribution policy or to a specific theme selected by the administrator.
+state=/var/lib/lumenstep-boot
+if [ ! -f "$state/previous" ]; then
+    mkdir -p "$state"
+    previous=--reset
+    if grep -qs '^Theme[[:blank:]]*=' /etc/plymouth/plymouthd.conf; then
+        previous=$(plymouth-set-default-theme)
+    fi
+    echo "$previous" > "$state/previous"
+    plymouth-set-default-theme lumenstep
+fi
+if [ "$(plymouth-set-default-theme)" = lumenstep ]; then
+    update-initramfs -u -k all
+fi
+if [ -f /boot/grub/grub.cfg ]; then
+    update-grub
+fi

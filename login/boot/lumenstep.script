@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Plymouth centers each output in a shared canvas. Keep prompts inside
+# the smallest output, including when a monitor joins during startup.
+fun center(sprite, image, y, z) {
+    sprite.SetImage(image);
+    sprite.SetPosition(cx - image.GetWidth() / 2, y - image.GetHeight() / 2, z);
+    sprite.SetOpacity(1);
+}
+
+fun label(sprite, text, y) {
+    if (text == NULL || text == "") {
+        sprite.SetOpacity(0);
+        return;
+    }
+    image = Image.Text(text, 1, 1, 1, 1, "Sans 14", "center");
+    scale = Math.Min(1, Math.Min((width - 32) / image.GetWidth(), (height / 8) / image.GetHeight()));
+    if (scale < 1)
+        image = image.Scale(image.GetWidth() * scale, image.GetHeight() * scale);
+    center(sprite, image, y, 2);
+}
+
+fun redraw() {
+    if (prompting) {
+        label(status, prompt, cy + height * 0.09);
+        label(entry, answer + "_", cy + height * 0.19);
+        if (caps) label(warning, "Caps Lock is on", cy + height * 0.27);
+        else warning.SetOpacity(0);
+    } else {
+        label(status, action, cy + height * 0.09);
+        entry.SetOpacity(0);
+        warning.SetOpacity(0);
+    }
+    label(notice, message, cy + height * 0.36);
+}
+
+fun layout() {
+    global.cx = Window.GetWidth() / 2;
+    global.cy = Window.GetHeight() / 2;
+    global.width = Window.GetWidth();
+    global.height = Window.GetHeight();
+    for (i = 0; Window.GetWidth(i); i++) {
+        global.width = Math.Min(width, Window.GetWidth(i));
+        global.height = Math.Min(height, Window.GetHeight(i));
+    }
+    if (width == 0 || height == 0) return;
+    scene = Image("dusk.png");
+    crop = Math.Max(2 * cx / scene.GetWidth(), 2 * cy / scene.GetHeight());
+    center(background, scene.Scale(scene.GetWidth() * crop, scene.GetHeight() * crop), cy, 0);
+    mark = Image("star.png");
+    name = Image("name.png");
+    size = Math.Min(480, Math.Min(width * 0.65, height * 0.4));
+    ratio = size / name.GetWidth();
+    middle = cy - height * 0.08;
+    center(star, mark.Scale(mark.GetWidth() * ratio, mark.GetHeight() * ratio),
+           middle - name.GetHeight() * ratio / 2, 1);
+    center(brand, name.Scale(size, name.GetHeight() * ratio),
+           middle + mark.GetHeight() * ratio / 2, 1);
+    redraw();
+}
+
+fun normal() {
+    global.prompting = 0;
+    global.answer = "";
+    redraw();
+}
+
+fun question(text, response) {
+    global.prompting = 1;
+    global.prompt = text;
+    global.answer = response;
+    redraw();
+}
+
+fun password(text, count) {
+    dots = "";
+    for (i = 0; i < Math.Min(count, 32); i++)
+        dots += "•";
+    question(text, dots);
+}
+
+fun show_message(text) {
+    global.message = text;
+    redraw();
+}
+
+fun hide_message(text) {
+    if (text == message)
+        show_message("");
+}
+
+fun update(percent) {
+    global.action = "Updating…  " + percent + "%";
+    redraw();
+}
+
+# A slow change in the star's brightness signals activity without guessing
+# completion. Hold it steady while the keyboard needs attention.
+fun refresh() {
+    if (prompting) {
+        star.SetOpacity(1);
+        current = Plymouth.GetCapslockState();
+        if (current != caps) {
+            global.caps = current;
+            redraw();
+        }
+    } else {
+        global.tick = (tick + 1) % 36;
+        star.SetOpacity(0.84 + 0.16 * Math.Cos(tick * Math.Pi / 18));
+    }
+}
+
+tick = 0;
+caps = 0;
+star = Sprite();
+warning = Sprite();
+background = Sprite();
+brand = Sprite();
+status = Sprite();
+entry = Sprite();
+notice = Sprite();
+message = "";
+prompting = 0;
+mode = Plymouth.GetMode();
+action = "Starting up…";
+if (mode == "shutdown") action = "Shutting down…";
+else if (mode == "reboot") action = "Restarting…";
+else if (mode == "system-reset") action = "Resetting…";
+else if (mode != "boot") action = "Updating…";
+layout();
+Plymouth.SetRefreshRate(12);
+Plymouth.SetRefreshFunction(refresh);
+Plymouth.SetDisplayHotplugFunction(layout);
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetDisplayMessageFunction(show_message);
+Plymouth.SetHideMessageFunction(hide_message);
+Plymouth.SetSystemUpdateFunction(update);
