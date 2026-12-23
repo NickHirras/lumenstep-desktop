@@ -39,7 +39,9 @@ while read -r title; do
         sleep .7
         grim /out/showcase/capture.png
         wtype -k r
-        sleep .6
+        sleep .5
+        wtype -s 60 -k Tab -k Tab -k Tab -k Tab -k Tab -k Tab -k space -s 120 -k Tab -k space -s 100 -k r
+        sleep .9
         grim /out/showcase/record.png
         wtype -k Escape
         sleep .4

@@ -45,7 +45,7 @@ if [[ -n ${LUMEN_VIDEO:-} && -n ${LUMEN_SESSION_TEST:-} ]]; then
     LUMEN_RUN="$XDG_RUNTIME_DIR/Calendar" TZ=America/Chicago python3 -IB /work/calendar/online-hub.py &
     LUMEN_RUN="$XDG_RUNTIME_DIR/Contacts" python3 -IB /work/contacts/online-hub.py full &
 fi
-if [[ -n ${LUMEN_CAPTURE_TEST:-} ]]; then
+if [[ -n ${LUMEN_CAPTURE_TEST:-} || -n ${LUMEN_SHOWCASE:-} ]]; then
     if [[ -z ${LUMEN_MEDIA_TEST_WEBCAMS:-} ]]; then
         export LUMEN_MEDIA_TEST_WEBCAMS='[{"device":"testsrc2","name":"Integrated Camera"},{"device":"testsrc2:alt","name":"Studio USB Camera"}]'
     fi

@@ -7,6 +7,7 @@
 - **Power** adds separate rules for battery and plugged-in use, Stay Awake, automatic Battery Saver and an 80% charge limit on supported laptops.
 - **Assistant** adapts starter prompts to attached context and folders, asks inline clarifying questions when blocked, attaches one-click chips to open created drafts and files, previews widgets and uses your own MCP servers. With Desktop MCP turned on, agents can also work with Preview, Reader, Listen, Watch, Recorder and ProjectCenter. Selection edits in **Actions** now show the changes inline for review.
 - **Files and printing** gain archive browsing, creation and extraction, attached drives with an eject button, and a shared Print sheet (**Ctrl+P**) with preview and Save as PDF.
+- **Screen recording and sound** add automatic microphone gain for clear narration across hour-long recordings, plus a 0–150% microphone input boost and speech-gated **Auto-level** calibration in **Media Controls** and **System Settings → Sound**.
 - **Everyday improvements** include Focus sessions from the clock, actions for files dropped from a paired phone, Terminal tabs and splits that survive closing the window, image paste into terminal programs and a fix for Watch hanging when you switch channels.
 
 ### Before you upgrade

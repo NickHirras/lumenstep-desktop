@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Screenshot &amp; Recording — LumenStep</title>
-<meta name="description" content="Press Print Screen or click the camera in the panel. Choose a selection, a window or the full screen for either a still image or a recording.">
+<meta name="description" content="Press Print Screen or click the camera in the panel. Capture screenshots, scroll full windows, inspect text and QR codes offline, or record long walkthroughs with automatic microphone gain.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -14,19 +14,19 @@
 <header>
 <h1>Screenshot &amp; Recording</h1>
 <p>Press Print Screen or click the camera in the panel. Capture a still image, scroll a long window, record a narrated walkthrough or inspect on-screen text and charts offline.</p>
-<div class="links"><a href="#still">Take a screenshot</a><a href="#video">Record a walkthrough</a><a href="#inspect">Inspect &amp; act</a></div>
+<div class="links"><a href="#still">Take a screenshot</a><a href="#video">Record a walkthrough</a><a href="#inspect">Inspect &amp; act</a><a href="#audio">Microphone gain &amp; long sessions</a></div>
 </header>
 <section id="still">
 <div><h2>Frame a screenshot.</h2>
 <p>Press <kbd>S</kbd> for Screenshot. Choose <kbd>1</kbd> to drag a rectangle, <kbd>2</kbd> to pick a window or <kbd>3</kbd> for the whole screen. Press <kbd>Enter</kbd> to start.</p>
 <p>Include the pointer for a tutorial or hide it for a clean image. Check <strong>Scroll full window</strong> (or press <kbd>S</kbd> in the window picker) to automatically scroll a long window and stitch one tall PNG—press <kbd>Print Screen</kbd> anytime to stop early. Copy to the clipboard for a quick paste, or find the PNG in Pictures.</p></div>
-<a class="shot" href="../../screenshots/tour/capture.webp"><img src="../../screenshots/tour/capture.webp" alt="Screenshot mode with the full screen selected, delay controls and clipboard option"></a>
+<a class="shot" href="../../screenshots/tour/capture.webp"><img src="../../screenshots/tour/capture.webp" width="1360" height="920" alt="Screenshot mode with Full Screen selected, Scroll full window and clipboard options"></a>
 </section>
 <section id="video">
 <div><h2>Talk through a task.</h2>
-<p>Press <kbd>R</kbd> for Record. Include system audio, narrate with a microphone or add a webcam inset. The offline demo shown here has no audio or camera devices attached.</p>
-<p>Choose a 3, 5 or 10 second delay to get ready. Watch the countdown in the panel, then click the red indicator to stop. The MP4 goes to Videos by default.</p></div>
-<a class="shot" href="../../screenshots/tour/record.webp"><img loading="lazy" src="../../screenshots/tour/record.webp" alt="Record mode with separate system audio, microphone and webcam switches"></a>
+<p>Press <kbd>R</kbd> for Record. Include system audio, narrate with a microphone or frame yourself in a draggable, resizable webcam card on screen. <strong>Auto mic gain (AGC)</strong> is on by default so a quiet voice stays clear and even without clipping or lifting room noise during pauses.</p>
+<p>Choose a 3, 5 or 10 second delay to get ready. During recording, mute or unmute the microphone and hide or show the webcam from the top panel, or click the red indicator to stop. The MP4 goes to Videos by default.</p></div>
+<a class="shot" href="../../screenshots/tour/record.webp"><img loading="lazy" src="../../screenshots/tour/record.webp" width="1360" height="920" alt="Record mode with system audio, microphone, Auto mic gain (AGC), live level meter and webcam options"></a>
 </section>
 <section id="inspect">
 <div><h2>Inspect text, tables and charts in place.</h2>
@@ -34,7 +34,15 @@
 <p>Dates, addresses, links, delimited tables and stack traces surface instant local smart chips (<strong>New Event…</strong>, <strong>Compose Mail…</strong>, <strong>Open Table in Editor</strong>, <strong>Open Link…</strong>, <strong>Explain Error…</strong>), and <strong>Ask Assistant…</strong> stages the cropped <code>0600</code> PNG—even for zero-text charts and diagrams—unsent in <a href="../assistant/">Assistant</a>.</p></div>
 <a class="shot" href="../../screenshots/tour/capture-inspect.webp"><img loading="lazy" src="../../screenshots/tour/capture-inspect.webp" width="1440" height="900" alt="Inspect mode extracting offline OCR text with New Event, Compose Mail, Open Link and Ask Assistant chips"></a>
 </section>
-<p>Recording uses Hybrid MP4 so finished portions can be recovered if a session ends unexpectedly. Use the folder button to change where future captures go.</p>
+<h2 id="more">Built for long sessions and clear audio</h2>
+<div class="gallery">
+<article><h3>Hour-long coding sessions &amp; demos</h3>
+<p>Recordings write Hybrid MP4 so finished segments remain playable if a session ends unexpectedly, follow audio output changes mid-recording without dropping sound, check free disk space ahead of time and pause unattended idle screen locking until you stop (while still honoring <kbd>Super+L</kbd> and sleep locks).</p></article>
+<article id="audio"><h3>150% microphone gain &amp; Auto-level</h3>
+<p>Click the speaker in the top panel or open <b>System Settings → Sound</b> to boost a quiet microphone up to 150%, with a 100% unity mark on the slider. Choose <b>Test microphone</b> to check signal peaks without changing your settings, or choose <b>Auto-level</b> and speak normally to calibrate input gain automatically.</p></article>
+<article id="cli"><h3>Script from Terminal</h3>
+<p>Run <code>lumen-capture</code> in a shell script for timed recordings, scrolling window screenshots, offline JSON inspection and exit codes. <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/capture-cli.md">Command-line guide ↗</a></p></article>
+</div>
 </main>
 <footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>
 </body>
