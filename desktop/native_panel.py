@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Translate the focused client's live menu models into AppKit panel rows."""
 from datetime import datetime
+import clock_format
 from status_controls import network_rows
 from functools import partial
 import os
@@ -345,7 +346,7 @@ class NativePanel:
         colors['panel'] = palette['panel_fill']
         items = panel_items(self.system_rows(palette['scheme'] == 'dark'),
                             self.current[1] if self.current else None, self.active.rows())
-        now = datetime.now()
+        clock, short_clock = clock_format.format_panel_clock(datetime.now())
         clock_open = bool(getattr(getattr(self.desktop, 'clock_popover', None), 'native_output', None))
         ws_ctrl = getattr(self.desktop, 'workspaces', None)
         ws_model = ws_ctrl.panel_model() if ws_ctrl is not None else dict(visible=False)
@@ -369,7 +370,7 @@ class NativePanel:
         }
         indicators = self.layers.controls.indicators()
         state = dict(items=items, colors=colors, epoch=self.epoch,
-                     clock=now.strftime('%a  %b %-d     %-I:%M %p'), shortClock=now.strftime('%-I:%M %p'),
+                     clock=clock, shortClock=short_clock,
                      calendarOpen=clock_open,
                      workspaces=ws_model,
                      workspacesOpen=ws_open,

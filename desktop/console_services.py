@@ -156,6 +156,7 @@ KEYS = {
     'appearance.accent': 'accent',
     'dock.size': 'size',
     'dock.dodge': 'dodge',
+    'clock.format': 'clock.format',
 }
 
 
@@ -174,6 +175,7 @@ def _number(text, low, high):
 
 
 def preferences(desktop):
+    from clock_format import read_clock_format_pref
     from preferences import SIZES
     settings = desktop.settings
     state = settings.appearance.state
@@ -184,19 +186,22 @@ def preferences(desktop):
         'appearance.accent': '#' + state['accent'],
         'dock.size': next(name.lower() for name, size in SIZES.items() if size == prefs.size),
         'dock.dodge': prefs.dodge,
+        'clock.format': read_clock_format_pref(),
     }
 
 
 def set_preference(desktop, key, value):
     from appearance import VALID_MODES, normalize_hex
+    from clock_format import VALID_CLOCK_FORMATS
     from preferences import SIZES
     settings = desktop.settings
     if key not in KEYS:
         raise ValueError('Choose a setting from ' + ', '.join(KEYS))
     field = KEYS[key]
     value = str(value).lower()
-    if field in ('mode', 'size'):
-        choices = VALID_MODES if field == 'mode' else [name.lower() for name in SIZES]
+    enums = {'mode': VALID_MODES, 'size': [name.lower() for name in SIZES], 'clock.format': VALID_CLOCK_FORMATS}
+    if field in enums:
+        choices = enums[field]
         if value not in choices:
             raise ValueError('Choose ' + ', '.join(choices))
         value = choices.index(value)

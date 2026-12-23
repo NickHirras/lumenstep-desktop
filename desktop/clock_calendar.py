@@ -13,6 +13,8 @@ import socket
 import threading
 import time as pytime
 
+import clock_format
+
 CALENDAR_PALETTE = (
     '#507ed1',
     '#ae67bd',
@@ -570,12 +572,6 @@ def read_local_events_in_range(
     return events
 
 
-def _format_time_12h(dt: datetime) -> str:
-    hour12 = dt.hour % 12 or 12
-    suffix = 'AM' if dt.hour < 12 else 'PM'
-    return f'{hour12}:{dt.minute:02d} {suffix}'
-
-
 def _format_event_time(ev: dict, target_day: date) -> str:
     if ev.get('allDay'):
         return 'All day'
@@ -583,18 +579,14 @@ def _format_event_time(ev: dict, target_day: date) -> str:
     duration = int(ev.get('durationMinutes') or 0)
     if start_dt.date() < target_day:
         return 'All day'
-    if duration <= 0:
-        return _format_time_12h(start_dt)
+    mode = clock_format.effective_clock_format()
+    start = clock_format.format_time(start_dt, mode=mode)
     end_dt = start_dt + timedelta(minutes=duration)
-    if end_dt.date() > start_dt.date():
-        return _format_time_12h(start_dt)
-    start_h12 = start_dt.hour % 12 or 12
-    end_h12 = end_dt.hour % 12 or 12
-    start_ap = 'AM' if start_dt.hour < 12 else 'PM'
-    end_ap = 'AM' if end_dt.hour < 12 else 'PM'
-    if start_ap == end_ap:
-        return f'{start_h12}:{start_dt.minute:02d} \u2013 {end_h12}:{end_dt.minute:02d} {end_ap}'
-    return f'{start_h12}:{start_dt.minute:02d} {start_ap} \u2013 {end_h12}:{end_dt.minute:02d} {end_ap}'
+    if duration <= 0 or end_dt.date() > start_dt.date():
+        return start
+    if mode == '12h' and (start_dt.hour < 12) == (end_dt.hour < 12):
+        start = start[:-3]  # one AM or PM serves both ends
+    return f'{start} \u2013 {clock_format.format_time(end_dt, mode=mode)}'
 
 
 def group_events_by_day(events: list[dict], range_start: date, range_end: date) -> dict[str, list[dict]]:
@@ -877,9 +869,12 @@ class CalendarPopover:
         ctrl = getattr(self.desktop, 'focus_session', None)
         return ctrl if ctrl is not None and callable(getattr(ctrl, 'popover_model', None)) else None
 
-    def on_focus_changed(self):
+    def refresh_open(self):
+        """Resend the card in place, if it is open."""
         if self.native_output is not None and getattr(self.desktop, 'layers', None):
             self._send_native(present=True)
+
+    on_focus_changed = on_clock_format_changed = refresh_open
 
     def state(self) -> dict:
         now = self._now_fn()

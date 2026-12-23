@@ -382,7 +382,7 @@ The last command prints an initial snapshot and changed snapshots until Ctrl+C. 
 | --- | --- |
 | Open an app, folder or document location | `lumen apps music`, `lumen open Editor Terminal`, `lumen files ./notes.md` |
 | Move a particular window | `lumen windows move @12 Research`, using the current ID from `lumen windows` |
-| Change preferences | `lumen theme dark`, `lumen settings set dock.size small`, `lumen settings open printers` |
+| Change preferences | `lumen theme dark`, `lumen settings set dock.size small`, `lumen settings set clock.format 24h`, `lumen settings open printers` |
 | Inspect devices | `lumen audio`, `lumen bluetooth`, `lumen displays`, `lumen power`, `lumen network` |
 | Use existing controls | `lumen audio volume 35`, `lumen audio input mute`, `lumen power awake 2h`, `lumen network open`, `lumen displays open` |
 | Check activity and privacy | `lumen jobs`, `lumen jobs show ID`, `lumen privacy`, `lumen notifications open` |

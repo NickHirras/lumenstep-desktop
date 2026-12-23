@@ -2,7 +2,7 @@
 """Comprehensive unit, security, sandbox, MCP and headless Wayland tests for Desktop Widgets."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import math
@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit']))
 
+import clock_format
 import lumen_mcp
 import widget_producers
 import widgets
@@ -39,6 +40,7 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
         os.environ['LUMEN_WIDGETS_NO_SPAWN'] = '1'
         os.environ['LUMEN_WIDGETS_SYNC_PROVIDERS'] = '1'
         os.environ['LUMEN_WIDGETS_OFFLINE_SYNTH'] = '1'
+        self.enterContext(patch.object(clock_format, '_session_mode', '24h'))
 
     def tearDown(self) -> None:
         for key, prev in (
@@ -2023,6 +2025,124 @@ def load(ctx):
         rows['home'].clear()
         broker._on_source_data_event(wid)
         self.assertIsNone(card.last_good_data)
+
+    def test_48_clock_sizes_fit_every_card_in_both_formats(self) -> None:
+        def readings(tree):
+            found = [tree] if tree['type'] in ('number', 'text', 'countdown') else []
+            return found + [r for child in tree.get('children', []) for r in readings(child)]
+
+        catalog = {item['template_id']: item['bundle'] for item in widgets.builtin_catalog()}
+        for mode, noon in (('12h', '12:45 PM'), ('24h', '12:45')):
+            clock_format.write_clock_format_pref(mode, personal=False)
+            sheet = self.shots_dir / f'someones-sky-{mode}.png' if self.shots_dir else None
+            sky = {**catalog['someones-sky'], 'sample': {**catalog['someones-sky']['sample'], 'clock': '12:45'}}
+            bundles = [sky, *(item['bundle'] for item in widgets.builtin_catalog())]
+            for bundle in bundles:
+                checked = widgets.validate_widget_bundle(bundle, contact_sheet_path=sheet if bundle is sky else None)
+                self.assertTrue(checked['valid'], (mode, bundle['name'], checked['errors']))
+                self.assertEqual([(c['passed'], c['clip_px'], c['overlap_px']) for c in checked['cells'] if c['enforced']],
+                                 [(True, 0.0, 0.0)] * 4 * len(bundle['sizes']), (mode, bundle['name']))
+            for size in ('small', 'wide'):
+                for wall in ('12:45', '22:48', '00:08'):  # nothing is shortened, even with the widest digits
+                    clock = readings(widgets.solve_widget_layout(sky, size, {**sky['sample'], 'clock': wall})['tree'])[1]
+                    self.assertEqual(clock['fontSize'], 40)
+                    self.assertEqual(' '.join(filter(None, (clock['text'], clock['meridiem']))), clock['fullText'])
+                self.assertEqual(readings(widgets.solve_widget_layout(sky, size, sky['sample'])['tree'])[1]['fullText'], noon)
+            small = readings(widgets.solve_widget_layout(sky, 'small', sky['sample'])['tree'])[1]
+            self.assertEqual((small['text'], small['meridiem']), ('12:45', 'PM' if mode == '12h' else ''))
+            # A card saved before `"format": "time"` keeps its digits too.
+            old = json.loads(json.dumps(sky))
+            for key in ('format', 'timeFormat'):
+                del old['view']['children'][1][key]
+            card = widgets.solve_widget_layout(old, 'small', {**sky['sample'], 'clock': noon})
+            self.assertEqual(readings(card['tree'])[1]['text'], '12:45')
+
+        # One card may keep its own format.
+        day = datetime(2026, 12, 23, 6, 30, tzinfo=timezone.utc)
+        self.assertEqual(widgets.compute_solar_sky('Tokyo', day)['clock'], '15:30')
+        self.assertEqual(widgets.compute_solar_sky('Tokyo', day, time_format='12h')['clock'], '3:30 PM')
+        fixed = widgets.solve_widget_layout(sky, 'wide', sky['sample'], settings={'time_format': '12h'})
+        self.assertEqual(readings(fixed['tree'])[1]['text'], '12:45 PM')
+
+    def test_49_time_format_nodes(self) -> None:
+        def solve(node, **data):
+            bundle = {'widget': 1, 'name': 'Time', 'sizes': ['wide'], 'sample': data, 'empty': 'None',
+                      'view': {'type': 'column', 'children': [node]}}
+            return widgets.validate_widget_bundle(bundle), widgets.solve_widget_layout(bundle, 'wide', data)[
+                'tree']['children'][0].get('fullText')
+
+        for node, key in (({'type': 'text'}, 'text'), ({'type': 'number'}, 'value')):
+            node = {**node, key: '$at', 'format': 'time'}
+            for mode, shown in (('12h', '5:15 PM'), ('24h', '17:15')):
+                clock_format.write_clock_format_pref(mode, personal=False)
+                for value in ('2026-12-23T17:15:00', '17:15', '5:15 PM'):
+                    checked, text = solve(node, at=value)
+                    self.assertTrue(checked['valid'], checked['errors'])
+                    self.assertEqual(text, shown)
+                self.assertEqual(solve({**node, 'timeFormat': '24h'}, at='17:15')[1], '17:15')
+                self.assertEqual(solve({**node, 'timeFormat': '12h'}, at='17:15')[1], '5:15 PM')
+                self.assertEqual(solve(node, at='At dawn')[1], 'At dawn')
+            for bad in ({'timeFormat': '25h'}, {'timeFormat': ['12h']}):
+                self.assertFalse(solve({**node, **bad}, at='17:15')[0]['valid'], bad)
+            # Widgets saved with a format that was always ignored must keep loading.
+            self.assertTrue(solve({**node, 'format': 'plain'}, at='17:15')[0]['valid'])
+        self.assertEqual(solve({'type': 'text', 'text': '$at'}, at='17:15')[1], '17:15')
+
+    def test_50_scripts_format_times_as_the_user_prefers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / 'source.py'
+            script.write_text(
+                "from datetime import datetime\n"
+                "def load(ctx):\n"
+                "    when = datetime(2026, 12, 23, 17, 15)\n"
+                "    values = (when, when.timestamp(), when.isoformat(), '17:15')\n"
+                "    try:\n"
+                "        ctx.format_time('soon')\n"
+                "    except ValueError:\n"
+                "        return {'mode': ctx.time_format, 'day': ctx.use_24h, 'shown': [ctx.format_time(v) for v in values]}\n",
+                encoding='utf-8')
+            for mode, shown in (('12h', '5:15 PM'), ('24h', '17:15')):
+                data = widgets.run_python_provider(script, {'time_format': mode})['data']
+                self.assertEqual(data, {'mode': mode, 'day': mode == '24h', 'shown': [shown] * 4})
+
+    def test_51_changing_the_clock_format_updates_placed_widgets(self) -> None:
+        broker, root = self._widget_broker()
+        tomorrow = datetime.now().replace(hour=17, minute=15, second=0, microsecond=0) + timedelta(days=1)
+        event = {'title': 'Studio Review', 'start': tomorrow, 'allDay': False, 'location': ''}
+        self.enterContext(patch.object(broker, '_read_online_calendar', return_value=[event]))
+        next_up = self._install_template(broker, 'up-next-calendar', size='large')
+        sky = self._install_template(broker, 'someones-sky')
+        fixed = self._install_template(broker, 'someones-sky')
+        broker._placed[fixed].settings = {'time_format': '24h'}
+        mark = self._install_template(broker, 'work-bookmark')
+        broker._placed[mark].state = {'snapshot': {'windows': [], 'saved_iso': tomorrow.isoformat()}}
+        habit = self._install_template(broker, 'daily-question')
+        bundle, source, _ = widgets.synthesize_widget_locally('custom python widget')
+        script = broker.install_widget(bundle, source_py=source)['widget_id']
+        habit_wakeups = broker._placed[habit].wakeup_count
+
+        for mode, event_time, pattern in (('12h', '5:15 PM', r'\d{1,2}:\d\d [AP]M'), ('24h', '17:15', r'\d\d:\d\d')):
+            clock_format.write_clock_format_pref(mode, personal=False)
+            with patch.object(broker, '_broadcast') as broadcast:
+                broker.on_clock_format_changed()
+            broadcast.assert_called_once()
+            data = {wid: w.last_good_data for wid, w in broker._placed.items()}
+            self.assertEqual(data[next_up]['when_label'], f'Tomorrow · {event_time}')
+            self.assertEqual(data[next_up]['upcoming'][0]['detail'], event_time)
+            self.assertRegex(data[sky]['clock'], rf'^{pattern}$')
+            self.assertRegex(data[fixed]['clock'], r'^\d\d:\d\d$')
+            self.assertEqual(data[mark]['saved_at'], f'Saved {event_time}')
+            self.assertRegex(data[script]['updated'], rf'^Updated {pattern}$')
+            self.assertIn(event_time, json.dumps(broadcast.call_args.args[0]['widgets'], ensure_ascii=False))
+            ten = clock_format.format_value('10:00', mode=mode)
+            self.assertEqual(broker._draft_bundle['sample']['when_label'], f'Tomorrow · {ten}')
+        self.assertEqual(broker._placed[habit].wakeup_count, habit_wakeups)
+
+        # A covered card stays asleep.
+        broker._placed[sky].occluded = True
+        wakeups = broker._placed[sky].wakeup_count
+        broker.on_clock_format_changed()
+        self.assertEqual(broker._placed[sky].wakeup_count, wakeups)
 
     def test_45_shell_reads_online_calendars_off_its_main_thread(self) -> None:
         broker, _root = self._widget_broker()

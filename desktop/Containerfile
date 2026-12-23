@@ -81,6 +81,6 @@ COPY google/LumenReview.m google/build-review google/
 RUN bash desktop/build-shell-components
 COPY --chmod=0755 desktop/lumen /usr/bin/lumen
 COPY --chmod=0644 desktop/lumen.bash /usr/share/bash-completion/completions/lumen
-COPY --chmod=0644 desktop/appearance.py desktop/session_restore.py desktop/tile_pairs.py desktop/preferences.py desktop/catalog.py desktop/dock_stacks.py desktop/recent_history.py /usr/lib/lumenstep/desktop/
+COPY --chmod=0644 desktop/appearance.py desktop/clock_format.py desktop/session_restore.py desktop/tile_pairs.py desktop/preferences.py desktop/catalog.py desktop/dock_stacks.py desktop/recent_history.py /usr/lib/lumenstep/desktop/
 COPY --chmod=0644 desktop/console_*.py desktop/widgets.py desktop/widget_producers.py desktop/lumen_mcp.py desktop/recall.py desktop/project_studio.py desktop/system_mcp.py desktop/terminal_mcp.py desktop/camera_mcp.py desktop/reference_mcp.py desktop/assistant_playbooks.py desktop/assistant_mentions.py desktop/focus_session.py desktop/captions.py desktop/capture.py desktop/media.py /usr/lib/lumenstep/desktop/
 COPY --chmod=0644 login/org.lumenstep.lumen.svg /usr/share/icons/hicolor/scalable/apps/org.lumenstep.lumen.svg

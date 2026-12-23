@@ -2,6 +2,7 @@
 """Live menu trees without an installed shell, bus connection or real applications."""
 from types import SimpleNamespace
 import unittest
+from unittest.mock import MagicMock, patch
 import os
 import sys
 
@@ -9,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
 testenv.isolate()
 
+import clock_format
 from native_panel import Dbusmenu, Gio, GLib, Menu, NativePanel, label, panel_items
 
 
@@ -90,6 +92,30 @@ class MenuTest(unittest.TestCase):
         panel.present(focus.current)
         self.assertNotEqual(panel.active.prefix, first.prefix)
         self.assertEqual(focus.views, [panel])
+
+    def test_clock_follows_the_preference_on_the_next_redraw(self):
+        desktop = MagicMock(activities=None, workspaces=None, privacy=None)
+        desktop.build_system_menu.return_value = []
+        desktop.global_menu = SimpleNamespace(views=[], current=None)
+        desktop.settings.appearance.effective_palette.side_effect = None
+        desktop.settings.appearance.effective_palette.return_value = dict.fromkeys(
+            ('panel_fg', 'menu_bg', 'menu_border', 'menu_fg', 'menu_accel', 'fg_disabled', 'accent', 'accent_fg'),
+            (0, 0, 0)) | {'panel_fill': (0, 0, 0, 1), 'scheme': 'light'}
+        desktop.notifications = SimpleNamespace(cue=None, history=None)
+        layers = MagicMock(desktop=desktop)
+        layers.controls.indicators.return_value = []
+        panel = NativePanel(layers)
+        self.addCleanup(panel.stop)
+        with patch.object(clock_format, '_session_mode', '12h'):
+            panel.refresh()
+            sent = layers.send.call_args.kwargs
+            self.assertRegex(sent['clock'], r'^\w{3}  \w{3} \d+     \d{1,2}:\d\d [AP]M$')
+            self.assertRegex(sent['shortClock'], r'^\d{1,2}:\d\d [AP]M$')
+            clock_format.write_clock_format_pref('24h', personal=False)
+            panel.refresh()
+        sent = layers.send.call_args.kwargs
+        self.assertRegex(sent['clock'], r'^\w{3}  \w{3} \d+     \d\d:\d\d$')
+        self.assertRegex(sent['shortClock'], r'^\d\d:\d\d$')
 
     def test_lazy_gmenu_submenu(self):
         group = Gio.SimpleActionGroup()

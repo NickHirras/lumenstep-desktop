@@ -81,6 +81,7 @@ from lumen_mcp import (
     is_protected_credential_path as is_protected_path,
     search_contacts_stores,
 )
+import clock_format
 import widget_producers
 
 
@@ -115,6 +116,8 @@ GAUGE_DIAL_MIN = 44.0
 GAUGE_DIAL_MAX = 200.0
 GAUGE_UNIT_MIN = 64.0         # smaller dials move the unit line below the value to the caption row
 GAUGE_ROW = 16.0
+MERIDIEM_SIZE = 12            # AM or PM beside clock digits too wide to share their size
+MERIDIEM_GAP = 4.0
 SPARKLINE_ROW = 18.0
 MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
 MPRIS_PATH = '/org/mpris/MediaPlayer2'
@@ -154,6 +157,13 @@ GAUGE_STYLES = frozenset({'ring', 'arc'})
 SPARKLINE_STYLES = frozenset({'area', 'line', 'bars'})
 DROP_ACCEPTS = frozenset({'files', 'text', 'any'})
 COUNTDOWN_FORMATS = frozenset({'auto', 'days', 'hours', 'clock'})
+
+# Shared with the Desktop MCP catalog, so every authoring agent gets the same instruction.
+TIME_FORMAT_HINT = (
+    'Wall times follow the desktop 12h/24h preference: on text and number nodes set "format": "time" and bind an '
+    'ISO-8601 datetime or "HH:MM" (optional "timeFormat": auto|12h|24h). In source.py call ctx.format_time(value) '
+    'or read ctx.time_format and ctx.use_24h. Never hard-code strftime("%H:%M") or "%I:%M %p".'
+)
 
 ALLOWED_SYMBOLS = frozenset({
     'star', 'clock', 'calendar', 'folder', 'person', 'check', 'plus', 'minus',
@@ -344,7 +354,13 @@ def wcag_contrast_ratio(hex_a: str, hex_b: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def compute_solar_sky(city_query: str, now_utc: datetime | None = None) -> dict[str, Any]:
+def _time_mode(raw: Any) -> str | None:
+    """A widget's own 12h or 24h choice. `auto` and anything else follow the desktop."""
+    return raw if raw in ('12h', '24h') else None
+
+
+def compute_solar_sky(city_query: str, now_utc: datetime | None = None, *,
+                      time_format: str | None = None) -> dict[str, Any]:
     """Offline solar elevation & daylight status for 'Someone's Sky' (zero network)."""
     now = now_utc or datetime.now(timezone.utc)
     key = (city_query or 'Tokyo').strip().lower()
@@ -405,7 +421,7 @@ def compute_solar_sky(city_query: str, now_utc: datetime | None = None) -> dict[
 
     return {
         'city': city_name,
-        'clock': local_dt.strftime('%H:%M'),
+        'clock': clock_format.format_time(local_dt, mode=_time_mode(time_format)),
         'day_date': local_dt.strftime('%a, %b %-d'),
         'phase': phase,
         'symbol': symbol,
@@ -521,6 +537,15 @@ def _lookup_dotted(path: str, context: dict[str, Any]) -> Any:
         else:
             return None
     return cur
+
+
+def _readout_value(node: dict[str, Any], key: str, context: dict[str, Any], default: Any = '') -> Any:
+    """Resolve a `text` or `number` reading, applying `"format": "time"`. Other text passes through."""
+    raw = _resolve_path_value(node.get(key, default), context)
+    if node.get('format') != 'time':
+        return raw
+    shown = clock_format.format_value(raw, mode=_time_mode(_resolve_path_value(node.get('timeFormat'), context)))
+    return raw if shown is None else shown
 
 
 def format_countdown_value(target_raw: Any, fmt: str = 'auto', now_ts: float | None = None) -> tuple[str, bool]:
@@ -781,6 +806,12 @@ def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth
         role = node.get('role', 'title')
         if role not in TEXT_ROLES:
             errors.append({'path': f'{path}.role', 'error': f'Invalid number role {role!r}.', 'fix': 'Use "title", "display", "heading", or "label".'})
+    if ntype in ('text', 'number'):
+        # Other `format` values stay harmless: a stored widget that fails validation would not load.
+        tfmt = node.get('timeFormat', 'auto')
+        if not _is_binding(tfmt) and tfmt not in clock_format.VALID_CLOCK_FORMATS:
+            errors.append({'path': f'{path}.timeFormat', 'error': f'Invalid timeFormat {tfmt!r}.',
+                           'fix': 'Use "auto", "12h", "24h" or a $binding.'})
     elif ntype == 'countdown':
         fmt = node.get('format', 'auto')
         if fmt not in COUNTDOWN_FORMATS:
@@ -1141,7 +1172,7 @@ def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dic
     if ntype == 'text':
         role = node.get('role', 'label')
         fsize, line_h, _ = TEXT_ROLES.get(role, (14, 20, 400))
-        txt = str(_resolve_path_value(node.get('text', ''), context) or '')
+        txt = str(_readout_value(node, 'text', context) or '')
         max_lines = max(1, min(4, int(node.get('maxLines', 1))))
         if max_lines == 1 or not txt:
             return float(line_h)
@@ -1477,7 +1508,7 @@ def _layout_node(
     if ntype == 'text':
         role = node.get('role', 'label')
         fsize, line_h, weight = TEXT_ROLES.get(role, (14, 20, 400))
-        raw_txt = _resolve_path_value(node.get('text', ''), context)
+        raw_txt = _readout_value(node, 'text', context)
         txt = '' if raw_txt is None else str(raw_txt)
         icon = node.get('icon')
         icon_reserve = 22.0 if icon else 0.0
@@ -1508,16 +1539,25 @@ def _layout_node(
     if ntype == 'number':
         role = node.get('role', 'title')
         fsize, line_h, weight = TEXT_ROLES.get(role, (24, 30, 600))
-        raw_val = _resolve_path_value(node.get('value', '0'), context)
+        raw_val = _readout_value(node, 'value', context, '0')
         prefix = str(_resolve_path_value(node.get('prefix', ''), context) or '')
         unit = str(_resolve_path_value(node.get('unit', ''), context) or '')
         val_s = '--' if raw_val is None else str(raw_val)
         combined = f'{prefix}{val_s}{(" " + unit) if unit and not unit.startswith(("%", "°")) else unit}'
-        fitted = _truncate_text_to_width(combined, w, fsize, tabular=True)
+        fitted, meridiem = _truncate_text_to_width(combined, w, fsize, tabular=True), ''
+        if fitted != combined and re.fullmatch(r'\d{1,2}:\d{2}(?::\d{2})? [AP]M', combined):
+            # A big clock keeps its digits whole and sets AM or PM small on the same baseline.
+            hands, _, half = combined.partition(' ')
+            if (_estimate_text_width(hands, fsize, tabular=True) + MERIDIEM_GAP
+                    + _estimate_text_width(half, MERIDIEM_SIZE) <= w):
+                fitted, meridiem = hands, half
         return {
             'type': 'number',
             'frame': frame,
             'text': fitted,
+            'meridiem': meridiem,
+            'meridiemSize': MERIDIEM_SIZE,
+            'meridiemGap': MERIDIEM_GAP,
             'fullText': combined,
             'role': role,
             'fontSize': fsize,
@@ -1700,6 +1740,8 @@ def _stress_value(val: Any) -> Any:
     if isinstance(val, str):
         if len(val) >= 10 and val[:4].isdigit() and val[4] == '-':
             return val
+        if re.fullmatch(r'\d{1,2}:\d{2}(?: [AP]M)?', val):
+            return '10:48 PM' if val.endswith('M') else '22:48'  # a clock reading grows no longer than this
         base = val.strip() or 'Sample'
         return f'{base} — Extended Long Label Stress Check 888'
     if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -2203,6 +2245,10 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         else:
             ctx.move_to(tx, y + fsize)
             ctx.show_text(txt)
+            if node.get('meridiem'):
+                ctx.set_font_size(node['meridiemSize'])
+                ctx.rel_move_to(node['meridiemGap'], 0)
+                ctx.show_text(node['meridiem'])
         if ntype == 'countdown' and node.get('label'):
             ctx.set_font_size(11)
             ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
@@ -2598,6 +2644,7 @@ def run_python_provider(
 
     args.extend([
         '--ro-bind', str(helper_path), '/opt/lumen_widget.py',
+        '--ro-bind', str(helper_path.with_name('clock_format.py')), '/opt/clock_format.py',
         '--ro-bind', str(script_path.resolve()), '/widget/source.py',
         '--dev', '/dev',
         '--tmpfs', '/tmp',
@@ -2664,6 +2711,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
     in_14_days = (datetime.now().astimezone().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=14)).isoformat()
     match_kickoff = (datetime.now().astimezone().replace(hour=19, minute=30, second=0, microsecond=0) + timedelta(days=2)).isoformat()
     docs_dir = str(Path.home() / 'Documents')
+    ten, half_two = (clock_format.format_value(t) for t in ('10:00', '14:30'))
 
     return [
         {
@@ -2683,11 +2731,11 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'sample': {
                     'title': 'Design Review',
                     'start_iso': tomorrow_10,
-                    'when_label': 'Tomorrow · 10:00',
+                    'when_label': f'Tomorrow · {ten}',
                     'location': 'Studio B',
                     'upcoming': [
-                        {'title': 'Design Review', 'detail': '10:00'},
-                        {'title': 'Release Triage', 'detail': '14:30'},
+                        {'title': 'Design Review', 'detail': ten},
+                        {'title': 'Release Triage', 'detail': half_two},
                     ],
                 },
                 'empty': 'No upcoming appointments',
@@ -2872,6 +2920,7 @@ def builtin_catalog() -> list[dict[str, Any]]:
                 'settings': {
                     'city': {'type': 'text', 'label': 'City', 'default': 'Tokyo'},
                     'person': {'type': 'text', 'label': 'Label (optional)', 'default': 'Tokyo'},
+                    'time_format': {'type': 'choice', 'label': 'Time format', 'choices': ['auto', '12h', '24h'], 'default': 'auto'},
                 },
                 'sample': {
                     'city': 'Tokyo',
@@ -2888,7 +2937,8 @@ def builtin_catalog() -> list[dict[str, Any]]:
                     'gap': 6,
                     'children': [
                         {'type': 'text', 'text': '$city', 'role': 'action', 'tone': 'ink', 'icon': 'sun', 'keep': 1},
-                        {'type': 'number', 'value': '$clock', 'role': 'display', 'tone': 'ink', 'keep': 1},
+                        {'type': 'number', 'value': '$clock', 'format': 'time', 'timeFormat': '$settings.time_format',
+                         'role': 'display', 'tone': 'ink', 'keep': 1},
                         {'type': 'text', 'text': '$offset_note', 'role': 'caption', 'tone': 'secondary', 'keep': 1},
                         {'type': 'progress', 'value': '$daylight_pct', 'max': 100, 'label': '$day_date', 'style': 'linear', 'tone': 'warning', 'keep': 2},
                     ],
@@ -3453,7 +3503,7 @@ def synthesize_widget_locally(
         "        'headline': str(ctx.settings.get('headline', " + repr(clean_title) + ")),\n"
         "        'count': count,\n"
         "        'goal': goal,\n"
-        "        'updated': 'Updated ' + datetime.now().strftime('%H:%M'),\n"
+        "        'updated': 'Updated ' + ctx.format_time(datetime.now()),\n"
         "        'history': hist,\n"
         "    }\n\n"
         "@w.action('increment')\n"
@@ -3494,7 +3544,7 @@ def synthesize_widget_locally(
             'headline': clean_title,
             'count': 2,
             'goal': 5,
-            'updated': 'Updated 12:00',
+            'updated': f"Updated {clock_format.format_value('12:00')}",
             'history': [1, 2, 2, 3, 4, 2],
         },
         'empty': 'Ready',
@@ -4721,7 +4771,7 @@ class WidgetBroker:
                 sample = dict(w.bundle.get('sample') or {})
                 t_raw = eff_settings.get('target_date') or eff_settings.get('kickoff') or sample.get('target_iso') or ''
                 sample.update({
-                    'clock': now_local.strftime('%H:%M'),
+                    'clock': clock_format.format_time(now_local, mode=_time_mode(eff_settings.get('time_format'))),
                     'day_date': now_local.strftime('%a, %b %-d'),
                     'target_iso': str(t_raw),
                     'date_subtitle': f"{str(t_raw)[:10]} · Local",
@@ -4734,7 +4784,7 @@ class WidgetBroker:
                 if src_type == 'sky.daylight' and city.strip().lower() not in WORLD_CITIES:
                     w.last_good_data = {'phase': 'Daylight unavailable'}
                 else:
-                    w.last_good_data = compute_solar_sky(city)
+                    w.last_good_data = compute_solar_sky(city, time_format=eff_settings.get('time_format'))
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'calendar.next':
@@ -4849,6 +4899,7 @@ class WidgetBroker:
                 'state': w.state,
                 'hosts': hosts,
                 'now_iso': datetime.now().astimezone().isoformat(),
+                'time_format': clock_format.effective_clock_format(),
             }
             res = run_python_provider(spath, payload, http_cache=http_cache if hosts else None)
             w.state = dict(res.get('state') or w.state)
@@ -4957,22 +5008,23 @@ class WidgetBroker:
         day, all_day, first_dt, title, location = upcoming[0]
         day_name = {0: 'Today', 1: 'Tomorrow'}.get((day - today_d).days) or f'{day:%b} {day.day}'
         start_iso = first_dt.isoformat()
+        mode = clock_format.effective_clock_format()
         if all_day:
             when = f'{day_name} · All day'
             if day == today_d:
                 start_iso = ''  # its midnight has passed, so there is nothing to count down to
         elif first_dt <= now_dt:
-            when = f'Now · {first_dt:%H:%M}'
+            when = f'Now · {clock_format.format_time(first_dt, mode=mode)}'
             start_iso = ''
         else:
-            when = f'{day_name} · {first_dt:%H:%M}'
+            when = f'{day_name} · {clock_format.format_time(first_dt, mode=mode)}'
         return {
             'title': title,
             'start_iso': start_iso,
             'when_label': f'{when} · {location}' if location else when,
             'location': location,
             'upcoming': [
-                {'title': t, 'detail': 'All day' if ad else f'{dt:%H:%M}'}
+                {'title': t, 'detail': 'All day' if ad else clock_format.format_time(dt, mode=mode)}
                 for _, ad, dt, t, _ in upcoming[:3]
             ],
         }
@@ -5124,10 +5176,11 @@ class WidgetBroker:
         if files:
             parts.append(f'{len(files)} {"file" if len(files) == 1 else "files"}')
         parts.append(ws_name)
+        saved = clock_format.format_value(snap.get('saved_iso'))
         return {
             'note': str(settings.get('note') or 'Saved working state'),
             'summary': ' · '.join(parts),
-            'saved_at': str(snap.get('saved_label') or 'Ready to capture'),
+            'saved_at': f'Saved {saved}' if saved else str(snap.get('saved_label') or 'Ready to capture'),
         }
 
     def _resolve_habit_checkin(self, w: PlacedWidget, settings: dict[str, Any]) -> dict[str, Any]:
@@ -5991,7 +6044,7 @@ class WidgetBroker:
             'workspace_name': ws_name,
             'windows': wins,
             'files': [],
-            'saved_label': 'Saved ' + datetime.now().strftime('%H:%M'),
+            'saved_iso': datetime.now().astimezone().isoformat(timespec='seconds'),
         }
 
     def _restore_workspace_snapshot(self, w: PlacedWidget, settings: dict[str, Any]) -> dict[str, Any]:
@@ -6314,6 +6367,7 @@ class WidgetBroker:
                 f"Symbols: {sorted(ALLOWED_SYMBOLS)}. Built-in sources: {sorted(BUILTIN_SOURCES)}.\n"
                 "gauge: style ring|arc, fraction 0..1 or current with min/max, value, label, unit, sublabel, target 0..1, "
                 "thresholds {\"warning\": 0.75, \"danger\": 0.9}. "
+                f"{TIME_FORMAT_HINT} "
                 "sparkline: values, style area|line|bars, label, current, delta, deltaTone, min, max.\n"
                 "Never combine private local sources with network hosts. Always include sample and empty.\n"
             )
@@ -7005,6 +7059,27 @@ class WidgetBroker:
         self._broadcast(snap)
 
     def sync_appearance(self) -> None:
+        self.publish_state()
+
+    def _shows_wall_time(self, w: PlacedWidget) -> bool:
+        if (w.bundle.get('source') or {}).get('type') in ('clock', 'world_clock', 'calendar.next', 'bookmark.work'):
+            return True
+        # Rerun only the scripts that read the preference. `"format": "time"` views need no refresh.
+        return re.search(r'\b(?:format_time|time_format|use_24h)\b', w.source_py or '') is not None
+
+    def on_clock_format_changed(self) -> None:
+        """Show the new 12-hour or 24-hour times at once. Covered cards catch up when revealed."""
+        with self._lock:
+            for w in self._placed.values():
+                if not w.occluded and self._matches_context(w) and self._shows_wall_time(w):
+                    self._refresh_widget(w, reason='clock_format')
+            # A draft made from a template carries the catalog's sample times.
+            sample = self._draft_bundle.get('sample') or {}
+            fresh = next(item['bundle']['sample'] for item in builtin_catalog()
+                         if item['template_id'] == 'up-next-calendar')
+            if [clock_format.parse_time(str(sample.get('when_label')).rpartition(' · ')[2]),
+                    sample.get('title')] == [clock_format.parse_time('10:00'), fresh['title']]:
+                sample.update(when_label=fresh['when_label'], upcoming=fresh['upcoming'])
         self.publish_state()
 
     def on_lock_changed(self, locked: bool) -> None:

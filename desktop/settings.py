@@ -12,6 +12,7 @@ import displays as D
 import media
 import power
 import wifi
+import clock_format
 import bluetooth
 import printers
 import recent_history
@@ -106,7 +107,7 @@ def setting_page(key):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
-    if prefix in ('gallery', 'startup', 'size', 'dodge', 'widgets'):
+    if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'widgets'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', *POWER_CHOICES):
@@ -1484,6 +1485,7 @@ class Settings:
                     idle=idle_index(),
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
                     dodge=int(prefs.dodge),
+                    clockFormat=clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref()),
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
                     checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup in RESTORE_MODES else 0,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
@@ -1693,6 +1695,8 @@ class Settings:
             return {key: int(bool(self.continuity_service.enabled))}
         if key == 'continuity.visibility' and getattr(self, 'continuity_service', None) is not None:
             return {key: self.continuity_service.visibility}
+        if key == 'clock.format':
+            return {key: clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref())}
         if key in ('size', 'dodge', 'startup'):
             prefs = self.desktop.preferences
             return {'size': list(SIZES.values()).index(prefs.size), 'dodge': int(prefs.dodge),
@@ -1913,10 +1917,24 @@ class Settings:
             self.note = 'Restart Terminal to apply its new font.'
         elif key == 'resetTheme':
             a.reset()
+        elif key == 'clock.format':
+            self.set_clock_format(value)
         else:
             self.desktop.preferences.update(key, value)
             if is_default_setting_key(key):
                 self.defaults = self.desktop.preferences.defaults()
+
+    def set_clock_format(self, index):
+        if type(index) is not int or not 0 <= index < len(clock_format.VALID_CLOCK_FORMATS):
+            raise ValueError()
+        mode = clock_format.write_clock_format_pref(clock_format.VALID_CLOCK_FORMATS[index], personal=PERSONAL)
+        clock_format.sync_gsettings_clock_format(clock_format.effective_clock_format(mode))
+        if getattr(self.desktop, 'layers', None) is not None:
+            self.desktop.layers.panel.redraw()
+        for name in ('clock_popover', 'widgets'):
+            clock = getattr(self.desktop, name, None)
+            if clock is not None:
+                clock.on_clock_format_changed()
 
     def edit(self, key, value, before):
         self.apply_preference(key, value)

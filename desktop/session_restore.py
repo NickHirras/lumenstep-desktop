@@ -15,6 +15,7 @@ from xml.parsers.expat import ExpatError
 from gi.repository import GLib
 
 import clock_calendar
+import clock_format
 from focus_session import list_saved_scenes
 from preferences import RESTORE_MODES
 
@@ -251,7 +252,7 @@ def collect_welcome_recap(
                 dur_mins = max(0, int(ev.get('durationMinutes') or 0))
                 end_dt = start_dt + timedelta(minutes=dur_mins)
                 if end_dt >= naive_now:
-                    schedule.append(f"{start_dt.strftime('%H:%M')} \u00b7 {title}")
+                    schedule.append(f'{clock_format.format_time(start_dt)} \u00b7 {title}')
             if len(schedule) >= 3:
                 break
     except Exception:

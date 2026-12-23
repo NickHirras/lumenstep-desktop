@@ -606,6 +606,7 @@ class WelcomeRecapTests(unittest.TestCase):
         self.assertEqual(recap['unfinished'], [])
         self.assertEqual(recap['scenes'], [])
 
+    @patch.object(session.clock_format, '_session_mode', '24h')
     def test_collects_schedule_unfinished_counts_and_scenes_without_leaking_bodies_or_preview(self):
         from datetime import datetime
 

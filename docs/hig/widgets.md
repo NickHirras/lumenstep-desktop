@@ -23,6 +23,15 @@ Widgets compose a small set of semantic primitives—never pixel coordinates, ra
 | Readouts | `text`, `number`, `countdown`, `symbol`, `image`, `progress`, `gauge`, `sparkline`, `list` | Optical `Inter` / `Inter Display` sizing, uniform tabular digits (`LMDrawTabularString`), vector symbols (`LumenIcons.h`), `LMProgress` bars/rings, `gauge` dials and `LMChart` traces |
 | Controls | `button`, `switch`, `dropTarget` | `32 × 32` minimum targets, `spatialFast` press feedback, typed action IDs and reversible file/text drop intents |
 
+### Wall times
+
+Never hard-code a 12-hour or 24-hour time. **System Settings → Desktop & Dock → Clock format** decides, and placed widgets follow a change at once.
+
+* **In a view,** set `"format": "time"` on a `text` or `number` node and bind an ISO 8601 date-time or an `"HH:MM"` reading. It shows `5:15 PM` or `17:15`. A value with a UTC offset becomes local time; `"HH:MM"` keeps its reading, which suits another city. Text that holds no time passes through unchanged.
+* **Override.** `"timeFormat": "12h"` or `"24h"`, or a `$binding` to a `choice` setting, fixes one card. **Someone's Sky** offers this as **Time format** on its back.
+* **In `source.py`,** call `ctx.format_time(value)` with a `datetime`, epoch seconds, ISO string or `"HH:MM"`. `ctx.time_format` is `12h` or `24h`, and `ctx.use_24h` is a boolean.
+* **Large clocks keep their digits.** Where a `number` such as `12:45 PM` is wider than its card, the digits stay at full size and `AM` or `PM` moves to `12` units on the same baseline. Accessible text always reads the whole time.
+
 ### `gauge`
 
 A dial for one bounded reading. The solver computes the fraction, tone and all geometry, and the Cairo and AppKit renderers paint the same result.
@@ -156,6 +165,7 @@ Each connected display is its own widget bay. A widget belongs to the monitor th
 | Open **Browse Widgets → Create**, generate a custom widget from a plain-English prompt, refine it conversationally, undo/redo, resize **Small → Wide → Large**, and **Add to Desktop** | Passes 12-cell layout/contrast validation in `< 100 ms` (`0.0 px` overlap/clipping, `≥ 4.5:1` text contrast), hot-reloads file edits in `< 100 ms`, flips to show provenance + `LMForm` settings |
 | Place a `gauge` in `ring` and `arc` styles and a `sparkline` in `area`, `line` and `bars` styles at every size, in Light and Dark, with sample, stress, gap and missing data | Dials, captions and header text stay inside their frames without overlap; crossing a threshold changes the tone; gaps stay open; a missing reading shows `—`; the desktop and the contact sheet match; the card's accessible name includes the label, reading and delta |
 | Place **System Telemetry**, watch it for two minutes, cover it, then lock the screen; repeat on a device without a battery | Readings match the device and change on the minute tick with `0` provider processes; a covered or locked card records `0` wakeups; the header reads **AC power** without a battery |
+| Place **Up Next** and a small **Someone's Sky**, then switch **Clock format** between 12-hour and 24-hour | Both cards change at once and show every digit with AM or PM; a card whose **Time format** is set keeps it |
 | Place **Up Next** with an all-day event and an online appointment on the same day, then with no events; place **Folder Watch** on an empty folder and **Live Jobs** with no jobs | The countdown targets the appointment and the list shows both; with nothing to show, each card reads its `empty` message and no sample text appears |
 | Secondary-click a button on a card, then choose **Edit Widget…**; repeat and choose **Remove from Desktop** | The card's menu opens without pressing the button; both commands work without opening the Widgets app first |
 | Bind a folder and calendar widget, quit **Files** and **Calendar**, add a file externally, and drop a PDF onto a Contact widget | Folder widget updates via filesystem events with `0` provider subprocesses; Contact drop prepares one unsent draft without sending |

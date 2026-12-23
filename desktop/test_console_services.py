@@ -18,6 +18,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import GLib
 
+import clock_format
 from activities import ActivitiesController
 from bluetooth import ADAPTER_IFACE, DEVICE_IFACE, BluetoothService
 from console_services import device_actions, device_candidates, device_review, handle, restore_awake
@@ -510,11 +511,15 @@ class ConsoleServices(unittest.TestCase):
         s.publish.assert_called_once_with()
         for args in [('set', 'mcp.enabled', '1'), ('set', 'terminal.size', '29'),
                      ('set', 'dock.dodge', 'yes'), ('set', 'appearance.mode', '2'),
-                     ('set', 'dock.size', '1'), ('open', 'unknown')]:
+                     ('set', 'dock.size', '1'), ('set', 'clock.format', '13h'), ('open', 'unknown')]:
             with self.assertRaises(ValueError):
                 self.call('settings', *args)
         self.call('settings', 'open', 'network')
         s.show.assert_called_once_with('network')
+        self.enterContext(patch.object(clock_format, '_session_mode', 'auto'))
+        self.enterContext(patch.object(clock_format, 'sync_gsettings_clock_format'))
+        self.assertEqual(self.call('settings', 'set', 'clock.format', '24H')['value'], '24h')
+        self.assertEqual(self.call('settings', 'get', 'clock.format')['value'], '24h')
 
     def test_jobs_keep_identity_across_updates_and_hide_during_sharing(self):
         a = self.desktop.activities = ActivitiesController(

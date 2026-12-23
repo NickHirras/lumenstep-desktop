@@ -1221,8 +1221,21 @@ TOOL_DEFINITIONS: list[dict] = [
         'description': 'Validate a Desktop Widget bundle across the 12-cell size/theme/scale/overflow/WCAG-contrast matrix in <100 ms and optionally render a PNG contact sheet.',
         'inputSchema': _schema(
             {
-                'bundle': {'type': 'object', 'description': 'Widget manifest and declarative view tree (widget.json).'},
-                'source_py': {'type': 'string', 'description': 'Optional zero-compile Python 3 stdlib source.py code.'},
+                'bundle': {
+                    'type': 'object',
+                    'description': (
+                        'Widget manifest and declarative view tree (widget.json). For wall times set "format": "time" on '
+                        'a text or number node, bound to an ISO-8601 datetime or "HH:MM"; it follows the desktop 12h/24h '
+                        'preference unless "timeFormat" is "12h" or "24h".'
+                    ),
+                },
+                'source_py': {
+                    'type': 'string',
+                    'description': (
+                        'Optional zero-compile Python 3 stdlib source.py code. Format wall times with '
+                        'ctx.format_time(datetime, epoch, ISO string or "HH:MM").'
+                    ),
+                },
                 'contact_sheet_path': {'type': 'string', 'description': 'Optional output PNG path inside attached workspace.'},
             },
             ['bundle'],
@@ -6257,6 +6270,7 @@ class MCPController:
             snap = self._call_on_main(wb.snapshot_for_ui)
             return {
                 'primitives': sorted(widgets_mod.PRIMITIVE_TYPES),
+                'time_format': widgets_mod.TIME_FORMAT_HINT,
                 'sources': sorted(widgets_mod.BUILTIN_SOURCES),
                 'sizes': widgets_mod.SIZE_DIMENSIONS,
                 'categories': snap.get('categories', []),

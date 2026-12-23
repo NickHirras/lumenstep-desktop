@@ -1542,6 +1542,15 @@ static NSImage *wCachedImage(NSString *path) {
             LMFontWeight(fsize, weight), NSFontAttributeName,
             fg, NSForegroundColorAttributeName, nil];
         LMDrawTabularString(wStr(node, @"text"), NSMakePoint(fr.origin.x, fr.origin.y), attrs);
+        NSString *meridiem = wStr(node, @"meridiem");
+        if ([meridiem length]) {
+            // AM or PM beside big clock digits, on their baseline.
+            NSFont *big = [attrs objectForKey:NSFontAttributeName], *small = LMFontWeight(wDouble(node, @"meridiemSize"), weight);
+            NSDictionary *smallAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                small, NSFontAttributeName, fg, NSForegroundColorAttributeName, nil];
+            CGFloat mx = fr.origin.x + LMMeasureTabularString(wStr(node, @"text"), attrs).width + wDouble(node, @"meridiemGap");
+            [meridiem drawAtPoint:NSMakePoint(mx, fr.origin.y + [big ascender] - [small ascender]) withAttributes:smallAttrs];
+        }
         NSString *sub = wStr(node, @"label");
         if ([sub length]) {
             NSDictionary *subAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -1718,7 +1727,7 @@ static NSImage *wCachedImage(NSString *path) {
                 [[LMRawColor(pal.surfaceAltBg) colorWithAlphaComponent:0.65] setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:rowBg xRadius:6 yRadius:6] fill];
                 NSString *det = wStr(row, @"detail");
-                CGFloat dw = [det length] ? 58.0 : 0.0;
+                CGFloat dw = [det length] ? ceil(LMMeasureTabularString(det, da).width) + 8.0 : 0.0;  // right-aligned
                 [wStr(row, @"title") drawInRect:NSMakeRect(fr.origin.x + 8, ry + 4, MAX(16, fr.size.width - dw - 16), 17)
                                  withAttributes:ta];
                 if ([det length]) {

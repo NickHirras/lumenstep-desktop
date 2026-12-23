@@ -303,7 +303,8 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
         return fetch(['settings'])['pages']
     if cmd == 'settings' and len(args) == 2 and args[0] == 'set':
         return {'appearance.mode': CHOICES['theme'], 'appearance.tint': ('on', 'off'),
-                'dock.size': ('small', 'medium', 'large'), 'dock.dodge': ('on', 'off')}.get(args[1], ())
+                'dock.size': ('small', 'medium', 'large'), 'dock.dodge': ('on', 'off'),
+                'clock.format': ('auto', '12h', '24h')}.get(args[1], ())
     if not args:
         return CHOICES.get(cmd, ())
     if cmd == 'widgets':

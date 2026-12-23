@@ -58,7 +58,7 @@ static const SettingsPage settingsPages[] = {
     {5, Personalization, @"Fonts & Text Size", @"Fonts and sizes for the desktop and Terminal",
      @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
     {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
-     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery"},
+     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery clock time format 12-hour 24-hour 12h 24h am/pm am pm military"},
     {8, Personalization, @"Default Apps", @"Choose which applications open files, links and console apps",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
@@ -160,6 +160,7 @@ static const Destination destinations[]={
     {7,@"browse",@"Wallpaper",@"pictures backgrounds gallery browse dusk dawn aurora dunes fjord canopy prism obsidian"},
     {7,@"size",@"Dock icons",@"size small medium large"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
+    {7,@"clock.format",@"Clock format",@"time format clock 12-hour 24-hour 12h 24h hour am/pm am pm military locale"},
     {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
     {8,@"Terminal",@"Terminal",@"console shell emulator alacritty xterm btop"},
     {8,@"Web links",@"Web links",@"browser http https html"},
@@ -5161,6 +5162,8 @@ enum { PrinterRowCompact = 440 };
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
+            if (field(state,@"clockFormat"))
+                [self choice:@"Clock format" key:@"clock.format" items:words(@"Automatic (Locale)|12-Hour (AM/PM)|24-Hour") index:number(state,@"clockFormat")];
             if (personal) {
                 NSMutableArray *choices=[NSMutableArray arrayWithArray:field(state,@"startups")];
                 NSUInteger none=[choices indexOfObject:@"None"];

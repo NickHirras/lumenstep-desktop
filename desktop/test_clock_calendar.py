@@ -6,6 +6,7 @@ import plistlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
@@ -51,6 +52,22 @@ def _make_simpleagenda_archive(events):
 
 
 class ClockCalendarTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(clock_calendar.clock_format, '_session_mode', '12h'))
+
+    def test_agenda_times_follow_the_clock_format(self):
+        day = date(2026, 12, 23)
+
+        def shown(hour, minutes):
+            return clock_calendar._format_event_time(
+                {'start': datetime(2026, 12, 23, hour, 30), 'durationMinutes': minutes}, day)
+
+        self.assertEqual([shown(9, 30), shown(11, 90), shown(17, 0), shown(23, 60)],
+                         ['9:30 \u2013 10:00 AM', '11:30 AM \u2013 1:00 PM', '5:30 PM', '11:30 PM'])
+        clock_calendar.clock_format.write_clock_format_pref('24h', personal=False)
+        self.assertEqual([shown(9, 30), shown(11, 90), shown(17, 0), shown(23, 60)],
+                         ['09:30 \u2013 10:00', '11:30 \u2013 13:00', '17:30', '23:30'])
+
     def test_format_header_offsets_and_real_minus(self):
         cst = timezone(timedelta(hours=-6), name='CST')
         full_date, tz_label = clock_calendar.format_header(datetime(2026, 12, 19, 9, 15, tzinfo=cst))

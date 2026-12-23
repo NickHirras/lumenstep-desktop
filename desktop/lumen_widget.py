@@ -21,16 +21,22 @@ Widget authors may either:
 The one-shot Bubblewrap sandbox has no external network access, user HOME
 files, Wayland display, D-Bus bus or lumen-mcp socket. Declared `https://` hosts are
 fetched by the outside broker and read with `ctx.http_text(url)` or
-`ctx.http_json(url)`.
+`ctx.http_json(url)`. `ctx.format_time(value)` writes a wall time on the user's
+12-hour or 24-hour clock; `ctx.time_format` and `ctx.use_24h` report the choice.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from types import MappingProxyType
 from typing import Any, Callable
 from urllib.parse import urlparse
+
+# `python3 -I` leaves the helper's own folder off the path.
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+import clock_format  # noqa: E402
 
 
 class WidgetContext:
@@ -58,6 +64,19 @@ class WidgetContext:
             str(h).strip().lower() for h in (raw_hosts if isinstance(raw_hosts, list) else ()) if str(h).strip()
         )
         self.now_iso: str = str(payload.get('now_iso') or '')
+        raw_time_format = payload.get('time_format')
+        self.time_format: str = raw_time_format if raw_time_format in ('12h', '24h') else '24h'
+
+    @property
+    def use_24h(self) -> bool:
+        return self.time_format == '24h'
+
+    def format_time(self, value: Any, *, seconds: bool = False) -> str:
+        """`5:15 PM` or `17:15`, as the user prefers, from a datetime, epoch seconds, ISO string or `HH:MM`."""
+        shown = clock_format.format_value(value, mode=self.time_format, seconds=seconds)
+        if shown is None:
+            raise ValueError(f'Not a time: {value!r}')
+        return shown
 
     def get_text(self, url: str) -> str:
         # A cache key is itself a broker approval for this exact URL.
