@@ -195,6 +195,8 @@ Choose **All Apps → Lumen** or run `lumen` in Terminal. Press **F1** for keybo
 
 From the checkout root, `./lumen console` runs the client directly. Try `/doctor storage` even outside LumenStep. Press **Ctrl+D** at an empty prompt to quit.
 
+SSH logins open with the Lumen artwork, machine stats and pending repairs. Install `openssh-server` to use it, or create `~/.hushlogin` to [turn it off](docs/console.md#sign-in-over-ssh).
+
 [Tour the Lumen console](https://lumenstep.org/apps/lumen/) · [Command guide](docs/console.md) · [Connect an optional chat provider](docs/console.md#connect-a-chat-provider) · [Developer tools](docs/console.md#developer-tools)
 
 ### Developer tools

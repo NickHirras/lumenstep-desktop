@@ -14,7 +14,7 @@
 <header>
 <h1>Terminal</h1>
 <p>Leave a command running when you close Terminal. Reopen Terminal and your open tabs and split panes come right back, with each shell’s working directory, variables and programs intact.</p>
-<div class="links"><a href="#resume">Resume a session</a><a href="#workspace">Save a workspace</a><a href="#ssh">Connect over SSH</a><a href="../lumen/">Lumen console</a></div>
+<div class="links"><a href="#resume">Resume a session</a><a href="#workspace">Save a workspace</a><a href="#ssh">Connect over SSH</a><a href="#greeting">SSH greeting</a><a href="../lumen/">Lumen console</a></div>
 </header>
 <figure>
 <a class="shot" href="../../screenshots/tour/terminal.webp"><img src="../../screenshots/tour/terminal.webp" width="1360" height="920" alt="Field Notes tab split into a journal on the left, weather readings above an archive command on the right, and a second tab for live readings"></a>
@@ -45,6 +45,14 @@
 <p>For scripts, use <code>lumen windows --json</code> to get the open windows and their IDs from the shell.</p>
 <a href="../lumen/">Take the Lumen tour →</a></div>
 <a class="shot" href="../lumen/"><img loading="lazy" src="../../screenshots/tour/lumen-status.webp" width="1440" height="900" alt="The Lumen status dashboard showing sample system activity in Terminal"></a>
+</section>
+<section id="greeting">
+<div><h2>Check in over SSH.</h2>
+<p>Sign in to a LumenStep computer over SSH to see its uptime, temperature, memory, disk space and battery. If a system service has failed or a firmware update is available, you also get the command to run next.</p>
+<p>It works with any SSH client once you install Debian’s <code>openssh-server</code>. LumenStep never turns on remote access for you. Scripts and file copies stay quiet, and <code>touch ~/.hushlogin</code> turns the greeting off for your account.</p>
+<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console.md#sign-in-over-ssh">Read about the SSH greeting ↗</a></div>
+<figure><a class="shot" href="../../screenshots/tour/ssh-greeting.webp"><img loading="lazy" src="../../screenshots/tour/ssh-greeting.webp" width="1440" height="660" alt="An SSH login opens with the Lumen sunrise, then load, memory, disk and battery meters and a firmware update notice"></a>
+<figcaption>Rendered with sample data. Narrower terminals show the logo without the landscape.</figcaption></figure>
 </section>
 <h2>More ways to use Terminal</h2>
 <div class="gallery">
