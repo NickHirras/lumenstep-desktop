@@ -71,6 +71,13 @@ Custom widgets that compute beyond built-in sources include an optional Python 3
 * **24-unit snap ghost.** While dragging a card across the desktop, a click-through `BOTTOM` ghost (`10%` accent wash with a `1.5`-unit dashed accent outline) marks the nearest `24`-unit (`LMSizeWidgetGap`) snap cell matching `WidgetBroker.snap_position`, disappearing on release as the card lands on that cell.
 * **Shareable `.lumenwidget` bundles.** **Export Widget…** in a card's context menu writes a `.lumenwidget` bundle with personal settings, local paths, history and grant approvals stripped; **Import Widget Bundle…** (or double-clicking a `.lumenwidget` in **Files**) stages the bundle as a zero-grant `12/12`-checked preview in **Create My Widget** without auto-installing.
 
+## 8. Direct Wallpaper Drag-to-Pin, Now Playing & Paired Phone
+
+* **Direct Wallpaper Drag-to-Pin.** Dragging a local, non-Trash folder or a `.md`, `.txt`, `.ics`, `.vcf` or `.lumenwidget` file out of **Files** sends `wallpaper_drop_wake` with `active: true`; the end of the drag (drop, `Escape` or release) sends `active: false`. Only in between does a `312 × 64` **Drop to Keep on Desktop** target float on the `TOP` layer near the top-right widget rail: a dashed accent outline at rest, a solid focus outline with a soft accent wash on hover. Dropping binds and places a widget; a `.lumenwidget` opens as a zero-grant preview instead. Empty wallpaper never carries a standing drop surface, so right-click always reaches the desktop menu. The target takes no keyboard focus and is hidden while locked; keyboard users have **Keep on Desktop** (section 7).
+* **`image` primitive.** A readable local file is drawn aspect-fill inside a rounded frame; a missing or unreadable one shows a bordered placeholder plate with an optional `fallbackIcon`. It never fetches from the network.
+* **Now Playing** and **Paired Phone.** First-party cards that use the `image` primitive for album art and recent phone photo thumbnails. They stay legible with no player or no paired phone.
+* **Desktop Widget starter.** **ProjectCenter** offers a **Desktop Widget** template as the starting point for a custom widget project; the result passes the same validation and grant review as any other widget.
+
 ## Acceptance
 
 | Exercise | Pass condition |
@@ -83,3 +90,6 @@ Custom widgets that compute beyond built-in sources include an optional Python 3
 | Open **System Settings → Desktop & Dock**, toggle **Show widgets on desktop** off and on, then press **Browse Widgets…** and **Create My Widget…** | Section shows the placed-widget count; the switch hides and restores widgets without removing them; each button opens the studio in the matching mode |
 | Drag a Small widget across the desktop with the pointer, pause over several cells, and release | Ghost stays on the 24-unit cell nearest the pointer, is click-through and keyboard-inert, and disappears on release; the card lands on that exact cell |
 | Choose **Export Widget…**, save a `.lumenwidget` with a name containing `/`, then **Import Widget Bundle…** it on another profile | File name is sanitized; the import opens in Create My Widget with zero grants and no widget placed until the user adds it |
+| Drag a folder from **Files** over the wallpaper, drop it on the target, then repeat and cancel with `Escape`; right-click empty wallpaper before and after | The target appears only during the drag; the drop places one bound widget; cancel places nothing and `LumenWidgets` exits if it has no other work; right-click always opens the desktop menu |
+| Show **Now Playing** and **Paired Phone** with art present, missing and replaced at the same path | Art is aspect-filled within its rounded frame, a missing file shows the placeholder, and a replaced file is redrawn |
+| Create a **Desktop Widget** project in **ProjectCenter** from the template and preview it | The unmodified starter passes 12-cell validation and requests no grants until the user approves them |

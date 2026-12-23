@@ -454,6 +454,91 @@ static BOOL lumenContinuityOpenSettings(void)
     return [@"continuity\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 
+// Sends one line to the Widgets broker within a tiny budget so a drag never stutters.
+static BOOL lumenSendDragWake(NSDictionary *payload)
+{
+    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!json) return NO;
+    NSMutableData *line = [NSMutableData dataWithData:json];
+    [line appendBytes:"\n" length:1];
+
+    const char *dirs[] = { getenv("LUMEN_RUN"), getenv("XDG_RUNTIME_DIR") };
+    for (int i = 0; i < 2; i++) {
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        if (!dirs[i] || !dirs[i][0]) continue;
+        int length = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/lumen-widgets.sock", dirs[i]);
+        if (length <= 0 || (size_t)length >= sizeof(addr.sun_path)) continue;
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) continue;
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        struct timeval wait = { 0, 100000 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
+        BOOL sent = NO;
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            // Drain the greeting snapshot first, so closing does not reset the broker's side.
+            char reply[65536];
+            ssize_t got;
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:0.1];
+            while ((got = recv(fd, reply, sizeof(reply), 0)) > 0 &&
+                   !memchr(reply, '\n', (size_t)got) && [deadline timeIntervalSinceNow] > 0) {}
+            sent = send(fd, [line bytes], [line length], MSG_NOSIGNAL) == (ssize_t)[line length];
+        }
+        close(fd);
+        if (sent) return YES;
+    }
+    return NO;
+}
+
+static NSString *lumenDragMarkerPath(void)
+{
+    const char *run = getenv("LUMEN_RUN");
+    if (!run || !run[0]) run = getenv("XDG_RUNTIME_DIR");
+    if (!run || !run[0]) return nil;
+    return [[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"lumen-widget-drag.json"];
+}
+
+// Wakes the desktop's drop-to-pin target. Without a broker socket, leaves a
+// marker and starts Widgets without waiting for it.
+static void lumenBeginWidgetDrag(NSArray *paths)
+{
+    NSDictionary *wake = [NSDictionary dictionaryWithObjectsAndKeys:@"wallpaper_drop_wake", @"op",
+        [NSNumber numberWithBool:YES], @"active", paths, @"paths", nil];
+    if (lumenSendDragWake(wake)) return;
+
+    NSString *marker = lumenDragMarkerPath();
+    NSData *json = [NSJSONSerialization dataWithJSONObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"active", paths, @"paths", nil] options:0 error:NULL];
+    if (!marker || !json) return;
+    NSString *tmp = [marker stringByAppendingFormat:@".%d.tmp", (int)getpid()];
+    int fd = open([tmp fileSystemRepresentation], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return;
+    BOOL ok = fchmod(fd, 0600) == 0 && write(fd, [json bytes], [json length]) == (ssize_t)[json length];
+    close(fd);
+    if (!ok || rename([tmp fileSystemRepresentation], [marker fileSystemRepresentation]) != 0) {
+        unlink([tmp fileSystemRepresentation]);
+        return;
+    }
+    NSString *launcher = @"/usr/lib/lumenstep/show-notifications";
+    if (![[NSFileManager defaultManager] isExecutableFileAtPath:launcher]) return;
+    @try {
+        [NSTask launchedTaskWithLaunchPath:launcher arguments:[NSArray arrayWithObject:@"--background-drain"]];
+    } @catch (NSException *exception) {
+        NSLog(@"Widget drag wake: %@", [exception reason]);
+    }
+}
+
+static void lumenEndWidgetDrag(void)
+{
+    // Remove the marker first so a broker starting now cannot wake after the drag.
+    NSString *marker = lumenDragMarkerPath();
+    if (marker) unlink([marker fileSystemRepresentation]);
+    lumenSendDragWake([NSDictionary dictionaryWithObjectsAndKeys:@"wallpaper_drop_wake", @"op",
+        [NSNumber numberWithBool:NO], @"active", nil]);
+}
+
 #define favorites lumenFavoritesWithContinuity
 #define favoritePath lumenFavoritePathWithContinuity
 #define isInsideRoot lumenIsInsideRoot
@@ -1113,6 +1198,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)togglePinDock:(id)sender;
 - (void)toggleContextPinDock:(id)sender;
 - (NSString *)keepableDesktopPath:(NSString *)candidate;
+- (NSString *)localDesktopPath:(NSString *)candidate kinds:(NSArray *)kinds;
 - (NSString *)selectedDesktopPath;
 - (void)keepOnDesktop:(id)sender;
 - (void)keepContextOnDesktop:(id)sender;
@@ -5549,8 +5635,21 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSPasteboard *board = [NSPasteboard pasteboardWithName:NSDragPboard];
     [board declareTypes:[NSArray arrayWithObject:NSFilenamesPboardType] owner:nil];
     [board setPropertyList:dragList forType:NSFilenamesPboardType];
-    [self dragImage:[NSImage imageNamed:NSImageNameMultipleDocuments] at:p offset:NSZeroSize
-              event:event pasteboard:board source:self slideBack:YES];
+    NSArray *droppable = [NSArray arrayWithObjects:@"md", @"txt", @"ics", @"vcf", @"lumenwidget", nil];
+    NSMutableArray *eligible = [NSMutableArray array];
+    for (NSString *path in dragList) {
+        NSString *real = [self localDesktopPath:path kinds:droppable];
+        if (real) [eligible addObject:real];
+        if ([eligible count] == 32) break;
+    }
+    if ([eligible count]) lumenBeginWidgetDrag(eligible);
+    // dragImage: returns once the drag ends, by drop, Escape or release.
+    @try {
+        [self dragImage:[NSImage imageNamed:NSImageNameMultipleDocuments] at:p offset:NSZeroSize
+                  event:event pasteboard:board source:self slideBack:YES];
+    } @finally {
+        if ([eligible count]) lumenEndWidgetDrag();
+    }
 }
 
 - (void)clearDrop
@@ -6682,6 +6781,13 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 // Widgets can bind a local folder, note, calendar or contact card.
 - (NSString *)keepableDesktopPath:(NSString *)candidate
 {
+    return [self localDesktopPath:candidate
+                            kinds:[NSArray arrayWithObjects:@"md", @"txt", @"ics", @"vcf", nil]];
+}
+
+// A local, non-Trash folder or file of one of the given kinds, resolved.
+- (NSString *)localDesktopPath:(NSString *)candidate kinds:(NSArray *)kinds
+{
     if (![candidate length] || LMArchiveIsVirtualPath(candidate)) return nil;
     NSString *real = [candidate stringByResolvingSymlinksInPath];
     if (!isInsideRoot(real) || driveRoot(real) || continuityMountRoot(real)) return nil;
@@ -6689,7 +6795,6 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         if (isTrashDirectory(parent)) return nil;
     BOOL isDir = NO;
     if (![[NSFileManager defaultManager] fileExistsAtPath:real isDirectory:&isDir]) return nil;
-    NSArray *kinds = [NSArray arrayWithObjects:@"md", @"txt", @"ics", @"vcf", nil];
     return isDir || [kinds containsObject:[[real pathExtension] lowercaseString]] ? real : nil;
 }
 

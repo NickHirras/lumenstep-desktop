@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -228,12 +229,16 @@ static NSString *wSafeFileStem(NSString *name) {
     NSWindow *snapGhostWindow;   // BOTTOM, click-through, shown only while a card is dragged
     NSSize snapGhostSize;
     NSString *snapGhostOutput;
+    NSWindow *wallpaperDropWindow; // TOP, mapped only while an eligible drag is in flight
+    BOOL quitDeferred;
 }
 - (void)applyBrokerState:(NSDictionary *)state;
 - (void)quitForIdle;
 - (void)openStudioInMode:(NSString *)mode widgetID:(NSString *)wid;
 - (void)updateSnapGhostOutput:(NSString *)output size:(NSSize)size x:(int)x y:(int)y;
 - (void)hideSnapGhost;
+- (void)updateWallpaperDrop:(NSDictionary *)state;
+- (void)commitWallpaperDrop:(NSArray *)paths;
 @end
 
 @implementation WidgetBrokerClient
@@ -350,6 +355,26 @@ static NSString *wSafeFileStem(NSString *name) {
     }
 }
 @end
+
+// Small decode cache for `image` primitives, keyed so a rewritten file reloads.
+static NSImage *wCachedImage(NSString *path) {
+    static NSMutableDictionary *cache = nil;
+    struct stat info;
+    if (![path hasPrefix:@"/"] || stat([path fileSystemRepresentation], &info) != 0 ||
+        !S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 32 * 1024 * 1024 ||
+        ![[NSFileManager defaultManager] isReadableFileAtPath:path]) return nil;
+    NSString *key = [NSString stringWithFormat:@"%lld.%ld:%lld:%@", (long long)info.st_mtim.tv_sec,
+        (long)info.st_mtim.tv_nsec, (long long)info.st_size, path];
+    id hit = [cache objectForKey:key];
+    if (!hit) {
+        if (!cache) cache = [NSMutableDictionary new];
+        if ([cache count] >= 16) [cache removeAllObjects];
+        hit = [[[NSImage alloc] initWithContentsOfFile:path] autorelease];
+        if (!hit) hit = [NSNull null];
+        [cache setObject:hit forKey:key];
+    }
+    return [hit isKindOfClass:[NSImage class]] ? hit : nil;
+}
 
 // ============================================================================
 // Flipped Native Widget Card View (Front Declarative Tree + Back Provenance/Form)
@@ -1040,6 +1065,37 @@ static NSString *wSafeFileStem(NSString *name) {
         return;
     }
 
+    if ([ntype isEqualToString:@"image"]) {
+        CGFloat rad = [node objectForKey:@"radius"] ? wDouble(node, @"radius") : 8.0;
+        NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:fr xRadius:rad yRadius:rad];
+        NSImage *img = wCachedImage(wStr(node, @"path"));
+        NSSize isz = [img size];
+        [NSGraphicsContext saveGraphicsState];
+        if (isz.width > 0 && isz.height > 0 && fr.size.width > 0 && fr.size.height > 0) {
+            // Aspect fill: take the centered crop matching the frame's shape.
+            CGFloat scale = MAX(fr.size.width / isz.width, fr.size.height / isz.height);
+            NSSize crop = NSMakeSize(fr.size.width / scale, fr.size.height / scale);
+            NSRect src = NSMakeRect((isz.width - crop.width) / 2, (isz.height - crop.height) / 2,
+                                    crop.width, crop.height);
+            [plate addClip];
+            [img drawInRect:fr fromRect:src operation:NSCompositeSourceOver fraction:1.0
+             respectFlipped:YES hints:nil];
+        } else {
+            [LMRawColor(pal.surfaceAltBg) setFill];
+            [plate fill];
+            [LMRawColor(pal.border) setStroke];
+            [plate setLineWidth:1.0];
+            [plate stroke];
+            NSString *icon = wStr(node, @"fallbackIcon");
+            CGFloat sz = MIN(24, MIN(fr.size.width, fr.size.height) * 0.6);
+            if ([icon length])
+                wDrawCustomSymbol(icon, NSMakeRect(NSMidX(fr) - sz / 2, NSMidY(fr) - sz / 2, sz, sz),
+                                  LMRawColor(pal.muted), rtl);
+        }
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
+
     if ([ntype isEqualToString:@"symbol"]) {
         CGFloat sz = MAX(16, wDouble(node, @"size"));
         NSRect ir = NSMakeRect(fr.origin.x, fr.origin.y, MIN(sz, fr.size.width), MIN(sz, fr.size.height));
@@ -1317,6 +1373,82 @@ static NSString *wSafeFileStem(NSString *name) {
     [shape setLineWidth:1.5];
     [[LMRawColor(pal.accentFocus) colorWithAlphaComponent:0.65] setStroke];
     [shape stroke];
+}
+@end
+
+// Drop-to-pin target. It exists only while the broker reports an eligible drag,
+// so idle wallpaper keeps no surface above it.
+@interface WallpaperDropZoneView : NSView {
+@public
+    WidgetAppController *controller;
+    NSArray *dragPaths; // Broker's copy, for drags whose pasteboard arrives empty.
+    BOOL hovering;
+}
+@end
+@implementation WallpaperDropZoneView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (void)dealloc { [dragPaths release]; [super dealloc]; }
+- (NSString *)accessibilityRole { return NSAccessibilityButtonRole; }
+- (NSString *)accessibilityLabel { return @"Drop to Keep on Desktop"; }
+- (void)setHovering:(BOOL)value {
+    hovering = value;
+    [self setNeedsDisplay:YES];
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    [self setHovering:YES];
+    return NSDragOperationCopy;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    [self setHovering:NO];
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    id files = [[sender draggingPasteboard] propertyListForType:NSFilenamesPboardType];
+    NSArray *paths = [files isKindOfClass:[NSArray class]] && [files count] ? files : dragPaths;
+    [self setHovering:NO];
+    if (![paths count]) return NO;
+    [controller commitWallpaperDrop:paths];
+    return YES;
+}
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    if ([dragPaths count]) [controller commitWallpaperDrop:dragPaths];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    LMPalette pal = LMPaletteCurrent();
+    NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], 1, 1)
+                                                         xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    [[LMRawColor(pal.controlBg) colorWithAlphaComponent:0.96] setFill];
+    [card fill];
+    if (hovering) {
+        [[LMRawColor(pal.accentSoft) colorWithAlphaComponent:0.45] setFill];
+        [card fill];
+        [card setLineWidth:2.0];
+    } else {
+        CGFloat dash[2] = { 6.0, 4.0 };
+        [card setLineDash:dash count:2 phase:0];
+        [card setLineWidth:1.5];
+    }
+    [LMRawColor(pal.accentFocus) setStroke];
+    [card stroke];
+
+    [[LMRawColor(pal.accentSoft) colorWithAlphaComponent:0.65] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(16, 16, 32, 32)] fill];
+    LMDrawIcon(LMIconPlus, NSMakeRect(24, 24, 16, 16), LMRawColor(pal.accentText), NO);
+
+    NSDictionary *title = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(13, 600), NSFontAttributeName,
+        LMRawColor(pal.ink), NSForegroundColorAttributeName, nil];
+    NSDictionary *caption = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFontWeight(11, 400), NSFontAttributeName,
+        LMRawColor(pal.muted), NSForegroundColorAttributeName, nil];
+    CGFloat width = NSWidth([self bounds]) - 68;
+    [@"Drop to Keep on Desktop" drawInRect:NSMakeRect(60, 14, width, 18) withAttributes:title];
+    [@"Folder, note, calendar, contact or .lumenwidget" drawInRect:NSMakeRect(60, 34, width, 16)
+                                                   withAttributes:caption];
 }
 @end
 
@@ -2002,6 +2134,11 @@ static NSString *wSafeFileStem(NSString *name) {
 }
 
 - (void)quitForIdle {
+    // A drag keeps the host alive; applyBrokerState: finishes the exit if nothing was dropped.
+    if ([wallpaperDropWindow isVisible]) {
+        quitDeferred = YES;
+        return;
+    }
     [socketTimer invalidate];
     [NSApp terminate:nil];
 }
@@ -2080,6 +2217,73 @@ static NSString *wSafeFileStem(NSString *name) {
     snapGhostWindow = nil;
     [snapGhostOutput release];
     snapGhostOutput = nil;
+}
+
+- (void)updateWallpaperDrop:(NSDictionary *)state {
+    if (!wBool(state, @"wallpaper_drop_active") || wBool(state, @"locked")) {
+        [wallpaperDropWindow orderOut:nil];
+        [wallpaperDropWindow close];
+        [wallpaperDropWindow release];
+        wallpaperDropWindow = nil;
+        return;
+    }
+    if (!wallpaperDropWindow) {
+        GSDisplayServer *server = GSCurrentServer();
+        if (![server respondsToSelector:@selector(desktopOutputs)]) return;
+        NSArray *outputs = [server desktopOutputs];
+        if (![outputs count]) return;
+        NSRect rect = NSMakeRect(0, 0, 312, 64);
+        NSWindow *zone = [[NSWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
+                                                       backing:NSBackingStoreBuffered defer:NO];
+        [zone setReleasedWhenClosed:NO];
+        [zone setOpaque:NO];
+        [zone setBackgroundColor:[NSColor clearColor]];
+        WallpaperDropZoneView *view = [[[WallpaperDropZoneView alloc] initWithFrame:rect] autorelease];
+        view->controller = self;
+        [view registerForDraggedTypes:[NSArray arrayWithObjects:NSFilenamesPboardType, NSStringPboardType, nil]];
+        [zone setContentView:view];
+        if (![server setDesktopLayer:LMWLayerTop
+                           forWindow:[zone windowNumber]
+                              output:[outputs objectAtIndex:0]
+                           namespace:@"lumenstep-widget-drop"
+                             anchors:LMWAnchorTopLeft
+                                size:rect.size
+                                zone:-1
+                              bottom:0
+                        clickThrough:NO]) {
+            [zone release];
+            return;
+        }
+        [zone orderFront:nil];
+        int x = (int)MAX(0, NSWidth([[NSScreen mainScreen] frame]) - NSWidth(rect) - 24);
+        [server desktopKeyboard:0 forWindow:[zone windowNumber] top:(LMSizePanel + 16) left:x];
+        wallpaperDropWindow = zone;
+    }
+    WallpaperDropZoneView *view = (WallpaperDropZoneView *)[wallpaperDropWindow contentView];
+    [view->dragPaths autorelease];
+    view->dragPaths = [wArr(state, @"wallpaper_drop_paths") copy];
+    [view setNeedsDisplay:YES];
+}
+
+- (void)commitWallpaperDrop:(NSArray *)paths {
+    NSString *first = [paths objectAtIndex:0];
+    if ([[[first pathExtension] lowercaseString] isEqualToString:@"lumenwidget"]) {
+        [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"widget_import_preview", @"op",
+            first, @"path",
+            [NSNumber numberWithBool:YES], @"raise_studio",
+            nil]];
+    } else {
+        [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"drop_bind", @"op",
+            paths, @"paths",
+            [NSNumber numberWithBool:YES], @"place",
+            nil]];
+    }
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"wallpaper_drop_wake", @"op",
+        [NSNumber numberWithBool:NO], @"active",
+        nil]];
 }
 
 - (void)closePeekAction:(id)sender {
@@ -2272,6 +2476,12 @@ static NSString *wSafeFileStem(NSString *name) {
         }
     } else if (studioWindow && [studioWindow isVisible]) {
         [studioWindow orderOut:nil];
+    }
+
+    [self updateWallpaperDrop:state];
+    if (quitDeferred && !wallpaperDropWindow) {
+        quitDeferred = NO;
+        if (![widgets count] && !wantStudio && !peek) [self quitForIdle];
     }
 }
 @end
