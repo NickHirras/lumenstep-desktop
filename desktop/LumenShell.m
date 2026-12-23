@@ -107,6 +107,11 @@ enum { Background = 0, Top = 2, Overlay = 3, BottomEdge = 2, AllEdges = 15 };
 - (NSString *)output { return output; }
 - (void)setKeyboardActive:(BOOL)active {
     keyboard = active;
+    // Layer events go directly to the view. Keep AppKit's focus in sync so
+    // the AT-SPI bridge can follow the active descendant of a drawn grid.
+    NSView *view = [self contentView];
+    if (active && [view respondsToSelector:@selector(lumenAccessibilityFocusIndex)] &&
+        [view acceptsFirstResponder]) [self makeFirstResponder:view];
     [GSCurrentServer() desktopKeyboard:active forWindow:[self windowNumber] top:-1 left:0];
 }
 - (void)setTop:(int)top left:(int)left keyboardOnDemand:(BOOL)onDemand {
@@ -376,6 +381,50 @@ static double animationTime(void) {
 #include "NativeCalendar.inc"
 #include "NativeConnectivity.inc"
 #include "NativePanel.inc"
+// IME preedit belongs to the view. Only complete commits reach search.
+static BOOL appendSearchText(NSMutableString *query, NSString *text, NSUInteger limit) {
+    if (![text length] || [query length] + [text length] > limit ||
+        [text rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location != NSNotFound)
+        return NO;
+    [query appendString:text];
+    return YES;
+}
+// Draw the end of a long query and keep the IME's uncommitted range distinct.
+// GNUstep's string drawing does not substitute a face for missing glyphs.
+static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDictionary *attrs) {
+    NSString *text = [marked length] ? [query stringByAppendingString:marked] : query;
+    NSMutableAttributedString *line = [[[NSMutableAttributedString alloc]
+        initWithString:text attributes:attrs] autorelease];
+    NSFont *base = [attrs objectForKey:NSFontAttributeName];
+    NSCharacterSet *coverage = [base coveredCharacterSet];
+    NSFont *fallback = nil;
+    for (NSUInteger i = 0; i < [text length];) {
+        NSRange range = [text rangeOfComposedCharacterSequenceAtIndex:i];
+        unichar ch = [text characterAtIndex:i];
+        if (![coverage characterIsMember:ch]) {
+            if (![[fallback coveredCharacterSet] characterIsMember:ch]) {
+                fallback = nil;
+                for (NSString *name in [NSArray arrayWithObjects:@"DejaVuSans", @"NotoSansCJKsc-Regular",
+                        @"NotoSansCJKjp-Regular", @"NotoSansCJKkr-Regular", nil]) {
+                    NSFont *face = [NSFont fontWithName:name size:[base pointSize]];
+                    if ([[face coveredCharacterSet] characterIsMember:ch]) { fallback = face; break; }
+                }
+            }
+            if (fallback) [line addAttribute:NSFontAttributeName value:fallback range:range];
+        }
+        i = NSMaxRange(range);
+    }
+    if ([marked length])
+        [line addAttribute:NSUnderlineStyleAttributeName value:[NSNumber numberWithInt:1] range:NSMakeRange([query length], [marked length])];
+    NSSize size = [line size];
+    CGFloat x = round(MIN(NSMinX(box), NSMaxX(box)-size.width-2));
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(box);
+    [line drawAtPoint:NSMakePoint(x, round(NSMidY(box)-size.height/2))];
+    [[attrs objectForKey:NSForegroundColorAttributeName] setFill];
+    NSRectFill(NSMakeRect(round(x+size.width), round(NSMidY(box)-[base pointSize]/2), 1, [base pointSize]));
+    [NSGraphicsContext restoreGraphicsState];
+}
 #include "NativeLauncher.inc"
 #include "NativeDialogs.inc"
 

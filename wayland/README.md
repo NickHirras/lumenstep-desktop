@@ -4,6 +4,14 @@ The `wayland/` directory maintains LumenStep's owned Wayland/Cairo backend sourc
 
 ![Controls Gallery running directly on Weston with native Wayland](../docs/screenshots/wayland.png)
 
+## Keyboard input and seats
+
+The backend uses the XKB compose table for the current character locale. Focus and keymap changes cancel composition. Escape and Backspace cancel a pending sequence without dismissing the overlay or deleting earlier text.
+
+[TextInput.inc](TextInput.inc) enables Wayland text-input-v3 for opted-in shell search views. Provisional text stays in the view until the compositor sends a complete batch. The client provides the search field rectangle and does not send surrounding text. This integration does not cover general AppKit editors, secure fields or editing inside a preedit string.
+
+[WaylandSeat.h](WaylandSeat.h) selects the first advertised seat by default. If the compositor publishes several seats, set `LUMEN_WAYLAND_SEAT` before starting both GNUstep apps and `gpbs`. Use the name from `wl_seat.name`, which can differ from the login seat. An absent name leaves input and clipboard integration unavailable. Unset the variable and restart the session to recover. This selects a seat for GNUstep clients only.
+
 ## Components
 
 - **`wayland/src/`:** Owned Wayland server and Cairo SHM surface sources (`WaylandServer*.[hm]`, `WaylandCairoShmSurface.[hm]`) implementing native window lifecycle, independent keyboard focus, XKB key & Caps Lock (`XKB_MOD_NAME_CAPS`) mapping, key repeat, `xdg-decoration` SSD/CSD negotiation, `xdg-activation-v1`, Open Beside (`lumen-beside`), KDE AppMenu export, `wlr-layer-shell-unstable-v1` integration with integer buffer scaling for `LumenShell` and `LumenGreeter`, and `wl_seat` v8 normalized wheel/touchpad scroll events with closed-form Android/Chromium spline coasting, flywheel boosting, output-refresh pacing and Reduce Motion support.

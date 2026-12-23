@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// GNUstep gpbs owner for the nested session's single Wayland seat.
+// GNUstep gpbs owner for the session's selected Wayland seat.
 // Import text and local file lists on the general pasteboard. Request payloads lazily.
 #import <Foundation/Foundation.h>
 #import <AppKit/NSPasteboard.h>
@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include "control-client.h"
 #include "WaylandRead.h"
+#include "WaylandSeat.h"
 #include "WaylandFileList.h"
 #include "control-code.c"
 
@@ -69,7 +70,8 @@ static int rankMime(const char *type)
 static void global(void *ctx, struct wl_registry *registry, uint32_t name,
                    const char *interface, uint32_t version)
 {
-    if (!seat && !strcmp(interface, "wl_seat"))
+    uint32_t wanted = *(uint32_t *)ctx;
+    if (!seat && (!wanted || wanted == name) && !strcmp(interface, "wl_seat"))
         seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
     if (!manager && !strcmp(interface, zwlr_data_control_manager_v1_interface.name))
         manager = wl_registry_bind(registry, name, &zwlr_data_control_manager_v1_interface, 1);
@@ -162,7 +164,8 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
     display = wl_display_connect(NULL);
     if (!display) return NO;
     struct wl_registry *registry = wl_display_get_registry(display);
-    wl_registry_add_listener(registry, &registryEvents, NULL);
+    uint32_t wanted = preferredSeat(display);
+    wl_registry_add_listener(registry, &registryEvents, &wanted);
     wl_display_roundtrip(display);
     wl_registry_destroy(registry);
     if (!seat || !manager) { wl_display_disconnect(display); return NO; }

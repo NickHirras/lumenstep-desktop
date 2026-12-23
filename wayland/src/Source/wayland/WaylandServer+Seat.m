@@ -53,6 +53,8 @@ seat_handle_capabilities(void *data, struct wl_seat *seat,
       else
 	wl_pointer_destroy(wlconfig->pointer.wlpointer);
       wlconfig->pointer.wlpointer = NULL;
+      wlconfig->pointer.focus = NULL;
+      wlconfig->pointer.serial = 0;
       WLScrollCancel(wlconfig);
       wlconfig->pointer.scroll = (struct scroll_state){0};
     }
@@ -70,6 +72,8 @@ seat_handle_capabilities(void *data, struct wl_seat *seat,
   else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && wlconfig->keyboard)
     {
       WLStopKeyRepeat(wlconfig);
+      if (wlconfig->compose) xkb_compose_state_reset(wlconfig->compose);
+      wlconfig->modifiers = 0;
       wlconfig->keyboard_focus = NULL;
       if (wlconfig->seat_version >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
 	wl_keyboard_release(wlconfig->keyboard);

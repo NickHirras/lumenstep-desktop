@@ -270,7 +270,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *bluetooth, *network, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
+    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *bluetooth, *network, *sound, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -320,6 +320,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [self addSubview:clipboardButton];
         bluetooth = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         network = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        sound = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         battery = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         clockButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [clockButton setLabel:@"Date and time, open calendar"];
@@ -331,6 +332,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [activityButton setHidden:YES];
         [self addSubview:bluetooth];
         [self addSubview:network];
+        [self addSubview:sound];
         [self addSubview:battery];
         [self addSubview:clockButton];
         [self addSubview:workspaceButton];
@@ -500,7 +502,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
     }
     BOOL hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasClipboard = NO;
-    BOOL hasBluetooth = NO, hasNetwork = NO, hasBattery = NO;
+    BOOL hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         int size = number(item, @"size") ?: 18;
         NSString *title = [item objectForKey:@"text"];
@@ -531,7 +533,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         }
         PanelButton *button = [key isEqual:@"notifications"] ? bell :
             [key isEqual:@"bluetooth"] ? bluetooth :
-            [key isEqual:@"network"] ? network : [key isEqual:@"battery"] ? battery :
+            [key isEqual:@"network"] ? network : [key isEqual:@"sound"] ? sound :
+            [key isEqual:@"battery"] ? battery :
             [key isEqual:@"capture"] ? camera :
             [key isEqual:@"captureMic"] ? captureMic :
             [key isEqual:@"captureCam"] ? captureCam :
@@ -543,6 +546,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             hasClipboard |= button == clipboardButton;
             hasBluetooth |= button == bluetooth;
             hasNetwork |= button == network;
+            hasSound |= button == sound;
+            hasBell |= button == bell;
             hasBattery |= button == battery;
             [button setFrame:rect];
             [button setLabel:[item objectForKey:@"title"]];
@@ -832,10 +837,13 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         ([captureCam isHidden] == hasCaptureCam) ||
         ([clipboardButton isHidden] == hasClipboard) ||
         ([bluetooth isHidden] == hasBluetooth) ||
+        ([sound isHidden] == hasSound) || ([bell isHidden] == hasBell) ||
         ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery) ||
         ([workspaceButton isHidden] == hasWorkspaces) ||
         ([privacyButton isHidden] == hasPrivacy) ||
         ([activityButton isHidden] == hasActivity);
+    [sound setHidden:!hasSound];
+    [bell setHidden:!hasBell];
     [camera setHidden:!hasCamera];
     [captureMic setHidden:!hasCaptureMic];
     [captureCam setHidden:!hasCaptureCam];
@@ -1485,11 +1493,11 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             }
             if (key == 0x7f || key == NSBackspaceCharacter || key == NSDeleteCharacter) {
                 if ([draftName length] > 0)
-                    [draftName deleteCharactersInRange:NSMakeRange([draftName length] - 1, 1)];
+                    [draftName deleteCharactersInRange:[draftName rangeOfComposedCharacterSequenceAtIndex:[draftName length] - 1]];
                 [self setNeedsDisplay:YES];
                 return YES;
             }
-            if ([chars length] > 0 && [draftName length] < 32) {
+            if ([chars length] > 0 && [draftName length] + [chars length] <= 32) {
                 unichar ch = [chars characterAtIndex:0];
                 if (ch >= 0x20 && ch != 0x7f) {
                     [draftName appendString:chars];

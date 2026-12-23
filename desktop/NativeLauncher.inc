@@ -13,6 +13,7 @@
     NativeLauncher *owner;
     NSDictionary *state;
     NSMutableString *query;
+    NSString *preedit;
     NSMutableArray *icons;
     int selected, start, group, sequence;
     int hoverRow, pressedRow, tilePressIndex;
@@ -29,6 +30,7 @@
 @end
 
 @implementation LauncherView
+- (BOOL)acceptsFirstResponder { return YES; }
 - (id)initForLauncher:(NativeLauncher *)launcher menu:(BOOL)menu {
     self = [super initWithFrame:NSMakeRect(0,0,2,2)];
     context = menu;
@@ -91,6 +93,19 @@
                           LMSpringSpatialFast, 0.004, LMReducedMotion());
     [self setNeedsDisplay:YES];
 }
+- (NSRect)lumenSearchRect {
+    NSRect card = [self card];
+    return context ? NSZeroRect : NSMakeRect(NSMinX(card)+16, NSMinY(card)+16, NSWidth(card)-32, 42);
+}
+- (void)lumenCommit:(NSString *)text preedit:(NSString *)marked {
+    [preedit release];
+    preedit = [marked copy];
+    if (appendSearchText(query, text, 255)) {
+        selected = start = pendingAction = 0;
+        [self request];
+    }
+    [self setNeedsDisplay:YES];
+}
 - (void)resetSearch {
     [query setString:@""];
     group = selected = start = pendingAction = 0;
@@ -99,6 +114,7 @@
 - (void)request {
     sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherQuery", @"kind", query, @"query",
         [NSNumber numberWithInt:++sequence], @"sequence", [NSNumber numberWithInt:group], @"group", [NSNumber numberWithInt:start], @"start", nil]);
+    LMAccessibilityCollectionDidChange(self);
     [self setNeedsDisplay:YES];
 }
 - (void)dismiss {
@@ -258,8 +274,8 @@
             [query deleteCharactersInRange:[query rangeOfComposedCharacterSequenceAtIndex:[query length]-1]];
         } else if (ctrl && [[s lowercaseString] isEqual:@"u"]) {
             [query setString:@""];
-        } else if (!ctrl && key >= 32 && key < 0xf700 && [query length] < 255) {
-            [query appendString:[event characters]];
+        } else if (!ctrl && key >= 32 && key < 0xf700) {
+            if (!appendSearchText(query, [event characters], 255)) return;
         } else return;
         selected = start = pendingAction = 0;
         [self request];
@@ -444,20 +460,21 @@
     [plate setLineWidth:LMStrokeRule];
     [plate stroke];
     if (!context) {
-        NSRect field = NSMakeRect(NSMinX(card)+16,NSMinY(card)+16,NSWidth(card)-32,42);
+        NSRect field = [self lumenSearchRect];
+        BOOL hasQuery = [query length] || [preedit length];
         NSBezierPath *fieldPath = [NSBezierPath bezierPathWithRoundedRect:field
                                                                   xRadius:LMRadiusControlSelected
                                                                   yRadius:LMRadiusControlSelected];
         [LMColorSurfaceBg() setFill];
         [fieldPath fill];
-        [LMRawColor([query length] ? pal.accentBorder : pal.outline) setStroke];
+        [LMRawColor(hasQuery ? pal.accentBorder : pal.outline) setStroke];
         [fieldPath setLineWidth:LMStrokeRule];
         [fieldPath stroke];
         NSRect searchIcon = NSMakeRect(NSMinX(field)+13, round(NSMidY(field)-9), 18, 18);
-        LMDrawIcon(LMIconSearch, searchIcon, [query length] ? accent : muted, LMViewIsRTL(self));
-        shellText([query length] ? [query stringByAppendingString:@"│"] : @"Search apps",
-                  NSMakeRect(NSMinX(field)+39,NSMinY(field),NSWidth(field)-188,42),
-                  shellFont(16, NO, [query length] ? ink : muted));
+        LMDrawIcon(LMIconSearch, searchIcon, hasQuery ? accent : muted, LMViewIsRTL(self));
+        NSRect textBox = NSMakeRect(NSMinX(field)+39,NSMinY(field),NSWidth(field)-188,42);
+        if (hasQuery) drawSearchText(query, preedit, textBox, shellFont(16, NO, ink));
+        else shellText(@"Search apps", textBox, shellFont(16, NO, muted));
 
         BOOL hasCats = [[state objectForKey:@"groups"] count] > 1;
         NSRect catBox = [self categoryRect];
@@ -561,9 +578,17 @@
     }
 }
 - (NSString *)accessibilityLabel { return context ? @"Dock menu" : @"All Apps"; }
+- (NSString *)accessibilityHelp {
+    if (context) return nil;
+    if ([self waitingForRows]) return @"Searching…";
+    int count = number(state, @"total");
+    NSString *results = count == 1 ? @"1 result" : [NSString stringWithFormat:@"%d results", count];
+    return [NSString stringWithFormat:@"%@, %@", [query length] ? (NSString *)query : @"Search apps", results];
+}
 - (BOOL)lumenAccessibilityIsGrid { return !context; }
 - (BOOL)lumenAccessibilityAllowsMultipleSelection { return NO; }
 - (NSArray *)lumenAccessibilityItemIDs {
+    if ([self waitingForRows]) return [NSArray array];
     NSMutableArray *ids = [NSMutableArray array];
     for (int i=0; i<[self visibleCount]; ++i) [ids addObject:[[self item:i] objectForKey:@"key"]];
     return ids;
@@ -571,9 +596,9 @@
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [[self item:i] objectForKey:@"title"]; }
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return [self row:i]; }
 - (NSIndexSet *)lumenAccessibilitySelection {
-    return [self visibleCount] ? [NSIndexSet indexSetWithIndex:selected] : [NSIndexSet indexSet];
+    return ![self waitingForRows] && [self visibleCount] ? [NSIndexSet indexSetWithIndex:selected] : [NSIndexSet indexSet];
 }
-- (NSUInteger)lumenAccessibilityFocusIndex { return [self visibleCount] ? selected : NSNotFound; }
+- (NSUInteger)lumenAccessibilityFocusIndex { return ![self waitingForRows] && [self visibleCount] ? selected : NSNotFound; }
 - (BOOL)lumenAccessibilitySetSelection:(NSIndexSet *)indexes {
     return [indexes count] == 1 && [self lumenAccessibilityFocusAtIndex:[indexes firstIndex]];
 }
@@ -593,6 +618,7 @@
     [state release];
     [icons release];
     [query release];
+    [preedit release];
     [super dealloc];
 }
 @end

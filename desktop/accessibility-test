@@ -22,6 +22,7 @@ CONTAINER
         cd /tmp/test
         cp -r /src/{Makefile,theme,kit,desktop,calculator,editor,files} .
         bash desktop/build-accessibility
+        bash desktop/build-shell build/LumenShell.app
         make -s build/Lumen.theme/Lumen
         bash calculator/build.sh
         bash editor/build.sh
@@ -52,6 +53,7 @@ DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setu
 reader=$!
 G_DEBUG=fatal-criticals python3 -Bu desktop/accessibility-test.py
 kill -0 "$reader"
+grep -q "Locus of focus is .*Café" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .list item: 'Sample B'" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .icon: 'Sample C'" /tmp/orca-debug
 grep -q "Changing locus of focus .*to .table row: 'Zürich'" /tmp/orca-debug

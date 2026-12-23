@@ -22,8 +22,8 @@ COPY desktop/protocols/appmenu.xml desktop/protocols/beside.xml /tmp/
 COPY wayland/wlr-data-control-unstable-v1.xml /tmp/
 COPY wayland/src/ /tmp/gnustep-back-0.32.0/
 COPY kit/LumenTokens.h kit/LumenFling.h /tmp/gnustep-back-0.32.0/Headers/wayland/
-COPY wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandDrag.inc \
-     wayland/DesktopLayers.inc wayland/Activation.inc wayland/Beside.inc \
+COPY wayland/WaylandSeat.h wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandDrag.inc \
+     wayland/DesktopLayers.inc wayland/TextInput.inc wayland/Activation.inc wayland/Beside.inc \
      /tmp/gnustep-back-0.32.0/Source/wayland/
 COPY wayland/clip.patch /tmp/
 RUN cd /tmp/gnustep-back-0.32.0 && \
@@ -38,6 +38,9 @@ RUN cd /tmp/gnustep-back-0.32.0 && \
     act=/usr/share/wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml && \
     wayland-scanner client-header "$act" Source/wayland/activation-client.h && \
     wayland-scanner private-code "$act" Source/wayland/activation-code.c && \
+    text=/usr/share/wayland-protocols/unstable/text-input/text-input-unstable-v3.xml && \
+    wayland-scanner client-header "$text" Source/wayland/text-input-client.h && \
+    wayland-scanner private-code "$text" Source/wayland/text-input-code.c && \
     layer=Source/wayland/protocols/wlr-layer-shell-unstable-v1.xml && \
     wayland-scanner client-header "$layer" Headers/wayland/wlr-layer-shell-client-protocol.h && \
     wayland-scanner private-code "$layer" Source/wayland/wlr-layer-shell-protocol.c && \
@@ -46,7 +49,7 @@ RUN cd /tmp/gnustep-back-0.32.0 && \
     export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && \
     ./configure --enable-server=wayland --enable-graphics=cairo --with-name=wayland && \
     make -j6 && make install
-COPY wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandPasteboard.m /tmp/gnustep-back-0.32.0/Tools/
+COPY wayland/WaylandSeat.h wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandPasteboard.m /tmp/gnustep-back-0.32.0/Tools/
 RUN cd /tmp/gnustep-back-0.32.0/Tools && \
     sed -i 's/@"XPbOwner"/@"WaylandPbOwner"/' gpbs.m && \
     sed -i 's/^gpbs_OBJC_FILES = gpbs.m$/gpbs_OBJC_FILES = gpbs.m WaylandPasteboard.m/' GNUmakefile && \

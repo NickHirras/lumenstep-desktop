@@ -462,6 +462,7 @@ enum { DialogCancel, DialogAccept };
     NSArray *workspaces, *cards;
     NSMutableArray *icons;
     NSMutableString *query;
+    NSString *preedit;
     int activeWorkspace, selected;
     int hoverCard, hoverClose, hoverPill, hoverPinGroup, dropPill;
     BOOL initialized, dark, newPillEnabled, dragging, dragActive;
@@ -486,6 +487,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
 }
 
 @implementation OverviewView
+- (BOOL)acceptsFirstResponder { return YES; }
 - (id)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
     query = [NSMutableString new];
@@ -588,6 +590,16 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     [self sendOverview:@"query" index:0 viewId:0 create:NO extraQuery:[[query copy] autorelease]];
     [self setNeedsDisplay:YES];
 }
+- (NSRect)lumenSearchRect { return ovRect([layout objectForKey:@"search_rect"]); }
+- (void)lumenCommit:(NSString *)text preedit:(NSString *)marked {
+    [preedit release];
+    preedit = [marked copy];
+    if (appendSearchText(query, text, 64)) {
+        selected = 0;
+        [self sendQuery];
+    }
+    [self setNeedsDisplay:YES];
+}
 - (void)selectIndex:(int)idx {
     int n = (int)[cards count];
     if (n <= 0) return;
@@ -682,8 +694,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     }
     if (!ctrl && !alt && key >= 32 && key < 0xf700 && key != 0x7f && [query length] < 64) {
         NSString *ch = [event characters];
-        if ([ch length]) {
-            [query appendString:ch];
+        if (appendSearchText(query, ch, 64)) {
             selected = 0;
             [self sendQuery];
         }
@@ -978,20 +989,19 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
            size:12.0 bold:YES];
 
     // 2. Search pill
-    NSRect search = ovRect([layout objectForKey:@"search_rect"]);
-    BOOL hasQ = [query length] > 0;
+    NSRect search = [self lumenSearchRect];
+    BOOL hasQ = [query length] || [preedit length];
     ovFillStrokeRounded(search, 12.0,
                         [rgba([state objectForKey:@"surface"]) colorWithAlphaComponent:(dark ? 0.92 : 0.96) * alpha],
                         hasQ ? [accent colorWithAlphaComponent:0.92 * alpha] : border,
                         hasQ ? 1.5 : 1.0);
     NSRect sIcon = NSMakeRect(NSMinX(search) + 12.0, round(NSMidY(search) - 8.5), 17.0, 17.0);
     LMDrawIcon(LMIconSearch, sIcon, (hasQ ? accent : muted), NO);
-    NSString *displayQ = hasQ ? [query stringByAppendingString:@"|"] : @"Type to filter windows across workspaces…";
     NSDictionary *qAttrs = [self attributes:[(hasQ ? ink : muted) colorWithAlphaComponent:(hasQ ? 0.98 : 0.78) * alpha] size:13.0 bold:NO];
-    NSString *fitQ = LMFit(displayQ, NSWidth(search) - (hasQ ? 120.0 : 50.0), qAttrs);
-    NSSize qSz = [fitQ sizeWithAttributes:qAttrs];
-    [fitQ drawAtPoint:NSMakePoint(NSMinX(search) + 36.0, round(NSMidY(search) - qSz.height * 0.5))
-       withAttributes:qAttrs];
+    NSRect textBox = NSMakeRect(NSMinX(search)+36, NSMinY(search),
+                                NSWidth(search)-(hasQ ? 120 : 50), NSHeight(search));
+    if (hasQ) drawSearchText(query, preedit, textBox, qAttrs);
+    else shellText(@"Type to filter windows across workspaces…", textBox, qAttrs);
     if (hasQ) {
         NSString *cnt = [NSString stringWithFormat:@"%d %@", (int)[cards count],
                          [cards count] == 1 ? @"match" : @"matches"];
@@ -1131,6 +1141,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     [cards release];
     [icons release];
     [query release];
+    [preedit release];
     [super dealloc];
 }
 @end

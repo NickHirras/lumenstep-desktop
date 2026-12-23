@@ -89,7 +89,69 @@ def observed(kind, node):
     return any(t.startswith(kind) and source == node for t, source, *_ in events)
 
 
+def shell_search():
+    """Exercise the real AppKit layer, AT-SPI bridge and Wayland keyboard."""
+    import json
+    import socket
+
+    parent, child = socket.socketpair()
+    with parent, child:
+        shell = subprocess.Popen(['build/LumenShell.app/LumenShell', '-GSBackend', 'libgnustep-wayland',
+                                  '-GSTheme', str(Path('build/Lumen.theme').resolve()),
+                                  '-GSSuppressAppIcon', 'YES'], stdin=child)
+        child.close()
+        parent.settimeout(5)
+        stream = parent.makefile()
+
+        def receive(kind):
+            for line in stream:
+                message = json.loads(line)
+                if message['kind'] == kind:
+                    return message
+            raise AssertionError(f'Shell exited while waiting for {kind}')
+
+        def send(kind, **args):
+            parent.sendall((json.dumps(dict(kind=kind, **args)) + '\n').encode())
+
+        try:
+            output = receive('size')['output']
+            icon = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+            send('panel', colors=dict(panel=[0.1, 0.15, 0.25, 1], panel_fg=[1, 1, 1, 1]),
+                 clock='12:00', shortClock='12:00', items=[],
+                 indicators=[dict(key='sound', title='Media controls', image=icon)])
+            app = wait_for(lambda: application('LumenShell'))
+            sound = wait_for(lambda: find(app, name='Media controls'))
+            assert Atspi.Action.do_action(sound, 0)
+            assert receive('panelIndicator')['key'] == 'sound'
+
+            def results(sequence, names):
+                send('launcherResults', output=output, show=sequence == 0, sequence=sequence,
+                     groups=['Applications'], total=len(names),
+                     rows=[dict(key=name, title=name, image=icon) for name in names])
+
+            results(0, ['Calendar', 'Café'])
+            grid = wait_for(lambda: find(app, name='All Apps'))
+            wait_for(lambda: grid.get_child_count() == 2)
+            keys('-k', 'Right')
+            wait_for(lambda: has(grid.get_child_at_index(1), State.FOCUSED))
+            keys("-k", "dead_acute", "-k", "Escape", "-k", "dead_acute", "-k", "e")
+            change = receive('launcherQuery')
+            assert change['query'] == 'é', change
+            wait_for(lambda: grid.get_child_count() == 0)
+            results(change['sequence'], ['Café'])
+            wait_for(lambda: grid.get_description() == 'é, 1 result')
+            result = wait_for(lambda: find(grid, name='Café'))
+            wait_for(lambda: has(result, State.FOCUSED))
+            assert Atspi.Action.do_action(result, 0)
+            assert receive('launcherOpen')['key'] == 'Café'
+        finally:
+            stream.close()
+            parent.close()
+            shell.wait(timeout=5)
+
+
 wait_for(lambda: application('orca'))
+shell_search()
 calculator = launch('calculator/LumenCalculator.app/LumenCalculator', 'Calculator')
 expression = wait_for(lambda: find(calculator, name='Expression'))
 seven = find(calculator, name='7')

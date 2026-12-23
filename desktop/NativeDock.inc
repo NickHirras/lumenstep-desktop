@@ -147,6 +147,7 @@ typedef struct {
 - (void)continueMotionFrom:(Dock *)other;
 @end
 @implementation Dock
+- (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)motionsEnabled {
     return number(state, @"animate") && !LMReducedMotion();
 }

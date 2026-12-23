@@ -63,6 +63,10 @@ Choose between a **loading indicator** and a **progress indicator** by expected 
 
 **Menus.** Publish commands through [Actions](actions.md) with their live availability and shortcuts. Put the frequent command first within each group. Use a rule between groups. Keep temporarily unavailable items in place. Reserve separate columns for checks, labels, shortcuts and submenu arrows. Up and Down move among enabled items, Home and End reach the bounds, typing a prefix finds a label. The arrow toward a submenu opens it. The opposite arrow returns. Return invokes once. Escape closes one level. Mirror horizontal navigation in RTL. Follow the [popover dismissal rules](README.md#3-dialogs-and-feedback) for outside clicks.
 
+**Shell search.** Keep provisional input underlined in the field. Filter only on committed text. Keep the insertion point visible as the query grows. Expose the active result and result count to assistive technology. While results are pending, retire the old accessibility targets.
+
+**Acceptance.** In All Apps, use an arrow key to focus a result with Orca running. Enter an accented letter with a dead key and check that focus follows the new result. In All Apps and Spatial Overview, compose several characters with an input method. Check that the filter changes once on commit and that closing the overlay clears the composition.
+
 **Context targets.** Right-click acts on the item under the pointer. Shift+F10 opens the same commands beside the focused item. Give a flat menu its full column width even at 320 units. Only a menu with children reserves a neighboring column. Bind commands to the item that opened the menu. If it disappears, dismiss or disable the command.
 
 **Cascading context menus.** Keep the parent in place and its row highlighted. Open an adjacent column on click, arrow key or 100 ms of hover. Align the first item with the parent row, slide vertically to fit and flip the column and arrow together at an edge. Leave 8 units inside the host and scroll long columns independently. Allow 300 ms to cross intervening rows when the pointer is headed into an open child. Reset a typed prefix after 750 ms of inactivity.

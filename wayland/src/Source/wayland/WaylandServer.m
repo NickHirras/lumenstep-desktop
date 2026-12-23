@@ -48,12 +48,14 @@
 #include "wayland/WaylandServer.h"
 #include <Foundation/NSProcessInfo.h>
 #include "WaylandRead.h"
+#include "WaylandSeat.h"
 #include "appmenu-client.h"
 #include "appmenu-code.c"
 #include "decoration-client.h"
 #include "decoration-code.c"
 #include "WaylandDrag.inc"
 #include "DesktopLayers.inc"
+#include "TextInput.inc"
 #include "Beside.inc"
 #include "Activation.inc"
 
@@ -93,6 +95,8 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
   NSDebugLog(@"wayland: registering interface '%s'", interface);
   if (strcmp(interface, wl_data_device_manager_interface.name) == 0 && version >= 3)
     wlconfig->data_manager = wl_registry_bind(registry, name, &wl_data_device_manager_interface, 3);
+  else if (getenv("LUMEN_LAYER_CLIENT") && !strcmp(interface, zwp_text_input_manager_v3_interface.name))
+    wlconfig->textManager = wl_registry_bind(registry, name, &zwp_text_input_manager_v3_interface, 1);
   else if (getenv("LUMEN_DESKTOP") && strcmp(interface, lumen_beside_v1_interface.name) == 0)
     wlconfig->beside_name = name;
   else if (strcmp(interface, xdg_activation_v1_interface.name) == 0)
@@ -154,6 +158,9 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
     }
   else if (strcmp(interface, wl_seat_interface.name) == 0)
     {
+      // AppKit has one input focus. Match the pasteboard's seat and
+      // never mix a second seat's serials, capabilities or keymap into it.
+      if (wlconfig->seat || (wlconfig->preferred_seat && name != wlconfig->preferred_seat)) return;
       wlconfig->pointer.wlpointer = NULL;
       wlconfig->seat
 	= wl_registry_bind(wlconfig->registry, name, &wl_seat_interface, MIN(version, WL_SCROLL_SEAT_VERSION));
@@ -236,6 +243,7 @@ NSToWayland(struct window *window, int ns_y)
 		  format:@"Unable to connect Wayland Server"];
     }
 
+  wlconfig->preferred_seat = preferredSeat(wlconfig->display);
   wlconfig->registry = wl_display_get_registry(wlconfig->display);
   if (!wlconfig->registry)
     {
@@ -247,6 +255,11 @@ NSToWayland(struct window *window, int ns_y)
   wl_display_dispatch(wlconfig->display);
   wl_display_roundtrip(wlconfig->display);
 
+  if (wlconfig->seat && wlconfig->textManager)
+    {
+      wlconfig->textInput = zwp_text_input_manager_v3_get_text_input(wlconfig->textManager, wlconfig->seat);
+      zwp_text_input_v3_add_listener(wlconfig->textInput, &textListener, wlconfig);
+    }
   if (wlconfig->seat && wlconfig->data_manager)
     wlconfig->drag = [[GSWaylandDrag alloc] initWithConfig:wlconfig];
 
@@ -322,6 +335,10 @@ NSToWayland(struct window *window, int ns_y)
 - (void)dealloc
 {
   WLStopKeyRepeat(wlconfig);
+  clearTransaction(wlconfig);
+  if (wlconfig->textInput) zwp_text_input_v3_destroy(wlconfig->textInput);
+  if (wlconfig->textManager) zwp_text_input_manager_v3_destroy(wlconfig->textManager);
+  xkb_compose_state_unref(wlconfig->compose);
   [wlconfig->drag release];
   NSDebugLog(@"Destroying Wayland Server");
   [super dealloc];
@@ -1263,6 +1280,7 @@ WaylandServer (SurfaceRoles)
   [window->wlconfig->drag forgetWindow:window->window_id];
   if (window->wlconfig->pointer.focus == window) window->wlconfig->pointer.focus = NULL;
   if (window->wlconfig->pointer.captured == window) window->wlconfig->pointer.captured = NULL;
+  if (window->wlconfig->textWindow == window) endSearchInput(window->wlconfig);
   if (window->wlconfig->keyboard_focus == window)
     {
       WLStopKeyRepeat(window->wlconfig);

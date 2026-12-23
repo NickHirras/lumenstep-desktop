@@ -37,6 +37,7 @@
 #include <wayland-cursor.h>
 #include <cairo/cairo.h>
 #include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-compose.h>
 
 #include "cairo/CairoSurface.h"
 
@@ -120,6 +121,7 @@ typedef struct _WaylandConfig
   struct xdg_wm_base	     *wm_base;
   struct zwlr_layer_shell_v1 *layer_shell;
   int seat_version;
+  uint32_t preferred_seat;
 
   struct wl_list output_list;
   int		 output_count;
@@ -149,7 +151,12 @@ typedef struct _WaylandConfig
   struct xdg_activation_v1 *activation;
 
 // keyboard
+  struct zwp_text_input_manager_v3 *textManager;
+  struct zwp_text_input_v3 *textInput;
+  struct window *textWindow;
+  NSString *pendingText, *pendingMark;
   struct xkb_context *xkb_context;
+  struct xkb_compose_state *compose;
   struct
   {
     struct xkb_keymap *keymap;

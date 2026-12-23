@@ -29,6 +29,7 @@
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSApplication.h>
 #include <linux/input.h>
+#include <locale.h>
 #include <AppKit/NSText.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -144,6 +145,18 @@ keyboard_handle_keymap(void *data, struct wl_keyboard *keyboard,
   WLStopKeyRepeat(wlconfig);
   xkb_keymap_unref(wlconfig->xkb.keymap);
   xkb_state_unref(wlconfig->xkb.state);
+  // Compose tables follow LC_CTYPE, independently of the selected layout.
+  if (!wlconfig->compose)
+    {
+      struct xkb_compose_table *table = xkb_compose_table_new_from_locale(
+        wlconfig->xkb_context, setlocale(LC_CTYPE, NULL), XKB_COMPOSE_COMPILE_NO_FLAGS);
+      if (table)
+        {
+          wlconfig->compose = xkb_compose_state_new(table, XKB_COMPOSE_STATE_NO_FLAGS);
+          xkb_compose_table_unref(table);
+        }
+    }
+  else xkb_compose_state_reset(wlconfig->compose);
   wlconfig->xkb.keymap = keymap;
   wlconfig->xkb.state = state;
 
@@ -161,6 +174,7 @@ keyboard_handle_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
 {
   struct window *window = surface ? wl_surface_get_user_data(surface) : NULL;
   WLStopKeyRepeat(data);
+  if (((WaylandConfig *)data)->compose) xkb_compose_state_reset(((WaylandConfig *)data)->compose);
   ((WaylandConfig *)data)->keyboard_focus = window;
   if (window)
     [GSCurrentServer() postEvent:[NSEvent otherEventWithType:NSAppKitDefined
@@ -178,6 +192,7 @@ keyboard_handle_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial,
   wlconfig->event_serial = serial;
   WLStopKeyRepeat(wlconfig);
   WLScrollCancel(wlconfig);
+  if (wlconfig->compose) xkb_compose_state_reset(wlconfig->compose);
   if (wlconfig->keyboard_focus)
     [GSCurrentServer() postEvent:[NSEvent otherEventWithType:NSAppKitDefined
       location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:wlconfig->keyboard_focus->window_id
@@ -249,13 +264,51 @@ post_key(WaylandConfig *wlconfig, uint32_t time, uint32_t key, uint32_t state_w,
           special = NSF1FunctionKey + sym - XKB_KEY_F1;
     }
   char utf8[16];
-  NSString *s;
-  if (special)
-    s = [NSString stringWithCharacters:&special length:1];
-  else if (xkb_keysym_to_utf8(sym, utf8, sizeof(utf8)) > 0)
-    s = [NSString stringWithUTF8String:utf8];
-  else
-    return;
+  NSString *s = nil;
+  struct xkb_compose_state *compose = wlconfig->compose;
+  if (compose && state == WL_KEYBOARD_KEY_STATE_PRESSED && !repeat)
+    {
+      if (special || (wlconfig->modifiers & (NSCommandKeyMask | NSAlternateKeyMask)))
+        {
+          BOOL pending = xkb_compose_state_get_status(compose) == XKB_COMPOSE_COMPOSING;
+          xkb_compose_state_reset(compose);
+          if (pending && (special == 27 || special == NSDeleteCharacter))
+            {
+              WLStopKeyRepeat(wlconfig);
+              return;
+            }
+        }
+      else if (xkb_compose_state_feed(compose, sym) == XKB_COMPOSE_FEED_ACCEPTED)
+        {
+          enum xkb_compose_status status = xkb_compose_state_get_status(compose);
+          if (status == XKB_COMPOSE_COMPOSING)
+            {
+              WLStopKeyRepeat(wlconfig);
+              return;
+            }
+          if (status == XKB_COMPOSE_COMPOSED)
+            {
+              int n = xkb_compose_state_get_utf8(compose, NULL, 0);
+              if (n > 0)
+                {
+                  NSMutableData *buffer = [NSMutableData dataWithLength:n + 1];
+                  xkb_compose_state_get_utf8(compose, [buffer mutableBytes], n + 1);
+                  s = [NSString stringWithUTF8String:[buffer bytes]];
+                }
+              WLStopKeyRepeat(wlconfig);
+            }
+          if (status != XKB_COMPOSE_NOTHING) xkb_compose_state_reset(compose);
+        }
+    }
+  if (!s)
+    {
+      if (special)
+        s = [NSString stringWithCharacters:&special length:1];
+      else if (xkb_keysym_to_utf8(sym, utf8, sizeof(utf8)) > 0)
+        s = [NSString stringWithUTF8String:utf8];
+      else
+        return;
+    }
   NSEventType eventType;
 
   if (state == WL_KEYBOARD_KEY_STATE_PRESSED)

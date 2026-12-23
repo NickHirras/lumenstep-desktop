@@ -443,7 +443,11 @@ class LayerTest(unittest.TestCase):
             pump(.065)
 
         def tile(i):
-            point(f'{round((640 + (i-3)*56)*1600/1280)} 944')
+            # All Apps and Settings flank the pins. Center on a tile even
+            # when an updated default pin list puts a divider at mid-screen.
+            pitch = desktop.preferences.size + 16
+            offset = i - (len(layers.launcher.keys()) - 1) / 2
+            point(f'{round((640 + offset * pitch)*1600/1280)} 944')
 
         before_order = desktop.dock_names.copy()
         subprocess.run(['wtype', '-k', 'Shift_L'], check=True)
