@@ -23,6 +23,9 @@ from console_rich import width, clip, wrap
 from console_sessions import Sessions, snapshot, safe_command
 import console_plans as plans
 import console_recipes as recipes
+import console_commands
+import console_results
+from console_compare import Compare
 from console_plan_view import Planner
 import console_refs
 import console_services
@@ -40,6 +43,8 @@ SESSION_COMMANDS = ('session', 'resume', 'pin', 'bookmark')
 
 def parse(text):
     raw = text.strip().removeprefix('/')
+    if raw.startswith('compare '):
+        return ['compare', raw[8:]]
     if raw.startswith('plan '):
         return ['plan', raw[5:]]
     if raw.startswith('ask '):
@@ -95,6 +100,7 @@ class Console:
         self.steps = []
         self.live = self.stream = self.trigger = None
         self.chat = None
+        self.results = self.compare = None
         self.library = self.preferences = None
         self.prefs = prefs.load()
         self.pending = None
@@ -152,6 +158,7 @@ class Console:
             return
         if chat.state['running'] or chat.state['problem']:
             raise ValueError('Choose an idle Safe Mode chat to attach a file.')
+        chat.image_mode = False
         chat.path_draft = self.line, self.pos
         chat.note = ''
         self.set_line(path)
@@ -161,7 +168,13 @@ class Console:
         chat = self.chat
         if key in ('\n', '\r', curses.KEY_ENTER):
             path = console_attachments.dropped_path(self.line) or self.line
-            chat.attachment = console_attachments.review(path)
+            chat.attachment = console_attachments.review(path, image=chat.image_mode)
+        elif key == '\t':
+            if not chat.state.get('vision'):
+                raise ValueError('This agent accepts text only. Use local OCR or choose another agent.')
+            chat.image_mode = not chat.image_mode
+            chat.note = ''
+            return
         elif key not in ('\x1b', '\x03'):
             if key != '\x0e':
                 self.edit(key)
@@ -249,15 +262,24 @@ class Console:
 
         def put(y, x, value, style='text'):
             if 0 <= y < h and 0 <= x < w-1:
-                attr = palette.styles[style] if isinstance(style, str) else style
+                if isinstance(style, str) and style.startswith('pixel-'):
+                    color = int(style[6:])
+                    attr = palette.pair(color, color) if palette.rich else palette.styles['text']
+                else:
+                    attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        panel = self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
+        overlay = self.results or (self.compare if not self.chat else None)
+        panel = overlay or self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
         self.compact = h < (12 if panel else 7) or w < 24
         if self.compact:
             self.focus.start = None
             put(0, 0, 'Enlarge · Esc to back out' if panel else 'Enlarge · Ctrl+D exits')
             screen.refresh()
+            return
+        if overlay:
+            self.focus.start = None
+            overlay.draw(self, put, h, w, age)
             return
         if self.preferences or (self.library and not self.chat):
             self.focus.start = None
@@ -609,7 +631,7 @@ class Console:
             template = '\n'.join([head, *rest])
             self.recipe(['save', fields[2], template])
             return
-        if '\n' in raw and not self.message:
+        if '\n' in raw and not self.message and not raw.removeprefix('/').startswith('compare '):
             # Only a reviewed plan may contain several operations.
             rows = [line.strip() for line in raw.splitlines() if line.strip()]
             if raw.startswith('/plan '):
@@ -637,6 +659,29 @@ class Console:
             self.set_line('/')
             return
         verb, *args = argv
+        if verb == 'compare':
+            if self.record:
+                raise ValueError('Finish recording before comparing models.')
+            self.compare = Compare(' '.join(args), rpc)
+            self.set_line('')
+            self.sweep.trigger()
+            return
+        if verb == 'commands':
+            if self.record:
+                raise ValueError('Finish recording before managing commands.')
+            data = console_commands.handle(args)
+            self.set_line('')
+            self.last = self.last_result = None
+            self.recipe_result(data)
+            return
+        if raw.startswith('/') and verb not in HELP and verb not in INTERACTIVE and verb != 'exit':
+            if self.record:
+                raise ValueError('Finish recording before using custom commands.')
+            draft = console_commands.expand(verb, args)
+            if draft['chat']:
+                self.open_chat('new')
+            self.set_line(draft['draft'])
+            return
         if verb == 'recipe':
             self.recipe(args)
             return
@@ -775,6 +820,7 @@ class Console:
         self.refresh()
 
     def stop(self):
+        self.compare = self.results = None
         self.library = self.preferences = None
         self.dashboard = None
         if self.stream:
@@ -818,6 +864,21 @@ class Console:
 
     def key(self, key):
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
+            return
+        if self.results:
+            if self.results.key(key) == 'back':
+                self.results = None
+                self.sweep.trigger()
+            return
+        if self.compare and not self.chat:
+            target = self.compare.key(key)
+            if target == 'back':
+                if self.compare.phase == 'choose':
+                    self.set_line('/compare ' + self.compare.question)
+                self.compare = None
+                self.sweep.trigger()
+            elif target:
+                self.open_chat(target)
             return
         if self.planner:
             return self.planner.key(self, key)
@@ -970,6 +1031,10 @@ class Console:
         chat = self.chat
         if chat.path_draft is not None:
             return self.file_key(key)
+        if key == '\x17' and not chat.review:
+            self.results = console_results.Results(chat.state, rpc)
+            self.sweep.trigger()
+            return
         if key == '\x16' and not chat.review:
             return self.file_prompt()
         if key == '\x19' and not chat.review:
@@ -1005,7 +1070,9 @@ class Console:
                 chat.attachment = None
             else:
                 self.chat = None
-                if self.library:
+                if self.compare:
+                    self.compare.refresh()
+                elif self.library:
                     self.library.refresh()
                 self.sweep.trigger()
             return
@@ -1037,8 +1104,10 @@ class Console:
             self.edit(key)
 
     def deadline(self):
-        if self.planner or self.preferences:
+        if self.planner or self.preferences or self.results:
             return None
+        if self.compare and not self.chat:
+            return self.compare.next_tick
         if self.library and not self.chat:
             return self.library.next_tick
         if self.dashboard:
@@ -1088,6 +1157,8 @@ class Console:
                         self.refresh_dashboard()
                     elif self.chat:
                         self.chat.refresh()
+                    elif self.compare:
+                        self.compare.refresh()
                     elif self.library:
                         self.library.refresh()
                     else:
@@ -1096,7 +1167,6 @@ class Console:
                 self.key('\x03')
             except ERRORS as exc:
                 if self.chat:
-                    self.chat.next_tick = None
                     self.chat.note = str(exc)
                 elif self.library:
                     self.library.note = str(exc)
@@ -1141,6 +1211,11 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
+        if self.results:
+            self.results.paste(text)
+            return True
+        if self.compare and not self.chat:
+            return True
         if self.preferences or self.dashboard or self.planner and not self.planner.editing:
             return True
         if self.library and not self.chat:

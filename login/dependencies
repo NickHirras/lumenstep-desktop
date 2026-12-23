@@ -4,7 +4,7 @@
 session=mate-polkit, bubblewrap, dbus-user-session, dbus-daemon, libpam-systemd, swaylock, swayidle, pulseaudio-utils, ca-certificates
 xwayland=xwayland, libxcb1, libxcb-icccm4
 compositor=libudev1, libwlroots-0.18, libxml2, libpangocairo-1.0-0, libegl-mesa0, libgl1-mesa-dri, xkb-data
-shell=bubblewrap, python3-pil, python3-defusedxml, libpng16-16t64, libjpeg62-turbo, libmd4c0, libpulse0, libvulkan1, libgomp1, mesa-vulkan-drivers, accountsservice, passwd, gir1.2-gmenu-3.0, dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, libglib2.0-bin, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-dbusmenu-gtk3-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps, grim, ffmpeg, wl-clipboard, tesseract-ocr, tesseract-ocr-eng, zbar-tools
+shell=bubblewrap, python3, python3-pil, python3-defusedxml, libpng16-16t64, libjpeg62-turbo, libmd4c0, libpulse0, libvulkan1, libgomp1, mesa-vulkan-drivers, accountsservice, passwd, gir1.2-gmenu-3.0, dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, libglib2.0-bin, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-dbusmenu-gtk3-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps, grim, ffmpeg, wl-clipboard, tesseract-ocr, tesseract-ocr-eng, zbar-tools
 runtime=desktop-file-utils, hicolor-icon-theme, gnustep-back0.32-cairo, libdbusmenu-glib4, libatk-bridge2.0-0t64, libatk1.0-0t64, at-spi2-core
 theme=fonts-inter, fonts-dejavu-core, fonts-liberation2
 calendar=curl, ca-certificates

@@ -9,6 +9,7 @@ from console_cli import execute, rpc
 import console_context
 import console_attachments
 import console_tools
+import console_results
 from console_rich import markdown
 
 
@@ -18,6 +19,7 @@ def model_line(provider, model, effort):
 
 class Chat:
     def __init__(self, target, preferred=()):
+        self.image_mode = False
         self.attachment = None
         self.path_draft = None
         self.menu = ChatMenu()
@@ -37,6 +39,8 @@ class Chat:
         self.next_tick = time.monotonic() + .25 if self.state['running'] else None
 
     def refresh(self):
+        # Stop polling on a failed refresh, but keep streaming through input errors.
+        self.next_tick = None
         self.load()
         self.note = ''
 
@@ -58,17 +62,29 @@ class Chat:
         elif s['revision'] != previous['revision']:
             raise ValueError('Conversation updated. Check the new context before reviewing your message.')
         elif text.strip():
-            self.review = ('Send message', ['_chat', 'send', self.id, s['revision'], text.strip()])
+            label = 'Send message'
+            if self.attachment and self.attachment['kind'] == 'image':
+                if not s.get('vision'):
+                    raise ValueError('Choose an image-capable agent or remove the attachment.')
+                label = 'Send image to ' + s['name']
+            self.review = (label, ['_chat', 'send', self.id, s['revision'], text.strip()])
 
     def confirm(self):
         _, request = self.review
         self.review = None
+        options = {}
         if request[1] == 'send' and self.attachment:
-            request = [*request, console_attachments.confirm(self.attachment, request[-1])]
-        rpc(request)
-        if request[1] == 'send':
+            payload = console_attachments.confirm(self.attachment, request[-1])
+            if self.attachment['kind'] == 'image':
+                request = ['_chat', 'send-image', *request[2:]]
+                options['image'] = payload
+            else:
+                request = [*request, payload]
+        rpc(request, **options)
+        if request[1] in ('send', 'send-image'):
             self.attachment = None
-        return request[1] == 'send'
+            return True
+        return False
 
     def _pick(self):
         s = self.state
@@ -151,7 +167,7 @@ class Chat:
             return ' y  Allow once   n  Deny   Esc  Later'
         return ' y  ' + label + '     Esc  Cancel'
 
-    def _review_rows(self):
+    def _review_rows(self, cells=None):
         label, request = self.review
         action = request[1]
         if action in ('menu', 'confirm-menu'):
@@ -159,11 +175,17 @@ class Chat:
         elif action == 'send':
             if item := self.attachment:
                 yield 'accent', f"{item['title']}   ·   {item['name']}   ·   {item['size']:,} bytes"
-                if item['kind'] == 'ocr':
+                if item['kind'] == 'image':
+                    for row in item['preview']:
+                        if cells and len(row) > cells:
+                            row = tuple(row[x * len(row) // cells] for x in range(cells))
+                        yield row, ''
+                    yield 'warning', 'The provider receives the picture and may retain it. File metadata is removed.'
+                elif item['kind'] == 'ocr':
                     yield 'muted', 'Check for recognition errors. Only the text below will be attached.'
                 else:
                     yield 'muted', 'Only the following text is attached. Check it before sending.'
-                for line in item['text'].split('\n'):
+                for line in item.get('text', '').splitlines():
                     yield 'text', '│ ' + line
                 yield 'muted', 'End of attachment'
             yield 'warning', 'Send to this conversation'
@@ -209,7 +231,7 @@ class Chat:
             yield 'muted', 'Folder   ' + folder
         if self.review:
             yield 'warning', ''
-            yield from self._review_rows()
+            yield from self._review_rows(cells)
             return
         if s['older']:
             yield 'muted', 'Earlier messages in Assistant · Ctrl+O'
@@ -227,7 +249,8 @@ class Chat:
         for m in s['messages']:
             yield 'text', ''
             if m['role'] == 'user':
-                yield 'accent', 'You   ·   Attached text' if m.get('attached') else 'You'
+                label = 'Attached image' if m.get('image') else 'Attached text'
+                yield 'accent', 'You   ·   ' + label if m.get('attached') else 'You'
                 for line in m['text'].splitlines():
                     yield 'text', line
                 continue
@@ -261,12 +284,19 @@ class Chat:
             yield 'warning', s['problem']
         if self.path_draft is not None:
             yield 'title', 'Attach a document or screenshot'
-            yield 'text', 'Type or drop one file path. Return reads the text locally.'
-            yield 'muted', 'UTF-8 text up to 8 KiB   ·   PNG or JPEG via text recognition'
+            if self.image_mode:
+                yield 'warning', 'Image mode · Review a PNG or JPEG before sharing the picture.'
+                yield 'muted', 'Tab switches back to local text recognition.'
+            else:
+                yield 'text', 'Type or drop one file path. Return reads the text locally.'
+                yield 'muted', 'UTF-8 text up to 8 KiB   ·   PNG or JPEG via text recognition'
+                if self.state.get('vision'):
+                    yield 'accent', 'Tab switches to image mode to share the picture.'
         elif self.attachment:
             item = self.attachment
-            yield 'accent', f"+ {item['name']}   ·   {item['title']}   ·   {len(item['text']):,} characters"
-            yield 'muted', 'Return reviews the attached text with your message. Ctrl+V removes it.'
+            size = f"{item['size']:,} bytes" if item['kind'] == 'image' else f"{len(item['text']):,} characters"
+            yield 'accent', f"+ {item['name']}   ·   {item['title']}   ·   {size}"
+            yield 'muted', 'Return reviews the attachment with your message. Ctrl+V removes it.'
         if self.note:
             yield 'error', self.note
 
@@ -292,4 +322,6 @@ class Chat:
         tools += ' Ctrl+K  Results  ' if console_tools.actions(self.state) else ' Ctrl+K  Actions  '
         if self.state['running']:
             return tools + ' Ctrl+X  Stop   Ctrl+O  Assistant   Esc  Leave running'
+        if console_results.available(self.state):
+            tools += ' Ctrl+W  Browse  '
         return ' Return  Review  ' + tools + ' Ctrl+V  File   Ctrl+Y  Plan   Ctrl+G  Agent   Ctrl+O  Assistant   Ctrl+R  Refresh   Esc  Back'

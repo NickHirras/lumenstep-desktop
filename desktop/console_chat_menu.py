@@ -4,6 +4,7 @@ import curses
 
 import console_context
 import console_tools
+import console_results
 
 ENTER = ('\n', '\r', curses.KEY_ENTER)
 ESC = ('\x1b', '\x03')
@@ -36,6 +37,8 @@ class ChatMenu:
             items.append(('tools', 'Collapse tool details' if chat.expanded else 'Expand tool details'))
         if not s['running'] and not s['problem']:
             items.append(('file', 'Remove attachment' if chat.attachment else 'Attach a document or screenshot'))
+        if console_results.available(s):
+            items.append(('results', 'Browse reply results'))
         items.append(('open', 'Open in Assistant'))
         self._pick(chat, 'Chat actions', 'actions', items)
 
@@ -109,6 +112,8 @@ class ChatMenu:
             chat.control('\x14')
         elif key == 'file':
             view.file_prompt()
+        elif key == 'results':
+            view.results = console_results.Results(chat.state, rpc)
         elif key == 'open':
             chat.open()
 

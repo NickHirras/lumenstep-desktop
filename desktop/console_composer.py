@@ -55,7 +55,7 @@ def completion(line, word, message):
         return prefix + word + ('' if word in console_refs.KINDS else ' ')
     if not prefix and word in console_refs.SHORTCUTS:
         return console_refs.SHORTCUTS[word][0]
-    if prefix.removeprefix('/').startswith('recipe run ') and word.endswith('='):
+    if prefix and re.fullmatch('[a-z][a-z0-9_]{0,31}=', word):
         return prefix + word
     return (prefix or '/') + shlex.quote(word) + ' '
 

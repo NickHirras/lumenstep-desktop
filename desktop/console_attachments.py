@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""User-selected local context. Only the reviewed text crosses the console socket."""
+"""User-selected local context. Review text or an explicitly selected image."""
 import hashlib
 from io import BytesIO
 import json
@@ -85,16 +85,56 @@ def _read(path):
         raise ValueError(_UNAVAILABLE) from None
 
 
+def _validate_image(image):
+    from capture import SCROLL_MAX_HEIGHT, SCROLL_MAX_PIXELS
+    if (max(image.size) > SCROLL_MAX_HEIGHT or image.width * image.height > SCROLL_MAX_PIXELS
+            or getattr(image, 'is_animated', False)):
+        raise ValueError('Choose a still image up to 24 megapixels and 16,000 pixels per side.')
+
+
+def _image(raw, ext):
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(BytesIO(raw), formats=[_IMAGES[ext]]) as image:
+            _validate_image(image)
+            image.thumbnail((1568, 1568), Image.Resampling.LANCZOS)
+            rgba = ImageOps.exif_transpose(image).convert('RGBA')
+        clean = Image.new('RGB', rgba.size, 'white')
+        clean.paste(rgba, mask=rgba.getchannel('A'))
+        output = BytesIO()
+        clean.save(output, 'JPEG', quality=90)
+        from console_image import MAX_BYTES
+        if output.tell() > MAX_BYTES:
+            raise ValueError('Use a smaller image or crop.')
+        # Derive the terminal preview from the exact re-encoded bytes.
+        with Image.open(BytesIO(output.getvalue())) as preview:
+            preview.thumbnail((42, 18))
+            preview = preview.resize((preview.width, max(1, preview.height // 2)))
+            rows = []
+            for y in range(preview.height):
+                row = []
+                for x in range(preview.width):
+                    rgb = preview.getpixel((x, y))
+                    r, g, b = ((0, 2, 3, 5)[v // 64] for v in rgb)
+                    tone = 16 + 36*r + 6*g + b
+                    shade = ' ·░▒▓█'[sum(rgb) // 128]
+                    row.append((f'pixel-{tone}', shade))
+                rows.append(tuple(row))
+        return dict(kind='image', title=f'Image · {clean.width}×{clean.height} JPEG',
+                    size=output.tell(), pixels=output.getvalue(), preview=rows)
+    except (OSError, SyntaxError, Image.DecompressionBombError):
+        raise ValueError('Cannot read this image. Choose a valid PNG or JPEG.') from None
+
+
 def _ocr(raw, ext):
     from PIL import Image
-    from capture import SCROLL_MAX_HEIGHT, SCROLL_MAX_PIXELS, extract_ocr_text
+    from capture import extract_ocr_text
 
     try:
         with Image.open(BytesIO(raw), formats=[_IMAGES[ext]]) as image:
             # OCR adds a border. Limit both dimensions for very thin inputs.
-            if (max(image.size) > SCROLL_MAX_HEIGHT or image.width * image.height > SCROLL_MAX_PIXELS
-                    or getattr(image, 'is_animated', False)):
-                raise ValueError('Choose a still image up to 24 megapixels and 16,000 pixels per side.')
+            _validate_image(image)
             image.verify()
         # OCR operates on the pinned bytes, never a second lookup of the source path.
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,15 +160,23 @@ def _validate(text):
 
 
 def _token(raw, identity, item):
+    if 'pixels' in item:
+        item = dict(item, pixels=hashlib.sha256(item['pixels']).hexdigest())
     frozen = json.dumps([identity, item], sort_keys=True).encode()
     return hashlib.sha256(hashlib.sha256(raw).digest() + frozen).hexdigest()
 
 
-def review(path):
-    """Read once on explicit selection. The caller displays the complete text."""
+def review(path, *, image=False):
+    """Keep local OCR as the default for screenshots."""
     path = Path(path).expanduser().absolute()
     raw, identity = _read(path)
     ext = path.suffix.lower()
+    if image:
+        if ext not in _IMAGES:
+            raise ValueError('Choose a PNG or JPEG, or press Tab for text.')
+        item = dict(name=path.name, path=str(path), **_image(raw, ext))
+        item['token'] = _token(raw, identity, item)
+        return item
     if ext in _IMAGES:
         kind = 'ocr'
         text = _ocr(raw, ext)
@@ -151,6 +199,8 @@ def confirm(item, prompt=''):
     raw, identity = _read(Path(fields['path']))
     if token != _token(raw, identity, fields):
         raise ValueError(_CHANGED)
+    if fields['kind'] == 'image':
+        return fields['pixels']
     payload = json.dumps([fields['kind'], fields['text']], ensure_ascii=False)
     # Leave room for the command, thread ID and review revision on the wire.
     if len(json.dumps([prompt, payload], ensure_ascii=False).encode()) + 256 > LIMIT:

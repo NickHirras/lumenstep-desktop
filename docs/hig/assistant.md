@@ -26,9 +26,13 @@ Keep conversation surfaces quiet and task-oriented ([Principle 5](README.md#1-pr
 
 Keep conversation names, favorites and turn state with the Assistant broker. Search visible messages locally and return metadata. Hide the list while sharing. Track selection by conversation ID during a refresh. Show blocked and running turns above completed turns. Opening a second chat and closing the monitor must leave the first turn running.
 
-Treat file drops as paths until explicit selection. Preserve the message draft while choosing a file. Show the complete text that will accompany the message, identify text recognition and recheck the source before dispatch. Keep the source path, file data and access grants out of the request. A preferred model applies only to new conversations. An unavailable choice requires a new selection.
+Treat file drops as paths until explicit selection. Preserve the message draft while choosing a file. Show the complete text that will accompany the message, identify text recognition and recheck the source before dispatch. Use local text recognition by default. Only offer image input on an image-capable transport. Require a deliberate switch, a thumbnail of the prepared image, the destination and a warning about retention. Strip metadata and send the reviewed picture only to the chosen agent. Stop if the agent declines image input. Keep the local path, original file and access grants out of the request. A preferred model applies only to new conversations. An unavailable choice requires a new selection.
 
 **Acceptance.** Drop a screenshot, cancel, and check the draft. Replace a document after review and verify that the send fails. Run two turns, rename and favorite one, then follow it through reordering and completion. Stop one turn and verify that the other continues. Reopen a saved conversation after changing the preferred model.
+
+A comparison sends one reviewed question to two or three distinct models. Show each provider, model and effort, the possible quota cost and Desktop MCP state. Give each destination a separate Safe Mode conversation and scratch folder. Keep replies independent and preserve the original comparison when the user asks a follow-up.
+
+**Acceptance.** Change the model catalog between review and confirmation. No turn should start. Simulate a failure after the first submission. Identify which turns started, leave them available in the monitor and avoid retrying a submission automatically.
 
 Insert suggestions and desktop summaries as editable text only on selection. Hide desktop suggestions and summaries while sharing. Keep tool status legible without color or motion. Show counts in place of raw tool arguments and output. Offer only results recorded by the broker and revalidate the selected result before opening it.
 

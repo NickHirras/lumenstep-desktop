@@ -123,6 +123,47 @@ class ConsoleChatTests(unittest.TestCase):
         view.draw()
         return view
 
+    def test_image_mode_is_explicit_and_resets_on_cancel(self):
+        from PIL import Image
+        view = self.conversation()
+        path = self.home/'Landscape.png'
+        Image.new('RGB', (240, 160), 'green').save(path)
+        view.set_line('Where was this taken?')
+        view.file_prompt(str(path))
+        self.assertFalse(view.chat.image_mode)
+        view.key('\t')
+        view.key('\n')
+        view.key('\n')
+        self.assertIn('Send image to', view.chat.review_prompt())
+        view.screen.getmaxyx.return_value = (12, 24)
+        view.draw()
+        view.screen.get_wch.side_effect = iter('[200~y\n\x1b[201~')
+        view.read_paste()
+        self.submit.assert_not_called()
+        view.key('\x1b')
+        view.key('\x16')
+        self.assertIsNone(view.chat.attachment)
+        self.assertEqual(view.line, 'Where was this taken?')
+        view.file_prompt(str(path))
+        self.assertFalse(view.chat.image_mode)
+        with patch.dict(view.chat.state, vision=False), self.assertRaisesRegex(ValueError, 'text only'):
+            view.key('\t')
+        view.key('\x1b')
+        self.assertEqual(view.line, 'Where was this taken?')
+        self.submit.assert_not_called()
+
+    def test_live_reply_keeps_polling_after_premature_browse(self):
+        view = self.conversation()
+        self.thread['running'] = True
+        view.chat.refresh()
+        view.screen.get_wch.side_effect = ['\x17', '\x04']
+        self.assertEqual(view.loop(), 0)
+        self.assertIsNotNone(view.deadline())
+        self.assertIsNone(view.results)
+        with patch('console_chat.rpc', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            view.chat.refresh()
+        self.assertIsNone(view.deadline())
+
     def test_drop_preserves_draft_and_rechecks_before_dispatch(self):
         view = self.conversation()
         view.set_line('Explain this document')

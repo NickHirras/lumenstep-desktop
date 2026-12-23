@@ -25,6 +25,7 @@ WATCH = ('status', 'jobs', 'windows', 'workspace', 'audio', 'network', 'power',
 HELP = {
     'status': COMMAND_HELP['status'],
     'plan': ('REQUEST [--dry-run]', 'Turn a request into editable desktop steps'),
+    'commands': ('[list|show NAME]', 'Inspect custom slash commands'),
     'recipe': ('[list|show NAME|run NAME [key=value…]]', 'Preview a reusable desktop plan'),
     'apps': ('[SEARCH]', 'Find applications in All Apps'),
     'open': ('APP… | --stdin --app Editor', 'Open apps or send piped text to Editor'),
@@ -57,6 +58,7 @@ HELP = {
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
 INTERACTIVE = {
+    'compare': ('QUESTION', 'Compare replies from two or three models'),
     'preferences': ('', 'Choose colors, shortcuts and a model'),
     'session': ('[NAME|list|off|forget NAME]', 'Start or resume a named session'),
     'resume': ('', 'Return to the most recently saved session'),
@@ -98,7 +100,7 @@ SCENE_FIELDS = {
 WORKFLOW_EDITS = ('insert', 'delete', 'move', 'remove')
 
 
-def connect(argv):
+def connect(argv, *, image=None):
     if os.getenv('LUMEN_MCP_SESSION_TOKEN'):
         raise RuntimeError('Use the authorized Desktop MCP tools in agent sessions.')
     data = json.dumps({'argv': argv}, ensure_ascii=False).encode()
@@ -110,7 +112,11 @@ def connect(argv):
         peer.connect(str(endpoint('console')))
         if not same_user(peer):
             raise ValueError('The desktop belongs to another user.')
-        peer.send(data)
+        if image is None:
+            peer.send(data)
+        else:
+            import console_image
+            console_image.send(peer, data, image)
         return peer
     except (FileNotFoundError, ConnectionRefusedError) as exc:
         peer.close()
@@ -130,8 +136,8 @@ def receive(peer):
     return reply['result']
 
 
-def rpc(argv):
-    with connect(argv) as peer:
+def rpc(argv, **options):
+    with connect(argv, **options) as peer:
         return receive(peer)
 
 
@@ -142,8 +148,12 @@ def subscribe(topic):
 
 
 def candidates(words, fetch=rpc, interactive=False, reference=False):
+    import console_commands
+    custom = console_commands.candidates(words, interactive)
     if not words:
-        return {**HELP, **INTERACTIVE} if interactive else HELP
+        return {**custom, **HELP, **INTERACTIVE} if interactive else HELP
+    if custom is not None:
+        return custom
     cmd, *args = words
     if cmd == 'recipe':
         import console_recipes as recipes
@@ -253,6 +263,9 @@ def usage(args):
         if cmd == 'diagnose':
             lines.extend(["Try “Why aren't my headphones working?”",
                           'This report is read-only. Use /diagnose in Lumen to review a proposed fix.'])
+        if cmd == 'commands':
+            lines.extend(['In Lumen, use /commands save recap Summarize {topic} and /recap topic=Notes.',
+                          'Use /commands remove NAME to review removal. Custom commands fill an editable draft.'])
         if cmd == 'recipe':
             lines.extend(['In Lumen, use /recipe save NAME REQUEST or /recipe remove NAME.',
                           'Try /recipe save Focus Switch to dark mode and silence notifications for {duration}',
@@ -313,6 +326,11 @@ def execute(argv, *, interactive=False):
     verb, *args = argv
     if verb in ('chats', 'agents'):
         return rpc(['_chat', 'library', verb, ' '.join(args)])
+    if verb == 'commands':
+        import console_commands
+        if args and args[0] not in ('list', 'show'):
+            raise ValueError('Use /commands save or /commands remove inside Lumen to review the change.')
+        return console_commands.handle(args)
     if verb == 'recipe':
         import console_recipes as recipes
         if args and args[0] not in CHOICES[verb]:

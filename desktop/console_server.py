@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 
 from console_events import Subscriptions
-from capture_cli import SeatServer, packet, REPLY_LIMIT
+from capture_cli import SeatServer, REPLY_LIMIT
+import console_image
 
 
 def applications(desktop, argv):
@@ -94,13 +95,16 @@ class ConsoleServer(SeatServer):
         try:
             if peer in self.waiters:
                 raise EOFError
-            argv = packet(peer).get('argv')
+            argv, image = console_image.receive(peer)
             if not isinstance(argv, list) or not 1 <= len(argv) <= 64 or not all(
                     isinstance(v, str) and '\0' not in v for v in argv):
                 raise ValueError('Invalid command arguments.')
             if self.desktop.capture.locked() or self.desktop.file_manager._session_modal_blocking():
                 raise ValueError('Unlock the desktop or finish the session dialog first.')
-            if argv[0] == '_subscribe' and len(argv) == 2:
+            if image is not None:
+                done(self.desktop.assistant.send_prompt(argv[2], argv[4], console_revision=argv[3],
+                                                        console_image=image))
+            elif argv[0] == '_subscribe' and len(argv) == 2:
                 self.events.add(peer, argv[1])
             elif (argv[0] in ('windows', 'workspace', 'scene', 'undo', '_plan_scene') or
                   (len(argv) == 3 and argv[:2] == ['_plan', 'undo'] and argv[2].startswith('scene-'))):

@@ -811,6 +811,7 @@ class AssistantBroker:
         scope = dict(id=thread['id'], title=thread['title'], provider=provider,
                      name=spec['name'] if spec.get('id') == provider else provider,
                      model=model, label=label, effort=effort, mode=thread.get('mode'),
+                     vision=spec.get('protocol') in ('claude_stream', 'codex_app_server', 'acp'),
                      folders=self._get_thread_allowed_folders(thread['id']),
                      mcp=bool(mcp and mcp.config.enabled), problem=problem,
                      location='On this device · test agent' if assistant_drivers.test_mode_enabled() else 'Online',
@@ -851,6 +852,8 @@ class AssistantBroker:
                     row['copied'] = True
                 if message.get('attached_count'):
                     row['attached'] = True
+                    if message.get('attached_image'):
+                        row['image'] = True
                 row.update(console_tools.summarize(message, details,
                            tid=thread['id'] if thread.get('mode') == 'safe' else None))
                 row['chars'] = len(str(row['text'] or ''))
@@ -961,6 +964,9 @@ class AssistantBroker:
         """Private interactive requests. Review and apply against the same locked state."""
         if self.lock_path.exists():
             raise RuntimeError('Session is locked.')
+        if args[:1] == ['compare']:
+            import console_compare
+            return console_compare.request(self, args)
         if args[:1] == ['library']:
             import console_library
             return console_library.request(self, args)
@@ -1043,7 +1049,9 @@ class AssistantBroker:
         return dict(ok=True)
 
     def send_prompt(self, thread_id: str, prompt_text: str, *, console_revision=None,
-                    console_attachment=None) -> dict:
+                    console_attachment=None, console_image=None) -> dict:
+        if console_image is not None and (console_revision is None or console_attachment is not None):
+            raise ValueError('Review a single image before sending.')
         if self.lock_path.exists():
             raise RuntimeError('Session is locked.')
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
@@ -1057,6 +1065,8 @@ class AssistantBroker:
                     raise ValueError(scope['problem'])
                 if scope['revision'] != console_revision:
                     raise ValueError('Conversation or access changed. Review again before sending.')
+                if console_image is not None and not scope['vision']:
+                    raise ValueError('This agent accepts text only. Use local OCR or choose another agent.')
                 # A terminal reply never opts the desktop into MCP.
                 if not scope['mcp']:
                     mcp = None
@@ -1097,7 +1107,8 @@ class AssistantBroker:
                     'id': f'm-{uuid.uuid4().hex[:8]}',
                     'role': 'user',
                     'text': clean_prompt or '(Attached context)',
-                    'attached_count': len(attachments),
+                    'attached_count': len(attachments) + int(bool(console_image)),
+                    'attached_image': bool(console_image),
                     'tools': [],
                 }
             )
@@ -1163,6 +1174,7 @@ class AssistantBroker:
 
             turn_req = TurnRequest(
                 prompt=full_prompt,
+                image=console_image or b'',
                 cwd=cwd,
                 attached_folders=attached_dirs,
                 full_access=full_acc,
@@ -1594,7 +1606,11 @@ class AssistantBroker:
             execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)
         except Exception as exc:
             if not handle._cancel_event.is_set():
-                err_msg = str(exc) or f'{prov_name} failed to complete the turn.'
+                if turn_req.image:
+                    # A provider error can echo the request body.
+                    err_msg = f'{prov_name} could not process this image. Check image support or use local OCR.'
+                else:
+                    err_msg = str(exc) or f'{prov_name} failed to complete the turn.'
         finally:
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
             with self._lock:

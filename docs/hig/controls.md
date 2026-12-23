@@ -240,6 +240,22 @@ Use the terminal’s own font and palette. Keep the prompt, active target and ke
 
 Distinguish suggested text from typed text. Accept a suggestion explicitly. Keep multiline input editable and preserve the draft when canceling a history search. Start with private recall. Save history only for a named session and limit it to known command forms. Reopening a session never runs a command. A bookmark may preserve counts and the query needed to refresh them.
 
+Custom slash commands fill an editable draft. Show the destination, template and parameter names before saving or removing a command. Reserve built-in names and keep template contents out of completion. Bind named values once, preserve argument boundaries and keep a chat draft in chat even when a value begins with a slash.
+
+**Acceptance.** Try to save a command named `status`. Complete a custom command with a workspace name containing spaces. Check that it fills one argument and leaves the current workspace unchanged. Expand a chat template with a slash command as its first value and confirm that no command runs or message is sent.
+
+In [terminal conversations](assistant.md#terminal-conversations), keep attachment mode visible while entering a path. Default to local text extraction. Require an explicit switch to send image content, then show the preview and destination together at review. Preserve the conversation draft when backing out.
+
+**Acceptance.** Drop the same screenshot twice. Check the extracted text on the first pass and switch to image input on the second. Cancel the preview. Verify that the next attachment starts in text mode and that an agent without image support receives no image.
+
+In a comparison, separate focus, selection and approval. Mark each chosen model visibly in monochrome. Keep the question and all destinations available for review. Show the progress of each reply independently. When only one reply fits, retain the selected model and make its position clear.
+
+**Acceptance.** Mark three models and cancel the review. Deselect one and confirm once. Narrow the window, switch replies, open a conversation and return. Leave the comparison while a reply is pending and verify that the turn remains available in the agent monitor.
+
+Keep reply search and block selection separate from the chat draft. Show the original text of the selected block before opening a copy in Editor. Require confirmation and check that the reviewed reply is still current. Treat code and links as plain text throughout the handoff.
+
+**Acceptance.** Search across prose, code and a table. Move between matching lines, cancel a copy review and verify that the chat draft survives. Change the reply during a second review and check that no file opens. Review a fresh table and verify that the copy preserves its source markup.
+
 Refresh live panels only while visible. Keep selection on the same item across updates. If it disappears, require a fresh selection before a change. Distinguish example charts, unavailable data and measured values. Present local troubleshooting evidence before offering a change. Confirm the step through plan review and report whether a fresh observation verified the result.
 
 **Acceptance.** Cancel recall from a multiline draft. Reopen a named session with a bookmark and verify that no command runs. Disconnect a simulated headset, review the suggested fix and confirm that the device stays disconnected until approval. Check both a verified connection and an unconfirmed request. Remove a selected audio device during refresh and confirm that mute leaves the replacement alone.

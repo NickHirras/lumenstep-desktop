@@ -13,6 +13,7 @@ Supported protocols:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import base64
 import json
 import os
 from pathlib import Path
@@ -858,6 +859,23 @@ class TurnRequest:
     remote_session_id: str = ''
     model: str = ''
     effort: str = ''
+    image: bytes = field(default=b'', repr=False)
+
+
+def _content(req, protocol):
+    blocks = [{'type': 'text', 'text': req.prompt}]
+    if req.image:
+        data = base64.b64encode(req.image).decode('ascii')
+        if protocol == 'claude_stream':
+            image = dict(type='image', source=dict(type='base64', media_type='image/jpeg', data=data))
+        elif protocol == 'codex_app_server':
+            image = dict(type='image', url='data:image/jpeg;base64,' + data)
+        elif protocol == 'acp':
+            image = dict(type='image', data=data, mimeType='image/jpeg')
+        else:
+            raise ValueError('This provider cannot accept images.')
+        blocks.insert(0, image)
+    return blocks
 
 
 def _child_env(req: TurnRequest, *, is_agy: bool = False) -> dict[str, str]:
@@ -982,6 +1000,24 @@ class BaseTurnHandle:
                 pass
 
 
+def _finish_driver(proc, reader=None):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    if reader:
+        reader.join(timeout=1)
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream and not (stream is proc.stdout and reader and reader.is_alive()):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
 def run_claude_turn(
     binary: str,
     req: TurnRequest,
@@ -1009,6 +1045,7 @@ def run_claude_turn(
             }
         }
     }
+    proc = None
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -1019,7 +1056,7 @@ def run_claude_turn(
             cwd=req.cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL if req.image else subprocess.PIPE,
             text=True,
             env=_child_env(req),
         )
@@ -1028,7 +1065,7 @@ def run_claude_turn(
 
         user_msg = {
             'type': 'user',
-            'message': {'role': 'user', 'content': [{'type': 'text', 'text': req.prompt}]},
+            'message': {'role': 'user', 'content': _content(req, 'claude_stream')},
         }
         assert proc.stdin is not None
         proc.stdin.write(json.dumps(user_msg) + '\n')
@@ -1106,6 +1143,8 @@ def run_claude_turn(
             raise RuntimeError(err_out or f'Claude CLI exited with code {proc.returncode}')
         return ''.join(collected)
     finally:
+        if proc is not None:
+            _finish_driver(proc)
         try:
             cfg_path.unlink(missing_ok=True)
         except OSError:
@@ -1128,7 +1167,7 @@ def run_acp_turn(
         cwd=req.cwd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL if req.image else subprocess.PIPE,
         text=True,
         env=_child_env(req, is_agy=is_agy),
     )
@@ -1237,7 +1276,7 @@ def run_acp_turn(
     reader_thread = threading.Thread(target=_reader, daemon=True)
     reader_thread.start()
     try:
-        _rpc(
+        hello = _rpc(
             'initialize',
             {
                 'protocolVersion': 1,
@@ -1246,6 +1285,8 @@ def run_acp_turn(
             },
             timeout=20.0,
         )
+        if req.image and not hello.get('agentCapabilities', {}).get('promptCapabilities', {}).get('image'):
+            raise RuntimeError('The connected ACP agent does not accept images.')
         mcp_env = []
         if req.mcp_session_token:
             mcp_env.append({'name': 'LUMEN_MCP_SESSION_TOKEN', 'value': req.mcp_session_token})
@@ -1277,19 +1318,12 @@ def run_acp_turn(
                 pass
         _rpc(
             'session/prompt',
-            {'sessionId': session_id, 'prompt': [{'type': 'text', 'text': req.prompt}]},
+            {'sessionId': session_id, 'prompt': _content(req, 'acp')},
             timeout=600.0,
         )
         return ''.join(collected)
     finally:
-        try:
-            proc.terminate()
-            proc.wait(timeout=2.0)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        _finish_driver(proc, reader_thread)
 
 
 def run_codex_turn(
@@ -1305,9 +1339,9 @@ def run_codex_turn(
         cwd=req.cwd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL if req.image else subprocess.PIPE,
         text=True,
-        env=_child_env(req, is_agy=is_agy),
+        env=_child_env(req),
     )
     with handle._lock:
         handle._proc = proc
@@ -1396,7 +1430,8 @@ def run_codex_turn(
             box['error'] = {'message': 'Codex app-server exited.'}
             ev.set()
 
-    threading.Thread(target=_reader, daemon=True).start()
+    reader_thread = threading.Thread(target=_reader, daemon=True)
+    reader_thread.start()
     try:
         _rpc('initialize', {'clientInfo': {'name': 'LumenAssistant', 'version': '0.10.0'}}, timeout=15.0)
         _send({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
@@ -1415,7 +1450,7 @@ def run_codex_turn(
             cb.on_remote_session(tid)
         turn_params = {
             'threadId': tid,
-            'input': [{'type': 'text', 'text': req.prompt}],
+            'input': _content(req, 'codex_app_server'),
             'cwd': req.cwd,
             'approvalPolicy': approval,
         }
@@ -1429,14 +1464,7 @@ def run_codex_turn(
                 break
         return ''.join(collected)
     finally:
-        try:
-            proc.terminate()
-            proc.wait(timeout=2.0)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        _finish_driver(proc, reader_thread)
 
 
 def run_grok_turn(
@@ -1504,6 +1532,8 @@ def run_fixture_turn(
         except (OSError, ValueError):
             pass
 
+    if spec.get('expect_image') and not req.image:
+        raise RuntimeError('Expected an image in the fixture request.')
     if callable(cb.on_remote_session):
         cb.on_remote_session(req.remote_session_id or f'fixture-{uuid.uuid4().hex[:8]}')
 
@@ -1582,7 +1612,7 @@ def run_fixture_turn(
                 return 'Stopped.'
             time.sleep(0.05)
 
-    reply_text = str(spec.get('reply') or f'Completed: {req.prompt}')
+    reply_text = str(spec.get('model_replies', {}).get(req.model) or spec.get('reply') or f'Completed: {req.prompt}')
     if tool_outputs and spec.get('append_tool_output'):
         reply_text += '\n' + '\n'.join(tool_outputs)
 
@@ -1618,6 +1648,8 @@ def execute_provider_turn(
     if protocol == 'codex_app_server':
         return run_codex_turn(binary, req, cb, handle)
     if protocol == 'grok_stream':
+        if req.image:
+            raise ValueError('Grok accepts text only.')
         return run_grok_turn(binary, req, cb, handle)
     extra_args = shlex.split(str(provider_spec.get('args') or '')) if provider_spec.get('args') else None
     is_agy = (provider_spec.get('id') == 'antigravity')

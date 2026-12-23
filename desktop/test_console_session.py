@@ -540,6 +540,62 @@ def main():
     expect('Trail opening')
     shot('chat-search')
     type_in('', 'Escape', 'Escape')
+    # Custom commands open an unsent draft. Only an explicit mode switch
+    # shares pixels with the offline provider.
+    from test_capture_ocr import render_synthetic_inspect_card
+    fixture = runtime / 'lumen-assistant-test.json'
+    fixture.write_text(json.dumps({'expect_image': True, 'reply': (
+        '## Field notes\nThe inspection card has a link and a short checklist.\n'
+        '```python\nfrom pathlib import Path\n\ncard = Path("Inspection.png")\n'
+        'print(card.name, card.stat().st_size)\n```\n'
+        '| Item | Status |\n| --- | --- |\n| Heading | Clear |\n| Link | Visible |')}))
+    type_in('/commands save recap Summarize {topic} in three points', 'Return')
+    expect('Save command')
+    shot('command-save')
+    type_in('y')
+    assert call('commands', 'show', 'recap')['parameters'] == ['topic']
+    type_in('/recap topic="the inspection card"', 'Return')
+    expect('Summarize the inspection card')
+    tid = call('assistant', 'list')['threads'][0]['id']
+    card = render_synthetic_inspect_card(Path.home()/'Inspection.png')
+    ctrl('v')
+    type_in(str(card), 'Tab')
+    expect('Image mode')
+    type_in('', 'Return', 'Return')
+    expect('Send image to')
+    shot('image-review')
+    assert not call('assistant', 'read', tid)['messages']
+    type_in('y')
+    expect('Ctrl+W')
+    ctrl('w')
+    expect('Reply results')
+    type_in('', 'Tab')
+    shot('reply-results')
+    type_in('e')
+    expect('Cancel')
+    type_in('', 'Escape', 'Escape', 'Escape')
+    fixture.write_text(json.dumps({
+        'reply': 'Take the east trail for a short morning walk.\n\n'
+                 'Allow 45 minutes for the loop, including a stop at the overlook.',
+        'model_replies': {'claude-opus-5-5': 'I would take the lakeside path.\n\n'
+                          'It stays in the shade through midmorning. Turn back at the bridge if time is short.'},
+    }))
+    type_in('/compare Which trail is best before lunch?', 'Return')
+    expect('Choose models')
+    type_in(' ', 'Down')
+    type_in(' ', 'Return')
+    expect('Review comparison')
+    shot('compare-review')
+    type_in('y')
+    expect('Compare replies')
+    expect('east trail')
+    expect('minutes')
+    shot('compare')
+    type_in('', 'Return')
+    expect('Safe Mode')
+    type_in('', 'Escape')
+    expect('Compare replies')
+    type_in('', 'Escape')
     type_in('/quit', 'Return')
     shot('exit')
     wait_for(lambda: Path('/tmp/console-exited').exists())

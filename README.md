@@ -182,7 +182,9 @@ Run `./lumen apps-test` to launch the additional apps with XWayland disabled, ch
 
 ### Lumen console
 
-From an empty Lumen prompt, **F2** opens [conversations](docs/console.md#find-conversations-and-monitor-agents), **F3** shows running agents and **F4** starts a new chat. Drop a document or screenshot into an idle chat to [review its text](docs/console.md#attach-a-document-or-screenshot). Use **F6** or `/preferences` to change the console theme, shortcuts and model for new chats.
+From an empty Lumen prompt, **F2** opens [conversations](docs/console.md#find-conversations-and-monitor-agents), **F3** shows running agents and **F4** starts a new chat. Drop a document or screenshot into an idle chat to [review its text](docs/console.md#attach-a-document-or-screenshot). For visual questions, press **Tab** in the attachment field to review and share the picture instead. Use **F6** or `/preferences` to change the console theme, shortcuts and model for new chats.
+
+Try `/compare Which trail should I take before lunch?` to [compare two or three models](docs/console.md#compare-replies-from-several-models). **Ctrl+W** in a completed chat lets you [search a reply](docs/console.md#find-part-of-a-reply-and-open-it-in-editor) and open a text, code or table excerpt in Editor. To [save a custom command](docs/console.md#make-a-custom-slash-command), try `/commands save recap Summarize {topic}` followed by `/recap topic="this week's notes"`. Check the editable draft before sending.
 
 Use `/chat new` and press **Tab** for suggested prompts. **Ctrl+K** opens [chat actions](docs/console.md#add-context-or-try-another-direction) for inserting desktop context, opening tool results or branching after a reply. Save a [reusable plan](docs/console.md#save-a-reusable-plan) with **s** while editing it.
 

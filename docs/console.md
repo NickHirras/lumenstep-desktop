@@ -56,6 +56,24 @@ Use `/session list` to choose a name. `/pin list` and `/bookmark list` number yo
 
 A named session stores up to 100 eligible commands, 16 pins, 16 bookmarks and one Assistant thread ID. Bookmarks save aggregate counts when available. The console stores no transcript, message bodies, window titles or device identifiers in these files. A workflow pin includes its name. Files live under `$XDG_STATE_HOME/lumenstep/console-sessions` (normally `~/.local/state/lumenstep/console-sessions`) with owner-only access. Up to 32 names are available.
 
+## Make a custom slash command
+
+At the main prompt, save a question you ask often. Review the template and press **y** to save it locally. Then try the last line.
+
+```text
+/commands save recap Summarize {topic} in three bullet points for {audience}.
+/commands show recap
+/recap topic="this week's releases" audience=designers
+```
+
+Lumen opens a new chat with an editable draft. Check the wording, then use Return to review and **y** to send. Tab completes command names and unused parameter names. Supply each parameter once as `name=value`, with quotes around values that contain spaces. Repeated fields reuse the same value.
+
+Start the template with a slash for a desktop command. For example, save `/commands save desk /workspace switch {name}` and try `/desk name="Writing Room"`. The expanded command stays in the prompt until you press Return. You can use a supported query such as `/status`, a [recipe](#save-a-reusable-plan) step or a recipe invocation such as `/recipe run Focus duration={time}`. Shell commands and developer tasks cannot run through a template.
+
+Use a new name of up to 32 lowercase letters, digits or dashes, starting with a letter. Built-in names are reserved. Templates take one line and up to 12 distinct fields such as `{topic}` or `{team_name}`. Lumen saves up to 64 templates in the private directory `$XDG_CONFIG_HOME/lumenstep/commands` (normally `~/.config/lumenstep/commands`). Leave secrets out of templates. Values you enter when using a command stay out of its saved template.
+
+Use `/commands list` to find names and `/commands remove recap` to review deletion. Escape cancels the review. From a shell, `lumen commands list` and `lumen commands show recap` only inspect saved commands.
+
 ## Plan a desktop task
 
 Type a request at the Lumen prompt, or start with `/plan` to make the intent explicit. Try this on any desktop.
@@ -263,6 +281,12 @@ The monitor shows the latest turn in each conversation. Questions and permission
 
 From a shell, `lumen chats field report --json` and `lumen agents --json` return read-only snapshots. These include up to 40 rows of metadata. The search runs locally and returns matching conversations without message bodies. Your shell may save search terms in its history.
 
+### Compare replies from several models
+
+At the main prompt, try `/compare How should I organize a week of project notes?`. Use the arrows to move and Space to mark two or three distinct models. Return shows the question, destinations, effort and Desktop MCP status. Escape lets you change the selection. Press **y** to send the question to each model. Each request may use your quota and starts a separate Safe Mode chat with its own scratch folder.
+
+Wide terminals show replies side by side. In a narrow window, use the arrows to switch replies. Each preview shows up to 1,500 characters. Page Up and Page Down scroll, and Ctrl+R refreshes the results. Press Return to open the selected conversation for the full reply or a follow-up. Escape from an empty chat returns to the comparison. Leaving the comparison keeps active turns running. If a submission is interrupted, check `/agents` before trying again.
+
 ## Chat in Terminal
 
 Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conversation in an isolated scratch folder using your default Assistant provider. Use `/chat` for the active Assistant thread or `/chat ID` for one from `/assistant list`. Type `/chat ` with a trailing space to browse. New terminal conversations leave the focused thread in Assistant alone.
@@ -277,14 +301,21 @@ Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conv
 * Ctrl+X offers to stop the current turn. Escape cancels a review, clears an unsent line or leaves an empty chat. Leaving keeps any running turn in Live Activities. Use Ctrl+D at an empty prompt to exit Lumen.
 * Terminal replies require Safe Mode. Finish any unsent native draft or attachments in Assistant first. If the thread, provider settings or folder grants change during review, check the updated conversation before sending again. Sent messages belong to the Assistant thread and its provider. Terminal chat keeps no separate message history.
 
+### Find part of a reply and open it in Editor
+
+After a Safe Mode reply finishes, press **Ctrl+W** to inspect its text, code and tables. Tab or ← and → switch blocks. Use ↑ and ↓ to scroll. Press **/** or **Ctrl+F**, enter a search and press Return. **n** and **N** move to the next and previous matching lines across blocks. Escape clears the search, then returns to your chat draft.
+
+Press **e** or Return to review the selected block as plain text. Press **y** to save a private `.txt` copy under `$XDG_STATE_HOME/lumenstep/drafts` and open it in Editor. Code stays inert and tables keep their Markdown markup. If the reply changes, refresh the chat and review it again. Use Ctrl+O to read a reply that exceeds the terminal’s message limit.
+
 ### Attach a document or screenshot
 
 Drop one local file into an idle Safe Mode chat, paste its path or use **Ctrl+V** to type a path. You can also use **Ctrl+K** → **Attach a document or screenshot**. Return reads the selected file locally. Escape goes back to your unsent message. The path stays out of the message.
 
 * Choose a UTF-8 document up to 8 KiB with a `.txt`, `.md`, `.markdown`, `.rst`, `.csv`, `.tsv`, `.json` or `.log` extension.
-* PNG and JPEG images can be up to 16 MiB and 24 megapixels. Lumen uses local optical character recognition (OCR) to extract up to 8 KiB of text. The provider receives the extracted text only. Review it for recognition errors and private information. This feature cannot describe visual details in an image.
+* Choose a still PNG or JPEG up to 16 MiB, 24 megapixels and 16,000 pixels per side. By default Lumen uses local optical character recognition (OCR) and sends only the extracted text, up to 8 KiB. Check it for recognition errors.
+* To ask about visual details, press **Tab** in the path field to switch to sending the image. Tab switches back to OCR. Lumen can send images through Codex and Claude. Choose a model that accepts images. An ACP agent must advertise image support or the send will fail. Lumen scales the image down to fit within 1,568 × 1,568 pixels, places it on a white background and strips metadata. The resulting JPEG can be up to 4 MiB. Use the thumbnail to confirm which image you picked. Inspect the original for private details because small text may disappear in the thumbnail. The provider may retain the image.
 
-Add a message and press Return to review both the message and the attached text. Scroll with Page Up and Page Down. Press **y** to send, or Escape to edit. **Ctrl+V** removes a staged attachment. A changed file needs a fresh review. Hidden files, linked files and protected credentials are excluded. The attachment grants no folder access. Local conversation history records that text was attached. A branch copies only the visible messages.
+Add a message and press Return to review it with the attached text or image preview. Scroll with Page Up and Page Down. Press **y** to send, or Escape to edit. **Ctrl+V** removes a staged attachment. A changed file needs a fresh review. Hidden files, linked files and protected credentials are excluded. Lumen sends no local path and grants no folder access. Local conversation history keeps an attachment marker. A branch copies only the visible messages.
 
 ### Add context or try another direction
 
@@ -308,4 +339,8 @@ Run `./lumen console` at the source root, or use `LUMEN_SOURCE=/path/to/trusted/
 * `/dev local-packages` builds timestamped packages. `/dev local-install` prints the proposed upgrade. The separate `/dev upgrade-local` runs `./lumen local-install --apply` after confirmation and leaves APT in control of installation.
 * `lumen dev TASK --json` prints the plan without running it. For unattended builds, use the original `./lumen TASK` entry point.
 
-Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input including Shift+Return, dashboards, session recall, local diagnosis and Bluetooth verification, local and Assistant proposals, plan editing and undo, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. Screenshots go to `build/console/`.
+Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input including Shift+Return, dashboards, session recall, local diagnosis and Bluetooth verification, local and Assistant proposals, plan editing and undo, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. The walkthrough also saves a custom command, reviews an image, browses a reply and compares two simulated models. Screenshots go to `build/console/`.
+
+### Check the installed console
+
+With a local desktop image, run `bash desktop/console-release-check` to stage the console files from the Debian packaging script and verify the desktop image copy rules. After `./lumen packages`, run `bash desktop/console-release-check build/packages/lumenstep-shell_*.deb` to check the matching package for your architecture. The checks run offline in a disposable container. They compare the launcher and modules with the checkout, check dependencies, load the installed modules and exercise help, JSON errors, Bash completion and a compact terminal session. They leave the installed desktop alone.

@@ -1,0 +1,156 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise the console without rebuilding the desktop or installing packages.
+set -euo pipefail
+usage='Usage: bash desktop/console-release-check [lumenstep-shell_VERSION_ARCH.deb]'
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then echo "$usage"; exit 0; fi
+mounts=()
+if (( $# )); then
+    if (( $# != 1 )) || [[ ! -f $1 ]]; then echo "$usage" >&2; exit 2; fi
+    mounts+=(-v "$(realpath -- "$1"):/shell.deb:ro")
+fi
+cd "$(dirname "$0")/.."
+exec nice -n 15 podman run --rm -i --pull=never --network=none --cpus=2 \
+    -v "$PWD/desktop:/source/desktop:ro" -v "$PWD/login/package:/source/login/package:ro" \
+    -v "$PWD/login/dependencies:/source/login/dependencies:ro" \
+    -v "$PWD/docs/hig/tokens.json:/source/docs/hig/tokens.json:ro" -w /source "${mounts[@]}" \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" nice -n 15 bash -seuo pipefail <<'CONTAINER'
+export dest=/tmp/package root=/tmp/package/usr/lib/lumenstep
+modules=/usr/lib/lumenstep/desktop
+completion=/usr/share/bash-completion/completions/lumen
+if [[ -f /shell.deb ]]; then
+    dpkg-deb -f /shell.deb Package Version Architecture
+    [[ $(dpkg-deb -f /shell.deb Package) == lumenstep-shell ]] || {
+        echo 'Expected a lumenstep-shell .deb' >&2; exit 1;
+    }
+    depends=$(dpkg-deb -f /shell.deb Depends)
+    dpkg-deb -x /shell.deb "$dest"
+else
+    echo 'Staging console from login/package'
+    depends=$(sed -n 's/^shell=//p' login/dependencies)
+    # Replay just the shell file copies, including shared Python modules.
+    mkdir -p "$root/desktop"
+    awk '/^begin shell$/ { shell = 1 } /^finish / { shell = 0 }
+         shell && /^(install|cp) / && /\$root\/desktop\/|\$dest\/usr\/(bin\/lumen(-capture)?"|share\/bash-completion)/' \
+         login/package | bash -eu
+    chmod -R a+rX "$dest/usr"
+
+    # Check the nested desktop's COPY sources without relying on the cached
+    # image (which may predate this release) or starting a new image build.
+    python3 -IB - <<'IMAGE'
+from pathlib import Path
+import sys
+
+desktop = Path('desktop')
+modules = Path('/usr/lib/lumenstep/desktop')
+shared = 'capture_cli capture lumen_mcp media appearance session_restore tile_pairs preferences catalog dock_stacks'
+expected = {modules / path.name: path for path in desktop.glob('console_*.py')}
+expected.update({modules / f'{name}.py': desktop / f'{name}.py' for name in shared.split()})
+expected.update({
+    Path('/usr/bin/lumen'): desktop / 'lumen',
+    Path('/usr/bin/lumen-capture'): desktop / 'lumen-capture',
+    Path('/usr/share/bash-completion/completions/lumen'): desktop / 'lumen.bash',
+    Path('/opt/lumen/tokens.json'): Path('docs/hig/tokens.json'),
+})
+copies = {}
+for line in (desktop / 'Containerfile').read_text().replace('\\\n', ' ').splitlines():
+    if line.startswith('COPY ') and not line.startswith('COPY --from='):
+        _, *patterns, dest = line.split()
+        for pattern in patterns:
+            if pattern.startswith(('desktop/', 'docs/')):
+                for source in Path().glob(pattern):
+                    target = Path(dest) / source.name if dest.endswith('/') else Path(dest)
+                    copies[target] = source
+missing = [str(path) for path, source in expected.items() if copies.get(path) != source]
+if missing:
+    sys.exit('Missing desktop/Containerfile COPY destinations: ' + ', '.join(missing))
+IMAGE
+fi
+
+# Compare against this checkout before exposing anything from the package.
+for file in desktop/console_*.py desktop/{capture_cli,capture,media,lumen_mcp,assistant_drivers,assistant_broker}.py \
+            desktop/{settings,privacy,status_controls,bluetooth}.py; do
+    cmp "$file" "$dest$modules/${file##*/}"
+done
+cmp desktop/lumen "$dest/usr/bin/lumen"
+cmp desktop/lumen-capture "$dest/usr/bin/lumen-capture"
+cmp desktop/lumen.bash "$dest$completion"
+cmp docs/hig/tokens.json "$dest$modules/tokens.json"
+
+# Avoid overlaying an old image's modules or borrowing its design tokens.
+rm -rf "$modules"
+mv "$dest$modules" "$modules"
+mv "$dest/usr/bin/"{lumen,lumen-capture} /usr/bin/
+mkdir -p "$(dirname "$completion")"
+mv "$dest$completion" "$completion"
+rm -f /opt/lumen/tokens.json
+# Reuse the compact PTY walkthrough, with only the installed client beside it.
+install -Dm644 desktop/test_console_cli.py /tmp/check/test_console_cli.py
+ln -s /usr/bin/lumen /tmp/check/lumen
+mkdir -m700 /tmp/console-home
+chown 1000:1000 /tmp/console-home
+cd /tmp/console-home
+exec setpriv --reuid=1000 --regid=1000 --clear-groups env -i \
+    HOME="$PWD" XDG_RUNTIME_DIR="$PWD" WAYLAND_DISPLAY=offline PATH=/usr/bin:/bin \
+    LC_ALL=C.UTF-8 NO_COLOR=1 TERM=xterm-256color LUMEN_REDUCED_MOTION=1 python3 -IB - "$depends" <<'PYTHON'
+import importlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import unittest
+
+required = {'python3', 'python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-3.0', 'gir1.2-gtklayershell-0.1',
+            'python3-pil', 'python3-defusedxml', 'tesseract-ocr', 'tesseract-ocr-eng'}
+missing = required - {dep.split()[0] for dep in sys.argv[1].split(',') if dep.strip()}
+if missing:
+    sys.exit('Missing shell Depends: ' + ', '.join(sorted(missing)))
+
+import gi
+gi.require_version('GtkLayerShell', '0.1')
+directory = Path('/usr/lib/lumenstep/desktop')
+sys.path.insert(0, str(directory))
+modules = sorted(directory.glob('console_*.py'))
+for path in modules:
+    assert Path(importlib.import_module(path.stem).__file__) == path, path
+# These are normally imported on first attachment, after startup.
+from PIL import Image, features
+from capture import extract_ocr_text
+from lumen_mcp import is_protected_credential_path
+import console_cli
+
+def run(*args, code=0):
+    result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+    assert '\x1b' not in result.stdout, args
+    return result.stdout
+
+assert features.check('jpg') and features.check('zlib'), 'Pillow lacks JPEG or PNG support'
+assert 'eng' in run('tesseract', '--list-langs').splitlines()
+help_text = run('lumen', '--help')
+assert help_text == run('lumen', 'help')
+assert all(name in help_text for name in console_cli.HELP)
+for name in console_cli.HELP:
+    assert console_cli.usage([name])['lines'][0].startswith(f'lumen {name}')
+assert 'console-test' in run('lumen', 'help', 'dev')
+assert 'lumen-capture' in run('lumen', 'capture', 'inspect', '--help')
+assert set(run('lumen', 'complete', '').splitlines()) == set(console_cli.HELP)
+assert json.loads(run('lumen', 'dev', 'list', '--json'))['checkout'] is None
+assert json.loads(run('lumen', 'commands', 'list', '--json'))['commands'] == []
+assert json.loads(run('lumen', 'status', '--json', code=1))['error']
+assert json.loads(run('lumen', 'not-a-command', '--json', code=2))['error']
+run('bash', '--noprofile', '--norc', '-ec', """
+    source /usr/share/bash-completion/completions/lumen
+    [[ $(complete -p lumen) == *'-F _lumen_complete lumen' ]]
+    COMP_WORDS=(lumen windows ti)
+    COMP_CWORD=2
+    _lumen_complete
+    [[ ${COMPREPLY[*]} == tile ]]
+""")
+case = runpy.run_path('/tmp/check/test_console_cli.py')['CommandTests']
+if not unittest.TextTestRunner().run(case('test_compact_terminal_paste_and_exit')).wasSuccessful():
+    sys.exit(1)
+print(f'Passed installed console checks ({len(modules)} modules, dependencies, help, CLI, Bash completion, PTY)')
+PYTHON
+CONTAINER
