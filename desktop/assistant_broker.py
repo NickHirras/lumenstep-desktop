@@ -2012,7 +2012,7 @@ class AssistantBroker:
                     str(outcome.get('app') or ''),
                     str(outcome.get('path') or ''),
                     str(outcome.get('page') or ''),
-                    str(outcome.get('article_id') or outcome.get('query') or ''),
+                    str(outcome.get('article_id') or outcome.get('package') or outcome.get('query') or ''),
                 )
                 already = any(
                     (
@@ -2020,7 +2020,7 @@ class AssistantBroker:
                         str(x.get('app') or ''),
                         str(x.get('path') or ''),
                         str(x.get('page') or ''),
-                        str(x.get('article_id') or x.get('query') or ''),
+                        str(x.get('article_id') or x.get('package') or x.get('query') or ''),
                     ) == dedup_key
                     for x in outcomes
                 )
@@ -2049,7 +2049,7 @@ class AssistantBroker:
         action = str(outcome.get('action') or '').strip()
         raw_path = str(outcome.get('path') or '').strip()
 
-        if action in ('open_editor', 'open_preview', 'reveal_file'):
+        if action in ('open_editor', 'open_preview', 'reveal_file', 'open_files'):
             if not raw_path or not Path(raw_path).exists():
                 msg = f"File is no longer at {Path(raw_path).name if raw_path else 'that location'}."
                 with self._lock:
@@ -2088,12 +2088,53 @@ class AssistantBroker:
                 self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Preview', args=[raw_path]))
                 return {'ok': True, 'action': action, 'path': raw_path}
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if action == 'open_files':
+                if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                    res = mcp._dbus_app_mcp_perform('org.lumenstep.files', 'open_folder', {'path': raw_path})
+                    if isinstance(res, dict) and res.get('ok'):
+                        if outcome.get('names'):
+                            mcp._dbus_app_mcp_perform('org.lumenstep.files', 'select_items', {'names': outcome['names']})
+                        return {'ok': True, 'action': action, 'path': raw_path}
+                self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Files', args=[raw_path]))
+                return {'ok': True, 'action': action, 'path': raw_path}
             if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
                 res = mcp._dbus_app_mcp_perform('org.lumenstep.files', 'reveal', {'path': raw_path})
                 if isinstance(res, dict) and res.get('ok'):
                     return {'ok': True, 'action': action, 'path': raw_path}
             self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Files', args=['--select', raw_path]))
             return {'ok': True, 'action': action, 'path': raw_path}
+
+        if action == 'open_activity':
+            q = str(outcome.get('query') or '').strip()
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if q and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                res = mcp._dbus_app_mcp_perform('org.lumenstep.activity', 'set_filter', {'query': q})
+                if isinstance(res, dict) and res.get('ok'):
+                    return {'ok': True, 'action': action, 'query': q}
+            self._run_on_desktop_main(
+                lambda: self.desktop and hasattr(self.desktop, 'open')
+                and self.desktop.open('Activity Monitor', args=(['-Search', q] if q else None))
+            )
+            return {'ok': True, 'action': action, 'query': q}
+
+        if action == 'open_store':
+            from system_mcp import check_package_name
+
+            try:
+                pkg = check_package_name(outcome.get('package'))
+            except ValueError as exc:
+                return {'ok': False, 'error': str(exc)}
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                res = mcp._dbus_app_mcp_perform('org.lumenstep.store', 'open_package', {'package': pkg})
+                if isinstance(res, dict):
+                    if not res.get('ok'):
+                        raise RuntimeError(str(res.get('error') or 'Store could not open this package.'))
+                    return {'ok': True, 'action': action, 'package': pkg}
+            self._run_on_desktop_main(
+                lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Store', args=['-Package', pkg])
+            )
+            return {'ok': True, 'action': action, 'package': pkg}
 
         if action == 'open_reader':
             aid = str(outcome.get('article_id') or '').strip()

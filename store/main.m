@@ -28,6 +28,12 @@
     [controller reopen:nil];
     return YES;
 }
+- (NSDictionary *)lumenMCPContext {
+    return [controller bridgeContext];
+}
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    return [controller bridgePerform:op arguments:args];
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     return [controller requestQuit];
 }

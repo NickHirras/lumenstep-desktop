@@ -256,6 +256,18 @@ def _schema(props: dict | None = None, required: list[str] | None = None) -> dic
     }
 
 
+_BATCH_RENAME_PROPS = {
+    'directory': {'type': 'string', 'description': 'Folder whose files to rename. Required unless undo_last is true.'},
+    'find': {'type': 'string', 'description': 'Text to find in the full file name. Files without it are left alone.'},
+    'replace': {'type': 'string', 'description': 'Replacement for find (default empty).'},
+    'use_regex': {'type': 'boolean', 'description': 'Treat find as a Python regular expression (default false).'},
+    'prefix': {'type': 'string', 'description': 'Text to add before the name.'},
+    'suffix': {'type': 'string', 'description': 'Text to add before the extension.'},
+    'number_start': {'type': 'integer', 'description': 'Add -N before the extension, counting up from this number in name order.'},
+    'include_glob': {'type': 'string', 'description': 'Only rename files matching this pattern, such as *.jpg.'},
+    'undo_last': {'type': 'boolean', 'description': 'Reverse the last batch rename instead (default false).'},
+}
+
 TOOL_DEFINITIONS: list[dict] = [
     # --- Desktop & Windows ---
     {
@@ -473,6 +485,30 @@ TOOL_DEFINITIONS: list[dict] = [
             },
             ['source', 'destination'],
         ),
+    },
+    {
+        'name': 'files_inspect_archive',
+        'tier': TIER_READ,
+        'description': 'List the contents of a .zip, .tar, .tar.gz, .tar.bz2, .tar.xz, .tar.zst or .7z archive (up to 200 entries) and optionally read one text entry (up to 64 KiB). Works in memory and extracts nothing to disk. Entries whose names could escape the destination are marked unsafe.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Local archive path.'},
+                'entry_path': {'type': 'string', 'description': 'Optional exact entry name to read as text.'},
+            },
+            ['path'],
+        ),
+    },
+    {
+        'name': 'files_batch_rename_preview',
+        'tier': TIER_READ,
+        'description': 'Show the exact old and new names for a batch rename without changing any file. Takes the same arguments as files_batch_rename. Call this first.',
+        'inputSchema': _schema(_BATCH_RENAME_PROPS),
+    },
+    {
+        'name': 'files_batch_rename',
+        'tier': TIER_WRITE,
+        'description': 'Rename the regular files in one folder as a single undoable batch. Subfolders, links and hidden files are left alone. The whole batch is refused if any new name is unsafe or already taken. Set undo_last to reverse the last batch.',
+        'inputSchema': _schema(_BATCH_RENAME_PROPS),
     },
     # --- Editor ---
     {
@@ -1309,6 +1345,48 @@ TOOL_DEFINITIONS: list[dict] = [
             ['path'],
         ),
     },
+    # --- Activity Monitor & Store (read-only) ---
+    {
+        'name': 'activity_get_snapshot',
+        'tier': TIER_READ,
+        'description': 'Measure CPU load, memory, temperatures, GPU use and the busiest processes, with credentials removed from command lines. Includes the live Activity Monitor view when it is open. Cannot stop processes.',
+        'inputSchema': _schema(
+            {
+                'limit': {'type': 'integer', 'description': 'Number of processes to return, 1 to 25 (default 10).'},
+                'query': {'type': 'string', 'description': 'Optional process name or command text to match.'},
+            }
+        ),
+    },
+    {
+        'name': 'store_search_packages',
+        'tier': TIER_READ,
+        'description': 'Search the local APT catalog by package name and description. Works offline and changes nothing.',
+        'inputSchema': _schema(
+            {
+                'query': {'type': 'string', 'description': 'Plain search words.'},
+                'limit': {'type': 'integer', 'description': 'Maximum packages to return, 1 to 50 (default 20).'},
+            },
+            ['query'],
+        ),
+    },
+    {
+        'name': 'store_inspect_package',
+        'tier': TIER_READ,
+        'description': 'Read the version, installed state, description, section and size of one package from local APT metadata.',
+        'inputSchema': _schema(
+            {'package': {'type': 'string', 'description': 'Exact Debian package name.'}},
+            ['package'],
+        ),
+    },
+    {
+        'name': 'store_open_package',
+        'tier': TIER_DRAFT,
+        'description': 'Open a package page in Store for the user to review. Never installs, removes or updates anything. Only the user can do that in Store.',
+        'inputSchema': _schema(
+            {'package': {'type': 'string', 'description': 'Exact Debian package name.'}},
+            ['package'],
+        ),
+    },
     # --- Structured Clarifying Question & Claude Permission Bridges ---
     {
         'name': 'ask_question',
@@ -1451,6 +1529,27 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
         if p:
             return [{'label': f'Reveal {Path(p).name} in Files', 'action': 'reveal_file', 'path': p, 'icon': 'folder'}]
         return []
+
+    if name == 'files_inspect_archive':
+        p = str(result.get('path') or '').strip()
+        return [{'label': 'Open in Files', 'action': 'open_files', 'path': p, 'icon': 'folder'}] if p else []
+
+    if name == 'files_batch_rename':
+        p = str(result.get('directory') or '').strip()
+        plan = result.get('plan') if isinstance(result.get('plan'), list) else []
+        if not p or not plan or result.get('dry_run'):
+            return []
+        names = [str(row.get('new_name') or '') for row in plan[:200] if isinstance(row, dict)]
+        return [{'label': 'Open in Files', 'action': 'open_files', 'path': p, 'names': names, 'icon': 'folder'}]
+
+    if name == 'activity_get_snapshot':
+        q = str(args.get('query') or '').strip()
+        return [{'label': 'Open Activity Monitor', 'action': 'open_activity', 'icon': 'sliders',
+                 **({'query': q} if q else {})}]
+
+    if name == 'store_open_package':
+        pkg = str(result.get('package') or '').strip()
+        return [{'label': f'View {pkg} in Store', 'action': 'open_store', 'package': pkg, 'icon': 'grid'}] if pkg else []
 
     if name == 'files_reveal':
         p = str(result.get('path') or args.get('path') or '').strip()
@@ -3976,6 +4075,7 @@ class MCPController:
         self._sessions: dict[str, dict] = {}
         self._privacy_leases_lock = threading.Lock()
         self._privacy_leases = 0
+        self._rename_undo = None
         self._calls_lock = threading.Lock()
         self.active_tool_calls = 0
         self.last_external_call: float | None = None
@@ -4478,6 +4578,16 @@ class MCPController:
         # --- Files ---
         if name == 'files_get_active_window':
             ctx = self._dbus_app_mcp_get_context('org.lumenstep.files')
+            if isinstance(ctx, dict) and not full_access:
+                def _hidden(p) -> bool:
+                    return isinstance(p, str) and bool(p) and is_protected_credential_path(p, home=self.home_dir)
+                for key in ('active_directory', 'current_path'):
+                    if _hidden(ctx.get(key)):
+                        ctx[key] = ''
+                if isinstance(ctx.get('selected_paths'), list):
+                    ctx['selected_paths'] = [p for p in ctx['selected_paths'] if not _hidden(p)]
+                if isinstance(ctx.get('tabs'), list):
+                    ctx['tabs'] = [t for t in ctx['tabs'] if not (isinstance(t, dict) and _hidden(t.get('path')))]
             return ctx or {'running': False, 'active_directory': '', 'selected_paths': [], 'tabs': []}
         if name == 'files_list':
             default_dir = (
@@ -5241,6 +5351,15 @@ class MCPController:
                 allowed_folders=allowed_folders,
             )
 
+        # --- Files archives & batch rename, Activity Monitor, Store ---
+        if name.startswith(('files_inspect_', 'files_batch_', 'activity_', 'store_')):
+            return self._dispatch_system_tool(
+                name,
+                args,
+                full_access=full_access,
+                allowed_folders=allowed_folders,
+            )
+
         # --- ProjectCenter Personal Software Studio ---
         if name.startswith('projectcenter_'):
             return self._dispatch_projectcenter_tool(
@@ -5332,6 +5451,69 @@ class MCPController:
             result['segments'].append(item)
         result['truncated'] = cut
         return result
+
+    def _dispatch_system_tool(
+        self,
+        name: str,
+        args: dict,
+        *,
+        full_access: bool,
+        allowed_folders: list[Path] | None,
+    ) -> dict:
+        import system_mcp
+
+        # An approval can wait for minutes. The session may have locked in the meantime.
+        if self.is_locked():
+            raise PermissionError('LumenStep session is locked.')
+
+        def _check(path) -> Path:
+            return self._check_safe_path(path, full_access=full_access, allowed_folders=allowed_folders)
+
+        if name == 'files_inspect_archive':
+            entry = str(args.get('entry_path') or '')
+            if entry and not full_access:
+                # A backup can carry the same keys that the credential shield covers on disk.
+                parts = [p for p in entry.replace('\\', '/').split('/') if p not in ('', '.', '..')]
+                if any(is_protected_credential_path(self.home_dir.joinpath(*parts[i:]), home=self.home_dir)
+                       for i in range(len(parts))):
+                    raise PermissionError('Reading credential and key files from an archive is blocked in Safe Mode.')
+            return system_mcp.inspect_archive(_check(args['path']), entry_path=entry)
+
+        if name in ('files_batch_rename_preview', 'files_batch_rename'):
+            if self._rename_undo is None:
+                # Preview sessions leave nothing behind, so their receipt stays in memory.
+                self._rename_undo = system_mcp.RenameUndoStore(
+                    system_mcp.rename_undo_path(self.home_dir) if self.personal else None
+                )
+            options = {k: args[k] for k in _BATCH_RENAME_PROPS if args.get(k) is not None}
+            return system_mcp.batch_rename_files(
+                **options,
+                dry_run=True if name == 'files_batch_rename_preview' else args.get('dry_run'),
+                home_dir=self.home_dir,
+                check_path=_check,
+                undo_store=self._rename_undo,
+            )
+
+        if name == 'activity_get_snapshot':
+            limit = args.get('limit')
+            snap = system_mcp.get_activity_snapshot(10 if limit is None else limit, query=args.get('query'))
+            snap['activity_monitor'] = self._dbus_app_mcp_get_context('org.lumenstep.activity') or {'running': False}
+            return snap
+
+        if name == 'store_search_packages':
+            limit = args.get('limit')
+            return system_mcp.search_apt_packages(args.get('query'), 20 if limit is None else limit)
+        if name == 'store_inspect_package':
+            return system_mcp.inspect_apt_package(args.get('package'))
+        if name == 'store_open_package':
+            pkg = system_mcp.check_package_name(args.get('package'))
+            res = self._dbus_app_mcp_perform('org.lumenstep.store', 'open_package', {'package': pkg})
+            if res is None:
+                self._launch_native_app('Store', ['-Package', pkg], fallback_script='store/start')
+                res = {'ok': True}
+            return {**res, 'package': pkg}
+
+        raise ValueError(f'Unhandled tool: {name}')
 
     def _dispatch_projectcenter_tool(
         self,

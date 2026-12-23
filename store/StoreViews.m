@@ -3728,4 +3728,49 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
     }
 }
+
+static NSDictionary *bridgeError(NSString *text) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", text, @"error", nil];
+}
+- (NSDictionary *)bridgeContext {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES], @"ok", @"LumenStore", @"app",
+        [StoreValidators titleForCategory:activeCategory], @"active_section",
+        searchQuery ?: @"", @"search_query",
+        [detailPackage name] ?: startupPackage ?: @"", @"selected_package",
+        [NSNumber numberWithBool:catalogLoaded && !loading], @"catalog_ready",
+        [NSNumber numberWithUnsignedInteger:results->grid.count], @"result_count",
+        [NSNumber numberWithBool:YES], @"preview_only", nil];
+}
+// Only the three navigation commands below exist here. Never add a path to a transaction, its
+// review or the privileged helper: those need a person's click and polkit.
+- (NSDictionary *)bridgePerform:(NSString *)op arguments:(NSDictionary *)args {
+    BOOL search = [op isEqual:@"search_packages"], open = [op isEqual:@"open_package"];
+    if (!search && !open && ![op isEqual:@"open_firmware"])
+        return bridgeError(@"Store does not support this operation. Package changes need the user in Store.");
+    if (![self canNavigate]) return bridgeError(@"Store is busy with a review or a package check.");
+    if (search) {
+        NSString *query = [args objectForKey:@"query"];
+        if (![query isKindOfClass:[NSString class]] || [query length] > 255)
+            return bridgeError(@"Give a search of at most 255 characters.");
+        [self focusSearch:nil];
+        // End editing first, or the field editor keeps the old text.
+        [window makeFirstResponder:nil];
+        [searchField setStringValue:query];
+        [self applySearchNow];
+    } else if (open) {
+        NSString *name = [args objectForKey:@"package"];
+        if (![StoreValidators isValidPackageName:name]) return bridgeError(@"Give a plain Debian package name.");
+        StorePackage *pkg = [packagesByName objectForKey:name];
+        if (!pkg && catalogLoaded) return bridgeError([NSString stringWithFormat:@"%@ is not in the catalog.", name]);
+        [self reopen:nil];
+        if (pkg) [self openPackageDetail:pkg];
+        else {
+            // The catalog opens this package once it has loaded, as it does for -Package.
+            if ([searchQuery length]) [self clearSearch:nil];
+            replace(&startupPackage, name);
+        }
+    } else [self selectCategory:StoreCategoryFirmware];
+    return [self bridgeContext];
+}
 @end

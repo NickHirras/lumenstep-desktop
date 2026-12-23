@@ -107,4 +107,7 @@
 - (NSString *)emptyCatalogHeading;
 - (NSString *)emptyCatalogDetail;
 - (NSApplicationTerminateReply)requestQuit;
+// Assistant bridge. It navigates and searches. Every package change stays behind a click in this window.
+- (NSDictionary *)bridgeContext;
+- (NSDictionary *)bridgePerform:(NSString *)op arguments:(NSDictionary *)args;
 @end

@@ -7906,6 +7906,67 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     [super keyDown:event];
 }
 
+// Assistant bridge (org.lumenstep.MCP). Navigation and selection only.
+
+static NSDictionary *filesMCPError(NSString *text)
+{
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", text, @"error", nil];
+}
+
+- (NSString *)mcpViewMode
+{
+    FilesTab *tab = [self activeTab];
+    return !tab || tab->viewMode == ViewList ? @"list" : tab->viewMode == ViewColumns ? @"columns" : @"grid";
+}
+
+- (NSDictionary *)mcpOpenFolder:(NSString *)raw
+{
+    NSString *path = resolveBrowsePath(localPathFromURIOrPath(raw));
+    BOOL dir = NO;
+    if (![path length] || !isInsideRoot(path)) return filesMCPError(@"Path is outside this workspace.");
+    if (!LMArchiveIsVirtualPath(path)) {
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir]) return filesMCPError(@"Folder not found.");
+        if (!dir && !LMArchiveIsFilename(path)) return filesMCPError(@"This is not a folder or an archive.");
+        if (!dir) path = LMArchiveVirtualRootPath(path);
+    }
+    [self lumenActivateWithOptions:nil];
+    if (previewWindow && [previewWindow isVisible]) [self quickLookClose];
+    [self navigate:path record:YES];
+    // A cloud folder loads in the background. Anything else has arrived by now or was refused.
+    if (!loadingDirectory && ![resolveBrowsePath([self currentPath]) isEqual:path])
+        return filesMCPError(@"Files could not open this folder.");
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", path, @"path",
+        [NSNumber numberWithBool:loadingDirectory], @"loading", nil];
+}
+
+- (NSDictionary *)mcpSelectItems:(NSArray *)wanted byName:(BOOL)byName
+{
+    NSMutableSet *want = [NSMutableSet set];
+    for (id entry in wanted) {
+        if (![entry isKindOfClass:[NSString class]] || ![entry length]) continue;
+        [want addObject:byName ? entry : resolveBrowsePath(entry)];
+    }
+    if (![want count]) return filesMCPError(@"Give the names or paths of items in the open folder.");
+    if ([[searchField stringValue] length]) [self clearSearch:self];
+    [self refresh];
+    NSMutableIndexSet *found = [NSMutableIndexSet indexSet];
+    NSMutableArray *paths = [NSMutableArray array];
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        NSString *path = [[items objectAtIndex:i] path];
+        if (![want containsObject:byName ? [path lastPathComponent] : resolveBrowsePath(path)]) continue;
+        [found addIndex:i];
+        [paths addObject:path];
+    }
+    if (![found count]) return filesMCPError(@"None of these items are visible in the open folder.");
+    [self lumenActivateWithOptions:nil];
+    [collection setIndexes:found];
+    [collection focusIndex:[found firstIndex]];
+    [self syncSelection];
+    [self revealFocus];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", paths, @"selected_paths",
+        [NSNumber numberWithUnsignedInteger:[want count] - MIN([want count], [found count])], @"missing", nil];
+}
+
 @end
 
 @interface LumenFilesAppDelegate : NSObject <NSApplicationDelegate>
@@ -8046,12 +8107,30 @@ static void parseLaunchOpenArguments(void)
 
 - (NSDictionary *)lumenMCPContext
 {
-    return [FilesDemo handleMCPContext];
+    NSMutableDictionary *context = [NSMutableDictionary dictionaryWithDictionary:[FilesDemo handleMCPContext]];
+    FilesDemo *view = [FilesDemo bestWindow];
+    [context setObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    [context setObject:@"LumenFiles" forKey:@"app"];
+    [context setObject:[context objectForKey:@"active_directory"] ?: @"" forKey:@"current_path"];
+    [context setObject:view ? [view mcpViewMode] : @"" forKey:@"view_mode"];
+    [context setObject:[NSNumber numberWithBool:[view isBrowsingArchive]] forKey:@"archive_mode"];
+    return context;
 }
 
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args
 {
-    return [FilesDemo handleMCPPerform:op arguments:args];
+    BOOL open = [op isEqual:@"open_folder"];
+    if (!open && ![op isEqual:@"select_items"]) return [FilesDemo handleMCPPerform:op arguments:args];
+    id paths = [args objectForKey:@"paths"], names = [args objectForKey:@"names"], path = [args objectForKey:@"path"];
+    if (open && (![path isKindOfClass:[NSString class]] || ![path length])) return filesMCPError(@"Missing path.");
+    if (![FilesDemo bestWindow]) [FilesDemo handleActivateWithOptions:nil];
+    FilesDemo *view = [FilesDemo bestWindow];
+    if (!view || [view isBusyForExternalOpen]) return filesMCPError(@"Files is waiting for a decision or an edit.");
+    if (open) return [view mcpOpenFolder:path];
+    BOOL byName = [names isKindOfClass:[NSArray class]];
+    if (!byName && ![paths isKindOfClass:[NSArray class]])
+        return filesMCPError(@"Give the names or paths of items in the open folder.");
+    return [view mcpSelectItems:byName ? names : paths byName:byName];
 }
 
 - (BOOL)lumenValidateSessionExit

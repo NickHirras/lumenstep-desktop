@@ -4,6 +4,9 @@
 #import "ProcSampler.h"
 
 void LAStartMonitor(void);
+// Assistant bridge: readings, the search filter and the visible tab. Signals are never offered.
+NSDictionary *LAMonitorContext(void);
+NSDictionary *LAMonitorPerform(NSString *op, NSDictionary *args);
 
 @interface LAReadout : NSView
 - (void)drawFocus;

@@ -104,6 +104,8 @@ enum { ColumnCount = 8 };
 - (void)stepModeBy:(int)delta;
 - (BOOL)hasActiveOverlay;
 - (BOOL)isRightToLeft;
+- (NSDictionary *)bridgeContext;
+- (NSDictionary *)bridgePerform:(NSString *)op arguments:(NSDictionary *)args;
 @end
 
 @implementation LABarButton
@@ -1057,6 +1059,7 @@ enum { ColumnCount = 8 };
     [search setFont:LMFont(LMTypeLabelSize*scale,NO)];
     [search setDelegate:self]; [search setTarget:self]; [search setAction:@selector(submit:)];
     [[search cell] setScrollable:YES];
+    [search setStringValue:[defaults stringForKey:@"Search"] ?: @""];
     [self addSubview:search];
     clear = [self button:@"Clear" action:@selector(clear:) tag:0];
     [clear setOutlined:YES];
@@ -1937,7 +1940,72 @@ enum { ColumnCount = 8 };
         [self status];
     }
 }
+static NSDictionary *bridgeError(NSString *text) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",text,@"error",nil];
+}
+- (NSDictionary *)bridgeContext {
+    // The search field filters units in Services, so it says nothing about processes there.
+    NSArray *rows = [sample filteredProcessesWithScope:scope query:mode==Services ? @"" : [search stringValue]
+        sortBy:LASortByCPU ascending:NO displayMode:LAProcessListFlat];
+    NSMutableArray *top = [NSMutableArray array];
+    for (LAProcessEntry *entry in rows) {
+        if ([top count] == 10) break;
+        [top addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithInt:[entry pid]],@"pid",[entry name] ?: @"",@"name",
+            [NSNumber numberWithDouble:round([entry cpuPercent]*10)/10],@"cpu_percent",
+            [NSNumber numberWithUnsignedLongLong:[entry rssBytes]],@"rss_bytes",nil]];
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES],@"ok",@"LumenActivity",@"app",
+        [modes[mode] lowercaseString],@"active_tab",
+        [NSNumber numberWithBool:paused],@"paused",
+        [NSNumber numberWithBool:[self isViewingHistory]],@"viewing_history",
+        [search stringValue] ?: @"",@"search_filter",
+        [NSNumber numberWithUnsignedInteger:[sample totalProcesses]],@"process_count",
+        [NSNumber numberWithDouble:round([sample cpuTotalPercent]*10)/10],@"cpu_percent",
+        [NSNumber numberWithUnsignedLongLong:[sample memUsedBytes]],@"memory_used_bytes",
+        top,@"top_processes",nil];
+}
+- (NSDictionary *)bridgePerform:(NSString *)op arguments:(NSDictionary *)args {
+    BOOL filter = [op isEqual:@"set_filter"];
+    if (!filter && ![op isEqual:@"set_tab"]) return bridgeError(@"Activity Monitor does not support this operation.");
+    if ([self hasActiveOverlay]) return bridgeError(@"Activity Monitor is waiting for a decision.");
+    id value = [args objectForKey:filter ? @"query" : @"tab"];
+    if (![value isKindOfClass:[NSString class]] || [value length] > 255)
+        return bridgeError(filter ? @"Give a query of at most 255 characters." : @"Give the name of a tab.");
+    int next = filter ? (mode==Overview ? Overview : Processes) : 0;
+    if (!filter) {
+        while (next<ModeCount && [modes[next] caseInsensitiveCompare:value] != NSOrderedSame) next++;
+        if (next==ModeCount) return bridgeError(@"Choose overview, processes, resources or services.");
+    }
+    NSWindow *window = [self window];
+    if ([window isMiniaturized]) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self mode:tabs[next]];
+    if (filter) {
+        // End editing first, or the field editor keeps the old text.
+        [window makeFirstResponder:list];
+        [search setStringValue:value];
+        [self controlTextDidChange:nil];
+        [self focusSearch];
+    }
+    return [self bridgeContext];
+}
 @end
+
+static LAMonitor *currentMonitor(void) {
+    for (NSWindow *window in [NSApp windows])
+        if ([window isKindOfClass:[LAWindow class]] && [[window contentView] isKindOfClass:[LAMonitor class]])
+            return [window contentView];
+    return nil;
+}
+NSDictionary *LAMonitorContext(void) {
+    return [currentMonitor() bridgeContext] ?: bridgeError(@"Activity Monitor has no open window.");
+}
+NSDictionary *LAMonitorPerform(NSString *op, NSDictionary *args) {
+    return [currentMonitor() bridgePerform:op arguments:args] ?: bridgeError(@"Activity Monitor has no open window.");
+}
 
 @implementation LAWindow
 // GNUstep can consume Escape inside the field editor before it asks its
