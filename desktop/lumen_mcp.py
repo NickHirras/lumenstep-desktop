@@ -857,7 +857,35 @@ TOOL_DEFINITIONS: list[dict] = [
             ['title'],
         ),
     },
-    # --- Claude Code Permission Prompt Bridge ---
+    # --- Structured Clarifying Question & Claude Permission Bridges ---
+    {
+        'name': 'ask_question',
+        'tier': TIER_READ,
+        'internal_only': True,
+        'description': (
+            'Ask the user a concise multiple-choice question inline in LumenAssistant ONLY when '
+            'genuinely blocked between 2 to 5 concrete options. Never use for decorative follow-up '
+            'suggestions after completing a task.'
+        ),
+        'inputSchema': _schema(
+            {
+                'question': {
+                    'type': 'string',
+                    'description': 'Clear, concise question explaining the decision needed.',
+                },
+                'options': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'description': '2 to 5 distinct option labels for the user to choose from.',
+                },
+                'allow_custom': {
+                    'type': 'boolean',
+                    'description': 'Allow the user to type a custom reply in the composer instead (default true).',
+                },
+            },
+            ['question', 'options'],
+        ),
+    },
     {
         'name': 'request_permission',
         'tier': TIER_READ,
@@ -873,6 +901,75 @@ TOOL_DEFINITIONS: list[dict] = [
         ),
     },
 ]
+
+_TEXT_OUTCOME_EXTS = frozenset({
+    '.md', '.txt', '.py', '.json', '.sh', '.m', '.h', '.c',
+    '.yaml', '.yml', '.toml', '.ini', '.cfg', '.log', '.csv',
+})
+
+
+def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
+    """Return concrete, verified 1-click UI outcome descriptors for a completed `lumen-mcp` call."""
+    if not isinstance(result, dict) or result.get('ok') is False:
+        return []
+    args = args if isinstance(args, dict) else {}
+
+    if name in ('editor_open_file', 'editor_new_note_draft', 'editor_edit_tab'):
+        p = str(result.get('path') or args.get('path') or '').strip()
+        if p:
+            return [{'label': f'Open {Path(p).name} in Editor', 'action': 'open_editor', 'path': p, 'icon': 'document'}]
+        return [{'label': 'Show in Editor', 'action': 'focus_app', 'app': 'Editor', 'icon': 'document'}]
+
+    if name == 'files_write_text':
+        p = str(result.get('path') or args.get('path') or '').strip()
+        if not p:
+            return []
+        fname = Path(p).name
+        chips = [{'label': f'Reveal {fname} in Files', 'action': 'reveal_file', 'path': p, 'icon': 'folder'}]
+        if Path(p).suffix.lower() in _TEXT_OUTCOME_EXTS:
+            chips.append({'label': f'Open {fname} in Editor', 'action': 'open_editor', 'path': p, 'icon': 'document'})
+        return chips
+
+    if name == 'files_move_or_copy':
+        p = str(result.get('destination') or '').strip()
+        if p:
+            return [{'label': f'Reveal {Path(p).name} in Files', 'action': 'reveal_file', 'path': p, 'icon': 'folder'}]
+        return []
+
+    if name == 'files_reveal':
+        p = str(result.get('path') or args.get('path') or '').strip()
+        return [{'label': 'Show Files', 'action': 'focus_app', 'app': 'Files', 'path': p, 'icon': 'folder'}]
+
+    if name in ('mail_open_compose_draft', 'mail_open_reply_draft'):
+        return [{'label': 'Show Mail Draft', 'action': 'focus_app', 'app': 'Mail', 'icon': 'document'}]
+
+    if name == 'calendar_open_event_draft':
+        return [{'label': 'Show Event Draft', 'action': 'focus_app', 'app': 'Calendar', 'icon': 'list'}]
+    if name == 'calendar_save_event':
+        return [{'label': 'Open Calendar', 'action': 'focus_app', 'app': 'Calendar', 'icon': 'list'}]
+
+    if name == 'contacts_open_draft':
+        return [{'label': 'Show Contact Draft', 'action': 'focus_app', 'app': 'Contacts', 'icon': 'list'}]
+    if name == 'contacts_save_person':
+        return [{'label': 'Open Contacts', 'action': 'focus_app', 'app': 'Contacts', 'icon': 'list'}]
+
+    if name == 'screen_capture_image':
+        p = str(result.get('path') or '').strip()
+        if p:
+            return [
+                {'label': 'Open Capture in Preview', 'action': 'open_preview', 'path': p, 'icon': 'image'},
+                {'label': 'Reveal in Files', 'action': 'reveal_file', 'path': p, 'icon': 'folder'},
+            ]
+        return []
+
+    if name in ('watch_play_channel', 'watch_record_stream'):
+        return [{'label': 'Show Watch', 'action': 'focus_app', 'app': 'Watch', 'icon': 'video'}]
+
+    if name in ('settings_open_page', 'settings_set_preference', 'appearance_set'):
+        pg = str(result.get('page') or args.get('page') or '').strip()
+        return [{'label': 'System Settings', 'action': 'open_settings_page', 'page': pg, 'icon': 'sliders'}]
+
+    return []
 
 TOOL_BY_NAME: dict[str, dict] = {t['name']: t for t in TOOL_DEFINITIONS}
 
@@ -1793,6 +1890,8 @@ class MCPController:
         mode_getter,
         folders_getter=None,
         permission_requester=None,
+        question_requester=None,
+        outcome_recorder=None,
     ) -> str:
         token = secrets.token_hex(24)
         with self._sessions_lock:
@@ -1801,6 +1900,8 @@ class MCPController:
                 'mode_getter': mode_getter,
                 'folders_getter': folders_getter,
                 'permission_requester': permission_requester,
+                'question_requester': question_requester,
+                'outcome_recorder': outcome_recorder,
             }
         return token
 
@@ -2013,19 +2114,54 @@ class MCPController:
                         f'{name} modifies desktop state and requires inline approval in LumenAssistant (or Full Access mode).'
                     )
 
+        if name == 'ask_question':
+            question = str(args.get('question') or '').strip()[:400]
+            if not question:
+                raise ValueError('question is required.')
+            raw_opts = args.get('options')
+            if not isinstance(raw_opts, list):
+                raise ValueError('options must be a list of 2 to 5 choices.')
+            opts: list[str] = []
+            seen_opts: set[str] = set()
+            for item in raw_opts:
+                if not isinstance(item, str):
+                    continue
+                cleaned = item.strip()[:120]
+                key = cleaned.casefold()
+                if cleaned and key not in seen_opts:
+                    seen_opts.add(key)
+                    opts.append(cleaned)
+            if len(opts) < 2 or len(opts) > 5:
+                raise ValueError('options must contain between 2 and 5 distinct choices.')
+            if sess is None or not callable(sess.get('question_requester')):
+                raise PermissionError('ask_question requires an active LumenAssistant thread.')
+            allow_custom = bool(args.get('allow_custom', True))
+            return sess['question_requester'](
+                question=question,
+                options=opts,
+                allow_custom=allow_custom,
+            )
+
         allowed_folders = None
         if sess is not None and callable(sess.get('folders_getter')):
             raw_f = sess['folders_getter']()
             if isinstance(raw_f, (list, tuple)):
                 allowed_folders = [Path(p).expanduser().resolve() for p in raw_f if p]
 
-        return self._dispatch_tool_impl(
+        result = self._dispatch_tool_impl(
             name,
             args,
             full_access=full_access,
             external=is_external,
             allowed_folders=allowed_folders,
         )
+        if sess is not None and callable(sess.get('outcome_recorder')) and isinstance(result, dict):
+            for oc in outcomes_for_mcp_tool(name, args, result):
+                try:
+                    sess['outcome_recorder'](oc)
+                except Exception:
+                    pass
+        return result
 
     def _check_safe_path(
         self,

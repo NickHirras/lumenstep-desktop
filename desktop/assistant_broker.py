@@ -82,6 +82,82 @@ def default_runtime_dir() -> Path:
     return Path(f'/tmp/lumen-runtime-{os.getuid()}')
 
 
+def starter_prompts_for_thread(
+    thread: dict,
+    open_app_ids: list[str] | tuple[str, ...] | set[str] = (),
+    *,
+    home_dir: Path | None = None,
+) -> list[str]:
+    """Compute 3 deterministic, zero-token starter prompts from local thread & desktop context."""
+    atts = thread.get('attachments') if isinstance(thread, dict) else None
+    folders = [str(f).strip() for f in (thread.get('attached_folders') or ()) if str(f).strip()] if isinstance(thread, dict) else []
+
+    if isinstance(atts, list) and atts:
+        first = atts[0] if isinstance(atts[0], dict) else {}
+        kind = str(first.get('kind') or '').strip().lower()
+        if kind == 'terminal_error':
+            return [
+                'Explain the root cause and suggest a safe fix',
+                'Find where this error originates in the attached folder' if folders else 'Show step-by-step troubleshooting commands',
+                'Draft a concise bug note in Editor',
+            ]
+        if kind == 'ocr':
+            return [
+                'Summarize this screen capture',
+                'Extract the text and key details into a new Editor note',
+                'Explain any errors, commands, or links in this capture',
+            ]
+        return [
+            'Summarize and explain this selection',
+            'Rewrite this selection clearly in a new Editor draft',
+            'Draft a follow-up Mail reply from this selection',
+        ]
+
+    if folders:
+        base_home = (home_dir or Path.home()).resolve()
+        try:
+            first_path = Path(folders[0]).expanduser().resolve()
+        except OSError:
+            first_path = Path(folders[0])
+        if first_path == base_home:
+            return [
+                'Organize recent files in ~/Downloads and ~/Documents',
+                'Summarize my open Editor notes',
+                "Check today's Calendar and unread Mail",
+            ]
+        folder_name = first_path.name or str(first_path)
+        return [
+            f'Summarize the architecture of {folder_name}',
+            f'Find recent changes and open TODOs in {folder_name}',
+            f'Run or inspect tests in {folder_name} and explain any failures',
+        ]
+
+    apps = {str(a).lower() for a in (open_app_ids or ()) if a}
+    has_editor = any('editor' in a for a in apps)
+    has_files = any('files' in a for a in apps)
+    has_watch = any('watch' in a or 'lumenstep.tv' in a or 'lumentv' in a for a in apps)
+
+    if has_watch and not has_editor:
+        first_prompt = 'Check what is playing in Watch and show upcoming programs'
+    elif has_files and not has_editor:
+        first_prompt = 'Inspect the active Files folder and summarize its contents'
+    else:
+        first_prompt = 'Summarize my open Editor notes'
+
+    second_prompt = (
+        'Check what is playing in Watch and show upcoming programs'
+        if (has_watch and first_prompt != 'Check what is playing in Watch and show upcoming programs')
+        else "Check today's Calendar and unread Mail"
+    )
+
+    third_prompt = (
+        'Inspect the active Files folder and summarize its contents'
+        if (has_files and first_prompt != 'Inspect the active Files folder and summarize its contents')
+        else 'Inspect open windows and tile Editor beside Assistant'
+    )
+    return [first_prompt, second_prompt, third_prompt]
+
+
 def _atomic_write_private(path: Path, payload: bytes, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=str(path.parent))
@@ -339,6 +415,7 @@ class AssistantBroker:
         self.active_thread_id: str = ''
         self._turn_handles: dict[str, BaseTurnHandle] = {}
         self._approval_waiters: dict[str, tuple[threading.Event, dict]] = {}
+        self._question_waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._mcp_tokens: dict[str, str] = {}
         self._clients: set[socket.socket] = set()
         self._pool = ThreadPoolExecutor(max_workers=6)
@@ -632,6 +709,7 @@ class AssistantBroker:
             'messages': [],
             'attachments': [attachment] if isinstance(attachment, dict) else [],
             'pending_approval': None,
+            'pending_question': None,
             'running': False,
             'status': '',
             'draft_text': '',
@@ -659,6 +737,7 @@ class AssistantBroker:
             item = dict(raw)
             item['running'] = False
             item['pending_approval'] = None
+            item['pending_question'] = None
             item['status'] = ''
             item.setdefault('numeric_id', idx + 1)
             item.setdefault('attached_folders', [])
@@ -676,7 +755,11 @@ class AssistantBroker:
             return
         serializable = []
         for t in self.threads[:40]:
-            copy_t = {k: v for k, v in t.items() if k != 'pending_approval' and not k.startswith('_')}
+            copy_t = {
+                k: v
+                for k, v in t.items()
+                if k not in ('pending_approval', 'pending_question') and not k.startswith('_')
+            }
             serializable.append(copy_t)
         payload = json.dumps(
             {'active_thread_id': self.active_thread_id, 'threads': serializable},
@@ -941,6 +1024,7 @@ class AssistantBroker:
                 'text': '',
                 'thinking': '',
                 'tools': [],
+                'outcomes': [],
                 'error': '',
             }
             thread['messages'].append(asst_msg)
@@ -959,6 +1043,7 @@ class AssistantBroker:
             mcp_sock = ''
             if mcp is not None:
                 mcp_sock = str(mcp.socket_path)
+                asst_mid = asst_msg['id']
                 mcp_token = mcp.register_session(
                     thread_id=tid,
                     mode_getter=lambda t_id=tid: self._get_thread_mode(t_id),
@@ -966,6 +1051,10 @@ class AssistantBroker:
                     permission_requester=lambda title, detail='', tool_name='', t_id=tid: self._request_thread_permission(
                         t_id, title=title, detail=detail, tool_name=tool_name, turn=handle
                     ),
+                    question_requester=lambda question, options, allow_custom=True, t_id=tid: self._request_thread_question(
+                        t_id, question=question, options=options, allow_custom=allow_custom, turn=handle
+                    ),
+                    outcome_recorder=lambda oc, t_id=tid, m_id=asst_mid: self._record_turn_outcome(t_id, m_id, oc),
                 )
                 self._mcp_tokens[tid] = mcp_token
 
@@ -1082,6 +1171,221 @@ class AssistantBroker:
             ev.set()
             return True
 
+    def _request_thread_question(
+        self,
+        thread_id: str,
+        *,
+        question: str,
+        options: list[str],
+        allow_custom: bool = True,
+        turn: BaseTurnHandle,
+    ) -> dict:
+        clean_q = str(question or '').strip()[:400]
+        clean_opts = [str(o).strip()[:120] for o in (options or ()) if str(o).strip()][:5]
+        if not clean_q or len(clean_opts) < 2:
+            return {'answered': False, 'cancelled': True}
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if (t is None or not t.get('running') or turn is not self._turn_handles.get(thread_id)
+                    or turn._cancel_event.is_set() or t.get('pending_approval') or t.get('pending_question')):
+                return {'answered': False, 'cancelled': True}
+            q_id = f'ask-{uuid.uuid4().hex}'
+            ev = threading.Event()
+            box = dict(
+                turn=turn,
+                expires=time.monotonic() + 300,
+                options=clean_opts,
+                allow_custom=bool(allow_custom),
+            )
+            self._question_waiters[q_id] = (ev, box)
+            t['pending_question'] = {
+                'id': q_id,
+                'question': clean_q,
+                'options': clean_opts,
+                'allow_custom': bool(allow_custom),
+            }
+            t['status'] = f'Needs answer · {clean_q[:72]}'
+            prov_name = self._provider_spec(t['provider']).get('name', 'Assistant')
+            t_title = t['title']
+
+        self.activities.upsert(thread_id, f'{prov_name} · {t_title}', f'Needs answer · {clean_q[:72]}')
+        self._broadcast_state()
+
+        result: dict = {'answered': False, 'cancelled': True}
+        if ev.wait(300.0) and box.get('answered'):
+            result = {
+                'answered': True,
+                'answer': str(box.get('answer') or ''),
+                'custom': bool(box.get('custom', False)),
+            }
+            if not result['custom'] and 'selected_index' in box:
+                result['selected_index'] = int(box['selected_index'])
+
+        with self._lock:
+            self._question_waiters.pop(q_id, None)
+            t3 = self._find_thread_locked(thread_id)
+            if t3 is not None and (t3.get('pending_question') or {}).get('id') == q_id:
+                t3['pending_question'] = None
+                t3['status'] = 'Working…' if result.get('answered') else 'Question skipped'
+                prov_name = self._provider_spec(t3['provider']).get('name', 'Assistant')
+                self.activities.upsert(thread_id, f'{prov_name} · {t3["title"]}', t3['status'])
+        self._broadcast_state()
+        return result
+
+    def resolve_question(
+        self,
+        thread_id: str,
+        question_id: str,
+        *,
+        option_index: int | None = None,
+        custom_text: str | None = None,
+        cancel: bool = False,
+    ) -> bool:
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            waiter = self._question_waiters.get(question_id)
+            if (t is None or (t.get('pending_question') or {}).get('id') != question_id
+                    or waiter is None or waiter[0].is_set() or time.monotonic() >= waiter[1]['expires']
+                    or waiter[1]['turn'] is not self._turn_handles.get(t['id'])):
+                return False
+            ev, box = waiter
+            opts = list(box.get('options') or ())
+            if cancel:
+                box['answered'] = False
+            elif option_index is not None and 0 <= int(option_index) < len(opts):
+                idx = int(option_index)
+                box['answered'] = True
+                box['answer'] = opts[idx]
+                box['selected_index'] = idx
+                box['custom'] = False
+            elif custom_text is not None and box.get('allow_custom', True) and str(custom_text).strip():
+                box['answered'] = True
+                box['answer'] = str(custom_text).strip()[:1000]
+                box['custom'] = True
+            else:
+                return False
+            ev.set()
+            return True
+
+    def _record_turn_outcome(self, thread_id: str, msg_id: str, outcome: dict) -> None:
+        if not isinstance(outcome, dict) or not outcome.get('label') or not outcome.get('action'):
+            return
+        changed = False
+        with self._lock:
+            t = self._find_thread_locked(thread_id)
+            if t is None:
+                return
+            for m in reversed(t['messages']):
+                if m['id'] != msg_id:
+                    continue
+                outcomes = m.setdefault('outcomes', [])
+                if len(outcomes) >= 4:
+                    break
+                dedup_key = (
+                    str(outcome.get('action') or ''),
+                    str(outcome.get('app') or ''),
+                    str(outcome.get('path') or ''),
+                    str(outcome.get('page') or ''),
+                )
+                already = any(
+                    (
+                        str(x.get('action') or ''),
+                        str(x.get('app') or ''),
+                        str(x.get('path') or ''),
+                        str(x.get('page') or ''),
+                    ) == dedup_key
+                    for x in outcomes
+                )
+                if not already:
+                    entry = dict(outcome)
+                    entry['id'] = f'out-{len(outcomes) + 1}'
+                    outcomes.append(entry)
+                    changed = True
+                break
+        if changed:
+            self._broadcast_state()
+
+    def _run_on_desktop_main(self, fn) -> None:
+        if self.desktop is None:
+            return
+        if GLib is not None and threading.current_thread() is not threading.main_thread():
+            GLib.idle_add(lambda: (fn(), False)[1])
+        else:
+            fn()
+
+    def activate_outcome(self, thread_id: str, outcome: dict) -> dict:
+        if self.lock_path.exists():
+            raise RuntimeError('Session is locked.')
+        if not isinstance(outcome, dict):
+            return {'ok': False, 'error': 'Invalid outcome action.'}
+        action = str(outcome.get('action') or '').strip()
+        raw_path = str(outcome.get('path') or '').strip()
+
+        if action in ('open_editor', 'open_preview', 'reveal_file'):
+            if not raw_path or not Path(raw_path).exists():
+                msg = f"File is no longer at {Path(raw_path).name if raw_path else 'that location'}."
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = msg
+                self._broadcast_state()
+                return {'ok': False, 'error': msg}
+            if action == 'open_editor':
+                self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Editor', args=[raw_path]))
+                return {'ok': True, 'action': action, 'path': raw_path}
+            if action == 'open_preview':
+                self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Preview', args=[raw_path]))
+                return {'ok': True, 'action': action, 'path': raw_path}
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                res = mcp._dbus_app_mcp_perform('org.lumenstep.files', 'reveal', {'path': raw_path})
+                if isinstance(res, dict) and res.get('ok'):
+                    return {'ok': True, 'action': action, 'path': raw_path}
+            self._run_on_desktop_main(lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Files', args=['--select', raw_path]))
+            return {'ok': True, 'action': action, 'path': raw_path}
+
+        if action == 'focus_app':
+            app_name = str(outcome.get('app') or '').strip()
+            allowed_apps = {
+                'Editor': ('LumenEditor', 'org.lumenstep.editor'),
+                'Files': ('LumenFiles', 'org.lumenstep.files'),
+                'Mail': ('LumenMail', 'org.lumenstep.mail'),
+                'Calendar': ('LumenCalendar', 'org.lumenstep.calendar'),
+                'Contacts': ('LumenContacts', 'org.lumenstep.contacts'),
+                'Preview': ('LumenPreview', 'org.lumenstep.preview'),
+                'Watch': ('LumenWatch', 'org.lumenstep.tv'),
+                'Terminal': ('LumenTerminal', 'org.lumenstep.terminal'),
+            }
+            if app_name not in allowed_apps:
+                return {'ok': False, 'error': f'Unsupported app target: {app_name}'}
+
+            def _focus_or_open():
+                if self.desktop is None:
+                    return
+                if hasattr(self.desktop, '_running_windows') and hasattr(self.desktop, 'focus_window'):
+                    for aid in allowed_apps[app_name]:
+                        wins = self.desktop._running_windows(aid)
+                        if isinstance(wins, list) and wins:
+                            pick = getattr(self.desktop, '_pick_window', None)
+                            target = pick(wins) if callable(pick) else wins[0]
+                            if target is not None:
+                                self.desktop.focus_window(target)
+                                return
+                if hasattr(self.desktop, 'open'):
+                    self.desktop.open(app_name)
+
+            self._run_on_desktop_main(_focus_or_open)
+            return {'ok': True, 'action': action, 'app': app_name}
+
+        if action == 'open_settings_page':
+            page = str(outcome.get('page') or 'actions').strip().lower() or 'actions'
+            self._run_on_desktop_main(
+                lambda: self.desktop and getattr(self.desktop, 'settings', None) and self.desktop.settings.show(page)
+            )
+            return {'ok': True, 'action': action, 'page': page}
+
+        return {'ok': False, 'error': f'Unsupported outcome action: {action}'}
+
     def stop_turn(self, thread_id: str, *, expected_message=None) -> bool:
         with self._lock:
             t = self._find_thread_locked(thread_id)
@@ -1098,6 +1402,12 @@ class AssistantBroker:
                 if waiter is not None and not waiter[0].is_set():
                     waiter[1]['decision'] = 'deny'
                     waiter[0].set()
+            pending_q = t.get('pending_question')
+            if isinstance(pending_q, dict):
+                q_waiter = self._question_waiters.get(pending_q.get('id', ''))
+                if q_waiter is not None and not q_waiter[0].is_set():
+                    q_waiter[1]['answered'] = False
+                    q_waiter[0].set()
         if handle is not None:
             handle.cancel()
             return True
@@ -1198,6 +1508,7 @@ class AssistantBroker:
                 if t is not None:
                     t['running'] = False
                     t['pending_approval'] = None
+                    t['pending_question'] = None
                     t['status'] = ''
                     for m in reversed(t['messages']):
                         if m['id'] == msg_id:
@@ -1443,13 +1754,23 @@ class AssistantBroker:
 
     # --- UI Client Socket (`lumen-assistant.sock`) ---
 
+    def _open_desktop_app_ids(self) -> list[str]:
+        sw = getattr(self.desktop, 'switcher', None) if self.desktop is not None else None
+        wins = getattr(sw, 'live_windows', None) if sw is not None else None
+        if not isinstance(wins, (list, tuple)):
+            return []
+        return [str(w.get('app_id') or '') for w in wins if isinstance(w, dict) and w.get('app_id')]
+
     def ui_state_payload(self, *, raise_window: bool = False) -> dict:
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
         mcp_snap = mcp.snapshot() if mcp is not None else {'enabled': False}
+        open_apps = self._open_desktop_app_ids()
         with self._lock:
             threads_out = []
             for t in self.threads:
-                threads_out.append({k: v for k, v in t.items() if not str(k).startswith('_')})
+                pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
+                pub_t['starters'] = starter_prompts_for_thread(pub_t, open_apps, home_dir=self.home_dir)
+                threads_out.append(pub_t)
             active_id = self.active_thread_id or (threads_out[0]['id'] if threads_out else '')
         return {
             'op': 'state',
@@ -1712,6 +2033,28 @@ class AssistantBroker:
                 str(msg.get('approval_id') or ''),
                 str(msg.get('decision') or 'deny'),
             )
+        elif op == 'answer_question':
+            opt_raw = msg.get('option_index')
+            opt_idx = int(opt_raw) if isinstance(opt_raw, int) and not isinstance(opt_raw, bool) else None
+            custom_txt = str(msg.get('custom_text') or '') if 'custom_text' in msg else None
+            self.resolve_question(
+                tid,
+                str(msg.get('question_id') or ''),
+                option_index=opt_idx,
+                custom_text=custom_txt,
+                cancel=bool(msg.get('cancel', False)),
+            )
+        elif op == 'open_outcome':
+            oc = msg.get('outcome')
+            if isinstance(oc, dict):
+                try:
+                    self.activate_outcome(tid, oc)
+                except Exception as exc:
+                    with self._lock:
+                        t = self._find_thread_locked(tid)
+                        if t is not None:
+                            t['status'] = str(exc)
+                    self._broadcast_state()
         elif op == 'login_provider':
             self.launch_provider_login(str(msg.get('provider') or 'claude'))
         elif op == 'refresh_providers':

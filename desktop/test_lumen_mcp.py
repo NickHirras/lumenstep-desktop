@@ -26,6 +26,7 @@ from lumen_mcp import (
     handle_mcp_jsonrpc_message,
     is_protected_credential_path,
     keep_both_destination,
+    outcomes_for_mcp_tool,
     run_stdio_server,
 )
 
@@ -410,6 +411,69 @@ class LumenMCPUnitTests(unittest.TestCase):
             data = json.loads(sharing.read_text(encoding='utf-8'))
             self.assertIn('LumenAssistant', str(data))
         self.assertFalse(sharing.exists())
+
+    def test_ask_question_and_outcome_recorder(self):
+        self.ctrl.set_enabled(True)
+        self.ctrl.set_allow_external_clis(True)
+
+        # Unattached external CLI tool list omits internal `ask_question`, and calling it fails cleanly
+        ext_names = [t['name'] for t in self.ctrl.list_tools_for_session(None)]
+        self.assertNotIn('ask_question', ext_names)
+        with self.assertRaisesRegex(PermissionError, 'LumenAssistant'):
+            self.ctrl.execute_tool(
+                'ask_question',
+                {'question': 'Which target?', 'options': ['A', 'B']},
+                session_token=None,
+            )
+
+        # Active Assistant session exposes `ask_question` and records verified tool outcomes
+        asked = []
+        recorded_outcomes = []
+        tok = self.ctrl.register_session(
+            thread_id='t-ask',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [str(self.project)],
+            permission_requester=lambda *_a, **_kw: True,
+            question_requester=lambda question, options, allow_custom=True: (
+                asked.append((question, options, allow_custom))
+                or {'answered': True, 'answer': options[1], 'selected_index': 1, 'custom': False}
+            ),
+            outcome_recorder=recorded_outcomes.append,
+        )
+        sess_names = [t['name'] for t in self.ctrl.list_tools_for_session(tok)]
+        self.assertIn('ask_question', sess_names)
+
+        # Validation: empty question or <2 unique options rejected
+        with self.assertRaises(ValueError):
+            self.ctrl.execute_tool('ask_question', {'question': '', 'options': ['A', 'B']}, session_token=tok)
+        with self.assertRaises(ValueError):
+            self.ctrl.execute_tool('ask_question', {'question': 'Pick one', 'options': ['Same', 'same']}, session_token=tok)
+
+        ans = self.ctrl.execute_tool(
+            'ask_question',
+            {'question': 'Where should I save the summary?', 'options': ['(Recommended) Project Notes', 'New Scratch File']},
+            session_token=tok,
+        )
+        self.assertTrue(ans['answered'])
+        self.assertEqual(ans['answer'], 'New Scratch File')
+        self.assertEqual(len(asked), 1)
+
+        # Writing a Markdown file records both Reveal in Files and Open in Editor outcome chips
+        md_dest = self.project / 'ReleasePlan.md'
+        self.ctrl.execute_tool(
+            'files_write_text',
+            {'path': str(md_dest), 'content': '# Plan\nShip cleanly.\n'},
+            session_token=tok,
+        )
+        self.assertEqual([o['action'] for o in recorded_outcomes], ['reveal_file', 'open_editor'])
+        self.assertIn('ReleasePlan.md', recorded_outcomes[1]['label'])
+
+        # Failed tool result (`ok: False`) produces zero outcome chips
+        self.assertEqual(outcomes_for_mcp_tool('files_write_text', {'path': '/tmp/x.md'}, {'ok': False}), [])
+        self.assertEqual(
+            outcomes_for_mcp_tool('mail_open_compose_draft', {'to': 'a@b.invalid'}, {'ok': True})[0]['label'],
+            'Show Mail Draft',
+        )
 
     def test_stdio_ndjson_and_content_length_framing(self):
         self.ctrl.set_enabled(True)

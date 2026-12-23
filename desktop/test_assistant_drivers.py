@@ -31,7 +31,7 @@ from assistant_drivers import (
     run_acp_turn,
     run_claude_turn,
 )
-from assistant_broker import AssistantBroker
+from assistant_broker import AssistantBroker, starter_prompts_for_thread
 from lumen_mcp import MCPController
 
 
@@ -331,6 +331,151 @@ for line in sys.stdin:
                 t_final['mode'] = 'full_access'
                 broker.on_lock()
                 self.assertEqual(t_final['mode'], 'safe')
+            finally:
+                broker.shutdown()
+                desk.mcp.shutdown()
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
+
+    def test_context_starters_ask_question_and_outcomes_broker(self):
+        # 1. Pure deterministic context-aware starter prompts
+        s_default = starter_prompts_for_thread({'attachments': [], 'attached_folders': []}, home_dir=self.home)
+        self.assertEqual(s_default[0], 'Summarize my open Editor notes')
+
+        s_err = starter_prompts_for_thread(
+            {'attachments': [{'kind': 'terminal_error', 'title': 'Selected Error', 'text': 'Segfault'}], 'attached_folders': []},
+            home_dir=self.home,
+        )
+        self.assertIn('root cause', s_err[0])
+
+        s_ocr = starter_prompts_for_thread(
+            {'attachments': [{'kind': 'ocr', 'title': 'Screen Inspect OCR', 'text': 'Invoice 42'}], 'attached_folders': []},
+            home_dir=self.home,
+        )
+        self.assertIn('screen capture', s_ocr[0])
+
+        proj = self.home / 'Work/lumenstep'
+        proj.mkdir(parents=True, exist_ok=True)
+        s_proj = starter_prompts_for_thread({'attachments': [], 'attached_folders': [str(proj)]}, home_dir=self.home)
+        self.assertTrue(all('lumenstep' in p for p in s_proj))
+
+        s_watch = starter_prompts_for_thread(
+            {'attachments': [], 'attached_folders': []},
+            ['org.lumenstep.tv', 'LumenFiles'],
+            home_dir=self.home,
+        )
+        self.assertTrue(any('Watch' in p for p in s_watch))
+        self.assertTrue(any('Files' in p for p in s_watch))
+
+        # 2. Live broker `ask_question` pause/answer & verified `outcomes` deduplication + missing-file revalidation
+        orig_env = os.environ.copy()
+        os.environ['HOME'] = str(self.home)
+        os.environ['LUMEN_RUN'] = str(self.runtime)
+        os.environ['XDG_RUNTIME_DIR'] = str(self.runtime)
+        os.environ['LUMEN_ASSISTANT_TEST'] = '1'
+        try:
+            class DummyDesktop:
+                def __init__(self):
+                    self.opened = []
+
+                def open(self, app_name, args=None):
+                    self.opened.append((app_name, list(args or ())))
+
+            desk = DummyDesktop()
+            desk.mcp = MCPController(
+                desk,
+                runtime_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-mcp.json',
+                home_dir=self.home,
+                personal=True,
+            )
+            broker = AssistantBroker(
+                desk,
+                runtime_dir=self.runtime,
+                out_dir=self.runtime,
+                pref_path=self.home / '.config/lumenstep-assistant.json',
+                threads_path=self.home / '.local/share/lumenstep/assistant/threads.json',
+                home_dir=self.home,
+                personal=True,
+            )
+            desk.assistant = broker
+            try:
+                tid = broker.threads[0]['id']
+                broker._dispatch_ui_op({'op': 'attach_folder', 'thread_id': tid, 'path': str(proj)})
+                out_md = proj / 'Summary.md'
+
+                (self.runtime / 'lumen-assistant-test.json').write_text(
+                    json.dumps(
+                        {
+                            'mcp_calls': [
+                                {
+                                    'name': 'ask_question',
+                                    'arguments': {
+                                        'question': 'Which output format should I generate?',
+                                        'options': ['(Recommended) Markdown Summary', 'Plain Text Checklist'],
+                                    },
+                                },
+                                {
+                                    'name': 'files_write_text',
+                                    'arguments': {'path': str(out_md), 'content': '# Summary\nDone.\n'},
+                                },
+                                {
+                                    'name': 'files_write_text',
+                                    'arguments': {'path': str(out_md), 'content': '# Summary\nUpdated.\n'},
+                                },
+                            ],
+                            'reply': 'Wrote Summary.md.',
+                            'append_tool_output': True,
+                        }
+                    ),
+                    encoding='utf-8',
+                )
+                broker.send_prompt(tid, 'Write a project summary')
+
+                # Wait for ask_question inline pause
+                deadline = time.monotonic() + 6.0
+                pending_q = None
+                while time.monotonic() < deadline:
+                    t = broker._find_thread_locked(tid)
+                    if t and isinstance(t.get('pending_question'), dict):
+                        pending_q = t['pending_question']
+                        break
+                    time.sleep(0.04)
+                self.assertIsNotNone(pending_q, 'Expected ask_question to pause turn with pending_question')
+                self.assertIn('Needs answer', broker._find_thread_locked(tid)['status'])
+
+                # Answer with custom composer text, then approve Tier-3 write for thread
+                self.assertTrue(
+                    broker.resolve_question(tid, pending_q['id'], custom_text='Concise bullet points')
+                )
+                while time.monotonic() < deadline:
+                    t = broker._find_thread_locked(tid)
+                    if t and isinstance(t.get('pending_approval'), dict):
+                        broker.resolve_approval(tid, t['pending_approval']['id'], 'allow_thread')
+                    if t and not t.get('running'):
+                        break
+                    time.sleep(0.04)
+
+                t_done = broker._find_thread_locked(tid)
+                self.assertFalse(t_done['running'])
+                last_msg = t_done['messages'][-1]
+                self.assertIn('Concise bullet points', last_msg['text'])
+
+                # Two writes to Summary.md deduplicate to 2 distinct chips (Reveal + Open in Editor), not 4
+                outcomes = last_msg.get('outcomes', [])
+                self.assertEqual([o['action'] for o in outcomes], ['reveal_file', 'open_editor'])
+
+                # Activating open_editor while file exists opens Editor
+                act_ok = broker.activate_outcome(tid, outcomes[1])
+                self.assertTrue(act_ok['ok'])
+                self.assertEqual(desk.opened[-1], ('Editor', [str(out_md)]))
+
+                # Deleting the file causes revalidation to decline cleanly and explain inline
+                out_md.unlink()
+                act_missing = broker.activate_outcome(tid, outcomes[1])
+                self.assertFalse(act_missing['ok'])
+                self.assertIn('Summary.md', broker._find_thread_locked(tid)['status'])
             finally:
                 broker.shutdown()
                 desk.mcp.shutdown()
@@ -656,6 +801,128 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path) -> None:
         harness.pump(0.45)
         handed_off = assistant_ui_ctx()
         assert 'Draft release summary for 0.10' in handed_off.get('composer_text', ''), f'Expected Super+/ handoff in composer, got {handed_off}'
+
+        # ----------------------------------------------------------------
+        # 6. Context-Aware Starters, `ask_question` Choice Card & Outcome Chips
+        # ----------------------------------------------------------------
+        proj_dir = Path.home() / 'LumenStep/TidewatchRepo'
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        desktop.assistant.show(
+            attachment={
+                'kind': 'terminal_error',
+                'title': 'Selected Error',
+                'text': 'AppController.m:42: error: undefined symbol LMChartDraw',
+            },
+            new_thread=True,
+        )
+        harness.wait(
+            lambda: any('root cause' in s for s in assistant_ui_ctx().get('starter_prompts', [])),
+            timeout=6,
+        )
+        harness.pump(0.35)
+        save_shot('assistant-context-starters-light')
+        if shell_ui == 'gtk':
+            desktop.settings.appearance.set_mode('dark')
+            harness.pump(0.4)
+            save_shot('assistant-context-starters-dark')
+            desktop.settings.appearance.set_mode('light')
+            harness.pump(0.3)
+
+        # Clicking starter 0 pre-fills the composer without auto-sending
+        assistant_ui_perform('click_starter', {'index': 0})
+        harness.wait(lambda: 'root cause' in assistant_ui_ctx().get('composer_text', ''), timeout=5)
+        assert assistant_ui_ctx().get('message_count') == 0, 'Clicking a starter must pre-fill composer without auto-sending'
+
+        # Attach project folder on a clean thread -> starters adapt to the folder name (`TidewatchRepo`)
+        assistant_ui_perform('new_thread', {})
+        harness.wait(lambda: assistant_ui_ctx().get('message_count') == 0 and not assistant_ui_ctx().get('composer_text'), timeout=5)
+        assistant_ui_perform('attach_folder', {'path': str(proj_dir)})
+        harness.wait(
+            lambda: any('TidewatchRepo' in s for s in assistant_ui_ctx().get('starter_prompts', [])),
+            timeout=6,
+        )
+
+        # Run a turn that invokes `ask_question` and then stages a new Editor draft (`editor_new_note_draft`)
+        (run_dir / 'lumen-assistant-test.json').write_text(
+            json.dumps(
+                {
+                    'mcp_calls': [
+                        {
+                            'name': 'ask_question',
+                            'arguments': {
+                                'question': 'How should I organize the Tidewatch architecture notes?',
+                                'options': [
+                                    '(Recommended) Component & Signal Map',
+                                    'Release Readiness Checklist',
+                                    'Minimal API Summary',
+                                ],
+                            },
+                        },
+                        {
+                            'name': 'editor_new_note_draft',
+                            'arguments': {
+                                'title': 'Tidewatch Architecture',
+                                'content': '## Component & Signal Map\n- Chart view\n- Sample feed\n',
+                            },
+                        },
+                    ],
+                    'reply': 'Created the **Tidewatch Architecture** draft in Editor using your chosen structure.',
+                }
+            ),
+            encoding='utf-8',
+        )
+        assistant_ui_perform('click_starter', {'index': 0})
+        harness.wait(lambda: 'TidewatchRepo' in assistant_ui_ctx().get('composer_text', ''), timeout=5)
+        assistant_ui_perform('send', {})
+
+        # Verify inline Clarification Needed card & composer Stop -> Answer transition
+        harness.wait(lambda: assistant_ui_ctx().get('has_pending_question') is True, timeout=8)
+        harness.pump(0.35)
+        q_ctx = assistant_ui_ctx()
+        assert 'Tidewatch architecture' in q_ctx.get('pending_question_text', ''), f'Missing question text: {q_ctx}'
+        assert len(q_ctx.get('pending_question_options', [])) == 3, f'Expected 3 options: {q_ctx}'
+        assert q_ctx.get('send_button_label') == 'Stop', f'Expected Stop while composer empty, got {q_ctx}'
+
+        # Typing in composer switches Stop -> Answer; clearing switches back to Stop
+        assistant_ui_perform('set_composer', {'text': 'Include performance budgets too'})
+        harness.wait(lambda: assistant_ui_ctx().get('send_button_label') == 'Answer', timeout=5)
+        save_shot('assistant-ask-question-light')
+        if shell_ui == 'gtk':
+            desktop.settings.appearance.set_mode('dark')
+            harness.pump(0.4)
+            save_shot('assistant-ask-question-dark')
+            desktop.settings.appearance.set_mode('light')
+            harness.pump(0.3)
+
+        assistant_ui_perform('set_composer', {'text': ''})
+        harness.wait(lambda: assistant_ui_ctx().get('send_button_label') == 'Stop', timeout=5)
+
+        # Click option 0 (`(Recommended) Component & Signal Map`) to resolve question and finish turn
+        assistant_ui_perform('answer_question_option', {'index': 0})
+        harness.wait(
+            lambda: not assistant_ui_ctx().get('running', True)
+            and assistant_ui_ctx().get('has_pending_question') is False
+            and len(assistant_ui_ctx().get('last_outcome_labels', [])) >= 1,
+            timeout=8,
+        )
+        harness.pump(0.4)
+        out_ctx = assistant_ui_ctx()
+        assert any('Editor' in lbl for lbl in out_ctx.get('last_outcome_labels', [])), (
+            f'Expected verified Editor outcome chip on completed turn, got {out_ctx}'
+        )
+        save_shot('assistant-outcome-chips-light')
+        if shell_ui == 'gtk':
+            desktop.settings.appearance.set_mode('dark')
+            harness.pump(0.4)
+            save_shot('assistant-outcome-chips-dark')
+            desktop.settings.appearance.set_mode('light')
+            harness.pump(0.3)
+
+        # Click the 1-click outcome chip -> focuses LumenEditor!
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenAssistant'], check=False)
+        harness.wait(lambda: selected('LumenAssistant'), timeout=5)
+        assistant_ui_perform('click_outcome', {'index': 0})
+        harness.wait(lambda: selected('LumenEditor'), timeout=6)
 
     finally:
         desktop.assistant.shutdown()

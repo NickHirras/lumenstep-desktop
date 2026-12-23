@@ -335,10 +335,33 @@ static NSString *displayFolderLabel(NSString *path) {
 @end
 
 // Drawn card descriptor inside the conversation feed
+@interface AssistantPayloadButton : LMBarButton {
+@public
+    NSDictionary *payload;
+}
+@end
+@implementation AssistantPayloadButton
+- (void)dealloc {
+    [payload release];
+    [super dealloc];
+}
+@end
+
+static LMIcon assistantOutcomeIcon(NSString *name) {
+    if ([name isEqualToString:@"document"]) return LMIconDocument;
+    if ([name isEqualToString:@"folder"]) return LMIconFolder;
+    if ([name isEqualToString:@"image"]) return LMIconImage;
+    if ([name isEqualToString:@"video"]) return LMIconVideo;
+    if ([name isEqualToString:@"sliders"]) return LMIconSliders;
+    if ([name isEqualToString:@"list"]) return LMIconList;
+    return LMIconForward;
+}
+
 @interface AssistantFeedCard : NSObject {
 @public
     BOOL isUser;
     BOOL isApproval;
+    BOOL isQuestion;
     BOOL isOnboarding;
     BOOL selectableBody;
     NSRect frame;
@@ -810,7 +833,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
         for (AssistantFeedCard *c in cards) {
             if (!NSPointInRect(p, NSInsetRect(c->frame, -4.0, -4.0))) continue;
-            if (!c->isApproval && !c->isOnboarding && [c->body length]) {
+            if (!c->isApproval && !c->isQuestion && !c->isOnboarding && [c->body length]) {
                 contextMessageText = (c->selectableBody && c->transcriptRange.length > 0)
                     ? [[self plainTextForTranscriptRange:c->transcriptRange] copy]
                     : [c->body copy];
@@ -956,17 +979,17 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     if ([emptyHeading length]) {
         NSRect b = [self bounds];
-        CGFloat padX = MAX(24.0, floor((NSWidth(b) - 520.0) * 0.5));
-        CGFloat w = MAX(200.0, NSWidth(b) - 2.0 * padX);
+        CGFloat laneW = MIN(680.0, MAX(220.0, NSWidth(b) - 36.0));
+        CGFloat padX = floor((NSWidth(b) - laneW) * 0.5);
         NSDictionary *hAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeHeadingSize, YES), NSFontAttributeName,
             LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
         NSDictionary *sAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
             LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
-        [emptyHeading drawInRect:NSMakeRect(padX, 28.0, w, 30.0) withAttributes:hAttrs];
+        [emptyHeading drawInRect:NSMakeRect(padX, 28.0, laneW, 30.0) withAttributes:hAttrs];
         if ([emptySubtitle length]) {
-            [emptySubtitle drawInRect:NSMakeRect(padX, 60.0, w, 48.0) withAttributes:sAttrs];
+            [emptySubtitle drawInRect:NSMakeRect(padX, 60.0, laneW, 48.0) withAttributes:sAttrs];
         }
     }
 
@@ -997,7 +1020,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                       withAttributes:bAttrs];
             }
             [self drawStyledCardBody:c palette:p];
-        } else if (c->isApproval || c->isOnboarding) {
+        } else if (c->isApproval || c->isQuestion || c->isOnboarding) {
             NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:c->frame xRadius:10.0 yRadius:10.0];
             [LMRawColor(p.surfaceAltBg) setFill];
             [box fill];
@@ -1095,6 +1118,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSMutableArray *folderButtons;
     NSMutableArray *attachmentButtons;
     NSMutableArray *feedButtons;
+    NSMutableArray *starterButtons;
+    NSMutableArray *questionButtons;
+    NSMutableArray *outcomeButtons;
+    LMBarButton *questionSkipBtn;
     NSArray *providerIDs;
     NSArray *modelIDs;
     NSArray *effortIDs;
@@ -1160,6 +1187,15 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             return YES;
         }
         NSDictionary *t = [ctrl currentThread];
+        NSDictionary *pendingQ = dictSub(t, @"pending_question");
+        if (pendingQ) {
+            [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+                @"answer_question", @"op",
+                dictStr(t, @"id"), @"thread_id",
+                dictStr(pendingQ, @"id"), @"question_id",
+                [NSNumber numberWithBool:YES], @"cancel", nil]];
+            return YES;
+        }
         if (dictBool(t, @"running")) {
             [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
                 @"stop", @"op", dictStr(t, @"id"), @"thread_id", nil]];
@@ -1229,6 +1265,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         folderButtons = [NSMutableArray new];
         attachmentButtons = [NSMutableArray new];
         feedButtons = [NSMutableArray new];
+        starterButtons = [NSMutableArray new];
+        questionButtons = [NSMutableArray new];
+        outcomeButtons = [NSMutableArray new];
         stickToBottom = YES;
 
         NSUInteger mask = NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask;
@@ -1385,6 +1424,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [folderButtons release];
     [attachmentButtons release];
     [feedButtons release];
+    [starterButtons release];
+    [questionButtons release];
+    [outcomeButtons release];
     [providerIDs release];
     [modelIDs release];
     [effortIDs release];
@@ -1498,8 +1540,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSArray *threads = dictArr([AssistantBrokerClient shared]->state, @"threads");
     for (NSDictionary *t in threads) {
         if (dictInt(t, @"numeric_id") == key) {
-            NSDictionary *pending = dictSub(t, @"pending_approval");
-            if (pending) return @"Needs approval";
+            if (dictSub(t, @"pending_approval")) return @"Needs approval";
+            if (dictSub(t, @"pending_question")) return @"Needs answer";
             if (dictBool(t, @"running")) {
                 NSString *st = dictStr(t, @"status");
                 return [st length] ? st : @"Working…";
@@ -1664,9 +1706,41 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [self updateSendButtonForThread:t];
 }
 
+- (BOOL)canSubmitCustomQuestionAnswer:(NSDictionary *)t {
+    if (!t || !dictBool(t, @"running")) return NO;
+    NSDictionary *pendingQ = dictSub(t, @"pending_question");
+    if (!pendingQ || !dictBool(pendingQ, @"allow_custom")) return NO;
+    NSString *trimmed = [[composerText string] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [trimmed length] > 0;
+}
+
+- (void)submitCustomQuestionAnswerForThread:(NSDictionary *)t {
+    NSDictionary *pendingQ = dictSub(t, @"pending_question");
+    if (!t || !pendingQ) return;
+    NSString *trimmed = [[composerText string] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![trimmed length]) return;
+    syncingUI = YES;
+    [composerText setString:@""];
+    syncingUI = NO;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"answer_question", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        dictStr(pendingQ, @"id"), @"question_id",
+        trimmed, @"custom_text", nil]];
+    [self updateSendButtonForThread:t];
+}
+
 - (void)composerDidRequestSend {
     NSDictionary *t = [self currentThread];
-    if (!t || dictBool(t, @"running")) return;
+    if (!t) return;
+    if (dictBool(t, @"running")) {
+        if ([self canSubmitCustomQuestionAnswer:t]) {
+            [self submitCustomQuestionAnswerForThread:t];
+        }
+        return;
+    }
     [self sendOrStop:nil];
 }
 
@@ -1676,6 +1750,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     if (!t) return;
     NSString *tid = dictStr(t, @"id");
     if (dictBool(t, @"running")) {
+        if ([self canSubmitCustomQuestionAnswer:t]) {
+            [self submitCustomQuestionAnswerForThread:t];
+            return;
+        }
         [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
             @"stop", @"op", tid, @"thread_id", nil]];
         return;
@@ -1705,6 +1783,33 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         dictStr(t, @"id"), @"thread_id",
         dictStr(pending, @"id"), @"approval_id",
         decision, @"decision", nil]];
+}
+
+- (void)questionOptionClicked:(AssistantPayloadButton *)sender {
+    NSDictionary *t = [self currentThread];
+    NSDictionary *pendingQ = dictSub(t, @"pending_question");
+    if (!t || !pendingQ || !sender) return;
+    BOOL isCancel = dictBool(sender->payload, @"cancel");
+    NSMutableDictionary *op = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"answer_question", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        dictStr(pendingQ, @"id"), @"question_id",
+        [NSNumber numberWithBool:isCancel], @"cancel", nil];
+    if (!isCancel) {
+        [op setObject:[NSNumber numberWithInteger:dictInt(sender->payload, @"option_index")]
+               forKey:@"option_index"];
+    }
+    [[AssistantBrokerClient shared] sendOp:op];
+}
+
+- (void)outcomeChipClicked:(AssistantPayloadButton *)sender {
+    NSDictionary *t = [self currentThread];
+    if (!t || !sender || !sender->payload) return;
+    [sender pulseSymbol];
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"open_outcome", @"op",
+        dictStr(t, @"id"), @"thread_id",
+        sender->payload, @"outcome", nil]];
 }
 
 - (void)signInProviderClicked:(LMBarButton *)sender {
@@ -1891,13 +1996,31 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 - (void)updateSendButtonForThread:(NSDictionary *)t {
     LMPalette p = LMPaletteCurrent();
     BOOL running = dictBool(t, @"running");
+    NSDictionary *pendingQ = dictSub(t, @"pending_question");
+    NSString *wantPlaceholder = (running && pendingQ && dictBool(pendingQ, @"allow_custom"))
+        ? @"Select an option above, or type a custom answer… (Ctrl+Enter to answer)"
+        : @"Ask your agent or invoke Desktop MCP tools… (Ctrl+Enter to send)";
+    if (![wantPlaceholder isEqualToString:(composerText->placeholder ?: @"")]) {
+        [composerText->placeholder release];
+        composerText->placeholder = [wantPlaceholder copy];
+        [composerText setNeedsDisplay:YES];
+    }
     if (running) {
-        [sendStopBtn setPrimary:NO];
-        [sendStopBtn setDestructive:YES];
-        [sendStopBtn setOutlined:YES];
-        [sendStopBtn setIcon:LMIconStop];
-        [sendStopBtn configure:@"Stop generation" label:@"Stop" selected:NO palette:p];
-        [sendStopBtn setEnabled:YES];
+        if ([self canSubmitCustomQuestionAnswer:t]) {
+            [sendStopBtn setDestructive:NO];
+            [sendStopBtn setOutlined:NO];
+            [sendStopBtn setPrimary:YES];
+            [sendStopBtn setIcon:-1];
+            [sendStopBtn configure:@"Submit custom answer" label:@"Answer" selected:NO palette:p];
+            [sendStopBtn setEnabled:YES];
+        } else {
+            [sendStopBtn setPrimary:NO];
+            [sendStopBtn setDestructive:YES];
+            [sendStopBtn setOutlined:YES];
+            [sendStopBtn setIcon:LMIconStop];
+            [sendStopBtn configure:@"Stop generation" label:@"Stop" selected:NO palette:p];
+            [sendStopBtn setEnabled:YES];
+        }
     } else {
         NSString *txt = [[composerText string] stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -1917,6 +2040,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSString *curThreadID = dictStr(t, @"id");
     for (NSButton *b in feedButtons) [b removeFromSuperview];
     [feedButtons removeAllObjects];
+    [starterButtons removeAllObjects];
+    [questionButtons removeAllObjects];
+    [outcomeButtons removeAllObjects];
+    questionSkipBtn = nil;
     [feedDoc->cards removeAllObjects];
     [feedDoc->emptyHeading release]; feedDoc->emptyHeading = nil;
     [feedDoc->emptySubtitle release]; feedDoc->emptySubtitle = nil;
@@ -1933,8 +2060,31 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     BOOL isTestEnv = (getenv("LUMEN_ASSISTANT_TEST") != NULL);
 
     if (![messages count]) {
-        feedDoc->emptyHeading = [@"Work across LumenStep with your subscription agent" copy];
-        feedDoc->emptySubtitle = [@"Your agent runs locally via its official CLI login and uses Desktop MCP to read or draft across Editor, Files, Calendar, Contacts, Mail, and Screen Inspect." copy];
+        NSArray *atts = dictArr(t, @"attachments");
+        NSArray *folders = dictArr(t, @"attached_folders");
+        if ([atts count] > 0) {
+            NSDictionary *firstAtt = [atts objectAtIndex:0];
+            NSString *attKind = dictStr(firstAtt, @"kind");
+            NSString *attTitle = dictStr(firstAtt, @"title");
+            if ([attKind isEqualToString:@"terminal_error"]) {
+                feedDoc->emptyHeading = [@"Explain or fix the attached error" copy];
+                feedDoc->emptySubtitle = [@"Pick a starter below to pre-fill the composer, or describe what happened before the error." copy];
+            } else if ([attKind isEqualToString:@"ocr"]) {
+                feedDoc->emptyHeading = [@"Inspect screen capture with your agent" copy];
+                feedDoc->emptySubtitle = [@"The extracted screen text stays local on this device until you click Send." copy];
+            } else {
+                NSString *lbl = [attTitle length] ? attTitle : @"your selection";
+                feedDoc->emptyHeading = [[NSString stringWithFormat:@"Ask about %@", lbl] copy];
+                feedDoc->emptySubtitle = [@"Your selection is attached locally in the composer. Pick a starter or write your own instruction." copy];
+            }
+        } else if ([folders count] > 0) {
+            NSString *fLabel = displayFolderLabel([[folders objectAtIndex:0] description]);
+            feedDoc->emptyHeading = [[NSString stringWithFormat:@"Work in %@ with your subscription agent", fLabel] copy];
+            feedDoc->emptySubtitle = [@"Your agent can read files in this attached folder and stage edits or drafts across LumenStep." copy];
+        } else {
+            feedDoc->emptyHeading = [@"Work across LumenStep with your subscription agent" copy];
+            feedDoc->emptySubtitle = [@"Your agent runs locally via its official CLI login and uses Desktop MCP to read or draft across Editor, Files, Calendar, Contacts, Mail, and Screen Inspect." copy];
+        }
         y = 116.0;
 
         BOOL notInst = !dictBool(prov, @"installed") || [authState isEqualToString:@"not_installed"] || [authState isEqualToString:@"missing"];
@@ -1986,11 +2136,16 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             y += cardH + 16.0;
         }
 
-        NSArray *starters = [NSArray arrayWithObjects:
-            @"Summarize my open Editor notes",
-            @"Check today's Calendar and unread Mail",
-            @"Inspect open windows and tile Editor beside Assistant", nil];
-        for (NSString *sp in starters) {
+        NSArray *starters = dictArr(t, @"starters");
+        if (![starters count]) {
+            starters = [NSArray arrayWithObjects:
+                @"Summarize my open Editor notes",
+                @"Check today's Calendar and unread Mail",
+                @"Inspect open windows and tile Editor beside Assistant", nil];
+        }
+        for (id rawSp in starters) {
+            NSString *sp = [rawSp isKindOfClass:[NSString class]] ? (NSString *)rawSp : [rawSp description];
+            if (![sp length]) continue;
             LMBarButton *sb = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
             [sb setOutlined:YES];
             [sb setTonal:YES];
@@ -2001,6 +2156,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             [sb setFrame:NSMakeRect(laneX, y, sw, 32.0)];
             [feedDoc addSubview:sb];
             [feedButtons addObject:sb];
+            [starterButtons addObject:sb];
             y += 38.0;
         }
     } else {
@@ -2082,7 +2238,38 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                     [feedDoc addSubview:copyBtn];
                     [feedButtons addObject:copyBtn];
                 }
-                y += MAX(30.0, innerH) + 16.0;
+                y += MAX(30.0, innerH);
+
+                NSArray *outcomes = dictArr(m, @"outcomes");
+                if ([outcomes count] > 0) {
+                    y += 8.0;
+                    CGFloat ox = laneX;
+                    CGFloat rowH = 32.0;
+                    for (NSDictionary *oc in outcomes) {
+                        NSString *oLabel = dictStr(oc, @"label");
+                        if (![oLabel length]) continue;
+                        AssistantPayloadButton *ob = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+                        ob->payload = [oc retain];
+                        [ob setIcon:assistantOutcomeIcon(dictStr(oc, @"icon"))];
+                        [ob setTonal:YES];
+                        [ob setOutlined:YES];
+                        [ob setTarget:self];
+                        [ob setAction:@selector(outcomeChipClicked:)];
+                        [ob configure:oLabel label:oLabel selected:NO palette:p];
+                        CGFloat ow = MIN(laneW, MAX(108.0, [ob fittingSize].width + 4.0));
+                        if (ox > laneX && (ox + ow > laneX + laneW)) {
+                            ox = laneX;
+                            y += rowH + 8.0;
+                        }
+                        [ob setFrame:NSMakeRect(ox, y, ow, rowH)];
+                        [feedDoc addSubview:ob];
+                        [feedButtons addObject:ob];
+                        [outcomeButtons addObject:ob];
+                        ox += ow + 8.0;
+                    }
+                    y += rowH;
+                }
+                y += 16.0;
             }
         }
     }
@@ -2129,9 +2316,68 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         y += cardH + 16.0;
     }
 
+    // Inline Clarifying Question Card (`ask_question` MCP tool)
+    NSDictionary *pendingQ = dictSub(t, @"pending_question");
+    if (pendingQ) {
+        NSString *qText = dictStr(pendingQ, @"question");
+        NSArray *qOpts = dictArr(pendingQ, @"options");
+        AssistantFeedCard *qc = [[AssistantFeedCard new] autorelease];
+        qc->isQuestion = YES;
+        qc->selectableBody = ([qText length] > 0);
+        qc->title = [@"Clarification Needed" copy];
+        qc->body = [qText copy];
+        NSSize qSz = [qc layoutBody:qText width:(laneW - 28.0) markdown:NO caption:NO];
+        CGFloat qTextH = [qText length] ? MAX(22.0, qSz.height + 4.0) : 22.0;
+        NSUInteger optCount = [qOpts count];
+        CGFloat optsBlockH = (CGFloat)optCount * 38.0 + 38.0;
+        CGFloat cardH = 44.0 + qTextH + 10.0 + optsBlockH + 10.0;
+        qc->frame = NSMakeRect(laneX, y, laneW, cardH);
+        qc->bodyRect = NSMakeRect(laneX + 14.0, y + 36.0, laneW - 28.0, qTextH);
+        [feedDoc->cards addObject:qc];
+
+        CGFloat oy = y + 36.0 + qTextH + 10.0;
+        CGFloat innerW = MAX(140.0, laneW - 28.0);
+        for (NSUInteger oi = 0; oi < optCount; oi++) {
+            NSString *optLbl = [[qOpts objectAtIndex:oi] description];
+            BOOL isRec = [optLbl hasPrefix:@"(Recommended)"];
+            AssistantPayloadButton *qb = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+            qb->payload = [[NSDictionary dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithUnsignedInteger:oi], @"option_index",
+                [NSNumber numberWithBool:NO], @"cancel", nil] retain];
+            [qb setPrimary:isRec];
+            if (!isRec) {
+                [qb setTonal:YES];
+                [qb setOutlined:YES];
+            }
+            [qb setTarget:self];
+            [qb setAction:@selector(questionOptionClicked:)];
+            [qb configure:optLbl label:optLbl selected:NO palette:p];
+            CGFloat bw = MIN(innerW, MAX(180.0, [qb fittingSize].width + 12.0));
+            [qb setFrame:NSMakeRect(laneX + 14.0, oy, bw, 32.0)];
+            [feedDoc addSubview:qb];
+            [feedButtons addObject:qb];
+            [questionButtons addObject:qb];
+            oy += 38.0;
+        }
+
+        AssistantPayloadButton *skipBtn = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+        skipBtn->payload = [[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"cancel"] retain];
+        [skipBtn setOutlined:YES];
+        [skipBtn setTarget:self];
+        [skipBtn setAction:@selector(questionOptionClicked:)];
+        [skipBtn configure:@"Skip question" label:@"Skip" selected:NO palette:p];
+        CGFloat sw = MAX(80.0, [skipBtn fittingSize].width);
+        [skipBtn setFrame:NSMakeRect(laneX + 14.0, oy, sw, 32.0)];
+        [feedDoc addSubview:skipBtn];
+        [feedButtons addObject:skipBtn];
+        questionSkipBtn = skipBtn;
+
+        y += cardH + 16.0;
+    }
+
     // Live working indicator
     BOOL running = dictBool(t, @"running");
-    if (running && !pending) {
+    if (running && !pending && !pendingQ) {
         NSString *st = dictStr(t, @"status");
         if (![st length]) st = @"Working…";
         [loadingIndicator setLabel:st];
@@ -2179,7 +2425,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         NSInteger num = dictInt(t, @"numeric_id");
         NSString *baseTitle = dictStr(t, @"title");
         if (![baseTitle length]) baseTitle = @"New Thread";
-        NSString *prefix = dictSub(t, @"pending_approval") ? @"! " : (dictBool(t, @"running") ? @"● " : @"");
+        BOOL needsAttention = (dictSub(t, @"pending_approval") != nil) || (dictSub(t, @"pending_question") != nil);
+        NSString *prefix = needsAttention ? @"! " : (dictBool(t, @"running") ? @"● " : @"");
         [ids addObject:[NSNumber numberWithInteger:num]];
         [titles addObject:[prefix stringByAppendingString:baseTitle]];
     }
@@ -2610,6 +2857,16 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             if (![[c->modelChoice itemAtIndex:mi] isEnabled]) disabledHeaders++;
         }
     }
+    NSDictionary *pendingQ = dictSub(t, @"pending_question");
+    NSMutableArray *outcomeLabels = [NSMutableArray array];
+    NSArray *msgs = dictArr(t, @"messages");
+    if ([msgs count] > 0) {
+        NSDictionary *lastM = [msgs lastObject];
+        for (NSDictionary *oc in dictArr(lastM, @"outcomes")) {
+            NSString *ol = dictStr(oc, @"label");
+            if ([ol length]) [outcomeLabels addObject:ol];
+        }
+    }
     return [NSDictionary dictionaryWithObjectsAndKeys:
         @"LumenAssistant", @"app",
         [NSNumber numberWithUnsignedInteger:[controllers count]], @"window_count",
@@ -2621,9 +2878,16 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         dictStr(t, @"model_label"), @"model_label",
         dictStr(t, @"effort"), @"effort",
         dictStr(t, @"mode"), @"mode",
+        dictStr(t, @"status"), @"status_text",
         [NSNumber numberWithBool:dictBool(t, @"running")], @"running",
-        [NSNumber numberWithUnsignedInteger:[dictArr(t, @"messages") count]], @"message_count",
+        [NSNumber numberWithUnsignedInteger:[msgs count]], @"message_count",
         [NSNumber numberWithBool:(dictSub(t, @"pending_approval") != nil)], @"has_pending_approval",
+        [NSNumber numberWithBool:(pendingQ != nil)], @"has_pending_question",
+        dictStr(pendingQ, @"question"), @"pending_question_text",
+        dictArr(pendingQ, @"options"), @"pending_question_options",
+        dictArr(t, @"starters"), @"starter_prompts",
+        outcomeLabels, @"last_outcome_labels",
+        (c && c->sendStopBtn ? ([c->sendStopBtn title] ?: @"") : @""), @"send_button_label",
         (c && c->composerText ? ([c->composerText string] ?: @"") : @""), @"composer_text",
         (c && c->feedDoc && c->feedDoc->selection ? c->feedDoc->selection : @""), @"selected_text",
         (c && c->feedDoc && c->feedDoc->fullTranscript ? c->feedDoc->fullTranscript : @""), @"transcript_text",
@@ -2698,6 +2962,46 @@ static NSButton *findConfirmButtonInView(NSView *v) {
     if ([action isEqualToString:@"send"]) {
         [c sendOrStop:nil];
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"new_thread"]) {
+        [c newTab:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"attach_folder"]) {
+        NSString *p = dictStr(args, @"path");
+        BOOL ok = [p length] ? [c acceptDroppedFolders:[NSArray arrayWithObject:p]] : NO;
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"click_starter"]) {
+        NSInteger idx = dictInt(args, @"index");
+        if (idx >= 0 && (NSUInteger)idx < [c->starterButtons count]) {
+            [[c->starterButtons objectAtIndex:(NSUInteger)idx] performClick:nil];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"answer_question_option"]) {
+        NSInteger idx = dictInt(args, @"index");
+        if (idx >= 0 && (NSUInteger)idx < [c->questionButtons count]) {
+            [[c->questionButtons objectAtIndex:(NSUInteger)idx] performClick:nil];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"skip_question"]) {
+        if (c->questionSkipBtn) {
+            [c->questionSkipBtn performClick:nil];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"click_outcome"]) {
+        NSInteger idx = dictInt(args, @"index");
+        if (idx >= 0 && (NSUInteger)idx < [c->outcomeButtons count]) {
+            [[c->outcomeButtons objectAtIndex:(NSUInteger)idx] performClick:nil];
+            return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+        }
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
     }
     if ([action isEqualToString:@"open_beside"]) {
         [c openBeside:nil];
