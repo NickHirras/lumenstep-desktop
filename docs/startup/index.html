@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Startup and shutdown — LumenStep</title>
+<meta name="description" content="See the LumenStep boot menu, disk unlock prompt, sign-in screen and shutdown on Debian 13. Learn what changes when you install the full desktop.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="../tour.css">
+</head>
+<body>
+<nav><strong><a href="../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../apps/">Apps</a><a href="../#install">Install</a></nav>
+<main>
+<header>
+<h1>Startup and shutdown</h1>
+<p>Follow the Dusk landscape from the boot menu to your desktop and back. Select any screenshot for a full-size view.</p>
+</header>
+
+<fieldset class="tour">
+<legend>Stages of a LumenStep session</legend>
+<input id="boot" name="view" type="radio" checked aria-describedby="boot-tip">
+<label for="boot">GRUB</label>
+<figure>
+<a class="shot" href="../screenshots/tour/boot-grub.webp"><img src="../screenshots/tour/boot-grub.webp" width="1280" height="800" alt="GRUB with Debian GNU/Linux selected above Advanced options and UEFI Firmware Settings"></a>
+<figcaption id="boot-tip">Use the arrow keys to choose a GRUB entry and <kbd>Enter</kbd> to start it. Your boot order and countdown stay the same. A hidden menu stays hidden.</figcaption>
+</figure>
+<input id="startup" name="view" type="radio" aria-describedby="startup-tip">
+<label for="startup">Startup</label>
+<figure>
+<a class="shot" href="../screenshots/tour/boot-start.webp"><img src="../screenshots/tour/boot-start.webp" width="1280" height="800" alt="A four-point star above LumenStep and the Starting up message"></a>
+<figcaption id="startup-tip">The star slowly brightens and dims as Debian starts. Press <kbd>Esc</kbd> to see startup messages and press it again to return to the Plymouth splash.</figcaption>
+</figure>
+<input id="unlock" name="view" type="radio" aria-describedby="unlock-tip">
+<label for="unlock">Unlock</label>
+<figure>
+<a class="shot" href="../screenshots/tour/boot-caps.webp"><img src="../screenshots/tour/boot-caps.webp" width="1280" height="800" alt="Unlock system disk prompt with six masked characters and a Caps Lock warning"></a>
+<figcaption id="unlock-tip">If your disk needs a passphrase, the star holds still while you type. Dots hide the characters and a warning appears when Caps Lock is on.</figcaption>
+</figure>
+<input id="login" name="view" type="radio" aria-describedby="login-tip">
+<label for="login">Sign in</label>
+<figure>
+<a class="shot" href="../screenshots/login.png"><img src="../screenshots/login.png" width="1280" height="720" alt="Lumen Greeter with the LumenStep session selected and Restart and Shut Down below the sign-in card"></a>
+<figcaption id="login-tip">At Lumen Greeter, choose your account and session. Check the keyboard layout before you sign in. If you already use another login manager, you may see its screen here.</figcaption>
+</figure>
+<input id="desktop" name="view" type="radio" aria-describedby="desktop-tip">
+<label for="desktop">Desktop</label>
+<figure>
+<a class="shot" href="../screenshots/desktop.png"><img src="../screenshots/desktop.png" width="1600" height="1000" alt="Files open on the Dusk desktop with the system menu star at the top left"></a>
+<figcaption id="desktop-tip">Open the star menu in the top left. <b>Log Out</b> returns you to sign-in. You can also choose <b>Restart</b> or <b>Shut Down</b> directly from this menu.</figcaption>
+</figure>
+<input id="restart" name="view" type="radio" aria-describedby="restart-tip">
+<label for="restart">Restart</label>
+<figure>
+<a class="shot" href="../screenshots/tour/boot-restart.webp"><img src="../screenshots/tour/boot-restart.webp" width="1280" height="800" alt="LumenStep star with the Restarting message over a darkened Dusk landscape"></a>
+<figcaption id="restart-tip">You can restart from the desktop or Lumen Greeter. Once you confirm, Plymouth shows “Restarting…” before the next boot.</figcaption>
+</figure>
+<input id="shutdown" name="view" type="radio" aria-describedby="shutdown-tip">
+<label for="shutdown">Shut down</label>
+<figure>
+<a class="shot" href="../screenshots/tour/boot-shutdown.webp"><img src="../screenshots/tour/boot-shutdown.webp" width="1280" height="800" alt="LumenStep star with the Shutting down message above the lake"></a>
+<figcaption id="shutdown-tip">After you confirm <b>Shut Down</b>, the sky darkens again while Debian stops services and powers off.</figcaption>
+</figure>
+</fieldset>
+
+<section>
+<div><h2>What changes when you install?</h2>
+<p>The boot theme applies to the whole computer, even if you use several desktops. The minimal session and windowed demo leave your boot settings alone.</p></div>
+<div><p>Starting with 0.11, the full desktop requires <code>lumenstep-boot</code>. APT includes it on new installs and upgrades even if you skip recommended packages.</p>
+<p>The package keeps any GRUB theme you’ve chosen, selects LumenStep in Plymouth and rebuilds the startup files (initramfs). Let APT finish before restarting.</p>
+<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/login/README.md#startup-and-shutdown">Boot settings and recovery ↗</a></div>
+</section>
+</main>
+<footer><a href="../#install">Install on Debian 13</a><a href="../apps/">Explore the apps</a></footer>
+</body>
+</html>

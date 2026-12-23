@@ -25,7 +25,8 @@
 <code id="install-command">curl -fsSL https://lumenstep.org/install.sh | bash</code>
 <button hidden type="button" id="copy" aria-label="Copy install command"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="3" width="13" height="13" rx="2"/><path d="M5 8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2"/></svg><span aria-live="polite">Copy</span></button>
 </div>
-<p>For amd64<!--arm64-->, including minimal Debian with curl and sudo. Review the packages before confirming. Reboot and choose <strong>LumenStep</strong> at sign-in.</p>
+<p>For amd64<!--arm64-->, including minimal Debian with curl and sudo. Review the packages before confirming.</p>
+<p>From 0.11, the full desktop includes a <a href="startup/">system-wide boot theme</a>. Wait for APT to finish. Restart and choose <strong>LumenStep</strong> at sign-in.</p>
 <a href="/install.sh">Review installer</a> · <a href="https://github.com/NickHirras/lumenstep-desktop/releases/latest">Release notes and downloads</a>
 </div>
 <script>
@@ -123,10 +124,11 @@ copyButton.addEventListener('click', async () => {
 <a href="https://github.com/NickHirras/lumenstep-desktop#system-settings-and-panel">Explore appearance options →</a></div>
 <img loading="lazy" src="screenshots/settings-dark.png" alt="Dark LumenStep System Settings with a coral accent and tinted surfaces">
 </section>
-<section>
-<div><h2>A calm sign-in and responsive shell.</h2><p>Every built-in app shares the unified 48-unit header, tactile spring motion, and an expressive Dock. Click the panel Date &amp; Clock for a browsable month grid and your upcoming agenda.</p>
-<a href="apps/">Explore the desktop →</a></div>
-<img loading="lazy" src="screenshots/login.png" alt="LumenStep Greeter sign-in card with frosted status bar and power controls">
+<section id="startup">
+<div><h2>From startup to shutdown.</h2>
+<p>The Dusk landscape appears in the GRUB boot menu and on the Plymouth splash screen. The sky brightens at sign-in and darkens again when you shut down.</p>
+<a href="startup/">Take the startup tour →</a></div>
+<a class="shot" href="startup/"><img loading="lazy" src="screenshots/tour/boot-start.webp" width="1280" height="800" alt="The LumenStep star and Starting up message over the mountains and lake at dusk"></a>
 </section>
 <p>In an installed session, connect Google in System Settings → Online Accounts to browse mail, calendars and contacts in their own windows, or add IMAP, CalDAV and CardDAV services. Turn on Drive for each account you want in Files. <a href="privacy/">How LumenStep uses Google data</a></p>
 </main>
