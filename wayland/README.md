@@ -19,12 +19,13 @@ For simultaneous users, give each session its own pasteboard service and user en
 - **`wayland/src/`:** Owned Wayland server and Cairo SHM surface sources (`WaylandServer*.[hm]`, `WaylandCairoShmSurface.[hm]`) implementing native window lifecycle, independent keyboard focus, XKB key & Caps Lock (`XKB_MOD_NAME_CAPS`) mapping, key repeat, `xdg-decoration` SSD/CSD negotiation, `xdg-activation-v1`, Open Beside (`lumen-beside`), KDE AppMenu export, `wlr-layer-shell-unstable-v1` integration with integer buffer scaling for `LumenShell` and `LumenGreeter`, and `wl_seat` v8 normalized wheel/touchpad scroll events with closed-form Android/Chromium spline coasting, flywheel boosting, output-refresh pacing and Reduce Motion support.
 - **`WaylandDrag.inc`, `DesktopLayers.inc`, `Activation.inc`, `Beside.inc`:** Modular Wayland protocol extensions included by `WaylandServer.m`.
 - **`clip.patch`:** Minimal Cairo `CairoGState.m` clip adjustment applied during the backend build.
+- **`LumenGlyphs.m`, `glyphs.patch`:** Color emoji and characters above U+FFFF for every native text view. GNUstep passes the backend one 16-bit character per glyph and shows `?` for the rest. The backend instead finds each grapheme cluster with libunistring, shapes it with HarfBuzz and gives it one glyph, so skin tones, joined emoji, flags and keycaps stay whole. Other text keeps GNUstep's glyph generator. Color glyphs have no vector outline, so bezier paths leave a gap for them.
 - **`WaylandPasteboard.m`:** Pasteboard bridge compiled into LumenStep's private `gpbs` process for UTF-8 text clipboard sync via `wlr-data-control-unstable-v1`.
 
 ## Testing
 
 ```sh
-./lumen wayland-test    # Replays scroll/touchpad/flick frames and launches Gallery under Weston
+./lumen wayland-test    # Replays scroll/touchpad/flick frames, checks emoji and launches Gallery under Weston
 ./lumen drag-test       # Exercises native Wayland drag-and-drop between GNUstep and GTK
 ```
 

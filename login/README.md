@@ -168,7 +168,7 @@ With APT’s default settings the [recommendations](recommends) also cover the f
 | Printing and discovery | CUPS, IPP over USB, the CUPS bindings and polkit helper behind **System Settings → Printers**, a **PDF** printer that saves to `~/PDF`, Debian’s printer drivers for older models, Avahi and mDNS |
 | Storage | UDisks, udiskie, GVfs backends and FUSE |
 | Laptop power | UPower and power profiles (`power-profiles-daemon` or `tuned-ppd`), with an alternative for existing TLP setups |
-| Appearance and media | Debian desktop artwork, Noto fonts, color emoji, GStreamer base, good, bad and ugly plug-ins, PulseAudio output and libav |
+| Appearance and media | Debian desktop artwork, Noto fonts, GStreamer base, good, bad and ugly plug-ins, PulseAudio output and libav |
 
 Use `apt -s install` with the file list below to inspect the plan. Add `--no-install-recommends` to skip optional packages. Installing daemons can enable machine-wide services. With the recommended packages, udiskie handles removable storage and GVfs provides access to mounted shares. The full desktop recommends Lumen Greeter when no display manager is installed. Installing the greeter package explicitly changes the greetd service command via a systemd drop-in. Leave this package out to retain your current greetd configuration. The SDDM theme remains optional. The minimal session leaves login setup to you.
 
@@ -223,7 +223,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-google` | Optional standalone Google SDK client for developers |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
 | `lumenstep-shell` | Panel, application menus, dock, [Lumen console](../docs/console.md) (`lumen`), Assistant (`Super+A`), Desktop Widgets & Create My Widget (`Super+W`), Desktop MCP (`lumen-mcp`), Actions (`Super+/`), Voice Dictation, wallpaper, decorations, screenshot/screencast applet and sample data |
-| `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
+| `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, color emoji, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Standalone first-party `LumenFiles`, `LumenCalendar`, `LumenContacts` and `LumenMail` (connected accounts and local stores/mboxes) |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
 | `lumenstep-tv` | Watch IPTV player, XMLTV program guide and live MPEG-TS recorder |

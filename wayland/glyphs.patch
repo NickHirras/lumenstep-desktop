@@ -1,0 +1,70 @@
+--- a/Source/cairo/CairoFontInfo.m
++++ b/Source/cairo/CairoFontInfo.m
+@@ -31,6 +31,7 @@
+ #include <AppKit/NSBezierPath.h>
+ #include "cairo/CairoFontInfo.h"
+ #include "cairo/CairoFontEnumerator.h"
++#include "cairo/LumenGlyphs.h"
+ 
+ #include <math.h>
+ #include <cairo-ft.h>
+@@ -307,6 +308,9 @@
+ {
+   cairo_text_extents_t ctext;
+ 
++  if (LumenIsClusterGlyph(glyph))
++    return NSMakeSize(LumenClusterAdvance(glyph, matrix[0]), 0);
++
+   if (_cachedSizes)
+     {
+       int entry = glyph % _cacheSize;
+@@ -339,6 +343,10 @@
+ {
+   cairo_text_extents_t ctext;
+ 
++  if (LumenIsClusterGlyph(glyph))
++    return NSMakeRect(0, descender, LumenClusterAdvance(glyph, matrix[0]),
++                      ascender - descender);
++
+   if (_cairo_extents_for_NSGlyph(_scaled, glyph, &ctext))
+     {
+       return NSMakeRect(ctext.x_bearing, ctext.y_bearing,
+@@ -392,7 +400,8 @@
+ 
+   for (i = 0; i < length; i++)
+     {
+-      ustr[i] = glyphs[i];
++      // Color glyphs have no outline.
++      ustr[i] = LumenIsClusterGlyph(glyphs[i]) ? ' ' : glyphs[i];
+     }
+   ustr[length] = 0;
+ 
+@@ -533,6 +542,9 @@
+   int i;
+   unsigned int size = 3*length+1;
+ 
++  if (LumenDrawClusters(self, glyphs, length, ct))
++    return;
++
+   for (i = 0; i < length; i++)
+     {
+       ustr[i] = glyphs[i];
+--- a/Source/cairo/GNUmakefile
++++ b/Source/cairo/GNUmakefile
+@@ -31,6 +31,7 @@
+ # The Objective-C source files to be compiled
+ cairo_OBJC_FILES = CairoSurface.m \
+   CairoFontInfo.m \
++  LumenGlyphs.m \
+   CairoGState.m \
+   CairoContext.m \
+   CairoFontEnumerator.m \
+@@ -65,6 +66,8 @@
+ 
+ cairo_OBJC_FILES += 
+ 
++LumenGlyphs.m_FILE_FLAGS = -std=gnu11
++
+ -include GNUmakefile.preamble
+ 
+ include $(GNUSTEP_MAKEFILES)/subproject.make

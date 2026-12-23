@@ -3,7 +3,8 @@ FROM localhost/lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
       curl ca-certificates patch xz-utils wayland-protocols \
-      libcairo2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev weston && \
+      libcairo2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev \
+      libharfbuzz-dev libunistring-dev fonts-noto-color-emoji weston && \
     rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /tmp/gnustep-back-0.32.0 && cd /tmp && \
     pool=https://deb.debian.org/debian/pool/main/g/gnustep-back && \
@@ -25,9 +26,10 @@ COPY kit/LumenTokens.h kit/LumenFling.h /tmp/gnustep-back-0.32.0/Headers/wayland
 COPY wayland/WaylandSeat.h wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandDrag.inc \
      wayland/DesktopLayers.inc wayland/TextInput.inc wayland/Activation.inc wayland/Beside.inc \
      /tmp/gnustep-back-0.32.0/Source/wayland/
-COPY wayland/clip.patch /tmp/
+COPY wayland/clip.patch wayland/glyphs.patch /tmp/
 RUN cd /tmp/gnustep-back-0.32.0 && \
     patch -p1 </tmp/clip.patch && \
+    patch -p1 </tmp/glyphs.patch && \
     wayland-scanner client-header /tmp/appmenu.xml Source/wayland/appmenu-client.h && \
     wayland-scanner private-code /tmp/appmenu.xml Source/wayland/appmenu-code.c && \
     wayland-scanner client-header /tmp/beside.xml Source/wayland/beside-client.h && \
@@ -47,7 +49,7 @@ RUN cd /tmp/gnustep-back-0.32.0 && \
     wayland-scanner client-header /tmp/wlr-data-control-unstable-v1.xml Tools/control-client.h && \
     wayland-scanner private-code /tmp/wlr-data-control-unstable-v1.xml Tools/control-code.c && \
     export GNUSTEP_MAKEFILES=$(gnustep-config --variable=GNUSTEP_MAKEFILES) && \
-    ./configure --enable-server=wayland --enable-graphics=cairo --with-name=wayland && \
+    LIBS='-lharfbuzz -lunistring' ./configure --enable-server=wayland --enable-graphics=cairo --with-name=wayland && \
     make -j6 && make install
 COPY wayland/WaylandSeat.h wayland/WaylandFileList.h wayland/WaylandRead.h wayland/WaylandPasteboard.m /tmp/gnustep-back-0.32.0/Tools/
 RUN cd /tmp/gnustep-back-0.32.0/Tools && \

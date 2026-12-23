@@ -2017,6 +2017,27 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         harness.pump(0.3)
         assistant_ui_perform('select_feed_range', {'location': 0, 'length': 0})
 
+        # Emoji in prose and code keep their characters. The backend draws them
+        # (wayland/glyphs-test.m), so the feed must not strip or replace any.
+        post = ('LumenStep Wave 5 is out 🚀\n\n🎙️ Push-to-talk voice prompts\n📎 Type @ to hand over files\n'
+                '📋 Super+V clipboard\n📖 Super+/ offline word lookup\n🛠️ JSON → real .gorm UI files')
+        (run_dir / 'lumen-assistant-test.json').write_text(json.dumps({
+            'reply': f'**Single post** 👍🏽 👩‍💻 🇯🇵 1️⃣ ✅ ✓ ©\n\n```\n{post}\n```',
+        }), encoding='utf-8')
+        assistant_ui_perform('set_composer', {'text': 'Write a launch post 🎉'})
+        harness.pump(0.15)
+        assistant_ui_perform('send', {})
+        harness.wait(lambda: post in assistant_ui_ctx().get('transcript_text', ''), timeout=8)
+        harness.wait(lambda: desktop.assistant.active_turn_count() == 0, timeout=8)
+        both_shots('assistant-emoji')
+        # The feed counts UTF-16 units.
+        units = lambda text: len(text.encode('utf-16-le')) // 2
+        transcript = assistant_ui_ctx()['transcript_text']
+        copied = assistant_ui_perform('select_feed_range', {
+            'location': units(transcript[:transcript.index(post)]), 'length': units(post)})
+        assert copied.get('selected_text') == post, f'Emoji changed in the selection: {copied}'
+        assistant_ui_perform('select_feed_range', {'location': 0, 'length': 0})
+
         # ----------------------------------------------------------------
         # 4. Full Access ("YOLO") LMReview Danger Sheet & 1-Click Lock
         # ----------------------------------------------------------------

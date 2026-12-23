@@ -16,6 +16,7 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
     /tmp/test-pasteboard
     gcc $(gnustep-config --objc-flags) -std=gnu11 /tests/scroll-live.m -o /tmp/scroll-live $(gnustep-config --gui-libs)
     gcc $(gnustep-config --objc-flags) -std=gnu11 /tests/clip-test.m -o /tmp/clip-test $(gnustep-config --gui-libs)
+    gcc $(gnustep-config --objc-flags) -std=gnu11 /tests/glyphs-test.m -o /tmp/glyphs-test $(gnustep-config --gui-libs)
 )
 weston --backend=x11 --renderer=pixman --width=1440 --height=960 \
     --socket="$WAYLAND_DISPLAY" --idle-time=0 --no-config >/out/weston.log 2>&1 &
@@ -27,6 +28,7 @@ for i in {1..100}; do
     sleep .05
 done
 env -u DISPLAY /tmp/clip-test -GSBackend libgnustep-wayland -GSSuppressAppIcon YES
+env -u DISPLAY /tmp/glyphs-test /out/glyphs.png -GSBackend libgnustep-wayland -GSSuppressAppIcon YES
 # A real wheel through Weston: one event per notch, counted once, whatever the
 # compositor's axis calibration. Weston omits axis_source and sends discrete steps.
 env -u DISPLAY WAYLAND_DEBUG=client /tmp/scroll-live -GSBackend libgnustep-wayland -GSSuppressAppIcon YES \
