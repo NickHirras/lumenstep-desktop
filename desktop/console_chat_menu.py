@@ -34,6 +34,8 @@ class ChatMenu:
             items.append(('parent', 'Return to original conversation'))
         if any(m.get('tools') for m in s['messages']):
             items.append(('tools', 'Collapse tool details' if chat.expanded else 'Expand tool details'))
+        if not s['running'] and not s['problem']:
+            items.append(('file', 'Remove attachment' if chat.attachment else 'Attach a document or screenshot'))
         items.append(('open', 'Open in Assistant'))
         self._pick(chat, 'Chat actions', 'actions', items)
 
@@ -95,7 +97,7 @@ class ChatMenu:
         elif key == 'question':
             self._question(chat)
         elif key in ('branches', 'parent'):
-            if view.line:
+            if view.line or chat.attachment:
                 raise ValueError('Finish or clear this draft before switching conversations.')
             if key == 'parent':
                 self._switch(view, chat.state['parent'])
@@ -105,6 +107,8 @@ class ChatMenu:
                            [(p['id'], p['label']) for p in data['points']])
         elif key == 'tools':
             chat.control('\x14')
+        elif key == 'file':
+            view.file_prompt()
         elif key == 'open':
             chat.open()
 

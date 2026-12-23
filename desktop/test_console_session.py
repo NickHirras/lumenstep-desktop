@@ -471,6 +471,75 @@ def main():
     expect('Open result')
     shot('outcome')
     type_in('', 'Escape', 'Escape')
+    # Console preferences, file review, conversation library and concurrent turns.
+    type_in('/preferences', 'Return')
+    expect('Preferences')
+    type_in('', 'Return', 'Down', 'Return')
+    type_in('s')
+    type_in('', 'F6')
+    expect('Ocean')
+    shot('preferences')
+    type_in('', 'Escape')
+    type_in('/clear', 'Return')
+    shot('ocean')
+    fixture = runtime / 'lumen-assistant-test.json'
+    fixture.write_text(json.dumps({'reply': 'The trail opens on Saturday.', 'hold_ms': 15000}))
+    type_in('', 'F4')
+    expect('Start a conversation')
+    first = call('assistant', 'list')['threads'][0]['id']
+    type_in('Summarize the field report')
+    report = Path.home() / 'Field Report.md'
+    report.write_text('Trail update\nThe east trail opens on Saturday.\n')
+    # Drag a single local URI from an independent GTK surface onto the
+    # active Terminal pane. Only the path should enter the prompt.
+    with subprocess.Popen(['python3', '/desktop/drag-peer.py', report.as_uri()]) as source:
+        try:
+            time.sleep(.8)
+            with subprocess.Popen(['python3', '/desktop/pointer.py'], stdin=subprocess.PIPE, text=True) as pointer:
+                for point in ('110 325', '111 325', 'down', '130 325', '160 325', '485 470', '500 470', 'up'):
+                    print(point, file=pointer.stdin, flush=True)
+                    time.sleep(.16)
+                time.sleep(.5)
+                shot('dropped')
+        finally:
+            source.terminate()
+    expect('Attach a document')
+    shot('attach')
+    type_in('', 'Return')
+    expect('Summarize the field report')
+    type_in('', 'Return')
+    expect('The east trail opens')
+    shot('file-review')
+    assert not call('assistant', 'read', first)['messages']
+    type_in('y')
+    wait_for(lambda: call('assistant', 'read', first)['running'])
+    type_in('', 'Escape')
+    type_in('/chats', 'Return')
+    expect('Conversations')
+    type_in('f')
+    type_in('r')
+    ctrl('u')
+    type_in('Trail opening', 'Return')
+    assert call('chats', 'Trail opening')['threads'][0]['favorite']
+    shot('chats')
+    type_in('n')
+    fixture.write_text(json.dumps({'reply': 'Two short walks are available.', 'hold_ms': 5500}))
+    type_in('Plan a morning walk', 'Return')
+    type_in('y')
+    expect('Leave running')
+    shot('streaming')
+    type_in('', 'Escape')
+    type_in('', 'Tab')
+    expect('2 running')
+    assert call('agents')['counts']['Running'] == 2
+    shot('agents-live')
+    expect('1 running')
+    expect('0 running')
+    type_in('/')
+    type_in('field report', 'Return')
+    expect('Trail opening')
+    shot('chat-search')
+    type_in('', 'Escape', 'Escape')
     type_in('/quit', 'Return')
     shot('exit')
     wait_for(lambda: Path('/tmp/console-exited').exists())

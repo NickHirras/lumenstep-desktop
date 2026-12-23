@@ -234,7 +234,7 @@ class Planning(unittest.TestCase):
         text = '```lumen\n/theme light\n/dev upgrade-local\n```'
         state = dict(name='Test', mode='safe', running=False, messages=[
             dict(role='assistant', text=text, chars=len(text))])
-        self.view.chat = Mock(review=None, state=state)
+        self.view.chat = Mock(review=None, state=state, path_draft=None, attachment=None)
         self.view.key('\x19')
         self.view.key('\n')
         self.view.key('y')

@@ -123,6 +123,47 @@ class ConsoleChatTests(unittest.TestCase):
         view.draw()
         return view
 
+    def test_drop_preserves_draft_and_rechecks_before_dispatch(self):
+        view = self.conversation()
+        view.set_line('Explain this document')
+        view.pos = 3
+        file = self.home/'Field report.md'
+        file.write_text('Trail update')
+
+        def drop():
+            view.screen.get_wch.side_effect = iter(f"[200~'{file}'\x1b[201~")
+            self.assertTrue(view.read_paste())
+
+        with patch('console_attachments.review') as read:
+            drop()
+            self.assertEqual(view.line, str(file))
+            view.key('\x1b')
+            self.assertEqual((view.line, view.pos), ('Explain this document', 3))
+            read.assert_not_called()
+        drop()
+        view.key('\n')
+        self.assertEqual(view.chat.attachment['text'], 'Trail update')
+        with self.assertRaises(ValueError):
+            drop()
+        view.key('\n')
+        view.draw()
+        self.assertIn(('text', '│ Trail update'), list(view.chat.rows()))
+        file.write_text('Changed')
+        with self.assertRaises(ValueError):
+            view.key('y')
+        self.assertEqual(view.line, 'Explain this document')
+        self.submit.assert_not_called()
+        view.key('\x16')
+        self.assertIsNone(view.chat.attachment)
+        view.key('\x16')
+        view.set_line(str(file))
+        view.key('\n')
+        view.key('\n')
+        view.key('y')
+        self.assertIn('Changed', self.submit.call_args.args[3].prompt)
+        self.assertIsNone(view.chat.attachment)
+        self.assertFalse(view.line or view.history)
+
     def question(self, custom=True):
         import threading
         b = self.broker

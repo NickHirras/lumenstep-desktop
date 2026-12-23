@@ -40,6 +40,8 @@ HELP = {
     'events': ('[TOPIC]', 'Stream changed snapshots, one per line in JSON mode'),
     'assistant': ('[list|search TEXT|read ID|open ID]', 'Find or resume an Assistant conversation'),
     'chat': ('[new|ID]', 'Chat in a shared Assistant thread'),
+    'chats': ('[SEARCH]', 'Search and organize conversations'),
+    'agents': ('[SEARCH]', 'Monitor background conversations'),
     'ask': ('QUESTION', 'Prepare an unsent draft in Assistant'),
     'explain': ('TOPIC', 'Explain a diagnostic result on this device'),
     'doctor': ('[TOPIC]', 'Check the session, hardware and services'),
@@ -47,13 +49,14 @@ HELP = {
     'packages': ('[FILTER]', 'Inspect installed LumenStep packages'),
     'logs': ('[list|NAME] [--lines N] [--find TEXT]', 'Inspect the latest session logs'),
     'recover': ('[report]', 'Inspect the session or prepare a shareable report'),
-    'dev': ('[list|TASK]', 'Run developer tools from a trusted checkout'),
+    'dev': ('[list|TASK]', 'Run tools from a trusted checkout'),
     'workflow': ('[list|show NAME|rename NAME NEW|insert NAME INDEX ACTION…|delete NAME INDEX|move NAME FROM TO|remove NAME] [--dry-run]', 'Manage recorded workflows'),
     'trigger': ('TOPIC NAME [--dry-run]', 'Review and arm a workflow until Esc or Ctrl+C'),
     'run': ('[NAME [--dry-run]]', 'Run a saved workflow'),
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
 INTERACTIVE = {
+    'preferences': ('', 'Choose colors, shortcuts and a model'),
     'session': ('[NAME|list|off|forget NAME]', 'Start or resume a named session'),
     'resume': ('', 'Return to the most recently saved session'),
     'pin': ('[/COMMAND|list|remove N]', 'Pin a command or workflow in this session'),
@@ -306,6 +309,8 @@ def piped_text():
 
 def execute(argv, *, interactive=False):
     verb, *args = argv
+    if verb in ('chats', 'agents'):
+        return rpc(['_chat', 'library', verb, ' '.join(args)])
     if verb == 'recipe':
         import console_recipes as recipes
         if args and args[0] not in CHOICES[verb]:

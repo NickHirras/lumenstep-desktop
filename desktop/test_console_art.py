@@ -34,6 +34,19 @@ class ArtTests(unittest.TestCase):
             p.adapt('dark', 'invalid')
             self.assertTrue(p.light)
 
+    def test_stream_highlight_is_bounded_and_respects_motion(self):
+        def frame(tick, enabled=True, theme='ocean'):
+            cells = {}
+            Palette(theme).stream(lambda y, x, ch, style: cells.update({(y, x): (ch, style)}),
+                                  24, tick, enabled)
+            self.assertTrue(all(y == 1 and 1 < x < 23 for y, x in cells))
+            return cells
+        self.assertNotEqual(frame(.5), frame(1))
+        self.assertEqual(frame(.5, False), frame(1, False))
+        self.assertEqual(frame(.5, theme='mono'), frame(1, theme='mono'))
+        with patch.dict(os.environ, LUMEN_REDUCED_MOTION='YES'):
+            self.assertEqual(frame(.5), frame(1))
+
     def test_compact_and_full_sunrise_stay_within_the_banner(self):
         p = Palette()
         for w, top, bottom in ((58, 4, 8), (80, 4, 8), (WIDE_COLUMNS, 3, 10)):

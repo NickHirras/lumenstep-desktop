@@ -454,6 +454,7 @@ static BOOL lt_is_word_codepoint(uint32_t cp) {
 - (id)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
+        [self registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
         fontSize = LTBaseSize();
         padX = 12.0;
         padY = 10.0;
@@ -848,6 +849,34 @@ static BOOL persistentSessions;
     [self _dismissSelection];
     [session sendUnichar:'v' modifiers:VTERM_MOD_CTRL];
     [self setNeedsDisplay:YES];
+}
+
+// A drop carries a single local path through the same PTY paste boundary.
+// Never open the file here or synthesize a Return in the destination pane.
+- (NSString *)droppedPath:(id<NSDraggingInfo>)sender {
+    if ([sessionHost length] || ![session isRunning] || pendingPaste ||
+        [LMReview activeIn:[self window]] || [self isHiddenOrHasHiddenAncestor]) return nil;
+    id paths = [[sender draggingPasteboard] propertyListForType:NSFilenamesPboardType];
+    if (![paths isKindOfClass:[NSArray class]] || [paths count] != 1) return nil;
+    id path = [paths objectAtIndex:0];
+    if (![path isKindOfClass:[NSString class]] || ![path hasPrefix:@"/"] ||
+        [path rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound ||
+        [path rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location != NSNotFound) return nil;
+    return [NSString stringWithFormat:@"'%@'", [path stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return [self droppedPath:sender] ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSString *text = [self droppedPath:sender];
+    if (!text || ![[self window] makeFirstResponder:self]) return NO;
+    pasteRevision = inputRevision;
+    pasteProcess = [session childPid];
+    pasteGroup = panePid ? [LTSession foregroundGroupForShell:panePid] : 0;
+    [self deliverPaste:text];
+    return YES;
 }
 
 - (void)paste:(id)sender {

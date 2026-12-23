@@ -23,6 +23,7 @@ FRAME_MS = 33
 # Indexed inks leave the terminal's default background and ANSI palette intact.
 # Sample the xterm cube around the hue circle in 15° steps. Its darker
 # greens are sparse. Repeat those stops to keep text legible on light surfaces.
+HUES = {'ocean': 12, 'violet': 18, 'amber': 2}
 SPECTRUM = (210, 209, 215, 221, 228, 191, 155, 119, 120, 84, 85, 86,
             123, 81, 75, 69, 105, 141, 135, 171, 213, 206, 205, 204)
 LIGHT = (124, 88, 94, 94, 58, 58, 58, 22, 22, 22, 23, 23,
@@ -114,13 +115,14 @@ def glow(age, fraction):
 
 
 class Palette:
-    def __init__(self):
+    def __init__(self, theme='system'):
+        self.variant = theme
         self.styles = dict(text=0, muted=curses.A_DIM, accent=curses.A_BOLD,
                            title=curses.A_BOLD, error=curses.A_BOLD, chosen=curses.A_REVERSE,
                            good=curses.A_BOLD, warning=curses.A_BOLD, rule=curses.A_DIM)
         self.pairs = {}
         self.rich = False
-        if 'NO_COLOR' in os.environ or not curses.has_colors():
+        if theme == 'mono' or 'NO_COLOR' in os.environ or not curses.has_colors():
             return
         try:
             curses.use_default_colors()
@@ -142,7 +144,7 @@ class Palette:
         native = (os.getenv('TERM_PROGRAM') == 'LumenStepTerminal'
                   or os.getenv('TMUX', '').split(',')[0].endswith('/lumenstep-terminal'))
         light = bg in ('7', '15', '231') if bg.isdecimal() else scheme == 'light' and not native
-        hue = _hue(accent)
+        hue = HUES.get(self.variant, _hue(accent))
         if getattr(self, 'theme', None) == (light, hue):
             return
         self.theme = light, hue
@@ -177,7 +179,19 @@ class Palette:
             return self.styles['chosen']
         if self.light:
             return self.pair(17, (153, 153, 117, 117)[shine])
+        if self.variant in ('violet', 'amber', 'ocean'):
+            base = {'violet': 54, 'amber': 94, 'ocean': 23}[self.variant]
+            return self.pair(231, base)
         return self.pair(231, (24, 24, 25, 25)[shine])
+
+    def stream(self, put, w, tick, moving):
+        """A fixed-width signal, advanced only by incoming turn refreshes."""
+        span = min(24, (w-5)//2)
+        head = int(tick * 4) % (span+5) if moving and self.rich and tick and not reduced_motion() else -1
+        for i in range(span):
+            distance = head-i
+            glyph = '╸━▓▒░'[distance] if 0 <= distance < 5 else '─'
+            put(1, 2+i, glyph, self.ink(i/(span-1), 3-distance if 0 <= distance < 3 else 0))
 
     def rail(self, put, y, w, age, reviewing=False):
         if reviewing:

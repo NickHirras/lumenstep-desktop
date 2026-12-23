@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Independent GTK Wayland client for the headless drag and drop test."""
 import gi
+import sys
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, Gdk, GtkLayerShell as Layer
@@ -20,6 +21,8 @@ cases = [
     (0, 'file://other.invalid/tmp/untrusted.deb\r\n'),
     (2, 'unknown')
 ]
+if len(sys.argv) == 2:
+    cases[0] = (0, sys.argv[1] + '\r\n')
 
 def send(widget, context, data, info, time, payload):
     data.set(data.get_target(), 8, payload.encode())

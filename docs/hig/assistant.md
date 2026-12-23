@@ -24,6 +24,12 @@ Keep conversation surfaces quiet and task-oriented ([Principle 5](README.md#1-pr
 
 ## Terminal conversations
 
+Keep conversation names, favorites and turn state with the Assistant broker. Search visible messages locally and return metadata. Hide the list while sharing. Track selection by conversation ID during a refresh. Show blocked and running turns above completed turns. Opening a second chat and closing the monitor must leave the first turn running.
+
+Treat file drops as paths until explicit selection. Preserve the message draft while choosing a file. Show the complete text that will accompany the message, identify text recognition and recheck the source before dispatch. Keep the source path, file data and access grants out of the request. A preferred model applies only to new conversations. An unavailable choice requires a new selection.
+
+**Acceptance.** Drop a screenshot, cancel, and check the draft. Replace a document after review and verify that the send fails. Run two turns, rename and favorite one, then follow it through reordering and completion. Stop one turn and verify that the other continues. Reopen a saved conversation after changing the preferred model.
+
 Insert suggestions and desktop summaries as editable text only on selection. Hide desktop suggestions and summaries while sharing. Keep tool status legible without color or motion. Show counts in place of raw tool arguments and output. Offer only results recorded by the broker and revalidate the selected result before opening it.
 
 Keep a question separate from an approval. Review an option, custom answer or explicit skip against the same pending question. A click selects a row. Escape leaves the question unanswered. A branch starts in Safe Mode with a fresh scratch folder and a visible, editable excerpt. Leave grants, actions, attachments and remote sessions behind.

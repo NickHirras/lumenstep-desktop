@@ -181,6 +181,8 @@ Run `./lumen apps-test` to launch the additional apps with XWayland disabled, ch
 
 ### Lumen console
 
+From an empty Lumen prompt, **F2** opens [conversations](docs/console.md#find-conversations-and-monitor-agents), **F3** shows running agents and **F4** starts a new chat. Drop a document or screenshot into an idle chat to [review its text](docs/console.md#attach-a-document-or-screenshot). Use **F6** or `/preferences` to change the console theme, shortcuts and model for new chats.
+
 Use `/chat new` and press **Tab** for suggested prompts. **Ctrl+K** opens [chat actions](docs/console.md#add-context-or-try-another-direction) for inserting desktop context, opening tool results or branching after a reply. Save a [reusable plan](docs/console.md#save-a-reusable-plan) with **s** while editing it.
 
 Type `lumen` in Terminal. Press **/** to browse commands or **@** to pick a live target. Open [live dashboards](docs/console.md#live-dashboards) with `/status`, `/windows`, `/audio`, `/network` or `/jobs`. Try “Why aren't my headphones working?” for a local diagnosis. Use **Ctrl+R** to search command history or `/session Studio` to opt into [saved sessions](docs/console.md#save-and-resume-a-session).

@@ -56,6 +56,8 @@ Hold a key to repeat it. Adjust the delay and rate in **System Settings → Inpu
 
 ## Find, copy and paste
 
+Drop a single local file into a local pane to paste its quoted path into the running program. Terminal does not append Return or read the file. In [Lumen chat](../docs/console.md#attach-a-document-or-screenshot), dropping a supported file opens the path prompt for local review. Remote panes reject file drops.
+
 **Ctrl+Shift+F** searches the focused pane. Return and Shift+Return step through matches. Clear the search or press Escape to return to the old scroll position. Search works within individual rows.
 
 Drag across a soft wrap and use Shift+arrows to adjust the moving edge. Shift+click keeps the original anchor. Copy preserves the range and pulses it once. Reduced motion shows a stationary check. A right-click offers commands for the selection. Middle-click never substitutes the clipboard for PRIMARY, which the native Wayland pasteboard does not yet provide.

@@ -11,6 +11,16 @@ In a 256-color terminal the sunrise, wordmark and prompt light up briefly on lau
 
 From a checkout, run `./lumen console`. Its local tools work on a TTY or in another desktop. Live commands need the corresponding LumenStep shell running on this Wayland display. Try `./lumen desktop` for a disposable preview, open Terminal inside it and run `lumen`.
 
+## Personalize Lumen
+
+Use `/preferences` or **F6** at an empty command prompt. Select a row with the arrows or a click. Press Return, choose a value, then press Return again. **s** saves your changes. Escape backs out. **r** restores the defaults for review.
+
+* **Theme** offers System, Ocean, Violet, Amber and Mono. System follows the desktop accent. Mono and `NO_COLOR` keep the console readable without color. The streaming indicator uses the active conversation’s refresh cycle and stops on review. Select Reduced under Motion to disable animation in Lumen. System Reduce Motion always takes precedence.
+* **New chats** lets you pick a signed-in agent, model and available effort. This affects new terminal conversations only. If the model becomes unavailable, choose another or return to Assistant default. Ctrl+G still changes the current conversation separately.
+* **Shortcuts** open views from an empty command prompt. The defaults are **F2** Conversations, **F3** Background agents, **F4** New chat, **F5** Status and **F6** Preferences. Remap or disable individual keys here. A shortcut cannot send a prompt or run an arbitrary command.
+
+Preferences are stored in `$XDG_CONFIG_HOME/lumenstep/console/preferences.json`, normally under `~/.config`. They contain model identifiers and console settings. Credentials stay with the provider.
+
 ## Live dashboards
 
 Type a command below without arguments. The view refreshes once a second while open. Press Escape to return to the prompt, Tab to browse available actions, or **/** to begin another command. A shell command such as `lumen windows --json` still returns a single snapshot. For a stream use `lumen watch windows`.
@@ -243,6 +253,16 @@ List devices with `/audio`, `/bluetooth` or `/network`, then press Tab to browse
 
 Use `/bluetooth connect @` for a paired device, `/network vpn connect @` for a saved VPN or `/network wifi off` for the radio. Use `disconnect` to end a connection. Check the target and any disruption warning before pressing **y**. A changed target requires a fresh review. In the CLI append `--dry-run` to preview these requests. Use `/bluetooth open` to pair devices or `/network open` to join a network and enter credentials in Settings.
 
+## Find conversations and monitor agents
+
+Open **F2** or `/chats` to browse shared Assistant conversations. Press **/** or **Ctrl+F**, enter words from the title or messages, then press Return. You can also start with `/chats field report`. Use ↑↓ or a click to select a conversation. Return opens it, **f** toggles a favorite, and **r** edits the title. Ctrl+U clears the title field. Return saves the edit. Escape cancels editing, clears a search or goes back. Favorites appear first.
+
+For parallel work, send a reviewed message and press Escape with the prompt empty. The turn continues in Live Activities. Press **F3** or open `/agents`, then **n** to start a separate Safe Mode chat. Send its message and press Escape to return to the monitor. Each conversation can have one active turn.
+
+The monitor shows the latest turn in each conversation. Questions and permission requests appear first, followed by running work and recent results. Select a turn and press Return to check the reply. **Ctrl+P** handles a pending question or permission request. **Ctrl+X** reviews stopping just that turn. Closing the monitor leaves the agents running. Tab switches between the monitor and the conversation list. Both views hide titles during screen sharing.
+
+From a shell, `lumen chats field report --json` and `lumen agents --json` return read-only snapshots. These include up to 40 rows of metadata. The search runs locally and returns matching conversations without message bodies. Your shell may save search terms in its history.
+
 ## Chat in Terminal
 
 Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conversation in an isolated scratch folder using your default Assistant provider. Use `/chat` for the active Assistant thread or `/chat ID` for one from `/assistant list`. Type `/chat ` with a trailing space to browse. New terminal conversations leave the focused thread in Assistant alone.
@@ -256,6 +276,15 @@ Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conv
 * Recent replies and tool status appear in place while a turn is running. Fenced code uses simple syntax coloring. Markdown tables turn into labeled records in narrow windows. Page Up pauses following. Return to the bottom to resume. Ctrl+R refreshes an idle conversation. The terminal shows up to 12 recent messages within a size limit. Ctrl+O opens the full thread in Assistant for earlier messages, permissions and access changes.
 * Ctrl+X offers to stop the current turn. Escape cancels a review, clears an unsent line or leaves an empty chat. Leaving keeps any running turn in Live Activities. Use Ctrl+D at an empty prompt to exit Lumen.
 * Terminal replies require Safe Mode. Finish any unsent native draft or attachments in Assistant first. If the thread, provider settings or folder grants change during review, check the updated conversation before sending again. Sent messages belong to the Assistant thread and its provider. Terminal chat keeps no separate message history.
+
+### Attach a document or screenshot
+
+Drop one local file into an idle Safe Mode chat, paste its path or use **Ctrl+V** to type a path. You can also use **Ctrl+K** → **Attach a document or screenshot**. Return reads the selected file locally. Escape goes back to your unsent message. The path stays out of the message.
+
+* Choose a UTF-8 document up to 8 KiB with a `.txt`, `.md`, `.markdown`, `.rst`, `.csv`, `.tsv`, `.json` or `.log` extension.
+* PNG and JPEG images can be up to 16 MiB and 24 megapixels. Lumen uses local optical character recognition (OCR) to extract up to 8 KiB of text. The provider receives the extracted text only. Review it for recognition errors and private information. This feature cannot describe visual details in an image.
+
+Add a message and press Return to review both the message and the attached text. Scroll with Page Up and Page Down. Press **y** to send, or Escape to edit. **Ctrl+V** removes a staged attachment. A changed file needs a fresh review. Hidden files, linked files and protected credentials are excluded. The attachment grants no folder access. Local conversation history records that text was attached. A branch copies only the visible messages.
 
 ### Add context or try another direction
 

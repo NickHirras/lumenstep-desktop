@@ -7,6 +7,7 @@ from console_art import reduced_motion
 from console_chat_menu import ChatMenu
 from console_cli import execute, rpc
 import console_context
+import console_attachments
 import console_tools
 from console_rich import markdown
 
@@ -16,15 +17,19 @@ def model_line(provider, model, effort):
 
 
 class Chat:
-    def __init__(self, target):
+    def __init__(self, target, preferred=()):
+        self.attachment = None
+        self.path_draft = None
         self.menu = ChatMenu()
         self.review = None
         self.expanded = False
         self.note = ''
-        self.load(target)
+        self.load(target, preferred)
 
-    def load(self, target=None):
+    def load(self, target=None, preferred=()):
         request = ['_chat', self.id if target is None else target]
+        if target == 'new':
+            request.extend(preferred)
         if self.expanded:
             request.insert(1, 'details')
         self.state = rpc(request)
@@ -58,7 +63,11 @@ class Chat:
     def confirm(self):
         _, request = self.review
         self.review = None
+        if request[1] == 'send' and self.attachment:
+            request = [*request, console_attachments.confirm(self.attachment, request[-1])]
         rpc(request)
+        if request[1] == 'send':
+            self.attachment = None
         return request[1] == 'send'
 
     def _pick(self):
@@ -148,6 +157,15 @@ class Chat:
         if action in ('menu', 'confirm-menu'):
             yield from self.menu.rows(self)
         elif action == 'send':
+            if item := self.attachment:
+                yield 'accent', f"{item['title']}   ·   {item['name']}   ·   {item['size']:,} bytes"
+                if item['kind'] == 'ocr':
+                    yield 'muted', 'Check for recognition errors. Only the text below will be attached.'
+                else:
+                    yield 'muted', 'Only the following text is attached. Check it before sending.'
+                for line in item['text'].split('\n'):
+                    yield 'text', '│ ' + line
+                yield 'muted', 'End of attachment'
             yield 'warning', 'Send to this conversation'
             for line in request[-1].split('\n'):
                 yield 'text', line
@@ -209,7 +227,7 @@ class Chat:
         for m in s['messages']:
             yield 'text', ''
             if m['role'] == 'user':
-                yield 'accent', 'You'
+                yield 'accent', 'You   ·   Attached text' if m.get('attached') else 'You'
                 for line in m['text'].splitlines():
                     yield 'text', line
                 continue
@@ -241,10 +259,20 @@ class Chat:
             yield 'good', icon + '  ' + status + (f'   ·   {chars:,} characters' if chars else '')
         elif s['problem']:
             yield 'warning', s['problem']
+        if self.path_draft is not None:
+            yield 'title', 'Attach a document or screenshot'
+            yield 'text', 'Type or drop one file path. Return reads the text locally.'
+            yield 'muted', 'UTF-8 text up to 8 KiB   ·   PNG or JPEG via text recognition'
+        elif self.attachment:
+            item = self.attachment
+            yield 'accent', f"+ {item['name']}   ·   {item['title']}   ·   {len(item['text']):,} characters"
+            yield 'muted', 'Return reviews the attached text with your message. Ctrl+V removes it.'
         if self.note:
             yield 'error', self.note
 
     def hint(self):
+        if self.path_draft is not None:
+            return ' Return  Read locally   Esc  Back to message'
         if self.review:
             action = self.review[1][1]
             if action == 'menu':
@@ -264,4 +292,4 @@ class Chat:
         tools += ' Ctrl+K  Results  ' if console_tools.actions(self.state) else ' Ctrl+K  Actions  '
         if self.state['running']:
             return tools + ' Ctrl+X  Stop   Ctrl+O  Assistant   Esc  Leave running'
-        return ' Return  Review  ' + tools + ' Ctrl+Y  Plan   Ctrl+G  Agent   Ctrl+O  Assistant   Ctrl+R  Refresh   Esc  Back'
+        return ' Return  Review  ' + tools + ' Ctrl+V  File   Ctrl+Y  Plan   Ctrl+G  Agent   Ctrl+O  Assistant   Ctrl+R  Refresh   Esc  Back'

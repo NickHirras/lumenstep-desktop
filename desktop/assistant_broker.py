@@ -757,7 +757,7 @@ class AssistantBroker:
             saved_active = str(data.get('active_thread_id') or '')
             self.active_thread_id = saved_active if any(t['id'] == saved_active for t in loaded) else loaded[0]['id']
 
-    def _save_threads_locked(self) -> None:
+    def _save_threads_locked(self) -> bool | None:
         if not self.personal:
             return
         serializable = []
@@ -776,7 +776,8 @@ class AssistantBroker:
         try:
             _atomic_write_private(self.threads_path, payload, 0o600)
         except OSError:
-            pass
+            return False
+        return True
 
     def _find_thread_locked(self, thread_id: str) -> dict | None:
         for t in self.threads:
@@ -820,12 +821,21 @@ class AssistantBroker:
         scope['revision'] = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
         return scope
 
-    def console_chat(self, target, *, details=False):
+    def console_chat(self, target, *, details=False, preferred=None):
         """Expose bounded tool summaries. Never export raw tool payloads, thinking or drafts."""
         import console_tools
         with self._lock:
             if target == 'new':
-                thread = self._create_thread_locked(scratch=True)
+                if preferred:
+                    pid, model, effort = preferred
+                    catalog = self._console_choices_locked()
+                    if not self._console_has_model(catalog, pid, model, effort):
+                        raise ValueError('Preferred model unavailable. Update /preferences before starting a chat.')
+                    _, label, _ = self._resolve_model_and_effort_locked(pid, model, effort)
+                    thread = self._create_thread_locked(scratch=True, provider=pid, initial=dict(
+                        model=model, model_label=label, effort=effort))
+                else:
+                    thread = self._create_thread_locked(scratch=True)
             else:
                 thread = self._find_thread_locked(target or self.active_thread_id)
             if thread is None:
@@ -839,6 +849,8 @@ class AssistantBroker:
                 row['failed'] = bool(message.get('error') or message.get('stopped'))
                 if message.get('copied'):
                     row['copied'] = True
+                if message.get('attached_count'):
+                    row['attached'] = True
                 row.update(console_tools.summarize(message, details,
                            tid=thread['id'] if thread.get('mode') == 'safe' else None))
                 row['chars'] = len(str(row['text'] or ''))
@@ -872,13 +884,18 @@ class AssistantBroker:
             self._broadcast_state()
         return view
 
-    def _console_choices_locked(self, thread):
-        if thread['running'] or thread['mode'] != 'safe':
+    @staticmethod
+    def _console_has_model(catalog, pid, model, effort):
+        return any(a['id'] == pid and m['id'] == model and effort in (m['efforts'] or [''])
+                   for a in catalog['agents'] for m in a['models'])
+
+    def _console_choices_locked(self, thread=None):
+        if thread and (thread['running'] or thread['mode'] != 'safe'):
             raise ValueError('Choose an agent in an idle Safe Mode conversation.')
-        if thread.get('draft_text') or thread.get('attachments'):
+        if thread and (thread.get('draft_text') or thread.get('attachments')):
             raise ValueError('Finish the existing draft or attachments in Assistant first.')
         choices = []
-        context = [self._console_scope_locked(thread)['revision']]
+        context = [self._console_scope_locked(thread)['revision'] if thread else '']
         for status in self.providers_snapshot():
             pid = status['id']
             spec = self._provider_spec(pid)
@@ -944,6 +961,14 @@ class AssistantBroker:
         """Private interactive requests. Review and apply against the same locked state."""
         if self.lock_path.exists():
             raise RuntimeError('Session is locked.')
+        if args[:1] == ['library']:
+            import console_library
+            return console_library.request(self, args)
+        if args == ['catalog']:
+            with self._lock:
+                return self._console_choices_locked()
+        if args[:1] == ['new'] and len(args) == 4:
+            return self.console_chat('new', preferred=args[1:])
         if len(args) == 1:
             return self.console_chat(args[0])
         if len(args) < 2:
@@ -963,8 +988,9 @@ class AssistantBroker:
             if action == 'branch' and len(values) == 3:
                 return console_branch.create(self, tid, *values)
             raise ValueError('Invalid branch request.')
-        if action == 'send' and len(values) == 2:
-            return self.send_prompt(tid, values[1], console_revision=values[0])
+        if action == 'send' and len(values) in (2, 3):
+            return self.send_prompt(tid, values[1], console_revision=values[0],
+                                    console_attachment=values[2] if len(values) == 3 else None)
         if action == 'stop' and len(values) == 1:
             if not self.stop_turn(tid, expected_message=values[0]):
                 raise ValueError('That turn has already ended.')
@@ -1006,9 +1032,7 @@ class AssistantBroker:
                 raise ValueError('Invalid conversation request.')
             revision, pid, model, effort = values
             current = self._console_choices_locked(thread)
-            if current['revision'] != revision or not any(
-                    a['id'] == pid and m['id'] == model and effort in (m['efforts'] or [''])
-                    for a in current['agents'] for m in a['models']):
+            if current['revision'] != revision or not self._console_has_model(current, pid, model, effort):
                 raise ValueError('Conversation or available agents changed. Choose again.')
             if thread['provider'] != pid:
                 thread['remote_session_id'] = ''
@@ -1018,7 +1042,8 @@ class AssistantBroker:
         self._broadcast_state()
         return dict(ok=True)
 
-    def send_prompt(self, thread_id: str, prompt_text: str, *, console_revision=None) -> dict:
+    def send_prompt(self, thread_id: str, prompt_text: str, *, console_revision=None,
+                    console_attachment=None) -> dict:
         if self.lock_path.exists():
             raise RuntimeError('Session is locked.')
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
@@ -1042,6 +1067,9 @@ class AssistantBroker:
                 raise RuntimeError('This thread is already running a turn.')
             clean_prompt = (prompt_text or '').strip()
             attachments = list(thread.get('attachments') or ())
+            if console_attachment is not None and console_revision is not None:
+                import console_attachments
+                attachments = [console_attachments.unpack(console_attachment)]
             if not clean_prompt and not attachments:
                 raise ValueError('Enter a prompt first.')
 

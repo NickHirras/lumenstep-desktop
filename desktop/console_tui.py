@@ -10,6 +10,9 @@ import time
 from console_cli import (HELP, INTERACTIVE, CHOICES, WORKFLOW_EDITS, candidates, clean,
                          execute, receive, rpc, stream_topic, subscribe)
 import console_automation as automation
+import console_attachments
+import console_preferences as prefs
+from console_library import Library
 import console_composer as composer
 import console_context
 from console_composer import matches
@@ -92,12 +95,14 @@ class Console:
         self.steps = []
         self.live = self.stream = self.trigger = None
         self.chat = None
+        self.library = self.preferences = None
+        self.prefs = prefs.load()
         self.pending = None
         self.planner = None
         self.plan_undo = []
         self.offset = 0
         self.set_line('')
-        self.palette = Palette()
+        self.palette = Palette(self.prefs['theme'])
         self.sweep = Light(self.palette.rich)
         self.focus = Light(self.palette.rich, travel=.18)
         self.highlight = None
@@ -117,12 +122,6 @@ class Console:
             if state is None:
                 state = execute(['status'])
             self.palette.adapt(state.get('appearance'), state.get('accent'))
-            # Installed Terminals can run outside the shell's private runtime directory.
-            enabled = self.palette.rich and not state.get('reduced_motion', False)
-            for effect in (self.sweep, self.focus):
-                effect.enabled = enabled
-                if not enabled:
-                    effect.start = None
             self.context = state['lines'][0]
             if state['dnd']:
                 self.context += ' · Quiet'
@@ -130,6 +129,49 @@ class Console:
         except ERRORS:
             self.context = 'Local tools · /doctor'
             self.session = 'Offline'
+            state = {}
+        # Apply local choices even when the desktop is unavailable.
+        enabled = (self.palette.rich and not state.get('reduced_motion', False)
+                   and self.prefs['motion'] == 'system')
+        for effect in (self.sweep, self.focus):
+            effect.enabled = enabled
+            if not enabled:
+                effect.start = None
+
+    def open_chat(self, target):
+        self.chat = Chat(target, self.prefs['preferred'])
+        self.offset = 0
+        self.sweep.trigger()
+        self.sessions.remember_thread(self.chat.id)
+
+    def file_prompt(self, path=''):
+        chat = self.chat
+        if chat.attachment:
+            chat.attachment = None
+            chat.note = ''
+            return
+        if chat.state['running'] or chat.state['problem']:
+            raise ValueError('Choose an idle Safe Mode chat to attach a file.')
+        chat.path_draft = self.line, self.pos
+        chat.note = ''
+        self.set_line(path)
+        self.offset = 0
+
+    def file_key(self, key):
+        chat = self.chat
+        if key in ('\n', '\r', curses.KEY_ENTER):
+            path = console_attachments.dropped_path(self.line) or self.line
+            chat.attachment = console_attachments.review(path)
+        elif key not in ('\x1b', '\x03'):
+            if key != '\x0e':
+                self.edit(key)
+            return
+        draft, pos = chat.path_draft
+        chat.path_draft = None
+        chat.note = ''
+        self.set_line(draft)
+        self.pos = pos
+        self.sweep.trigger()
 
     def set_line(self, text):
         self.line = text
@@ -144,6 +186,8 @@ class Console:
         self.dismissed = False
 
     def suggest(self):
+        if self.chat and self.chat.path_draft is not None:
+            return []
         if self.search is not None:
             recent = dict.fromkeys(reversed(self.history), ('', 'Recall'))
             return matches(recent, self.line)
@@ -208,11 +252,19 @@ class Console:
                 attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        self.compact = h < (12 if self.planner or self.dashboard else 7) or w < 24
+        panel = self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
+        self.compact = h < (12 if panel else 7) or w < 24
         if self.compact:
             self.focus.start = None
-            put(0, 0, 'Enlarge · Esc to back out' if self.planner or self.dashboard else 'Enlarge · Ctrl+D exits')
+            put(0, 0, 'Enlarge · Esc to back out' if panel else 'Enlarge · Ctrl+D exits')
             screen.refresh()
+            return
+        if self.preferences or (self.library and not self.chat):
+            self.focus.start = None
+            if self.preferences:
+                self.preferences.draw(self, put, h, w, age)
+            else:
+                self.library.draw(self, put, h, w, wrap, clip, width, age)
             return
         if self.planner:
             self.focus.start = None
@@ -240,6 +292,8 @@ class Console:
                 'muted' if self.session == 'Offline' else 'good')
             put(0, w-width(state)-2, state, 'warning' if self.record else 'muted')
         put(1, 1, '─' * (w-3), 'rule')
+        if self.chat and not reviewing and self.chat.state['running']:
+            palette.stream(put, w, self.chat.next_tick, self.sweep.enabled and not self.offset)
         if not reviewing and not self.live:
             self.options = self.actions if self.browsing else self.suggest()
         count = min(6, len(self.options), max(0, h-9))
@@ -265,15 +319,27 @@ class Console:
             columns = w >= WIDE_COLUMNS and top >= 18
             start = 12 if columns else 10 if banner else 3
             shortcuts = ('windows', 'doctor', 'scene', 'chat', 'jobs', 'dev',
-                         'status', 'diagnose', 'session', 'audio')
+                         'chats', 'agents', 'preferences', 'diagnose')
             for i, cmd in enumerate(shortcuts):
                 y = start + (i - i%2 if columns else i)
                 if y >= top:
                     break
                 x = w-PICTURE_WIDTH-4 if columns and i%2 else 4
                 put(y, x, '/' + cmd, palette.ink((i//2 + 5*(i%2))/9))
-                put(y, x+12, (HELP | INTERACTIVE)[cmd][1])
+                put(y, x+14, (HELP | INTERACTIVE)[cmd][1])
                 self.picks.setdefault(y, []).append((x, '/' + cmd))
+            if top >= start+len(shortcuts)+2 and not self.line and not self.record:
+                x = 4
+                for i, action in enumerate(self.prefs['shortcuts'], 2):
+                    if not action:
+                        continue
+                    label = action[1:].capitalize()
+                    if x+width(label)+4 >= w-2:
+                        break
+                    put(top-2, x, f'F{i}', palette.ink((i-2)/4))
+                    put(top-2, x+3, label, 'muted')
+                    self.picks.setdefault(top-2, []).append((x, action))
+                    x += width(label)+6
         else:
             lines = []
             source = self.chat.rows(motion=self.sweep.enabled, cells=w-6) if self.chat else self.rows
@@ -337,6 +403,8 @@ class Console:
         else:
             cursor += cx
             placeholder = 'Message Assistant · @ to reference' if self.chat else 'Describe a task · / commands · @ targets'
+            if self.chat and self.chat.path_draft is not None:
+                placeholder = 'Path to a document or screenshot'
             if self.search is not None:
                 placeholder = 'Search command history'
             elif count and self.line and not self.browsing:
@@ -376,7 +444,7 @@ class Console:
         put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
         if hint.startswith((' Return ', ' Ctrl+', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
-            for key in ('Return', 'Shift+Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', 'Ctrl+K', 'Ctrl+T', 'Ctrl+P', 'Ctrl+G', 'Ctrl+Y',
+            for key in ('Return', 'Shift+Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', 'Ctrl+K', 'Ctrl+T', 'Ctrl+P', 'Ctrl+G', 'Ctrl+Y', 'Ctrl+V',
                         '/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
                 x = hint.find(' ' + key + ' ')
                 if x >= 0:
@@ -591,14 +659,24 @@ class Console:
             return
         self.actions = []
         self.set_line('')
+        if verb in ('chats', 'agents', 'preferences'):
+            if self.record:
+                raise ValueError('Finish recording before opening this view.')
+            if verb == 'preferences':
+                if args:
+                    raise ValueError('Use /preferences to edit console settings.')
+                self.preferences = prefs.Preferences(rpc)
+            else:
+                self.library = Library(verb, rpc, ' '.join(args))
+            self.offset = 0
+            self.sweep.trigger()
+            return
         if verb == 'chat':
             if self.record:
                 raise ValueError('Finish recording before opening chat.')
             if len(args) > 1:
                 raise ValueError('Use /chat [new|ID].')
-            self.chat = Chat(args[0] if args else '')
-            self.sessions.remember_thread(self.chat.id)
-            self.offset = 0
+            self.open_chat(args[0] if args else '')
             return
         if verb in ('exit', 'quit'):
             if self.record:
@@ -697,6 +775,7 @@ class Console:
         self.refresh()
 
     def stop(self):
+        self.library = self.preferences = None
         self.dashboard = None
         if self.stream:
             self.stream.close()
@@ -744,6 +823,28 @@ class Console:
             return self.planner.key(self, key)
         if self.dashboard:
             return self.dashboard_key(key)
+        if self.preferences:
+            saved = self.preferences.key(key)
+            if saved is not None:
+                self.preferences = None
+                if saved:
+                    self.prefs = saved
+                    self.palette = Palette(saved['theme'])
+                    self.status()
+                self.sweep.trigger()
+            return
+        if self.library and not self.chat:
+            target = self.library.key(key)
+            if target == 'back':
+                self.library = None
+                self.sweep.trigger()
+            elif target:
+                self.open_chat(target)
+            return
+        if not (self.chat or self.line or self.live or self.pending or self.record or self.search is not None):
+            if target := prefs.shortcut(self.prefs, key):
+                self.set_line(target)
+                return self.submit()
         if self.search is not None:
             if key in ('\x1b', '\x03'):
                 line, pos = self.search
@@ -867,7 +968,13 @@ class Console:
 
     def chat_key(self, key):
         chat = self.chat
+        if chat.path_draft is not None:
+            return self.file_key(key)
+        if key == '\x16' and not chat.review:
+            return self.file_prompt()
         if key == '\x19' and not chat.review:
+            if chat.attachment:
+                raise ValueError('Send or remove the attachment before requesting a plan.')
             if self.line.strip():
                 chat.preview(plans.prompt(self.line.strip()))
             else:
@@ -894,8 +1001,13 @@ class Console:
                 chat.review = None
             elif self.line:
                 self.set_line('')
+            elif chat.attachment:
+                chat.attachment = None
             else:
                 self.chat = None
+                if self.library:
+                    self.library.refresh()
+                self.sweep.trigger()
             return
         if chat.review:
             if key == 'y':
@@ -918,13 +1030,17 @@ class Console:
                 self.offset += 1 if key == curses.KEY_UP else -1
         elif key in ('\n', '\r', curses.KEY_ENTER, '\x18'):
             self.offset = 0
+            if chat.attachment and not self.line.strip() and key != '\x18':
+                raise ValueError('Add a message about this attachment.')
             chat.preview(self.line, stop=key == '\x18')
         else:
             self.edit(key)
 
     def deadline(self):
-        if self.planner:
+        if self.planner or self.preferences:
             return None
+        if self.library and not self.chat:
+            return self.library.next_tick
         if self.dashboard:
             return self.next_tick
         if not self.offset:
@@ -972,6 +1088,8 @@ class Console:
                         self.refresh_dashboard()
                     elif self.chat:
                         self.chat.refresh()
+                    elif self.library:
+                        self.library.refresh()
                     else:
                         self.refresh()
             except KeyboardInterrupt:
@@ -980,6 +1098,8 @@ class Console:
                 if self.chat:
                     self.chat.next_tick = None
                     self.chat.note = str(exc)
+                elif self.library:
+                    self.library.note = str(exc)
                 else:
                     self.stop()
                     self.append([str(exc)], 'error')
@@ -995,7 +1115,7 @@ class Console:
                 char = screen.get_wch()
             except curses.error:
                 return False
-            if char == '\x1b':
+            if char == '\x1b' or (not sequence and char == '\t'):
                 curses.unget_wch(char)
                 return False
             if not isinstance(char, str):
@@ -1019,11 +1139,22 @@ class Console:
                 if len(chars) < 4096:
                     chars.append(tail[0])
                 tail = tail[1:]
-        text = clean(''.join(chars) + tail[:-6])[:4096-len(self.line)]
-        if self.dashboard or self.planner and not self.planner.editing:
+        raw = ''.join(chars) + tail[:-6]
+        text = clean(raw)
+        if self.preferences or self.dashboard or self.planner and not self.planner.editing:
+            return True
+        if self.library and not self.chat:
+            self.library.paste(text)
             return True
         if not self.live and not self.pending and not (self.chat and self.chat.review):
+            if (self.chat and not self.planner and self.chat.path_draft is None
+                    and (path := console_attachments.dropped_path(raw))):
+                if self.chat.attachment:
+                    raise ValueError('Remove the current attachment with Ctrl+V before choosing another.')
+                self.file_prompt(path)
+                return True
             search = self.search
+            text = text[:4096-len(self.line)]
             self.set_line(self.line[:self.pos]+text+self.line[self.pos:])
             self.search = search
             self.diagnosis = None
@@ -1044,7 +1175,7 @@ def run(thread=None, *, request=None):
         try:
             view = Console(screen)
             if thread is not None:
-                view.chat = Chat(thread)
+                view.open_chat(thread)
             if request is not None:
                 view.set_line('/plan ' + request)
                 if request:
