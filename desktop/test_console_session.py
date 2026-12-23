@@ -7,6 +7,11 @@ import select
 import socket
 import subprocess
 import time
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate(integration=__name__ == '__main__')
 
 TEMPLATE = 'up-next-calendar'
 

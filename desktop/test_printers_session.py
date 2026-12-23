@@ -13,9 +13,14 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ != '__main__':
+    raise unittest.SkipTest('a scripted session, run by desktop/printers-ui-test')
+import testenv
+testenv.isolate(integration=True)
 
 import gi
 gi.require_version('Gtk', '3.0')

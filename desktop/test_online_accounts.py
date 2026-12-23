@@ -6,6 +6,11 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 import online_accounts as O
 

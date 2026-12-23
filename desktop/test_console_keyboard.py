@@ -5,6 +5,11 @@ import os
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 from console_chat import Chat
 from console_rich import width

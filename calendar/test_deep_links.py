@@ -8,8 +8,13 @@ import subprocess
 import sys
 import time
 import traceback
+import unittest
 
 sys.path.insert(0, '/work/desktop')
+if __name__ != '__main__':
+    raise unittest.SkipTest('a scripted session, run by calendar/test-deep-links')
+import testenv
+testenv.isolate(integration=True)
 import lumen_mcp
 import recall
 

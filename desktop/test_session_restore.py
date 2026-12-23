@@ -8,6 +8,11 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 import preferences
 import session_restore as session

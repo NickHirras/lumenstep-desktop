@@ -8,6 +8,11 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 from assistant_broker import AssistantBroker
 from console_art import Palette

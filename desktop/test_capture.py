@@ -15,6 +15,9 @@ from unittest.mock import Mock, patch
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
+
 import capture
 
 

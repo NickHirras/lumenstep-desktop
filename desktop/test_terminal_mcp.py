@@ -18,6 +18,8 @@ from unittest.mock import Mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] == ['wayland'])
 
 from terminal_mcp import (
     TERMINAL_MCP_TOOLS, TIER_DRAFT, TIER_READ, activate_terminal_outcome, dispatch_terminal_mcp_tool,

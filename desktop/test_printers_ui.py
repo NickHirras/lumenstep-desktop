@@ -10,6 +10,13 @@ import socket
 import subprocess
 import sys
 import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ != '__main__':
+    raise unittest.SkipTest('a scripted session, run by desktop/printers-ui-test')
+import testenv
+testenv.isolate(integration=True)
 
 import gi
 gi.require_version('Atspi', '2.0')

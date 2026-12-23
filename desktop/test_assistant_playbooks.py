@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
 
 import assistant_playbooks as playbooks
 from assistant_broker import AssistantBroker

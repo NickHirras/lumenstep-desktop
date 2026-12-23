@@ -7,6 +7,11 @@ import tempfile
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, call, patch
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 import gi
 gi.require_version('Gtk', '3.0')

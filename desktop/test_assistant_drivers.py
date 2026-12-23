@@ -16,6 +16,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] in (['extents'], ['wayland'], ['wayland-composer']))
 
 import assistant_drivers
 from assistant_drivers import (

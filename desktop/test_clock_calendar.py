@@ -8,6 +8,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
+
 import clock_calendar
 
 

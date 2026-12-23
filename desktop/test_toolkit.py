@@ -10,6 +10,10 @@ import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
+
 import gi
 gi.require_version('Gdk', '3.0')
 gi.require_version('GdkPixbuf', '2.0')

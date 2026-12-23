@@ -9,6 +9,10 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate(integration=__name__ == '__main__')
+
 RUNTIME = Path(os.environ['XDG_RUNTIME_DIR'])
 STATE_PATH = RUNTIME / 'lumen-pip-cursor-state.json'
 APPEARANCE_PATH = RUNTIME / 'lumen-appearance'

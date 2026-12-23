@@ -9,6 +9,11 @@ import stat
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 import console_sessions as sessions
 import console_workflows as workflows

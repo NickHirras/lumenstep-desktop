@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
 
 from activities import ActivitiesController
 import focus_session

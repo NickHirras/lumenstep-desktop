@@ -12,9 +12,11 @@ import unittest
 from unittest.mock import Mock, patch
 import wave
 
-import clip
-
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+import testenv
+testenv.isolate()
+
+import clip
 import lumen_mcp
 
 

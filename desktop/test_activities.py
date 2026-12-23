@@ -15,6 +15,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit']))
+
 import activities
 from activities import ActivitiesController, ActivityItem, DesktopEntryIndex, _PeerConn
 

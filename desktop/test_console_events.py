@@ -3,6 +3,12 @@
 import socket
 import unittest
 from unittest.mock import Mock
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 from capture_cli import REPLY_LIMIT
 import console_cli as cli

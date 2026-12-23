@@ -2,6 +2,12 @@
 """Exercise explicit chat context with disposable, privacy-sensitive snapshots."""
 import unittest
 from unittest.mock import Mock, call
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 import console_context as context
 from console_composer import completion, matches

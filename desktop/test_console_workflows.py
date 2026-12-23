@@ -9,6 +9,11 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 import console_automation as automation
 import console_workflows as workflows

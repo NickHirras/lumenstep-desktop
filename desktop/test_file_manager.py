@@ -15,6 +15,8 @@ HERE = Path(__file__).resolve().parent
 LOGIN = HERE.parent / 'login'
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import testenv
+testenv.isolate()
 
 from gi.repository import Gio, GLib
 import file_manager as fm

@@ -14,6 +14,10 @@ import threading
 import unittest
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
+
 import camera_mcp
 from camera_mcp import CAMERA_BUS, WEBCAM_REFUSAL
 

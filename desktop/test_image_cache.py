@@ -7,6 +7,11 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 import image_cache
 

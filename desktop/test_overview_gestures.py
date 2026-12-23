@@ -14,6 +14,10 @@ import unittest.mock
 
 import cairo
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] != ['unit'])
+
 
 class OverviewUnitTests(unittest.TestCase):
     def setUp(self):

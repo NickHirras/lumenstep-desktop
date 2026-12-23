@@ -7,6 +7,12 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault('XDG_RUNTIME_DIR', tempfile.mkdtemp())
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
+
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')

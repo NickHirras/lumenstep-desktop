@@ -2,6 +2,12 @@
 """Live menu trees without an installed shell, bus connection or real applications."""
 from types import SimpleNamespace
 import unittest
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 from native_panel import Dbusmenu, Gio, GLib, Menu, NativePanel, label, panel_items
 

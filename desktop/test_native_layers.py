@@ -11,6 +11,11 @@ import time
 import types
 import unittest
 from unittest.mock import MagicMock, patch
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 from gi.repository import GLib
 

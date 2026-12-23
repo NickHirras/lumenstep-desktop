@@ -11,6 +11,10 @@ import sys
 import time
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] != ['unit'])
+
 
 class WorkspaceUnitTests(unittest.TestCase):
     def test_accessible_labels_and_sanitize(self):

@@ -20,6 +20,8 @@ from unittest import mock
 DESKTOP_DIR = Path(__file__).resolve().parent
 if str(DESKTOP_DIR) not in sys.path:
     sys.path.insert(0, str(DESKTOP_DIR))
+import testenv
+testenv.isolate()
 
 import displays as D
 

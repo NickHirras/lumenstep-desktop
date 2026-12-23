@@ -11,6 +11,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PIL import Image
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
+
 import assistant_drivers as drivers
 from assistant_broker import AssistantBroker
 import console_attachments as attachments

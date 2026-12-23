@@ -10,6 +10,10 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
+
 import console_cli
 import console_remote as remote
 from console_tui import Console

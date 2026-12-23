@@ -18,6 +18,8 @@ from unittest.mock import MagicMock, patch
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit']))
 
 import dictation
 

@@ -11,6 +11,10 @@ import time
 import unittest
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
+
 HERE = Path(__file__).resolve().parent
 LOGIN = HERE.parent / 'login'
 

@@ -36,6 +36,8 @@ The current [LumenStep HIG](docs/hig/README.md) is the required design standard 
 
 The production installer lives in `docs/install.sh`. Pages deploys the latest signed archive with the website. See `docs/recovery.md` for release and rotation details. Use only disposable signing keys for tests.
 
+A test run from an installed session inherits its runtime directory and session bus. Every `desktop/test_*.py` calls `testenv.isolate()` before it imports `gi` or desktop code, which gives the process a private runtime directory. Modes that drive a running session pass `integration=True` and refuse a real login; run them through their `desktop/*-test` script. `test_runtime_isolation.py` checks both.
+
 Run commands from the project root as a normal user. First builds need network access. Use the narrowest test first, then exercise packaging or the native session for cross-cutting changes.
 
 For user-facing changes, run the relevant [HIG acceptance tests](docs/hig/README.md#acceptance-tests) and [app walkthroughs](docs/hig/README.md#app-walkthroughs) with disposable data. Check pointer and keyboard paths, focus and accessibility, compact layouts, scaling, light and dark appearance, reduced motion and failure recovery as applicable. Exercise shared changes in a second consumer where available. Add or update regression coverage for changed behavior. Report the scenarios exercised and any gaps.

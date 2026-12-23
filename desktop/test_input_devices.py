@@ -7,6 +7,9 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
+
 from input_devices import Profile, set_dark
 
 

@@ -6,6 +6,11 @@ import select
 import subprocess
 import tempfile
 import unittest
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 
 @unittest.skipUnless(os.getenv('LUMEN_MIC_TEST_HELPER') and os.getenv('LUMEN_PODMAN_INTEGRATION'),

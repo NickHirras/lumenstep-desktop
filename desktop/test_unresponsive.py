@@ -8,6 +8,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
 
 import cairo
 from appearance import DEFAULT_ACCENT, DEFAULT_FONT_FAMILY, compute_palette

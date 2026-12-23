@@ -9,6 +9,11 @@ import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import testenv
+testenv.isolate()
 
 import console_tui as tui
 import console_plans as plans
