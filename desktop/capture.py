@@ -29,6 +29,7 @@ from urllib.parse import quote, urlsplit
 import uuid
 
 import media
+from demo_mode import DemoMode
 from capture_cli import CaptureServer
 
 try:
@@ -3320,6 +3321,8 @@ class Capture:
         self.runtime = Path(os.environ.get('XDG_RUNTIME_DIR', os.getenv('LUMEN_RUN', '/tmp')))
         self.out = Path(os.getenv('LUMEN_OUT', '/out'))
 
+        config = Path(os.getenv('XDG_CONFIG_HOME', Path.home() / '.config'))
+        self.demo = DemoMode(self, config / 'lumenstep-demo.json' if self.personal else None)
         self.prefs = load_preferences(self.personal)
         self.state = 'idle'
         self.error = False
@@ -3437,6 +3440,7 @@ class Capture:
 
     def _lock_changed(self, monitor, file, other, event):
         if event == Gio.FileMonitorEvent.CREATED or self.locked():
+            self.restore_privacy()
             self._starting_capture = False
             self._dismiss_resume_prompt()
             self._scroll_abort_event.set()
@@ -3549,8 +3553,17 @@ class Capture:
         if layers:
             layers.panel.changed()
 
+    def restore_privacy(self):
+        self.demo.revoke()
+        self.desktop.notifications.poll()
+
     def _set_state(self, state: str, countdown: int = 0):
         self.state = state
+        if state == 'recording':
+            self.demo.started()
+        elif state not in ('pending', 'picking', 'countdown'):
+            # Pausing ends the exception too. Resume starts a new segment.
+            self.demo.revoke()
         if self.cli:
             self.cli.changed(state)
         if state == "idle" and self.reopen:
@@ -3871,6 +3884,7 @@ class Capture:
         except OSError:
             pass
         if self.channel is channel:
+            self.demo.review = None
             self.channel = None
             if self.process:
                 self.process.poll()
@@ -4397,6 +4411,31 @@ class Capture:
                 self._last_action(key, Path(value))
             else:
                 self._failed('Capture unavailable. Check the save folder.')
+            return
+        if key == 'configureDemo':
+            self.desktop.settings.show('privacy')
+            return
+        if key == 'reviewDemo' and self.prefs['kind'] == 'recording':
+            try:
+                review = self.demo.request()
+                channel.sendall(json.dumps(dict(demoReview=review)).encode() + b'\n')
+            except ValueError as exc:
+                self.status_note = str(exc)
+                self.publish()
+            except OSError:
+                self._closed(channel)
+            return
+        if key == 'confirmDemo':
+            if self.prefs['kind'] == 'recording' and self.demo.confirm(value):
+                self._begin_requested_capture()
+                if self.state == 'idle':
+                    self.demo.revoke()
+            else:
+                self.status_note = 'Privacy changed. Review Demo Mode again.'
+                self.publish()
+            return
+        self.demo.review = None
+        if key == 'cancelDemo':
             return
         if key == 'mode' and value in VALID_MODES:
             self.prefs['mode'] = value
@@ -6243,6 +6282,7 @@ class Capture:
         threading.Thread(target=finalize, name='lumen-capture-finalize', daemon=True).start()
 
     def shutdown(self):
+        self.demo.revoke()
         self.stopped = True
         self._scroll_abort_event.set()
         self._scroll_stop_event.set()

@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sourced only in the disposable native capture-test session on a 1600x1000 display.
+demo_status() {
+    lumen status --json | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+assert s["sharing"] and s["presentation"] == sys.argv[1:], s' "$@"
+}
+demo_recording() {
+    grep -q '^recording ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+    demo_status dashboards titles
+}
+demo_options() {
+    wtype -k Print
+    expect_active LumenCapture
+    wtype -s 500 -k r -s 350 -k 3 -s 450
+}
+demo_widget() {
+    python3 - "$1" <<'PY'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, '/desktop')
+from test_widgets import _widget_rpc
+path = Path(os.environ['XDG_RUNTIME_DIR']) / 'lumen-widgets.sock'
+if sys.argv[1] == 'place':
+    _widget_rpc(path, dict(op='place_template', template_id='up-next-calendar'))
+else:
+    widgets = _widget_rpc(path)['widgets']
+    assert any(w['visible'] for w in widgets) == (sys.argv[1] == 'show'), widgets
+PY
+}
+demo_widget place
+wtype -M logo -k a -m logo
+expect_active LumenAssistant
+wtype -s 800 'Sample agenda'
+demo_options
+grim /out/demo-options.png
+click 562 640
+click 955 777
+# Empty choices cannot activate a recording.
+expect_active LumenCapture
+grim /out/demo-empty.png
+click 824 640
+expect_active LumenSettings
+sleep .5
+grim /out/demo-settings.png
+wtype -k space -s 330 -k Tab -k space -s 330 -k Tab -k space -s 330 -k Tab -k space -s 330 -k Tab -k space -s 330 -k Tab -k space
+sleep .4
+grim /out/demo-choices.png
+wtype -M ctrl -k w -m ctrl
+expect_active LumenCapture
+click 955 777
+sleep .5
+grim /out/demo-confirm.png
+wtype -k Return -s 550
+expect_active LumenCapture
+# Cancel clears the checkbox. Only a deliberate Tab then Return accepts.
+click 562 640
+click 955 777
+wtype -s 400 -k Tab -s 250 -k Return -s 2000
+demo_recording
+demo_widget show
+notify-send -a Studio 'Field notes' 'The new sample is ready.'
+sleep .45
+grim /out/demo-banner.png
+wtype -M logo -k n -m logo
+sleep .6
+grim /out/demo-history.png
+wtype -k Escape -s 300
+click 1102 19
+sleep .7
+demo_status
+demo_widget hide
+grep -q '^recording ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+grim /out/demo-restored.png
+wtype -k Print -s 2000
+lumen theme dark
+demo_options
+click 562 640
+click 955 777
+sleep .5
+grim /out/demo-confirm-dark.png
+wtype -k Tab -s 180 -k Escape -s 500
+expect_active LumenCapture
+click 562 640
+click 955 777
+sleep .4
+wtype -k Tab -s 250 -k space -s 2000
+demo_recording
+touch "$XDG_RUNTIME_DIR/presenting"
+sleep .45
+rm "$XDG_RUNTIME_DIR/presenting"
+sleep 1
+demo_status
+demo_widget hide
+wtype -k Print -s 1600
+demo_options
+click 562 640
+click 955 777
+click 920 535
+sleep 2
+demo_recording
+wtype -M logo -k F10 -m logo -s 480 -k End -s 250
+grim /out/demo-menu.png
+wtype -k Return -s 750
+demo_status
+demo_widget hide
+wtype -k Print -s 1800
+demo_options
+click 562 640
+click 955 777
+wtype -s 400 -k Tab -s 180 -k Return -s 2000
+demo_recording
+lumen-capture pause
+sleep 1
+demo_status
+demo_widget hide
+lumen-capture resume
+sleep 2
+grep -q '^recording ' "$XDG_RUNTIME_DIR/lumen-capture-state"
+demo_status
+demo_widget hide
+wtype -k Print -s 1800
+echo 'Verified Demo Mode configuration, consent, notification presentation, widgets, Restore Privacy, overlap and pause revocation' >/out/passed

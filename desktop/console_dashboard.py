@@ -9,6 +9,8 @@ import textwrap
 import time
 
 import console_services as services
+from demo_mode import private_window
+from terminal_mcp import redact_terminal_scrollback
 from console_monitor import BLOCKS, METRICS, Monitor, rate as _rate
 
 
@@ -172,7 +174,12 @@ class Dashboard:
 
     def refresh(self, *, detail_only=False):
         status = self.fetch(['status'])
-        hidden = status.get('sharing') or status.get('locked') or status.get('redacted')
+        # Only the interactive view can opt into presentation. Status keeps
+        # sharing asserted and service-level redactions still take precedence.
+        sharing = status.get('sharing')
+        choices = status.get('presentation', ())
+        allowed = 'titles' if self.topic == 'windows' else 'dashboards'
+        hidden = (sharing and allowed not in choices) or status.get('locked') or status.get('redacted')
         if hidden or status.get('personal_login') != self.status.get('personal_login'):
             self.samples = Samples()
             if self.monitor:
@@ -191,7 +198,16 @@ class Dashboard:
         if data.get('redacted'):
             self.samples = Samples()
         elif self.topic == 'windows':
-            data = dict(data, workspaces=self.fetch(['workspace'])['workspaces'])
+            desks = [] if sharing and 'dashboards' not in choices else self.fetch(['workspace'])['workspaces']
+            if sharing:
+                # Drop preformatted lines too. They contain the unfiltered titles.
+                data = dict(windows=[
+                    dict(w, title=redact_terminal_scrollback(w.get('title')))
+                    for w in data.get('windows', ())
+                    if not private_window(w.get('app_id'), w.get('title') or '')
+                    and not w.get('protected') and not w.get('private')
+                ])
+            data = dict(data, workspaces=desks)
         elif self.topic in ('status', 'network') and not detail_only:
             if status.get('personal_login'):
                 if self.topic == 'status':

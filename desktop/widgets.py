@@ -3830,6 +3830,8 @@ class WidgetBroker:
         self._online_read_again = False
         self._server_sock: socket.socket | None = None
         self._clients: list[socket.socket] = []
+        self._presentation_hidden = False
+        self._send_lock = threading.Lock()
         self._host_proc: subprocess.Popen[bytes] | None = None
         self._stopping = False
         self._minute_timer_id: int = 0
@@ -6595,6 +6597,13 @@ class WidgetBroker:
             return False
         return src_type == 'none' or not (w.last_updated_ts or w.last_error or locked)
 
+    def set_presentation_hidden(self, hidden):
+        with self._lock:
+            if hidden == self._presentation_hidden:
+                return
+            self._presentation_hidden = hidden
+        self.publish_state()
+
     def snapshot_for_ui(self, *, raise_studio: bool = False) -> dict[str, Any]:
         with self._lock:
             locked = self.is_locked()
@@ -6612,10 +6621,12 @@ class WidgetBroker:
             for w in self._placed.values():
                 if w.retired:
                     continue
-                visible_now = (self._widgets_shown()
-                               and (not locked or not self._is_private_widget(w))
-                               and self._matches_context(w))
                 src_type = (w.bundle.get('source') or {}).get('type')
+                personal = self._is_private_widget(w)
+                visible_now = (self._widgets_shown() and self._matches_context(w)
+                               and not (locked and personal)
+                               and not (self._presentation_hidden and
+                                        (personal or src_type in ('habit.checkin', 'activities.live', 'media.mpris', 'python'))))
                 data_for_render = w.last_good_data
                 if locked and src_type == 'continuity.peer':
                     data_for_render = None
@@ -6687,6 +6698,7 @@ class WidgetBroker:
 
             return {
                 'op': 'state',
+                'hide_personal': self._presentation_hidden,
                 'locked': locked,
                 'scheme': scheme,
                 'accent': accent,
@@ -7022,7 +7034,9 @@ class WidgetBroker:
     def _send_to_client(self, conn: socket.socket, payload: dict[str, Any]) -> bool:
         try:
             raw = (json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8')
-            conn.sendall(raw)
+            with self._send_lock:
+                if payload.get('hide_personal', self._presentation_hidden) == self._presentation_hidden:
+                    conn.sendall(raw)
             return True
         except OSError:
             return False

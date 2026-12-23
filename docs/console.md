@@ -121,7 +121,7 @@ These views refresh once a second while open. Press **Esc** to return to the pro
 | `/network` | Current connection, Wi-Fi signal when reported by the driver, transfer rates and VPN status. Return opens Network settings. |
 | `/power` | Battery or AC status, live Watts, health, active source rule (`On Battery` / `Plugged In`), Power mode, Stay awake / agent & SSH inhibitors, and brightness bars (`-`/`+` adjusts brightness, **a** toggles Keep Awake, **s** toggles Battery Saver). |
 
-The views hide details while screen sharing is active. Only a personal login samples system counters. Rate measurements need two samples. A dash indicates missing data. The graphs use local counters, so they generate no network traffic.
+The views hide details while screen sharing is active. For a local [Demo Mode recording](hig/capture.md#demo-mode), choose **Lumen dashboards** for live views or **Window titles** for the window list. These are independent. Background workflows stay paused and service redactions still apply. Only a personal login samples system counters. Rate measurements need two samples. A dash indicates missing data. The graphs use local counters, so they generate no network traffic.
 
 ## Troubleshoot a problem
 

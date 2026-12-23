@@ -27,6 +27,7 @@ import threading
 import time
 
 import dictation
+from demo_mode import private_window
 
 
 # --- Context mentions --------------------------------------------------------
@@ -48,9 +49,6 @@ _CACHE_SECONDS = 3.0
 _MAX_CONTEXT_BYTES = 64 * 1024
 _MAX_REFERENCE = 40
 
-_ASSISTANT_APPS = frozenset({'lumenassistant', 'org.lumenstep.assistant'})
-_PRIVATE_TITLE_RE = re.compile(r'\(private\)|private browsing|incognito|inprivate', re.I)
-_PRIVATE_APP_RE = re.compile(r'keepass|bitwarden|1password|pinentry|gcr-prompter|seahorse|polkit', re.I)
 _APP_BUS = {
     'lumeneditor': 'org.lumenstep.editor',
     'lumenpreview': 'org.lumenstep.preview',
@@ -229,8 +227,7 @@ class MentionCatalog:
         found = []
         for window in list(getattr(switcher, 'live_windows', None) or ()):
             app_id, title = str(window.get('app_id') or ''), str(window.get('title') or '')
-            if (not app_id or app_id.casefold() in _ASSISTANT_APPS
-                    or _PRIVATE_APP_RE.search(app_id) or _PRIVATE_TITLE_RE.search(title)):
+            if private_window(app_id, title):
                 continue
             app = self._app_name(switcher, app_id, title)
             if app_id.casefold() == 'lumenterminal':

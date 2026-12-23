@@ -220,6 +220,9 @@ class NativeControls:
         capture = d.capture
         cap_state = getattr(capture, 'state', None)
         if cap_state == 'recording':
+            if getattr(capture, 'demo', None) and capture.demo.visible():
+                icons.append(dict(key='demoMode', title='Demo Mode · Restore Privacy',
+                                  hint='Restore Privacy without stopping the recording'))
             inputs = getattr(capture, 'inputs', None) or {}
             if 'micAudio' in inputs:
                 step, muted, m_cap, m_title = capture.mic_indicator()
@@ -287,6 +290,9 @@ class NativeControls:
         elif key == 'capture':
             if button == 1:
                 self.desktop.capture.on_trigger()
+        elif key == 'demoMode':
+            if button == 1:
+                self.desktop.capture.restore_privacy()
         elif key == 'captureMic':
             if button == 1:
                 self.desktop.capture.toggle_recording_mic_mute()

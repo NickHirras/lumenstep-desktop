@@ -205,6 +205,11 @@ class PrivacyUnitTests(unittest.TestCase):
         self.assertEqual(found[1].capability, 'camera')
         self.assertEqual(found[1].app_name, 'Camera')
 
+        # Even a portal client claiming our helper's PID and name is another stream.
+        pw[0]['info']['props']['application.name'] = 'LumenCapture'
+        other = privacy.parse_pipewire_nodes(pw, resolver=self.resolver, capture_pids={400})
+        self.assertFalse(other[0].is_lumen_capture)
+
         # Process screen capture probe
         proc = self.root / 'proc_sc'
         p500 = proc / '500'
@@ -215,11 +220,16 @@ class PrivacyUnitTests(unittest.TestCase):
         p501.mkdir(parents=True)
         (p501 / 'comm').write_text('wf-recorder\n', encoding='utf-8')
         (p501 / 'cmdline').write_bytes(b'wf-recorder\0-f\0clip.mp4\0')
+        p502 = proc / '502'
+        p502.mkdir()
+        (p502 / 'comm').write_text('lumen-screencopy')
+        (p502 / 'cmdline').write_bytes(b'lumen-screencopy\0')
         sc_found = privacy.probe_screen_capture_processes(proc, resolver=self.resolver, capture_pids={500})
-        self.assertEqual(len(sc_found), 2)
+        self.assertEqual(len(sc_found), 3)
         by_pid = {s.pid: s for s in sc_found}
         self.assertTrue(by_pid[500].is_lumen_capture)
         self.assertFalse(by_pid[501].is_lumen_capture)
+        self.assertFalse(by_pid[502].is_lumen_capture)
 
         # Runtime sharing marker
         rt = self.root / 'rt'

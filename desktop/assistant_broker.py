@@ -818,6 +818,7 @@ class AssistantBroker:
         self._question_waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._mcp_tokens: dict[str, str] = {}
         self._clients: set[socket.socket] = set()
+        self._presentation_hidden = False
         self._send_lock = threading.Lock()  # one message at a time on each client socket
         self.mentions = MentionCatalog(
             home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal, desktop=desktop)
@@ -3456,6 +3457,11 @@ class AssistantBroker:
             return []
         return [str(w.get('app_id') or '') for w in wins if isinstance(w, dict) and w.get('app_id')]
 
+    def set_presentation_hidden(self, hidden):
+        if hidden != self._presentation_hidden:
+            self._presentation_hidden = hidden
+            self._broadcast_state()
+
     def ui_state_payload(self, *, raise_window: bool = False) -> dict:
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
         mcp_snap = mcp.snapshot() if mcp is not None else {'enabled': False}
@@ -3474,6 +3480,7 @@ class AssistantBroker:
         return {
             'op': 'state',
             'raise_window': bool(raise_window),
+            'hide_conversations': self._presentation_hidden,
             'active_thread_id': active_id,
             'threads': threads_out,
             'providers': self.providers_snapshot(),
@@ -3497,11 +3504,15 @@ class AssistantBroker:
             clients = list(self._clients)
         if not clients:
             return
-        raw = (json.dumps(self.ui_state_payload(raise_window=raise_window), separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
+        state = self.ui_state_payload(raise_window=raise_window)
+        raw = (json.dumps(state, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
         dead = []
         for c in clients:
             try:
                 with self._send_lock:
+                    # A worker may have built this snapshot before Restore Privacy.
+                    if state['hide_conversations'] != self._presentation_hidden:
+                        break
                     c.sendall(raw)
             except OSError:
                 dead.append(c)
@@ -3576,9 +3587,11 @@ class AssistantBroker:
         with self._lock:
             self._clients.add(conn)
         try:
-            init_raw = (json.dumps(self.ui_state_payload(), separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
+            initial = self.ui_state_payload()
+            init_raw = (json.dumps(initial, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
             with self._send_lock:
-                conn.sendall(init_raw)
+                if initial['hide_conversations'] == self._presentation_hidden:
+                    conn.sendall(init_raw)
             buf = b''
             while not self._stopped:
                 chunk = conn.recv(16384)

@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Local recording consent and the presentation boundary."""
+from itertools import combinations
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
+
+from capture import Capture
+from console_automation import Scheduler
+from demo_mode import CHOICES, DemoMode
+from notification_ui import Notifications
+from privacy import PrivacyAccess, PrivacyController
+
+
+class RecordingConsent(unittest.TestCase):
+    def setUp(self):
+        self.runtime = Path(self.enterContext(TemporaryDirectory()))
+        self.alerts = n = Notifications.__new__(Notifications)
+        n.runtime = self.runtime
+        n._presentation = n.cue = n.history = None
+        n.sharing_privacy = n.dnd = False
+        n.changed = Mock()
+        n.focused = lambda: {}
+        self.capture = c = Capture.__new__(Capture)
+        self.desktop = d = n.desktop = c.desktop = NS(
+            notifications=n, capture=c, assistant=Mock(), widgets=Mock(),
+            layers=NS(sizes={'display': (1280, 800)}, recovering=False, panel=NS(popup=None),
+                      controls=NS(output=None)), settings=NS(power_controls=NS(output=None)),
+            privacy=NS(_stopped=False, refresh_now=Mock(), is_open=lambda: False),
+            file_manager=NS(_session_modal_blocking=lambda: False))
+        c.cli = None
+        c.locked = lambda: (self.runtime / 'locked').exists()
+        c.stopped = c.error = False
+        c.state = 'idle'
+        c.prefs = {'kind': 'recording'}
+        c.channel = Mock()
+        c.screencopy_proc = Mock(pid=72, poll=Mock(return_value=None))
+        c.ffmpeg_proc = Mock(pid=73, poll=Mock(return_value=None))
+        self.stream = PrivacyAccess('screen', 'Capture', 'Capture', pid=72, stream_id='proc:72:screen')
+        self.demo = c.demo = DemoMode(c)
+        self.enterContext(patch('notification_ui.Gtk.grab_get_current', return_value=None))
+
+    def start(self, keys=CHOICES):
+        self.demo.selected = frozenset(keys)
+        self.capture.state = 'idle'
+        review = self.demo.request()
+        self.assertEqual(review['items'], [CHOICES[k] for k in keys])
+        self.assertTrue(self.demo.confirm(review['token']))
+        self.capture.state = 'recording'
+        self.demo.started()
+        self.assertFalse(self.demo.visible())
+        self.demo.observed([self.stream, PrivacyAccess('camera', 'Camera', 'Camera')])
+        self.alerts.sync_presentation()
+        self.assertEqual(self.demo.visible(), frozenset(keys))
+
+    def test_all_subsets_leave_privacy_and_automation_alone(self):
+        with self.assertRaises(ValueError):
+            self.demo.request()
+        for count in range(1, len(CHOICES) + 1):
+            for keys in combinations(CHOICES, count):
+                with self.subTest(keys=keys):
+                    self.start(keys)
+                    self.assertTrue(self.alerts.private())
+                    self.assertTrue(Scheduler(self.desktop)._blocked())
+                    self.assertEqual(self.alerts.hidden('history'), 'history' not in keys)
+                    self.assertEqual(bool(self.alerts.quiet()), 'banners' not in keys)
+                    self.alerts.dnd = True
+                    self.assertTrue(self.alerts.quiet())
+                    self.alerts.dnd = False
+                    for name in ('widgets', 'assistant'):
+                        getattr(self.desktop, name).set_presentation_hidden.assert_called_with(name not in keys)
+                    self.demo.revoke()
+                    self.alerts.sync_presentation()
+                    self.assertTrue(self.alerts.hidden('history'))
+                    self.assertTrue(self.alerts.quiet())
+                    self.desktop.assistant.set_presentation_hidden.assert_called_with(True)
+                    self.desktop.widgets.set_presentation_hidden.assert_called_with(True)
+
+    def test_preferences_are_strict_and_never_activate_a_recording(self):
+        path = self.runtime / 'preferences'
+        path.write_text('{"history":"true","banners":1,"other":true}')
+        prefs = DemoMode(self.capture, path)
+        self.assertFalse(prefs.selected)
+        prefs.configure('history', True)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        token = prefs.request()['token']
+        prefs.configure('titles', True)
+        self.assertFalse(prefs.confirm(token))
+        self.assertTrue(prefs.confirm(prefs.request()['token']))
+        prefs.configure('widgets', True)
+        self.assertEqual(prefs.confirmed, {'history', 'titles'})
+        self.assertEqual(set(json.loads(path.read_text())), set(CHOICES))
+        fresh = DemoMode(self.capture, path)
+        self.assertEqual(fresh.selected, {'history', 'titles', 'widgets'})
+        self.assertFalse(fresh.confirmed or fresh.visible())
+
+    def test_private_socket_one_use_and_cancellation(self):
+        c = self.capture
+        c._begin_requested_capture = Mock()
+        self.demo.configure('history', True)
+        c._dispatch(c.channel, ['reviewDemo', None])
+        token = json.loads(c.channel.sendall.call_args.args[0])['demoReview']['token']
+        c._dispatch(Mock(), ['confirmDemo', token])
+        c._dispatch(c.channel, ['cancelDemo', token])
+        self.assertFalse(self.demo.confirm(token))
+        c._begin_requested_capture.assert_not_called()
+        token = self.demo.request()['token']
+        c._dispatch(c.channel, ['confirmDemo', token])
+        c._begin_requested_capture.assert_called_once()
+        self.assertFalse(self.demo.confirm(token) or self.demo.confirmed)  # failed to start
+
+    def test_overlaps_probe_failure_or_owner_loss_never_resume(self):
+        for streams in ([], [self.stream, self.stream],
+                        [self.stream, PrivacyAccess('screen', 'Capture', 'Capture', pid=72)],
+                        [PrivacyAccess('screen', 'Capture', 'Capture', pid=72, stream_id='pw:72')]):
+            self.start()
+            self.demo.observed(streams)
+            self.demo.observed([self.stream])
+            self.assertFalse(self.demo.visible())
+        for proc in (self.capture.screencopy_proc, self.capture.ffmpeg_proc):
+            self.start()
+            proc.poll.return_value = 1
+            self.assertFalse(self.demo.visible())
+            proc.poll.return_value = None
+            self.assertFalse(self.demo.confirmed)
+        self.start()
+        self.demo.verified_until = 1
+        self.demo.observed([self.stream])
+        self.assertFalse(self.demo.confirmed)
+
+    def test_stale_and_incomplete_probes_cannot_extend_consent(self):
+        self.start()
+        p = PrivacyController.__new__(PrivacyController)
+        p.desktop = self.desktop
+        p._stopped = p._polling = False
+        p._pool = Mock()
+        p._apply_probe_result = Mock()
+        p._merge_leases = list
+        self.alerts.poll = self.alerts.sync_presentation
+        with patch('privacy.GLib.idle_add', side_effect=lambda callback, arg: callback(arg)):
+            p.refresh_now()
+            future = p._pool.submit.return_value
+            done = future.add_done_callback.call_args.args[0]
+            future.result.return_value = dict(accesses=[self.stream], screen_probe_ok=True)
+            self.demo.revoke()
+            self.start(['widgets'])
+            before = self.demo.verified_until
+            done(future)
+            self.assertEqual(self.demo.verified_until, before)
+            p.refresh_now()
+            future.result.return_value = dict(accesses=[self.stream], screen_probe_ok=False)
+            future.add_done_callback.call_args.args[0](future)
+            self.assertFalse(self.demo.confirmed)
+            self.desktop.widgets.set_presentation_hidden.assert_called_with(True)
+
+    def test_cancellation_and_stopping_discard_approval(self):
+        c = self.capture
+        c.elapsed_timer = 0
+        c.runtime = self.runtime
+        c.reopen = False
+        c._update_indicator_tooltip = Mock()
+        self.alerts.poll = self.alerts.sync_presentation
+        for stage in ('pending', 'picking', 'countdown'):
+            self.demo.selected = frozenset(CHOICES)
+            self.assertTrue(self.demo.confirm(self.demo.request()['token']))
+            c._set_state(stage)
+            self.assertFalse(self.demo.visible())
+            c._set_state('idle')
+            self.assertFalse(self.demo.confirmed)
+        self.start()
+        c._set_state('saving')
+        self.assertFalse(self.demo.confirmed)
+        self.desktop.assistant.set_presentation_hidden.assert_called_with(True)
+        c._set_state('idle')
+        self.desktop.assistant.set_presentation_hidden.assert_called_with(False)
+
+    def test_other_owners_lock_and_panel_failure(self):
+        for name in ('sharing', 'presenting', 'locked'):
+            self.start()
+            marker = self.runtime / name
+            marker.touch()
+            self.assertFalse(self.demo.visible())
+            with self.assertRaises(ValueError):
+                self.demo.request()
+            marker.unlink()
+            self.assertFalse(self.demo.visible())
+        self.start()
+        self.alerts.set_sharing_privacy(True)
+        self.alerts.set_sharing_privacy(False)
+        self.assertFalse(self.demo.visible())
+        self.start()
+        self.desktop.layers.recovering = True
+        self.assertFalse(self.demo.visible())
+        self.desktop.layers.recovering = False
+        self.capture.cli = NS(owner=object())
+        with self.assertRaises(ValueError):
+            self.demo.request()
+
+
+if __name__ == '__main__':
+    unittest.main()

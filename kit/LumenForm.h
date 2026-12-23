@@ -103,7 +103,7 @@
 @interface LMFormSheet : LMReview <NSTextFieldDelegate> {
     id<LMFormSheetValidator> validator;
     NSMutableArray *entries;
-    BOOL submittingSheet;
+    BOOL submittingSheet, explicitConfirmation;
 }
 + (instancetype)presentFormIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
@@ -120,5 +120,7 @@
 - (void)setString:(NSString *)value forKey:(NSString *)key;
 - (void)focusFieldForKey:(NSString *)key selectingRange:(NSRange)range;
 - (BOOL)revalidateKey:(NSString *)key;
+// Reversible consent. Cancel owns initial focus and Return until Tab reaches the verb.
+- (void)requireExplicitConfirmation;
 - (void)submitSheet:(id)sender;
 @end

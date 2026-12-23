@@ -475,6 +475,7 @@ class Desktop:
         self.settings.on_continuity_pairing(req)
 
     def end_session(self):
+        self.capture.restore_privacy()
         if self.console:
             self.console.shutdown()
         if getattr(self, 'clock_popover', None):
@@ -540,6 +541,8 @@ class Desktop:
         if self.leaving.installed:
             choices.extend([(None, None), self.leaving.choice('restart', 'Restart…'),
                             self.leaving.choice('shutdown', 'Shut Down…')])
+        if self.capture.demo.visible():
+            choices.append(('Restore Privacy', self.capture.restore_privacy))
         return choices
 
     def resize_dock(self, size):

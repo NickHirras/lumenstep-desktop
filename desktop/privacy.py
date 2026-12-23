@@ -655,7 +655,8 @@ def parse_pipewire_nodes(
             app_name=app_name_prop,
             pid=pid,
         )
-        is_cap = _is_capture_identity(pid, binary, app_name_prop, app_id, capture_set)
+        # A portal stream is never our raw screencopy helper, regardless of app name.
+        is_cap = not is_screen and _is_capture_identity(pid, binary, app_name_prop, app_id, capture_set)
         cap = CAP_SCREEN if is_screen else CAP_CAMERA
         accesses.append(PrivacyAccess(
             capability=cap,
@@ -716,7 +717,7 @@ def probe_screen_capture_processes(
         if not matched:
             continue
         app_id, app_name, icon_name = resolver.resolve(binary=binary, app_name=comm, pid=pid)
-        is_cap = _is_capture_identity(pid, binary, comm, app_id, capture_set)
+        is_cap = pid in capture_set
         accesses.append(PrivacyAccess(
             capability=CAP_SCREEN,
             app_id=app_id,
@@ -1226,6 +1227,7 @@ class SystemProbeBackend:
             capture_pids=capture_pids,
         ))
 
+        pw_objects = None
         if self._has_pw_dump:
             pw_objects = self._run_json('pw-dump')
             if isinstance(pw_objects, list):
@@ -1259,6 +1261,8 @@ class SystemProbeBackend:
         suppress_capture = bool(capture is not None and getattr(capture, 'state', 'idle') == 'recording')
         return {
             'accesses': accesses,
+            'screen_probe_ok': isinstance(pw_objects, list) or not (
+                Path(os.getenv('XDG_RUNTIME_DIR', '/run')) / 'pipewire-0').exists(),
             'mic_muted': mic_muted,
             'mic_available': mic_available,
             'suppress_lumen_capture': suppress_capture,
@@ -1471,6 +1475,8 @@ class PrivacyController:
             return
         self._polling = True
         self._pending_refresh = False
+        demo = getattr(getattr(self.desktop, 'capture', None), 'demo', None)
+        owner = demo.owner if demo else None
 
         def work():
             return self.backend.probe(self.desktop)
@@ -1485,6 +1491,13 @@ class PrivacyController:
                 result = None
             if isinstance(result, dict):
                 self._apply_probe_result(result)
+            if owner and owner is demo.owner:
+                # Ignore a probe begun before this segment. A failed probe,
+                # unrecognized owner or overlapping stream ends the exception.
+                streams = (result.get('accesses') if isinstance(result, dict)
+                           and result.get('screen_probe_ok') else None)
+                demo.observed(self._merge_leases(streams or []))
+                self.desktop.notifications.poll()
             if self._pending_refresh and not self._stopped:
                 self.refresh_now()
             return False

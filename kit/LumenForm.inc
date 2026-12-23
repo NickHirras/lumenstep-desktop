@@ -1222,6 +1222,12 @@ static void LMAnnounce(NSView *view, NSString *text) {
     return NO;
 }
 
+- (void)requireExplicitConfirmation {
+    explicitConfirmation = YES;
+    [confirmButton setKeyEquivalent:@""];
+    [[self window] makeFirstResponder:cancelButton];
+}
+
 - (BOOL)choiceDropdownIsOpen {
     Class menuClass = NSClassFromString(@"LMChoiceMenu");
     return menuClass != Nil && [[[self window] firstResponder] isKindOfClass:menuClass];
@@ -1243,7 +1249,11 @@ static void LMAnnounce(NSView *view, NSString *text) {
         return YES;
     }
     if ([key isEqual:@"\r"] || [key isEqual:@"\n"] || [key isEqual:@"\003"]) {
-        if (![event isARepeat]) [self submitSheet:self];
+        if (![event isARepeat]) {
+            if (explicitConfirmation && [[self window] firstResponder] != confirmButton)
+                [self cancel:self];
+            else [self submitSheet:self];
+        }
         return YES;
     }
     if ([key isEqual:@"\t"] || [key isEqual:@"\031"]) {

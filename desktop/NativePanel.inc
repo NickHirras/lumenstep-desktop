@@ -276,7 +276,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *capturePause, *clipboardButton, *bluetooth, *network, *sound, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
+    PanelButton *bell, *star, *camera, *demoMode, *captureMic, *captureCam, *capturePause, *clipboardButton, *bluetooth, *network, *sound, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -317,6 +317,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [self addSubview:star];
         [self addSubview:bell];
         camera = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        demoMode = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [self addSubview:demoMode];
         captureMic = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         captureCam = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         capturePause = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -509,9 +511,30 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             shellRound(NSInsetRect(clockRect, 0, 2), hover);
         shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
     }
-    BOOL hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
+    CGFloat reserved = LMSizeControl;
+    BOOL hasDemo = NO, hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
     BOOL hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
+        if ([[item objectForKey:@"key"] isEqual:@"demoMode"]) {
+            NSString *label = compact ? @"Demo Mode" : [item objectForKey:@"title"];
+            NSDictionary *font = shellFont(LMTypeCaptionSize, YES, LMRawColor(LMPaletteLightWarning));
+            CGFloat total = ceil([label sizeWithAttributes:font].width) + 2 * LMSpace3;
+            end -= total;
+            NSRect rect = NSMakeRect(end, 0, total, LMSizePanel);
+            [self addHit:item rect:rect depth:0];
+            if (popup) continue;
+            hasDemo = YES;
+            // Tray icons are optional. Leave room for the hardware privacy pill.
+            if (number([state objectForKey:@"privacy"], @"visible"))
+                reserved = 60 + (compact ? 68 : 168) + 6;
+            [demoMode setFrame:rect];
+            [demoMode setLabel:[item objectForKey:@"title"]];
+            NSRect pill = NSInsetRect(rect, LMSpace1, LMSpace1);
+            shellRound(pill, LMRawColor(LMPaletteDarkWarning));
+            if ([self highlight:item depth:0]) shellRound(pill, hover);
+            shellText(label, NSInsetRect(rect, LMSpace3, 0), font);
+            continue;
+        }
         int size = number(item, @"size") ?: 18;
         NSString *title = [item objectForKey:@"text"];
         BOOL tabularTitle = [[item objectForKey:@"key"] isEqual:@"capture"] && [title length] > 0;
@@ -521,7 +544,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             : 0;
         CGFloat total = size+(compact ? 10 : 20)+([title length] ? titleW+5 : 0);
         if (number(item,@"width")) total = number(item,@"width");
-        if (end-total < 32) break;
+        if (end-total < reserved) break;
         end -= total;
         NSRect rect = NSMakeRect(end,0,total,36);
         [self addHit:item rect:rect depth:0];
@@ -842,7 +865,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             end -= 4.0;
         }
     }
-    BOOL visibilityChanged = ([camera isHidden] == hasCamera) ||
+    BOOL visibilityChanged = ([demoMode isHidden] == hasDemo) || ([camera isHidden] == hasCamera) ||
         ([captureMic isHidden] == hasCaptureMic) ||
         ([captureCam isHidden] == hasCaptureCam) ||
         ([capturePause isHidden] == hasCapturePause) ||
@@ -855,6 +878,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         ([activityButton isHidden] == hasActivity);
     [sound setHidden:!hasSound];
     [bell setHidden:!hasBell];
+    [demoMode setHidden:!hasDemo];
     [camera setHidden:!hasCamera];
     [captureMic setHidden:!hasCaptureMic];
     [captureCam setHidden:!hasCaptureCam];

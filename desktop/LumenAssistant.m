@@ -1415,6 +1415,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 @public
     AssistantWindow *window;
     AssistantRootView *root;
+    NSTextField *privacyLabel;
+    BOOL restoreComposerFocus;
     LMTabSidebar *sidebar;
     AssistantFlippedView *pageView;
     AssistantBarView *scopeBar;
@@ -1510,6 +1512,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 @implementation AssistantWindow
 - (NSString *)lumenDocumentTitle {
     AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
+    if (ctrl && ![ctrl->privacyLabel isHidden]) return @"Assistant";
     NSDictionary *t = ctrl ? [ctrl currentThread] : nil;
     NSString *title = dictStr(t, @"title");
     return [title length] ? title : @"Assistant";
@@ -1517,7 +1520,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 - (NSMenu *)lumenDocumentMenu {
     if ([LMReview activeIn:self]) return nil;
     AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
-    if (!ctrl) return nil;
+    if (!ctrl || ![ctrl->privacyLabel isHidden]) return nil;
     NSMenu *m = [[[NSMenu alloc] initWithTitle:@"Thread"] autorelease];
     [[m addItemWithTitle:@"New Thread" action:@selector(newTab:) keyEquivalent:@""] setTarget:ctrl];
     [[m addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@""] setTarget:ctrl];
@@ -1568,6 +1571,13 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                 @"stop", @"op", dictStr(t, @"id"), @"thread_id", nil]];
             return YES;
         }
+    }
+    if (![ctrl->privacyLabel isHidden]) {
+        if ((flags & (NSCommandKeyMask | NSControlKeyMask)) && [s isEqual:@"w"]) {
+            [self performClose:nil];
+            return YES;
+        }
+        return [super performKeyEquivalent:event];
     }
     if (flags & (NSCommandKeyMask | NSControlKeyMask)) {
         BOOL shift = (flags & NSShiftKeyMask) != 0;
@@ -1625,7 +1635,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [ctrl->sidebar trackPointer:event];
     }
     if (type == NSKeyDown) {
-        if (![LMReview activeIn:self] && ctrl && ctrl->sidebar && [ctrl->sidebar handleSearchKey:event]) {
+        if (![LMReview activeIn:self] && ctrl && ![ctrl->sidebar isHidden] && [ctrl->sidebar handleSearchKey:event]) {
             return;
         }
         if ([LMReview activeIn:self] ||
@@ -1679,6 +1689,17 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         sidebar = [[[LMTabSidebar alloc] initWithOwner:self] autorelease];
         [sidebar togglePin:nil];
         [root addSubview:sidebar];
+
+        privacyLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+        [privacyLabel setEditable:NO];
+        [privacyLabel setSelectable:NO];
+        [privacyLabel setBezeled:NO];
+        [privacyLabel setDrawsBackground:NO];
+        [privacyLabel setFont:LMFont(LMTypeLabelSize, NO)];
+        [privacyLabel setAlignment:NSCenterTextAlignment];
+        [privacyLabel setStringValue:@"Conversations hidden during capture"];
+        [privacyLabel setHidden:YES];
+        [root addSubview:privacyLabel];
 
         scopeBar = [[[AssistantBarView alloc] initWithFrame:NSZeroRect] autorelease];
         scopeBar->drawsBottomRule = YES;
@@ -2538,6 +2559,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 // --- Branch & Export ---
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (![privacyLabel isHidden]) return NO;
     NSDictionary *t = [self currentThread];
     if ([item action] == @selector(branchConversation:))
         return [dictArr(t, @"messages") count] > 0 && !dictBool(t, @"running");
@@ -2790,7 +2812,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSRect bounds = [root bounds];
     CGFloat headerH = [self headerInset];
     NSRect bodyArea = NSMakeRect(0, headerH, NSWidth(bounds), MAX(0.0, NSHeight(bounds) - headerH));
-    NSRect pageRect = [sidebar layoutIn:bodyArea minimumPage:300.0];
+    BOOL hidden = ![privacyLabel isHidden];
+    [privacyLabel setFrame:NSMakeRect(0, NSMidY(bodyArea), NSWidth(bounds), LMTypeLabelHeight)];
+    NSRect pageRect = hidden ? bodyArea : [sidebar layoutIn:bodyArea minimumPage:300.0];
     [pageView setFrame:pageRect];
 
     CGFloat pw = NSWidth(pageRect);
@@ -2832,7 +2856,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     for (LMBarButton *fb in folderButtons) {
         CGFloat fw = MIN(156.0, [fb fittingSize].width);
-        if (leftX + fw > rightX - 8.0) {
+        if (hidden || leftX + fw > rightX - 8.0) {
             [fb setHidden:YES];
         } else {
             [fb setHidden:NO];
@@ -3422,8 +3446,25 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [sidebar setIDs:ids titles:titles selected:selectedNum];
     }
 
-    // Update Window Title
-    NSString *winTitle = cur ? dictStr(cur, @"title") : @"Assistant";
+    // Hide the presentation, keeping the thread, draft and Safe Mode lock intact.
+    BOOL hidden = dictBool(state, @"hide_conversations");
+    if (hidden && [privacyLabel isHidden]) {
+        [LMReview cancelActiveIn:window];
+        [self dismissSuggestions];
+        if ([sidebar isSearching]) [sidebar endSearch];
+        restoreComposerFocus = [window firstResponder] == composerText;
+        [window makeFirstResponder:nil];
+    }
+    [privacyLabel setHidden:!hidden];
+    [privacyLabel setTextColor:LMRawColor(p.mutedStrong)];
+    [sidebar setHidden:hidden];
+    [feedScroll setHidden:hidden];
+    [composerArea setHidden:hidden];
+    if (!hidden && restoreComposerFocus) {
+        restoreComposerFocus = NO;
+        [window makeFirstResponder:composerText];
+    }
+    NSString *winTitle = !hidden && cur ? dictStr(cur, @"title") : @"";
     [window setTitle:[winTitle length] ? [NSString stringWithFormat:@"%@ — Assistant", winTitle] : @"Assistant"];
 
     // Update Provider Selector
@@ -3642,6 +3683,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     [self layoutInterface];
     [self rebuildFeedFromThread:cur];
+    if (hidden) [jumpLatestBtn setHidden:YES];
     // State arrives between input events. Tell assistive technology that the controls changed.
     [window update];
 }
@@ -3765,7 +3807,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         LMPlaceBeside(sourceWin, ctrl->window, [ctrl->root userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft);
     }
     [NSApp activateIgnoringOtherApps:YES];
-    [ctrl->window makeFirstResponder:ctrl->composerText];
+    if ([ctrl->privacyLabel isHidden]) [ctrl->window makeFirstResponder:ctrl->composerText];
     return ctrl;
 }
 
@@ -3795,7 +3837,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             }
             [primary->window makeKeyAndOrderFront:nil];
             [NSApp activateIgnoringOtherApps:YES];
-            [primary->window makeFirstResponder:primary->composerText];
+            if ([primary->privacyLabel isHidden])
+                [primary->window makeFirstResponder:primary->composerText];
         }
     }
 }

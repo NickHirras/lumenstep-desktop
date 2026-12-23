@@ -2,6 +2,7 @@
 // Native GNUstep AppKit UI for LumenStep Screenshot, Screen Recording & Offline Inspect.
 // Configuration and result inspection only. Capture stays in the shell after this utility closes.
 #import "../kit/LumenUtility.inc"
+#import "../kit/LumenForm.inc"
 #import "../kit/LumenViewport.h"
 #import "../kit/LumenLayout.h"
 #import "../kit/LumenSegments.inc"
@@ -337,6 +338,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
 
 @interface CaptureView : NSView {
     NSDictionary *state;
+    NSString *reviewToken;
     NSMutableData *pending;
     NSMutableDictionary *controls;
     NSMutableArray *order;
@@ -377,7 +379,22 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
 @end
 
 @implementation CaptureWindow
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    LMReview *review = [LMReview activeIn:self];
+    if (review) {
+        if (([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) &&
+            [[[event charactersIgnoringModifiers] lowercaseString] isEqual:@"w"])
+            return [LMReview cancelActiveIn:self];
+        return [review performKeyEquivalent:event];
+    }
+    return [super performKeyEquivalent:event];
+}
 - (void)sendEvent:(NSEvent *)event {
+    LMReview *review = [LMReview activeIn:self];
+    if (review && [event type] == NSKeyDown) {
+        if (![self performKeyEquivalent:event]) [super sendEvent:event];
+        return;
+    }
     CaptureView *view = (CaptureView *)[(LMViewport *)[self contentView] surface];
     if ([event type] == NSKeyDown && [view handleKeyEvent:event]) return;
     [super sendEvent:event];
@@ -462,6 +479,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [state release];
+    [reviewToken release];
     [pending release];
     [controls release];
     [order release];
@@ -515,6 +533,21 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         [pending replaceBytesInRange:NSMakeRange(0, n + 1) withBytes:NULL length:0];
         if (![next isKindOfClass:[NSDictionary class]]) continue;
         if (number(next, @"quit")) { [NSApp terminate:nil]; return; }
+        NSDictionary *review = field(next, @"demoReview");
+        if (review) {
+            NSString *summary = [NSString stringWithFormat:
+                @"This recording can show\n\n• %@\n\nOther apps may show private text. Pausing restores privacy for the rest of this recording.",
+                [[review objectForKey:@"items"] componentsJoinedByString:@"\n• "]];
+            LMFormSheet *sheet = [LMFormSheet presentFormIn:[self window] header:0 title:@"Use Demo Mode for this recording?"
+                    explanation:summary confirm:@"Use Demo Mode" target:self action:@selector(reviewedDemo:)];
+            if (sheet) {
+                [primary setKeyEquivalent:@""];
+                [sheet requireExplicitConfirmation];
+                [reviewToken release];
+                reviewToken = [text(review, @"token") copy];
+            }
+            continue;
+        }
         if ([next objectForKey:@"micPeak"] != nil && [next objectForKey:@"mode"] == nil) {
             [micMeter observePeak:[[next objectForKey:@"micPeak"] doubleValue] at:LMMotionNow()];
             BOOL mutedNow = number(next, @"micMuted");
@@ -534,7 +567,17 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     }
 }
 
+- (void)reviewedDemo:(LMReview *)review {
+    [primary setKeyEquivalent:@"\r"];
+    [[controls objectForKey:@"useDemo"] setState:NSOffState];
+    [self send:[review confirmed] ? @"confirmDemo" : @"cancelDemo" value:reviewToken];
+    [reviewToken release];
+    reviewToken = nil;
+}
+
 - (void)send:(NSString *)key value:(id)value {
+    if ([key isEqual:@"start"] && [text(state, @"kind") isEqual:@"recording"]
+            && [[controls objectForKey:@"useDemo"] state] == NSOnState) key = @"reviewDemo";
     if (!hasSocket) {
         NSMutableDictionary *copy = [[state mutableCopy] autorelease];
         if ([key isEqualToString:@"scroll"]) {
@@ -662,6 +705,10 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [scrollBtn setToolTip:@"Scroll the selected window downward and stitch one tall PNG"];
     NSButton *agcBtn = [self button:@"micAgc" title:@"Auto mic gain (AGC)" in:movie check:YES];
     [agcBtn setToolTip:@"Automatic Gain Control — normalizes quiet voice and prevents clipping"];
+    [self button:@"useDemo" title:@"Use Demo Mode" in:movie check:YES];
+    LMBarButton *configure = (LMBarButton *)[self button:@"configureDemo" title:@"Configure…" in:movie check:NO];
+    [configure setOutlined:NO];
+    [configure setToolTip:@"Configure Demo Mode in System Settings → Privacy"];
     NSArray *labels = [NSArray arrayWithObjects:@"System audio", @"Microphone", @"Webcam", nil];
     for (int i = 0; i < 3; i++) {
         [self button:[self inputKey:i] title:[labels objectAtIndex:i] in:movie check:YES];
@@ -951,22 +998,22 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     CGFloat x = [self margin], w = NSWidth([self bounds]) - 2 * x, right = x + w;
     CGFloat column = LMSizeMessageRow, h = LMSizeRow, gap = LMSpace2;
     // Keep top controls aligned with capture-test coordinates and reserve a
-    // fixed 140-unit movie panel so device selectors and the mic meter never shift layout.
+    // fixed movie panel so device selectors and the mic meter never shift layout.
     BOOL compact = NSHeight([self bounds]) < 592;
     CGFloat rowGap = compact ? LMSpace1 : gap;
     CGFloat secGap = [self sectionGap];
-    CGFloat mediaHeight = 140;
+    CGFloat mediaHeight = 140 + LMSizeControl;
     CGFloat kindH = compact ? h : LMSizeTouchTarget;
-    CGFloat modeH = compact ? LMSpace10 : LMSizeMessageRow + LMSpace1;
+    CGFloat modeH = compact ? LMSpace10 : LMSizeMessageRow;
     CGFloat modeGap = compact ? LMSpace1 : LMSpace3;
-    CGFloat optsH = compact ? LMSizeControl : h;
-    CGFloat filePaneH = optsH + mediaHeight + rowGap + h + secGap + LMSizeControl;
+    CGFloat optsH = LMSizeControl;
+    CGFloat filePaneH = optsH + mediaHeight + LMSpace1 + h + LMSpace1 + LMSizeControl;
     CGFloat contentHeight = kindH + rowGap + modeH + modeGap
         + h + rowGap + LMSpace8 + secGap
         + filePaneH + LMSpace1
         + LMTypeLabelHeight + LMSpace1
         + h;
-    CGFloat y = compact ? LMSpace1 : LMSpace3;
+    CGFloat y = compact ? LMSpace1 : LMSpace2;
     BOOL centered = NSWidth([self bounds]) > 568 || NSHeight([self bounds]) > 640;
     if (centered) {
         CGFloat extraH = NSHeight([self bounds]) - (contentHeight + 2 * LMSpace3);
@@ -1011,11 +1058,17 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     [unmuteButton setFrame:NSMakeRect(w - 76, 79, 76, 24)];
     [transition setExpanded:[text(state, @"kind") isEqualToString:@"recording"] animated:NO];
 
-    CGFloat destY = optsH + mediaHeight + rowGap;
+    NSRect demoRow = NSMakeRect(0, mediaHeight - LMSizeControl, w, LMSizeControl);
+    BOOL rtl = [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft;
+    [[controls objectForKey:@"useDemo"] setFrame:LMLogicalRect(demoRow,
+        NSMakeRect(0, demoRow.origin.y, split, LMSizeControl), rtl)];
+    [[controls objectForKey:@"configureDemo"] setFrame:LMLogicalRect(demoRow,
+        NSMakeRect(split, demoRow.origin.y, 112, LMSizeControl), rtl)];
+    CGFloat destY = optsH + mediaHeight + LMSpace1;
     [destination setFrame:NSMakeRect(LMSizeIcon + gap, destY + gap, w - 136, LMTypeLabelHeight)];
     [[controls objectForKey:@"chooseFolder"] setFrame:NSMakeRect(w - 96, destY, 96, h)];
-    CGFloat lastY = destY + h + secGap;
-    fileModePane->sectionGap = secGap;
+    CGFloat lastY = destY + h + LMSpace1;
+    fileModePane->sectionGap = LMSpace1;
     [[controls objectForKey:@"editLast"] setFrame:NSMakeRect(w - 308, lastY, 136, LMSizeControl)];
     [[controls objectForKey:@"copyLast"] setFrame:NSMakeRect(w - 164, lastY, 72, LMSizeControl)];
     [[controls objectForKey:@"revealLast"] setFrame:NSMakeRect(w - 84, lastY, 84, LMSizeControl)];
@@ -1035,6 +1088,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
 }
 
 - (void)controlAction:(id)sender {
+    if (sender == [controls objectForKey:@"useDemo"]) return;
     if (sender == kind) {
         NSInteger idx = [kind selectedIndex];
         [self send:@"kind" value:idx == 2 ? @"inspect" : idx == 1 ? @"recording" : @"screenshot"];
@@ -1349,6 +1403,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
     LMPalette p = LMPaletteCurrent();
     NSString *kindStr = text(state, @"kind");
     BOOL rec = [kindStr isEqual:@"recording"];
+    if (!rec) [[controls objectForKey:@"useDemo"] setState:NSOffState];
     BOOL ins = [kindStr isEqual:@"inspect"];
     BOOL inspecting = number(state, @"inspecting");
     NSInteger kindIdx = ins ? 2 : (rec ? 1 : 0);
@@ -1501,11 +1556,12 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
             }
         }
     } else {
-        for (NSString *key in [@"pointer clipboard sound scroll deviceAudio micAgc micAudio webcam chooseFolder editLast copyLast revealLast" componentsSeparatedByString:@" "]) {
+        for (NSString *key in [@"pointer clipboard sound scroll deviceAudio micAgc micAudio webcam useDemo configureDemo chooseFolder editLast copyLast revealLast" componentsSeparatedByString:@" "]) {
             NSControl *item = [controls objectForKey:key];
             if ([key isEqual:@"sound"] || [key isEqual:@"scroll"]) {
                 if (!rec && [item isEnabled]) [order addObject:item];
-            } else if ([key isEqual:@"deviceAudio"] || [key isEqual:@"micAgc"]) {
+            } else if ([key isEqual:@"deviceAudio"] || [key isEqual:@"micAgc"] ||
+                       [key isEqual:@"useDemo"] || [key isEqual:@"configureDemo"]) {
                 if (rec && [item isEnabled]) [order addObject:item];
             } else if ([key isEqual:@"micAudio"] || [key isEqual:@"webcam"]) {
                 if (rec) {
@@ -1522,7 +1578,7 @@ static CGFloat drawShortcutKey(NSString *key, NSString *label, CGFloat x, CGFloa
         if (![item isHidden] && [item isEnabled]) [order addObject:item];
     }
     id focus = [[self window] firstResponder];
-    if (([focus isKindOfClass:[NSControl class]] || focus == inspectText) && ![order containsObject:focus])
+    if (![LMReview activeIn:[self window]] && ([focus isKindOfClass:[NSControl class]] || focus == inspectText) && ![order containsObject:focus])
         [[self window] makeFirstResponder:[kind selectedButton]];
     [self setNeedsDisplay:YES];
 }

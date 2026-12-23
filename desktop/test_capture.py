@@ -712,6 +712,7 @@ class CaptureUnitTests(unittest.TestCase):
 
         # Dispatching ['scroll', True] auto-selects Screenshot + Window and resets on completion
         svc = capture.Capture.__new__(capture.Capture)
+        svc.demo = capture.DemoMode(svc)
         svc.personal = False
         svc.state = 'idle'
         svc.error = False
@@ -837,6 +838,8 @@ class CaptureUnitTests(unittest.TestCase):
             out_path.write_bytes(b'seg0')
 
             svc = capture.Capture.__new__(capture.Capture)
+            svc.demo = capture.DemoMode(svc)
+            svc.demo.confirmed = frozenset({'history'})
             svc.state = 'recording'
             svc.stopped = False
             svc.locked = lambda: False
@@ -887,6 +890,7 @@ class CaptureUnitTests(unittest.TestCase):
                     patch.object(capture.GLib, 'timeout_add', return_value=0):
                 svc.pause_recording()
                 self.assertEqual(svc.state, 'paused')
+                self.assertFalse(svc.demo.confirmed)
                 self.assertEqual(svc.pause_indicator(), (True, 'Resume', 'Resume recording'))
                 self.assertEqual(svc.indicator()[1], '00:12 · Paused')
                 if svc._pause_done is not None:

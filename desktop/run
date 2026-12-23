@@ -45,7 +45,7 @@ opts+=(-e LUMEN_REDUCED_MOTION)
 if [[ -n ${LUMEN_OPEN:-} ]]; then opts+=(-e LUMEN_OPEN); fi
 if [[ $mode == native-terminal-test ]]; then opts+=(-e LUMEN_FAMILY_TEST=1 -e LUMEN_TERMINAL_TEST=1); fi
 if [[ $mode == native-capture-test ]]; then
-    opts+=(-e LUMEN_CAPTURE_TEST=1)
+    opts+=(-e LUMEN_CAPTURE_TEST=1 -e LUMEN_DEMO_MODE_TEST)
     if [[ -n ${LUMEN_VIDEO_DEVICE:-} ]]; then
         opts+=(--device="$LUMEN_VIDEO_DEVICE" --group-add keep-groups -e LUMEN_VIDEO_DEVICE)
     fi

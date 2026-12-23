@@ -230,6 +230,26 @@ class Dashboards(unittest.TestCase):
         self.assertIsNone(dash.key('a'))
         self.assertIsNone(dash.key('\n'))
 
+    def test_demo_titles_are_independent_of_dashboards_and_exclude_private_windows(self):
+        win = dict(id=7, app='Notes', app_id='LumenNotes', title='Agenda',
+                   workspace=1, placement='left', focused=True)
+        self.state['windows'] = dict(lines=['Raw titles'], windows=[
+            win, dict(win, id=8, title='Incognito'), dict(win, id=9, app_id='KeePassXC'),
+            dict(win, id=10, app_id='LumenAssistant'), dict(win, id=11, protected=True)])
+        self.state['workspace'] = dict(workspaces=[dict(number=1, name='Studio', active=True, windows=5)])
+        for choices in ([], ['titles'], ['dashboards'], ['dashboards', 'titles']):
+            self.status.update(sharing=True, presentation=choices)
+            dashboard = self.open('status')
+            self.assertEqual(bool(dashboard.data.get('redacted')), 'dashboards' not in choices)
+            windows = self.open('windows')
+            text = self.draw(windows)
+            self.assertEqual('Agenda' in text, 'titles' in choices)
+            self.assertEqual('Studio' in text, len(choices) == 2)
+            self.assertEqual(windows.items, [win] if 'titles' in choices else [])
+            self.assertNotIn('Raw titles', str(windows.data))
+        self.status.update(locked=True)
+        self.assertFalse(self.open('windows').items)
+
     def test_windows_stay_selected_by_id_and_disappear_on_sharing(self):
         win = dict(id=7, app='Notes', title='Private', workspace=1, placement='left', focused=True)
         self.state['windows'] = dict(windows=[win, dict(win, id=9, focused=False)])

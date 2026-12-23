@@ -208,6 +208,7 @@ class Notifications(Store):
         self.desktop, self.out = desktop, out
         self.runtime = Path(os.getenv('LUMEN_RUN', os.environ['XDG_RUNTIME_DIR']))
         self.history = self.cue = None
+        self._presentation = None
         self.gaps = {}
         self.pending = self.animation = 0
         self.known = set()
@@ -285,10 +286,38 @@ class Notifications(Store):
     def monitor(self):
         return self.desktop.switcher._resolve_monitor(self.output())[0]
 
-    def private(self):
+    def external_sharing(self):
         return ((self.runtime/'sharing').exists() or (self.runtime/'presenting').exists()
-                or bool(getattr(self, 'sharing_privacy', False))
-                or self.desktop.capture.state != 'idle')
+                or bool(getattr(self, 'sharing_privacy', False)))
+
+    def private(self):
+        return self.external_sharing() or self.desktop.capture.state != 'idle'
+
+    def hidden(self, surface):
+        if (self.runtime/'locked').exists():
+            return True
+        demo = getattr(self.desktop.capture, 'demo', None)
+        return self.private() and (not demo or surface not in demo.visible())
+
+    def sync_presentation(self):
+        # Keep private() asserted for automation, IPC, jobs and background
+        # work. Only named views consume the temporary presentation choices.
+        demo = getattr(self.desktop.capture, 'demo', None)
+        if not demo:
+            return
+        visible = demo.visible()
+        capture = self.desktop.capture
+        recording = capture.state != 'idle' and capture.prefs['kind'] == 'recording'
+        shield = recording or self.external_sharing() or (self.runtime/'locked').exists()
+        state = shield, visible
+        if self._presentation == state:
+            return
+        self._presentation = state
+        self.changed()
+        for name in ('assistant', 'widgets'):
+            broker = getattr(self.desktop, name, None)
+            if broker:
+                broker.set_presentation_hidden(state[0] and name not in visible)
 
     def visible_digest(self):
         """The digest names senders and subjects, so it follows the same rules as the list."""
@@ -323,14 +352,15 @@ class Notifications(Store):
         return False
 
     def on_sharing_privacy_changed(self, active):
+        self.sync_presentation()
         if active and self.cue:
             self.stop_cue()
-        if self.history and self.private() != self.history.redacted:
+        if self.history and self.hidden('history') != self.history.redacted:
             self.hide()
 
     def quiet(self):
         d = self.desktop
-        return (self.dnd or self.history or self.private()
+        return (self.dnd or self.history or self.hidden('banners')
                 or (self.runtime/'locked').exists() or self.focused().get('fullscreen')
                 or Gtk.grab_get_current()
                 or (getattr(d, 'clock_popover', None) and d.clock_popover.is_open())
@@ -338,6 +368,9 @@ class Notifications(Store):
                 or (d.layers and (d.layers.panel.popup or d.layers.controls.output or d.settings.power_controls.output)))
 
     def request(self, *args):
+        if len(args) > 1 and args[1].get_basename() in ('locked', 'sharing', 'presenting'):
+            # Even a marker removed before this event was dispatched ends consent.
+            self.desktop.capture.demo.revoke()
         if len(args) == 1 or args[1].get_basename() in (
                 'locked', 'sharing', 'presenting', 'focus-panel', 'show-notifications'):
             self.poll()
@@ -354,6 +387,7 @@ class Notifications(Store):
         return False
 
     def poll(self):
+        self.sync_presentation()
         if self.theme != self.desktop.settings.appearance.state:
             self.changed()
             if self.history:
@@ -362,7 +396,7 @@ class Notifications(Store):
             self.stop_cue()
         locked = (self.runtime/'locked').exists()
         if self.history and (locked or self.history.monitor not in self.desktop.views
-                             or self.private() != self.history.redacted):
+                             or self.hidden('history') != self.history.redacted):
             self.hide()
         for name in ('show-notifications', 'focus-panel'):
             try:
@@ -1195,7 +1229,7 @@ class History:
     """Snapshot grouping and focus stay put until the reader asks to refresh."""
     def __init__(self, store, monitor, *, focus_activities=False):
         self.store, self.monitor = store, monitor
-        self.redacted = store.private()
+        self.redacted = store.hidden('history')
         self.rows = []
         self.activity_rows = []
         self.activity_widgets = {}
@@ -1685,6 +1719,8 @@ class History:
             )
 
     def _filtered_activities(self):
+        if self.store.private():
+            return []
         act = _activities_controller(self.store.desktop)
         if act is None:
             return []

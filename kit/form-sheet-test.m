@@ -117,6 +117,22 @@ int main(int argc, const char **argv) {
     assert(harness->callbackFired && !harness->wasConfirmed);
     assert([LMReview activeIn:win] == nil);
 
+    for (int tab = 0; tab <= 1; tab++) {
+        LMFormSheet *consent = [LMFormSheet presentFormIn:win header:0
+            title:@"Show messages?" explanation:nil confirm:@"Show Messages"
+            target:harness action:@selector(sheetDone:)];
+        [consent requireExplicitConfirmation];
+        assert([[(NSButton *)[win firstResponder] title] isEqual:@"Cancel"]);
+        assert([[[win defaultButtonCell] title] isEqual:@"Show Messages"]);
+        for (int step = 0; step <= tab; step++) {
+            NSString *key = step < tab ? @"\t" : @"\r";
+            NSEvent *event = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint
+                modifierFlags:0 timestamp:0 windowNumber:[win windowNumber] context:nil
+                characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0];
+            assert([consent performKeyEquivalent:event]);
+        }
+        assert([LMReview activeIn:win] == nil && harness->wasConfirmed == tab);
+    }
     printf("LumenKit LMFormSheet validation, stem selection, compact layout and cancel passed\n");
     [pool drain];
     return 0;

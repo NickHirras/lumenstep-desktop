@@ -842,6 +842,8 @@ def _status(desktop):
     # see the host's procfs even when its HOME and session bus are private.
     personal_login = personal and 'LUMEN_LOGIN' in os.environ
     sharing = desktop.notifications.private()
+    demo = getattr(getattr(desktop, 'capture', None), 'demo', None)
+    presentation = sorted(demo.visible() & {'dashboards', 'titles'}) if sharing and demo else []
     metrics = {}
     if personal_login and not sharing:
         power = desktop.settings.power_controls.state
@@ -851,7 +853,7 @@ def _status(desktop):
     return dict(lines=lines, workspace=workspace, window_count=windows, appearance=scheme,
                 accent=desktop.settings.appearance.state.get('accent'),
                 reduced_motion=panel['reducedMotion'], installed=installed, personal=personal,
-                account_socket=account_socket, personal_login=personal_login, sharing=sharing, **metrics,
+                account_socket=account_socket, personal_login=personal_login, sharing=sharing, presentation=presentation, **metrics,
                 job_count=jobs, attention=attention, new=new, dnd=desktop.notifications.dnd)
 
 

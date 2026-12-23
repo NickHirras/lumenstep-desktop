@@ -3,7 +3,14 @@
 # Live headless Wayland integration test for the Screenshot & Recording applet.
 set -euo pipefail
 
+# Run LUMEN_DEMO_MODE_TEST=1 ./lumen capture-test for a fresh, isolated consent flow.
+if [[ ${LUMEN_DEMO_MODE_TEST:-} == 1 ]]; then
+    source /desktop/demo-mode-test
+    exit 0
+fi
+
 # 1. Run unit + Cairo + FFmpeg Hybrid MP4 crash-recovery + mic-peak helper tests first
+python3 /desktop/test_demo_mode.py -v
 python3 /desktop/test_capture.py -v
 LUMEN_MIC_TEST_HELPER=/usr/lib/lumenstep/mic-peak LUMEN_PODMAN_INTEGRATION=1 python3 -B /desktop/test_mic_peak.py -v
 
@@ -197,7 +204,7 @@ import json, os, sys
 w = next(w for w in json.load(open(os.environ['XDG_RUNTIME_DIR']+'/lumen-windows'))
          if w['app_id'] == 'LumenCapture')
 print(w['x'] + w['width'] - {'edit': 256, 'copy': 144, 'reveal': 58}[sys.argv[1]],
-      w['y'] + w['height'] - 104)
+      w['y'] + w['height'] - 88)
 PY
 )
     grim "/out/capture-last-$1.png"
@@ -396,17 +403,17 @@ for _ in range(30):
 assert switched, f'Expected @DEFAULT_MONITOR@ stream to follow switch to hdmi.monitor, got {after}'
 PY
 
-# Find leftmost red stop pixel in panel to locate mic & cam presenter buttons
-read -r stop_x stop_left stop_y < <(python3 -c "
+# Locate Stop. Pause, Camera and Microphone precede it at 42-unit intervals.
+read -r stop_x stop_y < <(python3 -c "
 from PIL import Image
 im = Image.open('/out/capture-recording-presenter.png')
 pts = [(x, y) for y in range(4, 32) for x in range(1040, 1420)
        if (lambda r,g,b,*_: r > 180 and g < 90 and b < 90)(*im.getpixel((x, y)))]
 assert len(pts) > 40, f'Expected red stop pixels, found {len(pts)}'
-print(sum(p[0] for p in pts)//len(pts), min(p[0] for p in pts), sum(p[1] for p in pts)//len(pts))
+print(sum(p[0] for p in pts)//len(pts), sum(p[1] for p in pts)//len(pts))
 ")
 # Click mic toggle (left of cam toggle) -> mutes recording mic while keeping system audio unmuted, then unmutes
-click "$((stop_left - 62))" "$stop_y"
+click "$((stop_x - 126))" "$stop_y"
 sleep 0.5
 python3 - <<'PY'
 import json, subprocess, time
@@ -426,15 +433,15 @@ assert states.get('usb_mic') is True, f'Expected usb_mic muted, got {states}'
 assert states.get('hdmi.monitor') is False, f'Expected hdmi.monitor unmuted while mic is muted, got {states}'
 PY
 grim /out/capture-recording-mic-muted.png
-click "$((stop_left - 62))" "$stop_y"
+click "$((stop_x - 126))" "$stop_y"
 sleep 0.3
 pactl set-default-sink builtin >/dev/null || true
-# Click cam toggle (immediately left of stop button) -> hides webcam card
-click "$((stop_left - 24))" "$stop_y"
+# Click cam toggle (immediately left of Pause) -> hides webcam card
+click "$((stop_x - 84))" "$stop_y"
 sleep 0.6
 grim /out/capture-recording-cam-off.png
 # Click cam toggle again -> restores webcam card, then stop recording
-click "$((stop_left - 24))" "$stop_y"
+click "$((stop_x - 84))" "$stop_y"
 sleep 0.4
 click "$stop_x" "$stop_y"
 for _ in {1..60}; do

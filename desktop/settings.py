@@ -16,6 +16,7 @@ import clock_format
 import bluetooth
 import printers
 import recent_history
+from demo_mode import CHOICES as DEMO_CHOICES
 import status_controls
 from tray import Indicator
 import input_devices
@@ -99,7 +100,7 @@ def setting_page(key):
         return PAGES[{'display': 'displays', 'user': 'users'}.get(prefix, prefix)]
     if prefix == 'dictation':
         return PAGES['input']
-    if prefix == 'recent':
+    if prefix in ('recent', 'demo'):
         return PAGES['privacy']
     if prefix in ('assistant', 'mcp', 'actions', 'ai'):
         return PAGES['actions']
@@ -1497,6 +1498,7 @@ class Settings:
                     bluetooth=self.bluetooth_service.snapshot() if getattr(self, 'bluetooth_service', None) is not None else {},
                     printers=self.printer_service.snapshot() if getattr(self, 'printer_service', None) is not None else {},
                     recent=recent_settings,
+                    demo=sorted(self.desktop.capture.demo.selected),
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
                     **self.widget_state())
@@ -1669,6 +1671,8 @@ class Settings:
 
     def values_for_edit(self, key, value):
         """Only reversible preferences enter history. Never copy credentials or device commands."""
+        if key.startswith('demo.') and key[5:] in DEMO_CHOICES:
+            return {key: key[5:] in self.desktop.capture.demo.selected}
         if key in RECENT_SETTINGS:
             return {key: recent_history.recent_preferences()[RECENT_SETTINGS[key]]}
         if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme'):
@@ -1774,7 +1778,9 @@ class Settings:
 
     def apply_preference(self, key, value):
         a = self.appearance
-        if key in RECENT_SETTINGS:
+        if key.startswith('demo.'):
+            self.desktop.capture.demo.configure(key[5:], value)
+        elif key in RECENT_SETTINGS:
             name = RECENT_SETTINGS[key]
             if name == 'enabled':
                 if type(value) not in (int, bool) or value not in (0, 1):

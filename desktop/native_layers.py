@@ -452,6 +452,8 @@ class NativeLayers:
         if gen is not None and gen != self.generation:
             return False
         self.recovering = True
+        if capture := getattr(self.desktop, 'capture', None):
+            capture.restore_privacy()
         self.generation += 1
         self._stop_helper()
         self._reset_for_recovery()

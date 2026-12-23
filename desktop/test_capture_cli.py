@@ -158,7 +158,14 @@ class Session(unittest.TestCase):
         subprocess.run(['wtype', '-k', 'Print'], check=True)
         self.wait_state('dialog')
         self.cli('screenshot', success=False)
-        time.sleep(.4)
+        # The private socket can be ready before the dialog has keyboard focus.
+        for _ in range(60):
+            active = subprocess.check_output(['wlrctl', 'toplevel', 'list', 'state:active'], text=True)
+            if active.startswith('LumenCapture:'):
+                break
+            time.sleep(.1)
+        else:
+            self.fail('Capture dialog never received focus')
         subprocess.run(['wtype', '-k', 'Escape'], check=True)
         self.wait_state('idle')
 

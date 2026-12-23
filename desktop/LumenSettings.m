@@ -66,8 +66,8 @@ static const SettingsPage settingsPages[] = {
      @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok acp full access unsupervised yolo external cli terminal ide"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
-    {19, System, @"Privacy", @"Manage recent file history in Files, Editor and the Dock",
-     @"privacy recent files history remember retention exclude private folders clear forget"},
+    {19, System, @"Privacy", @"Manage file history and what to show in recordings",
+     @"privacy recent files history remember retention exclude private folders clear forget demo recording"},
     {6, System, @"Power", @"Battery, stay awake, power mode, brightness and sleep rules",
      @"battery suspend brightness lid sleep backlight energy saver performance balanced low stay awake caffeine health charge limit keyboard display off timers"},
     {2, System, @"Lock Screen", @"Protect your session when you step away",
@@ -144,6 +144,12 @@ static const Destination destinations[]={
     {18,@"printers.queue",@"Print queue",@"printing jobs documents cancel waiting"},
     {18,@"printers.search",@"Search for printers",@"printing add find nearby network usb airprint ipp discover"},
     {18,@"printers.address",@"Add printer by address",@"printing ip host name ipp uri network"},
+    {19,@"demo.history",@"Notification history",@"demo mode alerts messages recording"},
+    {19,@"demo.banners",@"Incoming notification banners",@"demo mode alerts previews recording"},
+    {19,@"demo.dashboards",@"Lumen dashboards",@"demo mode system details recording"},
+    {19,@"demo.titles",@"Window titles",@"demo mode document names recording"},
+    {19,@"demo.assistant",@"Assistant conversations",@"demo mode chats drafts recording"},
+    {19,@"demo.widgets",@"Personal widgets",@"demo mode desktop cards recording"},
     {19,@"recent.enabled",@"Remember recently used files",@"recent files history recording disable"},
     {19,@"recent.days",@"Keep history for",@"recent files history retention days forever"},
     {19,@"recent.add",@"Add Excluded Folder…",@"recent files history private folders exclusion ignore"},
@@ -3228,6 +3234,7 @@ enum { PrinterRowCompact = 440 };
         if (draftName) [profileName setStringValue:draftName];
         if (draftEmail) [profileEmail setStringValue:draftEmail];
         if (select) [[self window] makeKeyAndOrderFront:nil];
+        if (select && page==19) [self focusControl:[controls objectForKey:@"demo.history"]];
     }
 }
 - (void)send:(NSString *)key value:(id)value {
@@ -4694,6 +4701,22 @@ enum { PrinterRowCompact = 440 };
     [form addRow:nil controls:[NSArray arrayWithObject:advanced]];
 }
 - (void)privacyPage {
+    NSArray *demo=field(state,@"demo");
+    [self heading:@"Demo Mode"];
+    [self help:@"Choose what can appear when you confirm Demo Mode for a screen recording. Changes apply to future recordings."];
+    [self check:@"Notification history" key:@"demo.history" on:[demo containsObject:@"history"]];
+    [self help:@"Show senders, subjects and message previews in the notification list."];
+    [self check:@"Incoming notification banners" key:@"demo.banners" on:[demo containsObject:@"banners"]];
+    [self help:@"Show incoming alerts and app names in the panel. Do Not Disturb still applies."];
+    [self check:@"Lumen dashboards" key:@"demo.dashboards" on:[demo containsObject:@"dashboards"]];
+    [self help:@"Show live system, app and device details in the Lumen console."];
+    [self check:@"Window titles" key:@"demo.titles" on:[demo containsObject:@"titles"]];
+    [self help:@"Show titles in Lumen’s window list. They can include file and web page names."];
+    [self check:@"Assistant conversations" key:@"demo.assistant" on:[demo containsObject:@"assistant"]];
+    [self help:@"Show threads, messages, drafts and attachments in the Assistant window."];
+    [self check:@"Personal widgets" key:@"demo.widgets" on:[demo containsObject:@"widgets"]];
+    [self help:@"Show personal desktop cards, including notes and calendar events."];
+
     NSDictionary *recent=field(state,@"recent");
     if (!recent) {
         [self help:@"Recent file history is unavailable."];
