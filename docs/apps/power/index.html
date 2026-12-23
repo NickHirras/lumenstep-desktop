@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Power &amp; Stay Awake — LumenStep</title>
+<meta name="description" content="Laptop and desktop power management for LumenStep: On Battery and Plugged In rules, one-click Keep Awake and Keep Unlocked for AI agents and SSH, proactive Battery Saver and an 80% charge limit.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<nav><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../../apps/">Apps</a><a href="../../video/">Tour</a></nav>
+<main>
+<header>
+<h1>Power &amp; Stay Awake</h1>
+<p>Separate rules for battery and wall power, one-click Stay Awake for AI agents and remote work, and an 80% battery health limit on Debian 13.</p>
+<div class="links"><a href="#awake">Stay awake &amp; agents</a><a href="#rules">Battery &amp; AC profiles</a><a href="#console">Control from Lumen</a><a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/README.md#battery-power-profiles-and-stay-awake-controls">Power HIG ↗</a></div>
+</header>
+<section id="awake">
+<div><h2>Keep agents, builds and SSH running.</h2>
+<p>Click the power indicator in the top panel to switch between <strong>Normal</strong>, <strong>Awake</strong> (prevents idle sleep while still blanking and locking your screen) and <strong>Unlocked</strong> (pauses unattended idle locking and sleep for <code>lumen-mcp</code> desktop agents, dashboards or presentations) across <strong>30m</strong>, <strong>1h</strong>, <strong>2h</strong>, <strong>Agents</strong> or <strong>∞</strong>.</p>
+<p>By default, active <strong>Assistant</strong> turns, <strong>Desktop MCP</strong> tool calls, <strong>Live Activities</strong>, local CLI coding agents (Claude Code, Codex, Antigravity and more) and AC-powered <strong>SSH</strong> logins hold off sleep automatically. Manual <kbd>Super+L</kbd> always locks right away and clears <strong>Unlocked</strong>, and dropping to 10% battery releases unattended stay-awake automatically.</p></div>
+<a class="shot" href="../../screenshots/tour/power.webp"><img src="../../screenshots/tour/power.webp" width="1440" height="900" alt="System Settings Power page beside the top-panel Power popover showing Keep Unlocked for 1 hour, 80% charge limit and live Watt draw"></a>
+</section>
+<section id="rules">
+<div><h2>One set of rules on battery. Another plugged in.</h2>
+<p>Configure <strong>On Battery</strong> and <strong>Plugged In</strong> profiles independently—remembering your preferred <strong>Power mode</strong> (<code>Power Saver</code>, <code>Balanced</code> or <code>Performance</code> through <code>power-profiles-daemon</code> or <code>tuned-ppd</code>, with automatic TLP detection) and brightness per source, along with separate timers for progressive dimming, Wayland <code>wlopm</code> display blanking, screen locking and sleep.</p>
+<p>Closing the lid on AC power defaults to <strong>Stay awake with an external display</strong> for clamshell desk setups using dynamic <code>systemd-logind</code> inhibitors—without editing <code>/etc/systemd/logind.conf</code>.</p></div>
+<a class="shot" href="../../screenshots/tour/power-rules.webp"><img loading="lazy" src="../../screenshots/tour/power-rules.webp" width="1440" height="900" alt="Dark mode Power settings showing Plugged In sleep and clamshell lid rules beside the Power popover holding sleep while AI agents run"></a>
+</section>
+<section id="console">
+<div><h2>Inspect and script power from Terminal.</h2>
+<p>Open <code>/power</code> in <a href="../lumen/">Lumen</a> for a 1 Hz live dashboard of battery charge, Watt draw, health, active source timers and stay-awake reasons. Adjust display or keyboard brightness with <kbd>←</kbd> and <kbd>→</kbd>, press <kbd>a</kbd> to toggle Keep Awake or press <kbd>s</kbd> for Battery Saver.</p>
+<p>Connected over SSH? Run <code>lumen power awake 2h</code> from your remote shell, include <code>/power awake 2h</code> in a reversible <code>/plan</code> or <code>/scene</code>, or ask <code>/diagnose</code> why your battery is draining or what is preventing sleep.</p></div>
+<a class="shot" href="../../screenshots/tour/lumen-power.webp"><img loading="lazy" src="../../screenshots/tour/lumen-power.webp" width="1440" height="900" alt="Lumen console in Terminal showing the live /power dashboard with battery health, 80% limit, Keep Awake status and brightness bars"></a>
+</section>
+<h2>Designed for laptops and desktops alike.</h2>
+<div class="gallery">
+<article><h3>80% battery health limit</h3>
+<p>On laptops exposing kernel charge thresholds (including ThinkPad, Framework and ASUS systems), toggle <strong>Limit charge to 80%</strong> via polkit to slow lithium-ion aging when mostly plugged in—persisted across reboots with a scoped udev rule.</p></article>
+<article><h3>Proactive Battery Saver &amp; 5% safety</h3>
+<p>Toggle <strong>Battery Saver</strong> in one click or automatically at 15%, 20% or 30% to dim proportionally, turn off keyboard illumination, switch to Power Saver and shorten idle timers. At 5%, LumenStep locks and suspends cleanly before sudden power loss.</p></article>
+<article><h3>Adapted for AC-only desktops</h3>
+<p>Workstations and mini-PCs keep the top-panel Power indicator for one-click <strong>Stay awake</strong>, <strong>Power mode</strong> and idle display/sleep rules, while omitting battery gauges, Battery Saver and laptop lid controls.</p></article>
+<article><h3>Status badge at a glance</h3>
+<p>Both the AppKit and GTK top panels mark active inhibition right on the power icon—a green dot for <strong>Keep Awake</strong> and an amber dot whenever <strong>Keep Unlocked</strong> is pausing idle screen lock.</p></article>
+</div>
+</main>
+<footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>
+</body>
+</html>
