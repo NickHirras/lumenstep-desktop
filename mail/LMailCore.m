@@ -1275,6 +1275,55 @@ static NSInteger mboxNewestFirst(id a, id b, void *context) {
     return [NSDictionary dictionaryWithObject:@"This message isn’t in the mailbox." forKey:@"error"];
 }
 
+- (NSDictionary *)rowMatchingID:(NSString *)identifier folder:(NSString *)folder subject:(NSString *)subject {
+    NSString *position = nil;
+    if ([identifier hasPrefix:LMMboxSourcePrefix]) {
+        NSRange colon = [identifier rangeOfString:@":" options:NSBackwardsSearch];
+        if (colon.location >= [LMMboxSourcePrefix length]) {
+            position = [identifier substringFromIndex:NSMaxRange(colon)];
+            folder = [identifier substringToIndex:colon.location];
+        }
+    }
+    folder = [self folderNameFromSource:folder ?: @""];
+    NSMutableArray *names = [NSMutableArray arrayWithArray:[self folderNames]];
+    for (NSString *name in [self folderNames])
+        if ([name isEqual:folder] || [[name stringByDeletingPathExtension] isEqual:folder]) {
+            [names removeObject:name];
+            [names insertObject:name atIndex:0];
+        }
+    BOOL named = [names count] && ([[names objectAtIndex:0] isEqual:folder] ||
+        [[[names objectAtIndex:0] stringByDeletingPathExtension] isEqual:folder]);
+    NSString *title = LMailCollapse(subject ?: @"");
+
+    // A position with another subject means that mail was deleted or moved since.
+    // It is the answer only when no message has the subject.
+    NSDictionary *exact = nil, *moved = nil;
+    if (position && named) {
+        NSInteger wanted = [position integerValue];
+        for (NSDictionary *row in [self parseFolderNamed:[names objectAtIndex:0]]) {
+            NSInteger index = [[row objectForKey:@"fileIndex"] integerValue];
+            BOOL same = [LMailCollapse([row objectForKey:@"title"]) caseInsensitiveCompare:title] == NSOrderedSame;
+            if (index == wanted) { exact = row; if (same) return row; }
+            else if (same && (!moved || labs(index - wanted) < labs([[moved objectForKey:@"fileIndex"] integerValue] - wanted))) moved = row;
+        }
+        if (moved) return moved;
+        if (exact && ![title length]) return exact;
+    }
+    NSCharacterSet *angles = [NSCharacterSet characterSetWithCharactersInString:@"<> \t"];
+    NSString *messageID = position ? @"" : [identifier ?: @"" stringByTrimmingCharactersInSet:angles];
+    NSDictionary *whole = nil, *part = nil;
+    for (NSString *name in names) {
+        for (NSDictionary *row in [self parseFolderNamed:name]) {
+            if ([messageID length] && [[[row objectForKey:@"flagKey"] stringByTrimmingCharactersInSet:angles] isEqual:messageID]) return row;
+            if (![title length] || whole) continue;
+            NSString *found = LMailCollapse([row objectForKey:@"title"]);
+            if ([found caseInsensitiveCompare:title] == NSOrderedSame) whole = row;
+            else if (!part && [found rangeOfString:title options:NSCaseInsensitiveSearch].location != NSNotFound) part = row;
+        }
+    }
+    return whole ?: exact ?: part;
+}
+
 - (BOOL)setFlag:(NSString *)action forSource:(NSString *)sourceId id:(NSString *)msgId {
     NSString *folderName = [self folderNameFromSource:sourceId];
     NSArray *all = [self parseFolderNamed:folderName];

@@ -85,6 +85,55 @@ static gchar *object_path_for_app(const char *app_id) {
     return g_string_free(s, FALSE);
 }
 
+/* Appends "key":"value". JSON keeps UTF-8 as it is, unlike g_strescape. */
+static void json_add_string(GString *json, const char *key, const char *value) {
+    if (!value || !*value) return;
+    gchar *text = g_utf8_make_valid(value, -1);
+    if (json->len > 1) g_string_append_c(json, ',');
+    g_string_append_printf(json, "\"%s\":\"", key);
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p == '"' || *p == '\\') g_string_append_printf(json, "\\%c", *p);
+        else if (*p < 0x20) g_string_append_printf(json, "\\u%04x", *p);
+        else g_string_append_c(json, (gchar)*p);
+    }
+    g_string_append_c(json, '"');
+    g_free(text);
+}
+
+/* Applications answer {"ok":true,...}. A quote inside a value is escaped,
+ * so only the real key can match. */
+static bool reply_is_ok(const char *json) {
+    const char *p = json ? strstr(json, "\"ok\"") : NULL;
+    if (!p) return false;
+    for (p += 4; *p == ' ' || *p == ':'; p++) { }
+    return !strncmp(p, "true", 4) || *p == '1';
+}
+
+/* Closes and frees the JSON object, then runs one org.lumenstep.MCP operation. */
+static bool perform(GDBusConnection *bus, const char *app_id, const char *path,
+                    const char *operation, GString *json) {
+    g_string_append_c(json, '}');
+    GVariant *reply = g_dbus_connection_call_sync(
+        bus, app_id, path, "org.lumenstep.MCP", "Perform",
+        g_variant_new("(ss)", operation, json->str),
+        G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 4000, NULL, NULL);
+    g_string_free(json, TRUE);
+    if (!reply) return false;
+    const gchar *text = NULL;
+    g_variant_get(reply, "(&s)", &text);
+    bool ok = reply_is_ok(text);
+    g_variant_unref(reply);
+    return ok;
+}
+
+/* Flags that name one record: -SelectEvent <uid or words> and friends. */
+static const struct { const char *flag, *app, *operation, *key; } record_flags[] = {
+    {"-SelectArticle", "org.lumenstep.reader", "open_article", "article_id"},
+    {"-SelectEvent", "org.lumenstep.calendar", "open_event", "event_id"},
+    {"-SelectContact", "org.lumenstep.contacts", "open_contact", "contact_id"},
+    {"-SelectMessage", "org.lumenstep.mail", "open_message", "message_id"},
+};
+
 int main(int argc, char **argv) {
     const char *no_fwd = getenv("LUMEN_NO_FORWARD");
     if (no_fwd && *no_fwd) return 1;
@@ -95,7 +144,9 @@ int main(int argc, char **argv) {
     const char *action = NULL;
     const char *mcp_page = NULL;
     const char *mcp_find = NULL;
-    const char *mcp_select_article = NULL;
+    const char *record = NULL;
+    const char *record_date = NULL;
+    size_t record_kind = 0;
     bool literal = false;
 
     const char *caller_pwd = getenv("LUMEN_CALLER_PWD");
@@ -125,8 +176,15 @@ int main(int argc, char **argv) {
                 mcp_find = argv[++i];
                 continue;
             }
-            if (!strcmp(arg, "-SelectArticle") && i + 1 < argc) {
-                mcp_select_article = argv[++i];
+            if (!strcmp(arg, "-SelectDate") && i + 1 < argc) {
+                record_date = argv[++i];
+                continue;
+            }
+            size_t kind = 0;
+            while (kind < G_N_ELEMENTS(record_flags) && strcmp(arg, record_flags[kind].flag)) kind++;
+            if (kind < G_N_ELEMENTS(record_flags) && i + 1 < argc) {
+                record_kind = kind;
+                record = argv[++i];
                 continue;
             }
             if (is_cold_only_flag(arg)) {
@@ -196,31 +254,13 @@ int main(int argc, char **argv) {
             first_path = g_filename_from_uri((const gchar *)uris->pdata[0], NULL, NULL);
         }
         GString *json = g_string_new("{");
-        bool comma = false;
-        if (first_path && *first_path) {
-            gchar *esc = g_strescape(first_path, NULL);
-            g_string_append_printf(json, "\"path\":\"%s\"", esc);
-            g_free(esc);
-            comma = true;
-        }
-        if (parsed_page > 0) {
-            g_string_append_printf(json, "%s\"page\":%ld", comma ? "," : "", parsed_page);
-            comma = true;
-        }
-        if (mcp_find && *mcp_find) {
-            gchar *esc = g_strescape(mcp_find, NULL);
-            g_string_append_printf(json, "%s\"find\":\"%s\"", comma ? "," : "", esc);
-            g_free(esc);
-        }
-        g_string_append_c(json, '}');
+        json_add_string(json, "path", first_path);
+        if (parsed_page > 0)
+            g_string_append_printf(json, "%s\"page\":%ld", json->len > 1 ? "," : "", parsed_page);
+        json_add_string(json, "find", mcp_find);
         g_free(first_path);
-        GVariant *mcp_reply = g_dbus_connection_call_sync(
-            bus, app_id, obj_path, "org.lumenstep.MCP", "Perform",
-            g_variant_new("(ss)", "open_page", json->str),
-            G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2500, NULL, NULL);
-        g_string_free(json, TRUE);
-        if (mcp_reply) {
-            g_variant_unref(mcp_reply);
+        if (perform(bus, app_id, obj_path, "open_page", json)) {
+            g_variant_builder_clear(&pdata);
             g_free(obj_path);
             g_object_unref(bus);
             g_ptr_array_free(uris, TRUE);
@@ -228,22 +268,14 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (mcp_select_article && *mcp_select_article && !strcmp(app_id, "org.lumenstep.reader")) {
-        gchar *esc = g_strescape(mcp_select_article, NULL);
-        gchar *json_str = g_strdup_printf("{\"article_id\":\"%s\",\"query\":\"%s\"}", esc, esc);
-        g_free(esc);
-        GVariant *mcp_reply = g_dbus_connection_call_sync(
-            bus, app_id, obj_path, "org.lumenstep.MCP", "Perform",
-            g_variant_new("(ss)", "open_article", json_str),
-            G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2500, NULL, NULL);
-        g_free(json_str);
-        if (mcp_reply) {
-            g_variant_unref(mcp_reply);
-            g_free(obj_path);
-            g_object_unref(bus);
-            g_ptr_array_free(uris, TRUE);
-            return 0;
-        }
+    /* Select the record first. The ordinary request below then raises the
+     * window with the launcher's activation token, also when nothing matched. */
+    if (record && *record && !strcmp(app_id, record_flags[record_kind].app)) {
+        GString *json = g_string_new("{");
+        json_add_string(json, record_flags[record_kind].key, record);
+        json_add_string(json, "query", record);
+        json_add_string(json, "date", record_date);
+        perform(bus, app_id, obj_path, record_flags[record_kind].operation, json);
     }
 
     GVariant *params = NULL;

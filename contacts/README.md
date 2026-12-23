@@ -26,6 +26,12 @@ Use **×** to clear a search and type another name immediately. Contacts fetches
 
 **File → Keep on Desktop** places the selected contact on the desktop with their name, email, phone and city. Online contacts do not include a city.
 
+## Opening one contact
+
+`contacts/start -SelectContact <id, email or name>` opens that card in a new or already running Contacts. It clears a search or list that hides the contact. An online contact opens once its address book answers. A large book is searched for the name. If an edit is open, Contacts keeps it and asks you to finish first.
+
+Activities, the Assistant and `lumen-mcp` use the same route through `open_contact` on `org.lumenstep.MCP`, with `contact_id` and `query`. `GetContext` reports the selected card’s `contact_id`.
+
 ## Recovery
 
 Use Ctrl+Z and Ctrl+Shift+Z to undo and redo local contact changes while the window is open. The Trash button and View → Trash show deleted local contacts, including their expiry. Deleting, redoing a delete and undoing a restore first save a recovery copy. Restore recreates the contact in the local book and restores memberships in surviving lists (`ADAddressBook` assigns a fresh ID). Entries expire after 30 days. Contacts checks expiry at launch and when using Trash. It does not run a background cleanup service. The account provider controls online retention.
@@ -39,6 +45,7 @@ An unconfirmed save or deletion needs an independent check of the original accou
 ## Disposable checks
 
 * `./contacts/run test` covers local actions and relaunch. A test-only bundle rejects saves. The recovery fixture also verifies Undo and Redo across Trash operations, 29- and 31-day samples, frictionless close and relaunch recovery for mid-edit contacts and new list drafts, checkpoint-failure close review, unreadable files, malformed names, addresses and lists, and newer formats. Screenshots and vCards go to `build/contacts/`.
+* `bash calendar/test-deep-links` opens exact contacts, local and online, on native Wayland.
 * `bash contacts/online-test` and `LUMEN_TEST_APPEARANCE=dark bash contacts/online-test` exercise 10,000 synthetic contacts. Captures go to `build/contacts-online/` and `build/contacts-online-dark/`.
 * `CONTACTS_RECOVERY_ONLY=1 bash contacts/online-test` checks duplicate names, reverse ordering, a fourth page search round trip, access changes, conflicting fields and a dropped acknowledgement followed by a stale cache and relaunch. The fixture asserts the complete outgoing values and exactly one mutation.
 * Set `LUMEN_TEST_IMAGE` to a private desktop image with the accessibility test dependencies and run `bash contacts/native-test` for native Wayland pointer and keyboard checks, AT-SPI and Orca focus, compact editing and a dark, scaled, reduced-motion relaunch. Captures go to `build/contacts-native/`.

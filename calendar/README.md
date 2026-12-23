@@ -14,6 +14,16 @@ Calendar uses the unified 48-unit header, an asymmetric spring `Month · Week ·
 
 **File → Keep on Desktop** places the selected appointment on the desktop with its title, start time and location.
 
+## Opening one event
+
+Activities, the Assistant and `lumen-mcp` can open an exact event. So can the command line, in a new or already running Calendar:
+
+`calendar/start -SelectEvent <UID or title> [-SelectDate YYYY-MM-DD]`
+
+Calendar moves to the event’s day, selects it and shows its calendar if that was hidden. The date chooses one day of a repeating event and the nearest of several events with the same title. An online event is selected once its account answers. If nothing matches, Calendar says so and keeps the selection.
+
+Over D-Bus, `org.lumenstep.MCP` offers `open_event` with `event_id`, `query` and `date`. `GetContext` reports the selected event’s `uid`.
+
 ## Editing and recovery
 
 **+**, **N**, the Events menu and double-clicking an empty time open the same editor. Use **E**, Return on a selected event, double-click or **Edit** to change it. Choose the destination calendar explicitly when creating an event. Enter a local short date or YYYY-MM-DD, or use the date button. In the picker use arrows, Page Up or Page Down, then Return to choose or Escape to keep the typed date. Opening an `.ics` (`text/calendar`) file from Files or another app forwards to a running Calendar instance over `org.freedesktop.Application` (or launches Calendar), importing `VEVENT` entries into the first writable local calendar without duplicating existing `UID`s and navigating directly to the imported event.
@@ -47,6 +57,7 @@ Run these from the repository root with the corresponding disposable test images
 | `./calendar/run test` | Month, Week, Day, filtering, editing, text undo, persistence, local rollback, Trash, private event draft recovery across close/quit/relaunch, non-blocking session exit, checkpoint-failure review, explicit Cancel discard, simultaneous local alarms, snooze and stale callbacks. The date tests request shutdown during Save of occurrence three of five, require a clean exit, restart, exercise Toronto’s missing and repeated times, and reopen an all-day date. |
 | `bash calendar/test-appointment` | Advanced appointment controls, duration, all-day toggle, save, reopen and live appearance changes. |
 | `bash calendar/test-locations` | Two-tier location suggestions across both editors: instant local Calendar and Contacts matches, first-use `Never / Once / Always` opt-in with zero premature network calls, hermetic mock Photon GeoJSON lookups with `zone1970.tab` coordinate bias, keyboard selection, Escape dismissal, one-step `Ctrl+Z` undo, single-click non-blocking Save, and Light/Dark themes. |
+| `bash calendar/test-deep-links` | Exact records in Calendar, Contacts and Mail on native Wayland: cold start, forwarding to the running window, `desktop_search` chips, the open tools, stale and unknown ids, the screen lock and synthetic accounts. Screenshots go to `build/deep-links/`. |
 | `bash calendar/online-test` | Production-shaped isolated hub responses, overlaps, range changes, recovery, stable event targets, review, restricted rows, read-only sources, online draft recovery with zero premature network writes and repeated editor teardown. |
 | `bash calendar/online-test delivery` | Test-only capability, explicit update review, two synthetic guests, retry of only the rejected address and no retry for unknown acceptance. Ordinary responses and restricted occurrences cannot enable the action. |
 | `LUMEN_CALENDAR_NATIVE_IMAGE=<private-accessibility-image> bash calendar/test-wayland` | Native labwc pointer and keyboard, real Orca focus and AT-SPI selection, 320-unit layout, light and dark appearance, reduced motion, 1.5× scale, save, exit and restart. |

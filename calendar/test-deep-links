@@ -1,0 +1,64 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Opens exact records in the real Calendar, Contacts and Mail inside a private
+# headless Wayland session, first cold and then in the running application.
+# Everything is invented and the containers have no network. Output and
+# screenshots go to ignored build/deep-links/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/deep-links
+mkdir -p "$out"
+rm -f "${out:?}"/{*.passed,*.png,*.log}
+run() {
+    nice -n 15 podman run --rm --init --network=none \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 "$@"
+}
+
+# Compile only what changed since the last run.
+stale() { [[ ! -e $1 || -n $(find "${@:2}" -newer "$1" -print -quit) ]]; }
+jobs=()
+stale build/calendar/LumenCalendar.app/LumenCalendar calendar/*.{m,h,inc} calendar/build.sh kit && jobs+=(calendar/build.sh)
+stale build/contacts/LumenContacts.app/LumenContacts contacts/*.{m,h,inc} contacts/build kit && jobs+=(contacts/build)
+stale build/mail/LumenMail.app/LumenMail mail/*.{m,h} mail/build.sh kit && jobs+=(mail/build.sh)
+if (( ${#jobs[@]} )) || stale "$out/lumen-open-dispatch" desktop/lumen-open-dispatch.c || [[ ! -d $out/opt || ! -f build/Lumen.theme/Lumen ]]; then
+    run --cpus=2 -e HOME=/tmp -v "$PWD:/tmp/src" -w /tmp/src "$image" bash -euc '
+        [[ -f build/Lumen.theme/Lumen ]] || make -s -j2 build/Lumen.theme/Lumen
+        printf "%s\n" "$@" | xargs -r -n1 -P2 bash
+        gcc -O2 -Wall -Wextra -Werror -std=gnu11 -o build/deep-links/lumen-open-dispatch \
+            desktop/lumen-open-dispatch.c $(pkg-config --cflags --libs gio-2.0)
+        # With accounts, applications load the shared bundles from the installed path.
+        mkdir -p build/deep-links/opt
+        cp -r /opt/LumenMenus.bundle /opt/LumenHeader.bundle build/deep-links/opt/' build "${jobs[@]}"
+fi
+
+session() {
+    run --cpus=1 --security-opt mask=/usr/bin/Xwayland -e TZ=America/Toronto -e PHASE="$1" \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e PYTHONDONTWRITEBYTECODE=1 \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/calendar:/work/calendar:ro" \
+        -v "$PWD/contacts:/work/contacts:ro" -v "$PWD/mail:/work/mail:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$PWD/build/calendar/LumenCalendar.app:/opt/LumenCalendar.app:ro" \
+        -v "$PWD/build/contacts/LumenContacts.app:/opt/LumenContacts.app:ro" \
+        -v "$PWD/build/mail/LumenMail.app:/opt/LumenMail.app:ro" \
+        -v "$out/lumen-open-dispatch:/opt/lumen/lumen-open-dispatch:ro" \
+        -v "$out/opt:/usr/lib/lumenstep/opt:ro" -v "$out:/out" "$image" bash -euc '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+            export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/out
+            python3 /work/desktop/decorations.py
+            cp -r /work/desktop/config /tmp/config
+            LD_LIBRARY_PATH=/opt/lumen timeout 150 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "python3 -Bu /work/calendar/test_deep_links.py $PHASE" >"/out/$PHASE.log" 2>&1' || true
+}
+
+# The two phases share nothing, so each gets one of the two processors.
+session local & session online & wait
+status=0
+for phase in local online; do
+    echo "== $phase"
+    grep -a "^\(ok\|FAIL\|Trace\|  File\|Assert\)" "$out/$phase.log" || true
+    [[ -f $out/$phase.passed ]] || { tail -25 "$out/$phase.log"; status=1; }
+done
+(( status == 0 )) || exit 1
+echo "Exact Calendar, Contacts and Mail records passed. Screenshots: $out"

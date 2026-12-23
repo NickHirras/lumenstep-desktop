@@ -77,6 +77,10 @@ NSString *LMailDraftURL(NSString *url);
 - (NSDictionary *)listFolder:(NSString *)folderName query:(NSString *)query
                       offset:(NSUInteger)offset limit:(NSUInteger)limit;
 - (NSDictionary *)messageWithSource:(NSString *)sourceId id:(NSString *)msgId format:(NSString *)format;
+// One row for a citation. The identifier is a row id or a Message-ID. A row id
+// counts positions in its file, so the subject corrects one that has moved.
+// Without either, the subject alone is searched, in the given folder first.
+- (NSDictionary *)rowMatchingID:(NSString *)identifier folder:(NSString *)folder subject:(NSString *)subject;
 - (BOOL)setFlag:(NSString *)action forSource:(NSString *)sourceId id:(NSString *)msgId;
 - (NSData *)attachmentDataForSource:(NSString *)sourceId id:(NSString *)msgId
                                part:(NSString *)partId name:(NSString **)outName;

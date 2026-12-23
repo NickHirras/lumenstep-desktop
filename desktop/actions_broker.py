@@ -1848,6 +1848,9 @@ class ActionsBroker:
         if self.lock_path.exists() or self.desktop is None:
             return
         outcome = recall.outcome_for_hit(hit)
+        if outcome['action'] in recall.DEEP_LINKS:
+            recall.activate_deep_link_outcome(outcome, desktop=self.desktop, lock_path=self.lock_path)
+            return
         assistant = getattr(self.desktop, 'assistant', None)
         if assistant is not None and hasattr(assistant, 'activate_outcome'):
             # Shares path checks and running-app navigation with the Assistant chips.

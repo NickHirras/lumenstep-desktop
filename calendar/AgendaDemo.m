@@ -208,6 +208,7 @@ static NSString *occurrenceUID(id event, NSCalendarDate *day) {
 - (NSString *)calendarName;
 - (NSString *)accountName;
 - (NSString *)itemKey;
+- (NSString *)recordID;
 - (NSUInteger)colorIndex;
 - (BOOL)occursOnDay:(NSCalendarDate *)day;
 - (int)startMinuteOnDay:(NSCalendarDate *)day;
@@ -322,6 +323,8 @@ static CalendarPalette itemPalette(AgendaItem *item) {
 - (NSString *)calendarName { return row?calendar->name:storeDisplayName([event store]); }
 - (NSString *)accountName { return row?calendar->account:@""; }
 - (NSString *)itemKey { return itemKey; }
+// The iCalendar UID, or the account's own id. A whole series shares one.
+- (NSString *)recordID { return (row?[row objectForKey:@"id"]:[event UID])?:@""; }
 - (NSUInteger)colorIndex {
     if (row) return calendar->colorIndex;
     return colorIndexForKey([self calendarKey],nil);
@@ -1144,6 +1147,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
     NSMutableDictionary *savedDrafts;
     NSMutableArray *pendingOnlineDrafts;
     NSString *pendingDeleteItemKey;
+    NSDictionary *pendingOpen;
     BOOL discardRecoveryOnQuit, closingMainWindow, restoredOnlineRangeFetch;
     NSMenuItem *locationAskMenuItem, *locationAlwaysMenuItem, *locationNeverMenuItem;
 }
@@ -1214,6 +1218,8 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 - (BOOL)importICSURLs:(NSArray *)urls;
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
+- (NSDictionary *)openEvent:(NSString *)identifier query:(NSString *)query date:(NSString *)date;
+- (void)retryPendingOpen;
 - (void)editorClosed:(AgendaEventEditor *)editor;
 - (NSDictionary *)loadDraftMap;
 - (BOOL)hasSavedDraftForKey:(NSString *)key;
@@ -2675,7 +2681,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     for (AgendaEventEditor *ed in [NSArray arrayWithArray:eventEditors]) [ed closePreservingDraft];
     for (id ed in [NSArray arrayWithArray:appointmentEditors]) [ed close];
     [eventEditors release]; [appointmentEditors release]; [draftCheckpoint release]; [savedDrafts release];
-    [pendingOnlineDrafts release]; [pendingDeleteItemKey release];
+    [pendingOnlineDrafts release]; [pendingDeleteItemKey release]; [pendingOpen release];
     [accounts release]; [toastText release];
     [reviewedTrashTokens release]; [reviewedDeleteRecord release];
     [hoveredSidebarKey release]; [pressedSidebarKey release];
@@ -2979,6 +2985,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
     }
     [self updateSyncProgress];
     [self restorePendingOnlineDrafts];
+    [self retryPendingOpen];
     [self layoutControls];
     [self setNeedsDisplay:YES];
     [timelineView setNeedsDisplay:YES];
@@ -3584,6 +3591,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 }
 
 - (void)selectDay:(NSCalendarDate *)day event:(AgendaItem *)event {
+    // Choosing anything else ends the wait for an event from an online calendar.
+    [pendingOpen release]; pendingOpen=nil;
     NSCalendarDate *first=atDate(day,1,0,0);
     [first retain]; [month release]; month=first;
     [day retain]; [selectedDay release]; selectedDay=day;
@@ -4116,6 +4125,7 @@ static NSString *agendaPercentDecode(NSString *raw) {
         nil];
     if (selectedEvent) {
         [ctx setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [selectedEvent recordID], @"uid",
             ([selectedEvent summary] ?: @""), @"title",
             ([selectedEvent location] ?: @""), @"location",
             ([selectedEvent calendarName] ?: @""), @"calendar",
@@ -4126,8 +4136,125 @@ static NSString *agendaPercentDecode(NSString *raw) {
     return ctx;
 }
 
+// The day to show for an event: the wanted one when it happens then, otherwise
+// the day it starts. A rule may skip its own start date.
+- (NSCalendarDate *)dayShowing:(AgendaItem *)item near:(NSCalendarDate *)wanted {
+    id event=[item event];
+    BOOL series=[event rrule]!=nil;
+    if (wanted && (series?[event occursOnDay:wanted]:[item occursOnDay:wanted])) return wanted;
+    NSCalendarDate *start=midnight([item start]);
+    for (int days=0;series && days<=366;days++) {
+        NSCalendarDate *day=shift(start,0,days);
+        if ([event occursOnDay:day]) return day;
+    }
+    return start;
+}
+
+// An exact id beats a title, an exact title beats a partial one, and the
+// nearest day settles the rest.
+- (AgendaItem *)eventWithID:(NSString *)identifier query:(NSString *)query near:(NSCalendarDate *)wanted {
+    NSMutableArray *all=[NSMutableArray array];
+    for (AgendaCalendar *calendar in [self localCalendars])
+        for (id event in [calendar->store allEvents]) [all addObject:[AgendaItem localEvent:event]];
+    for (AgendaCalendar *calendar in [accounts calendars])
+        for (NSArray *day in [calendar->byDay allValues]) [all addObjectsFromArray:day];
+
+    AgendaItem *best=nil;
+    NSInteger bestScore=NSIntegerMax;
+    for (AgendaItem *item in all) {
+        NSString *title=[item summary]?:@"";
+        BOOL sameTitle=[query length] && [title caseInsensitiveCompare:query]==NSOrderedSame;
+        NSInteger rank;
+        if ([identifier length] && ([[item recordID] isEqual:identifier] || [[item itemKey] isEqual:identifier])) rank=sameTitle?0:1;
+        else if (sameTitle) rank=2;
+        else if ([query length] && [title rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound) rank=3;
+        else continue;
+        NSInteger away=labs((long)([[self dayShowing:item near:wanted] dayOfCommonEra]-[(wanted?:today) dayOfCommonEra]));
+        NSInteger score=rank*10000000+MIN(away,9999999);
+        if (score<bestScore) { best=item; bestScore=score; }
+    }
+    return best;
+}
+
+- (NSDictionary *)openFailure:(NSString *)reason {
+    [self showToast:reason error:YES];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",reason,@"error",nil];
+}
+
+// Shows one event from a citation, Activities or the command line. Online
+// calendars load by range, so an event there can arrive after the answer.
+- (NSDictionary *)openEvent:(NSString *)identifier query:(NSString *)query date:(NSString *)date {
+    if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]])
+        return [self openFailure:@"Finish the open review in Calendar first."];
+    NSCalendarDate *wanted=[date length]?parseDay(date):nil;
+    // An occurrence is named by its day and the UID of its series.
+    NSRange mark=[identifier rangeOfString:@"LumenOccurrence-"];
+    if (mark.location!=NSNotFound && [identifier length]>NSMaxRange(mark)+11 &&
+        ![self eventWithID:identifier query:nil near:wanted]) {
+        NSString *rest=[identifier substringFromIndex:NSMaxRange(mark)];
+        NSCalendarDate *day=parseDay([rest substringToIndex:10]);
+        if (day) { wanted=day; identifier=[rest substringFromIndex:11]; }
+    }
+
+    AgendaItem *found=[self eventWithID:identifier query:query near:wanted];
+    if (!found) {
+        if (wanted && ([accounts loading] || [[accounts calendars] count]) && !sameDay(wanted,selectedDay))
+            [self selectDay:wanted event:nil];
+        if (![accounts loading]) return [self openFailure:@"Event not found."];
+        NSMutableDictionary *later=[NSMutableDictionary dictionary];
+        if (identifier) [later setObject:identifier forKey:@"event_id"];
+        if (query) [later setObject:query forKey:@"query"];
+        if (wanted) [later setObject:isoDay(wanted) forKey:@"date"];
+        [pendingOpen release]; pendingOpen=[later copy];
+        [self lumenActivateWithOptions:nil];
+        return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",
+            [NSNumber numberWithBool:YES],@"pending",identifier?:@"",@"uid",query?:@"",@"title",
+            wanted?isoDay(wanted):@"",@"date",nil];
+    }
+
+    NSCalendarDate *day=[self dayShowing:found near:wanted];
+    if ([[found event] rrule]) {
+        // This occurrence may have been saved separately, even on another day.
+        id detached=[[[found event] store] elementWithUID:occurrenceUID([found event],day)];
+        if (detached) { found=[AgendaItem localEvent:detached]; day=midnight([found start]); }
+    }
+    for (AgendaCalendar *calendar in [[accounts calendars] arrayByAddingObjectsFromArray:[self localCalendars]]?:[self localCalendars])
+        if ([calendar->key isEqual:[found calendarKey]] && ![calendar visible]) [self setCalendar:calendar visible:YES];
+    for (AgendaItem *shown in [self eventsOn:day])
+        if ([shown isEqual:found] || ([found event] && [shown event]==[found event])) { found=shown; break; }
+
+    [self closeRemindersPopover];
+    filterIndex=-1;
+    agendaFocus=YES;
+    [self selectDay:day event:found];
+    [self revealSelectedEvent];
+    [self alignSelection:NO];
+    [self scrollTimelineToSensibleHour];
+    [[self window] makeFirstResponder:self];
+    [self lumenActivateWithOptions:nil];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",
+        [found recordID],@"uid",[found summary]?:@"",@"title",isoDay(day),@"date",nil];
+}
+
+- (void)retryPendingOpen {
+    if (!pendingOpen) return;
+    NSDictionary *wanted=[[pendingOpen retain] autorelease];
+    NSString *identifier=[wanted objectForKey:@"event_id"], *query=[wanted objectForKey:@"query"], *date=[wanted objectForKey:@"date"];
+    if ([accounts loading] && ![self eventWithID:identifier query:nil near:nil]) return;
+    [pendingOpen release]; pendingOpen=nil;
+    [self openEvent:identifier query:query date:date];
+}
+
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
-    (void)args;
+    if ([op isEqualToString:@"open_event"]) {
+        NSMutableDictionary *text=[NSMutableDictionary dictionary];
+        for (NSString *key in [NSArray arrayWithObjects:@"event_id",@"uid",@"date",@"query",nil]) {
+            id value=[args objectForKey:key];
+            if ([value isKindOfClass:[NSString class]] && [value length]) [text setObject:value forKey:key];
+        }
+        return [self openEvent:[text objectForKey:@"event_id"]?:[text objectForKey:@"uid"]
+            query:[text objectForKey:@"query"] date:[text objectForKey:@"date"]];
+    }
     if ([op isEqualToString:@"reload_stores"]) {
         for (AgendaCalendar *cal in [self localCalendars]) {
             if (cal->store) [cal->store loadFromDisk];
@@ -7302,6 +7429,16 @@ static NSString *liveFieldString(NSTextField *field) {
             if ([line length]) [items addObject:line];
         if ([items count]) [surface lumenOpenURLs:items action:nil options:nil];
     }
+    // Read the arguments themselves. User defaults would parse a UID that
+    // starts with a bracket or a dash.
+    NSArray *arguments=[[NSProcessInfo processInfo] arguments];
+    NSString *event=nil, *date=nil;
+    for (NSUInteger i=1;i+1<[arguments count];i++) {
+        NSString *flag=[arguments objectAtIndex:i];
+        if ([flag isEqual:@"-SelectEvent"]) event=[arguments objectAtIndex:++i];
+        else if ([flag isEqual:@"-SelectDate"]) date=[arguments objectAtIndex:++i];
+    }
+    if ([event length]) [surface openEvent:event query:event date:date];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {

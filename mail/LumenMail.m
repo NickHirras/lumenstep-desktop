@@ -495,6 +495,11 @@ static NSString *const LMDraftsSource = @"local:drafts";
     NSTimeInterval bannerNudgeReq;
     NSDictionary *pendingLocation;
     NSArray *notificationTarget;
+    // A message to show once the account service has listed it.
+    NSDictionary *wantedMessage;
+    NSMutableArray *wantedSources;
+    int wantedStep;
+    NSUInteger localLimit;
     NSMutableArray *pendingMailtoURLs;
     BOOL initialSourcesDone;
 }
@@ -597,6 +602,10 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)showOutbox:(id)sender;
 - (BOOL)openMailtoURLs:(NSArray *)urls;
 - (void)flushPendingMailto;
+- (NSDictionary *)openMessage:(NSString *)identifier folder:(NSString *)folder query:(NSString *)subject;
+- (void)forgetWantedMessage;
+- (NSDictionary *)findWantedMessage;
+- (BOOL)openLocalMailWithArguments:(NSArray *)extra;
 @end
 
 // ============================================================================
@@ -701,6 +710,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
 }
 - (BOOL)selectRow:(NSUInteger)i {
     if (i >= [folders count]) return NO;
+    [controller forgetWantedMessage];
     [controller selectSourceWithId:[[folders objectAtIndex:i] objectForKey:@"source"]];
     if ([controller layoutMode] == 0) [[self window] makeFirstResponder:self];
     return YES;
@@ -737,6 +747,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
     LMSpringTargetSpec(&pressWash, 0.0, LMMotionNow(), LMSpringEffectsFast, LMReducedMotion());
     [self setNeedsDisplay:YES];
     if (NSPointInRect(p, [self rectForRow:idx])) {
+        [controller forgetWantedMessage];
         [controller selectSourceWithId:[[folders objectAtIndex:idx] objectForKey:@"source"]];
     }
 }
@@ -2749,7 +2760,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [sources release]; [source release]; [rows release];
     [listStatus release]; [listError release]; [query release]; [phaseText release];
     [selectedId release]; [selectedRow release]; [bodyError release];
-    [notificationTarget release];
+    [notificationTarget release]; [wantedMessage release]; [wantedSources release];
     [attachmentStates release]; [pendingWrites release]; [bannerText release]; [pendingLocation release];
     [super dealloc];
 }
@@ -2986,7 +2997,7 @@ static NSString *LMResolveSeedDirectory(void) {
 
 - (void)loadLocalFolder {
     if (!localStore || !source || [self isDraftView]) return;
-    NSDictionary *reply = [localStore listFolder:[self sourceTitle] query:query offset:0 limit:1000];
+    NSDictionary *reply = [localStore listFolder:[self sourceTitle] query:query offset:0 limit:localLimit];
     NSArray *list = [reply objectForKey:@"rows"];
     [rows setArray:list ?: [NSArray array]];
     total = LMailNumber([reply objectForKey:@"total"]);
@@ -3121,6 +3132,7 @@ static NSString *LMResolveSeedDirectory(void) {
         BOOL personal = getenv("LUMEN_PERSONAL") != NULL && getenv("LUMEN_PERSONAL")[0] != '\0';
         [LMailMboxStore prepareDirectory:localDir seedDirectory:(personal ? nil : LMResolveSeedDirectory())];
         localStore = [[LMailMboxStore alloc] initWithDirectory:localDir accountName:localAccount];
+        localLimit = 1000;
         phase = LMPhaseReady;
         sources = [[localStore sources] retain];
         NSDictionary *inbox = [self sourceWithId:@"mbox:Inbox"] ?: [sources firstObject];
@@ -3787,6 +3799,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     else if ([tag isEqual:@"get"]) [self handleBody:reply];
     else if ([tag hasPrefix:@"ver:"]) [self handleVersion:reply];
     else if ([tag hasPrefix:@"w:"]) [self handleWrite:reply tag:tag];
+    if ([tag isEqual:@"sources"] || [tag isEqual:@"list"]) [self findWantedMessage];
 }
 
 // ---- Rows and selection -----------------------------------------------------
@@ -4660,7 +4673,163 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     return ctx;
 }
 
+// ---- Opening one exact message ------------------------------------------------
+
+- (void)forgetWantedMessage {
+    [wantedMessage release]; wantedMessage = nil;
+    [wantedSources release]; wantedSources = nil;
+}
+
+- (NSDictionary *)openMessageFailed:(NSString *)reason {
+    [self forgetWantedMessage];
+    [self showBanner:reason kind:1];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", reason, @"error", nil];
+}
+
+- (NSDictionary *)showRowWithId:(NSString *)rid {
+    [[rid retain] autorelease];  // The id can belong to the request forgotten here.
+    [self forgetWantedMessage];
+    NSUInteger index = [rows indexOfObjectIdenticalTo:[self rowWithId:rid]];
+    if (index == NSNotFound) return [self openMessageFailed:@"Message not found."];
+    [self selectRowAtIndex:index];
+    page = LMPageMessage;
+    [self layoutAll];
+    [listView scrollRectToVisible:[listView rectForRow:index]];
+    [window makeFirstResponder:[self showsList] ? (NSView *)listView : [bodyScroll documentView]];
+    if ([window isMiniaturized]) [window deminiaturize:nil];
+    [self showMail:nil];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", rid, @"id",
+        LMailString([selectedRow objectForKey:@"title"]), @"subject", [self sourceTitle], @"folder", nil];
+}
+
+// Shows one message from a citation, Activities or the command line. Local
+// folders answer now. Online folders are listed after this returns.
+- (NSDictionary *)openMessage:(NSString *)identifier folder:(NSString *)folder query:(NSString *)subject {
+    [self forgetWantedMessage];
+    if (![identifier length] && ![subject length]) return [self openMessageFailed:@"Message not found."];
+    if (![linkSheet isHidden] || ![readingPanel isHidden] || [LMPrintSheet activeIn:window])
+        return [self openMessageFailed:@"Close the open panel in Mail first."];
+    for (NSDictionary *draft in localDrafts) {
+        if (![[draft objectForKey:@"id"] isEqual:identifier]) continue;
+        [self selectSourceWithId:[LMailString([draft objectForKey:@"delivery"]) length] ? LMOutboxSource : LMDraftsSource];
+        if ([query length]) [self clearSearch:nil];
+        return [self showRowWithId:identifier];
+    }
+    if (localStore) {
+        NSDictionary *row = [localStore rowMatchingID:identifier folder:folder subject:subject];
+        if (!row) {
+            // Mail may have arrived since the folders were read.
+            [localStore reload];
+            row = [localStore rowMatchingID:identifier folder:folder subject:subject];
+            [sources release]; sources = [[localStore sources] retain];
+            if (![self isDraftView]) [self loadLocalFolder];
+            [self layoutAll];
+        }
+        if (!row) return [self openMessageFailed:@"Message not found."];
+        NSString *rid = [row objectForKey:@"id"];
+        [self selectSourceWithId:[row objectForKey:@"source"]];
+        if ([query length]) [self clearSearch:nil];
+        if (![self rowWithId:rid]) { localLimit = 0; [self loadLocalFolder]; [self layoutAll]; }
+        return [self showRowWithId:rid];
+    }
+    if (!client) return [self openMessageFailed:@"Mail has no account to search."];
+    if ([identifier hasPrefix:@"mbox:"]) {
+        // Mailbox files on this computer open in their own Local Mail window.
+        BOOL opened = [self openLocalMailWithArguments:[NSArray arrayWithObjects:@"-SelectMessage", identifier, nil]];
+        if (!opened) return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
+            @"Local Mail isn’t available in this session.", @"error", nil];
+    } else {
+        // The search index prefixes an online id with its account library.
+        NSString *rid = identifier ?: @"";
+        NSArray *parts = [rid componentsSeparatedByString:@":"];
+        if ([rid hasPrefix:@"hub:"] && [parts count] > 2)
+            rid = [[parts subarrayWithRange:NSMakeRange(2, [parts count] - 2)] componentsJoinedByString:@":"];
+        wantedMessage = [[NSDictionary alloc] initWithObjectsAndKeys:rid, @"id", folder ?: @"", @"folder", subject ?: @"", @"query",
+            [NSNumber numberWithBool:![identifier length] || [identifier isEqual:subject]], @"words", nil];
+        [self showMail:nil];
+        NSDictionary *done = [self findWantedMessage];
+        if (done) return done;
+    }
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok", [NSNumber numberWithBool:YES], @"pending",
+        identifier ?: @"", @"id", subject ?: @"", @"subject", folder ?: @"", @"folder", nil];
+}
+
+- (NSString *)idOfWantedRow {
+    NSString *rid = [wantedMessage objectForKey:@"id"], *subject = [wantedMessage objectForKey:@"query"];
+    if ([self rowWithId:rid]) return rid;
+    if (![[wantedMessage objectForKey:@"words"] boolValue]) return nil;
+    NSDictionary *part = nil;
+    for (NSDictionary *row in rows) {
+        NSString *title = LMailString([row objectForKey:@"title"]);
+        if ([title caseInsensitiveCompare:subject] == NSOrderedSame) return [row objectForKey:@"id"];
+        if (!part && [title rangeOfString:subject options:NSCaseInsensitiveSearch].location != NSNotFound) part = row;
+    }
+    return [part objectForKey:@"id"];
+}
+
+// Continues after each account answer: the newest page of a folder first, then
+// that folder searched for the subject, then the next folder. Returns nil while
+// an answer is still due.
+- (NSDictionary *)findWantedMessage {
+    if (!wantedMessage || phase == LMPhaseLoading) return nil;
+    if (phase != LMPhaseReady) return [self openMessageFailed:@"Mail can’t reach your accounts."];
+    if (!wantedSources) {
+        // The named folder, or the open one, then inboxes, then the rest.
+        NSMutableArray *order = [NSMutableArray array];
+        NSString *first = [wantedMessage objectForKey:@"folder"];
+        if (![self sourceWithId:first]) first = [self selectedSourceId];
+        if ([self sourceWithId:first]) [order addObject:first];
+        for (int inbox = 1; inbox >= 0; inbox--)
+            for (NSDictionary *s in sources)
+                if ([[s objectForKey:@"kind"] isEqual:@"inbox"] == inbox && ![order containsObject:[s objectForKey:@"source"]])
+                    [order addObject:[s objectForKey:@"source"]];
+        wantedSources = [order retain];
+        wantedStep = 0;
+    }
+    NSString *subject = [wantedMessage objectForKey:@"query"];
+    while ([wantedSources count]) {
+        NSString *sid = [wantedSources objectAtIndex:0];
+        if (![sid isEqual:[self selectedSourceId]]) {
+            [self selectSourceWithId:sid];
+            wantedStep = 1;
+            [self requestListLimit:200];
+            return nil;
+        }
+        if (loadingList) return nil;
+        NSString *rid = [self idOfWantedRow];
+        if (rid) return [self showRowWithId:rid];
+        wantedStep++;
+        if (wantedStep == 1) {
+            // The page on screen may be short, old or a search result.
+            if ([query length]) [self clearSearch:nil];
+            [self requestListLimit:200];
+            return nil;
+        }
+        if (wantedStep == 2 && hasMore && [subject length]) {
+            [searchField setStringValue:subject];
+            [self searchFired:nil];
+            if (loadingList) return nil;
+        }
+        [wantedSources removeObjectAtIndex:0];
+        wantedStep = 0;
+    }
+    if ([query length]) [self clearSearch:nil];
+    if (![[wantedMessage objectForKey:@"words"] boolValue] && [subject length]) {
+        // The id is gone everywhere. Look once more for its subject.
+        NSMutableDictionary *again = [NSMutableDictionary dictionaryWithDictionary:wantedMessage];
+        [again setObject:[NSNumber numberWithBool:YES] forKey:@"words"];
+        [self forgetWantedMessage];
+        wantedMessage = [again copy];
+        return [self findWantedMessage];
+    }
+    return [self openMessageFailed:@"Message not found."];
+}
+
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    if ([op isEqualToString:@"open_message"]) {
+        return [self openMessage:LMailString([args objectForKey:@"message_id"]) folder:LMailString([args objectForKey:@"folder"])
+                           query:LMailString([args objectForKey:@"query"])];
+    }
     if ([op isEqualToString:@"open_reply_draft"]) {
         if (!selectedRow || bodyLoading || bodyError || [self isDraftView]) {
             return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No open message is selected in Mail to reply to.", @"error", nil];
@@ -4930,6 +5099,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 - (void)searchChanged:(NSNotification *)n {
     LMSyncTextFieldEditor(searchField);
     [notificationTarget release]; notificationTarget = nil;
+    [self forgetWantedMessage];
     [searchTimer invalidate];
     searchTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 target:self selector:@selector(searchFired:) userInfo:nil repeats:NO];
 }
@@ -4980,7 +5150,9 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 // ---- Local Mail and Settings --------------------------------------------------
 
-- (void)openLocalMail:(id)sender {
+- (void)openLocalMail:(id)sender { [self openLocalMailWithArguments:[NSArray array]]; }
+
+- (BOOL)openLocalMailWithArguments:(NSArray *)extra {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableArray *candidates = [NSMutableArray array];
     const char *env = getenv("LUMEN_MAIL_START");
@@ -4998,8 +5170,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         [environment removeObjectForKey:@"LUMEN_APP_ID"];
         [task setEnvironment:environment];
         [task setLaunchPath:@"/bin/bash"];
-        [task setArguments:[NSArray arrayWithObject:[start stringByStandardizingPath]]];
-        NS_DURING [task launch]; LMTrace(@"Mail local: launched"); return; NS_HANDLER NS_ENDHANDLER
+        [task setArguments:[[NSArray arrayWithObject:[start stringByStandardizingPath]] arrayByAddingObjectsFromArray:extra]];
+        NS_DURING [task launch]; LMTrace(@"Mail local: launched"); NS_VALUERETURN(YES, BOOL); NS_HANDLER NS_ENDHANDLER
     }
     NSString *localDir = [LMailHome() stringByAppendingPathComponent:@"Mailboxes"];
     if ([LMailMboxStore prepareDirectory:localDir seedDirectory:nil] && [fm isExecutableFileAtPath:exe]) {
@@ -5014,11 +5186,12 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         NSString *theme = [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"];
         if ([theme length]) { [launchArgs addObject:@"-GSTheme"]; [launchArgs addObject:theme]; }
         if (getenv("LUMEN_NATIVE")) { [launchArgs addObject:@"-GSBackend"]; [launchArgs addObject:@"libgnustep-wayland"]; }
-        [task setArguments:launchArgs];
-        NS_DURING [task launch]; LMTrace(@"Mail local: launched"); return; NS_HANDLER NS_ENDHANDLER
+        [task setArguments:[launchArgs arrayByAddingObjectsFromArray:extra]];
+        NS_DURING [task launch]; LMTrace(@"Mail local: launched"); NS_VALUERETURN(YES, BOOL); NS_HANDLER NS_ENDHANDLER
     }
     LMTrace(@"Mail local: unavailable");
     [self showBanner:@"Local Mail isn’t available in this session." kind:1];
+    return NO;
 }
 
 - (void)openAccountSettings:(id)sender {
@@ -5254,11 +5427,16 @@ static void LMQuitSignal(int sig) {
 - (void)openInitialMailtoArguments {
     NSArray *args = [[NSProcessInfo processInfo] arguments];
     NSMutableArray *urls = [NSMutableArray array];
+    NSString *message = nil;
     BOOL endOpts = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
         NSString *arg = [args objectAtIndex:i];
         if (!endOpts) {
             if ([arg isEqualToString:@"--"]) { endOpts = YES; continue; }
+            if ([arg isEqualToString:@"-SelectMessage"]) {
+                if (i + 1 < [args count]) message = [args objectAtIndex:++i];
+                continue;
+            }
             if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"] ||
                 [arg isEqualToString:@"-LOCALMAILDIR"]) {
                 if (i + 1 < [args count] && ![[args objectAtIndex:i + 1] hasPrefix:@"-"]) i++;
@@ -5269,6 +5447,7 @@ static void LMQuitSignal(int sig) {
         if (LMParsedMailtoURL(arg) || LMailDraftURL(arg)) [urls addObject:arg];
     }
     if ([urls count]) [controller openMailtoURLs:urls];
+    if ([message length]) [controller openMessage:message folder:nil query:message];
 }
 
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {

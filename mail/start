@@ -8,8 +8,12 @@ if [[ ! -x $app ]]; then app=/work/build/mail/LumenMail.app/LumenMail; fi
 
 local_req=
 if [[ -n ${LUMEN_MAIL_LEGACY:-} || -n ${LUMEN_MAIL_LOCAL_DIR:-} ]]; then local_req=1; fi
+previous=
 for arg in "$@"; do
     if [[ $arg == --local-mail || $arg == -LOCALMAILDIR ]]; then local_req=1; fi
+    # A message in a mailbox file on this computer. Online Mail doesn't list those.
+    if [[ $previous == -SelectMessage && $arg == mbox:* ]]; then local_req=1; fi
+    previous=$arg
 done
 
 backend=()

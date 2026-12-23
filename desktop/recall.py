@@ -14,8 +14,6 @@ where the previous one ran out of its time budget.
 """
 from __future__ import annotations
 
-import email
-from email.policy import default as _email_policy
 import heapq
 import json
 import os
@@ -315,21 +313,18 @@ def _mail_doc(subject: str, sender: str, when: str, body: str, item_id: str) -> 
 
 
 def _parse_mailbox(path: Path, home: Path, max_bytes: int) -> list[dict]:
-    size = path.stat().st_size
+    whole = path.stat().st_size <= MAX_MAILBOX_TAIL
     raw = _read_regular(path, MAX_MAILBOX_TAIL, tail=True)
-    chunks = re.split(rb'(?m)^From [^\n]*\n', raw)[1:]
-    # `mbox:<name>:<index>` matches mail_read_message. A partial read cannot know the index.
-    whole = size <= MAX_MAILBOX_TAIL
+    if not whole:
+        # The tail starts inside a message.
+        first = lumen_mcp._MBOX_SEPARATOR.search(raw)
+        raw = raw[first.start():] if first else b''
     docs = []
-    for index in range(max(0, len(chunks) - MAX_MESSAGES), len(chunks)):
-        try:
-            msg = email.message_from_bytes(chunks[index][:max_bytes], policy=_email_policy)
-            docs.append(_mail_doc(
-                str(msg.get('subject') or ''), str(msg.get('from') or ''), str(msg.get('date') or ''),
-                lumen_mcp._extract_email_plain_body(msg),
-                f'mbox:{path.name}:{index}' if whole else ''))
-        except Exception:  # The email package raises many types on malformed headers.
-            continue
+    for index, start, end in lumen_mcp.split_mbox(raw)[-MAX_MESSAGES:]:
+        msg = lumen_mcp.parse_mail_message(raw[start:min(end, start + max_bytes)])
+        # Mail opens both forms. A partial read cannot know the index.
+        docs.append(_mail_doc(msg['subject'], msg['from'], msg['date'], msg['body'],
+                              f'mbox:{path.name}:{index}' if whole else msg['message_id']))
     return docs
 
 
@@ -848,5 +843,91 @@ def outcome_for_hit(hit: dict) -> dict:
     if kind == 'article':
         return {'label': 'Open in Reader', 'action': 'open_reader', 'app': 'Reader',
                 'article_id': hit['item_id'], 'query': title, 'icon': 'list'}
-    return {'label': f"Open {hit['app']}", 'action': 'focus_app', 'app': hit['app'],
-            'icon': 'document' if kind == 'mail' else 'list'}
+    if kind == 'event':
+        return event_outcome(hit.get('item_id'), title, hit.get('subtitle'))
+    if kind == 'contact':
+        return contact_outcome(hit.get('item_id'), title)
+    return mail_outcome(hit.get('item_id'), title)
+
+
+def event_outcome(event_id, title, when='') -> dict:
+    """Describe one calendar event. `when` may be any text that holds its ISO date."""
+    title, day = str(title or ''), re.search(r'\d{4}-\d\d-\d\d', str(when or ''))
+    return {'label': f"Open {title or 'event'} in Calendar", 'action': 'open_calendar', 'app': 'Calendar',
+            'event_id': str(event_id or ''), 'date': day.group() if day else '', 'query': title, 'icon': 'list'}
+
+
+def contact_outcome(contact_id, name) -> dict:
+    name = str(name or '')
+    return {'label': f"Open {name or 'contact'} in Contacts", 'action': 'open_contacts', 'app': 'Contacts',
+            'contact_id': str(contact_id or ''), 'query': name, 'icon': 'list'}
+
+
+def mail_outcome(message_id, subject, folder='') -> dict:
+    chip = {'label': 'Open in Mail', 'action': 'open_mail', 'app': 'Mail',
+            'message_id': str(message_id or ''), 'query': str(subject or ''), 'icon': 'document'}
+    if folder:
+        chip['folder'] = str(folder)
+    return chip
+
+
+# action: application, bus name, operation, record key, launch flag and start script.
+DEEP_LINKS = {
+    'open_calendar': ('Calendar', 'org.lumenstep.calendar', 'open_event', 'event_id', '-SelectEvent', 'calendar/start'),
+    'open_contacts': ('Contacts', 'org.lumenstep.contacts', 'open_contact', 'contact_id', '-SelectContact', 'contacts/start'),
+    'open_mail': ('Mail', 'org.lumenstep.mail', 'open_message', 'message_id', '-SelectMessage', 'mail/start'),
+}
+
+
+def activate_deep_link_outcome(outcome: dict, *, desktop=None, mcp=None, lock_path: Path | None = None) -> dict:
+    """Show the exact event, contact or message a chip or search row names.
+
+    A running application selects the record over D-Bus. Otherwise it starts with a
+    `-Select…` flag. The reply holds `ok`, and `error` when nothing could be shown.
+    """
+    action = str(outcome.get('action') or '')
+    if action not in DEEP_LINKS:
+        return {'ok': False, 'action': action, 'error': f'Unsupported deep link: {action}'}
+    app, bus_name, operation, key, flag, script = DEEP_LINKS[action]
+    mcp = mcp if mcp is not None else getattr(desktop, 'mcp', None)
+    lock_path = lock_path or getattr(mcp, 'lock_path', None)
+    if not isinstance(lock_path, Path):
+        lock_path = lumen_mcp.default_runtime_dir() / 'locked'
+    if lock_path.exists():
+        return {'ok': False, 'action': action, 'error': 'LumenStep session is locked.'}
+
+    values = {name: str(outcome.get(name) or '').strip() for name in (key, 'query', 'date', 'folder')}
+    target = {name: value for name, value in values.items() if value}
+    if not values[key] and not values['query']:
+        return {'ok': False, 'action': action, 'error': f'Nothing to open in {app}.'}
+    controller = mcp if isinstance(mcp, lumen_mcp.MCPController) else None
+    if action == 'open_mail' and controller is not None and values[key].startswith('hub:') and not values['folder']:
+        # The index does not keep an online message's folder. Mail finds it faster with one.
+        cached = lumen_mcp.read_mail_message_by_id(controller.home_dir, values[key])
+        if cached:
+            target['folder'] = cached['folder']
+
+    def start(args):
+        if controller is not None:
+            return controller._launch_native_app(app, args, fallback_script=script)
+        if not callable(getattr(desktop, 'open', None)):
+            return False
+        desktop.open(app, args=args)
+        return True
+
+    perform = getattr(mcp, '_dbus_app_mcp_perform', None)
+    reply = perform(bus_name, operation, target) if callable(perform) else None
+    if isinstance(reply, dict):
+        if not reply.get('ok'):
+            # The application says what is wrong in its own window, so bring that forward.
+            start([])
+            return {'ok': False, 'action': action, 'app': app,
+                    'error': str(reply.get('error') or f'{app} could not open this item.')}
+        return {**target, **reply, 'action': action, 'app': app}
+
+    args = [flag, values[key] or values['query']]
+    if action == 'open_calendar' and values['date']:
+        args += ['-SelectDate', values['date']]
+    if not start(args):
+        return {'ok': False, 'action': action, 'app': app, 'error': f'{app} is not available in this session.'}
+    return {**target, 'ok': True, 'action': action, 'app': app}

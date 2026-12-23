@@ -834,6 +834,10 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 
     BOOL onlineWriting;
     NSString *pendingWriteAction;
+    // A contact to show once the online address books have answered.
+    NSDictionary *pendingContact;
+    NSMutableArray *pendingBooks;
+    BOOL pendingSearched;
 
     NSMutableArray *sidebarTargets;
     CGFloat sidebarContentHeight;
@@ -914,6 +918,11 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (BOOL)importVCardFiles:(NSArray *)paths;
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options;
+- (NSDictionary *)openContact:(NSString *)identifier query:(NSString *)query;
+- (NSDictionary *)openContactFailed:(NSString *)reason;
+- (void)handleReply:(NSDictionary *)reply tag:(NSString *)tag;
+- (void)continuePendingContact;
+- (void)forgetPendingContact;
 @end
 
 #import "Collections.inc"
@@ -1147,6 +1156,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [selectedOnlineDetail release];
     [selectedOnlineId release];
     [pendingWriteAction release];
+    [pendingContact release]; [pendingBooks release];
     [editingRow release];
     [deletingSource release]; [deletingId release];
     [sidebarTargets release];
@@ -1568,6 +1578,11 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 
 - (void)accountReply:(NSDictionary *)reply tag:(NSString *)tag {
     if (![reply isKindOfClass:[NSDictionary class]]) return;
+    [self handleReply:reply tag:tag];
+    if ([[NSArray arrayWithObjects:@"sources",@"list",@"list-more",nil] containsObject:tag]) [self continuePendingContact];
+}
+
+- (void)handleReply:(NSDictionary *)reply tag:(NSString *)tag {
     NSString *err = jsonString(reply, @"error");
 
     if ([tag isEqual:@"recoveryCapabilities"]) {
@@ -2102,6 +2117,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         return;
     }
     if ([notification object] == search) {
+        [self forgetPendingContact];
         NSString *query = [search currentValue];
         BOOL hasText = [query length] > 0;
         [search setShowsClearButton:hasText];
@@ -2310,6 +2326,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 }
 
 - (void)moveSelection:(NSInteger)delta {
+    [self forgetPendingContact];
     if ([self isOnlineMode]) {
         if (![onlineRows count]) return;
         NSInteger cur = -1;
@@ -2327,6 +2344,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 }
 
 - (void)listClick:(NSPoint)point {
+    [self forgetPendingContact];
     if ([self isOnlineMode] && hasLoadMoreRow && onlineMore && !onlineLoadingMore) {
         NSRect hit = NSMakeRect(8, loadMoreRowRect.origin.y - 2, NSWidth([list bounds]) - 16, 38);
         if (NSPointInRect(point, hit)) {
@@ -2604,6 +2622,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 
 - (void)sidebarClick:(NSPoint)point {
     if (editing || merging) return;
+    [self forgetPendingContact];
     if (creatingGroup) [self cancelNewGroup];
 
     for (NSDictionary *target in sidebarTargets) {
@@ -3968,6 +3987,7 @@ static NSString *contactsPercentDecode(NSString *raw) {
         NSDictionary *row = [self currentOnlineContact];
         if ([row isKindOfClass:[NSDictionary class]]) {
             [ctx setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                jsonString(row, @"id"), @"contact_id",
                 jsonString(row, @"id"), @"id",
                 jsonString(row, @"title"), @"name",
                 jsonString(row, @"email"), @"email",
@@ -3980,6 +4000,7 @@ static NSString *contactsPercentDecode(NSString *raw) {
         NSString *ln = property(selection, ADLastNameProperty);
         NSString *disp = [[NSString stringWithFormat:@"%@ %@", fn, ln] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         [ctx setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            ([selection uniqueId] ?: @""), @"contact_id",
             ([selection uniqueId] ?: @""), @"id",
             disp, @"name",
             primaryText(selection, ADEmailProperty), @"email",
@@ -3991,8 +4012,158 @@ static NSString *contactsPercentDecode(NSString *raw) {
     return ctx;
 }
 
+// How well a name and its addresses answer a query. Zero is no match.
+static NSInteger queryRank(NSString *query, NSString *name, NSArray *emails) {
+    if (![query length]) return 0;
+    if ([name caseInsensitiveCompare:query] == NSOrderedSame) return 4;
+    for (NSString *email in emails)
+        if ([email caseInsensitiveCompare:query] == NSOrderedSame) return 3;
+    NSStringCompareOptions loose = NSCaseInsensitiveSearch|NSDiacriticInsensitiveSearch;
+    if ([name rangeOfString:query options:loose].location != NSNotFound) return 2;
+    return [[emails componentsJoinedByString:@"\n"] rangeOfString:query options:loose].location != NSNotFound;
+}
+
+- (ADPerson *)personMatching:(NSString *)query {
+    ADPerson *best = nil;
+    NSInteger bestRank = 0;
+    for (ADPerson *person in [[book people] sortedArrayUsingFunction:compareContacts context:NULL]) {
+        NSInteger rank = queryRank(query, personName(person), multiEntries(person, ADEmailProperty));
+        if (rank > bestRank) { best = person; bestRank = rank; }
+    }
+    return best;
+}
+
+- (NSUInteger)onlineRowWithID:(NSString *)identifier query:(NSString *)query {
+    NSUInteger best = NSNotFound;
+    NSInteger bestRank = 0;
+    for (NSUInteger i = 0; i < [onlineRows count]; i++) {
+        NSDictionary *row = [onlineRows objectAtIndex:i];
+        if ([identifier length] && [jsonString(row, @"id") isEqual:identifier]) return i;
+        NSInteger rank = queryRank(query, onlineRowTitle(row), onlineRowEmails(row));
+        if (rank > bestRank) { best = i; bestRank = rank; }
+    }
+    return best;
+}
+
+- (NSDictionary *)showRow:(NSUInteger)index {
+    [self forgetPendingContact];
+    [self selectIndex:index books:NO enter:NSIsEmptyRect(panes.detail)];
+    if (!NSIsEmptyRect(panes.list)) [[self window] makeFirstResponder:list];
+    [self lumenActivateWithOptions:nil];
+    BOOL online = [self isOnlineMode];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok",
+        (online ? selectedOnlineId : [selection uniqueId]) ?: @"", @"contact_id",
+        online ? onlineRowTitle(selectedOnlineRow) : personName(selection), @"name", nil];
+}
+
+- (NSDictionary *)showPerson:(ADPerson *)person {
+    if (creatingGroup) [self cancelNewGroup];
+    if ([self isOnlineMode] || [visible indexOfObjectIdenticalTo:person] == NSNotFound)
+        [self switchToLocalGroup:nil favorites:NO];
+    NSUInteger index = [visible indexOfObjectIdenticalTo:person];
+    return index == NSNotFound ? [self openContactFailed:@"Contact not found."] : [self showRow:index];
+}
+
+- (NSDictionary *)openContactFailed:(NSString *)reason {
+    [self forgetPendingContact];
+    [self showNotice:reason isError:YES isPositive:NO];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", reason, @"error", nil];
+}
+
+- (void)forgetPendingContact {
+    [pendingContact release]; pendingContact = nil;
+    [pendingBooks release]; pendingBooks = nil;
+    pendingSearched = NO;
+}
+
+// Shows one contact from a citation, Activities or the command line. An exact
+// record id wins over words. Online books answer later, so they are searched
+// after this returns.
+- (NSDictionary *)openContact:(NSString *)identifier query:(NSString *)query {
+    [self forgetPendingContact];
+    if (![identifier length] && ![query length]) return [self openContactFailed:@"Contact not found."];
+    if (![self canBrowse]) return [self openContactFailed:@"Finish the open edit or review in Contacts first."];
+    ADRecord *record = [identifier length] ? [book recordForUniqueId:identifier] : nil;
+    if ([record isKindOfClass:[ADPerson class]]) return [self showPerson:(ADPerson *)record];
+
+    // Words alone can be answered here. An unknown id may be an online record,
+    // so a local person with the same name must not take its place yet.
+    BOOL wordsOnly = ![identifier length] || [identifier isEqual:query];
+    if ([self isOnlineMode]) {
+        NSUInteger row = [self onlineRowWithID:identifier query:wordsOnly ? query : nil];
+        if (row != NSNotFound) return [self showRow:row];
+    }
+    BOOL searchOnline = onlineAvailable && ![sourcesError length] && (!onlineSourcesLoaded || [onlineSources count]);
+    if (wordsOnly || !searchOnline) {
+        ADPerson *person = [self personMatching:query];
+        if (person) return [self showPerson:person];
+        if (!searchOnline) return [self openContactFailed:@"Contact not found."];
+    }
+    pendingContact = [[NSDictionary alloc] initWithObjectsAndKeys:identifier ?: @"", @"contact_id",
+        query ?: @"", @"query", wordsOnly ? query : @"", @"words", nil];
+    [self lumenActivateWithOptions:nil];
+    [self continuePendingContact];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok",
+        [NSNumber numberWithBool:YES], @"pending", identifier ?: @"", @"contact_id", query ?: @"", @"name", nil];
+}
+
+// Runs after each account answer until a book holds the contact. A large book is
+// searched for the name after its first page. Without a name, more pages load.
+- (void)continuePendingContact {
+    if (!pendingContact || (!onlineSourcesLoaded && ![sourcesError length])) return;
+    if (![self canBrowse]) { [self forgetPendingContact]; return; }
+    NSDictionary *wanted = [[pendingContact retain] autorelease];
+    if (!pendingBooks) {
+        pendingBooks = [onlineSources mutableCopy] ?: [[NSMutableArray alloc] init];
+        // The open book already has rows, so look there first.
+        for (NSDictionary *source in onlineSources)
+            if ([jsonString(source, @"source") isEqual:jsonString(activeOnlineSource, @"source")]) {
+                [pendingBooks removeObject:source];
+                [pendingBooks insertObject:source atIndex:0];
+            }
+    }
+    while ([pendingBooks count]) {
+        NSDictionary *source = [pendingBooks objectAtIndex:0];
+        if (![self isOnlineMode] || ![jsonString(activeOnlineSource, @"source") isEqual:jsonString(source, @"source")]) {
+            [self switchToOnlineSource:source];
+            return;
+        }
+        if (onlineLoading || onlineLoadingMore) return;
+        NSUInteger row = [self onlineRowWithID:[wanted objectForKey:@"contact_id"] query:[wanted objectForKey:@"words"]];
+        if (row != NSNotFound) { [self showRow:row]; return; }
+        if (!pendingSearched) {
+            if ([onlineListQuery length]) { [self clearSearch:nil]; return; }
+            BOOL more = onlineMore && ![onlineError length];
+            if (more && [[wanted objectForKey:@"query"] length]) {
+                pendingSearched = YES;
+                searchActive = YES;
+                restoreCount = [onlineRows count];
+                searchOffset = 0;
+                [searchAnchor release]; searchAnchor = [selectedOnlineId copy];
+                [search setStringValue:[wanted objectForKey:@"query"]];
+                [search setShowsClearButton:YES];
+                [clearSearchButton setHidden:NO];
+                [self performOnlineSearch];
+                return;
+            }
+            if (more && [onlineRows count] < 2000) { [self loadMoreOnlineContacts]; return; }
+        }
+        pendingSearched = NO;
+        [pendingBooks removeObjectAtIndex:0];
+    }
+    ADPerson *person = [self personMatching:[wanted objectForKey:@"query"]];
+    if (person) { [self showPerson:person]; return; }
+    if ([[book people] count]) [self switchToLocalGroup:nil favorites:NO];
+    else if ([onlineListQuery length]) [self clearSearch:nil];
+    [self openContactFailed:@"Contact not found."];
+}
+
 - (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
-    (void)args;
+    if ([op isEqualToString:@"open_contact"]) {
+        id identifier = [args objectForKey:@"contact_id"], query = [args objectForKey:@"query"];
+        return [self openContact:[identifier isKindOfClass:[NSString class]] ? identifier : nil
+                           query:[query isKindOfClass:[NSString class]] ? query : nil];
+    }
     if ([op isEqualToString:@"reload_contacts"]) {
         if (!editing && !merging) {
             [book release];
@@ -4185,11 +4356,16 @@ static NSString *contactsPercentDecode(NSString *raw) {
         }
     }
     NSArray *args = [[NSProcessInfo processInfo] arguments];
+    NSString *contact = nil;
     BOOL endOpts = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
         NSString *arg = [args objectAtIndex:i];
         if (!endOpts) {
             if ([arg isEqualToString:@"--"]) { endOpts = YES; continue; }
+            if ([arg isEqualToString:@"-SelectContact"]) {
+                if (i + 1 < [args count]) contact = [args objectAtIndex:++i];
+                continue;
+            }
             if ([arg hasPrefix:@"-GS"] || [arg hasPrefix:@"-NS"] || [arg hasPrefix:@"-Lumen"]) {
                 if (i + 1 < [args count] && ![[args objectAtIndex:i + 1] hasPrefix:@"-"]) i++;
                 continue;
@@ -4199,6 +4375,7 @@ static NSString *contactsPercentDecode(NSString *raw) {
         if ([arg length]) [items addObject:arg];
     }
     if ([items count]) [surface lumenOpenURLs:items action:nil options:nil];
+    if ([contact length]) [surface openContact:contact query:contact];
 }
 
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {

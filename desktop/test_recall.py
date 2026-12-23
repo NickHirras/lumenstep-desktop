@@ -233,6 +233,31 @@ class RecallSourceTests(RecallFixture):
         self.assertEqual(lumen_mcp.read_mail_message_by_id(self.home, hit['item_id'])['subject'], 'Turbine quote')
         self.assertEqual(self.index().search('secretcode'), [])
 
+    def test_mailbox_positions_follow_mail_not_the_mailbox_module(self):
+        path = self.home / 'Mailboxes/Team: news'
+        path.parent.mkdir()
+        first = ('From a@example.invalid Mon Dec 14 10:00:00 2026\nSubject: Lunch\nMessage-ID: <one@example.invalid>\n\n'
+                 'Noon.\nFrom the desk of nobody\n\n')
+        empty = 'From c@example.invalid Mon Dec 14 10:30:00 2026\n'
+        last = ('From b@example.invalid Mon Dec 14 11:00:00 2026\nSubject: =?utf-8?q?Caf=C3=A9_turbine?=\n'
+                'Message-ID: <two@example.invalid>\n\nzephyr\n')
+        path.write_text(first + empty + last, encoding='utf-8')
+        hit = self.only('zephyr')
+        self.assertEqual((hit['title'], hit['item_id']), ('Café turbine', 'mbox:Team: news:2'))
+        listed = lumen_mcp.search_mail_stores(self.home, query='zephyr')
+        self.assertEqual([(row['id'], row['subject']) for row in listed], [('mbox:Team: news:2', 'Café turbine')])
+        for message_id in (hit['item_id'], '<two@example.invalid>', 'two@example.invalid'):
+            message = lumen_mcp.read_mail_message_by_id(self.home, message_id)
+            self.assertEqual((message['id'], message['body']), ('mbox:Team: news:2', 'zephyr'))
+        (self.home / 'secret').write_text(first)
+        for message_id in ('mbox:../secret:0', f'mbox:{self.home}/secret:0', 'mbox:Team: news:9', 'mbox::0', 'none@example.invalid'):
+            self.assertIsNone(lumen_mcp.read_mail_message_by_id(self.home, message_id))
+        # Only the end of a large mailbox is read, so its position is unknown.
+        with patch('recall.MAX_MAILBOX_TAIL', len(empty + last) + 20):
+            path.touch()
+            self.assertEqual(RecallIndex(home_dir=self.home, runtime_dir=self.run_dir).search('zephyr')[0]['item_id'],
+                             '<two@example.invalid>')
+
     def test_mail_drafts_but_not_token_files(self):
         self.write('.local/state/lumenstep/mail/drafts/draft-1.json',
                    json.dumps({'id': '1', 'to': 'ada@example.invalid', 'subject': 'Turbine', 'body': 'Hi'}))
@@ -414,6 +439,63 @@ class RecallActionsTests(RecallFixture):
         broker._handle_message({'op': 'invoke_command', 'id': RECALL_PREFIX + 'unknown', 'group': 'Recall'})
         self.assertEqual(len(self.opened), 3)
 
+    def seed_records(self):
+        self.write('GNUstep/Library/LumenCalendar/Stores/Work.ics',
+                   'BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ev-1\nSUMMARY:Turbine review\n'
+                   'DTSTART:20261224T143000\nEND:VEVENT\nEND:VCALENDAR\n')
+        self.write('GNUstep/Library/LumenContacts/AddressBook.plist', plistlib.dumps({'version': 1, 'people': [
+            {'UID': 'c2', 'FirstName': 'Grace', 'LastName': 'Lin', 'JobTitle': 'Turbine surveyor'}]}))
+        self.write('Mailboxes/Inbox', 'From a@example.invalid Mon Dec 14 10:00:00 2026\nSubject: Turbine quote\n\nHi\n')
+
+    def test_records_open_exactly(self):
+        self.seed_records()
+        broker = self.broker()
+        launches = [('Calendar', ['-SelectEvent', 'ev-1', '-SelectDate', '2026-12-24']),
+                    ('Contacts', ['-SelectContact', 'c2']), ('Mail', ['-SelectMessage', 'mbox:Inbox:0'])]
+
+        def invoke():
+            self.opened.clear()
+            for row in broker.recall_actions('turbine') or rows:
+                broker.recall_actions('turbine')  # Invoking a row closes Actions.
+                broker._handle_message({'op': 'invoke_command', 'id': row['id'], 'group': 'Recall'})
+
+        rows = broker.recall_actions('turbine')
+        self.assertEqual(len(rows), 3)
+        invoke()
+        self.assertCountEqual(self.opened, launches)
+        # A running application selects the record itself.
+        calls, answer = [], {'ok': True}
+        broker.desktop.mcp = SimpleNamespace(
+            _dbus_app_mcp_perform=lambda app, operation, args: calls.append((app, operation, args)) or answer)
+        invoke()
+        self.assertEqual(self.opened, [])
+        self.assertCountEqual(calls, [
+            ('org.lumenstep.calendar', 'open_event', {'event_id': 'ev-1', 'query': 'Turbine review', 'date': '2026-12-24'}),
+            ('org.lumenstep.contacts', 'open_contact', {'contact_id': 'c2', 'query': 'Grace Lin'}),
+            ('org.lumenstep.mail', 'open_message', {'message_id': 'mbox:Inbox:0', 'query': 'Turbine quote'})])
+        answer = None
+        invoke()
+        self.assertCountEqual(self.opened, launches)
+        self.lock()
+        invoke()
+        self.assertEqual(self.opened, [])
+
+    def test_deep_link_errors(self):
+        opened = []
+        desktop = SimpleNamespace(open=lambda app, args=None: opened.append((app, args)), mcp=SimpleNamespace(
+            _dbus_app_mcp_perform=lambda *_args: {'ok': False, 'error': 'Event not found.'}))
+        chip = recall.event_outcome('gone', 'Old review', 'Calendar · 2026-12-24 14:30')
+        lock = self.run_dir / 'locked'
+        result = recall.activate_deep_link_outcome(chip, desktop=desktop, lock_path=lock)
+        self.assertEqual((result['ok'], result['error'], opened), (False, 'Event not found.', [('Calendar', [])]))
+        opened.clear()
+        for bad in ({'action': 'open_editor'}, {'action': 'open_mail'}, {}):
+            self.assertFalse(recall.activate_deep_link_outcome(bad, desktop=desktop, lock_path=lock)['ok'])
+        self.assertFalse(recall.activate_deep_link_outcome(chip, lock_path=lock)['ok'])
+        lock.touch()
+        self.assertIn('locked', recall.activate_deep_link_outcome(chip, desktop=desktop, lock_path=lock)['error'])
+        self.assertEqual(opened, [])
+
     def test_gates(self):
         self.write('Documents/a.md', 'turbine')
         broker = self.broker()
@@ -498,7 +580,14 @@ class DesktopSearchToolTests(RecallFixture):
         notes = [{'kind': 'note', 'title': f'{n}.md', 'path': f'/{n}.md', 'app': 'Editor'} for n in range(4)]
         chips = outcomes_for_mcp_tool('desktop_search', {}, {'ok': True, 'results': [event(1), event(2), *notes]})
         self.assertEqual([chip['label'] for chip in chips],
-                         ['Open Calendar', 'Open 0.md in Editor', 'Open 1.md in Editor'])
+                         ['Open 1 in Calendar', 'Open 2 in Calendar', 'Open 0.md in Editor'])
+        # Two hits for one record make one chip, also when their dates differ.
+        same = [{**event(1), 'item_id': 'uid-1', 'subtitle': f'Calendar · 2026-12-2{day} 09:00'} for day in (4, 5)]
+        chips = outcomes_for_mcp_tool('desktop_search', {}, {'ok': True, 'results': same})
+        self.assertEqual([(chip['event_id'], chip['date']) for chip in chips], [('uid-1', '2026-12-24')])
+        mail = [{'kind': 'mail', 'title': f'Subject {n}', 'item_id': f'mbox:Inbox:{n}', 'app': 'Mail'} for n in range(2)]
+        self.assertEqual([chip['label'] for chip in outcomes_for_mcp_tool('desktop_search', {}, {'results': mail})],
+                         ['Open Subject 0 in Mail', 'Open Subject 1 in Mail'])
 
     def test_concurrent_indexes_share_one_database(self):
         for number in range(40):

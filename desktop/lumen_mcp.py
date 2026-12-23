@@ -28,7 +28,7 @@ from email.policy import default as email_default_policy
 import fnmatch
 from html.parser import HTMLParser
 import json
-import mailbox
+import mmap
 import os
 from pathlib import Path
 import plistlib
@@ -816,6 +816,18 @@ TOOL_DEFINITIONS: list[dict] = [
         ),
     },
     {
+        'name': 'calendar_open_event',
+        'tier': TIER_DRAFT,
+        'description': 'Show one existing appointment in LumenCalendar and select it. Pass event_id (the uid from calendar_list_events or item_id from desktop_search) or a title in query, with its date when known.',
+        'inputSchema': _schema(
+            {
+                'event_id': {'type': 'string', 'description': 'Exact event UID.'},
+                'query': {'type': 'string', 'description': 'Event title, used when event_id is missing or no longer exists.'},
+                'date': {'type': 'string', 'description': 'ISO date YYYY-MM-DD of the occurrence to show.'},
+            }
+        ),
+    },
+    {
         'name': 'calendar_open_event_draft',
         'tier': TIER_DRAFT,
         'description': 'Open a pre-filled, unsaved appointment editor window in LumenCalendar for user review.',
@@ -863,6 +875,17 @@ TOOL_DEFINITIONS: list[dict] = [
         'description': 'Search local and connected address books by name, email, phone, or organization (works even when Contacts is closed).',
         'inputSchema': _schema(
             {'query': {'type': 'string', 'description': 'Search string (empty lists up to 50 contacts).'}},
+        ),
+    },
+    {
+        'name': 'contacts_open_contact',
+        'tier': TIER_DRAFT,
+        'description': 'Show one existing person in LumenContacts and select their card. Pass contact_id (the id from contacts_search or item_id from desktop_search) or a name or email address in query.',
+        'inputSchema': _schema(
+            {
+                'contact_id': {'type': 'string', 'description': 'Exact contact id.'},
+                'query': {'type': 'string', 'description': 'Name or email address, used when contact_id is missing or no longer exists.'},
+            }
         ),
     },
     {
@@ -930,6 +953,18 @@ TOOL_DEFINITIONS: list[dict] = [
         'inputSchema': _schema(
             {'message_id': {'type': 'string', 'description': 'Message identifier from mail_search_messages.'}},
             ['message_id'],
+        ),
+    },
+    {
+        'name': 'mail_open_message',
+        'tier': TIER_DRAFT,
+        'description': 'Show one existing message in LumenMail and select it. Pass message_id (the id from mail_search_messages, item_id from desktop_search or an email Message-ID) or a subject in query.',
+        'inputSchema': _schema(
+            {
+                'message_id': {'type': 'string', 'description': 'Exact message id.'},
+                'folder': {'type': 'string', 'description': 'Optional folder from mail_search_messages, searched first.'},
+                'query': {'type': 'string', 'description': 'Subject, used when message_id is missing or no longer exists.'},
+            }
         ),
     },
     {
@@ -1518,6 +1553,26 @@ def _render_widget_outcome_preview(bundle: dict, size_name: str = 'wide') -> str
         return ''
 
 
+def _record_chips(chips: list[dict]) -> list[dict]:
+    """Keep the first three chips that open different things."""
+    kept, seen = [], set()
+    for chip in chips:
+        record = next((chip[key] for key in ('event_id', 'contact_id', 'message_id') if chip.get(key)), None)
+        key = ((chip['action'], record) if record
+               else tuple(sorted((name, str(value)) for name, value in chip.items())))
+        if key not in seen:
+            seen.add(key)
+            kept.append(chip)
+    kept = kept[:3]
+    mail = [chip for chip in kept if chip['action'] == 'open_mail']
+    if len(mail) > 1:
+        # One message needs no name. Several do.
+        for chip in mail:
+            subject = chip['query']
+            chip['label'] = f"Open {subject if len(subject) <= 40 else subject[:39].rstrip() + '…'} in Mail"
+    return kept
+
+
 def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
     """Return concrete, verified 1-click UI outcome descriptors for a completed `lumen-mcp` call."""
     # A failed verification still has a contact sheet worth opening.
@@ -1527,12 +1582,31 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
 
     if name == 'desktop_search':
         from recall import outcome_for_hit
-        chips = []
-        for hit in result.get('results') or ():
-            chip = outcome_for_hit(hit)
-            if chip not in chips:
-                chips.append(chip)
-        return chips[:3]
+        return _record_chips([outcome_for_hit(hit) for hit in result.get('results') or ()])
+
+    def opened(key: str, live_key: str, title: str) -> tuple[dict]:
+        """One record: as a running application described it, or as it was asked for."""
+        return ({**result, live_key: result.get(live_key) or result.get(key),
+                 title: result.get(title) or result.get('query')},)
+
+    if name in ('calendar_list_events', 'calendar_open_event'):
+        from recall import event_outcome
+        return _record_chips([
+            event_outcome(ev.get('uid'), ev.get('title'), ev.get('date') or ev.get('start'))
+            for ev in (result.get('events') or () if name == 'calendar_list_events' else opened('event_id', 'uid', 'title'))
+            if ev.get('uid') or ev.get('title')])
+    if name in ('contacts_search', 'contacts_open_contact'):
+        from recall import contact_outcome
+        return _record_chips([
+            contact_outcome(person.get('id'), person.get('name'))
+            for person in (result.get('contacts') or () if name == 'contacts_search' else opened('contact_id', 'id', 'name'))
+            if person.get('id') or person.get('name')])
+    if name in ('mail_search_messages', 'mail_read_message', 'mail_open_message'):
+        from recall import mail_outcome
+        return _record_chips([
+            mail_outcome(msg.get('id'), msg.get('subject'), msg.get('folder'))
+            for msg in (result.get('messages') or () if name == 'mail_search_messages' else opened('message_id', 'id', 'subject'))
+            if msg.get('id') or msg.get('subject')])
 
     if name in ('editor_open_file', 'editor_new_note_draft', 'editor_edit_tab'):
         p = str(result.get('path') or args.get('path') or '').strip()
@@ -1940,6 +2014,36 @@ def append_local_ics_event(
     return {'uid': uid, 'calendar': cal_clean, 'path': str(ics_path), 'date': day.isoformat()}
 
 
+def local_event_uids(home: Path) -> dict[tuple[str, str], list[tuple[datetime | None, bool, str]]]:
+    """Map `(calendar, title)` in the local .ics stores to `(start, repeats, UID)` entries."""
+    from recall import _components, _first, _read_store
+    found: dict[tuple[str, str], list[tuple[datetime | None, bool, str]]] = {}
+    for path in sorted((home / 'GNUstep/Library/LumenCalendar/Stores').glob('[!.]*.ics')):
+        try:
+            events = _components(_read_store(path), 'VEVENT')
+        except (OSError, ValueError):
+            continue
+        for props in events:
+            uid = _first(props, 'UID').strip()
+            if uid:
+                start, _date_only = clock_calendar._parse_ical_date(_first(props, 'DTSTART'))
+                title = _first(props, 'SUMMARY').strip() or '(No title)'
+                found.setdefault((path.stem, title), []).append((start, 'RRULE' in props, uid))
+    return found
+
+
+def _matching_uid(uids: dict, row: dict, start) -> str:
+    """Return the UID of one listed event, or nothing when the title fits several."""
+    entries = uids.get((row['calendar'], row['title']), ())
+    exact = [uid for when, _repeats, uid in entries if when == start]
+    series = [uid for when, repeats, uid in entries
+              if repeats and when is not None and isinstance(start, datetime) and when.time() == start.time()]
+    for matches in (exact, series):
+        if matches:
+            return matches[0] if len(matches) == 1 else ''
+    return ''
+
+
 def _extract_primary_str(val) -> str:
     if isinstance(val, str):
         return val.strip()
@@ -2152,6 +2256,56 @@ def _local_mail_dirs(home: Path) -> list[Path]:
     return out
 
 
+# Mail numbers messages by the same rule (`isMboxFromLine` in mail/LMailCore.m), so
+# `mbox:<file>:<index>` names one message everywhere. `mailbox.mbox` also splits on
+# body lines such as "From the desk of Ada", which would shift every later index.
+_MBOX_SEPARATOR = re.compile(rb'(?m)^From [ \t]*[^ \t\n]+[ \t]+[^\n]*:')
+
+
+def split_mbox(raw) -> list[tuple[int, int, int]]:
+    """Return `(index, start, end)` for each message in mbox bytes, without its `From ` line."""
+    first = re.search(rb'[^\r\n][^\n]*', raw)
+    if first is None:
+        return []
+    starts = [first.start() if first.group().startswith(b'From ') else 0]
+    starts += [match.start() for match in _MBOX_SEPARATOR.finditer(raw, first.end())]
+    found = []
+    for index, (start, end) in enumerate(zip(starts, [*starts[1:], len(raw)])):
+        if raw[start:start + 5] == b'From ':
+            newline = raw.find(b'\n', start, end)
+            start = newline + 1 if newline >= 0 else end
+        # An empty message still takes a number.
+        if end - start > (raw[end - 1:end] == b'\n'):
+            found.append((index, start, end))
+    return found
+
+
+def read_mbox(path: Path):
+    """Yield `(index, message bytes)` from one mailbox file without reading it all into memory."""
+    with open(path, 'rb') as stream:
+        if not os.fstat(stream.fileno()).st_size:
+            return
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+            for index, start, end in split_mbox(raw):
+                yield index, raw[start:end]
+
+
+def parse_mail_message(raw: bytes) -> dict:
+    """Decode the headers people see and the plain-text body of one message."""
+    msg = email.message_from_bytes(raw, policy=email_default_policy)
+
+    def header(name: str) -> str:
+        try:
+            return str(msg.get(name) or '').strip()
+        except Exception:  # The email package raises many types on malformed headers.
+            return next((str(value).strip() for key, value in msg.raw_items() if key.lower() == name), '')
+
+    return {
+        'subject': header('subject') or '(No subject)', 'from': header('from'), 'to': header('to'),
+        'date': header('date'), 'message_id': header('message-id'), 'body': _extract_email_plain_body(msg),
+    }
+
+
 def _extract_email_plain_body(msg: email.message.Message) -> str:
     if msg.is_multipart():
         for part in msg.walk():
@@ -2222,31 +2376,22 @@ def search_mail_stores(
             if f_filter and f_filter not in fname.casefold() and f_filter != f'local:{mbox_file.name}'.casefold():
                 continue
             try:
-                box = mailbox.mbox(str(mbox_file), create=False)
-                try:
-                    for idx, msg in enumerate(box):
-                        subj = str(msg.get('subject') or '(No subject)')
-                        sender = str(msg.get('from') or '')
-                        dt_str = str(msg.get('date') or '')
-                        body = _extract_email_plain_body(msg)
-                        hay = f'{subj}\n{sender}\n{body}'.casefold()
-                        if q and q not in hay:
-                            continue
-                        matches.append(
-                            {
-                                'id': f'mbox:{mbox_file.name}:{idx}',
-                                'folder': fname,
-                                'subject': subj,
-                                'from': sender,
-                                'date': dt_str,
-                                'preview': body[:240].replace('\n', ' ').strip(),
-                                '_body': body[:16000],
-                            }
-                        )
-                        if len(matches) >= max_results:
-                            return [{k: v for k, v in m.items() if k != '_body'} for m in matches]
-                finally:
-                    box.close()
+                for idx, raw in read_mbox(mbox_file):
+                    msg = parse_mail_message(raw)
+                    if q and q not in f"{msg['subject']}\n{msg['from']}\n{msg['body']}".casefold():
+                        continue
+                    matches.append(
+                        {
+                            'id': f'mbox:{mbox_file.name}:{idx}',
+                            'folder': fname,
+                            'subject': msg['subject'],
+                            'from': msg['from'],
+                            'date': msg['date'],
+                            'preview': msg['body'][:240].replace('\n', ' ').strip(),
+                        }
+                    )
+                    if len(matches) >= max_results:
+                        return matches
             except Exception:
                 continue
 
@@ -2293,35 +2438,30 @@ def search_mail_stores(
             except Exception:
                 continue
 
-    return [{k: v for k, v in m.items() if k != '_body'} for m in matches]
+    return matches
 
 
 def read_mail_message_by_id(home: Path, message_id: str) -> dict | None:
     mid = (message_id or '').strip()
-    if mid.startswith('mbox:'):
-        parts = mid.split(':', 2)
-        if len(parts) == 3 and parts[2].isdigit():
-            box_name, idx = parts[1], int(parts[2])
-            for mdir in _local_mail_dirs(home):
-                candidate = mdir / box_name
-                if candidate.is_file():
-                    try:
-                        box = mailbox.mbox(str(candidate), create=False)
-                        try:
-                            msg = box[idx]
-                            return {
-                                'id': mid,
-                                'folder': candidate.stem,
-                                'subject': str(msg.get('subject') or '(No subject)'),
-                                'from': str(msg.get('from') or ''),
-                                'to': str(msg.get('to') or ''),
-                                'date': str(msg.get('date') or ''),
-                                'body': _extract_email_plain_body(msg)[:16000],
-                            }
-                        finally:
-                            box.close()
-                    except Exception:
-                        return None
+    box_name, _, position = mid.removeprefix('mbox:').rpartition(':')
+    by_position = mid.startswith('mbox:') and position.isdigit()
+    if by_position or '@' in mid:
+        for mdir in _local_mail_dirs(home):
+            boxes = [mdir / box_name] if by_position else sorted(mdir.iterdir())
+            for box in boxes:
+                # A mailbox is one visible file in the mail folder. The id must not name any other path.
+                if box.parent != mdir or box.name.startswith('.') or not box.is_file() or box.suffix == '.json':
+                    continue
+                try:
+                    for idx, raw in read_mbox(box):
+                        if by_position and idx != int(position):
+                            continue
+                        msg = parse_mail_message(raw)
+                        if by_position or msg['message_id'].strip('<> ') == mid.strip('<> '):
+                            msg['body'] = msg['body'][:16000]
+                            return {'id': f'mbox:{box.name}:{idx}', 'folder': box.stem, **msg}
+                except (OSError, ValueError):
+                    continue
     if mid.startswith('hub:'):
         parts = mid.split(':', 2)
         if len(parts) == 3:
@@ -5132,6 +5272,10 @@ class MCPController:
             if day_end > cursor and (day_end - cursor) >= dur:
                 free.append({'start': f'{cursor // 60:02d}:{cursor % 60:02d}', 'end': f'{day_end // 60:02d}:{day_end % 60:02d}'})
             return {'date': target_d.isoformat(), 'duration_minutes': dur, 'free_slots': free}
+        if name == 'calendar_open_event':
+            if args.get('date'):
+                date.fromisoformat(str(args['date']))
+            return self._open_record('open_calendar', args, 'event_id')
         if name == 'calendar_open_event_draft':
             q_parts = [f"date={quote(str(args['date']).strip())}", f"title={quote(str(args['title']).strip())}"]
             if args.get('time'):
@@ -5172,6 +5316,8 @@ class MCPController:
             return ctx or {'running': False}
         if name == 'contacts_search':
             return {'contacts': search_contacts_stores(self.home_dir, str(args.get('query') or ''))}
+        if name == 'contacts_open_contact':
+            return self._open_record('open_contacts', args, 'contact_id')
         if name == 'contacts_open_draft':
             q_parts = [f"name={quote(str(args['name']).strip())}"]
             for key in ('email', 'phone', 'organization', 'job_title', 'note'):
@@ -5215,6 +5361,8 @@ class MCPController:
             if msg is None:
                 raise FileNotFoundError(f"Message not found: {args['message_id']}")
             return msg
+        if name == 'mail_open_message':
+            return self._open_record('open_mail', args, 'message_id')
         if name == 'mail_open_compose_draft':
             to_addr = str(args.get('to') or '').strip()
             params = []
@@ -6183,6 +6331,16 @@ class MCPController:
             return True
         return False
 
+    def _open_record(self, action: str, args: dict, key: str) -> dict:
+        import recall
+        outcome = {name: str(args.get(name) or '').strip() for name in (key, 'query', 'date', 'folder')}
+        if not outcome[key] and not outcome['query']:
+            raise ValueError(f'Provide {key} or query.')
+        result = recall.activate_deep_link_outcome({'action': action, **outcome}, desktop=self.desktop, mcp=self)
+        if not result['ok']:
+            raise FileNotFoundError(result['error'])
+        return result
+
     def _tile_app_beside_assistant(self, target_app_id: str) -> bool:
         if self.desktop is None:
             return False
@@ -6238,20 +6396,24 @@ class MCPController:
             return []
         local_evs = clock_calendar.read_local_events_in_range(start_d, end_d, home=self.home_dir)
         online_evs = clock_calendar.fetch_online_events_in_range(start_d, end_d, runtime_dir=self.runtime_dir, home=self.home_dir)
+        uids = local_event_uids(self.home_dir) if local_evs else {}
         out = []
         for ev in [*local_evs, *online_evs]:
-            st = ev.get('start')
-            en = ev.get('end')
-            out.append(
-                {
-                    'title': str(ev.get('title') or ''),
-                    'calendar': str(ev.get('calendar') or ''),
-                    'all_day': bool(ev.get('all_day')),
-                    'start': st.isoformat() if hasattr(st, 'isoformat') else str(st or ''),
-                    'end': en.isoformat() if hasattr(en, 'isoformat') else str(en or ''),
-                    'location': str(ev.get('location') or ''),
-                }
-            )
+            st, en = ev.get('start'), ev.get('end')
+            if en is None and hasattr(st, 'isoformat') and ev.get('durationMinutes'):
+                en = st + timedelta(minutes=ev['durationMinutes'])
+            row = {
+                'title': str(ev.get('title') or ''),
+                'calendar': str(ev.get('calendar') or ''),
+                'all_day': bool(ev.get('all_day') or ev.get('allDay')),
+                'start': st.isoformat() if hasattr(st, 'isoformat') else str(st or ''),
+                'end': en.isoformat() if hasattr(en, 'isoformat') else str(en or ''),
+                'location': str(ev.get('location') or ''),
+            }
+            uid = str(ev.get('uid') or '') or _matching_uid(uids, row, st)
+            if uid:
+                row['uid'] = uid
+            out.append(row)
         out.sort(key=lambda e: e['start'])
         return out
 

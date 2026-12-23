@@ -361,6 +361,65 @@ class LumenMCPUnitTests(unittest.TestCase):
         mail_body = self.ctrl.execute_tool('mail_read_message', {'message_id': msgs[0]['id']}, session_token=tok)
         self.assertIn('A-0 linker passed', mail_body.get('body', ''))
 
+    def test_open_exact_calendar_contact_and_mail_records(self):
+        self.ctrl.set_enabled(True)
+        chips: list[dict] = []
+        tok = self.ctrl.register_session(
+            thread_id='t-records', mode_getter=lambda: 'safe',
+            permission_requester=lambda *_a, **_kw: False,  # Showing a record needs no approval.
+            outcome_recorder=chips.append)
+        stores = self.home / 'GNUstep/Library/LumenCalendar/Stores'
+        stores.mkdir(parents=True, exist_ok=True)
+        (stores / 'Work.ics').write_text(
+            'BEGIN:VCALENDAR\n'
+            'BEGIN:VEVENT\nUID:one\nSUMMARY:Review\nDTSTART:20261224T140000\nDURATION:PT45M\nEND:VEVENT\n'
+            'BEGIN:VEVENT\nUID:two\nSUMMARY:Review\nDTSTART:20261225T140000\nDURATION:PT45M\nEND:VEVENT\n'
+            'BEGIN:VEVENT\nUID:daily\nSUMMARY:Standup\nDTSTART:20261220T090000\nDURATION:PT15M\n'
+            'RRULE:FREQ=DAILY\nEND:VEVENT\nEND:VCALENDAR\n', encoding='utf-8')
+        listed = self.ctrl.execute_tool(
+            'calendar_list_events', {'start_date': '2026-12-24', 'end_date': '2026-12-25'}, session_token=tok)
+        self.assertEqual([(ev['uid'], ev['start'][:10], ev['end'][11:16]) for ev in listed['events']],
+                         [('daily', '2026-12-24', '09:15'), ('one', '2026-12-24', '14:45'),
+                          ('daily', '2026-12-25', '09:15'), ('two', '2026-12-25', '14:45')])
+        self.assertEqual([(chip['action'], chip['event_id'], chip['date'], chip['label']) for chip in chips],
+                         [('open_calendar', 'daily', '2026-12-24', 'Open Standup in Calendar'),
+                          ('open_calendar', 'one', '2026-12-24', 'Open Review in Calendar'),
+                          ('open_calendar', 'two', '2026-12-25', 'Open Review in Calendar')])
+
+        cases = (
+            ('calendar_open_event', {'event_id': 'two', 'query': 'Review', 'date': '2026-12-25'}, 'Calendar',
+             ['-SelectEvent', 'two', '-SelectDate', '2026-12-25'], 'org.lumenstep.calendar', 'open_event',
+             {'ok': True, 'uid': 'two', 'title': 'Review', 'date': '2026-12-25'}, ('open_calendar', 'event_id', 'two')),
+            ('contacts_open_contact', {'query': 'Ada'}, 'Contacts', ['-SelectContact', 'Ada'],
+             'org.lumenstep.contacts', 'open_contact', {'ok': True, 'contact_id': 'c-1', 'name': 'Ada Lovelace'},
+             ('open_contacts', 'contact_id', 'c-1')),
+            ('mail_open_message', {'message_id': 'mbox:Inbox:3'}, 'Mail', ['-SelectMessage', 'mbox:Inbox:3'],
+             'org.lumenstep.mail', 'open_message', {'ok': True, 'id': 'mbox:Inbox:3', 'subject': 'Hi', 'folder': 'Inbox'},
+             ('open_mail', 'message_id', 'mbox:Inbox:3')),
+        )
+        for tool, args, app, flags, bus_name, operation, live, (action, key, record) in cases:
+            with self.subTest(tool=tool), patch.object(self.ctrl, '_dbus_app_mcp_perform', return_value=None) as perform:
+                self.assertEqual(lumen_mcp.TOOL_BY_NAME[tool]['tier'], lumen_mcp.TIER_DRAFT)
+                self.ctrl.desktop = Mock()
+                self.addCleanup(setattr, self.ctrl, 'desktop', None)
+                chips.clear()
+                self.assertTrue(self.ctrl.execute_tool(tool, args, session_token=tok)['ok'])
+                self.ctrl.desktop.open.assert_called_once_with(app, args=flags)
+                perform.assert_called_once_with(bus_name, operation, args)
+                self.assertEqual([chip['action'] for chip in chips], [action])
+
+                chips.clear()
+                perform.return_value = live
+                self.ctrl.execute_tool(tool, args, session_token=tok)
+                self.assertEqual(self.ctrl.desktop.open.call_count, 1)
+                self.assertEqual([(chip['action'], chip[key]) for chip in chips], [(action, record)])
+
+                perform.return_value = {'ok': False, 'error': 'Not found.'}
+                with self.assertRaises(FileNotFoundError):
+                    self.ctrl.execute_tool(tool, args, session_token=tok)
+                with self.assertRaises(ValueError):
+                    self.ctrl.execute_tool(tool, {}, session_token=tok)
+
     def test_watch_tools_offline_redaction_and_tier_gates(self):
         watch_dir = self.home / '.local/share/lumen-tv'
         watch_dir.mkdir(parents=True, exist_ok=True)

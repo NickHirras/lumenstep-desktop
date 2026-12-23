@@ -16,6 +16,18 @@ Choose an attachment to save it to Downloads, or use **Message → Save Attachme
 
 **File → Keep on Desktop** places a [desktop widget](../docs/hig/widgets.md) with the selected message's sender, subject and a plain-text excerpt. It is unavailable for drafts and restricted messages. In Local Mail the widget follows replies in the same mailbox. A message from an online account keeps the text it had when pinned. **Reply Draft** opens an unsent message. Drop files on the widget to copy them into a new entry in **Unsent Drafts**, with the same limits as **Attach**. Nothing is sent from the desktop.
 
+## Opening one message
+
+`mail/start -SelectMessage <id or subject>` opens that message in a new or already running Mail. An id is one of:
+
+- `mbox:<file>:<position>` for a message in a mailbox file on this computer
+- a Message-ID, for local mailboxes
+- the account service’s own id, for an online message
+
+A position changes when mail is deleted or filed. If the subject is also known, Mail follows the subject to the message’s new place. Mail searches the named folder first, then the inboxes and the other folders. While Mail shows online accounts, an `mbox:` id opens in a separate Local Mail window.
+
+Activities, the Assistant and `lumen-mcp` use the same route through `open_message` on `org.lumenstep.MCP`, with `message_id`, `folder` and `query`.
+
 ## New mail
 
 In a personal login, press **Super+N** or click the bell beside the clock. New replies with the same conversation reference share one row per inbox. Choose a row and press Right to see the participants, Left to collapse, Return to open the newest message or Delete to dismiss the newest notification. None of these actions marks messages read or deletes them. **Show new activity** refreshes the open list. **Do Not Disturb** silences the panel cue while keeping history.
@@ -42,6 +54,7 @@ Existing private draft JSON files remain readable. New entries store the body ca
 
 Run these commands from the repository root.
 
+- `bash calendar/test-deep-links` opens exact messages, local and online, on native Wayland.
 - `./lumen mail-test` builds and exercises the offline preview.
 - After [building the account test image](../docs/connected-apps.md#repeat-the-isolated-checks), run `bash mail/online-test` for LumenMail with synthetic accounts. Use `LUMEN_TEST_APPEARANCE=dark bash mail/online-test` for dark mode.
 - `bash google/connected-test` exercises the packaged apps on a private Wayland desktop. Run `LUMEN_MAIL_NOTIFICATIONS_TEST=1 bash google/connected-test` to verify grouping and activation with a synthetic burst. Repeat with `LUMEN_SHELL_UI=appkit` for the alternate panel.

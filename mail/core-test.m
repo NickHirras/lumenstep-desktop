@@ -226,6 +226,28 @@ int main(void) {
     CHECK([attName isEqual:@"notes.txt"]);
     CHECK([[[[NSString alloc] initWithData:attData encoding:NSUTF8StringEncoding] autorelease] isEqual:@"Hello world"]);
 
+    // Citations: a row id, a Message-ID, a moved row and a subject alone.
+    NSString *letters = @"From a@example.com Mon Dec 14 10:00:00 2026\nMessage-ID: <one@example.com>\nSubject: Lunch\n\nNoon.\n"
+        "From the desk of nobody in particular\n\n"
+        "From b@example.com Mon Dec 14 11:00:00 2026\nMessage-ID: <two@example.com>\nSubject: Lunch plans\n\nOne.\n";
+    CHECK([letters writeToFile:[mboxDir stringByAppendingPathComponent:@"Team: news.mbox"]
+                    atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    #define FOUND(i, f, s) [[mbox rowMatchingID:i folder:f subject:s] objectForKey:@"id"]
+    CHECK([FOUND(@"mbox:Team: news.mbox:1", nil, nil) isEqual:@"mbox:Team: news.mbox:1"]);
+    CHECK([FOUND(@"mbox:Team: news:1", nil, nil) isEqual:@"mbox:Team: news.mbox:1"]);
+    CHECK([FOUND(@"mbox:Team: news.mbox:0", nil, @"lunch  PLANS") isEqual:@"mbox:Team: news.mbox:1"]);
+    CHECK([FOUND(@"mbox:Team: news.mbox:0", nil, @"Gone") isEqual:@"mbox:Team: news.mbox:0"]);
+    // The message was filed in another folder, and its old position holds a different one.
+    CHECK([FOUND(@"mbox:Team: news.mbox:0", nil, [firstMsg objectForKey:@"title"]) isEqual:[firstMsg objectForKey:@"id"]]);
+    CHECK([FOUND(@"two@example.com", nil, nil) isEqual:@"mbox:Team: news.mbox:1"]);
+    CHECK([FOUND(@"<one@example.com>", @"Inbox", nil) isEqual:@"mbox:Team: news.mbox:0"]);
+    CHECK([FOUND(@"lunch", nil, @"lunch") isEqual:@"mbox:Team: news.mbox:0"]);
+    CHECK([FOUND(nil, nil, @"unch pla") isEqual:@"mbox:Team: news.mbox:1"]);
+    CHECK([FOUND(nil, nil, @"palette for") isEqual:[firstMsg objectForKey:@"id"]]);
+    CHECK([mbox rowMatchingID:@"mbox:Nowhere:0" folder:nil subject:nil] == nil);
+    CHECK([mbox rowMatchingID:nil folder:nil subject:nil] == nil);
+    CHECK([[NSFileManager defaultManager] removeItemAtPath:[mboxDir stringByAppendingPathComponent:@"Team: news.mbox"] error:NULL]);
+
     CHECK([mbox setFlag:@"star" forSource:@"mbox:Inbox" id:[firstMsg objectForKey:@"id"]]);
     CHECK([mbox setFlag:@"read" forSource:@"mbox:Inbox" id:[firstMsg objectForKey:@"id"]]);
     [mbox release];
