@@ -282,7 +282,10 @@ class ConsoleServices(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             view.key('y')
         s.network_controls.set_wifi_powered.assert_not_called()
-        self.assertEqual(view.history, [])
+        # The dashboard itself is safe to recall. No connection details or
+        # changes to Wi-Fi or VPN settings enter either history.
+        self.assertEqual(view.history, ['/network'])
+        self.assertEqual(view.sessions.history, [])
 
     def test_network_credentials_and_pairing_stay_in_settings(self):
         self.settings.show = Mock()

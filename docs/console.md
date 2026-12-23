@@ -59,10 +59,13 @@ Press **F1** at the command prompt or while drafting a chat message to see the s
 | **→** or **Return** | **→** accepts a dimmed suggestion at the end of the line. **Return** submits the text in the prompt. |
 | **Ctrl+P** | Search command names and descriptions at the main prompt. |
 | **Ctrl+O** | Choose a local file or project folder at the main prompt. |
+| **↑** and **↓** | Step through previous commands. Edit the line or press **Enter** to run it again. **↓** past the newest command or **Esc** restores your draft and cursor. |
 | **Ctrl+R** | Search command history. **Return** or **Tab** recalls the selection. **Esc** restores your draft. |
 | **Shift+Return** | Insert a line break. Use **Ctrl+N** if your terminal treats **Shift+Return** as **Return**. |
 | **Page Up** and **Page Down** | Scroll through a long result or review. |
 | **Esc** or **Ctrl+D** | **Esc** backs out of a view or review. **Ctrl+D** at an empty prompt or `/quit` exits Lumen. |
+
+Try `/help windows`, then press **↑**. Replace `windows` with `apps` and press **Enter**. Press **↑** twice to return to `/help windows`. If a list of suggestions is open, **↑↓** move the selection. Press **Esc** to close it first. In a multiline draft, the arrows move between lines.
 
 Use quotes around names with spaces or choose a completion. Lists such as `/widgets` and `/workflow` show their actions immediately. Use **Tab** to edit a selected command. After other results, press **Tab** at an empty prompt to browse available actions. In chat or `/ask`, line breaks stay in the message. At the main prompt, separate lines of instructions become one editable plan. Run direct slash commands one at a time. Bracketed paste folds line breaks into spaces and never submits.
 
@@ -481,7 +484,9 @@ The quoted excerpt also appears as an editable draft for the new provider sessio
 
 `/ask Why might an external display be silent?` opens a new, unsent draft in Assistant. Review the provider, folder grants and prompt there. From a shell, pipe a question to `lumen ask` to keep the text out of command arguments. `/assistant list`, `/assistant read ID` and `/assistant open ID` list threads, show the most recent six messages (up to 2,000 trailing characters each), and resume a thread in the app. Use `/assistant search TEXT` to search titles and user or Assistant messages locally. Results show thread metadata. Tab lets you choose a conversation to resume. Manage folder access, thread-wide grants and Full Access in Assistant.
 
-The console uses a private same-user socket scoped to the current display. It does not enable Desktop MCP. Other processes running as your user on that display can also issue commands. Locking blocks live desktop commands. Local diagnostics remain available. By default the console keeps up to 100 eligible commands in memory. Recall accepts a fixed set of command forms and omits prompts, Assistant searches, notification text, log queries, connection commands, workflow insertions and file paths. `/history TEXT` filters that list. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
+The console uses a private same-user socket scoped to the current display. It does not enable Desktop MCP. Other processes running as your user on that display can also issue commands. Locking blocks live desktop commands. Local diagnostics remain available.
+
+The prompt keeps the last 100 eligible commands in memory. **↑**, **Ctrl+R** and `/history TEXT` use the same list. Commands such as `/open Editor`, `/help windows` and `/audio volume 35` stay in memory only, even in a named session. Switching sessions or closing Lumen drops those entries. Named sessions restore only the commands [saved with the session](#save-and-resume-a-session). Recall excludes prompts, Assistant searches, notification text, log queries, connection commands, workflow insertions and file paths apart from widget validation. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
 
 ## Developer tools
 

@@ -51,6 +51,100 @@ class Composer(unittest.TestCase):
             self.assertEqual(tui.parse(v.line), ['workspace', 'switch', 'Studio West'])
         self.fetch.assert_called_once_with(['status'])
 
+    def keys(self, *keys):
+        for key in keys:
+            self.view.key(key)
+            self.view.draw()
+
+    def test_arrows_repeat_and_edit_the_last_command(self):
+        v = self.view
+        self.submit('/help')
+        self.submit('/help windows')
+        self.keys(curses.KEY_UP)
+        self.assertEqual(v.line, '/help windows')
+        self.assertFalse(v.options)
+        self.fetch.reset_mock()
+        self.keys('\n')
+        self.fetch.assert_any_call(['help', 'windows'], interactive=True)
+        self.assertEqual(v.history, ['/help', '/help windows'])
+        self.keys(curses.KEY_UP, *([curses.KEY_BACKSPACE] * len('windows')), *'apps', '\n')
+        self.fetch.assert_any_call(['help', 'apps'], interactive=True)
+        self.keys(curses.KEY_UP, curses.KEY_UP)
+        self.assertEqual(v.line, '/help windows')
+        self.keys(curses.KEY_UP, curses.KEY_UP)
+        self.assertEqual(v.line, '/help')
+        self.keys(curses.KEY_DOWN, curses.KEY_DOWN)
+        self.assertEqual(v.line, '/help apps')
+        self.keys(curses.KEY_DOWN)
+        self.assertEqual(v.line, '')
+
+    def test_recall_restores_draft_and_caret_at_both_boundaries(self):
+        v = self.view
+        v.set_line('unfinished')
+        v.pos = 3
+        self.keys(curses.KEY_UP, curses.KEY_DOWN)
+        self.assertEqual((v.line, v.pos), ('unfinished', 3))
+        self.submit('/audio volume 35')
+        v.set_line('unfinished')
+        v.pos = 3
+        for back in (curses.KEY_DOWN, '\x1b'):
+            self.keys(curses.KEY_DOWN, curses.KEY_UP)
+            self.assertEqual((v.line, v.pos), ('/audio volume 35', 16))
+            self.keys(back)
+            self.assertEqual((v.line, v.pos), ('unfinished', 3))
+        self.keys(curses.KEY_UP, curses.KEY_BACKSPACE, '7', '\n')
+        self.fetch.assert_any_call(['audio', 'volume', '37'], interactive=True)
+        self.assertEqual(v.history, ['/audio volume 35', '/audio volume 37'])
+
+    def test_local_recall_preserves_quotes_and_stays_out_of_saved_sessions(self):
+        v = self.view
+        self.submit('/session Focus')
+        self.submit('/help')
+        self.submit('/open "Text Editor"')
+        self.submit('/windows focus @12')
+        self.submit('/theme dark')
+        self.keys('\x12', *'Editor', '\n')
+        self.assertEqual(v.line, '/open "Text Editor"')
+        self.keys('\n')
+        self.fetch.assert_any_call(['open', 'Text Editor'], interactive=True)
+        self.assertEqual(v.history[-3:], ['/windows focus @12', '/theme dark', '/open "Text Editor"'])
+        self.submit('/history Editor')
+        self.assertEqual(v.rows[-1][1], '/open "Text Editor"')
+        saved = next(Path(self.home).rglob('Focus.json')).read_text()
+        self.assertNotIn('Editor', saved)
+        self.assertNotIn('@12', saved)
+        self.submit('/session off')
+        self.keys(curses.KEY_UP)
+        self.assertFalse(v.line or v.history)
+        self.submit('/session Focus')
+        self.assertEqual(v.history, ['/help', '/theme dark'])
+        self.keys(curses.KEY_UP)
+        self.assertEqual(v.line, '/theme dark')
+
+    def test_recall_does_not_confirm_a_review_or_take_over_suggestions(self):
+        v = self.view
+        self.submit('/jobs cancel task-1')
+        self.keys('\x1b', '/', curses.KEY_DOWN)
+        self.assertEqual(v.line, '/')
+        self.assertEqual(v.selected, 1)
+        self.keys('\x1b', curses.KEY_UP)
+        self.assertEqual(v.line, '/jobs cancel task-1')
+        self.fetch.reset_mock()
+        self.keys('\n', '\n')
+        self.assertEqual(v.pending[0], 'Cancel job')
+        self.fetch.assert_called_once_with(['status'])
+        self.keys('y')
+        self.fetch.assert_any_call(['jobs', 'cancel', 'task-1'], interactive=True)
+
+    def test_private_arguments_do_not_enter_prompt_recall(self):
+        for line in ('/ask private', '/notify private', '/logs --find private', '/files /private',
+                     '/apps /private', '/assistant search private', '/agents private',
+                     '/network vpn connect private', '/bluetooth connect private',
+                     '/scene edit Test document private', '/widgets create private',
+                     '/workflow insert Test 1 private', '/audio volume 25 @private',
+                     '/team private', '/compare private', '/chats private', '/custom private'):
+            self.assertFalse(tui.local_recall(tui.parse(line)), line)
+
     def test_named_session_recall_and_switch(self):
         v = self.view
         self.submit('/session Focus')

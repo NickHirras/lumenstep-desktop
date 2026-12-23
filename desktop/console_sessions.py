@@ -169,10 +169,24 @@ def _save(fd, name, data):
     storage.publish(fd, name, raw, replace=True)
 
 
+def _append(history, line):
+    if not history or history[-1] != line:
+        history.append(line)
+        del history[:-_HISTORY]
+
+
 class Sessions:
     def __init__(self):
-        self.name = ''
-        self._data = _empty()
+        self._activate('', _empty())
+
+    def _activate(self, name, data):
+        self.name, self._data = name, data
+        # Live recall can include parameters that never belong in the saved file.
+        self.recent = data['history'].copy()
+
+    def remember_local(self, line):
+        if line.isprintable() and len(line) <= 4096:
+            _append(self.recent, line)
 
     @property
     def history(self):
@@ -203,7 +217,7 @@ class Sessions:
         with _directory() as fd:
             data, _ = _load(fd, self.name)
             if not data or data['identity'] != self._data['identity']:
-                self.name, self._data = '', _empty()
+                self._activate('', _empty())
                 raise ValueError(_CHANGED)
             yield data
             _save(fd, self.name, data)
@@ -213,10 +227,8 @@ class Sessions:
         line = safe_command(argv)
         if line:
             with self._edit() as data:
-                history = data['history']
-                if not history or history[-1] != line:
-                    history.append(line)
-                    del history[:-_HISTORY]
+                _append(data['history'], line)
+            self.remember_local(line)
         return line
 
     def remember_thread(self, thread):
@@ -237,7 +249,7 @@ class Sessions:
                     raise ValueError('Up to 32 sessions. Use /session forget NAME to make space.')
                 data = _empty()
                 _save(fd, name, data)
-            self.name, self._data = name, data
+            self._activate(name, data)
         actions = [(line, 'Pinned') for line in self.pins]
         actions.extend((line, 'Bookmark · ' + _summary(counts)) for line, counts in data['bookmarks'].items())
         if self.thread:
@@ -279,7 +291,7 @@ class Sessions:
                     return self._list(field)
                 os.unlink(name + '.json', dir_fd=fd)
                 if self.name == name:
-                    self.name, self._data = '', _empty()
+                    self._activate('', _empty())
                 return dict(lines=[f'Forgot session {name}.'], actions=[])
 
         return dict(lines=lines, actions=[], confirm=label, apply=apply)
@@ -303,7 +315,7 @@ class Sessions:
                 return dict(lines=[title, *names, 'Use /session NAME to open or create a session.'],
                             actions=[('/session ' + shlex.quote(name), 'Resume session') for name in names])
             case ['session', 'off']:
-                self.name, self._data = '', _empty()
+                self._activate('', _empty())
                 return dict(lines=['Private · commands stay in memory.'], actions=[])
             case ['session', 'forget', name] if _name(name):
                 return self._review(name)

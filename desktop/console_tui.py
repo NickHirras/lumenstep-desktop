@@ -60,6 +60,44 @@ def parse(text):
     return shlex.split(raw)
 
 
+def local_recall(argv):
+    """Additional desktop commands for this prompt only. Never save their arguments."""
+    # Keep messages, paths, device identifiers and connection details out of
+    # recall. The narrower named-session rules live in console_sessions.
+    if any('/' in word for word in argv[1:]):
+        return False
+    match argv:
+        case ['home' | 'health' | 'preferences' | 'board' | 'chats' | 'agents' | 'commands'
+              | 'comparisons' | 'schedule' | 'recipe' | 'network' | 'bluetooth' | 'clipboard'
+              | 'project' | 'git' | 'build' | 'test' | 'release' | 'undo']:
+            return True
+        case ['help' | 'dev' | 'build' | 'test' | 'git' | 'recover' | 'home' as verb, choice]:
+            return choice in CHOICES[verb]
+        case ['health' | 'board' | 'commands' | 'comparisons' | 'schedule' | 'recipe', 'list']:
+            return True
+        case ['apps' | 'open' | 'packages', _, *_]:
+            return all(not word.startswith('-') for word in argv[1:])
+        case ['scene', 'show' | 'apply' | 'save', _] | ['workflow' | 'recipe' | 'schedule', 'show', _]:
+            return True
+        case ['scene', name] if name not in CHOICES['scene']:
+            return True
+        case ['run' | 'edit', _] | ['jobs', 'show' | 'cancel', _]:
+            return True
+        case ['windows', 'focus', _] | ['windows', 'move' | 'tile', _, _]:
+            return True
+        case ['workspace', 'switch' | 'create', _] | ['workspace', 'create'] | ['workspace', 'rename', _, _]:
+            return True
+        case ['audio', 'volume', n] | ['audio', 'input', 'volume', n] | ['power', 'brightness' | 'kbd-brightness', n]:
+            return n.isdecimal()
+        case ['audio', 'input', 'mute' | 'unmute'] | ['power', 'profile' | 'awake' | 'saver', _]:
+            return True
+        case ['settings', 'set', key, _]:
+            return key in console_services.KEYS
+        case ['settings', 'open', _] | ['displays' | 'notifications' | 'power' | 'network' | 'bluetooth', 'open']:
+            return True
+    return False
+
+
 def actions(data):
     """Offer commands for the exact returned IDs. Completion never submits them."""
     yield from console_services.device_actions(data)
@@ -123,6 +161,7 @@ class Shortcuts:
             yield '@', 'Pick a target'
             yield 'Ctrl+P', 'Search commands and examples'
             yield 'Ctrl+O', 'Choose a file or project folder'
+            yield '↑ ↓', 'Recall older or newer commands to edit'
             yield 'Ctrl+R', 'Search command history'
             yield 'Ctrl+L', 'Clear the screen'
             yield 'Ctrl+D', 'Exit from an empty prompt'
@@ -227,7 +266,7 @@ class Console:
 
     @property
     def history(self):
-        return self.sessions.history
+        return self.sessions.recent
 
     @property
     def message(self):
@@ -305,12 +344,37 @@ class Console:
         self.ghost = ''
         self.search = None
         self.pos = len(text)
-        self.index = len(self.history)
+        self.recall = None
         self.selected = 0
         self.navigated = False
         self.browsing = False
         self.cache = {}
         self.dismissed = False
+
+    def recall_command(self, delta):
+        history = self.history
+        if self.recall is None:
+            if not history or delta >= 0:
+                return
+            self.recall = (self.line, self.pos)
+            self.history_index = len(history)
+        index = max(0, self.history_index + delta)
+        if index >= len(history):
+            self.restore_draft()
+        elif index != self.history_index:
+            self.history_index = index
+            self.line = history[index]
+            self.pos = len(self.line)
+            # A recalled command is complete, even if its last argument
+            # matches a suggestion. Enter submits exactly what is shown.
+            self.dismissed = True
+            self.navigated = False
+            self.ghost = ''
+
+    def restore_draft(self):
+        line, pos = self.recall
+        self.set_line(line)
+        self.pos = pos
 
     def suggest(self):
         if self.chat and self.chat.path_draft is not None:
@@ -539,9 +603,11 @@ class Console:
                     put(i+2, 4, line, style)
 
         palette.rail(put, top, w, age, reviewing)
-        hint = ' / commands   Ctrl+P palette   Ctrl+O files   Ctrl+R history   Shift+Return new line   Ctrl+D exit'
+        hint = ' / commands   Ctrl+P palette   Ctrl+O files   Ctrl+R Search   Shift+Return new line   Ctrl+D exit'
         if not self.line and self.actions:
-            hint = f' Tab actions   {self.actions[0][0]}   ·   Ctrl+R history   Ctrl+D exit'
+            hint = f' Tab actions   {self.actions[0][0]}   ·   Ctrl+R Search   Ctrl+D exit'
+        if self.history and not self.chat and not self.line:
+            hint = ' ↑ History  ' + hint
         if self.diagnosis and not self.line:
             hint = ' Return  Inspect proposed fix   Esc  Dismiss   PgUp  Scroll'
         cursor = 4
@@ -607,7 +673,7 @@ class Console:
             self.picks[h-1] = ('help', w-9)
         put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
-        if hint.startswith((' Return ', ' Ctrl+', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
+        if hint.startswith((' ↑ ', ' Return ', ' Ctrl+', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
             for key in ('Return', 'Shift+Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', 'Ctrl+K', 'Ctrl+T', 'Ctrl+P', 'Ctrl+G', 'Ctrl+Y', 'Ctrl+V',
                         '/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
                 x = hint.find(' ' + key + ' ')
@@ -636,6 +702,8 @@ class Console:
                 elif reviewing[1][1] == 'send' and self.chat.attachment and self.chat.attachment['kind'] == 'image':
                     hint = ' i Preview  Esc Back'
             return hint, False
+        if self.recall and not count:
+            hint = f' ↑↓ History {self.history_index+1}/{len(self.history)}   Enter Submit   Esc Back'
         if self.search is not None:
             hint = ' ↑↓ select   Return recall   Esc back' if count else ' No matches  Esc Back'
         if count and width(hint) > w-3:
@@ -652,6 +720,7 @@ class Console:
         word = self.options[index][0]
         if self.search is not None:
             self.set_line(word)
+            self.dismissed = True
         elif self.browsing:
             self.set_line(word + ' ')
         else:
@@ -716,7 +785,6 @@ class Console:
             self.rows.clear()
             self.last = self.last_result = None
             self.plan_undo = []
-        self.index = len(self.history)
         self.append(data['lines'])
         self.actions = data['actions']
         if data.get('confirm'):
@@ -856,6 +924,12 @@ class Console:
         if not argv:
             self.set_line('/')
             return
+        result = self._submit_command(raw, argv)
+        if local_recall(argv):
+            self.sessions.remember_local('/' + raw.removeprefix('/'))
+        return result
+
+    def _submit_command(self, raw, argv):
         verb, *args = argv
         if verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board'):
             if self.record:
@@ -1010,7 +1084,6 @@ class Console:
         self.last = self.last_result = None
         if not private:
             self.sessions.remember(argv)
-        self.index = len(self.history)
         if not self.record and (verb == 'apps' or verb in DASHBOARDS and not args
                                 or verb in ('windows', 'workspace') and args == ['list']):
             self.dashboard = Dashboard(verb, execute)
@@ -1414,6 +1487,8 @@ class Console:
                 self.dismissed = True
                 self.browsing = False
                 return
+            elif self.recall and key == '\x1b':
+                return self.restore_draft()
             self.pending = None
             self.stop()
             self.set_line('')
@@ -1442,10 +1517,7 @@ class Console:
                 if '\n' in self.line:
                     self.pos = composer.vertical(self.line, self.pos, delta)
                     return
-                self.index = min(len(self.history), max(0, self.index+delta))
-                self.line = self.history[self.index] if self.index < len(self.history) else ''
-                self.pos = len(self.line)
-                self.dismissed = True
+                self.recall_command(delta)
         elif key in ('\t', '\n', '\r', curses.KEY_ENTER):
             if not self.line and key == '\t' and self.actions and not self.browsing:
                 self.browsing = True
