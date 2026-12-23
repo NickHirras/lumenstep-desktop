@@ -405,7 +405,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             if (![[fallback coveredCharacterSet] characterIsMember:ch]) {
                 fallback = nil;
                 for (NSString *name in [NSArray arrayWithObjects:@"DejaVuSans", @"NotoSansCJKsc-Regular",
-                        @"NotoSansCJKjp-Regular", @"NotoSansCJKkr-Regular", nil]) {
+                        @"NotoSansCJKjp-Regular", @"NotoSansCJKkr-Regular", @"DroidSansFallback", nil]) {
                     NSFont *face = [NSFont fontWithName:name size:[base pointSize]];
                     if ([[face coveredCharacterSet] characterIsMember:ch]) { fallback = face; break; }
                 }

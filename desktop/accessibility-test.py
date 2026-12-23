@@ -134,6 +134,20 @@ def shell_search():
             wait_for(lambda: grid.get_child_count() == 2)
             keys('-k', 'Right')
             wait_for(lambda: has(grid.get_child_at_index(1), State.FOCUSED))
+            # GNUstep may display question marks even when the query is intact.
+            # With the same empty grid, only the rendered query should differ.
+            def search_frame(text):
+                keys(text, '-s', '100')
+                for end in range(1, len(text) + 1):
+                    assert receive('launcherQuery')['query'] == text[:end]
+                wait_for(lambda: grid.get_child_count() == 0)
+                # Search text in the default 1280x720 headless output.
+                frame = subprocess.check_output(['grim', '-g', '350,120 90x35', '-t', 'ppm', '-'])
+                keys('-M', 'ctrl', '-k', 'u', '-m', 'ctrl')
+                assert receive('launcherQuery')['query'] == ''
+                return frame
+
+            assert search_frame('你好') != search_frame('??'), 'Missing Chinese search glyphs'
             keys("-k", "dead_acute", "-k", "Escape", "-k", "dead_acute", "-k", "e")
             change = receive('launcherQuery')
             assert change['query'] == 'é', change
