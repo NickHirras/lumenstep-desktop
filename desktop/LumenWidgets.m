@@ -430,14 +430,42 @@ static NSImage *wCachedImage(NSString *path) {
 - (void)drawPrimitiveNode:(NSDictionary *)node palette:(LMPalette)pal;
 @end
 
-@interface WidgetLayerWindow : NSWindow {
+// All layer-shell surfaces need the configure callback, including transient overlays.
+@interface WidgetSurfaceWindow : NSWindow {
+    NSSize configuredSize;
+    int bufferScale;
+}
+@end
+@implementation WidgetSurfaceWindow
+- (BOOL)canBecomeMainWindow { return NO; }
+- (void)layerConfigured:(NSSize)size {
+    GSDisplayServer *server = GSCurrentServer();
+    int scale = [server respondsToSelector:@selector(desktopBufferScaleForWindow:size:)]
+        ? [server desktopBufferScaleForWindow:[self windowNumber] size:size] : 1;
+    if (NSEqualSizes(configuredSize, size) && bufferScale == scale) return;
+    configuredSize = size;
+    BOOL changedScale = MAX(1, bufferScale) != scale;
+    bufferScale = scale;
+    if (!NSEqualSizes([self frame].size, size)) {
+        [self setContentSize:size];
+    } else if (changedScale) {
+        [server setWindowdevice:[self windowNumber] forContext:[self graphicsContext]];
+        [[self graphicsContext] GSReplaceGState:[self gState]];
+    }
+    [self display];
+}
+
+- (void)layerClosed {
+    [self performSelector:@selector(close) withObject:nil afterDelay:0];
+}
+@end
+
+@interface WidgetLayerWindow : WidgetSurfaceWindow {
 @public
     NSString *widgetID;
     NSString *outputName;
     unsigned layerRole;
     int posX, posY;
-    NSSize configuredSize;
-    int bufferScale;
     BOOL keyboardEnabled;
 }
 - (id)initForWidget:(NSDictionary *)model layer:(unsigned)layer peek:(BOOL)peek;
@@ -445,6 +473,7 @@ static NSImage *wCachedImage(NSString *path) {
 @end
 
 @implementation WidgetCardView
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return !isPreviewDraft; }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return isQuickPeek || isPreviewDraft; }
 
@@ -893,7 +922,7 @@ static NSImage *wCachedImage(NSString *path) {
                                                                  x:(int)snap.x
                                                                  y:(int)snap.y];
     dragInitialOrigin = NSMakePoint(nx, ny);
-    dragStartScreen = NSMakePoint(nx + local.x, ny + local.y);
+    dragStartScreen = curScreen;
 }
 
 - (void)mouseUp:(NSEvent *)event {
@@ -1297,30 +1326,9 @@ static NSImage *wCachedImage(NSString *path) {
 - (BOOL)canBecomeKeyWindow { return keyboardEnabled || wBool(((WidgetCardView *)[self contentView])->widgetModel, @"flipped"); }
 - (BOOL)canBecomeMainWindow { return NO; }
 
-- (void)layerConfigured:(NSSize)size {
-    GSDisplayServer *server = GSCurrentServer();
-    int scale = [server respondsToSelector:@selector(desktopBufferScaleForWindow:size:)]
-        ? [server desktopBufferScaleForWindow:[self windowNumber] size:size] : 1;
-    if (NSEqualSizes(configuredSize, size) && bufferScale == scale) return;
-    configuredSize = size;
-    BOOL changedScale = MAX(1, bufferScale) != scale;
-    bufferScale = scale;
-    if (!NSEqualSizes([self frame].size, size)) {
-        [self setContentSize:size];
-    } else if (changedScale) {
-        [server setWindowdevice:[self windowNumber] forContext:[self graphicsContext]];
-        [[self graphicsContext] GSReplaceGState:[self gState]];
-    }
-    [self display];
-}
-
 - (void)layerEnteredOutput:(NSString *)name {
     [outputName autorelease];
     outputName = [name copy];
-}
-
-- (void)layerClosed {
-    [self performSelector:@selector(close) withObject:nil afterDelay:0];
 }
 @end
 
@@ -2181,7 +2189,7 @@ static NSImage *wCachedImage(NSString *path) {
     }
     if (!snapGhostWindow) {
         NSRect rect = NSMakeRect(0, 0, size.width, size.height);
-        NSWindow *ghost = [[NSWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
+        NSWindow *ghost = [[WidgetSurfaceWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
                                                         backing:NSBackingStoreBuffered defer:NO];
         [ghost setReleasedWhenClosed:NO];
         [ghost setOpaque:NO];
@@ -2233,7 +2241,7 @@ static NSImage *wCachedImage(NSString *path) {
         NSArray *outputs = [server desktopOutputs];
         if (![outputs count]) return;
         NSRect rect = NSMakeRect(0, 0, 312, 64);
-        NSWindow *zone = [[NSWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
+        NSWindow *zone = [[WidgetSurfaceWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
                                                        backing:NSBackingStoreBuffered defer:NO];
         [zone setReleasedWhenClosed:NO];
         [zone setOpaque:NO];
@@ -2334,7 +2342,7 @@ static NSImage *wCachedImage(NSString *path) {
     if (!outputs || ![outputs count]) return;
 
     NSRect r = NSMakeRect(0, 0, 444, 42);
-    NSWindow *bar = [[NSWindow alloc] initWithContentRect:r styleMask:NSBorderlessWindowMask backing:NSBackingStoreBuffered defer:NO];
+    NSWindow *bar = [[WidgetSurfaceWindow alloc] initWithContentRect:r styleMask:NSBorderlessWindowMask backing:NSBackingStoreBuffered defer:NO];
     [bar setReleasedWhenClosed:NO];
     [bar setOpaque:NO];
     [bar setBackgroundColor:[NSColor clearColor]];
