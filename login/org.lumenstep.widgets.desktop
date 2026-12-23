@@ -6,5 +6,6 @@ Icon=org.lumenstep.widgets
 Categories=Utility;DesktopSettings;
 Keywords=widgets;desktop;create;clock;countdown;habits;bookmarks;ai;
 TryExec=/usr/bin/lumen-widgets
-Exec=/usr/bin/lumen-widgets
+Exec=/usr/lib/lumenstep/show-notifications widgets %f
+MimeType=application/x-lumenstep-widget;
 StartupWMClass=LumenWidgets

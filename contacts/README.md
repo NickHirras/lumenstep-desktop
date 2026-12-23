@@ -24,6 +24,8 @@ Use the trash button on a writable online card and confirm once. For a verified 
 
 Use **×** to clear a search and type another name immediately. Contacts fetches the next 100 online results when about 50 rows remain below the visible list.
 
+**File → Keep on Desktop** places the selected contact on the desktop with their name, email, phone and city. Online contacts do not include a city.
+
 ## Recovery
 
 Use Ctrl+Z and Ctrl+Shift+Z to undo and redo local contact changes while the window is open. The Trash button and View → Trash show deleted local contacts, including their expiry. Deleting, redoing a delete and undoing a restore first save a recovery copy. Restore recreates the contact in the local book and restores memberships in surviving lists (`ADAddressBook` assigns a fresh ID). Entries expire after 30 days. Contacts checks expiry at launch and when using Trash. It does not run a background cleanup service. The account provider controls online retention.

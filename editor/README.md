@@ -37,6 +37,8 @@ Find counts matches in the current tab on a worker thread as you type. The first
 
 Use **Edit → Lines** to work with selected lines. Spelling and autocorrect are opt-in for Plain Text and Markdown.
 
+**File → Keep on Desktop** places the saved file in a desktop widget. A document that has no file yet is kept as a note with its first 600 characters.
+
 ## Markdown
 
 The formatting toolbar appears only in Markdown tabs. Open a `.md` file or choose **View → Language → Markdown**. Pasting recognizable Markdown into an empty, untitled tab with Automatic language also selects Markdown. Examples include a heading, a pair of list items, bold text or a table. Choose **Plain Text** before pasting to keep the text literal.

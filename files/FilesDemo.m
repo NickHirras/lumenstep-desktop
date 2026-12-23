@@ -1112,6 +1112,10 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (NSString *)dockPinnableFolderPath:(NSString *)candidate;
 - (void)togglePinDock:(id)sender;
 - (void)toggleContextPinDock:(id)sender;
+- (NSString *)keepableDesktopPath:(NSString *)candidate;
+- (NSString *)selectedDesktopPath;
+- (void)keepOnDesktop:(id)sender;
+- (void)keepContextOnDesktop:(id)sender;
 - (NSArray *)nodesForColumnPath:(NSString *)dirPath atIndex:(NSUInteger)colIdx;
 - (CGFloat)columnOffsetForPath:(NSString *)dirPath;
 - (void)completePathInput;
@@ -3753,6 +3757,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
     if ([selection isLink] || !isStrictlyInsideRoot(path)) return;
     NSString *ext = [[path pathExtension] lowercaseString];
+    if (sender != nil && [ext isEqual:@"lumenwidget"]) {
+        int result = lumenSendWidgetBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
+            @"widget_import_preview", @"op", path, @"path", nil]);
+        if (!result) [self showStatus:@"Could not reach Widgets"];
+        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesWidgetPreview: result=%d path=%@", result, path);
+        return;
+    }
     if (installedSession() && sender != nil && [ext isEqual:@"url"] && driveRoot(path)) {
         NSURL *url=driveDocumentURL(path);
         if (url) [NSTask launchedTaskWithLaunchPath:@"/usr/bin/gio"
@@ -5199,6 +5210,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [self addContextItemTo:entries title:(dockPinned ? @"Remove from Dock" : @"Pin to Dock")
                               shortcut:@"" action:@selector(toggleContextPinDock:) enabled:YES checked:NO destructive:NO];
             }
+            if ([self keepableDesktopPath:path]) {
+                [self addContextItemTo:entries title:@"Keep on Desktop" shortcut:@""
+                                action:@selector(keepContextOnDesktop:) enabled:YES checked:NO destructive:NO];
+            }
             NSString *volume = volumeName(path);
             if ([[[volumeRoots objectForKey:volume] objectForKey:@"path"] isEqual:path]) {
                 [self addContextSeparatorTo:entries];
@@ -5380,6 +5395,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
                 [self addContextItemTo:entries title:(dockPinned ? @"Remove from Dock" : @"Pin to Dock")
                               shortcut:@"" action:@selector(toggleContextPinDock:) enabled:YES checked:NO destructive:NO];
+            }
+            if (lead && !inTrash && [self keepableDesktopPath:[lead path]]) {
+                if (!contextTargetPath) contextTargetPath = [[lead path] copy];
+                [self addContextItemTo:entries title:@"Keep on Desktop" shortcut:@""
+                                action:@selector(keepContextOnDesktop:) enabled:YES checked:NO destructive:NO];
             }
         }
 
@@ -6659,6 +6679,53 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     [self applyTogglePinDockForPath:contextTargetPath];
 }
 
+// Widgets can bind a local folder, note, calendar or contact card.
+- (NSString *)keepableDesktopPath:(NSString *)candidate
+{
+    if (![candidate length] || LMArchiveIsVirtualPath(candidate)) return nil;
+    NSString *real = [candidate stringByResolvingSymlinksInPath];
+    if (!isInsideRoot(real) || driveRoot(real) || continuityMountRoot(real)) return nil;
+    for (NSString *parent = real; [parent length] > 1; parent = [parent stringByDeletingLastPathComponent])
+        if (isTrashDirectory(parent)) return nil;
+    BOOL isDir = NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:real isDirectory:&isDir]) return nil;
+    NSArray *kinds = [NSArray arrayWithObjects:@"md", @"txt", @"ics", @"vcf", nil];
+    return isDir || [kinds containsObject:[[real pathExtension] lowercaseString]] ? real : nil;
+}
+
+// The single selected item, or the folder being viewed when nothing is selected.
+- (NSString *)selectedDesktopPath
+{
+    NSArray *nodes = [self selectedNodes];
+    if ([nodes count] > 1) return nil;
+    return [self keepableDesktopPath:[nodes count] ? [[nodes firstObject] path] : [self currentPath]];
+}
+
+- (void)applyKeepOnDesktopForPath:(NSString *)path
+{
+    if (!path) return;
+    int result = lumenSendWidgetBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
+        @"drop_bind", @"op", [NSArray arrayWithObject:path], @"paths",
+        [NSNumber numberWithBool:YES], @"place", nil]);
+    NSString *name = [self favoriteName:path];
+    [self showStatus:result == 1 ? [NSString stringWithFormat:@"Sent %@ to the Desktop", name]
+        : result == 2 ? [NSString stringWithFormat:@"%@ will appear when Widgets is running", name]
+        : @"Could not reach Widgets"];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesKeepOnDesktop: result=%d path=%@", result, path);
+}
+
+- (void)keepOnDesktop:(id)sender
+{
+    (void)sender;
+    [self applyKeepOnDesktopForPath:[self selectedDesktopPath]];
+}
+
+- (void)keepContextOnDesktop:(id)sender
+{
+    (void)sender;
+    [self applyKeepOnDesktopForPath:[self keepableDesktopPath:contextTargetPath]];
+}
+
 - (void)openContextPathInNewTab:(id)sender
 {
     (void)sender;
@@ -7287,6 +7354,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         [item setTitle:pinned ? @"Remove from Dock" : @"Pin to Dock"];
         return p != nil;
     }
+    if (sel_isEqual(action, @selector(keepOnDesktop:))) return !inArchive && [self selectedDesktopPath] != nil;
     if (sel_isEqual(action, @selector(setLayout:))) {
         FilesViewMode vm = tab ? tab->viewMode : ViewList;
         [item setState:([item tag] == (NSInteger)vm) ? NSOnState : NSOffState];
@@ -7372,6 +7440,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Add to Favorites" action:@selector(togglePinFavorite:) keyEquivalent:@"d"];
             [menu addItemWithTitle:@"Pin to Dock" action:@selector(togglePinDock:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Keep on Desktop" action:@selector(keepOnDesktop:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Send to Device…" action:@selector(sendSelectedToNearbyDevice:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Eject" action:@selector(ejectCurrentVolume:) keyEquivalent:@"e"];
             [menu addItemWithTitle:@"Move Favorite Up" action:@selector(raiseCurrentFavorite:) keyEquivalent:@""];

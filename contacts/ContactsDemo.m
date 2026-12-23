@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #import "LMAddresses.h"
@@ -38,6 +40,77 @@ enum {
 };
 
 static NSString *const FavoriteProperty = @"LumenFavorite";
+
+// Hands one Keep on Desktop request to the Widgets broker. Returns 1 when sent,
+// 2 when left for Widgets to pick up, and 0 on failure.
+static int lumenSendWidgetBrokerOp(NSDictionary *payload) {
+    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    const char *run = getenv("LUMEN_RUN");
+    if (!run || !run[0]) run = getenv("XDG_RUNTIME_DIR");
+    if (!json || !run || !run[0]) return 0;
+    NSMutableData *line = [NSMutableData dataWithData:json];
+    [line appendBytes:"\n" length:1];
+
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof address);
+    address.sun_family = AF_UNIX;
+    int length = snprintf(address.sun_path, sizeof address.sun_path, "%s/lumen-widgets.sock", run);
+    int fd = length > 0 && (size_t)length < sizeof address.sun_path
+        ? socket(AF_UNIX, SOCK_STREAM, 0) : -1;
+    if (fd >= 0) {
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        struct timeval wait = { 1, 500000 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
+        BOOL sent = NO;
+        if (connect(fd, (struct sockaddr *)&address, sizeof address) == 0) {
+            // Drain the state snapshot the broker greets each client with.
+            char reply[4096];
+            ssize_t got;
+            size_t total = 0;
+            while ((got = recv(fd, reply, sizeof reply, 0)) > 0 && total < 8 * 1024 * 1024) {
+                total += (size_t)got;
+                if (memchr(reply, '\n', (size_t)got)) break;
+            }
+            const char *bytes = [line bytes];
+            size_t left = [line length];
+            while (left > 0 && (got = send(fd, bytes, left, MSG_NOSIGNAL)) > 0) {
+                bytes += got;
+                left -= (size_t)got;
+            }
+            sent = left == 0;
+            if (sent) {
+                wait.tv_sec = 0;
+                wait.tv_usec = 400000;
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+                got = recv(fd, reply, sizeof reply, 0);
+            }
+        }
+        close(fd);
+        if (sent) return 1;
+    }
+
+    NSString *launcher = @"/usr/lib/lumenstep/show-notifications";
+    BOOL canLaunch = [[NSFileManager defaultManager] isExecutableFileAtPath:launcher];
+    NSArray *arguments = nil;
+    int file = open([[[NSString stringWithUTF8String:run]
+        stringByAppendingPathComponent:@"lumen-widgets-pending.jsonl"] fileSystemRepresentation],
+        O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (file < 0) return 0;
+    BOOL queued = fchmod(file, 0600) == 0 &&
+        write(file, [line bytes], [line length]) == (ssize_t)[line length];
+    close(file);
+    if (!queued) return 0;
+    arguments = [NSArray arrayWithObjects:@"widgets", @"--background-drain", nil];
+    if (canLaunch) {
+        @try {
+            [NSTask launchedTaskWithLaunchPath:launcher arguments:arguments];
+        } @catch (NSException *exception) {
+            NSLog(@"Keep on Desktop: %@", [exception reason]);
+        }
+    }
+    return 2;
+}
 
 // ---- Local AddressBook helpers ----
 
@@ -4016,6 +4089,32 @@ static NSString *contactsPercentDecode(NSString *raw) {
     LMSyncTextFieldEditor(search);
 }
 
+- (void)keepOnDesktop:(id)sender {
+    (void)sender;
+    if (![self canBrowse]) return;
+    NSString *name, *email, *phone, *city = @"";
+    if ([self isOnlineMode]) {
+        NSDictionary *row = [self currentOnlineContact];
+        if (!row) return;
+        name = onlineRowTitle(row);
+        email = [onlineRowEmails(row) firstObject];
+        phone = [onlineRowPhones(row) firstObject];
+    } else {
+        if (!selection) return;
+        name = personName(selection);
+        email = primaryText(selection, ADEmailProperty);
+        phone = primaryText(selection, ADPhoneProperty);
+        NSDictionary *address = [multiEntries(selection, ADAddressProperty) firstObject];
+        city = [address objectForKey:ADAddressCityKey];
+    }
+    int result = lumenSendWidgetBrokerOp([NSDictionary dictionaryWithObjectsAndKeys:
+        @"pin_object", @"op", @"contact", @"kind", name, @"name",
+        email ?: @"", @"email", phone ?: @"", @"phone", city ?: @"", @"city", nil]);
+    [self showNotice:result == 1 ? @"Sent to the Desktop"
+        : result == 2 ? @"It will appear when Widgets is running" : @"Could not reach Widgets"
+        isError:result == 0 isPositive:result == 1];
+}
+
 - (BOOL)validateMenuItem:(id<NSMenuItem>)item {
     SEL action = [item action];
     if ([LMReview activeIn:[self window]] || [LMPrintSheet activeIn:[self window]]) return NO;
@@ -4030,7 +4129,7 @@ static NSString *contactsPercentDecode(NSString *raw) {
     if (![self canBrowse]) return NO;
     if (sel_isEqual(action,@selector(focusSearch:))) return YES;
     if (sel_isEqual(action,@selector(beginNew:))) return [add isEnabled];
-    if (sel_isEqual(action,@selector(exportContact:)))
+    if (sel_isEqual(action,@selector(exportContact:)) || sel_isEqual(action,@selector(keepOnDesktop:)))
         return [self isOnlineMode] ? [self currentOnlineContact] != nil : selection != nil;
     if (sel_isEqual(action,@selector(printContacts:)))
         return [self isOnlineMode] ? ([self currentOnlineContact] != nil || [onlineRows count] > 0)
@@ -4106,6 +4205,7 @@ static NSString *contactsPercentDecode(NSString *raw) {
     [[main addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:file];
     [self menuItem:@"Import vCard…" in:file action:@selector(importVCard:) target:surface key:@"" mask:0];
     [self menuItem:@"Export vCard…" in:file action:@selector(exportContact:) target:surface key:@"" mask:0];
+    [self menuItem:@"Keep on Desktop" in:file action:@selector(keepOnDesktop:) target:surface key:@"" mask:0];
     [file addItem:[NSMenuItem separatorItem]];
     [self menuItem:@"Print…" in:file action:@selector(printContacts:) target:surface key:@"p" mask:cmd];
     [file addItem:[NSMenuItem separatorItem]];
