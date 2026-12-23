@@ -1198,6 +1198,44 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
             _widget_rpc(sock_path, {'op': 'widget_remove', 'widget_id': wm['widget_id']})
         _wait_until(lambda: _pgrep_widgets() == [], timeout=8.0)
 
+        # 8b. Phase 3 Live Wayland Verification: Now Playing (MPRIS2), Paired Phone (Continuity)
+        #     & Direct Wallpaper Drag-to-Pin Drop Zone!
+        (run_dir / 'lumen-mpris-test.json').write_text(json.dumps({
+            'title': 'Blue in Green',
+            'artist': 'Miles Davis',
+            'album': 'Kind of Blue',
+            'playing': True,
+            'progress': 44,
+        }), encoding='utf-8')
+        (run_dir / 'lumen-continuity-widget-test.json').write_text(json.dumps({
+            'device_id': 'pixel-9-pro',
+            'device': 'Pixel 9',
+            'battery': 88,
+            'status': 'Connected · 5G',
+            'hotspot_active': False,
+            'recent_file': 'IMG_4821.jpg',
+        }), encoding='utf-8')
+        _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'now-playing', 'customize_first': False})
+        _widget_rpc(sock_path, {'op': 'place_template', 'template_id': 'continuity-phone', 'customize_first': False})
+        _wait_until(lambda: len(_pgrep_widgets()) == 1, timeout=8.0)
+        p3_snap = _widget_rpc(sock_path)
+        np_wid = next(w['widget_id'] for w in p3_snap['widgets'] if 'Playing' in w['name'])
+        phone_wid = next(w['widget_id'] for w in p3_snap['widgets'] if 'Phone' in w['name'] or 'Pixel' in json.dumps(w))
+        _widget_rpc(sock_path, {'op': 'widget_resize', 'widget_id': np_wid, 'size': 'wide'})
+        _widget_rpc(sock_path, {'op': 'widget_move', 'widget_id': np_wid, 'x': 1056, 'y': 60})
+        _widget_rpc(sock_path, {'op': 'widget_resize', 'widget_id': phone_wid, 'size': 'large'})
+        _widget_rpc(sock_path, {'op': 'widget_move', 'widget_id': phone_wid, 'x': 1056, 'y': 252})
+        _widget_rpc(sock_path, {'op': 'wallpaper_drop_wake', 'active': True, 'paths': ['/desktop/FieldNotes.md']})
+        _wait_until(lambda: _widget_rpc(sock_path)['wallpaper_drop_active'] is True, timeout=4.0)
+        time.sleep(0.8)
+        if shell_ui == 'appkit':
+            _grim(shots_dir / 'widgets-phase3-media-continuity-drop.png')
+        _widget_rpc(sock_path, {'op': 'wallpaper_drop_wake', 'active': False})
+        _wait_until(lambda: _widget_rpc(sock_path)['wallpaper_drop_active'] is False, timeout=4.0)
+        for wm in _widget_rpc(sock_path)['widgets']:
+            _widget_rpc(sock_path, {'op': 'widget_remove', 'widget_id': wm['widget_id']})
+        _wait_until(lambda: _pgrep_widgets() == [], timeout=8.0)
+
         # 2x Fractional/HiDPI Output Verification on AppKit
         if shell_ui == 'appkit':
             subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '2240x1400', '--scale', '2'], check=True)

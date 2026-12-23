@@ -4140,7 +4140,13 @@ class WidgetBroker:
     def _resolve_continuity_peer(self) -> dict[str, Any] | None:
         svc = getattr(self.desktop, 'continuity', None)
         downloads = Path(getattr(svc, 'downloads_dir', self.home_dir / 'Downloads'))
-        if svc is not None:
+        fixture_override = self._read_widget_fixture(CONTINUITY_FIXTURE)
+        if fixture_override is not None:
+            data = fixture_override
+            hotspot = {}
+            drops = data.get('completedDrops') or []
+            svc = None
+        elif svc is not None:
             data = svc.snapshot()
             hotspot = svc.phone_hotspot() or {}
             # Older Continuity snapshots do not expose completed transfers.
@@ -4150,9 +4156,7 @@ class WidgetBroker:
         else:
             from continuity import load_continuity_fixture
 
-            data = self._read_widget_fixture(CONTINUITY_FIXTURE)
-            if data is None:
-                data = load_continuity_fixture()
+            data = load_continuity_fixture()
             if data is None:
                 return None
             hotspot = {}

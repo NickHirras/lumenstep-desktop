@@ -128,6 +128,24 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
         [NSGraphicsContext restoreGraphicsState];
         return;
     }
+    if ([sym isEqualToString:@"music"]) {
+        [NSGraphicsContext saveGraphicsState];
+        [color setStroke];
+        [color setFill];
+        CGFloat x0 = NSMinX(r), y0 = NSMinY(r), s = MIN(NSWidth(r), NSHeight(r)) / 32.0;
+        NSBezierPath *stems = [NSBezierPath bezierPath];
+        [stems moveToPoint:NSMakePoint(x0 + 13 * s, y0 + 22 * s)];
+        [stems lineToPoint:NSMakePoint(x0 + 13 * s, y0 + 10 * s)];
+        [stems lineToPoint:NSMakePoint(x0 + 24 * s, y0 + 7 * s)];
+        [stems lineToPoint:NSMakePoint(x0 + 24 * s, y0 + 19 * s)];
+        [stems setLineWidth:MAX(1.5, 2.0 * s)];
+        [stems setLineJoinStyle:NSRoundLineJoinStyle];
+        [stems stroke];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x0 + 7 * s, y0 + 19 * s, 6 * s, 5 * s)] fill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x0 + 18 * s, y0 + 16 * s, 6 * s, 5 * s)] fill];
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
     if ([sym isEqualToString:@"sun"] || [sym isEqualToString:@"clock"]) {
         [NSGraphicsContext saveGraphicsState];
         [color setStroke];
@@ -2240,7 +2258,7 @@ static NSImage *wCachedImage(NSString *path) {
         if (![server respondsToSelector:@selector(desktopOutputs)]) return;
         NSArray *outputs = [server desktopOutputs];
         if (![outputs count]) return;
-        NSRect rect = NSMakeRect(0, 0, 312, 64);
+        NSRect rect = NSMakeRect(0, 0, 360, 64);
         NSWindow *zone = [[WidgetSurfaceWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
                                                        backing:NSBackingStoreBuffered defer:NO];
         [zone setReleasedWhenClosed:NO];
@@ -2254,7 +2272,7 @@ static NSImage *wCachedImage(NSString *path) {
                            forWindow:[zone windowNumber]
                               output:[outputs objectAtIndex:0]
                            namespace:@"lumenstep-widget-drop"
-                             anchors:LMWAnchorTopLeft
+                             anchors:1 /* TOP centered */
                                 size:rect.size
                                 zone:-1
                               bottom:0
@@ -2263,8 +2281,7 @@ static NSImage *wCachedImage(NSString *path) {
             return;
         }
         [zone orderFront:nil];
-        int x = (int)MAX(0, NSWidth([[NSScreen mainScreen] frame]) - NSWidth(rect) - 24);
-        [server desktopKeyboard:0 forWindow:[zone windowNumber] top:(LMSizePanel + 16) left:x];
+        [server desktopKeyboard:0 forWindow:[zone windowNumber] top:(LMSizePanel + 14) left:0];
         wallpaperDropWindow = zone;
     }
     WallpaperDropZoneView *view = (WallpaperDropZoneView *)[wallpaperDropWindow contentView];
@@ -2352,7 +2369,7 @@ static NSImage *wCachedImage(NSString *path) {
 
     LMBarButton *browseBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(150, 5, 118, 32)] autorelease];
     [browseBtn configure:@"peek_browse" label:@"Browse Widgets" selected:NO palette:pal];
-    [browseBtn setTonal:YES];
+    [browseBtn setOutlined:YES];
     [browseBtn setTarget:self];
     [browseBtn setAction:@selector(peekBrowseAction:)];
     [bv addSubview:browseBtn];
