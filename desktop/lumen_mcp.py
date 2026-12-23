@@ -688,6 +688,48 @@ TOOL_DEFINITIONS: list[dict] = [
             }
         ),
     },
+    # --- Clip (Offline Screen Recording Transcripts, Subtitles & Trim Drafts) ---
+    {
+        'name': 'clip_transcribe_video',
+        'tier': TIER_READ,
+        'description': 'Transcribe the speech in a local MP4 screen recording on this computer and return phrases with start_ms/end_ms and frame numbers, plus chapter lines (64 KiB max, works when Clip is closed). Long recordings may exceed the 5-minute limit. Those are better transcribed in Clip.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Local MP4 path inside allowed folders.'},
+                'query': {'type': 'string', 'description': 'Optional case-insensitive words. Returns only the matching phrases.'},
+            },
+            ['path'],
+        ),
+    },
+    {
+        'name': 'clip_export_subtitles',
+        'tier': TIER_WRITE,
+        'description': 'Transcribe a local MP4 on this computer and write a .vtt or .srt subtitle file, timed from start_seconds. Requires inline user approval in Safe Mode and never changes the recording.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Local MP4 path inside allowed folders.'},
+                'output_path': {'type': 'string', 'description': 'Subtitle path inside allowed folders (default: beside the recording).'},
+                'format': {'type': 'string', 'enum': ['vtt', 'srt'], 'description': 'Defaults to the output_path extension, otherwise vtt.'},
+                'start_seconds': {'type': 'number', 'description': 'Start of the clip (default 0). Becomes time zero.'},
+                'end_seconds': {'type': 'number', 'description': 'End of the clip (default: end of the recording).'},
+                'overwrite': {'type': 'boolean', 'description': 'Replace an existing subtitle file (default false).'},
+            },
+            ['path'],
+        ),
+    },
+    {
+        'name': 'clip_open_trim_draft',
+        'tier': TIER_DRAFT,
+        'description': 'Open a local MP4 in Clip with Start and End already set for the user to review. Never saves or changes the recording.',
+        'inputSchema': _schema(
+            {
+                'path': {'type': 'string', 'description': 'Local MP4 path inside allowed folders.'},
+                'start_seconds': {'type': 'number', 'description': 'Start of the selection (default 0).'},
+                'end_seconds': {'type': 'number', 'description': 'End of the selection (default: end of the recording).'},
+            },
+            ['path'],
+        ),
+    },
     # --- Calendar ---
     {
         'name': 'calendar_get_active_window',
@@ -1514,6 +1556,22 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
                 chip['seek_seconds'] = round(float(raw_seek), 2)
             return [chip]
         return [{'label': 'Open in Recorder', 'action': 'focus_app', 'app': 'Recorder', 'icon': 'list'}]
+
+    if name in ('clip_transcribe_video', 'clip_export_subtitles', 'clip_open_trim_draft'):
+        video = str(result.get('source_path') or result.get('path') or '').strip()
+        if not video:
+            return []
+        chip = {'label': 'Open in Clip', 'action': 'open_clip', 'kind': 'open_clip', 'app': 'Clip', 'path': video, 'icon': 'video'}
+        found = result.get('segments') if result.get('query') else None
+        if found:
+            chip.update(start_seconds=found[0]['start_ms'] / 1000, end_seconds=found[0]['end_ms'] / 1000)
+        for key in ('start_seconds', 'end_seconds'):
+            if key in result:
+                chip[key] = result[key]
+        if name != 'clip_export_subtitles':
+            return [chip]
+        saved = str(result['path'])
+        return [{'label': f'Reveal {Path(saved).name} in Files', 'action': 'reveal_file', 'path': saved, 'icon': 'folder'}, chip]
 
     if name in ('watch_play_channel', 'watch_record_stream'):
         return [{'label': 'Show Watch', 'action': 'focus_app', 'app': 'Watch', 'icon': 'video'}]
@@ -3766,6 +3824,131 @@ def read_offline_recorder_transcript(
 # Shell-Side MCP Broker (`MCPController`)
 # ============================================================================
 
+# ============================================================================
+# Clip (Offline Screen Recording Transcripts & Trim Drafts)
+# ============================================================================
+
+# Stay inside the broker's 305-second reply limit.
+_CLIP_TIMEOUT = 280.0
+
+
+def _clip_file(name: str) -> Path:
+    here = Path(__file__).resolve().parent
+    candidates = [
+        here / 'clip' / name,
+        here.parent / 'opt/LumenClip.app' / name,
+        here.parent / 'opt/LumenClip.app/Resources' / name,
+        here.parent / 'build/LumenClip.app' / name,
+        Path('/opt/LumenClip.app') / name,
+        Path('/opt/LumenClip.app/Resources') / name,
+    ]
+    found = next((c for c in candidates if c.is_file()), None)
+    if found is None:
+        raise FileNotFoundError('Clip is not installed.')
+    return found
+
+
+def _clip_module():
+    """Clip's own formatting and publication, shared with its window."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('lumen_clip_helper', _clip_file('clip.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_clip_helper(action: str, video: Path, *, stopped=lambda: False) -> dict:
+    """Run one Clip request in its own process. A lock or timeout stops it and its cleanup finishes."""
+    with subprocess.Popen(
+        [sys.executable or 'python3', '-I', str(_clip_file('clip.py')), action, str(video)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ) as proc:
+        deadline = time.monotonic() + _CLIP_TIMEOUT
+        out = b''
+        try:
+            while True:
+                try:
+                    out, _ = proc.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    if stopped():
+                        raise PermissionError('LumenStep session is locked.') from None
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('This recording takes too long to transcribe here. Open it in Clip and choose Transcribe.') from None
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+    lines = out.splitlines()
+    event = json.loads(lines[-1]) if lines else {}
+    if event.get('error') or not event:
+        raise RuntimeError(event.get('error') or 'Clip could not finish. Try again.')
+    return event
+
+
+def _clip_range(args: dict, duration: float) -> tuple[float, float]:
+    values = []
+    for key, default in (('start_seconds', 0.0), ('end_seconds', duration)):
+        raw = default if args.get(key) is None else args[key]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 <= raw < float('inf'):
+            raise ValueError(f'{key} must be zero or a positive number.')
+        values.append(round(min(float(raw), duration), 3))
+    if values[0] >= values[1]:
+        raise ValueError(f'Choose a range inside the recording ({duration:.3f} seconds).')
+    return values[0], values[1]
+
+
+def _clip_matches(segments: list[dict], query: str) -> list[dict]:
+    """Phrases holding a match, including one that runs on into the next phrase."""
+    needle = ' '.join(query.split()).casefold()
+    texts = [' '.join(s['text'].split()).casefold() for s in segments]
+    joined = ' '.join(texts)
+    hits: set[int] = set()
+    spans = []
+    offset = 0
+    for text in texts:
+        spans.append((offset, offset + len(text)))
+        offset += len(text) + 1
+    at = joined.find(needle)
+    while at >= 0:
+        hits.update(i for i, (first, last) in enumerate(spans) if first < at + len(needle) and last > at)
+        at = joined.find(needle, at + 1)
+    return [segments[i] for i in sorted(hits)]
+
+
+def open_clip_window(video: Path, start: float | None, end: float | None, *, perform=None) -> str:
+    """Show a recording in Clip. Returns 'updated' for its live window, otherwise 'launched'."""
+    args: dict = {'path': str(video)}
+    if start is not None:
+        args['start_seconds'] = start
+    if end is not None:
+        args['end_seconds'] = end
+    if callable(perform):
+        res = perform('org.lumenstep.clip', 'set_trim_seconds' if len(args) > 1 else 'show', args)
+        if isinstance(res, dict) and res.get('ok'):
+            return 'updated'
+        if isinstance(res, dict) and not res.get('other_recording'):
+            raise RuntimeError(str(res.get('error') or 'Clip is busy. Try again.'))
+    root = Path('/usr/lib/lumenstep') if os.environ.get('LUMEN_INSTALLED') else Path('/')
+    env = dict(os.environ)
+    if os.environ.get('LUMEN_INSTALLED'):
+        env['GNUSTEP_CONFIG_FILE'] = str(root / 'runtime.conf')
+    command = [str(_clip_file('LumenClip')), str(video)]
+    for flag, value in (('-StartSeconds', start), ('-EndSeconds', end)):
+        if value is not None:
+            command += [flag, f'{value:.3f}']
+    subprocess.Popen(
+        [*command, '-GSBackend', 'libgnustep-wayland', '-GSTheme', str(root / 'work/build/Lumen.theme'),
+         '-GSSuppressAppIcon', 'YES', '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+         '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle'],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    return 'launched'
+
+
 class MCPController:
     """Hosts `$XDG_RUNTIME_DIR/lumen-mcp.sock` and executes Desktop MCP tools safely."""
 
@@ -4756,6 +4939,10 @@ class MCPController:
                 'error': 'Lumen Recorder has no active recording session.',
             }
 
+        # --- Clip (Offline Transcripts, Subtitles & Trim Drafts) ---
+        if name.startswith('clip_'):
+            return self._dispatch_clip_tool(name, args, full_access=full_access, allowed_folders=allowed_folders)
+
         # --- Calendar ---
         if name == 'calendar_get_active_window':
             ctx = self._dbus_app_mcp_get_context('org.lumenstep.calendar')
@@ -5064,6 +5251,87 @@ class MCPController:
             )
 
         raise ValueError(f'Unhandled tool: {name}')
+
+    def _dispatch_clip_tool(
+        self,
+        name: str,
+        args: dict,
+        *,
+        full_access: bool,
+        allowed_folders: list[Path] | None,
+    ) -> dict:
+        def checked(raw) -> Path:
+            return self._check_safe_path(str(raw), full_access=full_access, allowed_folders=allowed_folders)
+
+        if not str(args.get('path') or '').strip():
+            raise ValueError('path is required.')
+        video = checked(args['path'])
+        if not video.is_file():
+            raise FileNotFoundError(f'File not found: {video}')
+        if video.suffix.lower() != '.mp4':
+            raise ValueError('Clip opens local MP4 screen recordings.')
+
+        def helper(action: str) -> dict:
+            return run_clip_helper(action, video, stopped=lambda: self._stopped or self.is_locked())
+
+        if name == 'clip_open_trim_draft':
+            info = helper('open')
+            duration = round(info['frames'] / info['fps'], 3)
+            start, end = _clip_range(args, duration)
+            ranged = args.get('start_seconds') is not None or args.get('end_seconds') is not None
+            opened = open_clip_window(video, start if ranged else None, end if ranged else None,
+                                      perform=self._dbus_app_mcp_perform)
+            return {'ok': True, 'path': str(video), 'opened': opened, 'duration_seconds': duration,
+                    **({'start_seconds': start, 'end_seconds': end} if ranged else {})}
+
+        if name == 'clip_export_subtitles':
+            fmt = str(args.get('format') or '').lower()
+            target = checked(args['output_path']) if args.get('output_path') else checked(video.with_suffix(f'.{fmt or "vtt"}'))
+            fmt = fmt or target.suffix.lower()[1:]
+            if fmt not in ('vtt', 'srt') or target.suffix.lower() != f'.{fmt}':
+                raise ValueError('Save subtitles as .vtt or .srt, matching format.')
+            overwrite = args.get('overwrite') is True
+            if target.exists() and not overwrite:
+                raise FileExistsError(f'{target} already exists. Choose another output_path or set overwrite.')
+            _clip_range(args, float('1e9'))  # reject a bad range before the long work
+
+        found = helper('transcribe')
+        if self._stopped or self.is_locked():
+            raise PermissionError('LumenStep session is locked.')
+        duration = round(found['duration_seconds'], 3)
+        segments = found['segments']
+        clip = _clip_module()
+
+        if name == 'clip_export_subtitles':
+            if not segments:
+                raise ValueError(found['note'])
+            start, end = _clip_range(args, duration)
+            text = clip.format_subtitles(segments, fmt, start * 1000, end * 1000)
+            cues = text.count(' --> ')
+            if not cues:
+                raise ValueError('No phrases between start_seconds and end_seconds.')
+            clip.write_text(target, text, overwrite=overwrite)
+            return {'ok': True, 'path': str(target), 'source_path': str(video), 'format': fmt, 'cues': cues,
+                    'start_seconds': start, 'end_seconds': end}
+
+        query = str(args.get('query') or '').strip()
+        chapters, cut = _bound_utf8_text(clip.format_chapters(segments), 16384)
+        result: dict = {'ok': True, 'path': str(video), 'duration_seconds': duration, 'audio': found['audio'],
+                        'segments': [], 'chapters_markdown': chapters}
+        if found.get('note'):
+            result['note'] = found['note']
+        if query:
+            segments = _clip_matches(segments, query)
+            result.update(query=query, total_matches=len(segments))
+        size = len(json.dumps({**result, 'truncated': False}, ensure_ascii=False).encode('utf-8'))
+        for item in segments:
+            size += len(json.dumps(item, ensure_ascii=False).encode('utf-8')) + 2
+            if size > 65536:
+                cut = True
+                break
+            result['segments'].append(item)
+        result['truncated'] = cut
+        return result
 
     def _dispatch_projectcenter_tool(
         self,

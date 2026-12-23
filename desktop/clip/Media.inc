@@ -12,12 +12,13 @@
     NSMutableData *buffer;
     id<ClipReceiver> receiver;
 }
-- (id)initWithArguments:(NSArray *)args receiver:(id<ClipReceiver>)target;
+- (id)initWithArguments:(NSArray *)args input:(id)input receiver:(id<ClipReceiver>)target;
 - (void)cancel;
 @end
 
 @implementation ClipRequest
-- (id)initWithArguments:(NSArray *)args receiver:(id<ClipReceiver>)target {
+// Input travels as JSON in an unlinked private file, never in the arguments.
+- (id)initWithArguments:(NSArray *)args input:(id)input receiver:(id<ClipReceiver>)target {
     if (!(self = [super init])) return nil;
     receiver = target;
     buffer = [[NSMutableData alloc] init];
@@ -28,6 +29,17 @@
     NSPipe *pipe = [NSPipe pipe];
     [task setStandardOutput:pipe];
     reader = [[pipe fileHandleForReading] retain];
+    FILE *file = input ? tmpfile() : NULL;
+    if (input) {
+        NSData *data = [NSJSONSerialization dataWithJSONObject:input options:0 error:NULL];
+        if (!file || !data || fwrite([data bytes],1,[data length],file)!=[data length] || fflush(file)) {
+            if (file) fclose(file);
+            [self release];
+            return nil;
+        }
+        rewind(file);
+        [task setStandardInput:[[[NSFileHandle alloc] initWithFileDescriptor:fileno(file)] autorelease]];
+    }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(read:)
         name:NSFileHandleReadCompletionNotification object:reader];
     @try {
@@ -35,8 +47,9 @@
         [reader readInBackgroundAndNotify];
     } @catch (NSException *exception) {
         [self release];
-        return nil;
+        self = nil;
     }
+    if (file) fclose(file);
     return self;
 }
 - (void)dealloc {

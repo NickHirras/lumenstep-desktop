@@ -4,6 +4,10 @@
 #import "LumenBar.inc"
 #import "LumenTransport.inc"
 #import "LumenProgress.inc"
+#import "LumenSelection.inc"
+#import "LumenRowList.inc"
+#import "LumenScroll.inc"
+#import "LumenClipboard.h"
 #import <GNUstepGUI/GSTheme.h>
 #import "Media.inc"
 
@@ -21,6 +25,14 @@ static NSString *clockText(int frame, double fps) {
     long ms = lround(frame*1000./fps);
     return [NSString stringWithFormat:@"%ld:%02ld.%03ld",ms/60000,ms/1000%60,ms%1000];
 }
+
+static NSString *phraseClock(NSDictionary *phrase) {
+    long s = [[phrase objectForKey:@"start_ms"] longValue]/1000;
+    return s<3600 ? [NSString stringWithFormat:@"%02ld:%02ld",s/60,s%60] :
+        [NSString stringWithFormat:@"%ld:%02ld:%02ld",s/3600,s/60%60,s%60];
+}
+static int phraseStart(NSDictionary *phrase) { return [[phrase objectForKey:@"start_frame"] intValue]; }
+static int phraseEnd(NSDictionary *phrase) { return [[phrase objectForKey:@"end_frame"] intValue]; }
 
 typedef enum {
     ClipGlyphNone = 0,
@@ -155,7 +167,7 @@ static void drawClipGlyph(ClipGlyph g, NSRect slot, NSColor *color, CGFloat scal
 typedef enum { Idle, Scrub, TrimStart, TrimEnd, MoveCrop, DrawCrop, ResizeCrop } Gesture;
 typedef enum { HoverNone = 0, HoverStart, HoverEnd, HoverPlayhead } TimelineHover;
 
-@class Timeline;
+@class Timeline, TranscriptList;
 @interface Clip : NSView <ClipReceiver> {
     NSString *path, *token, *saved, *savedToken;
     int width, height, frames, position, displayed, requested;
@@ -179,6 +191,18 @@ typedef enum { HoverNone = 0, HoverStart, HoverEnd, HoverPlayhead } TimelineHove
     LMSpring cropGridSpring;
     NSTimeInterval cropAnimRequested;
     BOOL cropSpringReady;
+    // The transcript uses a second request, so editing continues meanwhile.
+    ClipRequest *words;
+    LMActivity *transcribing;
+    NSArray *phrases; // nil until this recording has been transcribed
+    NSString *note;   // shown in place of phrases
+    TranscriptList *list;
+    LMScrollView *listScroll;
+    LMProgress *wordsProgress;
+    LMBarButton *transcript, *phraseIn, *phraseOut, *phraseBoth, *chapters, *subtitles, *closeTranscript;
+    NSRect panel;
+    int followed;
+    BOOL transcriptOpen, wordsCancelled, wordsReceived;
     BOOL playing, pending, cancelling, received, failed, quitting, audio, opening, copyingClip;
 }
 - (void)refresh;
@@ -196,7 +220,113 @@ typedef enum { HoverNone = 0, HoverStart, HoverEnd, HoverPlayhead } TimelineHove
 - (Gesture)activeGesture;
 - (BOOL)isPlaying;
 - (NSString *)timeDescription;
+- (void)layoutTranscript;
+- (void)wordsFinished;
+- (void)requestFinished;
+- (void)cancelTranscription:(id)sender;
+- (BOOL)readStart:(id)start end:(id)end into:(Selection *)range;
 - (void)open:(NSString *)file;
+- (void)goToPhrase:(NSUInteger)i;
+- (void)trimToPhrase:(id)sender;
+@end
+
+@interface TranscriptList : LMRowList {
+    NSArray *phrases;
+    NSMutableArray *rows;
+    CGFloat laidOut;
+}
+- (void)setPhrases:(NSArray *)items;
+- (void)fitWidth:(CGFloat)width;
+- (NSUInteger)selectedPhrase;
+@end
+@implementation TranscriptList
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        rows=[[NSMutableArray alloc] init];
+        [self setTracksHoveredRow:YES];
+    }
+    return self;
+}
+- (void)dealloc { [phrases release]; [rows release]; [super dealloc]; }
+- (NSString *)accessibilityLabel { return @"Transcript"; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i>=[phrases count]) return nil;
+    NSDictionary *phrase=[phrases objectAtIndex:i];
+    return [NSString stringWithFormat:@"%@, %@",phraseClock(phrase),[phrase objectForKey:@"text"]];
+}
+- (NSUInteger)selectedPhrase { return [[self lumenAccessibilitySelection] firstIndex]; }
+- (NSRect)rectForRow:(NSUInteger)i {
+    return i<[rows count] ? [[rows objectAtIndex:i] rectValue] : NSZeroRect;
+}
+- (NSDictionary *)style:(unsigned)color {
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize,NO),NSFontAttributeName,
+        LMRawColor(color),NSForegroundColorAttributeName,nil];
+}
+- (CGFloat)textInset {
+    NSString *widest=[phrases count]?phraseClock([phrases lastObject]):@"";
+    return LMSpace3+ceil(LMMeasureTabularString(widest,[self style:0]).width)+LMSpace3;
+}
+- (void)fitWidth:(CGFloat)width {
+    if (width==laidOut) return;
+    laidOut=width;
+    [rows removeAllObjects];
+    CGFloat y=LMSpace1, inset=[self textInset], text=MAX(40,width-2*LMSpace1-inset-LMSpace2);
+    NSDictionary *style=[self style:0];
+    for (NSDictionary *phrase in phrases) {
+        CGFloat h=ceil(NSHeight([[phrase objectForKey:@"text"] boundingRectWithSize:NSMakeSize(text,2000)
+            options:NSStringDrawingUsesLineFragmentOrigin attributes:style]));
+        h=MAX(LMSizeRow,h+LMSpace3);
+        [rows addObject:[NSValue valueWithRect:NSMakeRect(LMSpace1,y,width-2*LMSpace1,h)]];
+        y+=h;
+    }
+    [self setFrameSize:NSMakeSize(width,y+LMSpace1)];
+    [self setNeedsDisplay:YES];
+}
+- (void)setPhrases:(NSArray *)items {
+    if (items==phrases) return;
+    [phrases release]; phrases=[items retain];
+    CGFloat width=laidOut ?: NSWidth([self bounds]);
+    laidOut=0;
+    [self fitWidth:width];
+    NSMutableArray *keys=[NSMutableArray array];
+    for (NSUInteger i=0; i<[phrases count]; i++) [keys addObject:number(i)];
+    [self publishRows:keys selected:nil];
+}
+- (BOOL)selectRow:(NSUInteger)i {
+    [self publishRows:[self lumenAccessibilityItemIDs] selected:i<[phrases count]?number(i):nil];
+    if (i<[phrases count]) [self scrollRectToVisible:[self rectForRow:i]];
+    [(Clip *)[[self window] contentView] refresh];
+    return YES;
+}
+- (BOOL)activateRow:(NSUInteger)i {
+    if (i>=[phrases count] || ![self selectRow:i]) return NO;
+    [(Clip *)[[self window] contentView] goToPhrase:i];
+    return YES;
+}
+- (void)mouseDown:(NSEvent *)event {
+    [[self window] makeFirstResponder:self];
+    NSPoint at=[self convertPoint:[event locationInWindow] fromView:nil];
+    for (NSUInteger i=0; i<[rows count]; i++) if (NSPointInRect(at,[self rectForRow:i])) {
+        [self lumenAccessibilityActivateAtIndex:i];
+        return;
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    [LMRawColor(p.windowBg) set]; NSRectFill(dirty);
+    CGFloat inset=[self textInset];
+    NSUInteger selected=[self selectedPhrase];
+    for (NSUInteger i=0; i<[rows count]; i++) {
+        NSRect row=[self rectForRow:i];
+        if (!NSIntersectsRect(row,dirty)) continue;
+        [self drawSelectionForRow:i inRect:row];
+        NSDictionary *phrase=[phrases objectAtIndex:i];
+        LMDrawTabularString(phraseClock(phrase),NSMakePoint(NSMinX(row)+LMSpace3,NSMinY(row)+LMSpace2),
+            [self style:i==selected?p.accentText:p.mutedStrong]);
+        [[phrase objectForKey:@"text"] drawInRect:NSMakeRect(NSMinX(row)+inset,NSMinY(row)+LMSpace2,
+            NSWidth(row)-inset-LMSpace2,NSHeight(row)-LMSpace2) withAttributes:[self style:p.ink]];
+    }
+}
 @end
 
 static NSBezierPath *handlePath(NSRect r, CGFloat outerR, CGFloat innerR, BOOL leftHandle) {
@@ -450,7 +580,8 @@ static NSBezierPath *handlePath(NSRect r, CGFloat outerR, CGFloat innerR, BOOL l
 - (void)keyDown:(NSEvent *)event {
     NSString *raw = [event charactersIgnoringModifiers];
     NSString *key = [raw lowercaseString];
-    if ([key isEqual:@" "] || [key isEqual:@"i"] || [key isEqual:@"o"] || [key isEqual:@"\033"]) {
+    if ([key isEqual:@" "] || [key isEqual:@"i"] || [key isEqual:@"o"] || [key isEqual:@"["] ||
+        [key isEqual:@"]"] || [key isEqual:@"\033"]) {
         [[self editor] keyDown:event];
         return;
     }
@@ -491,6 +622,7 @@ static NSBezierPath *handlePath(NSRect r, CGFloat outerR, CGFloat innerR, BOOL l
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [path release]; [token release]; [saved release]; [savedToken release];
     [undoStack release]; [redoStack release]; [image release]; [request release];
+    [words release]; [phrases release]; [note release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
@@ -508,13 +640,36 @@ static NSBezierPath *handlePath(NSRect r, CGFloat outerR, CGFloat innerR, BOOL l
     return [NSString stringWithFormat:@"Crop from %.0f, %.0f. %.0f by %.0f pixels",
         NSMinX(edit.crop),NSMinY(edit.crop),NSWidth(edit.crop),NSHeight(edit.crop)];
 }
+// The area above the timeline that the transcript leaves for the frame.
+- (NSRect)stage {
+    CGFloat top = LMHeaderClass() ? LMSizeHeader : 0, w = NSWidth([self bounds]);
+    CGFloat bottom = NSMinY([timeline frame]) - LMSpace1;
+    if (transcriptOpen) {
+        if (NSWidth(panel) < w) w = NSMinX(panel);
+        else bottom = NSMinY(panel);
+    }
+    return NSMakeRect(0, top, w, MAX(0, bottom - top));
+}
 - (NSRect)picture {
-    CGFloat inset = LMSpace4, top = LMHeaderClass() ? LMSizeHeader : 0;
-    NSSize area = NSMakeSize(MAX(1, NSWidth([self bounds])-2*inset),
-                             MAX(1, NSMinY([timeline frame])-top-2*inset));
+    NSRect stage = [self stage];
+    CGFloat inset = LMSpace4, top = NSMinY(stage);
+    NSSize area = NSMakeSize(MAX(1, NSWidth(stage)-2*inset), MAX(1, NSHeight(stage)-2*inset));
     CGFloat scale = MIN(area.width/MAX(1,width),area.height/MAX(1,height));
     return NSMakeRect(inset+(area.width-width*scale)/2,top+inset+(area.height-height*scale)/2,
                       width*scale,height*scale);
+}
+- (void)drawTranscript:(LMPalette)p {
+    if (NSWidth(panel) < NSWidth([self bounds]))
+        NSRectFill(NSMakeRect(NSMinX(panel),NSMinY(panel),LMStrokeRule,NSHeight(panel)));
+    else NSRectFill(NSMakeRect(0,NSMinY(panel),NSWidth(panel),LMStrokeRule));
+    if (![closeTranscript isHidden])
+        LMDrawLabel(@"Transcript",NSMakeRect(NSMinX(panel)+LMSpace4,NSMinY(panel)+LMSpace3,
+            NSWidth(panel)-LMSpace4-3*LMSizeTarget-LMSpace4,LMTypeActionHeight),LMFont(LMTypeActionSize,YES),LMRawColor(p.ink));
+    if ([phrases count]) return;
+    [(transcribing ? @"Transcribing on this computer…" : note ?: @"") drawInRect:NSMakeRect(NSMinX(panel)+LMSpace4,
+        NSMinY(panel)+LMSizeHeader+(transcribing?LMSpace4:0),NSWidth(panel)-2*LMSpace4,NSHeight(panel)-LMSizeHeader)
+        withAttributes:[NSDictionary dictionaryWithObjectsAndKeys:LMFont(LMTypeLabelSize,NO),NSFontAttributeName,
+            LMRawColor(p.mutedStrong),NSForegroundColorAttributeName,nil]];
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p = LMPaletteCurrent();
@@ -525,11 +680,13 @@ static NSBezierPath *handlePath(NSRect r, CGFloat outerR, CGFloat innerR, BOOL l
         [LMRawColor(p.headerBg) set];
         NSRectFill(NSMakeRect(0, 0, NSWidth(bounds), top));
     }
-    NSRect stage = NSMakeRect(0, top, NSWidth(bounds), MAX(0, NSMinY([timeline frame]) - LMSpace1 - top));
+    NSRect stage = [self stage];
     [LMRawColor(p.surfaceAltBg) set]; NSRectFill(stage);
     [LMRawColor(p.border) set];
     if (top > 0) NSRectFill(NSMakeRect(0, top - LMStrokeRule, NSWidth(bounds), LMStrokeRule));
-    NSRectFill(NSMakeRect(0, NSMaxY(stage), NSWidth(bounds), LMStrokeRule));
+    NSRectFill(NSMakeRect(0, NSMinY([timeline frame]) - LMSpace1, NSWidth(bounds), LMStrokeRule));
+    if (transcriptOpen) [self drawTranscript:p];
+    if (NSHeight(stage) < LMSizeTarget) return;
 
     if ([[self window] firstResponder]==self && [[self window] isKeyWindow]) {
         [LMRawColor(p.accentFocus) set];
@@ -590,9 +747,9 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     return MIN(a,b)>tolerance ? 0 : a<b ? -1 : 1;
 }
 - (void)mouseDown:(NSEvent *)event {
-    if (!image || activity || ![[self window] makeFirstResponder:self]) return;
-    NSRect box = [self picture];
     NSPoint at = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (!image || activity || !NSPointInRect(at,[self stage]) || ![[self window] makeFirstResponder:self]) return;
+    NSRect box = [self picture];
     if (!NSPointInRect(at,NSInsetRect(box,-LMSpace4,-LMSpace4))) return;
     anchor = [self sourcePoint:event];
     CGFloat tolerance = LMSpace4*width/NSWidth(box);
@@ -685,6 +842,161 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [self dragTime:position+(first?0:1)];
     [self commit];
 }
+// One Undo for both boundaries.
+- (void)setStart:(int)start end:(int)end show:(int)frame {
+    if (!frames || activity || gesture) return;
+    [self begin:Scrub];
+    edit.start=bound(start,0,frames-1);
+    edit.end=bound(end,edit.start+1,frames);
+    [self commit];
+    [self seek:frame];
+}
+
+// Transcript. Phrases stay with this recording until the window closes.
+- (NSDictionary *)phrase {
+    NSUInteger i=[list selectedPhrase];
+    return i<[phrases count] ? [phrases objectAtIndex:i] : nil;
+}
+- (void)goToPhrase:(NSUInteger)i {
+    if (i<[phrases count] && !gesture) [self seek:phraseStart([phrases objectAtIndex:i])];
+}
+- (void)followPlayhead {
+    if (followed==position || ![phrases count]) return;
+    followed=position;
+    NSDictionary *current=[self phrase];
+    if (current && position>=phraseStart(current) && position<phraseEnd(current)) return;
+    // Neighbors can share a frame. Prefer the phrase that starts there.
+    for (NSUInteger i=[phrases count]; i--;) {
+        NSDictionary *phrase=[phrases objectAtIndex:i];
+        if (position<phraseStart(phrase) || position>=phraseEnd(phrase)) continue;
+        [list publishRows:[list lumenAccessibilityItemIDs] selected:number(i)];
+        [list scrollRectToVisible:[list rectForRow:i]];
+        return;
+    }
+}
+// Trimming past the other boundary moves it too, so the phrase is always kept.
+- (void)trimPhraseStart:(id)sender {
+    NSDictionary *phrase=[self phrase];
+    if (!phrase) return;
+    int start=phraseStart(phrase);
+    if (sender!=phraseIn) [phraseIn acknowledgePress];
+    [self setStart:start end:start<edit.end?edit.end:frames show:start];
+}
+- (void)trimPhraseEnd:(id)sender {
+    NSDictionary *phrase=[self phrase];
+    if (!phrase) return;
+    int end=phraseEnd(phrase);
+    if (sender!=phraseOut) [phraseOut acknowledgePress];
+    [self setStart:end>edit.start?edit.start:0 end:end show:end-1];
+}
+- (void)trimToPhrase:(id)sender {
+    NSDictionary *phrase=[self phrase];
+    if (!phrase) return;
+    if (sender!=phraseBoth) [phraseBoth acknowledgePress];
+    [self setStart:phraseStart(phrase) end:phraseEnd(phrase) show:phraseStart(phrase)];
+}
+- (void)showTranscript:(BOOL)open {
+    if (transcriptOpen==open) return;
+    id first=[[self window] firstResponder];
+    BOOL inside=[first isKindOfClass:[NSView class]] && first!=self &&
+        NSPointInRect([self convertPoint:NSZeroPoint fromView:first],panel);
+    transcriptOpen=open;
+    if (!open && inside) [[self window] makeFirstResponder:transcript];
+    [self layoutClip]; [self refresh];
+}
+- (void)hideTranscript:(id)sender { [self showTranscript:NO]; }
+- (void)setNote:(NSString *)text { [note autorelease]; note=[text copy]; }
+- (void)launchWords:(NSArray *)args input:(id)input {
+    wordsReceived=wordsCancelled=NO;
+    words=[[ClipRequest alloc] initWithArguments:args input:input receiver:self];
+    if (!words) [self wordsFinished];
+}
+- (BOOL)startTranscription {
+    if (words || !frames || !audio || phrases) return NO;
+    [self setNote:nil];
+    transcribing=[LMActivity begin:@"Transcribing recording" owner:self show:@selector(show:)
+        stop:@selector(cancelTranscription:)];
+    [wordsProgress setCompleted:0 total:0 label:@"Transcribing recording"];
+    [wordsProgress setWorking:YES]; [wordsProgress setActive:YES];
+    [self launchWords:[NSArray arrayWithObjects:@"transcribe",path,token,nil] input:nil];
+    [self showTranscript:YES]; [self layoutClip]; [self refresh];
+    return YES;
+}
+- (void)transcribe:(id)sender {
+    if (transcribing) [self cancelTranscription:nil];
+    else if (phrases) [self showTranscript:!transcriptOpen];
+    else [self startTranscription];
+}
+- (void)cancelTranscription:(id)sender {
+    if (!transcribing || wordsCancelled) return;
+    wordsCancelled=YES;
+    [words cancel];
+    [self refresh];
+}
+- (void)exportSubtitles:(id)sender {
+    if (words || ![phrases count] || activity || gesture) return;
+    [self stopPreview];
+    NSString *stem=[[path lastPathComponent] stringByDeletingPathExtension];
+    if (edit.start || edit.end<frames) stem=[stem stringByAppendingString:@" - Clip"];
+    NSSavePanel *sheet=[NSSavePanel savePanel];
+    [sheet setTitle:@"Export Subtitles"];
+    [sheet setAllowedFileTypes:[NSArray arrayWithObjects:@"vtt",@"srt",nil]];
+    if ([sheet runModalForDirectory:[path stringByDeletingLastPathComponent]
+                               file:[stem stringByAppendingPathExtension:@"vtt"]]!=NSOKButton) return;
+    [self launchWords:[NSArray arrayWithObjects:@"subtitles",path,token,number(edit.start),number(edit.end),
+        [sheet filename],nil] input:phrases];
+    [self refresh];
+}
+- (void)copyChapters:(id)sender {
+    if (words || ![phrases count] || activity || gesture) return;
+    [self launchWords:[NSArray arrayWithObjects:@"chapters",path,token,number(edit.start),number(edit.end),nil]
+                input:phrases];
+    [self refresh];
+}
+- (void)wordsEvent:(NSDictionary *)event {
+    NSString *error=[event objectForKey:@"error"];
+    NSArray *found=[event objectForKey:@"segments"];
+    if (wordsCancelled) return;
+    if (error) {
+        wordsReceived=YES;
+        if (transcribing) [self setNote:error];
+        else [status setMessage:error error:YES];
+    } else if ([event objectForKey:@"transcribed"]) {
+        int done=[[event objectForKey:@"transcribed"] intValue];
+        [wordsProgress setCompleted:done total:100 label:@"Transcribing recording"];
+        [transcribing setProgressCompleted:done total:100];
+    } else if (found) {
+        wordsReceived=YES;
+        phrases=[found copy];
+        [self setNote:[event objectForKey:@"note"]];
+        [list setPhrases:phrases];
+        followed=-1;
+    } else if ([event objectForKey:@"exported"]) {
+        wordsReceived=YES;
+        [status setMessage:[@"Saved " stringByAppendingString:[[event objectForKey:@"exported"] lastPathComponent]] error:NO];
+    } else if ([event objectForKey:@"chapters"]) {
+        wordsReceived=YES;
+        BOOL ok=LMCopyPlainText([event objectForKey:@"chapters"],chapters,[chapters bounds]);
+        [status setMessage:ok?@"Copied chapters · Ready to paste":@"Could not copy chapters. Try again." error:!ok];
+    }
+    [self refresh];
+}
+- (void)wordsFinished {
+    [words release]; words=nil;
+    BOOL job=transcribing!=nil;
+    [transcribing finish]; transcribing=nil;
+    [wordsProgress setWorking:NO]; [wordsProgress setActive:NO];
+    if (wordsCancelled) {
+        [status setMessage:@"Transcription cancelled" error:NO];
+        [self showTranscript:NO];
+    } else if (!wordsReceived) {
+        NSString *text=@"Could not finish. Try again.";
+        if (job) [self setNote:text];
+        else [status setMessage:text error:YES];
+    }
+    [self layoutClip]; [self refresh];
+}
+
 - (void)keyDown:(NSEvent *)event {
     NSString *chars=[[event charactersIgnoringModifiers] lowercaseString];
     unichar c=[chars length]?[chars characterAtIndex:0]:0;
@@ -702,6 +1014,8 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     }
     if (!frames || activity || gesture) return;
     if (c==' ') { if (![event isARepeat]) [self toggle:nil]; return; }
+    if (transcriptOpen && c=='[') { [self trimPhraseStart:nil]; return; }
+    if (transcriptOpen && c==']') { [self trimPhraseEnd:nil]; return; }
     if (c=='i' || c=='o') { [self mark:c=='i'?markIn:markOut]; return; }
     if (c>=NSUpArrowFunctionKey && c<=NSRightArrowFunctionKey) {
         NSPoint d=NSMakePoint(c==NSLeftArrowFunctionKey?-2:c==NSRightArrowFunctionKey?2:0,
@@ -716,8 +1030,8 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 
 - (void)launch:(NSArray *)args {
     received=failed=NO;
-    request=[[ClipRequest alloc] initWithArguments:args receiver:self];
-    if (!request) [self finished:nil];
+    request=[[ClipRequest alloc] initWithArguments:args input:nil receiver:self];
+    if (!request) [self requestFinished];
 }
 - (void)showFrame {
     pending=NO;
@@ -810,6 +1124,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [self refresh];
 }
 - (void)request:(ClipRequest *)job event:(NSDictionary *)event {
+    if (job==words) { [self wordsEvent:event]; return; }
     if (job!=request || pending) return;
     NSString *error=[event objectForKey:@"error"];
     if (error) {
@@ -826,6 +1141,9 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         audio=[[event objectForKey:@"audio"] boolValue];
         original=edit=(Selection){0,frames,NSMakeRect(0,0,width,height)};
         token=[[event objectForKey:@"token"] copy];
+        NSDictionary *flags=[[NSUserDefaults standardUserDefaults] volatileDomainForName:NSArgumentDomain];
+        [self readStart:[flags objectForKey:@"StartSeconds"] end:[flags objectForKey:@"EndSeconds"] into:&edit];
+        position=edit.start;
         [timeline setMaxValue:frames-1];
         [status setMessage:@"Drag to crop  ·  I / O set the range" error:NO];
         received=pending=YES;
@@ -863,7 +1181,12 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [self refresh];
 }
 - (void)finished:(ClipRequest *)job {
-    if (request!=job) return;
+    if (job==words) [self wordsFinished];
+    else if (job==request) [self requestFinished];
+    // No input event follows, so tell assistive technology about the result.
+    [[self window] update];
+}
+- (void)requestFinished {
     [request release]; request=nil;
     if (pending) { [self showFrame]; return; }
     opening = NO;
@@ -888,20 +1211,54 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     else if (wasBusy && displayed!=position) [self showFrame];
 }
 - (BOOL)windowShouldClose:(id)sender {
-    if (!activity) return YES;
+    if (!activity) {
+        // Nothing here is worth keeping without its window.
+        [self cancelTranscription:nil];
+        [transcribing finish]; transcribing=nil;
+        return YES;
+    }
     // This window is the operation's only visible Cancel and recovery surface.
     [[self window] makeFirstResponder:save];
     return NO;
 }
 - (void)windowDidResignKey:(NSNotification *)note { [self cancelGesture]; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    [words cancel];
     if (activity) { quitting=YES; [self cancel:nil]; return NSTerminateCancel; }
     [request cancel];
     return NSTerminateNow;
 }
 
+- (void)refreshTranscript:(LMPalette)p {
+    [self followPlayhead];
+    BOOL compact=[closeTranscript isHidden], editable=frames && !activity && !gesture;
+    BOOL usable=editable && !words && [phrases count];
+    BOOL full=NSWidth([transcript frame])>LMSizeTouchTarget;
+    [transcript setOutlined:YES];
+    [transcript setIcon:transcribing?LMIconClose:LMIconList];
+    [transcript configure:!frames || audio ? transcribing?@"Cancel transcription (Ctrl+T)":
+        phrases?@"Show or hide transcript (Ctrl+T)":@"Transcribe speech on this computer (Ctrl+T)":
+        @"Recording has no audio track."
+              label:!full?@"":transcribing?@"Cancel":phrases?@"Transcript":@"Transcribe"
+           selected:phrases && transcriptOpen palette:p];
+    [transcript setEnabled:transcribing ? !wordsCancelled : frames && audio && (phrases || !words)];
+    struct { LMBarButton *button; NSString *name, *label, *brief; LMIcon icon; BOOL on; } items[]={
+        {phraseIn,@"Set start at this phrase ([)",@"Trim Start",@"Start",0,editable && [self phrase]},
+        {phraseOut,@"Set end after this phrase (])",@"Trim End",@"End",0,editable && [self phrase]},
+        {phraseBoth,@"Trim to phrase",@"Trim to Phrase",@"Phrase",0,editable && [self phrase]},
+        {chapters,@"Copy chapters",@"",@"",LMIconCopy,usable},
+        {subtitles,@"Export subtitles (Ctrl+E)",@"",@"",LMIconDown,usable},
+        {closeTranscript,@"Hide transcript",@"",@"",LMIconClose,YES}};
+    for (NSUInteger i=0; i<sizeof(items)/sizeof(*items); i++) {
+        if (i<3) [items[i].button setOutlined:YES];
+        else [items[i].button setIcon:items[i].icon];
+        [items[i].button configure:items[i].name label:compact?items[i].brief:items[i].label selected:NO palette:p];
+        [items[i].button setEnabled:items[i].on];
+    }
+}
 - (void)refresh {
     LMPalette p=LMPaletteCurrent();
+    [self refreshTranscript:p];
     BOOL enabled=frames && !activity;
     [timeline setEnabled:enabled]; [timeline setDoubleValue:position]; [timeline setNeedsDisplay:YES];
     [play setSymbol:playing?LMTransportPause:LMTransportPlay
@@ -952,6 +1309,50 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [save setAction:activity?@selector(cancel:):@selector(save:)];
     [self setNeedsDisplay:YES];
 }
+// Beside the frame when both fit, otherwise under it. A very short window
+// shows the transcript in place of the frame.
+- (void)layoutTranscript {
+    CGFloat w=NSWidth([self bounds]), top=LMHeaderClass()?LMSizeHeader:0;
+    CGFloat bottom=NSMinY([timeline frame])-LMSpace1, room=MAX(0,bottom-top);
+    BOOL side=w>=LMLayoutDetailMin+LMLayoutInspector, some=[phrases count]>0;
+    CGFloat h=side || room<2*LMSizeMessageRow+LMSizeHeader ? room : MAX(room/2,2*LMSizeMessageRow);
+    CGFloat pw=side?LMLayoutInspector:w;
+    panel=NSMakeRect(w-pw,bottom-h,pw,h);
+    BOOL compact=some && h<LMLayoutListMin, hidden=!transcriptOpen;
+    CGFloat x=NSMinX(panel)+LMSpace3, inner=pw-2*LMSpace3, gap=LMSpace1, y=NSMinY(panel)+LMSpace2;
+    [closeTranscript setHidden:hidden || compact];
+    [chapters setHidden:hidden || !some]; [subtitles setHidden:hidden || !some];
+    [phraseIn setHidden:hidden || !some]; [phraseOut setHidden:hidden || !some];
+    [phraseBoth setHidden:hidden || !some]; [listScroll setHidden:hidden || !some];
+    CGFloat right=NSMaxX(panel)-LMSpace3-LMSizeTarget;
+    [closeTranscript setFrame:NSMakeRect(right,y,LMSizeTarget,LMSizeTarget)];
+    if (!compact) right-=LMSizeTarget+gap;
+    [subtitles setFrame:NSMakeRect(right,y,LMSizeTarget,LMSizeTarget)];
+    [chapters setFrame:NSMakeRect(right-LMSizeTarget-gap,y,LMSizeTarget,LMSizeTarget)];
+    [wordsProgress setFrame:NSMakeRect(x+LMSpace1,NSMinY(panel)+LMSizeHeader,inner-2*LMSpace1,LMSizeProgressHeight)];
+    CGFloat first=NSMinY(panel)+LMSizeHeader, last=NSMaxY(panel);
+    if (compact) {
+        CGFloat unit=floor((NSMinX([chapters frame])-x-3*gap)/3);
+        [phraseIn setFrame:NSMakeRect(x,y,unit,LMSizeControl)];
+        [phraseOut setFrame:NSMakeRect(x+unit+gap,y,unit,LMSizeControl)];
+        [phraseBoth setFrame:NSMakeRect(x+2*(unit+gap),y,unit,LMSizeControl)];
+    } else {
+        CGFloat unit=floor((inner-LMSpace2)/2), row=last-LMSpace3-LMSizeControl;
+        if (pw>LMLayoutDetailMin) {
+            unit=floor((inner-2*LMSpace2)/3);
+            [phraseBoth setFrame:NSMakeRect(x+2*(unit+LMSpace2),row,unit,LMSizeControl)];
+        } else {
+            [phraseBoth setFrame:NSMakeRect(x,row,inner,LMSizeControl)];
+            row-=LMSizeControl+LMSpace2;
+        }
+        [phraseIn setFrame:NSMakeRect(x,row,unit,LMSizeControl)];
+        [phraseOut setFrame:NSMakeRect(x+unit+LMSpace2,row,unit,LMSizeControl)];
+        last=row-LMSpace2;
+    }
+    NSRect area=NSMakeRect(NSMinX(panel)+LMStrokeRule,first,pw-LMStrokeRule,MAX(1,last-first));
+    if (!NSEqualRects(area,[listScroll frame])) [listScroll setFrame:area];
+    [list fitWidth:[listScroll contentSize].width];
+}
 - (void)layoutClip {
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]), pad=LMSpace3;
     BOOL narrow=w<LMSizeFileSheet, small=w<LMLayoutDetailMin;
@@ -979,7 +1380,8 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     } else {
         CGFloat sumLeft = narrow ? (pad + LMSizeTouchTarget + 106) : (x + 2*m + gap + 18);
         CGFloat sumW = MAX(120.0, w - pad - sumLeft);
-        [summary setFrame:NSMakeRect(w - pad - sumW, time + LMSpace3, sumW, LMTypeBodyHeight)];
+        CGFloat toggle = narrow ? (w<LMSizeFileSheet-200 ? LMSizeTarget : 116.0) + gap : 0;
+        [summary setFrame:NSMakeRect(w - pad - sumW, time + LMSpace3, sumW - toggle, LMTypeBodyHeight)];
         [summary setAlignment:NSRightTextAlignment];
     }
 
@@ -991,6 +1393,8 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         [reset setFrame:NSMakeRect(pad + unit + gap, bottom, unit, LMSizeControl)];
         [copy setFrame:NSMakeRect(w - pad - saveW - gap - (rem - 2*unit), bottom, rem - 2*unit, LMSizeControl)];
         [save setFrame:NSMakeRect(w - pad - saveW, bottom, saveW, LMSizeControl)];
+        CGFloat toggle = !small && w<LMSizeFileSheet-200 ? LMSizeTarget : 116.0;
+        [transcript setFrame:NSMakeRect(w - pad - toggle, time + 6.0, toggle, LMSizeControl)];
 
         CGFloat sy = bottom - statusBand + 2.0;
         BOOL spin = ![busyLoader isHidden];
@@ -1005,7 +1409,9 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         [copy setFrame:NSMakeRect(w - pad - saveW - gap - copyW, bottom, copyW, LMSizeControl)];
         [save setFrame:NSMakeRect(w - pad - saveW, bottom, saveW, LMSizeControl)];
 
-        CGFloat sx = pad + 2*unit + gap + LMSpace3;
+        [transcript setFrame:NSMakeRect(pad + 2*(unit + gap), bottom, 116.0, LMSizeControl)];
+
+        CGFloat sx = pad + 2*(unit + gap) + 116.0 + LMSpace3;
         CGFloat sw = MAX(80.0, (w - pad - saveW - gap - copyW - LMSpace3) - sx);
         BOOL barVisible = ![progress isHidden];
         BOOL spin = ![busyLoader isHidden];
@@ -1014,6 +1420,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         [status setFrame:NSMakeRect(sx + lead, barVisible ? (bottom - 2.0) : (bottom + 6.0), MAX(1.0, sw - lead), 20.0)];
         [progress setFrame:NSMakeRect(sx, bottom + 20.0, sw, LMSizeProgressHeight)];
     }
+    [self layoutTranscript];
     [self setNeedsDisplay:YES];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
@@ -1025,6 +1432,7 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     LMAppearanceRefresh();
     [self refresh];
     for (NSView *v in [self subviews]) [v setNeedsDisplay:YES];
+    [list setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }
 - (id)control:(Class)cls action:(SEL)action {
@@ -1042,7 +1450,16 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 - (BOOL)validateMenuItem:(id<NSMenuItem>)item {
     SEL action=[item action];
     if (sel_isEqual(action,@selector(cancel:))) return activity && !cancelling;
+    if (sel_isEqual(action,@selector(transcribe:))) {
+        [(NSMenuItem *)item setTitle:transcribing?@"Cancel Transcription":!phrases?@"Transcribe":
+            transcriptOpen?@"Hide Transcript":@"Show Transcript"];
+        return [transcript isEnabled];
+    }
     if (!frames || activity || gesture) return NO;
+    if (sel_isEqual(action,@selector(trimPhraseStart:)) || sel_isEqual(action,@selector(trimPhraseEnd:)) ||
+        sel_isEqual(action,@selector(trimToPhrase:))) return transcriptOpen && [phraseIn isEnabled];
+    if (sel_isEqual(action,@selector(exportSubtitles:))) return [subtitles isEnabled];
+    if (sel_isEqual(action,@selector(copyChapters:))) return [chapters isEnabled];
     if (sel_isEqual(action,@selector(history:))) return [([item tag]?redoStack:undoStack) count]>0;
     if (sel_isEqual(action,@selector(mark:))) return [([item tag]==1?markIn:markOut) isEnabled];
     if (sel_isEqual(action,@selector(copyClip:))) return [copy isEnabled];
@@ -1072,9 +1489,71 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
         }
     }
 }
+// Seconds come from other programs. Ignore anything that is not a position.
+- (BOOL)readStart:(id)start end:(id)end into:(Selection *)range {
+    double from=[start respondsToSelector:@selector(doubleValue)]?[start doubleValue]:0;
+    double to=[end respondsToSelector:@selector(doubleValue)]?[end doubleValue]:0;
+    double length=frames/fps;
+    if (!isfinite(from) || !isfinite(to)) return NO;
+    range->start=bound(floor(MIN(length,MAX(0,from))*fps+.001),0,frames-1);
+    range->end=to>0 ? bound(ceil(MIN(length,to)*fps-.001),0,frames) : frames;
+    if (range->end<=range->start) range->end=frames;
+    return YES;
+}
+
+// Desktop MCP, over the application's D-Bus name.
+- (NSDictionary *)lumenMCPContext {
+    NSString *state=!frames?@"":!audio?@"no audio":transcribing?@"transcribing":phrases?@"ready":@"none";
+    #define N(value) [NSNumber numberWithDouble:round((value)*1000)/1000]
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:YES],@"running",
+        [NSNumber numberWithBool:frames>0],@"ready",
+        path ?: @"",@"path", [path lastPathComponent] ?: @"",@"filename",
+        N(frames/fps),@"duration_seconds", N(position/fps),@"position_seconds",
+        N(edit.start/fps),@"start_seconds", N(edit.end/fps),@"end_seconds",
+        [NSNumber numberWithBool:audio],@"audio", state,@"transcript",
+        [NSNumber numberWithUnsignedInteger:[phrases count]],@"phrases",
+        [NSNumber numberWithBool:activity!=nil],@"busy",nil];
+    #undef N
+}
+- (NSDictionary *)lumenMCPPerform:(NSString *)op arguments:(NSDictionary *)args {
+    #define FAIL(text) [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",text,@"error",nil]
+    // Each window edits one recording. A caller naming another opens its own.
+    id wanted=[args objectForKey:@"path"];
+    if (wanted && (![wanted isKindOfClass:[NSString class]] ||
+            ![[wanted stringByResolvingSymlinksInPath] isEqual:[path stringByResolvingSymlinksInPath]])) {
+        NSMutableDictionary *other=[NSMutableDictionary dictionaryWithDictionary:FAIL(@"Clip has another recording open.")];
+        [other setObject:[NSNumber numberWithBool:YES] forKey:@"other_recording"];
+        return other;
+    }
+    if (!frames) return FAIL(failed?[status stringValue]:@"Clip is still opening the recording. Try again.");
+    if (activity || gesture) return FAIL(@"Clip is busy. Try again when it finishes.");
+    if ([op isEqual:@"seek_seconds"]) {
+        Selection at=edit;
+        if (![[args objectForKey:@"seconds"] isKindOfClass:[NSNumber class]] ||
+            ![self readStart:[args objectForKey:@"seconds"] end:nil into:&at]) return FAIL(@"Give seconds as a number.");
+        [self seek:at.start];
+    } else if ([op isEqual:@"set_trim_seconds"]) {
+        Selection range=edit;
+        if (![self readStart:[args objectForKey:@"start_seconds"] end:[args objectForKey:@"end_seconds"] into:&range])
+            return FAIL(@"Give start_seconds and end_seconds as numbers.");
+        [self setStart:range.start end:range.end show:range.start];
+    } else if ([op isEqual:@"transcribe"]) {
+        if (!audio) return FAIL(@"Recording has no audio track.");
+        if (phrases) [self showTranscript:YES];
+        else if (!transcribing && ![self startTranscription]) return FAIL(@"Clip is busy. Try again when it finishes.");
+    } else if (![op isEqual:@"show"]) return FAIL([@"Unsupported Clip operation: " stringByAppendingString:op ?: @""]);
+    #undef FAIL
+    [[self window] makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    NSMutableDictionary *result=[NSMutableDictionary dictionaryWithDictionary:[self lumenMCPContext]];
+    [result setObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
+    return result;
+}
+
 - (void)open:(NSString *)file {
     [self loadLumenTheme];
-    path=[file copy]; fps=1; displayed=-1; opening=YES;
+    path=[file copy]; fps=1; displayed=followed=-1; opening=YES;
     undoStack=[[NSMutableArray alloc] init]; redoStack=[[NSMutableArray alloc] init];
     NSMenu *menu=LMUtilityMenu(@"Clip",@"Recording",NO);
     NSMenu *editMenu=[[[NSApp mainMenu] itemAtIndex:1] submenu];
@@ -1090,6 +1569,12 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     COMMAND(menu,@"Play or Pause Selection",toggle,@"p",0)
     COMMAND(menu,@"Set Start",mark,@"i",1)
     COMMAND(menu,@"Set Exclusive End After Frame",mark,@"o",2)
+    COMMAND(menu,@"Transcribe",transcribe,@"t",0)
+    COMMAND(menu,@"Set Start at Phrase",trimPhraseStart,@"",0)
+    COMMAND(menu,@"Set End After Phrase",trimPhraseEnd,@"",0)
+    COMMAND(menu,@"Trim to Phrase",trimToPhrase,@"",0)
+    COMMAND(menu,@"Copy Chapters",copyChapters,@"",0)
+    COMMAND(menu,@"Export Subtitles…",exportSubtitles,@"e",0)
     COMMAND(menu,@"Save Copy",save,@"s",0)
     COMMAND(menu,@"Cancel",cancel,@"",0)
     #undef COMMAND
@@ -1104,6 +1589,22 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     copy=[self control:[LMBarButton class] action:@selector(copyClip:)];
     save=[self control:[LMBarButton class] action:@selector(save:)];
     [save setPrimary:YES];
+    transcript=[self control:[LMBarButton class] action:@selector(transcribe:)];
+    phraseIn=[self control:[LMBarButton class] action:@selector(trimPhraseStart:)];
+    phraseOut=[self control:[LMBarButton class] action:@selector(trimPhraseEnd:)];
+    phraseBoth=[self control:[LMBarButton class] action:@selector(trimToPhrase:)];
+    chapters=[self control:[LMBarButton class] action:@selector(copyChapters:)];
+    subtitles=[self control:[LMBarButton class] action:@selector(exportSubtitles:)];
+    closeTranscript=[self control:[LMBarButton class] action:@selector(hideTranscript:)];
+    for (LMBarButton *button in [NSArray arrayWithObjects:transcript,phraseIn,phraseOut,phraseBoth,nil])
+        [button setFont:LMFont(LMTypeLabelSize,NO)];
+    listScroll=[self control:[LMScrollView class] action:NULL];
+    [listScroll setHasVerticalScroller:YES]; [listScroll setAutohidesScrollers:YES];
+    [listScroll setDrawsBackground:NO];
+    list=[[[TranscriptList alloc] initWithFrame:NSMakeRect(0,0,LMLayoutInspector,LMSizeRow)] autorelease];
+    [listScroll setDocumentView:list];
+    wordsProgress=[self control:[LMProgress class] action:NULL];
+    [wordsProgress setActive:NO];
     status=[self control:[LMTransferStatus class] action:NULL];
     progress=[self control:[LMProgress class] action:NULL];
     [progress setWavy:YES];
@@ -1122,7 +1623,8 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
     [self setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
     [LMHeaderClass() attachTo:self title:title];
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMLayoutDetailMin)];
-    NSView *order[]={self,timeline,play,markIn,markOut,undo,reset,copy,save,self};
+    NSView *order[]={self,list,phraseIn,phraseOut,phraseBoth,chapters,subtitles,closeTranscript,
+        timeline,play,markIn,markOut,undo,reset,transcript,copy,save,self};
     for (NSUInteger i=1; i<sizeof(order)/sizeof(*order); i++) [order[i-1] setNextKeyView:order[i]];
     [window restoreUtilityGeometry:nil];
     [self layoutClip]; [self refresh];
@@ -1149,6 +1651,8 @@ static int edge(CGFloat p, CGFloat lo, CGFloat hi, CGFloat tolerance) {
 
 int main(int argc, const char **argv) {
     if (argc<2 || argv[1][0]!='/') return 2;
+    // Desktop MCP finds the app here, whichever program opened it.
+    setenv("LUMEN_APP_ID","org.lumenstep.clip",1);
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     NSMutableDictionary *defs = [NSMutableDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"];
     if (getenv("LUMEN_DESKTOP")) {

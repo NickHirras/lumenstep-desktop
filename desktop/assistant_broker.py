@@ -1997,6 +1997,14 @@ class AssistantBroker:
                 if m['id'] != msg_id:
                     continue
                 outcomes = m.setdefault('outcomes', [])
+                # One Clip chip per recording. It opens the latest cited range.
+                clip = next((x for x in outcomes if x['action'] == 'open_clip' and x['path'] == outcome.get('path')),
+                            None) if outcome['action'] == 'open_clip' else None
+                if clip is not None:
+                    cited = {k: outcome[k] for k in ('start_seconds', 'end_seconds') if k in outcome}
+                    changed = any(clip.get(k) != v for k, v in cited.items())
+                    clip.update(cited)
+                    break
                 if len(outcomes) >= 4:
                     break
                 dedup_key = (
@@ -2128,6 +2136,34 @@ class AssistantBroker:
                 lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Recorder', args=(cli_args or None))
             )
             return {'ok': True, 'action': action, 'recording_id': sel}
+
+        if action == 'open_clip':
+            from lumen_mcp import is_protected_credential_path, open_clip_window
+
+            error = ''
+            if not raw_path or not Path(raw_path).is_file():
+                error = f"File is no longer at {Path(raw_path).name if raw_path else 'that location'}."
+            elif is_protected_credential_path(raw_path, home=self.home_dir):
+                return {'ok': False, 'error': 'Access to credential directories is blocked.'}
+            else:
+                start, end = (
+                    float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < float('inf') else None
+                    for v in (outcome.get('start_seconds'), outcome.get('end_seconds'))
+                )
+                mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+                try:
+                    open_clip_window(Path(raw_path).resolve(), start, end,
+                                     perform=getattr(mcp, '_dbus_app_mcp_perform', None))
+                except (OSError, RuntimeError) as exc:
+                    error = str(exc)
+            if error:
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = error
+                self._broadcast_state()
+                return {'ok': False, 'error': error}
+            return {'ok': True, 'action': action, 'path': raw_path}
 
         if action == 'focus_app':
             app_name = str(outcome.get('app') or '').strip()

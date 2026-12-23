@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Clip's window, transcript and desktop MCP bridge in a private headless session.
+# Uses the installed development image without rebuilding or retagging it.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/clip
+mkdir -p "$out"
+rm -f "$out"/{passed-*,*.log,*.png}
+run=(nice -n 15 podman run --rm --init --network=none
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --security-opt mask=/usr/bin/Xwayland)
+
+test -f build/Lumen.theme/Lumen ||
+    "${run[@]}" --cpus=2 -e HOME=/tmp -v "$PWD:/work" -w /work "$image" make -s build/Lumen.theme/Lumen
+if [[ -z $(find "$out/LumenClip.app/LumenClip" -newer desktop/clip/LumenClip.m 2>/dev/null) ||
+      -n $(find desktop/clip kit -newer "$out/LumenClip.app/LumenClip" -type f ! -name '*test*') ]]; then
+    "${run[@]}" --cpus=2 -e HOME=/tmp -v "$PWD:/work:ro" -v "$out:/out" -w /work "$image" \
+        bash desktop/clip/build /out/LumenClip.app
+fi
+session() {
+    "${run[@]}" --cpus=1 -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e PART="$1" \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$out/LumenClip.app:/opt/LumenClip.app:ro" -v "$out:/out" "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/Videos"
+            export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_SESSION=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/out
+            export NO_AT_BRIDGE=0 LUMEN_CLIP_TEST=1
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"640\"/><action name=\"MoveTo\" x=\"100\" y=\"100\"/></keybind>" /tmp/config/rc.xml
+            LD_LIBRARY_PATH=/opt/lumen timeout 100 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "sh -c \"python3 -Bu /desktop/clip/wayland_test.py $PART >/out/$PART.log 2>&1; /opt/lumen/labwc-native --exit\"" \
+                2>"/out/labwc-$PART.log"' || true
+}
+# Two private sessions share the two-processor allowance.
+session transcript & session states &
+wait
+cat "$out"/{transcript,states}.log
+test -f "$out/passed-transcript" && test -f "$out/passed-states"
