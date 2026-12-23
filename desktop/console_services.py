@@ -4,6 +4,8 @@ Keep graphical dependencies lazy so command discovery also works on a TTY.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -14,10 +16,10 @@ import time
 
 COMMAND_HELP = {
     'status': ('', 'Summarize this desktop session'),
-    'audio': ('[input] [volume N|mute|unmute|use DEVICE]', 'Inspect or adjust sound devices'),
-    'network': ('[open]', 'Check the current connection and active VPNs'),
+    'audio': ('[input] [volume N [@ID]|mute [@ID]|unmute [@ID]|use DEVICE]', 'Inspect or adjust sound devices'),
+    'network': ('[wifi (on|off)|vpn (connect|disconnect) PROFILE|open] [--dry-run]', 'Control Wi-Fi and saved VPNs'),
     'power': ('[profile NAME|brightness N]', 'Check the battery and adjust power controls'),
-    'bluetooth': ('[open]', 'List paired and connected devices'),
+    'bluetooth': ('[connect DEVICE|disconnect DEVICE|open] [--dry-run]', 'Manage paired Bluetooth devices'),
     'displays': ('[open]', 'Show live display modes, placement and scale'),
     'privacy': ('', 'See which apps are using the microphone, camera or screen'),
     'settings': ('[get KEY|set KEY VALUE|open PAGE]', 'Inspect preferences or open System Settings'),
@@ -27,6 +29,81 @@ COMMAND_HELP = {
     'jobs': ('[show ID|cancel ID]', 'Inspect and control Live Activities'),
     'notify': ('TITLE [BODY]', 'Post a silent notification to history'),
 }
+
+DEVICE_CHOICES = {
+    'audio': ('volume', 'mute', 'unmute', 'use', 'input'),
+    'network': ('wifi', 'vpn', 'open'),
+    'bluetooth': ('connect', 'disconnect', 'open'),
+}
+
+
+def device_candidates(words, fetch):
+    cmd, *args = words
+    if not args:
+        return DEVICE_CHOICES[cmd]
+    if cmd == 'audio':
+        if args == ['input']:
+            return DEVICE_CHOICES['audio'][:-1]
+        if args in (['use'], ['input', 'use']):
+            field = 'inputs' if args[0] == 'input' else 'outputs'
+            return {d['target']: ('', _audio_label(d)) for d in fetch(['audio'])[field] if d['available']}
+        if args in (['volume'], ['input', 'volume']):
+            return tuple(str(n) for n in range(0, 101, 10))
+    elif cmd == 'network' and args == ['wifi']:
+        return ('on', 'off')
+    elif cmd == 'network' and args == ['vpn']:
+        return ('connect', 'disconnect')
+    elif words[:2] == ['network', 'vpn'] or cmd == 'bluetooth':
+        if cmd == 'network':
+            args = args[1:]
+        if args and args[0] in ('connect', 'disconnect'):
+            if len(args) == 1:
+                field = 'devices' if cmd == 'bluetooth' else 'vpn_profiles'
+                return {d['target']: ('', d['name']) for d in fetch([cmd])[field] if d['action'] == args[0]}
+            if len(args) == 2:
+                return ('--dry-run',)
+    elif cmd == 'network' and args in (['wifi', 'on'], ['wifi', 'off']):
+        return ('--dry-run',)
+    return ()
+
+
+def device_actions(data):
+    """Generate prompt text from stable tokens. Device names are display text only."""
+    kind = data.get('device_list')
+    if kind == 'audio':
+        for field, cmd in [('outputs', '/audio'), ('inputs', '/audio input')]:
+            for d in data.get(field, ()):
+                if not d['available']:
+                    continue
+                target, label = d['target'], _audio_label(d)
+                if not d['selected']:
+                    yield f'{cmd} use {target}', label
+                    continue
+                toggle = 'unmute' if d['mute'] else 'mute'
+                yield f'{cmd} {toggle} {target}', label
+                for step in (-5, 5):
+                    level = max(0, min(d['max_volume'], d['volume'] + step))
+                    if level != d['volume']:
+                        yield f'{cmd} volume {level} {target}', label
+        yield '/settings open sound', 'Sound settings'
+    elif kind == 'network':
+        if data['wifi_editable']:
+            yield ('/network wifi off' if data['wireless'] else '/network wifi on'), 'Wi-Fi'
+        for d in data['vpn_profiles']:
+            if d['action']:
+                yield f"/network vpn {d['action']} {d['target']}", d['name']
+        yield '/network open', 'Join a network in System Settings'
+    elif kind == 'bluetooth':
+        for d in data['devices']:
+            if d['action']:
+                yield f"/bluetooth {d['action']} {d['target']}", d['name']
+        yield '/bluetooth open', 'Pair a device in System Settings'
+
+
+def device_review(argv):
+    return (len(argv) > 1 and argv[0] in ('network', 'bluetooth') and
+            argv[1] != 'open' and argv[-1] != '--dry-run')
+
 
 # Only these uncomplicated, reversible preferences are available to the console.
 KEYS = {
@@ -113,10 +190,29 @@ def _settings(desktop, args):
     return dict(lines=[f'{key}  {value}'], key=key, value=value)
 
 
-def _devices(group):
+def _token(kind, key):
+    # BlueZ paths contain hardware addresses. Keep them and profile UUIDs off
+    # the wire, including completion, command history and review text.
+    return f'@{kind}-' + hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def _devices(group, kind):
+    from media import max_volume_for_kind
     selected = (group.get('selected') or {}).get('id')
     return [dict(_fields(d, 'id', 'label', 'volume', 'mute'), available=d.get('available', True),
-                 selected=d['id'] == selected) for d in group.get('devices', ())]
+                 selected=d['id'] == selected, target=_token(kind, d['id']), max_volume=max_volume_for_kind(kind))
+            for d in group.get('devices', ())]
+
+
+def _audio_label(device):
+    if not device['available']:
+        return device['label'] + ' · Unavailable'
+    level = device['volume']
+    filled = min(10, (level + 5) // 10)
+    bar = '█' * filled + '░' * (10 - filled)
+    muted = ' · Muted' if device['mute'] else ''
+    selected = ' · Default' if device['selected'] else ''
+    return f"{device['label']} · {bar} {level}%{muted}{selected}"
 
 
 def _audio(settings, args):
@@ -126,20 +222,27 @@ def _audio(settings, args):
         args = args[1:]
     kind = 'source' if is_input else 'sink'
     if args:
-        from media import audio_request
-        if args in (['mute'], ['unmute']):
-            action, value = 'mute', args[0] == 'mute'
-        elif args[0] == 'volume' and len(args) == 2:
-            action, value = 'volume', _number(args[1], 0, 100)
-        elif args[0] == 'use' and len(args) > 1:
-            target = ' '.join(args[1:]).removeprefix('@').casefold()
-            devices = (data.get(kind) or {}).get('devices', ())
-            matches = [d for d in devices if target in (d['id'].casefold(), d['label'].casefold())]
-            if not target or len(matches) != 1:
+        from media import audio_request, max_volume_for_kind
+        devices = _devices(data.get(kind) or {}, kind)
+        if args[0] == 'use' and len(args) > 1:
+            target = ' '.join(args[1:])
+            if target.startswith(('@sink-', '@source-')):
+                matches = [d for d in devices if d['target'] == target]
+            else:
+                name = target.removeprefix('@').casefold()
+                matches = [d for d in devices if name and name in (d['id'].casefold(), d['label'].casefold())]
+            if len(matches) != 1:
                 raise ValueError('Choose one device by its full label or ID from lumen audio.')
             action, value = 'device', matches[0]['id']
         else:
-            _usage('audio')
+            if args[0] in ('mute', 'unmute') and len(args) <= 2:
+                action, value, guard = 'mute', args[0] == 'mute', args[1:]
+            elif args[0] == 'volume' and len(args) in (2, 3):
+                action, value, guard = 'volume', _number(args[1], 0, max_volume_for_kind(kind)), args[2:]
+            else:
+                _usage('audio')
+            if guard and not any(d['selected'] and d['target'] == guard[0] for d in devices):
+                raise ValueError('The default device changed. Choose it again with lumen audio.')
         # The normal Settings path silently ignores stale routes. Validate here
         # too, so the CLI can distinguish a rejected request from a queued one.
         audio_request(data, f'{kind}.{action}', value)
@@ -150,23 +253,39 @@ def _audio(settings, args):
         else:
             settings.set_media_volume(kind, value)
     lines = ['Audio change requested.'] if args else []
-    result = dict(lines=lines, requested=bool(args))
+    result = dict(lines=lines, requested=bool(args), device_list='audio')
     for field, title, key in [('outputs', 'Output', 'sink'), ('inputs', 'Input', 'source')]:
         if is_input and key != 'source':
             continue
         group = data.get(key) or {}
-        devices = result[field] = _devices(group)
+        devices = result[field] = _devices(group, key)
         if not devices:
             lines.append(f'{title}  Unavailable in this session')
         for d in devices:
-            default = ' · Default' if d['selected'] else ''
-            mute = ' · Muted' if d['mute'] else ''
-            level = f"{d['volume']}%{mute}" if d['available'] else 'Unavailable'
-            lines.append(f"{title}  {d['label']} · {level}{default}")
+            lines.append(f"{title}  {_audio_label(d)}  {d['target']}")
         if group.get('error'):
             lines.append(group['error'])
             result[field + '_error'] = group['error']
     return result
+
+
+def _wifi_editable(data):
+    return bool(data.get('manager') and data.get('wifiHardware') and data.get('wifiAllowed')
+                and data.get('wireless') is not None)
+
+
+def _vpn_profiles(data):
+    for profile in data.get('vpns', ()):
+        uuid = profile.get('uuid')
+        if not uuid or not profile.get('name'):
+            continue
+        active = bool(profile.get('active'))
+        busy = bool(profile.get('activating'))
+        action = None
+        if data.get('manager') and not busy:
+            action = 'disconnect' if active else 'connect'
+        yield uuid, dict(target=_token('vpn', uuid), name=profile['name'], active=active,
+                         busy=busy, action=action)
 
 
 def _network(data):
@@ -177,9 +296,111 @@ def _network(data):
     for label, key in [('Interface', 'device'), ('Gateway', 'gateway')]:
         if result[key] and title != result[key]:
             lines.append(f'{label}  {result[key]}')
+    if result['wireless'] is not None:
+        lines.append('Wi-Fi  ' + ('On' if result['wireless'] else 'Off'))
+    profiles = [row for _, row in _vpn_profiles(data)]
+    for row in profiles:
+        detail = 'Changing' if row['busy'] else 'Connected' if row['active'] else 'Disconnected'
+        lines.append(f"VPN  {row['name']} · {detail}  {row['target']}")
     vpns = [v['name'] for v in data.get('vpns', ()) if v.get('active')]
-    lines.extend(f'VPN  {name}' for name in vpns)
-    return dict(result, lines=lines, vpns=vpns)
+    return dict(result, device_list='network', lines=lines, vpns=vpns, vpn_profiles=profiles,
+                wifi_editable=_wifi_editable(data))
+
+
+def _paired_devices(state):
+    # Allowlist BlueZ fields. A snapshot can also hold PINs and pairing codes.
+    from bluetooth import is_mac_alias
+    for device in state.get('myDevices', ()):
+        path = device.get('path')
+        row = _fields(device, 'name', 'connected', 'battery')
+        if not row['name'] or is_mac_alias(row['name']):
+            row['name'] = device.get('categoryLabel') or 'Bluetooth device'
+        else:
+            row['name'] = ' '.join(row['name'].splitlines())
+        busy = bool(device.get('connecting'))
+        action = None
+        if state.get('present') and state.get('powered') and path and not busy:
+            if row['connected']:
+                action = 'disconnect'
+            elif device.get('paired') and not device.get('blocked'):
+                action = 'connect'
+        yield path, dict(row, target=_token('bt', path) if path else None, busy=busy, action=action)
+
+
+def _bluetooth(state):
+    devices = [row for _, row in _paired_devices(state)]
+    status = 'On' if state.get('powered') else 'Off'
+    lines = ['Bluetooth  ' + (status if state.get('present') else 'Unavailable')]
+    for device in devices:
+        detail = 'Changing' if device['busy'] else 'Connected' if device['connected'] else 'Paired'
+        if device['battery'] is not None:
+            detail += f" · {device['battery']}%"
+        target = f"  {device['target']}" if device['target'] else ''
+        lines.append(f"{device['name']}  {detail}{target}")
+    return dict(_fields(state, 'present', 'powered'), device_list='bluetooth', devices=devices, lines=lines)
+
+
+def _connectivity(settings, command, args):
+    preview = args[-1:] == ['--dry-run']
+    revision = None
+    if preview:
+        args = args[:-1]
+    elif len(args) >= 2 and args[-2] == '--revision':
+        revision = args[-1]
+        args = args[:-2]
+
+    if command == 'network' and args in (['wifi', 'on'], ['wifi', 'off']):
+        data = settings.data
+        enabled = args[1] == 'on'
+        if not _wifi_editable(data) or enabled == data['wireless']:
+            raise ValueError('Wi-Fi switching is unavailable or already set. Check lumen network.')
+        confirm = 'Turn Wi-Fi ' + args[1]
+        lines = [confirm]
+        if not enabled:
+            lines.append('This disconnects Wi-Fi and may interrupt active sessions.')
+            if data.get('deviceType') == 'wifi' and data.get('connection'):
+                lines.append('Current network · ' + data['connection'])
+        dispatch = settings.network_controls.set_wifi_powered
+        params = (enabled,)
+    else:
+        bluetooth = command == 'bluetooth'
+        if not bluetooth:
+            if args[:1] != ['vpn']:
+                _usage(command)
+            args = args[1:]
+        if len(args) != 2 or args[0] not in ('connect', 'disconnect'):
+            _usage(command)
+        action, target = args
+        rows = _paired_devices(settings.bluetooth_service.state) if bluetooth else _vpn_profiles(settings.data)
+        if target.startswith('@'):
+            matches = [(key, row) for key, row in rows if row['target'] == target]
+        else:
+            matches = [(key, row) for key, row in rows if row['name'].casefold() == target.casefold()]
+        if len(matches) != 1 or matches[0][1]['action'] != action:
+            raise ValueError(f'Choose one available target for {action} from lumen {command}.')
+        key, row = matches[0]
+        confirm = action.capitalize() + (' Bluetooth device' if bluetooth else ' VPN')
+        lines = [f"{confirm} · {row['name']}  {row['target']}"]
+        if bluetooth:
+            service = settings.bluetooth_service
+            dispatch = service.connect_device if action == 'connect' else service.disconnect_device
+            params = (key,)
+        else:
+            if action == 'disconnect':
+                lines.append('Network traffic may continue outside the VPN.')
+            dispatch = settings.network_controls.toggle_vpn
+            params = (key, action == 'connect')
+
+    # Rebuild from the main-loop snapshot at confirmation. Bind only identity
+    # and effects, so a battery update cannot invalidate an unchanged review.
+    fingerprint = hashlib.sha256(json.dumps([lines, params]).encode()).hexdigest()
+    if revision is not None and revision != fingerprint:
+        raise ValueError('The connection changed. Review the request again.')
+    if preview:
+        return dict(lines=lines, preview=True, confirm=confirm, revision=fingerprint)
+    dispatch(*params)
+    return dict(lines=[lines[0] + ' · Requested', f'Check lumen {command} for the current state.'],
+                requested=True)
 
 
 def _power(settings, args):
@@ -217,19 +438,6 @@ def _power(settings, args):
     if result['brightness'] is not None:
         lines.append(f"Brightness  {result['brightness']}%")
     return dict(result, lines=lines, available=bool(state))
-
-
-def _bluetooth(state):
-    # A BlueZ snapshot may also contain a pending PIN or pairing code.
-    devices = [_fields(d, 'name', 'connected', 'battery') for d in state.get('myDevices', ())]
-    status = 'On' if state.get('powered') else 'Off'
-    lines = ['Bluetooth  ' + (status if state.get('present') else 'Unavailable')]
-    for device in devices:
-        detail = 'Connected' if device['connected'] else 'Paired'
-        if device['battery'] is not None:
-            detail += f" · {device['battery']}%"
-        lines.append(f"{device['name']}  {detail}")
-    return dict(_fields(state, 'present', 'powered'), devices=devices, lines=lines)
 
 
 def _displays(desktop):
@@ -403,6 +611,8 @@ def handle(desktop, argv: list[str]) -> dict:
         return _audio(settings, args)
     if command == 'power':
         return _power(settings, args)
+    if command in ('network', 'bluetooth') and args:
+        return _connectivity(settings, command, args)
     if command == 'network':
         return _network(settings.data)
     if command == 'bluetooth':

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Keyboard-first terminal view. All effects go through the CLI command handlers."""
 import curses
+import select
 import shlex
 import subprocess
 import sys
@@ -8,13 +9,18 @@ import textwrap
 import time
 import unicodedata
 
-from console_cli import HELP, INTERACTIVE, CHOICES, candidates, clean, execute, stream_topic
+from console_cli import (HELP, INTERACTIVE, CHOICES, WORKFLOW_EDITS, candidates, clean,
+                         execute, receive, rpc, stream_topic, subscribe)
+import console_automation as automation
+import console_events
+import console_refs
+import console_services
 import console_workflows as workflows
 from console_chat import Chat
 from console_art import FRAME_MS, WIDE_COLUMNS, PICTURE_WIDTH, Light, Palette, glow
 
 ERRORS = (OSError, RuntimeError, ValueError)
-PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files')
+PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
 
 
 def width(text):
@@ -29,6 +35,19 @@ def clip(text, limit):
         if cells > limit:
             return text[:i]
     return text
+
+
+def wrap(line, cells, preserve=False):
+    # textwrap counts characters. A wide path or name must keep its final
+    # cells, particularly in reviews where the exact argument matters.
+    cells = max(2, cells)
+    for part in textwrap.wrap(clean(line), cells, replace_whitespace=False, drop_whitespace=not preserve) or ['']:
+        while True:
+            visible = clip(part, cells)
+            yield visible
+            if len(visible) == len(part):
+                break
+            part = part[len(visible):]
 
 
 def matches(options, fragment):
@@ -61,6 +80,7 @@ def parse(text):
 
 def actions(data):
     """Offer commands for the exact returned IDs. Completion never submits them."""
+    yield from console_services.device_actions(data)
     for w in data.get('windows', ()):
         target = f"@{w['id']}"
         yield f'/windows focus {target}', w['title']
@@ -73,6 +93,7 @@ def actions(data):
         yield '/workspace switch ' + shlex.quote(desk['name']), f"Desk {desk['number']}"
     for name in data.get('scenes', ()):
         yield '/scene apply ' + shlex.quote(name), 'Review layout'
+        yield '/scene edit ' + shlex.quote(name), 'Edit scene'
     for job in data.get('jobs', ()):
         if job['can_show']:
             yield '/jobs show ' + job['id'], job['label']
@@ -87,6 +108,8 @@ def actions(data):
         yield '/assistant open ' + t['id'], t['title']
     for name in data.get('workflows', ()):
         yield '/run ' + shlex.quote(name), 'Review workflow'
+        for action in ('insert', 'move', 'delete'):
+            yield f'/workflow {action} ' + shlex.quote(name), f'{action.capitalize()} step'
 
 
 class Console:
@@ -94,10 +117,11 @@ class Console:
         self.screen = screen
         self.rows = []
         self.history = []
+        self.options = []
         self.actions = []
         self.record = ''
         self.steps = []
-        self.live = None
+        self.live = self.stream = self.trigger = None
         self.chat = None
         self.pending = None
         self.offset = 0
@@ -141,10 +165,23 @@ class Console:
             return []
         head, _, part = self.line.removeprefix('/').rpartition(' ')
         try:
-            words = shlex.split(head)
-            if head not in self.cache:
-                self.cache[head] = candidates(words, interactive=True)
-            choices = matches(self.cache[head], part)
+            if self.chat or head == 'ask' or head.startswith('ask '):
+                if not part.startswith('@'):
+                    return []
+                kind, sep, query = part.partition(':')
+                if not sep:
+                    return matches(console_refs.KINDS, part)
+                kind += sep
+                if kind not in self.cache:
+                    self.cache[kind] = console_refs.message(kind, rpc)
+                return matches(self.cache[kind], query)
+            reference = part.startswith('@')
+            if reference and not head:
+                return matches(console_refs.SHORTCUTS, part)
+            key = head, reference
+            if key not in self.cache:
+                self.cache[key] = candidates(shlex.split(head), interactive=True, reference=reference)
+            choices = matches(self.cache[key], part.removeprefix('@'))
             if part and any(w == part for w, _ in choices):
                 return []
             return choices
@@ -176,7 +213,8 @@ class Console:
                 attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        if h < 7 or w < 24:
+        self.compact = h < 7 or w < 24
+        if self.compact:
             self.focus.start = None
             put(0, 0, 'Enlarge · Ctrl+D exits')
             screen.refresh()
@@ -192,7 +230,7 @@ class Console:
                 'muted' if self.session == 'Offline' else 'good')
             put(0, w-width(state)-2, state, 'warning' if self.record else 'muted')
         put(1, 1, '─' * (w-3), 'rule')
-        if not self.chat and not self.pending and not self.live:
+        if not reviewing and not self.live:
             self.options = self.actions if self.browsing else self.suggest()
         count = min(6, len(self.options), max(0, h-9))
         top = h-4-count
@@ -223,10 +261,8 @@ class Console:
                 self.picks.setdefault(y, []).append((x, '/' + cmd))
         else:
             lines = []
-            for style, line in (self.chat.rows() if self.chat else self.rows):
-                line = clean(line)
-                for part in textwrap.wrap(line, w-6, replace_whitespace=False) or ['']:
-                    lines.append((style, part))
+            for style, line in (self.chat.rows(motion=self.sweep.enabled) if self.chat else self.rows):
+                lines.extend((style, part) for part in wrap(line, w-6, bool(reviewing)))
             space = top-2
             self.offset = max(0, min(self.offset, len(lines)-space))
             end = len(lines)-self.offset
@@ -245,13 +281,15 @@ class Console:
             hint = ' Tab actions   / commands   ↑ history   PgUp scroll   Ctrl+D exit'
         cursor = 4
         if reviewing:
-            put(top+1, 2, ' y  ' + reviewing[0] + '     Esc  Cancel', 'warning')
+            prompt = self.chat.review_prompt() if self.chat else ' y  ' + reviewing[0] + '     Esc  Cancel'
+            put(top+1, 2, prompt, 'warning')
             cursor = 1
             hint = ' Review the steps above. Press y to confirm.'
         elif self.live:
-            put(top+1, 2, '●  Watching ' + self.live, 'accent')
+            label = f'Armed · {self.plan["name"]} · {self.live}' if self.trigger else 'Watching ' + self.live
+            put(top+1, 2, '●  ' + label, 'accent')
             cursor = 1
-            hint = ' Esc  Stop watching'
+            hint = ' Esc  Disarm workflow' if self.trigger else ' Esc  Stop watching'
         else:
             put(top+1, 1, '❯', 'accent')
             start = 0
@@ -259,7 +297,7 @@ class Console:
             if width(before) > w-7:
                 start = self.pos - len(clip(before[::-1], w-8))
             cursor += width(self.line[start:self.pos])
-            placeholder = 'Message Assistant' if self.chat else 'Type / to explore commands'
+            placeholder = 'Message Assistant · @ to reference' if self.chat else '/ for commands · @ for targets'
             put(top+1, 4, self.line[start:] or placeholder, 'text' if self.line else 'muted')
             if count:
                 first = max(0, self.selected-count+1)
@@ -282,7 +320,7 @@ class Console:
                 if key in HELP or key in INTERACTIVE:
                     usage, desc = (HELP | INTERACTIVE)[key]
                     hint = f' /{key} {usage}   {desc}'
-        if self.chat:
+        if self.chat and not count:
             hint = self.chat.hint()
         put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
@@ -299,6 +337,10 @@ class Console:
         word = self.options[index][0]
         if self.browsing:
             self.set_line(word + ' ')
+        elif self.chat or self.line.removeprefix('/').startswith('ask '):
+            self.set_line(prefix + space + word + ('' if word in console_refs.KINDS else ' '))
+        elif not space and word in console_refs.SHORTCUTS:
+            self.set_line(console_refs.SHORTCUTS[word][0])
         else:
             self.set_line((prefix+space if space else '/') + shlex.quote(word) + ' ')
 
@@ -380,12 +422,14 @@ class Console:
             self.rows.clear()
             self.sweep.trigger()
             return
-        self.append(['', '❯ ' + ('/' + verb if verb in PRIVATE else raw)], 'accent')
+        private = (verb in PRIVATE or (verb == 'scene' and args[:1] == ['edit'] and 'document' in args)
+                   or (verb == 'workflow' and args[:1] == ['insert']))
+        self.append(['', '❯ ' + ('/' + verb if private else raw)], 'accent')
         if verb == 'history':
             query = ' '.join(args).casefold()
             self.append([line for line in self.history if query in line.casefold()] or ['No matching commands.'])
             return
-        if verb not in PRIVATE and (not self.history or self.history[-1] != raw):
+        if not private and (not self.history or self.history[-1] != raw):
             self.history.append(raw)
             del self.history[:-100]
             self.index = len(self.history)
@@ -395,18 +439,30 @@ class Console:
         if verb == 'record':
             self.recording(args)
         elif topic := stream_topic(argv):
-            self.live = topic
-            self.anchor = len(self.rows)
-            self.refresh()
+            self.watch(topic)
+        elif verb == 'trigger' and args[-1:] != ['--dry-run']:
+            if self.record:
+                raise ValueError('Finish recording before arming a trigger.')
+            plan = execute(argv)
+            self.append(plan['lines'])
+            self.pending = ('Arm workflow', lambda: self.watch(plan['topic'], plan))
+        elif console_services.device_review(argv):
+            data = execute([*argv, '--dry-run'])
+            self.append(data['lines'])
+            self.pending = (data['confirm'], lambda: self.perform([*argv, '--revision', data['revision']]))
+        elif verb == 'scene' and args[:1] == ['apply'] and '--revision' in args[2:]:
+            raise ValueError('Use /scene apply NAME to review the current layout.')
         elif verb == 'scene' and len(args) == 2 and args[0] == 'apply':
             data = execute([*argv, '--dry-run'])
             self.append(data['lines'])
             if data['changes']:
                 self.pending = ('Apply scene', lambda: self.perform([*argv, '--revision', data['revision']]))
-        elif verb == 'workflow' and len(args) == 2 and args[0] == 'remove':
+        elif (verb == 'workflow' and args and args[0] in WORKFLOW_EDITS
+              and (len(args) < 3 or args[-1] != '--dry-run')):
             data = execute([*argv, '--dry-run'])
             self.append(data['lines'])
-            self.pending = ('Remove workflow', lambda: self.append(
+            label = 'Remove workflow' if args[0] == 'remove' else 'Save workflow'
+            self.pending = (label, lambda: self.append(
                 execute([*argv, '--revision', data['revision']])['lines']))
         elif (verb == 'scene' and args[:1] == ['remove']) or (verb == 'jobs' and args[:1] == ['cancel']):
             self.pending = ('Remove scene' if verb == 'scene' else 'Cancel job', lambda: self.perform(argv))
@@ -417,11 +473,37 @@ class Console:
         if not self.live:
             self.status()
 
+    def watch(self, topic, plan=None):
+        self.live = topic
+        self.anchor = len(self.rows)
+        self.plan = plan
+        if plan:
+            self.trigger = automation.Trigger(plan)
+        if topic in console_events.TOPICS:
+            self.stream = subscribe(topic)
+        self.refresh()
+
+    def stop(self):
+        if self.stream:
+            self.stream.close()
+        if self.trigger:
+            self.append(['Workflow disarmed'], 'muted')
+        self.live = self.stream = self.trigger = self.plan = None
+
     def refresh(self):
-        data = execute([self.live])
-        self.next_tick = time.monotonic()+1
+        if self.stream:
+            data = receive(self.stream)
+        else:
+            data = execute([self.live])
+            self.next_tick = time.monotonic()+1
+        if self.trigger:
+            if self.trigger.feed(data):
+                result = workflows.apply(self.plan['steps'], execute)
+                self.append([f'✓ Ran {self.plan["name"]}', *result['lines']], 'good')
+            return
         del self.rows[self.anchor:]
         self.append(data['lines'])
+        self.anchor = max(0, len(self.rows) - len(data['lines']))
 
     def mouse(self):
         _, x, y, _, event = curses.getmouse()
@@ -440,6 +522,8 @@ class Console:
                         break
 
     def key(self, key):
+        if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
+            return
         if key == curses.KEY_MOUSE:
             self.mouse()
         elif key == curses.KEY_PPAGE:
@@ -455,7 +539,8 @@ class Console:
                 self.dismissed = True
                 self.browsing = False
                 return
-            self.pending = self.live = None
+            self.pending = None
+            self.stop()
             self.set_line('')
         elif self.pending:
             if key == 'y':
@@ -523,6 +608,20 @@ class Console:
 
     def chat_key(self, key):
         chat = self.chat
+        if chat.control(key):
+            self.offset = 0
+            return
+        if self.options and not chat.review:
+            if key == '\x1b':
+                self.dismissed = True
+                return
+            if key in (curses.KEY_UP, curses.KEY_DOWN):
+                self.selected = (self.selected + (1 if key == curses.KEY_DOWN else -1)) % len(self.options)
+                self.navigated = True
+                return
+            if key == '\t' or self.navigated and key in ('\n', '\r', curses.KEY_ENTER):
+                self.complete(self.selected)
+                return
         if key in ('\x1b', '\x03'):
             self.offset = 0
             if chat.review:
@@ -556,7 +655,7 @@ class Console:
 
     def deadline(self):
         if not self.offset:
-            if self.live:
+            if self.live and not self.stream:
                 return self.next_tick
             if self.chat and not self.chat.review:
                 return self.chat.next_tick
@@ -571,15 +670,23 @@ class Console:
                     delay = max(1, round(1000 * (due - time.monotonic())))
                 if self.sweep.start is not None or self.focus.start is not None:
                     delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
-                self.screen.timeout(delay)
-                try:
-                    key = self.screen.get_wch()
-                except curses.error:
-                    key = None
+                # Keep curses in charge of buffered input, mouse and resize events.
+                # No idle redraws or repeated desktop queries on a quiet stream.
+                self.screen.timeout(100 if self.stream and delay < 0 else delay)
+                while True:
+                    try:
+                        key = self.screen.get_wch()
+                        break
+                    except curses.error:
+                        key = None
+                        if not self.stream or delay >= 0 or select.select([self.stream], [], [], 0)[0]:
+                            break
                 if key == '\x1b' and self.read_paste():
                     continue
                 if key is not None and self.key(key):
                     return 0
+                if self.stream and select.select([self.stream], [], [], 0)[0]:
+                    self.refresh()
                 due = self.deadline()
                 if due is not None and time.monotonic() >= due:
                     if self.chat:
@@ -593,7 +700,7 @@ class Console:
                     self.chat.next_tick = None
                     self.chat.note = str(exc)
                 else:
-                    self.live = None
+                    self.stop()
                     self.append([str(exc)], 'error')
 
     def read_paste(self):
@@ -602,7 +709,10 @@ class Console:
         screen.timeout(35)
         for expected in '[200~':
             try:
-                if screen.get_wch() != expected:
+                char = screen.get_wch()
+                if char != expected:
+                    if char == '\x1b':
+                        curses.unget_wch(char)
                     return False
             except curses.error:
                 return False
@@ -639,7 +749,10 @@ def run(thread=None):
             view = Console(screen)
             if thread is not None:
                 view.chat = Chat(thread)
-            return view.loop()
+            try:
+                return view.loop()
+            finally:
+                view.stop()
         finally:
             paste(False)
     try:

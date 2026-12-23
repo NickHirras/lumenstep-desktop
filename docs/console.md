@@ -6,6 +6,12 @@ In a 256-color terminal the wordmark and prompt light up briefly on launch. The 
 
 From a checkout, run `./lumen console`. Its local tools work on a TTY or in another desktop. Live commands need the corresponding LumenStep shell running on this Wayland display. Try `./lumen desktop` for a disposable preview, open Terminal inside it and run `lumen`.
 
+## Pick a target
+
+At an empty prompt, type **@** to pick a window, app, folder, audio output, paired device or workspace. Tab fills a command and opens the matching list. You can also start with `/windows tile @`, `/open @`, `/audio input use @` or `/files @`. Type part of a label to filter. Tab or click to insert a target, then review the command before pressing Return. Window and device choices use IDs so identical names stay distinct.
+
+The folder picker looks at Home and the current directory, up to 256 entries each. It skips hidden entries and symbolic links. Enter a path directly for other locations. The document picker also checks Documents.
+
 ## Try a scene
 
 Arrange one Editor window and one Terminal window on your desk. Run these commands in Lumen.
@@ -19,7 +25,22 @@ Arrange one Editor window and one Terminal window on your desk. Run these comman
 
 Move a window or change appearance. Use `/scene Writing` to review the changes, then **y** to apply. If a target changes while the review is open, preview again. Use `/undo` to reverse the last scene in this session. Later changes to appearance, quiet mode and window placement are preserved.
 
-Scenes remember the current workspace name, eligible window positions and tiles, appearance mode and untimed Do Not Disturb. In the current session Lumen remembers each window separately, even when two Editor windows have the same title. If you close a window, its replacement stays where you put it. Layouts for apps with multiple windows stay in memory. After a new login or shell restart, only layouts saved for unique app IDs can be restored, with a single matching window open. A compositor reconnect invalidates the previous window bindings, reviews and undo. Scenes store no document names, commands or screenshots and never restart programs. Use `/scene show Writing` to inspect the saved layout and `/scene remove Writing` to forget it. The scene library is in `$XDG_CONFIG_HOME/lumenstep/scenes.json` (normally under `~/.config`).
+Scenes remember the current workspace name, eligible window positions and tiles, appearance mode and untimed Do Not Disturb. In the current session Lumen remembers each window separately, even when two Editor windows have the same title. If you close a window, its replacement stays where you put it. Layouts for apps with multiple windows stay in memory. After a new login or shell restart, only layouts saved for unique app IDs can be restored, with a single matching window open. A compositor reconnect invalidates the previous window bindings, reviews and undo. A new scene saves no document names and launches nothing by default. Use `/scene show Writing` to inspect the saved layout and `/scene remove Writing` to forget it. The scene library is in `$XDG_CONFIG_HOME/lumenstep/scenes.json` (normally under `~/.config`).
+
+### Edit a scene
+
+Type `/scene edit Writing ` with a trailing space to choose a field. Edits change the saved scene. Use `/scene Writing` to review and apply it.
+
+| Edit | Effect on the next restore |
+| --- | --- |
+| `/scene edit Writing workspace Studio` | Switch to Studio and place the layout there |
+| `/scene edit Writing theme auto` | Follow the system appearance. Also accepts `light` and `dark` |
+| `/scene edit Writing quiet keep` | Leave Do Not Disturb alone. Also accepts `on` and `off` |
+| `/scene edit Writing launch on` | Start supported missing built-in apps that had one window when saved |
+| `/scene edit Writing document "Notes for Friday.md"` | Add one explicit file when launching a missing Editor, even if general launch is off |
+| `/scene edit Writing audio current` | Remember available default input and output devices, keeping volume and mute independent |
+
+Use `off` for launch, document or audio to clear that option. The scene file stores the chosen document’s absolute path and saved audio device IDs. Choose a readable, non-executable `.txt` or `.md` file without symlinks. Editor can also recover its own tabs. A replacement window, an ambiguous launch, or an unavailable device can prevent a restore. Read the skipped items in the result. Undo leaves newly opened apps and documents running.
 
 ## Reuse a sequence
 
@@ -34,6 +55,33 @@ Scenes remember the current workspace name, eligible window positions and tiles,
 
 Actions happen as you record them. Look for a recorded step number. Lumen keeps up to 32 successful app launches, named workspace switches, output audio, quiet, theme and settings actions. Recording excludes typing, passwords, prompts, file contents, capture, developer commands and transient window IDs. Use `/record cancel` to discard the recording. Completed actions remain in effect. Review the steps before replaying. A failure stops the sequence and reports how far it got. Workflows are JSON lists of arguments in `$XDG_CONFIG_HOME/lumenstep/workflows/`. Use `/workflow list`, `/workflow show Morning` or `/workflow rename Morning Weekday` to manage recordings. Renaming preserves the steps and refuses to replace an existing name. `/workflow remove Weekday` shows the steps before removing the file. Escape keeps the recording. An edited or replaced recording needs a fresh review. From the shell use `lumen workflow remove Weekday --dry-run` first. Omitting `--dry-run` removes it immediately.
 
+### Change a step
+
+Use `/workflow show Weekday` to see numbered steps. Start at 1. For example, `/workflow insert Weekday 2 theme dark` adds a step before the second action. `/workflow move Weekday 2 1` puts it first, and `/workflow delete Weekday 1` removes that step. Review the resulting sequence and press **y** to save. Editing runs no actions. From a shell add `--dry-run` to preview changes. Without it the edit takes effect immediately.
+
+### Arm a trigger
+
+Record a workflow that turns on quiet mode and have it run whenever you change desktops.
+
+```text
+/record Focus
+/quiet 30m
+/record stop
+/quiet off
+/trigger workspace Focus
+```
+
+Press **y** to arm the displayed steps. The first snapshot sets a baseline. Switch workspaces to run Focus. Escape disarms it. The trigger follows the reviewed steps even if you edit the recording elsewhere. It ends on a failure, session lock, disconnect or exit and never starts at login.
+
+| Topic | When it runs |
+| --- | --- |
+| `workspace` | The active workspace changes |
+| `windows` | A window opens or closes |
+| `jobs` | A Live Activity starts or ends |
+| `notifications` | The count of new groups or groups needing attention increases |
+
+Redacted data resets the baseline. A window or workspace trigger cannot launch apps, and a workspace trigger cannot switch desktops. Six matching changes within ten seconds stop the trigger before the sixth run. In a shell, `lumen trigger workspace Focus` requires a terminal and confirmation. Ctrl+C stops it. Both `--json` and `--dry-run` only show the plan.
+
 ## Use your shell
 
 Drop the slash and prefix the command with `lumen`. Use `lumen help` or `lumen help COMMAND` for syntax. Bash completion is included for systems using bash-completion.
@@ -46,7 +94,7 @@ lumen run Morning --dry-run
 lumen events jobs --json
 ```
 
-The last command prints an initial snapshot and changed snapshots, sampling once per second until Ctrl+C. Short events between samples can be missed. Use `lumen watch TOPIC` or `/watch jobs` to follow activity. A direct CLI invocation of `scene apply` or `run` applies changes without interactive review. Commands return zero on success. Invalid usage, unavailable services and interrupted commands return nonzero. Check the `skipped` list for partial scene results. For audio and power changes a successful request means the service has accepted work. Query again to see the current value.
+The last command prints an initial snapshot and changed snapshots until Ctrl+C. Jobs, windows, workspaces and notifications use desktop subscriptions. Rapid updates may be combined. Other topics sample once per second and may miss short events. Use `lumen watch TOPIC` or `/watch jobs` to follow activity. A direct CLI invocation of `scene apply` or `run` applies changes without interactive review. Commands return zero on success. Invalid usage, unavailable services and interrupted commands return nonzero. Check the `skipped` list for partial scene results. For audio and power changes a successful request means the service has accepted work. Query again to see the current value.
 
 | Task | Examples |
 | --- | --- |
@@ -65,20 +113,30 @@ Piped Editor text must be UTF-8, up to 1 MiB. It remains in a private file under
 
 For a short report to review or share, run `lumen recover report` or `lumen recover report --json`. The report contains fixed labels, flags and counts for the saved layout, shell failures, package state and low disk space. It excludes log text, paths, package names and window identifiers. A missing observation is null in JSON. On the desktop, try `lumen recover report | lumen open --stdin --app Editor`.
 
+## Control devices
+
+List devices with `/audio`, `/bluetooth` or `/network`, then press Tab to browse available actions. Volume bars show the current level. Choose a five-point change, mute or unmute, or switch the default device. For a specific level try `/audio volume 35` or `/audio input volume 80`. Output ranges from 0 to 100 and input from 0 to 150.
+
+Use `/bluetooth connect @` for a paired device, `/network vpn connect @` for a saved VPN or `/network wifi off` for the radio. Use `disconnect` to end a connection. Check the target and any disruption warning before pressing **y**. A changed target requires a fresh review. In the CLI append `--dry-run` to preview these requests. Use `/bluetooth open` to pair devices or `/network open` to join a network and enter credentials in Settings.
+
 ## Chat in Terminal
 
 Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conversation in an isolated scratch folder using your default Assistant provider. Use `/chat` for the active Assistant thread or `/chat ID` for one from `/assistant list`. Type `/chat ` with a trailing space to browse. New terminal conversations leave the focused thread in Assistant alone.
 
 * Type a message and press Return to review the exact text, destination, model, effort, folders and Desktop MCP status. Press **y** to send, or Escape to edit. Text in chat is always a message, including slash commands. The console never sends a prompt from a pipeline, history or workflow.
+* Type **@** in chat or an `/ask` draft, choose a category with Tab, then filter and choose a target. For example, `@window:editor` inserts the app name and window ID. Titles help you choose locally. The provider sees only the reference text you send. Selecting a folder inserts its path without reading files or granting access.
+* Ctrl+G lets you choose a signed-in agent, model and available effort for an idle Safe Mode thread. Use the arrows and Return, then **y** to apply. Changing agents starts a new provider session and keeps local conversation history.
+* Ctrl+P reviews a pending Safe Mode permission request. Use **y** to allow once, **n** to deny or Escape to leave it pending. Open Assistant with Ctrl+O for requests with missing, incomplete, unprintable or lengthy details and for ongoing grants.
+* Ctrl+T expands or collapses summaries of the last three tools per message, up to 480 characters each. Headings, lists, quotes and fenced code receive text styling. Code is never executed by the renderer.
 * Recent replies and tool status appear in place while a turn is running. Page Up pauses following. Return to the bottom to resume. Ctrl+R refreshes an idle conversation. The terminal shows up to 12 recent messages within a size limit. Ctrl+O opens the full thread in Assistant for earlier messages, permissions and access changes.
 * Ctrl+X offers to stop the current turn. Escape cancels a review, clears an unsent line or leaves an empty chat. Leaving keeps any running turn in Live Activities. Use Ctrl+D at an empty prompt to exit Lumen.
 * Terminal replies require Safe Mode. Finish any unsent native draft or attachments in Assistant first. If the thread, provider settings or folder grants change during review, check the updated conversation before sending again. Sent messages belong to the Assistant thread and its provider. Terminal chat keeps no separate message history.
 
 ## Assistant and privacy
 
-`/ask Why might an external display be silent?` opens a new, unsent draft in Assistant. Review the provider, folder grants and prompt there. From a shell, pipe a question to `lumen ask` to keep the text out of command arguments. `/assistant list`, `/assistant read ID` and `/assistant open ID` list threads, show the most recent six messages (up to 2,000 trailing characters each), and resume a thread in the app. Permission decisions and access grants stay in Assistant.
+`/ask Why might an external display be silent?` opens a new, unsent draft in Assistant. Review the provider, folder grants and prompt there. From a shell, pipe a question to `lumen ask` to keep the text out of command arguments. `/assistant list`, `/assistant read ID` and `/assistant open ID` list threads, show the most recent six messages (up to 2,000 trailing characters each), and resume a thread in the app. Manage folder access, thread-wide grants and Full Access in Assistant.
 
-The console uses a private same-user socket scoped to the current display. It does not enable Desktop MCP. Other processes running as your user on that display can also issue commands. Locking blocks live desktop commands. Local diagnostics remain available. The console keeps at most 100 commands in memory and omits prompts, Assistant, notification text, log queries and file paths from recall. `/history TEXT` filters that list. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
+The console uses a private same-user socket scoped to the current display. It does not enable Desktop MCP. Other processes running as your user on that display can also issue commands. Locking blocks live desktop commands. Local diagnostics remain available. The console keeps at most 100 commands in memory and omits prompts, Assistant, notification text, log queries, connection commands, workflow insertions and file paths from recall. `/history TEXT` filters that list. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
 
 ## Developer tools
 
@@ -88,4 +146,4 @@ Run `./lumen console` at the source root, or use `LUMEN_SOURCE=/path/to/trusted/
 * `/dev local-packages` builds timestamped packages. `/dev local-install` prints the proposed upgrade. The separate `/dev upgrade-local` runs `./lumen local-install --apply` after confirmation and leaves APT in control of installation.
 * `lumen dev TASK --json` prints the plan without running it. For unattended builds, use the original `./lumen TASK` entry point.
 
-Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input, multi-window scenes, undo, workflow management, recovery, lock rejection, Editor and shared chat with an offline test agent. Screenshots go to `build/console/`.
+Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. Screenshots go to `build/console/`.

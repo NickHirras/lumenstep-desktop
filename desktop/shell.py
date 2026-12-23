@@ -960,6 +960,8 @@ class Desktop:
             if locked_now and not getattr(self, '_was_locked', False):
                 self.assistant.on_lock()
             self._was_locked = locked_now
+        if self.console:
+            self.console.events.check_access()
         if getattr(self, 'continuity', None):
             self.continuity.check_timers()
         if self.layers:

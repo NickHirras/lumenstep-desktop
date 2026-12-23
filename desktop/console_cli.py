@@ -2,6 +2,7 @@
 """One command vocabulary for the shell, terminal, scripting and completion."""
 import json
 import os
+import shlex
 from pathlib import Path
 import socket
 import subprocess
@@ -10,7 +11,11 @@ import tempfile
 import time
 
 from capture_cli import endpoint, same_user, packet, LIMIT, REPLY_LIMIT
+import console_automation as automation
+import console_events
 import console_local
+import console_refs
+import console_services
 import console_workflows as workflows
 from console_services import COMMAND_HELP, KEYS
 
@@ -22,7 +27,7 @@ HELP = {
     'open': ('APP… | --stdin --app Editor', 'Open apps or send piped text to Editor'),
     'windows': ('[list|focus TARGET|move TARGET DESK|tile TARGET POSITION]', 'Find, move and tile windows'),
     'workspace': ('[list|switch DESK|create [NAME]|rename DESK NAME]', 'Manage desktops by name or number'),
-    'scene': ('[NAME|list|save NAME|show NAME|apply NAME [--dry-run]|remove NAME]', 'Save and restore a desktop layout'),
+    'scene': ('[NAME|list|save NAME|show NAME|edit NAME FIELD VALUE|apply NAME [--dry-run]|remove NAME]', 'Save and restore a desktop layout'),
     'undo': ('', 'Undo the last scene, preserving later changes'),
     'files': ('[PATH]', 'Open a folder or reveal a file in Files'),
     'clipboard': ('', 'Open private Clipboard History'),
@@ -39,7 +44,8 @@ HELP = {
     'logs': ('[list|NAME] [--lines N] [--find TEXT]', 'Inspect the latest session logs'),
     'recover': ('[report]', 'Inspect the session or prepare a shareable report'),
     'dev': ('[list|TASK]', 'Run developer tools from a trusted checkout'),
-    'workflow': ('[list|show NAME|rename NAME NEW|remove NAME [--dry-run]]', 'Manage recorded workflows'),
+    'workflow': ('[list|show NAME|rename NAME NEW|insert NAME INDEX ACTION…|delete NAME INDEX|move NAME FROM TO|remove NAME] [--dry-run]', 'Manage recorded workflows'),
+    'trigger': ('TOPIC NAME [--dry-run]', 'Review and arm a workflow until Esc or Ctrl+C'),
     'run': ('[NAME [--dry-run]]', 'Run a saved workflow'),
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
@@ -50,15 +56,16 @@ INTERACTIVE = {
     'quit': ('', 'Return to your shell'),
 }
 CHOICES = {
-    'workflow': ('list', 'show', 'rename', 'remove'), 'recover': ('report',),
+    'trigger': automation.TOPICS,
+    'workflow': ('list', 'show', 'rename', 'insert', 'delete', 'move', 'remove'), 'recover': ('report',),
     'windows': ('list', 'focus', 'move', 'tile'),
     'workspace': ('list', 'switch', 'create', 'rename'),
-    'scene': ('list', 'save', 'show', 'apply', 'remove'),
+    'scene': ('list', 'save', 'show', 'edit', 'apply', 'remove'),
     'capture': ('screenshot', 'record', 'inspect', 'outputs', 'status', 'stop', 'pick-color'),
     'doctor': console_local.TOPICS, 'explain': console_local.TOPICS, 'dev': tuple(console_local.DEV_TASKS),
-    'settings': ('get', 'set', 'open'), 'audio': ('volume', 'mute', 'unmute', 'use', 'input'),
+    'settings': ('get', 'set', 'open'), **console_services.DEVICE_CHOICES,
     'power': ('profile', 'brightness'),
-    'network': ('open',), 'bluetooth': ('open',), 'displays': ('open',),
+    'displays': ('open',),
     'jobs': ('show', 'cancel'), 'assistant': ('list', 'read', 'open'),
     'theme': ('light', 'dark', 'auto'), 'watch': WATCH, 'events': WATCH,
     'notifications': ('open',), 'help': tuple(HELP), 'logs': ('list',),
@@ -70,48 +77,105 @@ def clean(text):
     return ''.join(ch if ch.isprintable() else ' ' for ch in str(text))
 
 
-def rpc(argv):
+SCENE_FIELDS = {
+    'launch': ('on', 'off'), 'document': ('off',), 'audio': ('current', 'off'),
+    'theme': CHOICES['theme'], 'quiet': ('on', 'off', 'keep'), 'workspace': (),
+}
+WORKFLOW_EDITS = ('insert', 'delete', 'move', 'remove')
+
+
+def connect(argv):
     if os.getenv('LUMEN_MCP_SESSION_TOKEN'):
         raise RuntimeError('Use the authorized Desktop MCP tools in agent sessions.')
     data = json.dumps({'argv': argv}, ensure_ascii=False).encode()
     if len(data) > LIMIT:
         raise ValueError('Command too long.')
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    try:
         peer.settimeout(5)
-        try:
-            peer.connect(str(endpoint('console')))
-            if not same_user(peer):
-                raise ValueError('The desktop belongs to another user.')
-            peer.send(data)
-            reply = packet(peer, REPLY_LIMIT)
-        except (FileNotFoundError, ConnectionRefusedError) as exc:
-            raise RuntimeError('No LumenStep desktop on this display.') from exc
-        except (EOFError, TimeoutError) as exc:
-            raise RuntimeError('No reply. Check the desktop before retrying.') from exc
+        peer.connect(str(endpoint('console')))
+        if not same_user(peer):
+            raise ValueError('The desktop belongs to another user.')
+        peer.send(data)
+        return peer
+    except (FileNotFoundError, ConnectionRefusedError) as exc:
+        peer.close()
+        raise RuntimeError('No LumenStep desktop on this display.') from exc
+    except BaseException:
+        peer.close()
+        raise
+
+
+def receive(peer):
+    try:
+        reply = packet(peer, REPLY_LIMIT)
+    except (EOFError, TimeoutError) as exc:
+        raise RuntimeError('Connection lost. Check the desktop before retrying.') from exc
     if 'error' in reply:
         raise RuntimeError(reply['error'])
     return reply['result']
 
 
-def candidates(words, fetch=rpc, interactive=False):
+def rpc(argv):
+    with connect(argv) as peer:
+        return receive(peer)
+
+
+def subscribe(topic):
+    if topic not in console_events.TOPICS:
+        raise ValueError('Unsupported event topic.')
+    return connect(['_subscribe', topic])
+
+
+def candidates(words, fetch=rpc, interactive=False, reference=False):
     if not words:
         return {**HELP, **INTERACTIVE} if interactive else HELP
     cmd, *args = words
+    if cmd in console_services.DEVICE_CHOICES:
+        return console_services.device_candidates(words, fetch)
+    if cmd == 'trigger' and len(args) == 1 and args[0] in automation.TOPICS:
+        return workflows.names()
+    if cmd == 'files' and not args and reference:
+        return console_refs.paths()
+    if cmd == 'scene' and args[:1] == ['edit']:
+        if len(args) == 2:
+            return tuple(SCENE_FIELDS)
+        if len(args) == 3:
+            if args[2] == 'workspace':
+                return candidates(['workspace', 'switch'], fetch)
+            if args[2] == 'document' and reference:
+                return console_refs.paths(documents=True)
+            return SCENE_FIELDS.get(args[2], ())
     if cmd == 'dev' and not args:
         return {key: ('', label) for key, label in console_local.DEV_TASKS.items()}
     if cmd == 'chat' and not args:
         return {'new': ('', 'New Safe Mode conversation'),
                 **{t['id']: ('', t['title']) for t in fetch(['assistant', 'list'])['threads']}}
-    if cmd == 'workflow' and len(args) == 1 and args[0] in ('show', 'rename', 'remove'):
+    if cmd == 'workflow' and len(args) == 1 and args[0] in CHOICES['workflow'][1:]:
         return workflows.names()
+    if cmd == 'workflow' and len(args) >= 2 and args[0] in ('insert', 'move', 'delete'):
+        if len(args) == 2 or (args[0] == 'move' and len(args) == 3):
+            steps = workflows.load(args[1])
+            rows = {str(i): ('', shlex.join(step)) for i, step in enumerate(steps, 1)}
+            if args[0] == 'insert':
+                rows[str(len(steps)+1)] = ('', 'Append')
+            return rows
+        if args[0] == 'insert':
+            allowed = ('open', 'workspace', 'theme', 'quiet', 'settings', 'audio')
+            if len(args) == 3:
+                return allowed
+            if len(args) == 4 and args[3] in ('workspace', 'settings', 'audio'):
+                return {'workspace': ('switch',), 'settings': ('open', 'set'),
+                        'audio': ('volume', 'mute', 'unmute', 'use')}[args[3]]
+            if args[3] in allowed:
+                return candidates(args[3:], fetch, reference=reference)
     if cmd == 'run' and not args:
         return workflows.names()
     if cmd == 'open':
-        return [row['name'] for row in fetch(['apps'])['apps']]
-    if cmd == 'audio' and args == ['input']:
-        return CHOICES['audio'][:-1]
-    if cmd == 'audio' and args == ['input', 'use']:
-        return {str(d['id']): ('', d['label']) for d in fetch(['audio'])['inputs']}
+        apps = fetch(['apps'])['apps']
+        if reference:
+            return {'@' + row['id']: ('', row['name']) for row in apps}
+        return [row['name'] for row in apps]
     if cmd == 'settings' and args == ['open']:
         return fetch(['settings'])['pages']
     if cmd == 'settings' and len(args) == 2 and args[0] == 'set':
@@ -122,14 +186,12 @@ def candidates(words, fetch=rpc, interactive=False):
     if len(args) == 1:
         if cmd == 'windows' and args[0] in ('tile', 'focus', 'move'):
             return {f"@{w['id']}": ('', w['title'] or w['app_id']) for w in fetch(['windows'])['windows']}
-        if cmd == 'scene' and args[0] in ('apply', 'remove', 'show'):
+        if cmd == 'scene' and args[0] in ('apply', 'remove', 'show', 'edit'):
             return fetch(['scene'])['scenes']
         if cmd == 'settings' and args[0] in ('get', 'set'):
             return KEYS.keys()
         if cmd == 'assistant' and args[0] in ('read', 'open'):
             return {t['id']: ('', t['title']) for t in fetch(['assistant', 'list'])['threads']}
-        if cmd == 'audio' and args[0] == 'use':
-            return {str(o['id']): ('', o['label']) for o in fetch(['audio'])['outputs']}
         if cmd == 'jobs' and args[0] in ('show', 'cancel'):
             return {str(j['id']): ('', j['label']) for j in fetch(['jobs'])['jobs']}
     if ((cmd == 'windows' and len(args) == 2 and args[0] == 'move') or
@@ -151,6 +213,11 @@ def usage(args):
         lines = [f'lumen {cmd} {syntax}'.rstrip(), purpose]
         if cmd in ('doctor', 'explain', 'watch', 'events', 'dev'):
             lines.append(' · '.join(CHOICES[cmd]))
+        if cmd == 'scene':
+            lines.extend(f'edit NAME {field} ' + ('PATH|off' if field == 'document' else '|'.join(values) or 'DESK')
+                         for field, values in SCENE_FIELDS.items())
+        if cmd == 'trigger':
+            lines.extend(f'{topic} · {event}' for topic, event in automation.CONDITIONS.items())
         if cmd == 'windows':
             lines.extend(['Choose a window ID or @app. Use desktop numbers starting at 1.',
                           'Positions · left, right, top, bottom, maximize, restore'])
@@ -200,9 +267,14 @@ def execute(argv, *, interactive=False):
         return execute(['scene', 'apply', args[0]], interactive=interactive)
     if verb == 'chat':
         raise ValueError('Use lumen chat [new|ID] in an interactive terminal.')
+    if verb == 'trigger':
+        return automation.prepare(args[:-1] if args[-1:] == ['--dry-run'] else args)
+    if verb == 'scene' and len(args) == 4 and args[0] == 'edit' and args[2] == 'document' and args[3] != 'off':
+        argv = [*argv[:-1], str(Path(args[3]).expanduser().absolute())]
     if verb == 'workflow':
-        if interactive and args[:1] == ['remove'] and len(args) != 2 and args[2:] != ['--dry-run']:
-            raise ValueError('Use /workflow remove NAME [--dry-run].')
+        if (interactive and args and args[0] in WORKFLOW_EDITS
+                and (len(args) < 3 or args[-1] != '--dry-run')):
+            raise ValueError('Review this workflow change first.')
         return workflows.handle(args)
     if verb == 'run':
         if not args:
@@ -267,9 +339,13 @@ def main(args):
             args = ['help']
         elif args[0] == 'complete':
             prefix = args[-1] if len(args) > 1 else ''
-            values = candidates(args[1:-1])
+            ref = prefix.startswith('@')
+            values = candidates(args[1:-1], reference=ref)
+            query = prefix.removeprefix('@').casefold()
             for word in values:
-                if word.isprintable() and word.casefold().startswith(prefix.casefold()):
+                name = word.removeprefix('@') if ref else word
+                label = values[word][1] if ref and isinstance(values, dict) else ''
+                if word.isprintable() and (name.casefold().startswith(query) or query in label.casefold()):
                     print(word)
             return 0
         elif args[1:] in (['--help'], ['-h']):
@@ -278,6 +354,30 @@ def main(args):
             from console_tui import run
             return run(args[1] if len(args) == 2 else '')
         topic = stream_topic(args)
+        if topic in console_events.TOPICS or args[0] == 'trigger':
+            plan = None
+            if not topic:
+                plan = execute(args)
+                emit(plan, as_json)
+                if args[-1] == '--dry-run' or as_json:
+                    return 0
+                if not sys.stdin.isatty() or not sys.stdout.isatty():
+                    raise ValueError('Arming requires an interactive terminal. Use --dry-run to preview.')
+                if input('Arm until Ctrl+C? [y/N] ').lower() not in ('y', 'yes'):
+                    return 1
+                topic = plan['topic']
+                trigger = automation.Trigger(plan)
+            with subscribe(topic) as peer:
+                data = receive(peer)
+                peer.settimeout(None)
+                if plan:
+                    print('Armed · Ctrl+C to disarm', flush=True)
+                while True:
+                    if not plan:
+                        emit({'topic': topic, **data}, as_json)
+                    elif trigger.feed(data):
+                        emit(workflows.apply(plan['steps'], execute), False)
+                    data = receive(peer)
         if topic:
             last = None
             while True:

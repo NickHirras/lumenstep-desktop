@@ -232,9 +232,13 @@ Find, Replace and Go to Line share one disclosure below the document bars. Use `
 
 ## Terminal command interfaces
 
-Use the terminal’s own font and palette. Keep the prompt, active target and keyboard help visible. Filter commands locally, present live candidates by stable ID and fill the prompt on Tab or click. A completion, paste or incoming update must never run a command or approve a review. Escape backs out. Leave ordinary shell commands available as plain text and structured output without requiring cursor control, color or a mouse.
+Use the terminal’s own font and palette. Keep the prompt, active target and keyboard help visible. Filter commands locally, present live candidates by stable ID and fill the prompt on Tab or click. A completion or paste must never run a command or approve a review. Keep references explicit. In chat insert only visible text, without attaching content or changing permissions. Escape backs out. Leave ordinary shell commands available as plain text and structured output without requiring cursor control, color or a mouse.
 
 Review a saved sequence with its exact steps and effects. Revalidate live targets at confirmation. On failure identify completed steps and stop before subsequent actions. Keep sensitive arguments out of recall and restore the terminal on exit.
+
+Incoming updates may run only the frozen steps of an explicitly armed foreground workflow. Show the condition and steps before arming. Keep the armed state and Escape shortcut visible. A first snapshot, a repeated snapshot and a redacted update do nothing. Disarm on lock, disconnect, failure or exit.
+
+**Acceptance test** — Type @, choose a target with Tab and check that it fills the prompt without dispatch. Cancel a connection review. Arm a workspace workflow, edit its recording elsewhere and switch workspaces. Verify that the original steps run. Press Escape and switch again. Verify that nothing runs.
 
 Keep terminal effects inside fixed character cells. Respect the available palette and `NO_COLOR`. Show the selected row immediately with a visible mark. Stop requesting frames when feedback settles or Reduce Motion is on. Redrawing must leave the cursor, completion targets and live query schedule alone.
 

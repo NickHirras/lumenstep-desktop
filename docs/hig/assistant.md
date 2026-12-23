@@ -16,7 +16,7 @@ LumenStep uses a single bring-your-own-subscription agent model rather than bund
 
 ## Terminal conversations
 
-[Terminal chat](../console.md#chat-in-terminal) shares thread identity, provider and Live Activities with Assistant. Show the destination, model, effort, folder scope, Desktop MCP state and exact message before sending. A new terminal thread starts in Safe Mode with its own scratch folder. Keep Desktop MCP off when disabled. Reserve permission decisions and Full Access for Assistant. Treat message text as data, exclude it from command recall and leave native drafts and attachments intact.
+[Terminal chat](../console.md#chat-in-terminal) shares thread identity, provider and Live Activities with Assistant. Show the destination, model, effort, folder scope, Desktop MCP state and exact message before sending. A new terminal thread starts in Safe Mode with its own scratch folder. Keep Desktop MCP off when disabled. In Safe Mode, offer Allow Once and Deny only after displaying the exact pending request. Bind the decision to the live thread, turn, request and reviewed scope. Escape leaves it pending. Send incomplete requests, thread-wide grants and Full Access changes to Assistant. A text reference never grants folder access. Treat message text as data, exclude it from command recall and leave native drafts and attachments intact.
 
 **Acceptance.** Cancel a send and keep the prompt editable. Change a folder during a second review and verify that confirmation sends nothing. Resume by ID, follow a reply, stop only the reviewed turn and open the thread in Assistant for a permission request. Leaving the conversation keeps a running turn alive.
 

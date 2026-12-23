@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import time
 
@@ -25,6 +26,17 @@ def wait_for(predicate):
     raise AssertionError('Timed out waiting for desktop')
 
 
+def event(proc, topic):
+    assert select.select([proc.stdout], [], [], 6)[0], f'Missing {topic} event'
+    data = json.loads(proc.stdout.readline())
+    assert data.get('topic') == topic, data
+    return data
+
+
+def stream(topic):
+    return subprocess.Popen(['lumen', 'events', topic, '--json'], stdout=subprocess.PIPE, bufsize=0)
+
+
 def main():
     assert os.environ['WLR_BACKENDS'] == 'headless' and Path('/run/.containerenv').exists()
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
@@ -35,7 +47,17 @@ def main():
                 'bluetooth', 'power', 'displays', 'jobs', 'settings', 'notifications'):
         call(arg)
     call('capture', 'status')
-    call('notify', 'Build complete')
+    for topic in ('jobs', 'windows', 'notifications'):
+        with stream(topic) as proc:
+            try:
+                event(proc, topic)
+                if topic == 'notifications':
+                    call('notify', 'Build complete')
+                    call('quiet', 'on')
+                    assert event(proc, topic)['dnd']
+                    call('quiet', 'off')
+            finally:
+                proc.terminate()
     call('quiet', '30m')
     call('quiet', 'off')
     call('theme', 'dark')
@@ -50,12 +72,17 @@ def main():
     call('undo')
     assert call('theme')['value'] == 'light'
     lock = runtime/'locked'
-    lock.touch(exist_ok=False)
-    try:
-        call('windows', ok=False)
-        call('theme', 'dark', ok=False)
-    finally:
-        lock.unlink()
+    with stream('workspace') as proc:
+        assert event(proc, 'workspace')['active'] == 1
+        lock.touch(exist_ok=False)
+        try:
+            call('windows', ok=False)
+            call('theme', 'dark', ok=False)
+            assert proc.wait(timeout=6) == 1
+            assert 'error' in json.loads(proc.stdout.readline())
+        finally:
+            lock.unlink()
+            proc.terminate()
     if os.environ['LUMEN_SHELL_UI'] == 'appkit':
         call('theme', 'dark')
     call('open', 'Terminal')
@@ -70,6 +97,10 @@ def main():
         subprocess.run(command, check=True)
         time.sleep(.45)
 
+    def ctrl(key):
+        subprocess.run(['wtype', '-M', 'ctrl', '-k', key, '-m', 'ctrl'], check=True)
+        time.sleep(.5)
+
     def shot(name):
         subprocess.run(['grim', f'/out/{name}.png'], check=True)
 
@@ -82,6 +113,15 @@ def main():
     type_in('', 'Tab', 'Down')
     shot('actions')
     type_in('', 'Escape')
+    type_in('@')
+    shot('targets')
+    type_in('', 'Tab')
+    shot('references')
+    type_in('', 'Escape', 'Escape')
+    type_in('/scene edit Writing ')
+    shot('edit-scene')
+    type_in('launch on', 'Return')
+    assert call('scene', 'show', 'Writing')['scene']['launch']
     type_in('/scene apply Writing', 'Return')
     shot('review')
     type_in('y')
@@ -92,6 +132,23 @@ def main():
     wait_for(lambda: placement() == 'left')
     type_in('/undo', 'Return')
     wait_for(lambda: placement() == 'floating')
+    type_in('/clear', 'Return')
+    wait_for(lambda: call('bluetooth')['devices'])
+    type_in('/bluetooth', 'Return')
+    type_in('', 'Tab', 'Down')
+    shot('devices')
+    type_in('', 'Escape')
+    type_in('/bluetooth connect "Lumen Keyboard"', 'Return')
+    type_in('y')
+    wait_for(lambda: any(d['connected'] and d['name'] == 'Lumen Keyboard' for d in call('bluetooth')['devices']))
+    type_in('/network', 'Return')
+    type_in('/network vpn connect "Home VPN"', 'Return')
+    shot('network')
+    type_in('', 'Escape')
+    assert 'Home VPN' not in call('network')['vpns']
+    type_in('/network vpn connect "Home VPN"', 'Return')
+    type_in('y')
+    wait_for(lambda: 'Home VPN' in call('network')['vpns'])
     type_in('/record Focus', 'Return')
     type_in('/quiet 30m', 'Return')
     type_in('/record stop', 'Return')
@@ -109,6 +166,38 @@ def main():
     type_in('', 'Escape')
     type_in('/workflow rename Focus Study', 'Return')
     assert call('workflow', 'show', 'Study')['steps'] == [['quiet', '30m']]
+    type_in('/workflow insert Study 2 quiet 1h', 'Return')
+    shot('edit-workflow')
+    type_in('y')
+    assert len(call('workflow', 'show', 'Study')['steps']) == 2
+    type_in('/workflow delete Study 2', 'Return')
+    type_in('y')
+    call('quiet', 'off')
+    type_in('/trigger workspace Study', 'Return')
+    type_in('y')
+    assert not call('quiet')['dnd']
+    with stream('workspace') as proc:
+        try:
+            assert event(proc, 'workspace')['active'] == 1
+            call('workspace', 'create', 'Studio')
+            assert len(event(proc, 'workspace')['workspaces']) == 2
+        finally:
+            proc.terminate()
+    call('workspace', 'switch', '2')
+    wait_for(lambda: call('quiet')['dnd'])
+    call('workspace', 'switch', '1')
+    wait_for(lambda: call('workspace')['active'] == 1)
+    time.sleep(.5)
+    shot('trigger')
+    type_in('', 'Escape')
+    call('quiet', 'off')
+    call('workspace', 'switch', '2')
+    wait_for(lambda: call('workspace')['active'] == 2)
+    call('workspace', 'switch', '1')
+    wait_for(lambda: call('workspace')['active'] == 1)
+    time.sleep(.4)
+    assert not call('quiet')['dnd']
+    call('quiet', '30m')
     type_in('/workflow remove Study', 'Return')
     shot('workflow-remove')
     type_in('', 'Escape')
@@ -121,9 +210,17 @@ def main():
     shot('recovery')
     assert 'report' in call('recover', 'report')
     fixture = runtime / 'lumen-assistant-test.json'
-    fixture.write_text(json.dumps({'reply': 'Save your layout with /scene save Writing. To restore it, use /scene Writing and review the changes. You can reverse that restore with /undo.', 'delay_ms': 95}))
+    fixture.write_text(json.dumps({'reply': '## Save your writing layout\nArrange your windows, then run this in Lumen.\n```text\n/scene save Writing\n```\n- Use /scene Writing to review the changes.\n- Use /undo to reverse the restore.', 'delay_ms': 95}))
     type_in('/chat new', 'Return')
     tid = call('assistant', 'list')['threads'][0]['id']
+    ctrl('g')
+    shot('agents')
+    type_in('', 'Escape')
+    type_in('Describe @')
+    shot('mention')
+    type_in('', 'Tab')
+    shot('mention-windows')
+    ctrl('u')
     type_in('How do I save my writing layout?', 'Return')
     shot('chat-review')
     type_in('', 'Escape')
@@ -136,11 +233,18 @@ def main():
     shot('chat')
     type_in('', 'Escape')
     type_in('/chat ' + tid, 'Return')
-    fixture.write_text(json.dumps({'request_permission': {'title': 'Run the example?', 'detail': 'Test only'}}))
+    fixture.write_text(json.dumps({'request_permission': {'title': 'Count lines in FieldNotes.md?', 'detail': 'wc -l /tmp/FieldNotes.md'}}))
     type_in('Show a sample.', 'Return')
     type_in('y')
     assert call('assistant', 'read', tid)['running']
+    ctrl('p')
     shot('chat-permission')
+    type_in('n')
+    wait_for(lambda: not call('assistant', 'read', tid)['running'])
+    assert 'denied' in call('assistant', 'read', tid)['messages'][-1]['text']
+    type_in('Show a second sample.', 'Return')
+    type_in('y')
+    wait_for(lambda: call('assistant', 'read', tid)['running'])
     subprocess.run(['wtype', '-M', 'ctrl', '-k', 'o', '-m', 'ctrl'], check=True)
     wait_for(lambda: any(w['app_id'] == 'LumenAssistant' and w['focused'] for w in call('windows')['windows']))
     assert call('assistant', 'read', tid)['running']
@@ -150,15 +254,11 @@ def main():
     time.sleep(.3)
     type_in('y')
     wait_for(lambda: not call('assistant', 'read', tid)['running'])
-    assert len(call('assistant', 'read', tid)['messages']) == 4
+    assert len(call('assistant', 'read', tid)['messages']) == 6
     type_in('', 'Escape')
     type_in('/quit', 'Return')
     shot('exit')
     wait_for(lambda: Path('/tmp/console-exited').exists())
-    call('workspace', 'create', 'Studio')
-    wait_for(lambda: len(call('workspace')['workspaces']) == 2)
-    call('workspace', 'switch', '1')
-    wait_for(lambda: call('workspace')['active'] == 1)
     path = Path(call('open', '--stdin', '--app', 'Editor', text='Sample text')['path'])
     assert path.read_text() == 'Sample text' and path.stat().st_mode & 0o777 == 0o600
     wait_for(lambda: any(path.name in w['title'] for w in call('windows')['windows']))

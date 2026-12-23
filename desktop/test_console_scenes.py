@@ -24,6 +24,7 @@ class ScenesTest(unittest.TestCase):
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=root))
         self.path = Path(root) / 'lumenstep/scenes.json'
+        self.document = Path(root) / 'Writing notes.md'
         self.wins = [window()]
         desks = [dict(name=n, number=i+1, index=i, id=i+21, active=i == 0, windows=1)
                  for i, n in enumerate(('Desk 1', 'Work'))]
@@ -37,7 +38,9 @@ class ScenesTest(unittest.TestCase):
         self.sw.send_command.return_value = True
         self.desktop = NS(workspaces=self.ws, switcher=self.sw,
                           capture=NS(locked=lambda: False), file_manager=NS(_session_modal_blocking=lambda: False),
-                          settings=NS(appearance=appearance, channel=None), notifications=notifications,
+                          settings=NS(appearance=appearance, channel=None, data={}), notifications=notifications,
+                          workspace=NS(builtins={'lumeneditor': 'Editor'}, app_ids={'Editor': 'LumenEditor'}),
+                          apps={}, open=Mock(),
                           tile_pairs=NS(_next_restore_label=lambda: 123456))
 
     def command(self, *args):
@@ -249,6 +252,195 @@ class ScenesTest(unittest.TestCase):
         self.ws.last_switch['seq'] = 3  # switched away and back
         self.command('undo')
         self.assertEqual(self.calls(), ['switch_workspace 0'])
+
+    def edit(self, field, value):
+        return self.command('scene', 'edit', 'Demo', field, str(value))
+
+    def test_edit_preserves_session_targets_and_invalidates_review(self):
+        self.wins.append(window(22))
+        self.command('scene', 'save', 'Demo')
+        self.wins[1]['maximized'] = True
+        args = ('scene', 'apply', 'Demo')
+        preview = self.command(*args, '--dry-run')
+        self.edit('theme', 'light')
+        self.edit('quiet', 'keep')
+        self.edit('workspace', '@Work')
+        self.assertTrue(self.desktop.notifications.dnd)
+        self.assertEqual(self.desktop.settings.appearance.state['mode'], 'dark')
+        with self.assertRaisesRegex(ValueError, 'Preview'):
+            self.command(*args, '--revision', preview['revision'])
+        self.assertEqual(self.calls(), [])
+        fresh = self.command(*args, '--dry-run')
+        self.assertIn('@22 Editor → Work · floating', fresh['changes'])
+        self.assertIn('Appearance → light', fresh['changes'])
+        self.assertNotIn('Do Not Disturb', str(fresh))
+        self.document.write_text('Notes')
+        original = self.path.read_bytes()
+        for field, value in [('command', 'ls'), ('theme', 'other'), ('launch', 'yes'),
+                             ('document', self.document), ('audio', 'current'), ('workspace', 'Missing')]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.edit(field, value)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_launch_excludes_replacements_shared_ids_and_unknown_apps(self):
+        self.wins.extend([window(20, 'LumenFiles'), window(21, 'LumenFiles'), window(22, '/tmp/app')])
+        self.command('scene', 'save', 'Demo')
+        self.wins = []
+        self.assertFalse(self.command('scene', 'apply', 'Demo')['changes'])
+        self.edit('launch', 'on')
+        args = ('scene', 'apply', 'Demo')
+        preview = self.command(*args, '--dry-run')
+        self.assertEqual(len(preview['changes']), 1)
+        self.assertIn('Open Editor', preview['changes'][0])
+        self.wins = [window(31)]
+        with self.assertRaisesRegex(ValueError, 'Preview'):
+            self.command(*args, '--revision', preview['revision'])
+        self.assertFalse(self.command(*args)['changes'])
+        self.wins = []
+        self.desktop.apps['Editor'] = Mock(poll=lambda: None)
+        self.assertFalse(self.command(*args)['changes'])
+        self.desktop.apps.clear()
+        self.desktop.open.side_effect = OSError('Unavailable')
+        result = self.command(*args)
+        self.assertIn('Editor · could not start', result['skipped'])
+        self.desktop.open.assert_called_once_with('Editor', restore_env={}, args=None)
+        self.edit('launch', 'off')
+        self.assertFalse(self.command(*args)['changes'])
+
+    def test_document_opt_in_and_revision(self):
+        self.command('scene', 'save', 'Demo')
+        self.document.write_text('private contents')
+        link = self.document.with_name('link.txt')
+        link.symlink_to(self.document)
+        pipe = self.document.with_name('pipe.md')
+        os.mkfifo(pipe)
+        for value in ('https://example.com/a.txt', 'relative.md', link, pipe, '/missing.txt', self.path):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.edit('document', value)
+        self.edit('document', self.document)
+        self.assertNotIn('private contents', self.path.read_text())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        args = ('scene', 'apply', 'Demo')
+        self.assertFalse(self.command(*args)['changes'])  # already open
+        self.wins = []
+        preview = self.command(*args, '--dry-run')
+        self.assertIn(str(self.document), str(preview['changes']))
+        self.desktop.open.assert_not_called()
+        self.document.write_text('updated')
+        with self.assertRaisesRegex(ValueError, 'Preview'):
+            self.command(*args, '--revision', preview['revision'])
+        self.document.unlink()
+        self.assertIn('LumenEditor · document unavailable', self.command(*args)['skipped'])
+        self.desktop.open.assert_not_called()
+        self.edit('document', 'off')
+        self.assertNotIn(str(self.document), self.path.read_text())
+        self.assertFalse(self.command(*args)['changes'])
+
+    def _dispatch_launch(self, opened, settled=None, before_place=None, *, restart=False):
+        self.document.write_text('Notes')
+        self.command('scene', 'save', 'Demo')
+        self.edit('document', self.document)
+        if restart:
+            del self.desktop.console_scene_bindings
+        self.wins = []
+        proc = Mock(pid=133, poll=lambda: None)
+        self.desktop.open.side_effect = lambda name, **kw: self.desktop.apps.update({name: proc})
+        args = ['scene', 'apply', 'Demo']
+        preview = self.command(*args, '--dry-run')
+        done = Mock()
+        with patch.object(scenes.GLib, 'timeout_add') as schedule:
+            scenes.dispatch(self.desktop, [*args, '--revision', preview['revision']], done)
+            self.sw.snapshot_session.call_args.args[0]([])
+            self.desktop.open.assert_called_once_with('Editor', restore_env={}, args=['--', str(self.document)])
+            done.assert_not_called()
+            if before_place:
+                before_place()
+            schedule.call_args.args[1]()
+            self.sw.snapshot_session.call_args.args[0](opened)
+            if settled is not None:
+                schedule.call_args.args[1]()
+                self.sw.snapshot_session.call_args.args[0](settled)
+        done.assert_called_once()
+        result, error = done.call_args.args
+        self.assertIsNone(error)
+        json.dumps(result)
+        return result
+
+    def test_document_launch_places_process_and_rebinds_without_closing_on_undo(self):
+        launched = window(28, pid=133, maximized=True)
+        result = self._dispatch_launch([launched], [window(28, pid=133)])
+        self.assertFalse(result['skipped'])
+        self.assertEqual(self.calls(), ['restore_view 28 42 1200 900 90 90 630 404 0 0'])
+        self.wins = [launched, window(52)]
+        self.assertIn('Left open · LumenEditor', self.command('undo')['lines'])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn('@28 Editor → Desk 1 · floating', self.command('scene', 'apply', 'Demo')['changes'])
+
+    def test_launch_in_later_session_keeps_new_binding_and_skips_shared_ids(self):
+        self.wins.extend([window(21, 'Files'), window(30, 'Files')])
+        self._dispatch_launch([window(28, pid=133)], [window(28, pid=133)], restart=True)
+        self.wins = [window(39, maximized=True)]
+        self.edit('launch', 'off')
+        result = self.command('scene', 'apply', 'Demo')
+        self.assertIn('original session', str(result['skipped']))
+        self.assertIn('original window closed', str(result['skipped']))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_launch_skips_unrelated_process(self):
+        result = self._dispatch_launch([window(28, pid=888)])
+        self.assertIn('ambiguous', str(result['skipped']))
+        self.assertEqual(self.calls(), [])
+
+    def test_launch_abandons_placement_after_navigation(self):
+        result = self._dispatch_launch([window(28, pid=133)], before_place=lambda: self.ws.last_switch.update(seq=2))
+        self.assertIn('changed', str(result['skipped']))
+        self.assertEqual(self.calls(), [])
+
+    def test_audio_capture_and_conditional_undo(self):
+        settings = self.desktop.settings
+        devices = [dict(id=k, label=k.title(), volume=57, mute=True) for k in ('usb', 'internal', 'desk')]
+        output = settings.data['sink'] = dict(selected=devices[0], devices=devices)
+        mic = settings.data['source'] = dict(selected=devices[1], devices=devices)
+        settings.set_media_device = Mock(side_effect=lambda k, v: settings.data[k].update(
+            selected=next(d for d in devices if d['id'] == v)))
+        self.command('scene', 'save', 'Demo')
+        self.assertNotIn('usb', self.path.read_text())
+        scene = self.edit('audio', 'current')['scene']
+        self.assertEqual(scene['audio'], dict(sink='usb', source='internal'))
+        output['selected'], mic['selected'] = devices[1], devices[0]
+        args = ('scene', 'apply', 'Demo')
+        preview = self.command(*args, '--dry-run')
+        self.assertIn('Input → Internal (internal)', preview['changes'])
+        settings.set_media_device.assert_not_called()
+        output['selected'] = devices[2]
+        with self.assertRaisesRegex(ValueError, 'Preview'):
+            self.command(*args, '--revision', preview['revision'])
+        settings.set_media_device.assert_not_called()
+        self.command(*args)
+        self.assertEqual(output['selected'], devices[0])
+        self.assertEqual(mic['selected'], devices[1])
+        mic['selected'] = devices[2]
+        self.assertIn('Kept later change to input', self.command('undo')['skipped'])
+        self.assertEqual(mic['selected'], devices[2])
+        self.assertEqual(output['selected'], devices[2])
+        devices[0]['available'] = False
+        self.assertIn('Output · audio device unavailable', self.command(*args, '--dry-run')['skipped'])
+        self.edit('audio', 'off')
+        self.assertFalse(self.command(*args)['changes'])
+
+    def test_invalid_optional_actions_rejected(self):
+        self.command('scene', 'save', 'Demo')
+        for field, value in [('launch', 1), ('document', 'file:///tmp/a.txt'), ('audio', {'exec': 'x'}),
+                             ('audio', {'sink': 'bad\nname'}), ('audio', ['sink'])]:
+            data = json.loads(self.path.read_text())
+            scene = data['scenes']['Demo']
+            for key in ('launch', 'audio', 'document'):
+                scene.pop(key, None)
+            scene[field] = value
+            self.path.write_text(json.dumps(data))
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Invalid scene'):
+                self.command('scene', 'apply', 'Demo')
+        self.assertEqual(self.calls(), [])
 
     def test_library_rejects_symlinks_and_pipes(self):
         self.path.parent.mkdir()

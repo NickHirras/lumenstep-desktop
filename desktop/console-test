@@ -11,6 +11,13 @@ if [[ ${1:-} == session ]]; then
     cp /desktop/FieldNotes.md /tmp
     wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
     /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    export LUMEN_CONNECTIVITY_TEST=1 LUMEN_BLUEZ_BUS=session
+    (cd /desktop && python3 -B -c 'from test_connectivity_ui import sample_network_fixture
+import json
+print(json.dumps(sample_network_fixture()))') > "$LUMEN_RUN/lumen-network-test.json"
+    PYTHONPATH=/desktop python3 -Bu -c 'from test_connectivity_ui import Gio, GLib, MockBlueZServer
+mock = MockBlueZServer(Gio.bus_get_sync(Gio.BusType.SESSION, None), service_name="org.bluez")
+GLib.MainLoop().run()' >/out/bluez.log 2>&1 &
     python3 -Bu /desktop/shell.py >/out/shell.log 2>&1 &
     python3 -B /desktop/test_console_session.py
     touch /out/passed
@@ -38,7 +45,7 @@ podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
     -v "$PWD/desktop:/desktop:ro" -w /desktop "$image" nice -n 15 bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         /usr/bin/lumen help dev
-        python3 -B -m unittest test_console_cli test_console_chat test_console_services test_console_scenes test_console_local test_console_workflows \
+        python3 -B -m unittest test_console_cli test_console_events test_console_chat test_console_services test_console_scenes test_console_local test_console_workflows \
             test_notification_store test_notifications.Policy test_notifications.FullscreenHazardChimeTests test_capture_cli.Validation
     '
 for ui in gtk appkit; do
@@ -56,7 +63,7 @@ for ui in gtk appkit; do
             mkdir -m700 "$XDG_RUNTIME_DIR"
             python3 /desktop/decorations.py
             cp -r /desktop/config /tmp/config
-            LD_LIBRARY_PATH=/opt/lumen timeout 100 dbus-run-session -- /opt/lumen/labwc-native \
+            LD_LIBRARY_PATH=/opt/lumen timeout 150 dbus-run-session -- /opt/lumen/labwc-native \
                 -C /tmp/config -S "bash /desktop/console-test session" 2>/out/labwc.log
         '
     test -f "$out/passed" || { tail -n 30 "$out/"{shell,labwc}.log; exit 1; }

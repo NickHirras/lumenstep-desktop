@@ -179,7 +179,7 @@ Run `./lumen apps-test` to launch the additional apps with XWayland disabled, ch
 
 ### Lumen console
 
-Type `lumen` in Terminal and press **/** to browse desktop commands. Try `/windows`, `/scene save Writing`, `/watch jobs` or `/doctor audio`. Use `/chat new` for a reviewed conversation with your Assistant provider or `/ask` to prepare an unsent draft. From a shell use `lumen windows --json` or `lumen recover report`. Local diagnostics also work on a TTY. From a checkout use `./lumen console` and `/dev` for developer tools. [Scenes, workflows, scripting and privacy](docs/console.md)
+Type `lumen` in Terminal and press **/** to browse desktop commands. Press **@** to choose a live target. Try `/audio`, `/scene save Writing`, `/watch jobs` or `/record Focus`. Edit saved steps with `/workflow` and arm them with `/trigger`. Use `/chat new` for a reviewed conversation with your Assistant provider or `/ask` to prepare an unsent draft. From a shell use `lumen windows --json` or `lumen recover report`. Local diagnostics also work on a TTY. From a checkout use `./lumen console` and `/dev` for developer tools. [Scenes, workflows, scripting and privacy](docs/console.md)
 
 ### Developer tools
 

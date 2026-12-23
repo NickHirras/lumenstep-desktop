@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Desktop console window commands and named layouts of already-open apps.
+"""Desktop console window commands and named layouts with opt-in restore actions.
 
 Use the compositor's private session snapshot for placement, never the switcher
 thumbnail or a saved window title. Only the live shell holds view identities.
@@ -15,8 +15,13 @@ import stat
 from gi.repository import GLib
 
 from appearance import VALID_MODES
+import console_scene_options as options
 import session_restore as restore
 import tile_pairs as tiles
+
+
+# Give startup views time to settle, within the console request timeout.
+LAUNCH_SETTLE_MS = 1000
 
 
 def _name(raw):
@@ -107,9 +112,11 @@ def _describe(slot):
     return 'floating'
 
 
-def _place(desktop, plan, dest):
+def _place(desktop, plan, dest, labels=None):
     """Send moves and placements on one ordered socket. Free swapped cells first."""
-    commands, labels = [], {}
+    commands = []
+    if labels is None:
+        labels = {}
     if dest != desktop.workspaces.active:
         commands.append(f'switch_workspace {dest}')
     for win, goal in plan:
@@ -239,6 +246,7 @@ def _validate(scene):
             seen.add(slot['app'])
             if not _valid_tile(slot['tile']):
                 raise ValueError
+        options.validate(scene, seen)
     except (TypeError, KeyError, ValueError):
         raise ValueError('Invalid scene data. No changes made.') from None
 
@@ -297,9 +305,11 @@ def _scene(desktop, args, windows):
         return dict(lines=scenes or ['No scenes. Use scene save NAME to save this desk.'], scenes=scenes)
     preview = args[2:] == ['--dry-run']
     revision = args[3] if len(args) == 4 and args[2] == '--revision' else None
-    if len(args) < 2 or args[0] not in ('save', 'apply', 'show', 'remove') or (
-            len(args) != 2 and not (args[0] == 'apply' and (preview or revision is not None))):
-        raise ValueError('Use scene list, save NAME, show NAME, apply NAME [--dry-run] or remove NAME.')
+    if not ((len(args) == 2 and args[0] in ('save', 'show', 'remove'))
+            or (len(args) == 4 and args[0] == 'edit')
+            or (args[0] == 'apply' and (len(args) == 2 or preview or revision is not None))):
+        raise ValueError('Use scene list, save NAME, show NAME, edit NAME FIELD VALUE, '
+                         'apply NAME [--dry-run] or remove NAME.')
     action, name = args[0], _name(args[1])
     if not hasattr(desktop, 'console_scene_bindings'):
         desktop.console_scene_bindings = {}
@@ -333,10 +343,30 @@ def _scene(desktop, args, windows):
             skipped.append('Cannot identify the original windows · save a new scene to include them')
     else:
         targets = [(None, s) for s in scene['windows']]
-        if count := scene.get('session_count'):
-            skipped.append(f'{_count(count, "window")} · only available in the original session')
-    if action == 'show':
+    if action == 'edit':
+        field, value = args[2:]
+        updated = scene.copy()
+        if field == 'workspace':
+            desk = _desk(desktop, value)
+            _one([w for w in desktop.workspaces.workspaces if w['name'] == desk['name']], 'workspace')
+            updated['desk'] = desk['name']
+        else:
+            options.edit(updated, field, value, desktop.settings)
+        _validate(updated)
+        library[name] = updated
+        restore.save(dict(version=1, scenes=library), path)
+        if name in bindings and not skipped:
+            bindings[name] = (_connection(desktop), updated, targets)
+        scene = updated
+    # A later login can bind newly launched views, but cannot recover layouts
+    # that were deliberately kept out of the scene file.
+    if not skipped and len(targets) == len(scene['windows']) and (count := scene.get('session_count')):
+        skipped.append(f'{_count(count, "window")} · only available in the original session')
+    if action in ('show', 'edit'):
         lines = [f'{name} · {scene["desk"]} · {scene["mode"]}']
+        if action == 'edit':
+            lines.insert(0, f'Updated {name} · {field}')
+        lines.extend(options.describe(scene))
         if scene['dnd'] is not None:
             lines.append(f'Do Not Disturb · {"on" if scene["dnd"] else "off"}')
         lines.extend(f'{s["app"]} · {_describe(s)}' for s in scene['windows'])
@@ -368,7 +398,7 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped):
     current = _prefs(desktop)
     prefs = {k: (v, scene[k]) for k, v in current.items()
              if v is not None and scene[k] is not None and v != scene[k]}
-    plan, matched = [], {}
+    plan, matched, launches = [], {}, []
     if current['dnd'] is None:
         skipped.append('Keeping timed Do Not Disturb')
     for wid, slot in targets:
@@ -379,7 +409,15 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped):
             matched[win['id']] = {key: win.get(key) for key in (
                 'app_id', 'workspace', 'placement', 'maximized', 'tile', 'minimized', 'fullscreen')}
         if not matches:
-            skipped.append(f'{label} · original window closed' if wid is not None else f'{app} · not open')
+            try:
+                request = options.plan_launch(desktop, scene, slot, windows)
+            except ValueError as exc:
+                skipped.append(str(exc))
+                continue
+            if request:
+                launches.append(request)
+            else:
+                skipped.append(f'{label} · original window closed' if wid is not None else f'{app} · not open')
             continue
         if len(matches) > 1:
             skipped.append(f'{label} · multiple matching windows')
@@ -399,21 +437,37 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped):
     details = [f'Switch to {desk["name"]}'] if switch else []
     details.extend(f'@{w["id"]} {w["app_id"].removeprefix("Lumen")} → {desk["name"]} · {_describe(s)}'
                    for w, s in plan)
+    routes, route_details = options.plan_routes(desktop.settings, scene.get('audio', {}), skipped)
     # A terminal may hold a preview open while windows close or settings change.
     # Bind the review to the exact participants without retaining window titles.
     epoch = _connection(desktop)
     review = [epoch, name, scene, targets, current, desk['id'], ws.active_id, ws.last_switch['seq'],
-              [w['id'] for w in ws.workspaces], matched, skipped, prefs, details]
+              [w['id'] for w in ws.workspaces], matched, skipped, prefs, details, launches, routes, route_details]
     fingerprint = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
     if revision is not None and revision != fingerprint:
         raise ValueError('Scene or desktop changed. Preview the scene again.')
-    changed = bool(switch or prefs or plan)
+    changed = bool(switch or prefs or plan or routes or launches)
+    started = []
     if not preview and changed:
         before = {w['id']: (ws.workspaces[w['workspace']]['id'], _layout(w), slot) for w, slot in plan}
-        desktop.console_undo = dict(name=name, epoch=epoch, prefs=prefs, before=before, active=ws.active_id,
-                                    desk=desk['id'], switch_seq=ws.last_switch['seq'] + int(switch))
-        _place(desktop, plan, desk['index'])
+        previous = getattr(desktop, 'console_undo', None)
+        desktop.console_undo = dict(name=name, epoch=epoch, prefs=prefs, routes=routes, before=before,
+                                    active=ws.active_id, desk=desk['id'], opened=[],
+                                    switch_seq=ws.last_switch['seq'] + int(switch))
+        labels = {}
+        _place(desktop, plan, desk['index'], labels)
         _preferences(desktop, prefs, skipped)
+        options.apply_routes(desktop.settings, routes, skipped)
+        started = options.launch(desktop, launches, skipped)
+        desktop.console_undo['opened'] = [slot['app'] for _, slot in started]
+        changed = bool(switch or prefs or plan or routes or started)
+        if not changed:
+            desktop.console_undo = previous
+    details.extend(route_details[kind] for kind in routes)
+    for title, slot, document, _ in launches:
+        if preview or any(s == slot for _, s in started):
+            source = f'{title} · {document}' if document else title
+            details.append(f'Open {source} → {desk["name"]} · {_describe(slot)} (stays open on undo)')
     if 'mode' in prefs:
         details.append(f'Appearance → {scene["mode"]}')
     if 'dnd' in prefs:
@@ -425,6 +479,8 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped):
         result['revision'] = fingerprint
     else:
         result['_verify'] = plan
+        if started:
+            result['_opened'] = (desktop.console_undo, started, labels, scene, targets)
     return result
 
 
@@ -459,8 +515,13 @@ def _undo(desktop, windows):
     for cmd in moves:
         _sent(desktop.switcher.send_command(cmd))
     _preferences(desktop, prefs, skipped)
+    options.apply_routes(desktop.settings, saved['routes'], skipped, undo=True)
     desktop.console_undo = None
-    return dict(lines=[f'Undo {saved["name"]} · {_count(len(plan), "window")} · {_count(len(prefs), "setting")}', *skipped],
+    count = len(prefs) + len(saved['routes'])
+    lines = [f'Undo {saved["name"]} · {_count(len(plan), "window")} · {_count(count, "setting")}']
+    if saved['opened']:
+        lines.append('Left open · ' + ', '.join(saved['opened']))
+    return dict(lines=[*lines, *skipped],
                 skipped=skipped, _verify=plan)
 
 
@@ -477,6 +538,38 @@ def handle(desktop, argv, windows=None):
         case ['undo']:
             return _undo(desktop, windows)
     raise ValueError('Use undo without arguments.')
+
+
+def _place_opened(desktop, job, windows, plan, skipped):
+    # A login-style app launch can briefly map a splash or forward to another
+    # process. Only place a unique view owned by the process we just started.
+    saved, started, labels, scene, targets = job
+    ws = desktop.workspaces
+    bindings = desktop.console_scene_bindings
+    binding = bindings.get(saved['name'])
+    if (desktop.console_undo is not saved or saved['epoch'] != _connection(desktop)
+            or (binding is not None and binding[2] is not targets)
+            or desktop.file_manager._session_modal_blocking() or ws.active_id != saved['desk']
+            or ws.last_switch['seq'] != saved['switch_seq'] or _library()[1].get(saved['name']) != scene):
+        skipped.append('Desktop or scene changed · kept new windows in place')
+        return
+    opened = []
+    for proc, slot in started:
+        app = slot['app']
+        matches = [w for w in windows if w['app_id'].casefold() == app.casefold()]
+        if (len(matches) != 1 or proc.poll() is not None or matches[0].get('pid') != proc.pid
+                or matches[0]['app_id'] != app or matches[0]['workspace'] != ws.active
+                or not _eligible(matches[0], windows) or matches[0].get('tile')):
+            skipped.append(f'{app} · new window unavailable or ambiguous')
+            continue
+        opened.append((matches[0], slot))
+    if opened:
+        _place(desktop, opened, ws.active, labels)
+        plan.extend(opened)
+        # Keep using this exact view for subsequent restores in the same session.
+        replacements = {s['app']: w['id'] for w, s in opened}
+        rebound = [(replacements.get(s['app'], wid), s) for wid, s in targets]
+        bindings[saved['name']] = (saved['epoch'], scene, rebound)
 
 
 def dispatch(desktop, argv, done):
@@ -496,7 +589,8 @@ def dispatch(desktop, argv, done):
             done(None, f'Window command failed ({type(exc).__name__}).')
             return
         plan = result.pop('_verify', None)
-        if not plan:
+        job = result.pop('_opened', None)
+        if not plan and not job:
             done(result, None)
             return
 
@@ -516,11 +610,33 @@ def dispatch(desktop, argv, done):
                 result['skipped'].extend(failed)
             done(result, None)
 
-        def settled():
-            switcher.snapshot_session(verify)
-            return False
+        def schedule(delay, callback):
+            def snapshot():
+                switcher.snapshot_session(callback)
+                return False
 
-        GLib.timeout_add(tiles.VERIFY_DELAY_MS, settled)
+            GLib.timeout_add(delay, snapshot)
+
+        def after_launch(updated):
+            if updated is None or desktop.capture.locked():
+                done(None, 'Could not check newly opened windows.')
+                return
+            skipped = []
+            try:
+                _place_opened(desktop, job, updated, plan, skipped)
+            except (ValueError, OSError, RuntimeError) as exc:
+                skipped.append(str(exc))
+            result['lines'].extend(skipped)
+            result['skipped'].extend(skipped)
+            if plan:
+                schedule(tiles.VERIFY_DELAY_MS, verify)
+            else:
+                done(result, None)
+
+        if job:
+            schedule(LAUNCH_SETTLE_MS, after_launch)
+        else:
+            schedule(tiles.VERIFY_DELAY_MS, verify)
 
     if argv[0] == 'workspace' or (argv[0] == 'scene' and argv[1:2] not in (['save'], ['apply'])):
         run([])

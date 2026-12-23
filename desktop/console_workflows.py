@@ -97,15 +97,23 @@ def save(name, steps):
         raise ValueError('Record between 1 and 32 supported desktop actions.')
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _library(writing=True) as directory:
-        temp = '.' + secrets.token_hex(16)
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                json.dump(steps, stream, ensure_ascii=False)
-            _rename(directory, temp, path.name)
-        except BaseException:
-            os.unlink(temp, dir_fd=directory)
-            raise
+        _publish(directory, path.name, steps)
+
+
+def _publish(directory, filename, steps, original=None):
+    temp = '.' + secrets.token_hex(16)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(steps, stream, ensure_ascii=False)
+        if original is None:
+            _rename(directory, temp, filename)
+        else:
+            _check_original(directory, filename, original)
+            os.replace(temp, filename, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        os.unlink(temp, dir_fd=directory)
+        raise
 
 
 def _read(directory, filename):
@@ -140,8 +148,49 @@ def _identity(info):
     return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
 
 
+def _check_original(directory, filename, info):
+    current = os.stat(filename, dir_fd=directory, follow_symlinks=False)
+    if _identity(current) != _identity(info):
+        raise ValueError(_CHANGED)
+
+
+def _index(value, limit):
+    if not re.fullmatch(r'[1-9][0-9]?', value) or int(value) > limit:
+        raise ValueError(f'Choose a step number from 1 to {limit}.')
+    return int(value) - 1
+
+
+def _edit(command, steps):
+    """Edit the in-memory copy. The destination is the final one-based position."""
+    match command:
+        case ['insert', _, index, verb, *args]:
+            if len(steps) >= 32:
+                raise ValueError('A workflow can have up to 32 steps. Delete a step first.')
+            step = [verb, *args]
+            if not recordable(step):
+                raise ValueError('Insert a supported desktop action with its arguments.')
+            steps.insert(_index(index, len(steps) + 1), step)
+            return f'Insert step {index}'
+        case ['delete', _, index]:
+            source = _index(index, len(steps))
+            if len(steps) == 1:
+                raise ValueError('Keep at least one step or use workflow remove NAME.')
+            return f'Delete step {index} · /{shlex.join(steps.pop(source))}'
+        case ['move', _, source, target]:
+            start = _index(source, len(steps))
+            end = _index(target, len(steps))
+            if start == end:
+                raise ValueError('Choose a different destination step.')
+            steps.insert(end, steps.pop(start))
+            return f'Move step {source} to {target}'
+        case _:
+            raise ValueError('Use workflow insert NAME INDEX VERB ARG…, delete NAME INDEX or move NAME FROM TO.')
+
+
 def handle(args):
     """Inspect or change saved workflows without dispatching their actions."""
+    dry_run = False
+    expected = None
     match args:
         case [] | ['list']:
             saved = names()
@@ -151,33 +200,47 @@ def handle(args):
             return dict(name=name, steps=steps, lines=[f'Workflow · {name}', *preview(steps)])
         case ['rename', name, new]:
             target = location(new).name
-        case ['remove', name] | ['remove', name, '--dry-run'] | ['remove', name, '--revision', _]:
-            pass
+        case ['remove' | 'insert' | 'delete' | 'move', name, *rest]:
+            if rest[-1:] == ['--dry-run']:
+                dry_run = True
+                args = args[:-1]
+            elif rest[-2:-1] == ['--revision']:
+                expected = args[-1]
+                args = args[:-2]
+            if '--revision' in args[2:] or '--dry-run' in args[2:] or (args[0] == 'remove' and len(args) != 2):
+                raise ValueError('End the workflow command with --dry-run or --revision REV.')
         case _:
-            raise ValueError('Use workflow list, show NAME, rename NAME NEW or remove NAME [--dry-run].')
+            raise ValueError('Use workflow list, show, rename, insert, delete, move or remove.')
 
     filename = location(name).name
-    dry_run = args[0] == 'remove' and len(args) == 3
     try:
         with _library(writing=not dry_run) as directory:
             steps, raw, info = _read(directory, filename)
-            if dry_run or len(args) == 4:
-                # A replacement with identical steps is still a different workflow.
-                key = json.dumps([name, _identity(info)]).encode()
+            if dry_run or expected is not None:
+                # Bind the exact edit as well as the file. Even an identical
+                # replacement is a different workflow.
+                key = json.dumps([args, _identity(info)]).encode()
                 revision = hashlib.sha256(key + raw).hexdigest()
+                if expected is not None and expected != revision:
+                    raise ValueError(_CHANGED)
+            if args[0] == 'rename':
+                _check_original(directory, filename, info)
+                _rename(directory, filename, target)
+                return dict(name=new, previous_name=name, lines=[f'Renamed {name} to {new}.'])
+            if args[0] == 'remove':
                 if dry_run:
                     return dict(name=name, steps=steps, revision=revision,
                                 lines=[f'Remove saved workflow · {name}', *preview(steps),
                                        'This removes the recording. Completed actions remain in effect.'])
-                if args[3] != revision:
-                    raise ValueError(_CHANGED)
-            if _identity(os.stat(filename, dir_fd=directory, follow_symlinks=False)) != _identity(info):
-                raise ValueError(_CHANGED)
-            if args[0] == 'rename':
-                _rename(directory, filename, target)
-                return dict(name=new, previous_name=name, lines=[f'Renamed {name} to {new}.'])
-            os.unlink(filename, dir_fd=directory)
-            return dict(removed=name, lines=[f'Removed workflow {name}.'])
+                _check_original(directory, filename, info)
+                os.unlink(filename, dir_fd=directory)
+                return dict(removed=name, lines=[f'Removed workflow {name}.'])
+            change = _edit(args, steps)
+            if dry_run:
+                return dict(name=name, steps=steps, revision=revision,
+                            lines=[f'{change} · {name}', 'Resulting workflow', *preview(steps)])
+            _publish(directory, filename, steps, info)
+            return dict(name=name, steps=steps, lines=[f'Updated workflow {name}.', *preview(steps)])
     except FileNotFoundError:
         raise ValueError('Workflow unavailable. Use /workflow list to see saved workflows.') from None
 

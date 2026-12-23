@@ -676,7 +676,7 @@ class AssistantBroker:
             return
         serializable = []
         for t in self.threads[:40]:
-            copy_t = {k: v for k, v in t.items() if k not in ('pending_approval',)}
+            copy_t = {k: v for k, v in t.items() if k != 'pending_approval' and not k.startswith('_')}
             serializable.append(copy_t)
         payload = json.dumps(
             {'active_thread_id': self.active_thread_id, 'threads': serializable},
@@ -725,12 +725,13 @@ class AssistantBroker:
                      location='On this device · test agent' if assistant_drivers.test_mode_enabled() else 'Online',
                      last=messages[-1]['id'] if messages else '')
         context = [scope, spec, thread.get('remote_session_id'), thread.get('cwd'),
-                   thread.get('attached_folders'), status.get('binaryPath')]
+                   thread.get('attached_folders'), status.get('binaryPath'),
+                   thread.get('model'), thread.get('effort')]
         scope['revision'] = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
         return scope
 
-    def console_chat(self, target):
-        """A bounded view of one conversation. Never export thinking, tool arguments or drafts."""
+    def console_chat(self, target, *, details=False):
+        """Only include tool summaries on request. Never export thinking or drafts."""
         with self._lock:
             if target == 'new':
                 thread = self._create_thread_locked(scratch=True)
@@ -747,6 +748,9 @@ class AssistantBroker:
                 row['failed'] = bool(message.get('error'))
                 row['tools'] = [(str(t.get('label', ''))[:80], str(t.get('state', ''))[:24])
                                 for t in message.get('tools', [])[-3:]]
+                if details:
+                    row['details'] = [str(t.get('detail') or '')[:480] for t in message.get('tools', [])[-3:]]
+                row['chars'] = len(str(row['text'] or ''))
                 # Bound by wire size even for JSON-escaped Unicode replies.
                 text = str(row['text'] or '')
                 if len(text) > budget or len(json.dumps(text)) > budget:
@@ -758,10 +762,110 @@ class AssistantBroker:
                     break
             view.update(messages=rows[::-1], older=len(rows) < len(thread['messages']),
                         running=thread['running'], status=str(thread.get('status') or '')[:160],
-                        approval=bool(thread.get('pending_approval')))
+                        approval=(thread.get('pending_approval') or {}).get('id', ''))
         if target == 'new':
             self._broadcast_state()
         return view
+
+    def _console_choices_locked(self, thread):
+        if thread['running'] or thread['mode'] != 'safe':
+            raise ValueError('Choose an agent in an idle Safe Mode conversation.')
+        if thread.get('draft_text') or thread.get('attachments'):
+            raise ValueError('Finish the existing draft or attachments in Assistant first.')
+        choices = []
+        context = [self._console_scope_locked(thread)['revision']]
+        for status in self.providers_snapshot():
+            pid = status['id']
+            spec = self._provider_spec(pid)
+            if status.get('authState') != 'signed_in' or spec.get('id') != pid:
+                continue
+            models = [dict(id=m['id'], label=m.get('label') or m['id'],
+                           efforts=m.get('efforts') or [], default=m.get('defaultEffort') or '')
+                      for m in status.get('models') or []]
+            if models:
+                choices.append(dict(id=pid, name=spec['name'], models=models, default=status.get('defaultModel')))
+                context.append([spec, status.get('binaryPath')])
+        if not choices:
+            raise ValueError('Connect an agent in System Settings → Actions & AI.')
+        revision = hashlib.sha256(json.dumps([context, choices], sort_keys=True).encode()).hexdigest()
+        return dict(agents=choices, revision=revision, threadRevision=context[0])
+
+    def _console_permission_locked(self, thread, approval_id):
+        pending = thread.get('pending_approval') or {}
+        waiter = self._approval_waiters.get(approval_id)
+        handle = self._turn_handles.get(thread['id'])
+        if (not thread['running'] or not handle or handle._cancel_event.is_set()
+                or approval_id != pending.get('id') or not waiter or waiter[0].is_set()
+                or handle is not waiter[1]['turn'] or not thread['messages']
+                or thread['messages'][-1].get('provider') != thread['provider']):
+            raise ValueError('Permission request ended or changed. Refresh the conversation.')
+        scope = self._console_scope_locked(thread)
+        if scope['problem']:
+            raise ValueError('Review this request in Assistant with Ctrl+O.')
+        # Drivers may cap serialized arguments upstream. Never offer to approve a
+        # clipped JSON object or text whose controls would disappear on screen.
+        detail = pending['detail']
+        fields = [pending['title'], pending['tool_name'], detail]
+        if not detail.strip() or any(not value.isprintable() or len(value) > 1024 for value in fields):
+            raise ValueError('Review this request in Assistant with Ctrl+O.')
+        if detail.lstrip().startswith(('{', '[')):
+            try:
+                json.loads(detail)
+            except (ValueError, RecursionError):
+                raise ValueError('Incomplete tool details. Review in Assistant with Ctrl+O.') from None
+        context = [scope['revision'], pending]
+        revision = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+        return dict(request=pending.copy(), revision=revision)
+
+    def console_request(self, args):
+        """Private interactive requests. Review and apply against the same locked state."""
+        if self.lock_path.exists():
+            raise RuntimeError('Session is locked.')
+        if len(args) == 1:
+            return self.console_chat(args[0])
+        if len(args) < 2:
+            raise ValueError('Invalid conversation request.')
+        action, tid, *values = args
+        if action == 'details' and not values:
+            return self.console_chat(tid, details=True)
+        if action == 'send' and len(values) == 2:
+            return self.send_prompt(tid, values[1], console_revision=values[0])
+        if action == 'stop' and len(values) == 1:
+            if not self.stop_turn(tid, expected_message=values[0]):
+                raise ValueError('That turn has already ended.')
+            return dict(ok=True)
+        with self._lock:
+            thread = self._find_thread_locked(tid)
+            if thread is None or thread['id'] != tid:
+                raise ValueError('Conversation closed.')
+            if action == 'permission' and len(values) == 2:
+                if self._console_scope_locked(thread)['revision'] != values[0]:
+                    raise ValueError('Conversation changed. Refresh before reviewing.')
+                return self._console_permission_locked(thread, values[1])
+            if action == 'answer' and len(values) == 3:
+                revision, approval_id, decision = values
+                current = self._console_permission_locked(thread, approval_id)
+                if (current['revision'] != revision or decision not in ('allow_once', 'deny')
+                        or not self.resolve_approval(tid, approval_id, decision)):
+                    raise ValueError('Permission request changed or invalid. No decision sent.')
+                return dict(ok=True)
+            if action == 'choices' and not values:
+                return self._console_choices_locked(thread)
+            if action != 'choose' or len(values) != 4:
+                raise ValueError('Invalid conversation request.')
+            revision, pid, model, effort = values
+            current = self._console_choices_locked(thread)
+            if current['revision'] != revision or not any(
+                    a['id'] == pid and m['id'] == model and effort in (m['efforts'] or [''])
+                    for a in current['agents'] for m in a['models']):
+                raise ValueError('Conversation or available agents changed. Choose again.')
+            if thread['provider'] != pid:
+                thread['remote_session_id'] = ''
+            _, label, _ = self._resolve_model_and_effort_locked(pid, model, effort)
+            thread.update(provider=pid, model=model, model_label=label, effort=effort)
+            self._save_threads_locked()
+        self._broadcast_state()
+        return dict(ok=True)
 
     def send_prompt(self, thread_id: str, prompt_text: str, *, console_revision=None) -> dict:
         if self.lock_path.exists():
@@ -860,7 +964,7 @@ class AssistantBroker:
                     mode_getter=lambda t_id=tid: self._get_thread_mode(t_id),
                     folders_getter=lambda t_id=tid: self._get_thread_allowed_folders(t_id),
                     permission_requester=lambda title, detail='', tool_name='', t_id=tid: self._request_thread_permission(
-                        t_id, title=title, detail=detail, tool_name=tool_name
+                        t_id, title=title, detail=detail, tool_name=tool_name, turn=handle
                     ),
                 )
                 self._mcp_tokens[tid] = mcp_token
@@ -912,19 +1016,23 @@ class AssistantBroker:
                 return roots
         return []
 
-    def _request_thread_permission(self, thread_id: str, title: str, detail: str = '', tool_name: str = '') -> bool:
+    def _request_thread_permission(self, thread_id: str, title: str, detail: str = '',
+                                   tool_name: str = '', *, turn: BaseTurnHandle) -> bool:
         with self._lock:
             t = self._find_thread_locked(thread_id)
-            if t is None:
+            if (t is None or not t.get('running') or turn is not self._turn_handles.get(thread_id)
+                    or turn._cancel_event.is_set()):
                 return False
             if t.get('mode') == 'full_access':
                 return True
             allowed_tools: set[str] = t.setdefault('_thread_allowed_tools', set())
             if tool_name and tool_name in allowed_tools:
                 return True
-            req_id = f'perm-{uuid.uuid4().hex[:8]}'
+            if t.get('pending_approval'):
+                return False
+            req_id = f'perm-{uuid.uuid4().hex}'
             ev = threading.Event()
-            box: dict = {}
+            box = dict(turn=turn, expires=time.monotonic() + 300)
             self._approval_waiters[req_id] = (ev, box)
             t['pending_approval'] = {
                 'id': req_id,
@@ -964,14 +1072,15 @@ class AssistantBroker:
         with self._lock:
             t = self._find_thread_locked(thread_id)
             waiter = self._approval_waiters.get(approval_id)
-            if waiter is None and t is not None and isinstance(t.get('pending_approval'), dict):
-                waiter = self._approval_waiters.get(t['pending_approval'].get('id', ''))
-        if waiter is None:
-            return False
-        ev, box = waiter
-        box['decision'] = decision
-        ev.set()
-        return True
+            if (t is None or (t.get('pending_approval') or {}).get('id') != approval_id
+                    or waiter is None or waiter[0].is_set() or time.monotonic() >= waiter[1]['expires']
+                    or waiter[1]['turn'] is not self._turn_handles.get(t['id'])
+                    or decision not in ('allow_once', 'allow_thread', 'deny')):
+                return False
+            ev, box = waiter
+            box['decision'] = decision
+            ev.set()
+            return True
 
     def stop_turn(self, thread_id: str, *, expected_message=None) -> bool:
         with self._lock:
@@ -986,7 +1095,7 @@ class AssistantBroker:
             pending = t.get('pending_approval')
             if isinstance(pending, dict):
                 waiter = self._approval_waiters.get(pending.get('id', ''))
-                if waiter is not None:
+                if waiter is not None and not waiter[0].is_set():
                     waiter[1]['decision'] = 'deny'
                     waiter[0].set()
         if handle is not None:
@@ -1058,7 +1167,7 @@ class AssistantBroker:
             _maybe_bcast(force=True)
 
         def on_perm(title: str, detail: str, tool_name: str) -> bool:
-            return self._request_thread_permission(thread_id, title=title, detail=detail, tool_name=tool_name)
+            return self._request_thread_permission(thread_id, title, detail, tool_name, turn=handle)
 
         def on_remote_sid(sid: str):
             with self._lock:

@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from console_events import Subscriptions
 from capture_cli import SeatServer, packet, REPLY_LIMIT
 
 
@@ -63,7 +64,12 @@ class ConsoleServer(SeatServer):
     def __init__(self, desktop, programs, glib):
         self.desktop = desktop
         self.programs = programs
+        self.events = Subscriptions(self)
         super().__init__(glib, 'console')
+
+    def _close(self, peer):
+        self.events.remove(peer)
+        super()._close(peer)
 
     def _receive(self, fd, condition, peer):
         def done(result=None, error=None):
@@ -85,7 +91,9 @@ class ConsoleServer(SeatServer):
                 raise ValueError('Invalid command arguments.')
             if self.desktop.capture.locked() or self.desktop.file_manager._session_modal_blocking():
                 raise ValueError('Unlock the desktop or finish the session dialog first.')
-            if argv[0] in ('windows', 'workspace', 'scene', 'undo'):
+            if argv[0] == '_subscribe' and len(argv) == 2:
+                self.events.add(peer, argv[1])
+            elif argv[0] in ('windows', 'workspace', 'scene', 'undo'):
                 import console_scenes
                 self.waiters.add(peer)
                 console_scenes.dispatch(self.desktop, argv, done)
@@ -108,15 +116,7 @@ class ConsoleServer(SeatServer):
         if argv[0] in ('open', 'apps'):
             return applications(d, argv)
         if argv[0] == '_chat':
-            if len(argv) == 2:
-                return d.assistant.console_chat(argv[1])
-            if len(argv) == 5 and argv[1] == 'send':
-                return d.assistant.send_prompt(argv[2], argv[4], console_revision=argv[3])
-            if len(argv) == 4 and argv[1] == 'stop':
-                if not d.assistant.stop_turn(argv[2], expected_message=argv[3]):
-                    raise ValueError('That turn has already ended.')
-                return dict(ok=True)
-            raise ValueError('Invalid conversation request.')
+            return d.assistant.console_request(argv[1:])
         if argv[0] in ('assistant', 'ask'):
             return assistant(d.assistant, argv)
         if argv == ['clipboard']:

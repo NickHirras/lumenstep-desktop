@@ -106,3 +106,202 @@ class ConsoleChatTests(unittest.TestCase):
             command.assert_called_once_with(['status'])
         with self.assertRaises(ValueError):
             execute(['_chat', 'send', self.id, 'invalid', 'secret'])
+
+    def chat(self):
+        from console_chat import Chat
+        self.enterContext(patch('console_chat.rpc', side_effect=lambda argv: self.broker.console_request(argv[1:])))
+        return Chat(self.id)
+
+    def test_picker_uses_exact_catalog_and_preserves_local_history(self):
+        self.thread.update(remote_session_id='old', messages=[dict(id='m', role='user', text='Hi')])
+        chat = self.chat()
+        old = chat.state['provider']
+        chat.control('\x07')
+        chat.control(curses.KEY_DOWN)
+        chat.control('\n')
+        chat.control('\n')
+        chat.control(curses.KEY_UP)
+        chat.control('\n')
+        self.assertIn('Apply', chat.review_prompt())
+        self.assertTrue(any('new provider session' in line for _, line in chat.rows()))
+        who, model, effort = chat.review[1][-3:]
+        self.assertNotEqual(old, who)
+        self.assertEqual(self.thread['provider'], old)
+        self.assertFalse(chat.confirm())
+        self.assertEqual([self.thread[k] for k in ('provider', 'model', 'effort')], [who, model, effort])
+        self.assertEqual(self.thread['remote_session_id'], '')
+        self.assertEqual(self.thread['messages'][0]['text'], 'Hi')
+        self.assertFalse(self.submit.called)
+        chat.control('\x07')
+        chat.control('\n')
+        chat.control('\n')
+        chat.control('\n')
+        with patch.dict(self.broker._provider_status_locked(who), authState='signed_out'):
+            with self.assertRaises(ValueError):
+                chat.confirm()
+        self.assertEqual(self.thread['provider'], who)
+
+    def test_picker_refuses_stale_and_invalid_choices(self):
+        b = self.broker
+        revision = b.console_request(['choices', self.id])['revision']
+        s = b.console_chat(self.id)
+        choose = ['choose', self.id, revision, s['provider'], s['model'], s['effort']]
+        for index in range(3, 6):
+            invalid = choose.copy()
+            invalid[index] = 'missing'
+            with self.assertRaises(ValueError):
+                b.console_request(invalid)
+        for values in [dict(mode='full_access'), dict(running=True), dict(draft_text='Unsent'),
+                       dict(attached_folders=['/other']), dict(remote_session_id='other')]:
+            with patch.dict(self.thread, values), self.assertRaises(ValueError):
+                b.console_request(choose)
+        with patch.dict(b._provider_status_locked(s['provider']), models=[
+                dict(id='custom', label='Custom', efforts=[])]):
+            chat = self.chat()
+            chat.control('\x07')
+            chat.control('\n')
+            chat.control('\n')
+            self.assertEqual(chat.review[1][-1], '')
+            chat.confirm()
+            self.assertEqual(self.thread['model'], 'custom')
+
+    def request_permission(self, detail='ls -la'):
+        import threading
+        b = self.broker
+        if not self.thread['running']:
+            b.console_request(['send', self.id, b.console_chat(self.id)['revision'], 'Hello'])
+        ready = threading.Event()
+        result = []
+        with patch.object(b, '_broadcast_state', side_effect=ready.set):
+            worker = threading.Thread(target=lambda: result.append(
+                b._request_thread_permission(self.id, 'Allow command?', detail, 'Bash',
+                                             turn=b._turn_handles[self.id])), daemon=True)
+            worker.start()
+            self.addCleanup(worker.join, 2)
+            self.addCleanup(b.stop_turn, self.id)
+            self.assertTrue(ready.wait(2))
+        return worker, result
+
+    def test_permission_review_once_and_deny(self):
+        for choice in ('y', 'n'):
+            with self.subTest(choice=choice):
+                worker, result = self.request_permission()
+                chat = self.chat()
+                self.assertNotIn('ls -la', json.dumps(chat.state))
+                self.assertTrue(chat.control('\x10'))
+                self.assertIn('Allow once', chat.review_prompt())
+                self.assertIn(('text', '│ ls -la │'), list(chat.rows()))
+                req = chat.review[1][1:]
+                with self.assertRaises(ValueError):
+                    self.broker.console_request(req[:-1] + ['allow_thread'])
+                self.assertTrue(worker.is_alive())
+                if choice == 'y':
+                    self.assertFalse(chat.confirm())
+                else:
+                    self.assertTrue(chat.control('n'))
+                worker.join(2)
+                self.assertEqual(result, [choice == 'y'])
+                self.assertFalse(self.thread.get('_thread_allowed_tools'))
+                with self.assertRaises(ValueError):
+                    self.broker.console_request(req)
+
+    def test_permission_cannot_fall_back_or_replace_an_answer(self):
+        b = self.broker
+        worker, result = self.request_permission()
+        chat = self.chat()
+        chat.control('\x10')
+        old = chat.state['approval']
+        with patch.dict(b._turn_handles, {self.id: Mock()}):
+            self.assertFalse(b.resolve_approval(self.id, old, 'allow_once'))
+        with patch.dict(b._approval_waiters[old][1], expires=0):
+            self.assertFalse(b.resolve_approval(self.id, old, 'allow_once'))
+        self.assertFalse(b.resolve_approval('other', old, 'allow_once'))
+        self.assertFalse(b.resolve_approval(self.id, 'stale', 'allow_once'))
+        self.assertTrue(b.resolve_approval(self.id, old, 'deny'))
+        self.assertFalse(b.resolve_approval(self.id, old, 'allow_once'))
+        worker.join(2)
+        self.assertEqual(result, [False])
+        worker, result = self.request_permission()
+        self.assertFalse(b.resolve_approval(self.id, old, 'allow_once'))
+        with self.assertRaises(ValueError):
+            chat.confirm()
+        self.assertTrue(worker.is_alive())
+        chat.refresh()
+        chat.control('\x10')
+        req = chat.review[1][1:]
+        for values in [dict(mode='full_access'), dict(running=False), dict(attached_folders=['/other']),
+                       dict(messages=[dict(id='new-turn')])]:
+            with patch.dict(self.thread, values), self.assertRaises(ValueError):
+                b.console_request(req)
+        for detail in ['other', 'ls\u202eexe', '{"incomplete": ', 'x'*1025]:
+            with patch.dict(self.thread['pending_approval'], detail=detail), self.assertRaises(ValueError):
+                b.console_request(req)
+        b.lock_path.touch()
+        with self.assertRaises(RuntimeError):
+            b.console_request(req)
+        self.assertTrue(worker.is_alive())
+        b.stop_turn(self.id)
+        worker.join(2)
+        self.assertEqual(result, [False])
+
+    def test_tools_are_opt_in_and_markdown_is_only_for_agent_text(self):
+        self.thread.update(running=True, messages=[
+            dict(id='m1', role='user', text='# unchanged'),
+            dict(id='m2', role='assistant', text='# Heading\n- item\n> note\n```sh\n/chat\n```',
+                 thinking='private', tools=[dict(label='Read', state='done', detail='report.txt')])])
+        chat = self.chat()
+        rows = list(chat.rows())
+        self.assertIn(('text', '# unchanged'), rows)
+        self.assertIn(('title', 'Heading'), rows)
+        self.assertIn(('text', '  • item'), rows)
+        self.assertIn(('accent', '  │ /chat'), rows)
+        self.assertIn('characters', rows[-1][1])
+        with patch('console_chat.reduced_motion', return_value=False):
+            self.assertIn(list(chat.rows(motion=True))[-1][1][0], '◐◓◑◒')
+        with patch('console_chat.reduced_motion', return_value=True):
+            self.assertEqual(rows, list(chat.rows(motion=True)))
+        self.assertNotIn('report.txt', json.dumps(chat.state))
+        self.assertTrue(chat.control('\x14'))
+        self.assertIn(('muted', '    │ report.txt'), list(chat.rows()))
+        self.assertNotIn('private', json.dumps(chat.state))
+        chat.control('\x14')
+        self.assertNotIn('report.txt', json.dumps(chat.state))
+
+    @patch('console_tui.execute', return_value=dict(lines=['Desk'], dnd=False, personal=True))
+    def test_tui_picker_permission_and_paste_keep_draft(self, command):
+        screen = Mock()
+        screen.getmaxyx.return_value = (20, 65)
+        view = Console(screen)
+        view.chat = self.chat()
+        draft = 'Keep this draft'
+        view.set_line(draft)
+        original = self.thread['provider']
+        for key in ('\x07', 'y', curses.KEY_DOWN, '\n', '\n', '\n'):
+            view.key(key)
+            view.draw()
+        self.assertEqual(self.thread['provider'], original)
+        view.key('y')
+        self.assertNotEqual(self.thread['provider'], original)
+        view.key('\x07')
+        view.key('\x1b')
+        self.assertIsNone(view.chat.review)
+        for decision in ('n', 'y'):
+            worker, result = self.request_permission()
+            view.key('\x12')
+            view.key('\x10')
+            view.draw()
+            self.assertIsNone(view.deadline())
+            self.assertTrue(any('Allow once' in c.args[2] for c in screen.addstr.call_args_list))
+            screen.get_wch.side_effect = iter('[200~yn\r\x1b[201~')
+            self.assertTrue(view.read_paste())
+            view.key('\n')
+            view.key('\x1b')
+            self.assertTrue(worker.is_alive())
+            self.assertIsNotNone(view.deadline())
+            view.key('\x10')
+            view.key(decision)
+            worker.join(2)
+            self.assertEqual(result, [decision == 'y'])
+        self.assertEqual(view.line, draft)
+        self.assertFalse(view.history)
+        command.assert_called_once_with(['status'])

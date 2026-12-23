@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the shell console against isolated settings, services and data."""
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
@@ -13,11 +14,13 @@ gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import GLib
 
 from activities import ActivitiesController
-from console_services import handle
+from bluetooth import ADAPTER_IFACE, DEVICE_IFACE, BluetoothService
+from console_services import device_actions, device_candidates, device_review, handle
 from displays import DisplayOutput, DisplayMode
 from notifications import Store
 from privacy import PrivacyAccess, PrivacyTracker, CAP_MIC
 from settings import Settings
+from status_controls import NETWORK_FIXTURE_NAME, NetworkControls
 
 
 class ConsoleServices(unittest.TestCase):
@@ -101,6 +104,191 @@ class ConsoleServices(unittest.TestCase):
         self.call('audio', 'mute')
         s.set_media_mute.assert_called_once_with('sink', True)
 
+    def candidates(self, *words):
+        return device_candidates(list(words), lambda argv: self.call(*argv))
+
+    def test_audio_actions_bind_the_selected_device(self):
+        s = self.settings
+        s.set_media_device, s.set_media_volume, s.set_media_mute = Mock(), Mock(), Mock()
+        sink = dict(id='dock', label='Speakers', volume=50, mute=False)
+        usb = dict(sink, id='usb')
+        mic = dict(id='mic', label='Headset', volume=145, mute=True)
+        s.data = dict(sink=dict(devices=[sink, usb, dict(sink, id='off', available=False)], selected=sink),
+                      source=dict(devices=[mic], selected=mic))
+        data = self.call('audio')
+        out, other, offline = [d['target'] for d in data['outputs']]
+        source = data['inputs'][0]['target']
+        self.assertIn('█████░░░░░ 50%', data['lines'][0])
+        self.assertEqual(set(self.candidates('audio', 'use')), {out, other})
+        self.assertEqual(set(self.candidates('audio', 'input', 'use')), {source})
+        actions = dict(device_actions(data))
+        self.assertIn(f'/audio volume 55 {out}', actions)
+        self.assertIn(f'/audio use {other}', actions)
+        self.assertIn(f'/audio input unmute {source}', actions)
+        self.assertNotIn(offline, str(actions))
+        self.assertFalse(list(device_actions(dict(outputs=[dict(name='DP-1')]))))
+        self.call('audio', 'input', 'volume', '150', source)
+        s.set_media_volume.assert_called_once_with('source', 150)
+        s.data['sink']['selected'] = usb
+        for args in [('volume', '55', out), ('mute', out), ('use', 'Speakers'), ('input', 'volume', '151')]:
+            with self.assertRaises(ValueError):
+                self.call('audio', *args)
+        s.set_media_mute.assert_not_called()
+        s.set_media_volume.assert_called_once()
+        self.call('audio', 'use', out)
+        s.set_media_device.assert_called_once_with('sink', 'dock')
+
+    @patch.dict(os.environ, LUMEN_BLUEZ_BUS='')
+    def test_bluetooth_review_tracks_the_device_through_changes(self):
+        service = self.settings.bluetooth_service = BluetoothService(enabled=False)
+        service._call_async = Mock()
+        adapter = '/org/bluez/hci0'
+        path = adapter + '/dev_private'
+        props = dict(Alias='Headphones', Paired=True, Connected=False)
+        service._objects = {adapter: {ADAPTER_IFACE: dict(Powered=True)}, path: {DEVICE_IFACE: props},
+                            adapter + '/dev_other': {DEVICE_IFACE: dict(props)},
+                            adapter + '/dev_nearby': {DEVICE_IFACE: dict(Alias='Nearby')}}
+        service._rebuild()
+        data = self.call('bluetooth')
+        self.assertNotIn('Nearby', str(data))
+        self.assertNotIn('private', str(data))
+        targets = self.candidates('bluetooth', 'connect')
+        self.assertEqual(len(targets), 2)
+        with self.assertRaises(ValueError):
+            self.call('bluetooth', 'connect', 'Headphones')
+        target = data['devices'][1]['target']
+        args = ['bluetooth', 'connect', target]
+        self.assertIn('/' + ' '.join(args), dict(device_actions(data)))
+        self.assertTrue(device_review(args))
+        self.assertFalse(device_review([*args, '--dry-run']))
+        review = self.call(*args, '--dry-run')
+        self.assertIn('Headphones', review['lines'][0])
+        self.assertNotIn('private', str(review))
+        for state in (dict(Blocked=True), dict(Paired=False), dict(Alias='New name')):
+            service._objects[path][DEVICE_IFACE] = dict(props, **state)
+            service._rebuild()
+            with self.assertRaises(ValueError):
+                self.call(*args, '--revision', review['revision'])
+        service._call_async.assert_not_called()
+        service._objects[path][DEVICE_IFACE] = props
+        service._rebuild()
+        self.assertTrue(self.call(*args, '--revision', review['revision'])['requested'])
+        self.assertEqual(service._call_async.call_args.args, (path, DEVICE_IFACE, 'Connect'))
+        self.assertNotIn(target, self.candidates('bluetooth', 'connect'))
+        service._call_async.call_args.kwargs['on_done'](True, '')
+        props.update(Connected=True)
+        service._rebuild()
+        self.assertIn(target, self.candidates('bluetooth', 'disconnect'))
+        self.call('bluetooth', 'disconnect', target)
+        self.assertEqual(service._call_async.call_args.args, (path, DEVICE_IFACE, 'Disconnect'))
+
+    def test_network_reviews_recheck_permissions_profile_and_connection(self):
+        s = self.settings
+        s.network_controls = NetworkControls(s)
+        s.refresh_once = Mock()
+        self.enterContext(patch.dict(os.environ, LUMEN_CONNECTIVITY_TEST='1', LUMEN_RUN=self.profile.name))
+        fixture = Path(self.profile.name) / NETWORK_FIXTURE_NAME
+        fixture.write_text(json.dumps(dict(connection='Lab', vpns=[
+            dict(uuid='private', name='Work VPN', active=False),
+            dict(uuid='busy', name='Pending', active=False, activating=True)])))
+        self.assertTrue(s.network_controls._sync_fixture_if_present())
+        data = self.call('network')
+        self.assertNotIn('private', str(data))
+        target, = self.candidates('network', 'vpn', 'connect')
+        self.assertIn('/network vpn connect ' + target, dict(device_actions(data)))
+        self.assertIn('/network wifi off', dict(device_actions(data)))
+        args = ['network', 'vpn', 'connect', 'Work VPN']
+        review = self.call(*args, '--dry-run')
+        s.data['vpns'][0]['uuid'] = 'replacement'
+        with self.assertRaises(ValueError):
+            self.call(*args, '--revision', review['revision'])
+        s.refresh_once.assert_not_called()
+        s.network_controls._sync_fixture_if_present()
+        self.call(*args, '--revision', review['revision'])
+        self.assertEqual(self.call('network')['vpns'], ['Work VPN'])
+        self.assertIn(target, self.candidates('network', 'vpn', 'disconnect'))
+        self.call('network', 'vpn', 'disconnect', target)
+        args = ['network', 'wifi', 'off']
+        review = self.call(*args, '--dry-run')
+        self.assertIn('Lab', str(review['lines']))
+        for state in (dict(wifiAllowed=False), dict(connection='Changed'), dict(manager=False)):
+            s.data.update(state)
+            with self.assertRaises(ValueError):
+                self.call(*args, '--revision', review['revision'])
+            s.network_controls._sync_fixture_if_present()
+        self.assertTrue(self.call('network')['wireless'])
+        self.call(*args, '--revision', review['revision'])
+        self.assertFalse(self.call('network')['wireless'])
+        self.assertEqual(s.refresh_once.call_count, 3)
+
+    @patch.dict(os.environ, NO_COLOR='1')
+    def test_tui_pick_review_cancel_and_refresh(self):
+        import curses
+        import console_cli
+        import console_tui
+
+        s = self.settings
+        s.data = dict(manager=True, wireless=True, wifiAllowed=True, wifiHardware=True,
+                      connection='Lab', deviceType='wifi', vpns=[dict(uuid='id', name='Work VPN')])
+        s.network_controls = Mock()
+
+        def rpc(argv):
+            if argv == ['status']:
+                return dict(lines=['Desk 1'], personal=False, dnd=False)
+            return self.call(*argv)
+
+        self.enterContext(patch.object(console_cli, 'rpc', rpc))
+        self.enterContext(patch.object(console_tui, 'candidates',
+                                     lambda words, **opts: console_cli.candidates(words, rpc, **opts)))
+        screen = Mock()
+        screen.getmaxyx.return_value = (20, 65)
+        view = console_tui.Console(screen)
+        view.set_line('/network')
+        view.submit()
+        view.draw()
+        view.key('\t')
+        view.draw()
+        view.key(curses.KEY_DOWN)
+        view.key('\t')
+        self.assertTrue(view.line.startswith('/network vpn connect @vpn-'))
+        self.assertFalse(s.network_controls.mock_calls)
+        view.draw()
+        view.key('\n')
+        self.assertEqual(view.pending[0], 'Connect VPN')
+        view.draw()
+        view.key('\n')
+        view.key('\x1b')
+        self.assertIsNone(view.pending)
+        self.assertFalse(s.network_controls.mock_calls)
+        view.set_line('/network vpn connect @work')
+        view.draw()
+        self.assertEqual(view.options[0][1], 'Work VPN')
+        event = (0, 5, min(view.picks), 0, curses.BUTTON1_CLICKED)
+        with patch('console_tui.curses.getmouse', return_value=event):
+            view.mouse()
+        self.assertFalse(s.network_controls.mock_calls)
+        view.draw()
+        view.key('\n')
+        view.key('y')
+        s.network_controls.toggle_vpn.assert_called_once_with('id', True)
+        view.set_line('/network wifi off')
+        view.submit()
+        s.data.update(connection='Changed')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            view.key('y')
+        s.network_controls.set_wifi_powered.assert_not_called()
+        self.assertEqual(view.history, [])
+
+    def test_network_credentials_and_pairing_stay_in_settings(self):
+        self.settings.show = Mock()
+        for command, action in [('network', 'join'), ('bluetooth', 'pair')]:
+            with self.assertRaises(ValueError) as caught:
+                self.call(command, action, 'private')
+            self.assertNotIn('private', str(caught.exception))
+            self.assertFalse(device_review([command, 'open']))
+            self.call(command, 'open')
+            self.settings.show.assert_called_with(command)
+
     @patch('settings.PERSONAL', False)
     def test_preview_hides_host_power_data(self):
         self.assertFalse(self.call('power')['available'])
@@ -169,11 +357,13 @@ class ConsoleServices(unittest.TestCase):
         self.desktop.privacy = NS(snapshot=lambda: snapshot)
         self.settings.bluetooth_service = NS(state=dict(
             present=True, powered=True, pairingRequest=dict(displayCode='secret'),
-            myDevices=[dict(name='Pen', connected=True, battery=85, address='secret')]))
+            myDevices=[dict(name='Pen', connected=True, battery=85, address='secret'),
+                       dict(name='11:22:33:44:55:66', path='/dev_secret', paired=True)]))
         self.settings.data = dict(device='eth0', internet='Full', vpns=[
             dict(uuid='secret', name='Office', active=True), dict(name='secret', active=False)])
         self.assertEqual(self.call('network')['vpns'], ['Office'])
         self.assertEqual(self.call('bluetooth')['devices'][0]['battery'], 85)
+        self.assertNotIn('11:22:33:44:55:66', str(self.call('bluetooth')))
         self.assertEqual(self.call('privacy')['active'][0]['appName'], 'Call')
         for command in ('network', 'bluetooth', 'privacy'):
             self.assertNotIn('secret', json.dumps(self.call(command)))

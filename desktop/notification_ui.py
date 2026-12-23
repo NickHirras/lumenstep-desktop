@@ -201,6 +201,10 @@ class Notifications(Store):
         self.changed()
 
     def changed(self):
+        console = getattr(self.desktop, 'console', None)
+        if console:
+            console.events.changed('notifications')
+            console.events.changed('jobs')  # sharing privacy can change without a new job
         if not self.pending:
             self.pending = GLib.idle_add(self.update, priority=GLib.PRIORITY_HIGH_IDLE)
 

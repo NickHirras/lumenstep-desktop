@@ -48,6 +48,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(tui.parse('/ask Why isn’t this "quoted"?'), ['ask', 'Why isn’t this "quoted"?'])
         self.assertEqual(tui.parse('/workspace switch "My Desk"'), ['workspace', 'switch', 'My Desk'])
         self.assertEqual(tui.clip('abc星def', 5), 'abc星')
+        review = 'Save   旅行予定.md'
+        self.assertEqual(''.join(tui.wrap(review, 6, preserve=True)), review)
 
     def test_agent_draft_does_not_submit(self):
         broker = Mock()
@@ -194,6 +196,69 @@ class CommandTests(unittest.TestCase):
                 view.draw()
                 self.assertIsNone(view.sweep.start)
                 self.assertIsNone(view.focus.start)
+
+    @patch('console_tui.curses.has_colors', return_value=False)
+    def test_composer_targets_and_text_only_mentions(self, _):
+        screen = Mock()
+        screen.getmaxyx.return_value = (16, 54)
+        view = tui.Console(screen)
+        folder = Path(self.home)/"Nora's Music"
+        folder.mkdir()
+        (Path(self.home)/'.hidden').mkdir()
+        view.set_line('@fold')
+        view.draw()
+        view.key('\t')
+        self.assertEqual(view.line, '/files @')
+        self.assertNotIn('.hidden', repr(view.suggest()))
+        view.set_line('/files @music')
+        view.draw()
+        view.key('\t')
+        self.assertEqual(tui.parse(view.line), ['files', str(folder)])
+        options = cli.candidates(['open'], lambda _: dict(apps=[dict(id='desk.text', name='Text Editor')]),
+                                 reference=True)
+        self.assertEqual(tui.matches(options, 'editor'), [('@desk.text', 'Text Editor')])
+        view.set_line('/ask How about @window:Notes')
+        with patch('console_tui.rpc', return_value={'windows': [
+                dict(app='Editor', id=12, title='My Notes.md')]}) as fetch:
+            view.draw()
+            view.draw()
+            fetch.assert_called_once_with(['windows'])
+            view.key('\t')
+        self.assertEqual(view.line, '/ask How about Editor (window @12) ')
+        self.assertNotIn('My Notes', view.line)
+        self.assertFalse(view.history or view.pending)
+        view.set_line('/ask someone@example.org')
+        self.assertFalse(view.suggest())
+        view.set_line('/scene edit Test document "private note.txt"')
+        with patch('console_tui.execute', return_value=dict(lines=['Change'], personal=True, dnd=False)):
+            view.submit()
+        self.assertNotIn('private note', repr(view.history + view.rows))
+        with patch('console_cli.rpc') as rpc:
+            cli.execute(['scene', 'edit', 'Test', 'document', 'note.md'])
+            rpc.assert_called_once_with(['scene', 'edit', 'Test', 'document', str(Path.cwd()/'note.md')])
+
+    @patch('console_tui.curses.has_colors', return_value=False)
+    def test_trigger_requires_review_and_runs_the_reviewed_steps(self, _):
+        workflows.save('Writing', [['theme', 'light']])
+        view = tui.Console(Mock())
+        with patch('console_tui.subscribe') as subscribe, patch('console_tui.receive') as receive:
+            view.set_line('/trigger windows Writing')
+            view.submit()
+            view.key('\n')
+            subscribe.assert_not_called()
+            workflows.handle(['insert', 'Writing', '2', 'open', 'Editor'])
+            receive.side_effect = [dict(windows=[]), dict(windows=[dict(id=1)])]
+            view.key('y')
+            subscribe.assert_called_once_with('windows')
+            with patch('console_tui.execute', return_value=dict(lines=['Light'])) as run:
+                view.refresh()
+                run.assert_called_once_with(['theme', 'light'])
+            view.key('\x1b')
+            subscribe.return_value.close.assert_called_once()
+            self.assertIsNone(view.live)
+        with patch.dict(os.environ, LUMEN_MCP_SESSION_TOKEN='fixture'):
+            with self.assertRaisesRegex(RuntimeError, 'MCP'):
+                cli.subscribe('jobs')
 
     def test_compact_terminal_paste_and_exit(self):
         master, slave = pty.openpty()
