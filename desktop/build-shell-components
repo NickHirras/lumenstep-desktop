@@ -83,6 +83,7 @@ launch_task accessibility bash desktop/build-accessibility
 launch_task quick-insert bash desktop/build-quick-insert
 launch_task actions bash desktop/build-actions
 launch_task assistant bash desktop/build-assistant
+launch_task widgets bash desktop/build-widgets
 launch_task review task_review
 launch_task themes task_themes
 

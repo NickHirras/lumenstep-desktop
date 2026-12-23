@@ -57,6 +57,7 @@ COPY desktop/LumenMenus.m desktop/lumen-open-dispatch.c \
      desktop/LumenQuickInsert.m desktop/build-quick-insert \
      desktop/LumenActions.m desktop/build-actions desktop/actions_broker.py \
      desktop/LumenAssistant.m desktop/build-assistant \
+     desktop/LumenWidgets.m desktop/build-widgets desktop/widgets.py desktop/lumen_widget.py \
      desktop/lumen_mcp.py desktop/assistant_drivers.py desktop/assistant_broker.py \
      desktop/build-shell-components desktop/
 COPY desktop/clip desktop/clip

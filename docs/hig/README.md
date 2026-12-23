@@ -11,7 +11,7 @@ This is the target for new and existing native apps, the compositor and both she
 **Native app chapters**
 
 * [Native app architecture and quality](native-apps.md) · [LumenKit](native-apps.md#what-lumenkit-must-provide) · [ProjectCenter](native-apps.md#what-projectcenter-must-make-easy) · [Quality tiers](native-apps.md#quality-tiers) · [Performance checks](native-apps.md#performance-checks)
-* [LumenStep Actions](actions.md) · [Assistant & Desktop MCP](assistant.md) · [Selection services](actions.md#selection-services) · [Optional intelligence](actions.md#optional-intelligence) · [Open Beside](#open-beside) · [Wide windows](#wide-windows) · [Device continuity](workflows.md#continue-on-another-device)
+* [LumenStep Actions](actions.md) · [Assistant & Desktop MCP](assistant.md) · [Desktop Widgets](widgets.md) · [Selection services](actions.md#selection-services) · [Optional intelligence](actions.md#optional-intelligence) · [Open Beside](#open-beside) · [Wide windows](#wide-windows) · [Device continuity](workflows.md#continue-on-another-device)
 
 * [Controls and navigation](controls.md) · [Forms](controls.md#forms-and-records) · [Collection selection](controls.md#collection-selection) · [Tabs](controls.md#tabs-and-navigation) · [Conversations](controls.md#live-conversations-and-feeds) · [Media](controls.md#playback-and-precision-editing)
 * [Protect the work](safety.md) · [Undo](safety.md#undo-and-redo) · [Trash](safety.md#trash-and-permanent-loss) · [Version history](safety.md#version-history) · [Offline edits](safety.md#working-through-an-outage) · [Retries](safety.md#respect-the-service)
@@ -120,7 +120,7 @@ Implement the row once per window. Share measurements between [LumenHeader](../.
 
 ### The desktop background
 
-A primary or middle click on empty wallpaper opens nothing. Secondary click offers **Desktop & Dock…**, **Appearance…**, **Displays…**, a separator and **System Settings…**. Open the requested page directly in the current session. Escape cancels. Use the compositor's rounded menu treatment on the clicked output. Leave app surfaces, Dock and panel gestures alone. Keep compositor maintenance and session exit out of this menu. Use the system menu for reviewed session actions.
+A primary or middle click on empty wallpaper opens nothing. Secondary click offers **Browse Widgets…**, a separator, **Desktop & Dock…**, **Appearance…**, **Displays…**, a separator and **System Settings…**. Open the requested page or [Widgets studio](widgets.md) directly in the current session. Escape cancels. Use the compositor's rounded menu treatment on the clicked output. Leave app surfaces, desktop widgets, Dock and panel gestures alone. Keep compositor maintenance and session exit out of this menu. Use the system menu for reviewed session actions.
 
 ## 3. Dialogs and feedback
 

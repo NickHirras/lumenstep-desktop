@@ -4,10 +4,14 @@ set -eu
 out=${LUMEN_OUT:-${LUMEN_RUN:+$LUMEN_RUN/out}}
 case "${0##*/}" in
     lumen-assistant) set -- assistant ;;
+    lumen-widgets) set -- "${1:-widgets}" ;;
 esac
 case ${1:-} in
     '') name=show-notifications ;;
     assistant) name=show-assistant ;;
+    widgets|browse) name=show-widgets ;;
+    widgets-create|create) name=show-widgets-create ;;
+    widgets-peek|peek) name=toggle-widgets-peek ;;
     clipboard) name=show-clipboard ;;
     quick-insert) name=show-quick-insert ;;
     actions) name=show-actions ;;
@@ -19,4 +23,8 @@ touch "${out:-/out}/$name"
 if [ "$name" = show-assistant ] && command -v wlrctl >/dev/null 2>&1; then
     wlrctl toplevel find app_id:LumenAssistant state:active >/dev/null 2>&1 ||
         wlrctl toplevel focus app_id:LumenAssistant >/dev/null 2>&1 || true
+fi
+if { [ "$name" = show-widgets ] || [ "$name" = show-widgets-create ]; } && command -v wlrctl >/dev/null 2>&1; then
+    wlrctl toplevel find app_id:LumenWidgets state:active >/dev/null 2>&1 ||
+        wlrctl toplevel focus app_id:LumenWidgets >/dev/null 2>&1 || true
 fi

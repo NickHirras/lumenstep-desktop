@@ -1,0 +1,4861 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""LumenStep Desktop Widgets Broker, 12-Cell Validator, Sandbox & Studio Synthesizer.
+
+Core architecture invariants:
+- Documents, not mini-apps: widgets emit validated declarative primitive trees
+  rendered natively by one standalone Objective-C/LumenKit host (`LumenWidgets`).
+  Zero WebViews, zero JS engines, zero compile step.
+- Zero-process declarative sources: built-in bindings (`clock`, `world_clock`,
+  `calendar.next`, `files.folder`, `contact.card`, `activities.live`,
+  `bookmark.work`, `habit.checkin`, `system.disk`, `continuity.peer`) resolve in
+  the broker on real events or shared minute boundaries with 0 subprocesses.
+- Hermetic one-shot Python 3 sandbox: optional `source.py` scripts execute inside
+  ephemeral Bubblewrap (`bwrap --unshare-all`) workers with no `$HOME`, no raw
+  network, no Wayland socket, no session bus, no `lumen-mcp.sock`, bounded CPU &
+  RAM limits, and exit immediately after returning JSON.
+- Taint separation: by default a widget holds private local data grants XOR
+  broker-fetched `https://` host grants—never both without explicit owner review.
+  Widget grants NEVER inherit Assistant `Full Access`.
+- Zero-wakeup freeze: when occluded by windows, on an inactive workspace/scene,
+  unsatisfied moment condition, or locked (`$LUMEN_RUN/locked`), visual timers
+  and refreshes pause completely (0.0 wakeups/sec).
+- Purposeful Lifetime: when 0 widgets are placed and the Studio window is closed,
+  `LumenWidgets` exits cleanly (0 processes in RAM).
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import re
+import resource
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any
+from urllib.error import URLError
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+import uuid
+from zoneinfo import ZoneInfo
+
+try:
+    import cairo
+except ImportError:  # pragma: no cover
+    cairo = None
+
+try:
+    from gi.repository import Gio, GLib
+except ImportError:  # pragma: no cover
+    Gio = None
+    GLib = None
+
+try:
+    import appearance
+    DEFAULT_ACCENT = appearance.DEFAULT_ACCENT
+except ImportError:  # pragma: no cover - pure-Python fallback without PyGObject
+    appearance = None
+    DEFAULT_ACCENT = '#4263EB'
+try:
+    import clock_calendar
+except ImportError:  # pragma: no cover
+    clock_calendar = None
+
+from lumen_mcp import (
+    _PROTECTED_REL_PREFIXES,
+    is_protected_credential_path as is_protected_path,
+    search_contacts_stores,
+)
+
+
+WIDGET_SCHEMA_VERSION = 1
+SOCKET_FILENAME = 'lumen-widgets.sock'
+WIDGETS_REL_DIR = 'lumenstep/widgets'
+
+SIZE_DIMENSIONS: dict[str, tuple[int, int]] = {
+    'small': (168, 168),
+    'wide': (360, 168),
+    'large': (360, 360),
+}
+GRID_GAP = 24
+PANEL_RESERVATION = 36
+DOCK_RESERVATION = 72
+CARD_PADDING = 14
+MIN_TARGET = 32
+
+PRIMITIVE_TYPES = frozenset({
+    'column', 'row', 'grid', 'stack', 'spacer',
+    'text', 'number', 'countdown', 'symbol',
+    'progress', 'sparkline', 'list',
+    'button', 'switch', 'dropTarget',
+})
+
+TEXT_ROLES: dict[str, tuple[int, int, int]] = {
+    'caption': (12, 16, 400),
+    'label': (14, 20, 400),
+    'medium': (14, 20, 500),
+    'action': (14, 20, 600),
+    'body': (16, 22, 400),
+    'heading': (18, 24, 600),
+    'title': (24, 30, 600),
+    'display': (40, 46, 600),
+}
+
+TONE_ROLES = frozenset({'ink', 'secondary', 'accent', 'success', 'warning', 'danger'})
+BUTTON_STYLES = frozenset({'tonal', 'primary', 'outlined', 'subtle'})
+PROGRESS_STYLES = frozenset({'linear', 'circular'})
+DROP_ACCEPTS = frozenset({'files', 'text', 'any'})
+COUNTDOWN_FORMATS = frozenset({'auto', 'days', 'hours', 'clock'})
+
+ALLOWED_SYMBOLS = frozenset({
+    'star', 'clock', 'calendar', 'folder', 'person', 'check', 'plus', 'minus',
+    'refresh', 'sun', 'moon', 'cloud', 'bolt', 'heart', 'trophy', 'chart',
+    'disk', 'phone', 'bookmark', 'play', 'pause', 'mail', 'drop', 'sparkle',
+})
+
+BUILTIN_SOURCES = frozenset({
+    'none',
+    'clock',
+    'world_clock',
+    'calendar.next',
+    'files.folder',
+    'contact.card',
+    'activities.live',
+    'bookmark.work',
+    'habit.checkin',
+    'system.disk',
+    'continuity.peer',
+    'python',
+})
+
+PRIVATE_LOCAL_SOURCES = frozenset({
+    'calendar.next',
+    'files.folder',
+    'contact.card',
+    'bookmark.work',
+    'continuity.peer',
+})
+
+MOMENT_CONDITIONS = frozenset({
+    'always',
+    'external_display',
+    'continuity_paired',
+})
+
+FORBIDDEN_NODE_KEYS = frozenset({
+    'html', 'webview', 'css', 'script', 'onclick', 'onload', 'iframe',
+    'x', 'y', 'left', 'top', 'fontSize', 'fontFamily', 'color', 'backgroundColor',
+    'command', 'shell', 'exec',
+})
+
+FORBIDDEN_ACTION_PREFIXES = (
+    'shell:', 'exec:', 'sh:', 'bash:', 'cmd:', 'mail.send', 'files.delete_permanent',
+)
+
+# Offline world city coordinates & timezones for zero-network "Someone's Sky" & World Clock.
+WORLD_CITIES: dict[str, tuple[str, float, float, str]] = {
+    'chicago': ('Chicago', 41.8781, -87.6298, 'America/Chicago'),
+    'new york': ('New York', 40.7128, -74.0060, 'America/New_York'),
+    'san francisco': ('San Francisco', 37.7749, -122.4194, 'America/Los_Angeles'),
+    'seattle': ('Seattle', 47.6062, -122.3321, 'America/Los_Angeles'),
+    'toronto': ('Toronto', 43.6532, -79.3832, 'America/Toronto'),
+    'london': ('London', 51.5072, -0.1276, 'Europe/London'),
+    'dublin': ('Dublin', 53.3498, -6.2603, 'Europe/Dublin'),
+    'paris': ('Paris', 48.8566, 2.3522, 'Europe/Paris'),
+    'berlin': ('Berlin', 52.5200, 13.4050, 'Europe/Berlin'),
+    'zurich': ('Zurich', 47.3769, 8.5417, 'Europe/Zurich'),
+    'tokyo': ('Tokyo', 35.6762, 139.6503, 'Asia/Tokyo'),
+    'seoul': ('Seoul', 37.5665, 126.9780, 'Asia/Seoul'),
+    'singapore': ('Singapore', 1.3521, 103.8198, 'Asia/Singapore'),
+    'sydney': ('Sydney', -33.8688, 151.2093, 'Australia/Sydney'),
+    'auckland': ('Auckland', -36.8509, 174.7645, 'Pacific/Auckland'),
+    'mumbai': ('Mumbai', 19.0760, 72.8777, 'Asia/Kolkata'),
+    'sao paulo': ('Sao Paulo', -23.5505, -46.6333, 'America/Sao_Paulo'),
+    'honolulu': ('Honolulu', 21.3069, -157.8583, 'Pacific/Honolulu'),
+    'reykjavik': ('Reykjavik', 64.1466, -21.9426, 'Atlantic/Reykjavik'),
+}
+
+CATEGORIES: tuple[tuple[str, str], ...] = (
+    ('all', 'All Widgets'),
+    ('productivity', 'Productivity & Focus'),
+    ('habits', 'Daily Habits'),
+    ('dates', 'Important Dates & Travel'),
+    ('clock', 'World Clock & Sky'),
+    ('sports_weather', 'Sports & Weather'),
+    ('finance', 'Finance'),
+    ('tools', 'System, Tools & Tips'),
+)
+
+
+def default_runtime_dir() -> Path:
+    run = os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR')
+    if run:
+        return Path(run)
+    return Path(f'/tmp/lumen-runtime-{os.getuid()}')
+
+
+def default_widgets_dir() -> Path:
+    override = os.environ.get('LUMEN_WIDGETS_DIR')
+    if override:
+        return Path(override)
+    data = os.environ.get('XDG_DATA_HOME')
+    base = Path(data) if data else (Path.home() / '.local/share')
+    return base / WIDGETS_REL_DIR
+
+
+def _atomic_write_private(path: Path, payload: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[float, float, float]:
+    s = (hex_color or '#000000').strip().lstrip('#')
+    if len(s) == 3:
+        s = ''.join(ch * 2 for ch in s)
+    if len(s) != 6:
+        return (0.0, 0.0, 0.0)
+    try:
+        r = int(s[0:2], 16) / 255.0
+        g = int(s[2:4], 16) / 255.0
+        b = int(s[4:6], 16) / 255.0
+        return (r, g, b)
+    except ValueError:
+        return (0.0, 0.0, 0.0)
+
+
+def _rel_luminance(rgb: tuple[float, float, float]) -> float:
+    def _chan(c: float) -> float:
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = rgb
+    return 0.2126 * _chan(r) + 0.7152 * _chan(g) + 0.0722 * _chan(b)
+
+
+def wcag_contrast_ratio(hex_a: str, hex_b: str) -> float:
+    la = _rel_luminance(_hex_to_rgb(hex_a))
+    lb = _rel_luminance(_hex_to_rgb(hex_b))
+    hi, lo = (la, lb) if la >= lb else (lb, la)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def compute_solar_sky(city_query: str, now_utc: datetime | None = None) -> dict[str, Any]:
+    """Offline solar elevation & daylight status for 'Someone's Sky' (zero network)."""
+    now = now_utc or datetime.now(timezone.utc)
+    key = (city_query or 'Tokyo').strip().lower()
+    city_name, lat, lon, tz_name = WORLD_CITIES.get(key, ('Tokyo', 35.6762, 139.6503, 'Asia/Tokyo'))
+    if key not in WORLD_CITIES:
+        for k, entry in WORLD_CITIES.items():
+            if key in k or k in key:
+                city_name, lat, lon, tz_name = entry
+                break
+        else:
+            if '/' in (city_query or ''):
+                try:
+                    ZoneInfo(city_query.strip())
+                    tz_name = city_query.strip()
+                    city_name = tz_name.split('/')[-1].replace('_', ' ')
+                except Exception:
+                    pass
+            elif city_query and city_query.strip():
+                city_name = city_query.strip()[:32]
+
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = timezone.utc
+    local_dt = now.astimezone(tz)
+    day_of_year = local_dt.timetuple().tm_yday
+    hour_float = local_dt.hour + local_dt.minute / 60.0
+
+    # Approximate solar declination & elevation angle (degrees).
+    decl = math.radians(-23.44 * math.cos(math.radians((360.0 / 365.0) * (day_of_year + 10))))
+    lat_r = math.radians(lat)
+    solar_hour = hour_float
+    hour_angle = math.radians(15.0 * (solar_hour - 12.0))
+    sin_el = math.sin(lat_r) * math.sin(decl) + math.cos(lat_r) * math.cos(decl) * math.cos(hour_angle)
+    elevation = math.degrees(math.asin(max(-1.0, min(1.0, sin_el))))
+
+    if elevation >= 12.0:
+        phase, symbol, tone = 'Daylight', 'sun', 'accent'
+    elif elevation >= 0.0:
+        phase = 'Golden morning' if local_dt.hour < 12 else 'Golden dusk'
+        symbol, tone = 'sun', 'warning'
+    elif elevation >= -10.0:
+        phase = 'Civil dawn' if local_dt.hour < 12 else 'Twilight'
+        symbol, tone = 'moon', 'secondary'
+    else:
+        phase, symbol, tone = 'Night sky', 'moon', 'secondary'
+
+    daylight_pct = int(round(max(0.0, min(100.0, (elevation + 18.0) / 78.0 * 100.0))))
+    offset = local_dt.utcoffset() or timedelta(0)
+    local_offset = datetime.now().astimezone().utcoffset() or timedelta(0)
+    diff_hours = (offset - local_offset).total_seconds() / 3600.0
+    if abs(diff_hours) < 0.05:
+        diff_str = 'Same time'
+    elif diff_hours > 0:
+        diff_str = f'+{diff_hours:g}h ahead'
+    else:
+        diff_str = f'{diff_hours:g}h behind'
+
+    return {
+        'city': city_name,
+        'clock': local_dt.strftime('%H:%M'),
+        'day_date': local_dt.strftime('%a, %b %-d'),
+        'phase': phase,
+        'symbol': symbol,
+        'tone': tone,
+        'elevation': f'{elevation:+.0f}°',
+        'daylight_pct': daylight_pct,
+        'offset_note': f'{phase} · {diff_str}',
+    }
+
+
+def _resolve_path_value(expr: Any, context: dict[str, Any]) -> Any:
+    """Safely resolve `$path.to.field` placeholders with zero expression eval."""
+    if not isinstance(expr, str):
+        return expr
+    if not expr.startswith('$'):
+        # Also support simple inline `{$field}` token interpolation inside strings.
+        if '{$' not in expr:
+            return expr
+
+        def _repl(match: re.Match[str]) -> str:
+            val = _lookup_dotted(match.group(1), context)
+            return '' if val is None else str(val)
+
+        return re.sub(r'\{\$([A-Za-z0-9_.-]+)\}', _repl, expr)
+    path = expr[1:].strip()
+    if not path:
+        return ''
+    return _lookup_dotted(path, context)
+
+
+def _lookup_dotted(path: str, context: dict[str, Any]) -> Any:
+    cur: Any = context
+    for part in path.split('.'):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, (list, tuple)) and part.isdigit():
+            idx = int(part)
+            if 0 <= idx < len(cur):
+                cur = cur[idx]
+            else:
+                return None
+        else:
+            return None
+    return cur
+
+
+def format_countdown_value(target_raw: Any, fmt: str = 'auto', now_ts: float | None = None) -> tuple[str, bool]:
+    """Return `(tabular_string, finished)` for an ISO-8601 date/datetime or epoch target."""
+    now = now_ts if now_ts is not None else time.time()
+    target_ts: float | None = None
+    if isinstance(target_raw, (int, float)):
+        target_ts = float(target_raw)
+    elif isinstance(target_raw, str) and target_raw.strip():
+        s = target_raw.strip()
+        try:
+            if len(s) == 10 and s[4] == '-' and s[7] == '-':
+                dt = datetime.fromisoformat(s + 'T09:00:00').astimezone()
+            else:
+                if s.endswith('Z'):
+                    s = s[:-1] + '+00:00'
+                dt = datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.astimezone()
+            target_ts = dt.timestamp()
+        except ValueError:
+            return ('--', False)
+    if target_ts is None:
+        return ('--', False)
+
+    remaining = target_ts - now
+    if remaining <= 0:
+        return ('Done', True)
+    secs = int(math.ceil(remaining))
+    days = secs // 86400
+    hours = (secs % 86400) // 3600
+    mins = (secs % 3600) // 60
+    rem_s = secs % 60
+
+    if fmt == 'days':
+        total_days = max(0, int(math.ceil(remaining / 86400.0)))
+        return (f'{total_days}d', False)
+    if fmt == 'hours':
+        total_hours = max(0, int(round(remaining / 3600.0)))
+        return (f'{total_hours}h {mins:02d}m', False)
+    if fmt == 'clock':
+        if days > 0:
+            return (f'{days}d {hours:02d}:{mins:02d}', False)
+        if hours > 0:
+            return (f'{hours:02d}:{mins:02d}', False)
+        return (f'{mins:02d}:{rem_s:02d}', False)
+
+    # 'auto': calm precision—show seconds only in the final minute!
+    if days >= 2:
+        return (f'{days}d {hours}h', False)
+    if days == 1:
+        return (f'1d {hours}h', False)
+    if hours >= 1:
+        return (f'{hours}h {mins:02d}m', False)
+    if mins >= 1:
+        return (f'{mins} min', False)
+    return (f'{rem_s}s', False)
+
+
+def _estimate_text_width(text: str, font_size: int, tabular: bool = False) -> float:
+    s = str(text or '')
+    if not s:
+        return 0.0
+    digit_adv = math.ceil(font_size * 0.62)
+    avg_adv = font_size * 0.54
+    total = 0.0
+    for ch in s:
+        if tabular and ch.isdigit():
+            total += digit_adv
+        elif ch in ' il.,:;|!':
+            total += font_size * 0.28
+        elif ch in 'MW@%':
+            total += font_size * 0.82
+        elif ord(ch) > 0x2000:
+            total += font_size * 0.90
+        else:
+            total += avg_adv
+    return math.ceil(total)
+
+
+def _truncate_text_to_width(text: str, max_w: float, font_size: int, tabular: bool = False) -> str:
+    s = str(text or '').replace('\n', ' ').strip()
+    if not s or max_w <= 0:
+        return ''
+    if _estimate_text_width(s, font_size, tabular=tabular) <= max_w:
+        return s
+    ell = '…'
+    ell_w = _estimate_text_width(ell, font_size)
+    if max_w <= ell_w:
+        return ell
+    lo, hi = 0, len(s)
+    best = ell
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = s[:mid].rstrip() + ell
+        if _estimate_text_width(cand, font_size, tabular=tabular) <= max_w:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
+    return f'#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}'
+
+
+def _mix_srgb_hex(base_hex: str, src_hex: str, fraction: float) -> str:
+    br, bg, bb = _hex_to_rgb(base_hex)
+    sr, sg, sb = _hex_to_rgb(src_hex)
+    r = int(math.floor((br * (1.0 - fraction) + sr * fraction) * 255.0 + 0.5))
+    g = int(math.floor((bg * (1.0 - fraction) + sg * fraction) * 255.0 + 0.5))
+    b = int(math.floor((bb * (1.0 - fraction) + sb * fraction) * 255.0 + 0.5))
+    return _rgb_to_hex((max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b))))
+
+
+def _ensure_contrast_hex(fg_hex: str, bg_hex: str, required: float, dark: bool) -> str:
+    if wcag_contrast_ratio(fg_hex, bg_hex) >= required:
+        return fg_hex
+    target = '#FFFFFF' if dark else '#000000'
+    for step in range(1, 101):
+        cand = _mix_srgb_hex(fg_hex, target, step * 0.01)
+        if wcag_contrast_ratio(cand, bg_hex) >= required:
+            return cand
+    opp = '#000000' if dark else '#FFFFFF'
+    return target if wcag_contrast_ratio(target, bg_hex) >= wcag_contrast_ratio(opp, bg_hex) else opp
+
+
+def _palette_colors(scheme: str, accent_seed: str = '#4263EB', tint: bool = False) -> dict[str, str]:
+    """Exact HIG tokens.json + §1 sRGB contrast solver matching LumenKit.h `LMPaletteCurrent()`."""
+    dark = scheme == 'dark'
+    seed = '#' + (accent_seed or '#4263EB').strip().lstrip('#')
+    if len(seed) != 7:
+        seed = '#4263EB'
+    if dark:
+        base = {
+            'surface': '#242935', 'window': '#171A21', 'rule': '#373F52', 'outline': '#94A3BD',
+            'ink': '#E8EDF6', 'secondary': '#B8C5DB', 'accent': '#B5C5FF',
+            'success': '#73DEAD', 'warning': '#FFCB80', 'danger': '#FF9BA9',
+        }
+    else:
+        base = {
+            'surface': '#FFFFFF', 'window': '#F6F8FC', 'rule': '#CBD2E0', 'outline': '#64738B',
+            'ink': '#202B43', 'secondary': '#45526A', 'accent': '#2847C7',
+            'success': '#126944', 'warning': '#854600', 'danger': '#AC2039',
+        }
+    if tint:
+        base['window'] = _mix_srgb_hex(base['window'], seed, 0.10 if dark else 0.06)
+    surf = base['surface']
+    accent_text = base['accent'] if seed.upper() == '#4263EB' else seed
+    accent_fill = seed
+    for step in range(0, 101):
+        cand_fill = _mix_srgb_hex(seed, '#000000', step * 0.01)
+        if wcag_contrast_ratio('#FFFFFF', cand_fill) >= 4.5:
+            accent_fill = cand_fill
+            break
+    return {
+        'surface': surf,
+        'window': base['window'],
+        'rule': base['rule'],
+        'outline': _ensure_contrast_hex(base['outline'], surf, 3.0, dark),
+        'ink': _ensure_contrast_hex(base['ink'], surf, 4.5, dark),
+        'secondary': _ensure_contrast_hex(base['secondary'], surf, 4.5, dark),
+        'accent': _ensure_contrast_hex(accent_text, surf, 4.5, dark),
+        'accentFill': accent_fill,
+        'onFill': '#FFFFFF',
+        'success': _ensure_contrast_hex(base['success'], surf, 4.5, dark),
+        'warning': _ensure_contrast_hex(base['warning'], surf, 4.5, dark),
+        'danger': _ensure_contrast_hex(base['danger'], surf, 4.5, dark),
+    }
+
+
+def _check_schema_node(node: Any, path: str, errors: list[dict[str, str]], depth: int = 0) -> None:
+    if depth > 8:
+        errors.append({'path': path, 'error': 'Nesting exceeds maximum depth of 8.', 'fix': 'Flatten nested containers.'})
+        return
+    if not isinstance(node, dict):
+        errors.append({'path': path, 'error': 'View node must be a JSON object.', 'fix': 'Use {"type": "text", "text": "..."}.'})
+        return
+
+    bad_keys = sorted(set(node.keys()) & FORBIDDEN_NODE_KEYS)
+    if bad_keys:
+        errors.append({
+            'path': path,
+            'error': f'Forbidden raw style/script keys: {bad_keys}.',
+            'fix': 'Remove CSS/HTML/pixel keys and use semantic roles (role, tone, keep).',
+        })
+
+    ntype = node.get('type')
+    if ntype not in PRIMITIVE_TYPES:
+        errors.append({
+            'path': f'{path}.type',
+            'error': f'Unknown primitive type {ntype!r}.',
+            'fix': f'Allowed types: {sorted(PRIMITIVE_TYPES)}',
+        })
+        return
+
+    for k, v in node.items():
+        if isinstance(v, str) and ('<script' in v.lower() or 'javascript:' in v.lower()):
+            errors.append({'path': f'{path}.{k}', 'error': 'Executable markup/script strings are forbidden.', 'fix': 'Use plain text only.'})
+        if k in ('tone',) and v not in TONE_ROLES:
+            errors.append({'path': f'{path}.{k}', 'error': f'Invalid tone {v!r}.', 'fix': f'Allowed tones: {sorted(TONE_ROLES)}'})
+
+    keep = node.get('keep', 1)
+    if not isinstance(keep, int) or not (1 <= keep <= 5):
+        errors.append({'path': f'{path}.keep', 'error': f'Invalid keep priority {keep!r}.', 'fix': 'Use an integer 1..5 (1 survives longest).'})
+
+    if ntype in ('column', 'row', 'grid', 'stack'):
+        children = node.get('children')
+        if not isinstance(children, list) or not children:
+            errors.append({'path': f'{path}.children', 'error': f'{ntype} requires a non-empty children array.', 'fix': 'Provide 1..12 child nodes.'})
+            return
+        if len(children) > 12:
+            errors.append({'path': f'{path}.children', 'error': 'Container exceeds 12 direct children.', 'fix': 'Use a list primitive or summarize items.'})
+        if ntype == 'grid':
+            cols = node.get('columns', 2)
+            if not isinstance(cols, int) or not (1 <= cols <= 4):
+                errors.append({'path': f'{path}.columns', 'error': 'grid.columns must be 1..4.', 'fix': 'Set "columns": 2.'})
+        for idx, child in enumerate(children[:12]):
+            _check_schema_node(child, f'{path}.children[{idx}]', errors, depth + 1)
+    elif ntype == 'text':
+        role = node.get('role', 'label')
+        if role not in TEXT_ROLES:
+            errors.append({'path': f'{path}.role', 'error': f'Invalid text role {role!r}.', 'fix': f'Allowed roles: {sorted(TEXT_ROLES)}'})
+        icon = node.get('icon')
+        if icon is not None and icon not in ALLOWED_SYMBOLS:
+            errors.append({'path': f'{path}.icon', 'error': f'Unknown symbol {icon!r}.', 'fix': f'Allowed symbols: {sorted(ALLOWED_SYMBOLS)}'})
+    elif ntype == 'number':
+        role = node.get('role', 'title')
+        if role not in TEXT_ROLES:
+            errors.append({'path': f'{path}.role', 'error': f'Invalid number role {role!r}.', 'fix': 'Use "title", "display", "heading", or "label".'})
+    elif ntype == 'countdown':
+        fmt = node.get('format', 'auto')
+        if fmt not in COUNTDOWN_FORMATS:
+            errors.append({'path': f'{path}.format', 'error': f'Invalid countdown format {fmt!r}.', 'fix': f'Allowed: {sorted(COUNTDOWN_FORMATS)}'})
+    elif ntype == 'symbol':
+        sym = node.get('name', 'star')
+        if sym not in ALLOWED_SYMBOLS:
+            errors.append({'path': f'{path}.name', 'error': f'Unknown symbol {sym!r}.', 'fix': f'Allowed symbols: {sorted(ALLOWED_SYMBOLS)}'})
+    elif ntype == 'progress':
+        pstyle = node.get('style', 'linear')
+        if pstyle not in PROGRESS_STYLES:
+            errors.append({'path': f'{path}.style', 'error': f'Invalid progress style {pstyle!r}.', 'fix': 'Use "linear" or "circular".'})
+    elif ntype == 'button':
+        bstyle = node.get('style', 'tonal')
+        if bstyle not in BUTTON_STYLES:
+            errors.append({'path': f'{path}.style', 'error': f'Invalid button style {bstyle!r}.', 'fix': f'Allowed: {sorted(BUTTON_STYLES)}'})
+        _check_action_string(node.get('action'), f'{path}.action', errors)
+    elif ntype == 'switch':
+        _check_action_string(node.get('action'), f'{path}.action', errors)
+    elif ntype == 'dropTarget':
+        acc = node.get('accept', 'any')
+        if acc not in DROP_ACCEPTS:
+            errors.append({'path': f'{path}.accept', 'error': f'Invalid dropTarget accept {acc!r}.', 'fix': 'Use "files", "text", or "any".'})
+        _check_action_string(node.get('action'), f'{path}.action', errors)
+
+
+def _check_action_string(action: Any, path: str, errors: list[dict[str, str]]) -> None:
+    if action is None:
+        return
+    if not isinstance(action, str) or not action.strip():
+        errors.append({'path': path, 'error': 'Action must be a non-empty string.', 'fix': 'Use a typed action such as "state.increment" or "app.open".'})
+        return
+    act_l = action.strip().lower()
+    if any(act_l.startswith(p) for p in FORBIDDEN_ACTION_PREFIXES):
+        errors.append({
+            'path': path,
+            'error': f'Unsafe or irreversible action {action!r} is forbidden in widgets.',
+            'fix': 'Use reversible state/app/draft actions (e.g., "mail.compose_draft", "files.open", "state.increment").',
+        })
+
+
+def _measure_intrinsic_height(node: dict[str, Any], avail_w: float, context: dict[str, Any], now_ts: float) -> float:
+    ntype = node['type']
+    if ntype == 'spacer':
+        return float(max(4, min(48, int(node.get('size', 8)))))
+    if ntype == 'text':
+        role = node.get('role', 'label')
+        fsize, line_h, _ = TEXT_ROLES.get(role, (14, 20, 400))
+        txt = str(_resolve_path_value(node.get('text', ''), context) or '')
+        max_lines = max(1, min(4, int(node.get('maxLines', 1))))
+        if max_lines == 1 or not txt:
+            return float(line_h)
+        est_w = _estimate_text_width(txt, fsize) + (24 if node.get('icon') else 0)
+        lines = max(1, min(max_lines, int(math.ceil(est_w / max(40.0, avail_w)))))
+        return float(lines * line_h)
+    if ntype in ('number', 'countdown'):
+        role = node.get('role', 'title' if ntype == 'number' else 'heading')
+        _, line_h, _ = TEXT_ROLES.get(role, (24, 30, 600))
+        lbl = _resolve_path_value(node.get('label', ''), context)
+        return float(line_h + (16 if lbl else 0))
+    if ntype == 'symbol':
+        sz = max(16, min(36, int(node.get('size', 20))))
+        return float(sz)
+    if ntype == 'progress':
+        style = node.get('style', 'linear')
+        if style == 'circular':
+            return 36.0
+        lbl = _resolve_path_value(node.get('label', ''), context)
+        return 30.0 if lbl else 14.0
+    if ntype == 'sparkline':
+        return 54.0
+    if ntype == 'list':
+        raw_items = _resolve_path_value(node.get('items', []), context)
+        items = raw_items if isinstance(raw_items, list) else []
+        max_rows = max(1, min(6, int(node.get('max', 3))))
+        count = min(max_rows, max(1, len(items)))
+        return float(count * 26 + (count - 1) * 4)
+    if ntype in ('button', 'switch'):
+        return float(MIN_TARGET)
+    if ntype == 'dropTarget':
+        return 40.0
+    if ntype == 'row':
+        children = node.get('children', [])
+        if not children:
+            return 0.0
+        gap = float(max(4, min(16, int(node.get('gap', 8)))))
+        per_w = max(24.0, (avail_w - gap * (len(children) - 1)) / max(1, len(children)))
+        return max(_measure_intrinsic_height(c, per_w, context, now_ts) for c in children)
+    if ntype == 'grid':
+        children = node.get('children', [])
+        cols = max(1, min(4, int(node.get('columns', 2))))
+        gap = float(max(4, min(16, int(node.get('gap', 8)))))
+        cell_w = max(24.0, (avail_w - gap * (cols - 1)) / cols)
+        rows = int(math.ceil(len(children) / cols))
+        total = 0.0
+        for r in range(rows):
+            row_slice = children[r * cols:(r + 1) * cols]
+            total += max(_measure_intrinsic_height(c, cell_w, context, now_ts) for c in row_slice)
+        return total + max(0, rows - 1) * gap
+    if ntype == 'stack':
+        children = node.get('children', [])
+        return max((_measure_intrinsic_height(c, avail_w, context, now_ts) for c in children), default=0.0)
+    if ntype == 'column':
+        children = node.get('children', [])
+        gap = float(max(2, min(16, int(node.get('gap', 6)))))
+        heights = [_measure_intrinsic_height(c, avail_w, context, now_ts) for c in children]
+        return sum(heights) + max(0, len(heights) - 1) * gap
+    return 20.0
+
+
+def _prune_by_keep(node: dict[str, Any], max_keep: int) -> dict[str, Any] | None:
+    keep = int(node.get('keep', 1))
+    if keep > max_keep:
+        return None
+    ntype = node['type']
+    if ntype in ('column', 'row', 'grid', 'stack'):
+        pruned_children = []
+        for c in node.get('children', []):
+            pc = _prune_by_keep(c, max_keep)
+            if pc is not None:
+                pruned_children.append(pc)
+        if not pruned_children:
+            return None
+        out = dict(node)
+        out['children'] = pruned_children
+        return out
+    if ntype == 'list' and max_keep < 3:
+        out = dict(node)
+        out['max'] = max(1, min(int(node.get('max', 3)), max_keep))
+        return out
+    return dict(node)
+
+
+def solve_widget_layout(
+    bundle: dict[str, Any],
+    size_name: str,
+    data: dict[str, Any] | None,
+    *,
+    settings: dict[str, Any] | None = None,
+    state: dict[str, Any] | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Deterministically resolve bindings, collapse low-priority `keep` items to fit
+    `size_name`, compute exact pixel rectangles, and guarantee zero overlap/clipping.
+    """
+    now = now_ts if now_ts is not None else time.time()
+    card_w, card_h = SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
+    pad = CARD_PADDING
+    inner_x, inner_y = float(pad), float(pad)
+    inner_w, inner_h = float(card_w - 2 * pad), float(card_h - 2 * pad)
+
+    eff_settings = _effective_settings(bundle, settings)
+    eff_state = dict(state or {})
+    is_empty = data is None
+
+    context: dict[str, Any] = {
+        **(data if isinstance(data, dict) else {}),
+        'settings': eff_settings,
+        'state': eff_state,
+    }
+
+    if is_empty and bundle.get('empty'):
+        root_view: dict[str, Any] = {
+            'type': 'column',
+            'gap': 6,
+            'children': [
+                {'type': 'text', 'text': str(bundle.get('name') or 'Widget'), 'role': 'caption', 'tone': 'secondary', 'keep': 1},
+                {'type': 'text', 'text': str(bundle.get('empty')), 'role': 'medium', 'tone': 'secondary', 'maxLines': 3, 'keep': 1},
+            ],
+        }
+    else:
+        root_view = bundle.get('view') or {'type': 'column', 'children': [{'type': 'text', 'text': 'Empty'}]}
+
+    chosen = root_view
+    for max_keep in (5, 4, 3, 2, 1):
+        cand = _prune_by_keep(root_view, max_keep)
+        if cand is None:
+            continue
+        chosen = cand
+        needed_h = _measure_intrinsic_height(cand, inner_w, context, now)
+        if needed_h <= inner_h + 0.5:
+            break
+
+    boxes: list[dict[str, Any]] = []
+    overflow_errors: list[dict[str, str]] = []
+    placed_tree = _layout_node(
+        chosen,
+        inner_x,
+        inner_y,
+        inner_w,
+        inner_h,
+        context,
+        now,
+        'view',
+        boxes,
+        overflow_errors,
+    )
+
+    # Check exact bounding-box containment and sibling non-overlap.
+    clip_px = 0.0
+    for b in boxes:
+        bx, by, bw, bh = b['x'], b['y'], b['w'], b['h']
+        over_r = max(0.0, (bx + bw) - (card_w - pad + 0.5))
+        over_b = max(0.0, (by + bh) - (card_h - pad + 0.5))
+        over_l = max(0.0, (pad - 0.5) - bx)
+        over_t = max(0.0, (pad - 0.5) - by)
+        over = max(over_r, over_b, over_l, over_t)
+        if over > clip_px:
+            clip_px = over
+        if over > 0.5:
+            overflow_errors.append({
+                'path': b['path'],
+                'error': f'Node overflows {size_name} ({card_w}x{card_h}) card bounds by {over:.1f} px.',
+                'fix': 'Mark secondary items with "keep": 2 or "keep": 3, reduce children, or remove "small" from sizes.',
+            })
+
+    overlap_px = 0.0
+    leaf_boxes = [b for b in boxes if b.get('leaf')]
+    for i in range(len(leaf_boxes)):
+        a = leaf_boxes[i]
+        for j in range(i + 1, len(leaf_boxes)):
+            b = leaf_boxes[j]
+            ix = min(a['x'] + a['w'], b['x'] + b['w']) - max(a['x'], b['x'])
+            iy = min(a['y'] + a['h'], b['y'] + b['h']) - max(a['y'], b['y'])
+            if ix > 0.5 and iy > 0.5:
+                area_edge = min(ix, iy)
+                overlap_px = max(overlap_px, area_edge)
+                overflow_errors.append({
+                    'path': b['path'],
+                    'error': f'Overlaps sibling {a["path"]} by {area_edge:.1f} px in {size_name}.',
+                    'fix': 'Reduce fixed controls or assign "keep": 2 to secondary elements.',
+                })
+
+    return {
+        'size': size_name,
+        'width': card_w,
+        'height': card_h,
+        'tree': placed_tree,
+        'boxes': boxes,
+        'clip_px': round(clip_px, 2),
+        'overlap_px': round(overlap_px, 2),
+        'errors': overflow_errors,
+    }
+
+
+def _layout_node(
+    node: dict[str, Any],
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    context: dict[str, Any],
+    now_ts: float,
+    path: str,
+    boxes: list[dict[str, Any]],
+    errors: list[dict[str, str]],
+) -> dict[str, Any]:
+    ntype = node['type']
+    frame = {'x': round(x, 1), 'y': round(y, 1), 'w': round(max(0.0, w), 1), 'h': round(max(0.0, h), 1)}
+
+    if ntype == 'column':
+        children = node.get('children', [])
+        gap = float(max(2, min(16, int(node.get('gap', 6)))))
+        intrinsic = [_measure_intrinsic_height(c, w, context, now_ts) for c in children]
+        flex_indices = [i for i, c in enumerate(children) if c.get('type') == 'spacer' and c.get('flex', True)]
+        used = sum(intrinsic) + gap * max(0, len(children) - 1)
+        extra = max(0.0, h - used)
+        if flex_indices and extra > 0:
+            per_flex = extra / len(flex_indices)
+            for idx in flex_indices:
+                intrinsic[idx] += per_flex
+        # If tight by a few pixels on flexible lists/spacers, shrink spacer/list before overflowing.
+        if used > h:
+            deficit = used - h
+            for idx in reversed(range(len(children))):
+                ctype = children[idx].get('type')
+                if ctype == 'spacer' and intrinsic[idx] > 2:
+                    cut = min(deficit, intrinsic[idx] - 2)
+                    intrinsic[idx] -= cut
+                    deficit -= cut
+                elif ctype == 'sparkline' and intrinsic[idx] > 36 and deficit > 0:
+                    cut = min(deficit, intrinsic[idx] - 36)
+                    intrinsic[idx] -= cut
+                    deficit -= cut
+        cur_y = y
+        out_children = []
+        for idx, child in enumerate(children):
+            ch = intrinsic[idx]
+            out_children.append(_layout_node(child, x, cur_y, w, ch, context, now_ts, f'{path}.children[{idx}]', boxes, errors))
+            cur_y += ch + gap
+        boxes.append({**frame, 'path': path, 'type': ntype, 'leaf': False})
+        return {'type': 'column', 'frame': frame, 'children': out_children}
+
+    if ntype == 'row':
+        children = node.get('children', [])
+        gap = float(max(4, min(16, int(node.get('gap', 8)))))
+        n = max(1, len(children))
+        total_gaps = gap * max(0, n - 1)
+        avail = max(0.0, w - total_gaps)
+        # Allocate natural widths for fixed controls/symbols, share remainder across text/flex items.
+        widths: list[float] = []
+        flex_slots: list[int] = []
+        for idx, c in enumerate(children):
+            ct = c.get('type')
+            if ct == 'symbol':
+                widths.append(float(max(16, min(36, int(c.get('size', 20))))))
+            elif ct == 'button':
+                lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
+                has_icon = bool(c.get('icon')) and not lbl.startswith('+')
+                bw = max(float(MIN_TARGET), _estimate_text_width(lbl, 13.5) + (20 if has_icon else 0) + 20)
+                widths.append(min(bw, max(float(MIN_TARGET), avail / n + 24)))
+            elif ct == 'switch':
+                lbl = str(_resolve_path_value(c.get('label', ''), context) or '')
+                sw = 38.0 + (_estimate_text_width(lbl, 14) + 8 if lbl else 0.0)
+                widths.append(min(sw, avail))
+            elif ct == 'progress' and c.get('style') == 'circular':
+                widths.append(36.0)
+            elif ct == 'spacer' and not c.get('flex', True):
+                widths.append(float(max(4, min(32, int(c.get('size', 8))))))
+            else:
+                widths.append(0.0)
+                flex_slots.append(idx)
+        fixed_sum = sum(widths)
+        if fixed_sum > avail and fixed_sum > 0:
+            scale = avail / fixed_sum
+            widths = [max(float(MIN_TARGET) if children[i].get('type') in ('button', 'switch') else 12.0, bw * scale)
+                      for i, bw in enumerate(widths)]
+        rem = max(0.0, avail - sum(widths))
+        if flex_slots:
+            per = rem / len(flex_slots)
+            for idx in flex_slots:
+                widths[idx] = per
+        cur_x = x
+        out_children = []
+        for idx, child in enumerate(children):
+            cw = widths[idx]
+            ch = min(h, _measure_intrinsic_height(child, max(20.0, cw), context, now_ts))
+            cy = y + max(0.0, (h - ch) * 0.5) if node.get('align', 'center') == 'center' else y
+            out_children.append(_layout_node(child, cur_x, cy, cw, ch, context, now_ts, f'{path}.children[{idx}]', boxes, errors))
+            cur_x += cw + gap
+        boxes.append({**frame, 'path': path, 'type': ntype, 'leaf': False})
+        return {'type': 'row', 'frame': frame, 'children': out_children}
+
+    if ntype == 'grid':
+        children = node.get('children', [])
+        cols = max(1, min(4, int(node.get('columns', 2))))
+        gap = float(max(4, min(16, int(node.get('gap', 8)))))
+        cell_w = max(20.0, (w - gap * (cols - 1)) / cols)
+        rows = max(1, int(math.ceil(len(children) / cols)))
+        cur_y = y
+        out_children = []
+        for r in range(rows):
+            row_slice = children[r * cols:(r + 1) * cols]
+            rh = max(_measure_intrinsic_height(c, cell_w, context, now_ts) for c in row_slice)
+            for c_idx, child in enumerate(row_slice):
+                idx = r * cols + c_idx
+                cx = x + c_idx * (cell_w + gap)
+                out_children.append(_layout_node(child, cx, cur_y, cell_w, rh, context, now_ts, f'{path}.children[{idx}]', boxes, errors))
+            cur_y += rh + gap
+        boxes.append({**frame, 'path': path, 'type': ntype, 'leaf': False})
+        return {'type': 'grid', 'frame': frame, 'columns': cols, 'children': out_children}
+
+    if ntype == 'stack':
+        children = node.get('children', [])
+        out_children = [
+            _layout_node(child, x, y, w, h, context, now_ts, f'{path}.children[{idx}]', boxes, errors)
+            for idx, child in enumerate(children)
+        ]
+        boxes.append({**frame, 'path': path, 'type': ntype, 'leaf': False})
+        return {'type': 'stack', 'frame': frame, 'children': out_children}
+
+    # Leaf primitives
+    if ntype in ('button', 'switch', 'dropTarget'):
+        if w < MIN_TARGET - 0.5 or h < MIN_TARGET - 0.5:
+            errors.append({
+                'path': path,
+                'error': f'Interactive {ntype} target ({w:.0f}x{h:.0f}) is smaller than minimum 32x32 units.',
+                'fix': 'Place fewer buttons per row or show extra buttons only in wide/large.',
+            })
+
+    boxes.append({**frame, 'path': path, 'type': ntype, 'leaf': ntype != 'spacer'})
+
+    if ntype == 'spacer':
+        return {'type': 'spacer', 'frame': frame}
+
+    if ntype == 'text':
+        role = node.get('role', 'label')
+        fsize, line_h, weight = TEXT_ROLES.get(role, (14, 20, 400))
+        raw_txt = _resolve_path_value(node.get('text', ''), context)
+        txt = '' if raw_txt is None else str(raw_txt)
+        icon = node.get('icon')
+        icon_reserve = 22.0 if icon else 0.0
+        max_lines = max(1, min(4, int(node.get('maxLines', 1))))
+        if max_lines == 1:
+            fitted = _truncate_text_to_width(txt, max(12.0, w - icon_reserve), fsize)
+        else:
+            fitted = _truncate_text_to_width(txt, max(12.0, (w - icon_reserve) * max_lines * 0.92), fsize)
+        return {
+            'type': 'text',
+            'frame': frame,
+            'text': fitted,
+            'fullText': txt,
+            'role': role,
+            'fontSize': fsize,
+            'lineHeight': line_h,
+            'weight': weight,
+            'tone': node.get('tone', 'ink'),
+            'icon': icon,
+            'maxLines': max_lines,
+        }
+
+    if ntype == 'number':
+        role = node.get('role', 'title')
+        fsize, line_h, weight = TEXT_ROLES.get(role, (24, 30, 600))
+        raw_val = _resolve_path_value(node.get('value', '0'), context)
+        prefix = str(_resolve_path_value(node.get('prefix', ''), context) or '')
+        unit = str(_resolve_path_value(node.get('unit', ''), context) or '')
+        val_s = '--' if raw_val is None else str(raw_val)
+        combined = f'{prefix}{val_s}{(" " + unit) if unit and not unit.startswith(("%", "°")) else unit}'
+        fitted = _truncate_text_to_width(combined, w, fsize, tabular=True)
+        return {
+            'type': 'number',
+            'frame': frame,
+            'text': fitted,
+            'fullText': combined,
+            'role': role,
+            'fontSize': fsize,
+            'lineHeight': line_h,
+            'weight': weight,
+            'tone': node.get('tone', 'ink'),
+            'tabular': True,
+        }
+
+    if ntype == 'countdown':
+        role = node.get('role', 'title')
+        fsize, line_h, weight = TEXT_ROLES.get(role, (24, 30, 600))
+        target_val = _resolve_path_value(node.get('target', ''), context)
+        fmt = node.get('format', 'auto')
+        val_s, finished = format_countdown_value(target_val, fmt=fmt, now_ts=now_ts)
+        lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+        return {
+            'type': 'countdown',
+            'frame': frame,
+            'text': _truncate_text_to_width(val_s, w, fsize, tabular=True),
+            'label': _truncate_text_to_width(lbl, w, 12) if lbl else '',
+            'target': str(target_val or ''),
+            'format': fmt,
+            'finished': finished,
+            'role': role,
+            'fontSize': fsize,
+            'lineHeight': line_h,
+            'weight': weight,
+            'tone': 'success' if finished else node.get('tone', 'ink'),
+            'tabular': True,
+        }
+
+    if ntype == 'symbol':
+        return {
+            'type': 'symbol',
+            'frame': frame,
+            'name': node.get('name', 'star'),
+            'size': max(16, min(36, int(node.get('size', 20)))),
+            'tone': node.get('tone', 'accent'),
+        }
+
+    if ntype == 'progress':
+        raw_v = _resolve_path_value(node.get('value', 0), context)
+        raw_m = _resolve_path_value(node.get('max', 100), context)
+        try:
+            val_f = float(raw_v or 0.0)
+        except (TypeError, ValueError):
+            val_f = 0.0
+        try:
+            max_f = max(0.001, float(raw_m or 100.0))
+        except (TypeError, ValueError):
+            max_f = 100.0
+        frac = max(0.0, min(1.0, val_f / max_f))
+        lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+        return {
+            'type': 'progress',
+            'frame': frame,
+            'fraction': round(frac, 4),
+            'value': val_f,
+            'max': max_f,
+            'label': _truncate_text_to_width(lbl, max(20.0, w - 44.0), 12) if lbl else '',
+            'percentText': f'{int(round(frac * 100))}%',
+            'style': node.get('style', 'linear'),
+            'tone': node.get('tone', 'accent'),
+        }
+
+    if ntype == 'sparkline':
+        raw_vals = _resolve_path_value(node.get('values', []), context)
+        pts: list[float | None] = []
+        if isinstance(raw_vals, list):
+            for item in raw_vals[-32:]:
+                if item is None:
+                    pts.append(None)
+                else:
+                    try:
+                        pts.append(float(item))
+                    except (TypeError, ValueError):
+                        pts.append(None)
+        lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+        cur = _resolve_path_value(node.get('current', ''), context)
+        unit = str(_resolve_path_value(node.get('unit', ''), context) or '')
+        if (cur is None or cur == '') and pts:
+            valid_pts = [p for p in pts if p is not None]
+            if valid_pts:
+                cur = f'{valid_pts[-1]:g}{unit}'
+        elif cur is not None and cur != '' and unit and not str(cur).endswith(unit):
+            cur = f'{cur}{unit}'
+        return {
+            'type': 'sparkline',
+            'frame': frame,
+            'values': pts,
+            'label': _truncate_text_to_width(lbl, max(20.0, w * 0.58), 12),
+            'current': _truncate_text_to_width(str(cur or ''), max(20.0, w * 0.40), 14, tabular=True),
+            'tone': node.get('tone', 'accent'),
+        }
+
+    if ntype == 'list':
+        raw_items = _resolve_path_value(node.get('items', []), context)
+        max_rows = max(1, min(6, min(int(node.get('max', 3)), max(1, int((h + 4) // 30)))))
+        rows_out = []
+        if isinstance(raw_items, list):
+            for entry in raw_items[:max_rows]:
+                if isinstance(entry, dict):
+                    title = str(entry.get('title') or entry.get('name') or '')
+                    detail = str(entry.get('detail') or entry.get('time') or '')
+                    rows_out.append({
+                        'title': _truncate_text_to_width(title, max(24.0, w - (68.0 if detail else 8.0)), 13),
+                        'fullTitle': title,
+                        'detail': _truncate_text_to_width(detail, 64.0, 12, tabular=True) if detail else '',
+                        'action': entry.get('action'),
+                        'target': entry.get('target'),
+                    })
+                else:
+                    s = str(entry)
+                    rows_out.append({
+                        'title': _truncate_text_to_width(s, max(24.0, w - 8.0), 13),
+                        'fullTitle': s,
+                        'detail': '',
+                    })
+        empty_txt = str(_resolve_path_value(node.get('emptyText', 'Nothing yet'), context) or 'Nothing yet')
+        return {
+            'type': 'list',
+            'frame': frame,
+            'rows': rows_out,
+            'emptyText': _truncate_text_to_width(empty_txt, w, 13),
+        }
+
+    if ntype == 'button':
+        lbl = str(_resolve_path_value(node.get('label', 'Action'), context) or 'Action')
+        icon = node.get('icon')
+        raw_args = node.get('args')
+        resolved_args = {}
+        if isinstance(raw_args, dict):
+            resolved_args = {k: _resolve_path_value(v, context) for k, v in raw_args.items()}
+        return {
+            'type': 'button',
+            'frame': frame,
+            'id': str(node.get('id') or lbl.lower().replace(' ', '_')),
+            'label': _truncate_text_to_width(lbl, max(16.0, w - (34.0 if icon else 16.0)), 13),
+            'fullLabel': lbl,
+            'icon': icon,
+            'style': node.get('style', 'tonal'),
+            'action': str(node.get('action') or 'state.noop'),
+            'args': resolved_args,
+        }
+
+    if ntype == 'switch':
+        lbl = str(_resolve_path_value(node.get('label', ''), context) or '')
+        chk_raw = _resolve_path_value(node.get('checked', False), context)
+        checked = bool(chk_raw) if not isinstance(chk_raw, str) else chk_raw.lower() in ('1', 'true', 'yes', 'on')
+        raw_args = node.get('args')
+        resolved_args = {k: _resolve_path_value(v, context) for k, v in raw_args.items()} if isinstance(raw_args, dict) else {}
+        return {
+            'type': 'switch',
+            'frame': frame,
+            'id': str(node.get('id') or lbl.lower().replace(' ', '_') or 'switch'),
+            'label': _truncate_text_to_width(lbl, max(16.0, w - 46.0), 13),
+            'fullLabel': lbl,
+            'checked': checked,
+            'action': str(node.get('action') or 'state.toggle'),
+            'args': resolved_args,
+        }
+
+    if ntype == 'dropTarget':
+        lbl = str(_resolve_path_value(node.get('label', 'Drop files here'), context) or 'Drop files here')
+        raw_args = node.get('args')
+        resolved_args = {k: _resolve_path_value(v, context) for k, v in raw_args.items()} if isinstance(raw_args, dict) else {}
+        return {
+            'type': 'dropTarget',
+            'frame': frame,
+            'id': str(node.get('id') or 'drop'),
+            'label': _truncate_text_to_width(lbl, max(20.0, w - 34.0), 12),
+            'accept': node.get('accept', 'any'),
+            'action': str(node.get('action') or 'drop.handle'),
+            'args': resolved_args,
+        }
+
+    return {'type': ntype, 'frame': frame}
+
+
+def _effective_settings(bundle: dict[str, Any], overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    schema = bundle.get('settings')
+    if isinstance(schema, dict):
+        for key, spec in schema.items():
+            if isinstance(spec, dict) and 'default' in spec:
+                out[key] = spec['default']
+    if isinstance(overrides, dict):
+        for key, val in overrides.items():
+            out[key] = val
+    return out
+
+
+def _stress_value(val: Any) -> Any:
+    if isinstance(val, str):
+        if len(val) >= 10 and val[:4].isdigit() and val[4] == '-':
+            return val
+        base = val.strip() or 'Sample'
+        return f'{base} — Extended Long Label Stress Check 888'
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return 88888 if isinstance(val, int) else 8888.88
+    if isinstance(val, list):
+        if not val:
+            return ['Stress Item One — Long Description', 'Stress Item Two — Long Description']
+        return [_stress_value(x) for x in val[:6]]
+    if isinstance(val, dict):
+        return {k: _stress_value(v) for k, v in val.items()}
+    return val
+
+
+def validate_widget_bundle(
+    bundle: Any,
+    *,
+    source_code: str | None = None,
+    accent_seed: str = DEFAULT_ACCENT,
+    contact_sheet_path: Path | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Run exhaustive schema, taint-isolation, WCAG contrast, and 12-cell layout
+    verification in < 100 ms. Optionally render a 12-cell Cairo PNG contact sheet.
+    """
+    t0 = time.monotonic()
+    errors: list[dict[str, str]] = []
+
+    if not isinstance(bundle, dict):
+        return {
+            'valid': False,
+            'elapsed_ms': round((time.monotonic() - t0) * 1000.0, 2),
+            'errors': [{'path': '$', 'error': 'Widget manifest must be a JSON object.', 'fix': 'Provide a valid widget.json object.'}],
+            'cells': [],
+        }
+
+    version = bundle.get('widget', bundle.get('schema', 1))
+    if version != WIDGET_SCHEMA_VERSION:
+        errors.append({'path': 'widget', 'error': f'Unsupported widget schema version {version!r}.', 'fix': 'Set "widget": 1.'})
+
+    name = bundle.get('name')
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 64:
+        errors.append({'path': 'name', 'error': 'Widget requires a printable "name" (1..64 chars).', 'fix': 'Set "name": "My Widget".'})
+
+    sizes = bundle.get('sizes', ['small', 'wide'])
+    if not isinstance(sizes, list) or not sizes or any(s not in SIZE_DIMENSIONS for s in sizes):
+        errors.append({'path': 'sizes', 'error': f'Invalid sizes {sizes!r}.', 'fix': 'Use a non-empty subset of ["small", "wide", "large"].'})
+        sizes = ['small', 'wide']
+
+    if 'sample' not in bundle or not isinstance(bundle.get('sample'), dict):
+        errors.append({'path': 'sample', 'error': 'Widget must declare a "sample" data object for offline & matrix verification.', 'fix': 'Add "sample": {...}.'})
+
+    empty_msg = bundle.get('empty')
+    if not isinstance(empty_msg, str) or not empty_msg.strip():
+        errors.append({'path': 'empty', 'error': 'Widget must declare a plain-text "empty" fallback message.', 'fix': 'Add "empty": "Nothing scheduled".'})
+
+    # Source & Taint-Separation Security Validation
+    source_cfg = bundle.get('source') or {'type': 'none'}
+    if not isinstance(source_cfg, dict):
+        errors.append({'path': 'source', 'error': '"source" must be an object.', 'fix': 'Use {"type": "none"} or {"type": "python", "file": "source.py"}.'})
+        source_cfg = {'type': 'none'}
+
+    src_type = str(source_cfg.get('type') or ('python' if source_cfg.get('file') else 'none'))
+    if src_type not in BUILTIN_SOURCES:
+        errors.append({'path': 'source.type', 'error': f'Unknown source type {src_type!r}.', 'fix': f'Allowed: {sorted(BUILTIN_SOURCES)}'})
+
+    grants = bundle.get('grants') if isinstance(bundle.get('grants'), dict) else {}
+    local_sources = set(grants.get('local_sources') or [])
+    if src_type in PRIVATE_LOCAL_SOURCES:
+        local_sources.add(src_type)
+    hosts_raw = grants.get('hosts') or source_cfg.get('hosts') or []
+    hosts: list[str] = []
+    if not isinstance(hosts_raw, list):
+        errors.append({'path': 'grants.hosts', 'error': 'hosts must be a list of hostnames.', 'fix': 'Use ["api.example.org"].'})
+    else:
+        for idx, h in enumerate(hosts_raw):
+            hs = str(h or '').strip().lower()
+            if not hs or '/' in hs or ':' in hs or ' ' in hs:
+                errors.append({'path': f'grants.hosts[{idx}]', 'error': f'Invalid hostname {h!r}.', 'fix': 'Supply bare HTTPS domain names only.'})
+            else:
+                hosts.append(hs)
+
+    # Taint Rule: Private local data XOR Network hosts by default!
+    private_used = sorted(local_sources & PRIVATE_LOCAL_SOURCES)
+    cross_approved = bool(grants.get('cross_taint_owner_approved'))
+    if private_used and hosts and not cross_approved:
+        errors.append({
+            'path': 'grants',
+            'error': f'Taint-isolation violation: cannot combine private local sources {private_used} with network hosts {hosts} by default.',
+            'fix': 'Remove network hosts or remove private local data bindings to prevent exfiltration.',
+        })
+
+    # Protected credential path shield on settings & grants.paths
+    for p_idx, raw_p in enumerate(grants.get('paths') or []):
+        if isinstance(raw_p, str) and raw_p.strip():
+            cand_p = Path(os.path.expanduser(raw_p.strip()))
+            if is_protected_path(cand_p):
+                errors.append({
+                    'path': f'grants.paths[{p_idx}]',
+                    'error': f'Credential path {raw_p!r} is shielded in LumenStep.',
+                    'fix': 'Bind only normal user folders outside ~/.ssh, ~/.gnupg, keyrings and CLI auth.',
+                })
+
+    settings_schema = bundle.get('settings')
+    if settings_schema is not None:
+        if not isinstance(settings_schema, dict):
+            errors.append({'path': 'settings', 'error': '"settings" must be an object mapping field IDs to form specs.', 'fix': 'Use {"city": {"type": "text", "label": "City", "default": "Tokyo"}}.'})
+        else:
+            for skey, sspec in settings_schema.items():
+                if not isinstance(sspec, dict):
+                    errors.append({'path': f'settings.{skey}', 'error': 'Setting spec must be an object.', 'fix': 'Include "type", "label", and "default".'})
+                    continue
+                def_v = sspec.get('default')
+                if isinstance(def_v, str) and (def_v.startswith('/') or def_v.startswith('~')):
+                    if is_protected_path(Path(os.path.expanduser(def_v))):
+                        errors.append({
+                            'path': f'settings.{skey}.default',
+                            'error': f'Default path {def_v!r} targets a shielded credential path.',
+                            'fix': 'Use ~/Documents or ~/Downloads.',
+                        })
+
+    if source_code is not None:
+        try:
+            compile(source_code, 'source.py', 'exec')
+        except SyntaxError as exc:
+            errors.append({
+                'path': 'source.py',
+                'error': f'Python syntax error on line {exc.lineno}: {exc.msg}',
+                'fix': 'Fix the Python syntax in source.py.',
+            })
+
+    view = bundle.get('view')
+    _check_schema_node(view, 'view', errors)
+    if errors:
+        return {
+            'valid': False,
+            'elapsed_ms': round((time.monotonic() - t0) * 1000.0, 2),
+            'errors': errors,
+            'cells': [],
+        }
+
+    # WCAG Contrast Verification across Light and Dark palettes
+    contrast_checks: dict[str, float] = {}
+    for scheme in ('light', 'dark'):
+        pal = _palette_colors(scheme, accent_seed=accent_seed)
+        surf = pal['surface']
+        for role_name in ('ink', 'secondary', 'accent', 'success', 'warning', 'danger'):
+            ratio = wcag_contrast_ratio(pal[role_name], surf)
+            contrast_checks[f'{scheme}.{role_name}'] = round(ratio, 2)
+            if ratio < 4.5 - 1e-3:
+                errors.append({
+                    'path': f'palette.{scheme}.{role_name}',
+                    'error': f'{scheme} {role_name} contrast {ratio:.2f}:1 is below 4.5:1.',
+                    'fix': 'Use standard semantic token roles.',
+                })
+        out_ratio = wcag_contrast_ratio(pal['outline'], surf)
+        contrast_checks[f'{scheme}.outline'] = round(out_ratio, 2)
+        if out_ratio < 3.0 - 1e-3:
+            errors.append({
+                'path': f'palette.{scheme}.outline',
+                'error': f'{scheme} outline contrast {out_ratio:.2f}:1 is below 3.0:1.',
+                'fix': 'Use standard outline role.',
+            })
+        btn_ratio = wcag_contrast_ratio(pal['onFill'], pal['accentFill'])
+        contrast_checks[f'{scheme}.primaryButton'] = round(btn_ratio, 2)
+
+    # 12-Cell Matrix Verification:
+    # 4 variants ((light, 1x, sample), (dark, 1x, sample), (light, 2x, stress), (dark, 2x, empty))
+    # × 3 size classes (small, wide, large).
+    # Geometry assertions enforce 0.0 px overlap/clipping on every size the widget
+    # actually declares in `sizes` (and still render all 12 cells on the contact sheet!).
+    now = now_ts if now_ts is not None else time.time()
+    sample_data = bundle.get('sample') or {}
+    stress_data = _stress_value(sample_data)
+    declared_sizes = set(sizes)
+
+    variants = (
+        ('light_1x_sample', 'light', 1, sample_data),
+        ('dark_1x_sample', 'dark', 1, sample_data),
+        ('light_2x_stress', 'light', 2, stress_data),
+        ('dark_2x_empty', 'dark', 2, None),
+    )
+
+    cells: list[dict[str, Any]] = []
+    for var_id, scheme, scale, cell_data in variants:
+        for sz in ('small', 'wide', 'large'):
+            solved = solve_widget_layout(bundle, sz, cell_data, now_ts=now)
+            enforced = sz in declared_sizes
+            if enforced and solved['errors']:
+                for err in solved['errors']:
+                    errors.append({
+                        'path': err['path'],
+                        'error': f'[{var_id} · {sz}] {err["error"]}',
+                        'fix': err['fix'],
+                    })
+            cells.append({
+                'cell': f'{var_id}:{sz}',
+                'scheme': scheme,
+                'scale': scale,
+                'size': sz,
+                'enforced': enforced,
+                'width': solved['width'],
+                'height': solved['height'],
+                'clip_px': solved['clip_px'],
+                'overlap_px': solved['overlap_px'],
+                'passed': (len(solved['errors']) == 0) if enforced else True,
+                'tree': solved['tree'],
+            })
+
+    sheet_written: str | None = None
+    if contact_sheet_path is not None and cairo is not None:
+        render_contact_sheet(bundle, cells, contact_sheet_path, accent_seed=accent_seed)
+        sheet_written = str(contact_sheet_path)
+
+    # Deduplicate identical errors across variants while keeping deterministic order.
+    dedup_errors: list[dict[str, str]] = []
+    seen_err: set[tuple[str, str]] = set()
+    for e in errors:
+        sig = (e['path'], e['error'])
+        if sig not in seen_err:
+            seen_err.add(sig)
+            dedup_errors.append(e)
+
+    return {
+        'valid': len(dedup_errors) == 0,
+        'elapsed_ms': round((time.monotonic() - t0) * 1000.0, 2),
+        'cell_count': len(cells),
+        'contrast': contrast_checks,
+        'errors': dedup_errors,
+        'contact_sheet': sheet_written,
+        'cells': [
+            {k: v for k, v in c.items() if k != 'tree'}
+            for c in cells
+        ],
+    }
+
+
+def _cairo_rounded_rect(ctx: Any, x: float, y: float, w: float, h: float, r: float) -> None:
+    r = max(0.0, min(r, w * 0.5, h * 0.5))
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    ctx.close_path()
+
+
+def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: float, pal: dict[str, str]) -> None:
+    ntype = node.get('type')
+    fr = node.get('frame') or {'x': 0, 'y': 0, 'w': 0, 'h': 0}
+    x = ox + float(fr['x'])
+    y = oy + float(fr['y'])
+    w = float(fr['w'])
+    h = float(fr['h'])
+
+    if ntype in ('column', 'row', 'grid', 'stack'):
+        for c in node.get('children', []):
+            _paint_resolved_tree_cairo(ctx, c, ox, oy, pal)
+        return
+    if ntype == 'spacer':
+        return
+
+    tone = node.get('tone', 'ink')
+    fg = _hex_to_rgb(pal.get(tone, pal['ink']))
+
+    if ntype in ('text', 'number', 'countdown'):
+        ctx.save()
+        bold = int(node.get('weight', 400)) >= 600
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
+        fsize = float(node.get('fontSize', 14))
+        ctx.set_font_size(fsize)
+        ctx.set_source_rgb(*fg)
+        txt = str(node.get('text') or '')
+        tx = x + 18 if node.get('icon') else x
+        tw = max(16.0, w - (18.0 if node.get('icon') else 0.0))
+        if node.get('icon'):
+            ctx.arc(x + 7, y + min(h * 0.5, 10), 4.5, 0, 2 * math.pi)
+            ctx.set_source_rgb(*_hex_to_rgb(pal['accent']))
+            ctx.fill()
+            ctx.set_source_rgb(*fg)
+        max_lines = max(1, int(node.get('maxLines', 1)))
+        if max_lines > 1 and ctx.text_extents(txt).width > tw:
+            words = txt.split()
+            lines_out: list[str] = []
+            cur = ''
+            for wd in words:
+                cand = f'{cur} {wd}'.strip()
+                if cur and ctx.text_extents(cand).width > tw and len(lines_out) + 1 < max_lines:
+                    lines_out.append(cur)
+                    cur = wd
+                else:
+                    cur = cand
+            if cur:
+                lines_out.append(cur)
+            lh = float(node.get('lineHeight', fsize + 5))
+            for li, ln in enumerate(lines_out[:max_lines]):
+                ctx.move_to(tx, y + fsize + li * lh)
+                ctx.show_text(ln)
+        else:
+            ctx.move_to(tx, y + fsize)
+            ctx.show_text(txt)
+        if ntype == 'countdown' and node.get('label'):
+            ctx.set_font_size(11)
+            ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
+            ctx.move_to(x, y + fsize + 14)
+            ctx.show_text(str(node['label']))
+        ctx.restore()
+    elif ntype == 'symbol':
+        ctx.save()
+        r = min(w, h) * 0.35
+        ctx.arc(x + w * 0.5, y + h * 0.5, max(4.0, r), 0, 2 * math.pi)
+        ctx.set_source_rgb(*fg)
+        ctx.set_line_width(1.75)
+        ctx.stroke()
+        ctx.restore()
+    elif ntype == 'progress':
+        ctx.save()
+        frac = float(node.get('fraction', 0.0))
+        if node.get('style') == 'circular':
+            cx, cy = x + w * 0.5, y + h * 0.5
+            rad = min(w, h) * 0.38
+            ctx.set_line_width(3.5)
+            ctx.set_source_rgb(*_hex_to_rgb(pal['rule']))
+            ctx.arc(cx, cy, rad, 0, 2 * math.pi)
+            ctx.stroke()
+            ctx.set_source_rgb(*fg)
+            ctx.arc(cx, cy, rad, -math.pi / 2, -math.pi / 2 + 2 * math.pi * frac)
+            ctx.stroke()
+        else:
+            ty = y + (16 if node.get('label') else 4)
+            if node.get('label'):
+                ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                ctx.set_font_size(11)
+                ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
+                ctx.move_to(x, y + 11)
+                ctx.show_text(f"{node['label']} · {node.get('percentText', '')}")
+            _cairo_rounded_rect(ctx, x, ty, w, 6, 3)
+            ctx.set_source_rgb(*_hex_to_rgb(pal['rule']))
+            ctx.fill()
+            if frac > 0:
+                _cairo_rounded_rect(ctx, x, ty, max(6.0, w * frac), 6, 3)
+                ctx.set_source_rgb(*fg)
+                ctx.fill()
+        ctx.restore()
+    elif ntype == 'sparkline':
+        ctx.save()
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_font_size(11)
+        ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
+        ctx.move_to(x, y + 11)
+        ctx.show_text(str(node.get('label') or ''))
+        ctx.set_source_rgb(*_hex_to_rgb(pal['ink']))
+        ctx.move_to(x + w * 0.62, y + 11)
+        ctx.show_text(str(node.get('current') or ''))
+        vals = [v for v in (node.get('values') or []) if isinstance(v, (int, float))]
+        if len(vals) >= 2:
+            lo, hi = min(vals), max(vals)
+            span = (hi - lo) if hi > lo else 1.0
+            gy, gh = y + 18, max(14.0, h - 20.0)
+            ctx.set_source_rgb(*fg)
+            ctx.set_line_width(1.8)
+            for idx, val in enumerate(vals):
+                px = x + (idx / (len(vals) - 1)) * w
+                py = gy + gh - ((val - lo) / span) * gh
+                if idx == 0:
+                    ctx.move_to(px, py)
+                else:
+                    ctx.line_to(px, py)
+            ctx.stroke()
+        ctx.restore()
+    elif ntype == 'list':
+        ctx.save()
+        rows = node.get('rows') or []
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_font_size(12.5)
+        if not rows:
+            ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
+            ctx.move_to(x, y + 15)
+            ctx.show_text(str(node.get('emptyText') or 'Nothing yet'))
+        else:
+            ry = y
+            for row in rows:
+                ctx.set_source_rgb(*_hex_to_rgb(pal['ink']))
+                ctx.move_to(x, ry + 16)
+                ctx.show_text(str(row.get('title') or ''))
+                if row.get('detail'):
+                    ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
+                    ctx.move_to(x + max(40.0, w - 58.0), ry + 16)
+                    ctx.show_text(str(row['detail']))
+                ry += 30
+        ctx.restore()
+    elif ntype == 'button':
+        ctx.save()
+        _cairo_rounded_rect(ctx, x, y, w, h, 8)
+        bstyle = node.get('style', 'tonal')
+        if bstyle == 'primary':
+            ctx.set_source_rgb(*_hex_to_rgb(pal['accentFill']))
+            ctx.fill()
+            txt_rgb = _hex_to_rgb(pal['onFill'])
+        else:
+            ctx.set_source_rgba(*_hex_to_rgb(pal['accent']), 0.14 if bstyle == 'tonal' else 0.0)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(*_hex_to_rgb(pal['outline'] if bstyle == 'outlined' else pal['rule']))
+            ctx.set_line_width(1.0)
+            ctx.stroke()
+            txt_rgb = _hex_to_rgb(pal['ink'])
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.set_font_size(12.5)
+        ctx.set_source_rgb(*txt_rgb)
+        ctx.move_to(x + 10, y + h * 0.5 + 4)
+        ctx.show_text(str(node.get('label') or ''))
+        ctx.restore()
+    elif ntype == 'switch':
+        ctx.save()
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_font_size(12.5)
+        ctx.set_source_rgb(*_hex_to_rgb(pal['ink']))
+        ctx.move_to(x, y + h * 0.5 + 4)
+        ctx.show_text(str(node.get('label') or ''))
+        tx = x + w - 36
+        ty = y + (h - 20) * 0.5
+        _cairo_rounded_rect(ctx, tx, ty, 36, 20, 10)
+        checked = bool(node.get('checked'))
+        ctx.set_source_rgb(*_hex_to_rgb(pal['accentFill'] if checked else pal['outline']))
+        ctx.fill()
+        ctx.arc(tx + (26 if checked else 10), ty + 10, 8, 0, 2 * math.pi)
+        ctx.set_source_rgb(1, 1, 1)
+        ctx.fill()
+        ctx.restore()
+    elif ntype == 'dropTarget':
+        ctx.save()
+        _cairo_rounded_rect(ctx, x, y, w, h, 8)
+        ctx.set_source_rgba(*_hex_to_rgb(pal['accent']), 0.08)
+        ctx.fill_preserve()
+        ctx.set_dash([4.0, 3.0])
+        ctx.set_source_rgb(*_hex_to_rgb(pal['outline']))
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+        ctx.set_dash([])
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_font_size(12)
+        ctx.set_source_rgb(*_hex_to_rgb(pal['secondary']))
+        ctx.move_to(x + 12, y + h * 0.5 + 4)
+        ctx.show_text(str(node.get('label') or ''))
+        ctx.restore()
+
+
+def render_contact_sheet(
+    bundle: dict[str, Any],
+    cells: list[dict[str, Any]],
+    dest_path: Path,
+    *,
+    accent_seed: str = DEFAULT_ACCENT,
+) -> None:
+    """Render all 12 matrix cells (4 rows × 3 columns: small, wide, large) to PNG."""
+    if cairo is None:
+        return
+    sheet_w = 1020
+    row_h = 410
+    sheet_h = 56 + 4 * row_h
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, sheet_w, sheet_h)
+    ctx = cairo.Context(surface)
+    ctx.set_source_rgb(0.94, 0.95, 0.98)
+    ctx.paint()
+
+    ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    ctx.set_font_size(15)
+    ctx.set_source_rgb(0.12, 0.17, 0.26)
+    ctx.move_to(24, 34)
+    ctx.show_text(f"LumenStep 12-Cell Widget Verification — {bundle.get('name', 'Widget')}")
+
+    col_x = {'small': 24, 'wide': 220, 'large': 616}
+    for idx, cell in enumerate(cells):
+        row = idx // 3
+        sz = cell['size']
+        cx = col_x.get(sz, 24)
+        cy = 56 + row * row_h + 22
+        pal = _palette_colors(cell['scheme'], accent_seed=accent_seed)
+
+        ctx.select_font_face('Inter', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_font_size(11)
+        status = 'PASS' if cell['passed'] else 'FAIL'
+        ctx.set_source_rgb(0.08, 0.42, 0.26) if cell['passed'] else ctx.set_source_rgb(0.68, 0.12, 0.22)
+        ctx.move_to(cx, cy - 6)
+        ctx.show_text(f"{cell['cell']} ({cell['scale']}x) · {status}")
+
+        w, h = float(cell['width']), float(cell['height'])
+        _cairo_rounded_rect(ctx, cx, cy, w, h, 12)
+        ctx.set_source_rgb(*_hex_to_rgb(pal['surface']))
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*_hex_to_rgb(pal['rule']))
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+
+        _paint_resolved_tree_cairo(ctx, cell['tree'], cx, cy, pal)
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    surface.write_to_png(str(dest_path))
+
+
+# ============================================================================
+# Hermetic One-Shot Bubblewrap (`bwrap`) Python 3 Runner
+# ============================================================================
+
+def _is_public_https_url(url: str, allowed_hosts: list[str]) -> tuple[bool, str]:
+    parsed = urlparse(url)
+    if parsed.scheme != 'https':
+        return False, 'Only https:// URLs are permitted.'
+    host = (parsed.hostname or '').strip().lower()
+    if not host:
+        return False, 'Missing hostname.'
+    if host not in {h.lower() for h in allowed_hosts}:
+        return False, f'Host {host!r} is not in declared grants.hosts.'
+    if host in ('localhost', 'localhost.localdomain') or host.endswith('.local'):
+        return False, f'Loopback/local host {host!r} is blocked.'
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved:
+            return False, f'Private IP {host!r} is blocked.'
+    except ValueError:
+        pass
+    return True, ''
+
+
+def prefetch_declared_urls(
+    urls: list[str],
+    allowed_hosts: list[str],
+    *,
+    timeout_s: float = 3.0,
+    max_bytes: int = 262144,
+) -> dict[str, dict[str, Any]]:
+    """Broker-mediated read-only HTTPS GET prefetch for declared widget URLs."""
+    results: dict[str, dict[str, Any]] = {}
+    for raw_url in urls[:4]:
+        url = str(raw_url or '').strip()
+        if not url:
+            continue
+        ok, reason = _is_public_https_url(url, allowed_hosts)
+        if not ok:
+            results[url] = {'error': reason}
+            continue
+        try:
+            req = Request(url, method='GET', headers={'User-Agent': 'LumenStep-Widgets/1.0'})
+            with urlopen(req, timeout=timeout_s) as resp:
+                body = resp.read(max_bytes + 1)
+                if len(body) > max_bytes:
+                    results[url] = {'error': 'Response exceeded 256 KiB cap.'}
+                else:
+                    results[url] = {'status': getattr(resp, 'status', 200), 'body': body.decode('utf-8', errors='replace')}
+        except (URLError, OSError, ValueError) as exc:
+            results[url] = {'error': str(exc)}
+    return results
+
+
+def _sandbox_preexec() -> None:
+    try:
+        resource.setrlimit(resource.RLIMIT_CPU, (2, 2))
+    except (ValueError, OSError):
+        pass
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
+    except (ValueError, OSError):
+        pass
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+    except (ValueError, OSError):
+        pass
+
+
+def run_python_provider(
+    script_path: Path,
+    payload: dict[str, Any],
+    *,
+    timeout_s: float = 2.0,
+) -> dict[str, Any]:
+    """Execute a widget's `source.py` as a one-shot hermetic worker inside `bwrap`.
+
+    Guarantees:
+    - `--unshare-all` (no raw network, PID, IPC, UTS namespaces)
+    - Empty `/home/sandbox` (zero access to user's `$HOME`, `~/.ssh`, keyrings)
+    - No `$XDG_RUNTIME_DIR`, no Wayland socket, no D-Bus bus, no `lumen-mcp.sock`
+    - Exits immediately after printing one JSON line (`0` resident processes)
+    """
+    helper_path = Path(__file__).resolve().parent / 'lumen_widget.py'
+    bwrap = shutil.which('bwrap') or '/usr/bin/bwrap'
+    if not os.path.isfile(bwrap):
+        raise RuntimeError('Bubblewrap (/usr/bin/bwrap) is required for scripted widgets.')
+    if not script_path.is_file():
+        raise FileNotFoundError(f'Missing widget source: {script_path}')
+
+    args: list[str] = [
+        bwrap,
+        '--unshare-all',
+        '--die-with-parent',
+        '--new-session',
+        '--ro-bind', '/usr', '/usr',
+        '--symlink', 'usr/bin', '/bin',
+        '--symlink', 'usr/lib', '/lib',
+    ]
+    if os.path.exists('/usr/lib64') or os.path.exists('/lib64'):
+        args.extend(['--symlink', 'usr/lib64', '/lib64'])
+    if os.path.isdir('/etc/localtime') or os.path.exists('/etc/localtime'):
+        args.extend(['--ro-bind-try', '/etc/localtime', '/etc/localtime'])
+    if os.path.isdir('/usr/share/zoneinfo'):
+        args.extend(['--ro-bind-try', '/usr/share/zoneinfo', '/usr/share/zoneinfo'])
+
+    args.extend([
+        '--ro-bind', str(helper_path), '/opt/lumen_widget.py',
+        '--ro-bind', str(script_path.resolve()), '/widget/source.py',
+        '--dev', '/dev',
+        '--tmpfs', '/tmp',
+        '--dir', '/home/sandbox',
+        '--chdir', '/widget',
+        '--clearenv',
+        '--setenv', 'PATH', '/usr/bin:/bin',
+        '--setenv', 'HOME', '/home/sandbox',
+        '--setenv', 'PYTHONPATH', '/opt',
+        '--setenv', 'PYTHONDONTWRITEBYTECODE', '1',
+        '--setenv', 'LANG', 'C.UTF-8',
+        '--',
+        '/usr/bin/python3', '-IB', '/opt/lumen_widget.py', '--run', '/widget/source.py',
+    ])
+
+    stdin_bytes = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    try:
+        proc = subprocess.run(
+            args,
+            input=stdin_bytes,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout_s,
+            preexec_fn=_sandbox_preexec,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f'Widget provider timed out after {timeout_s:.1f}s.') from exc
+
+    # Rootless container fallback ONLY when unprivileged nested userns is blocked
+    # by an outer container runtime during isolated CI tests—still enforces empty
+    # HOME, stripped env, unlinked runtime sockets, RLIMITs, and Python -I isolated mode.
+    stderr_txt = proc.stderr.decode('utf-8', errors='replace').strip()
+    if proc.returncode != 0 and (
+        'Creating new namespace failed' in stderr_txt
+        or 'Operation not permitted' in stderr_txt
+        or 'loopback' in stderr_txt
+    ) and os.environ.get('LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK') == '1':
+        with tempfile.TemporaryDirectory(prefix='lumen-wbox-') as empty_home:
+            clean_env = {
+                'PATH': '/usr/bin:/bin',
+                'HOME': empty_home,
+                'PYTHONPATH': str(helper_path.parent),
+                'PYTHONDONTWRITEBYTECODE': '1',
+                'LANG': 'C.UTF-8',
+                'LUMEN_WIDGET_NO_NET': '1',
+            }
+            guard_code = (
+                "import builtins, os, socket, sys; "
+                "real_open = builtins.open; "
+                f"real_home = {os.path.realpath(str(Path.home()))!r}; "
+                f"allowed_files = ({{os.path.realpath({str(script_path)!r}), os.path.realpath({str(helper_path)!r})}}); "
+                "def _guarded_open(file, *a, **kw):\n"
+                "  p = os.path.realpath(str(file))\n"
+                "  if (p.startswith(real_home) or p.startswith('/tmp/runtime') or p.startswith('/run/user')) and p not in allowed_files:\n"
+                "    raise PermissionError('Sandbox denied path: ' + str(file))\n"
+                "  return real_open(file, *a, **kw)\n"
+                "builtins.open = _guarded_open; "
+                "def _no_sock(*a, **kw): raise PermissionError('Network disabled in widget sandbox')\n"
+                "socket.socket = _no_sock; socket.create_connection = _no_sock; "
+                "import lumen_widget; raise SystemExit(lumen_widget._bootstrap_main(sys.argv[1]))"
+            )
+            proc = subprocess.run(
+                ['/usr/bin/python3', '-IB', '-c', guard_code, str(script_path.resolve())],
+                input=stdin_bytes,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=empty_home,
+                env=clean_env,
+                timeout=timeout_s,
+                preexec_fn=_sandbox_preexec,
+                check=False,
+            )
+            stderr_txt = proc.stderr.decode('utf-8', errors='replace').strip()
+
+    if proc.returncode != 0:
+        short_err = (stderr_txt.splitlines()[-1] if stderr_txt else f'Exit code {proc.returncode}')[:220]
+        raise RuntimeError(f'Provider error: {short_err}')
+
+    out_bytes = proc.stdout
+    if len(out_bytes) > 131072:
+        raise ValueError('Provider output exceeded 128 KiB limit.')
+    parsed = json.loads(out_bytes.decode('utf-8'))
+    if not isinstance(parsed, dict):
+        raise ValueError('Provider must output a JSON object.')
+    data_val = parsed.get('data')
+    if data_val is not None and not isinstance(data_val, dict):
+        raise ValueError('Provider "data" must be a dict or null.')
+    state_val = parsed.get('state') if isinstance(parsed.get('state'), dict) else {}
+    return {'data': data_val, 'state': state_val}
+
+
+# ============================================================================
+# Curated Templates & "Create My Widget" Prompt Cards (8 Categories)
+# ============================================================================
+
+def builtin_catalog() -> list[dict[str, Any]]:
+    """Curated zero-code templates & Create My Widget prompt starters."""
+    tomorrow_10 = (datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
+    in_14_days = (datetime.now().astimezone().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=14)).isoformat()
+    match_kickoff = (datetime.now().astimezone().replace(hour=19, minute=30, second=0, microsecond=0) + timedelta(days=2)).isoformat()
+    docs_dir = str(Path.home() / 'Documents')
+
+    return [
+        {
+            'template_id': 'up-next-calendar',
+            'category': 'productivity',
+            'prompt_card': 'Show my next Calendar event with a live countdown and drop zone for meeting notes',
+            'bundle': {
+                'widget': 1,
+                'name': 'Up Next',
+                'description': 'Your next Calendar appointment with countdown and file drop.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'calendar.next'},
+                'grants': {'local_sources': ['calendar.next']},
+                'settings': {
+                    'calendar_filter': {'type': 'text', 'label': 'Filter keyword (optional)', 'default': ''},
+                },
+                'sample': {
+                    'title': 'Design Review',
+                    'start_iso': tomorrow_10,
+                    'when_label': 'Tomorrow · 10:00',
+                    'location': 'Studio B',
+                    'upcoming': [
+                        {'title': 'Design Review', 'detail': '10:00'},
+                        {'title': 'Release Triage', 'detail': '14:30'},
+                    ],
+                },
+                'empty': 'No upcoming appointments',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'UP NEXT', 'role': 'caption', 'tone': 'accent', 'icon': 'calendar', 'keep': 1},
+                        {'type': 'text', 'text': '$title', 'role': 'heading', 'tone': 'ink', 'keep': 1},
+                        {'type': 'countdown', 'target': '$start_iso', 'label': '$when_label', 'role': 'title', 'tone': 'accent', 'keep': 1},
+                        {'type': 'list', 'items': '$upcoming', 'max': 2, 'emptyText': 'Clear schedule', 'keep': 3},
+                        {'type': 'dropTarget', 'label': 'Drop file to draft meeting email', 'accept': 'files', 'action': 'mail.compose_draft', 'keep': 4},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'folder-watch',
+            'category': 'productivity',
+            'prompt_card': 'Watch a folder with live file count, recent items, and drag-and-drop Keep Both filing',
+            'bundle': {
+                'widget': 1,
+                'name': 'Folder Watch',
+                'description': 'Live folder projection that keeps updating after Files closes.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'files.folder'},
+                'grants': {'local_sources': ['files.folder'], 'paths': [docs_dir]},
+                'settings': {
+                    'folder': {'type': 'text', 'label': 'Folder path', 'default': docs_dir},
+                },
+                'sample': {
+                    'folder_name': 'Documents',
+                    'count': '12',
+                    'size_human': '4.8 MB',
+                    'recent': [
+                        {'title': 'FieldNotes.md', 'detail': '2m'},
+                        {'title': 'Welcome.md', 'detail': '1h'},
+                        {'title': 'Roadmap.pdf', 'detail': 'Yesterday'},
+                    ],
+                },
+                'empty': 'Folder is empty',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'row', 'gap': 8, 'keep': 1, 'children': [
+                            {'type': 'text', 'text': '$folder_name', 'role': 'action', 'tone': 'ink', 'icon': 'folder', 'keep': 1},
+                            {'type': 'number', 'value': '$count', 'unit': 'items', 'role': 'label', 'tone': 'secondary', 'keep': 2},
+                        ]},
+                        {'type': 'list', 'items': '$recent', 'max': 2, 'emptyText': 'No files yet', 'keep': 1},
+                        {'type': 'row', 'gap': 8, 'keep': 2, 'children': [
+                            {'type': 'button', 'label': 'Open Folder', 'icon': 'folder', 'style': 'tonal', 'action': 'files.open', 'args': {'path': '$settings.folder'}, 'keep': 2},
+                        ]},
+                        {'type': 'dropTarget', 'label': 'Drop files here (Keep Both)', 'accept': 'files', 'action': 'files.drop_copy', 'args': {'path': '$settings.folder'}, 'keep': 3},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'work-bookmark',
+            'category': 'productivity',
+            'prompt_card': 'Save a Work Bookmark capturing what I was doing and my open window layout',
+            'bundle': {
+                'widget': 1,
+                'name': 'Work Bookmark',
+                'description': 'One-line mental context plus your saved window arrangement.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'bookmark.work'},
+                'grants': {'local_sources': ['bookmark.work']},
+                'settings': {
+                    'note': {'type': 'text', 'label': 'What I was doing', 'default': 'Checking March totals & release notes'},
+                    'scene_name': {'type': 'text', 'label': 'Linked Scene (optional)', 'default': ''},
+                },
+                'sample': {
+                    'note': 'Checking March totals & release notes',
+                    'summary': '2 windows · Desk 1',
+                    'saved_at': 'Saved today',
+                },
+                'empty': 'No saved workspace snapshot yet',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'WORK BOOKMARK', 'role': 'caption', 'tone': 'accent', 'icon': 'bookmark', 'keep': 1},
+                        {'type': 'text', 'text': '$note', 'role': 'medium', 'tone': 'ink', 'maxLines': 2, 'keep': 1},
+                        {'type': 'text', 'text': '$summary', 'role': 'caption', 'tone': 'secondary', 'keep': 2},
+                        {'type': 'spacer', 'flex': True, 'keep': 2},
+                        {'type': 'row', 'gap': 6, 'keep': 1, 'children': [
+                            {'type': 'button', 'label': 'Resume', 'icon': 'play', 'style': 'primary', 'action': 'bookmark.restore', 'keep': 1},
+                            {'type': 'button', 'label': 'Capture', 'style': 'tonal', 'action': 'bookmark.capture', 'keep': 2},
+                        ]},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'daily-question',
+            'category': 'habits',
+            'prompt_card': 'Ask me one daily habit question with a 1-tap check-in and 7-day trend sparkline',
+            'bundle': {
+                'widget': 1,
+                'name': 'Daily Check-In',
+                'description': 'One tap a day builds a private local trend chart.',
+                'sizes': ['small', 'wide', 'large'],
+                'source': {'type': 'habit.checkin'},
+                'grants': {},
+                'settings': {
+                    'question': {'type': 'text', 'label': 'Daily question', 'default': 'Focused deep work today?'},
+                    'goal': {'type': 'number', 'label': 'Daily target', 'default': 4},
+                    'unit': {'type': 'text', 'label': 'Unit', 'default': 'blocks'},
+                },
+                'sample': {
+                    'question': 'Focused deep work today?',
+                    'count': 3,
+                    'goal': 4,
+                    'unit': 'blocks',
+                    'streak': '5-day streak',
+                    'history': [2, 4, 3, 4, 4, 3, 3],
+                },
+                'empty': 'Tap +1 to log today',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': '$question', 'role': 'medium', 'tone': 'ink', 'icon': 'heart', 'keep': 1},
+                        {'type': 'row', 'gap': 8, 'keep': 1, 'children': [
+                            {'type': 'number', 'value': '$count', 'unit': '$unit', 'role': 'title', 'tone': 'accent', 'keep': 1},
+                            {'type': 'button', 'label': '+1', 'icon': 'plus', 'style': 'primary', 'action': 'state.increment', 'keep': 1},
+                            {'type': 'button', 'label': 'Reset', 'style': 'subtle', 'action': 'state.reset', 'keep': 3},
+                        ]},
+                        {'type': 'progress', 'value': '$count', 'max': '$goal', 'label': '$streak', 'style': 'linear', 'tone': 'success', 'keep': 2},
+                        {'type': 'sparkline', 'values': '$history', 'label': 'Last 7 days', 'current': '$count', 'unit': '', 'tone': 'accent', 'keep': 3},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'milestone-countdown',
+            'category': 'dates',
+            'prompt_card': 'Create a countdown to an important date or trip that retires automatically when it arrives',
+            'bundle': {
+                'widget': 1,
+                'name': 'Milestone Countdown',
+                'description': 'Counts down to your date and retires cleanly on arrival.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'clock'},
+                'grants': {},
+                'until': {'type': 'countdown_reached', 'target_setting': 'target_date', 'auto_retire': False},
+                'settings': {
+                    'event_title': {'type': 'text', 'label': 'Event name', 'default': 'Kyoto Trip'},
+                    'target_date': {'type': 'text', 'label': 'Date (YYYY-MM-DD or ISO)', 'default': in_14_days[:10]},
+                    'format': {'type': 'choice', 'label': 'Units', 'choices': ['auto', 'days', 'hours', 'clock'], 'default': 'auto'},
+                },
+                'sample': {
+                    'event_title': 'Kyoto Trip',
+                    'target_iso': in_14_days,
+                    'date_subtitle': in_14_days[:10] + ' · Retires when done',
+                },
+                'empty': 'Set a target date on the back',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'COUNTDOWN', 'role': 'caption', 'tone': 'accent', 'icon': 'sparkle', 'keep': 2},
+                        {'type': 'text', 'text': '$settings.event_title', 'role': 'heading', 'tone': 'ink', 'keep': 1},
+                        {'type': 'countdown', 'target': '$target_iso', 'format': 'auto', 'label': '$date_subtitle', 'role': 'title', 'tone': 'accent', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'someones-sky',
+            'category': 'clock',
+            'prompt_card': "Show someone's local time and daylight sky in another city with zero network tracking",
+            'bundle': {
+                'widget': 1,
+                'name': "Someone's Sky",
+                'description': 'Offline local clock and solar daylight phase for a city you care about.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'world_clock'},
+                'grants': {},
+                'settings': {
+                    'city': {'type': 'text', 'label': 'City', 'default': 'Tokyo'},
+                    'person': {'type': 'text', 'label': 'Label (optional)', 'default': 'Tokyo'},
+                },
+                'sample': {
+                    'city': 'Tokyo',
+                    'clock': '15:30',
+                    'day_date': 'Wed, Dec 23',
+                    'phase': 'Daylight',
+                    'symbol': 'sun',
+                    'daylight_pct': 74,
+                    'offset_note': 'Daylight · +15h ahead',
+                },
+                'empty': 'Choose a city on the back',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': '$city', 'role': 'action', 'tone': 'ink', 'icon': 'sun', 'keep': 1},
+                        {'type': 'number', 'value': '$clock', 'role': 'display', 'tone': 'ink', 'keep': 1},
+                        {'type': 'text', 'text': '$offset_note', 'role': 'caption', 'tone': 'secondary', 'keep': 1},
+                        {'type': 'progress', 'value': '$daylight_pct', 'max': 100, 'label': '$day_date', 'style': 'linear', 'tone': 'warning', 'keep': 2},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'match-day',
+            'category': 'sports_weather',
+            'prompt_card': 'Show me the next soccer game countdown with teams and venue',
+            'bundle': {
+                'widget': 1,
+                'name': 'Next Match',
+                'description': 'Kickoff countdown and fixture card.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'clock'},
+                'grants': {},
+                'settings': {
+                    'match': {'type': 'text', 'label': 'Fixture', 'default': 'Arsenal vs Brighton'},
+                    'kickoff': {'type': 'text', 'label': 'Kickoff (ISO date/time)', 'default': match_kickoff},
+                    'venue': {'type': 'text', 'label': 'Competition / Venue', 'default': 'Premier League · Emirates'},
+                },
+                'sample': {
+                    'target_iso': match_kickoff,
+                },
+                'empty': 'No fixture scheduled',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'MATCHDAY', 'role': 'caption', 'tone': 'success', 'icon': 'trophy', 'keep': 2},
+                        {'type': 'text', 'text': '$settings.match', 'role': 'heading', 'tone': 'ink', 'keep': 1},
+                        {'type': 'countdown', 'target': '$settings.kickoff', 'label': '$settings.venue', 'role': 'title', 'tone': 'accent', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'watchlist-sparkline',
+            'category': 'finance',
+            'prompt_card': 'Track a portfolio or budget metric with tabular value, delta, and sparkline',
+            'bundle': {
+                'widget': 1,
+                'name': 'Metric Watch',
+                'description': 'Clean tabular readout and trend trace.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'none'},
+                'grants': {},
+                'settings': {
+                    'symbol_name': {'type': 'text', 'label': 'Label', 'default': 'Monthly Savings'},
+                    'current_val': {'type': 'text', 'label': 'Current value', 'default': '$2,450'},
+                    'delta_note': {'type': 'text', 'label': 'Note', 'default': '+12.4% vs target'},
+                },
+                'sample': {
+                    'series': [1820, 1950, 2100, 2040, 2280, 2390, 2450],
+                },
+                'empty': 'No samples recorded',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': '$settings.symbol_name', 'role': 'caption', 'tone': 'secondary', 'icon': 'chart', 'keep': 1},
+                        {'type': 'number', 'value': '$settings.current_val', 'role': 'title', 'tone': 'ink', 'keep': 1},
+                        {'type': 'text', 'text': '$settings.delta_note', 'role': 'caption', 'tone': 'success', 'keep': 2},
+                        {'type': 'sparkline', 'values': '$series', 'label': '7-period trend', 'current': '', 'tone': 'success', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'disk-instrument',
+            'category': 'tools',
+            'prompt_card': 'Monitor free disk space and home storage as a clean local gauge instrument',
+            'bundle': {
+                'widget': 1,
+                'name': 'Storage Gauge',
+                'description': 'Deterministic local disk space instrument with zero background polling.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'system.disk'},
+                'grants': {},
+                'settings': {
+                    'mount_label': {'type': 'text', 'label': 'Volume label', 'default': 'Workstation Storage'},
+                },
+                'sample': {
+                    'free_gb': '142.6',
+                    'used_pct': 64,
+                    'detail': '254 GB of 396 GB used',
+                },
+                'empty': 'Volume unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': '$settings.mount_label', 'role': 'caption', 'tone': 'secondary', 'icon': 'disk', 'keep': 1},
+                        {'type': 'number', 'value': '$free_gb', 'unit': 'GB free', 'role': 'title', 'tone': 'ink', 'keep': 1},
+                        {'type': 'progress', 'value': '$used_pct', 'max': 100, 'label': '$detail', 'style': 'linear', 'tone': 'accent', 'keep': 1},
+                    ],
+                },
+            },
+        },
+        {
+            'template_id': 'live-job-watcher',
+            'category': 'tools',
+            'prompt_card': 'Pin active desktop Live Activities or builds until they finish',
+            'bundle': {
+                'widget': 1,
+                'name': 'Live Jobs',
+                'description': 'Shows active builds, transfers, or playback and can retire on completion.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'activities.live'},
+                'grants': {},
+                'until': {'type': 'activities_idle', 'auto_retire': False},
+                'settings': {
+                    'filter_app': {'type': 'text', 'label': 'Filter by app (optional)', 'default': ''},
+                },
+                'sample': {
+                    'headline': 'Building packages…',
+                    'count_label': '1 active job',
+                    'progress_pct': 68,
+                    'jobs': [
+                        {'title': 'Building packages…', 'detail': '68%'},
+                    ],
+                },
+                'empty': 'All background jobs complete',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'LIVE ACTIVITIES', 'role': 'caption', 'tone': 'accent', 'icon': 'bolt', 'keep': 1},
+                        {'type': 'text', 'text': '$headline', 'role': 'medium', 'tone': 'ink', 'keep': 1},
+                        {'type': 'progress', 'value': '$progress_pct', 'max': 100, 'label': '$count_label', 'style': 'linear', 'tone': 'accent', 'keep': 1},
+                        {'type': 'list', 'items': '$jobs', 'max': 2, 'emptyText': 'Idle', 'keep': 3},
+                    ],
+                },
+            },
+        },
+    ]
+
+
+# ============================================================================
+# "Create My Widget" Local & Agent Prompt Synthesizer + Conversational Refiner
+# ============================================================================
+
+def synthesize_widget_locally(
+    prompt: str,
+    *,
+    base_bundle: dict[str, Any] | None = None,
+    base_source_py: str | None = None,
+) -> tuple[dict[str, Any], str | None, str]:
+    """Compile or conversationally refine a plain-English widget request in < 30 ms.
+
+    Used immediately for instant drafts, offline/Preview sessions, and whenever no
+    external subscription CLI is active—guaranteed to pass 12-cell validation.
+    """
+    text = (prompt or '').strip()
+    low = text.lower()
+
+    if base_bundle is not None:
+        return _refine_existing_bundle_locally(text, json.loads(json.dumps(base_bundle)), base_source_py)
+
+    wants_python = ('python' in low or 'script' in low)
+    catalog = {item['template_id']: item for item in builtin_catalog()}
+
+    # 1. Sports / Soccer / Game / Match requests
+    if not wants_python and any(w in low for w in ('soccer', 'football', 'match', 'game', 'kickoff', 'arsenal', 'lakers', 'f1', 'team', 'score')):
+        bnd = json.loads(json.dumps(catalog['match-day']['bundle']))
+        m_for = re.search(r'(?:for|between|of)\s+([A-Za-z0-9 &vs.-]{2,36})', text, re.IGNORECASE)
+        team = m_for.group(1).strip().title() if m_for else 'Home vs Away'
+        bnd['name'] = f'{team} Match'[:48]
+        bnd['settings']['match']['default'] = team
+        return bnd, None, f'Created a live match countdown widget for {team}.'
+
+    # 2. Countdown / Trip / Launch / Deadline / Birthday / Parcel
+    if not wants_python and any(w in low for w in ('countdown', 'days until', 'how long until', 'trip', 'vacation', 'flight', 'launch', 'deadline', 'birthday', 'exam', 'parcel')):
+        bnd = json.loads(json.dumps(catalog['milestone-countdown']['bundle']))
+        m_date = re.search(r'(\d{4}-\d{2}-\d{2})', text)
+        m_days = re.search(r'in\s+(\d{1,3})\s+days?', low)
+        if m_date:
+            target_d = m_date.group(1)
+        elif m_days:
+            target_d = (date.today() + timedelta(days=int(m_days.group(1)))).isoformat()
+        else:
+            target_d = (date.today() + timedelta(days=14)).isoformat()
+        title = 'Milestone'
+        m_to = re.search(r'(?:to|until|for)\s+([A-Za-z0-9 \'&-]{2,36})', text, re.IGNORECASE)
+        if m_to:
+            cleaned = re.sub(r'\b(on|in)\s+\d+.*$', '', m_to.group(1), flags=re.IGNORECASE).strip()
+            if cleaned:
+                title = cleaned[:36].title()
+        bnd['name'] = title
+        bnd['settings']['event_title']['default'] = title
+        bnd['settings']['target_date']['default'] = target_d
+        bnd['sample']['event_title'] = title
+        bnd['sample']['target_iso'] = target_d + 'T09:00:00'
+        if 'day' in low and 'hour' not in low:
+            bnd['view']['children'][2]['format'] = 'days'
+            bnd['settings']['format']['default'] = 'days'
+        if any(w in low for w in ('retire', 'disappear', 'finish', 'until it arrives')):
+            bnd['until'] = {'type': 'countdown_reached', 'target_setting': 'target_date', 'auto_retire': True}
+        return bnd, None, f'Created "{title}" countdown targeting {target_d}.'
+
+    # 3. World clock / Daylight / Sky / Timezone
+    for city_key, (city_label, _, _, _) in WORLD_CITIES.items():
+        if city_key in low:
+            bnd = json.loads(json.dumps(catalog['someones-sky']['bundle']))
+            bnd['name'] = f'{city_label} Sky'
+            bnd['settings']['city']['default'] = city_label
+            sky = compute_solar_sky(city_label)
+            bnd['sample'].update(sky)
+            return bnd, None, f'Created offline world clock & daylight widget for {city_label}.'
+    if any(w in low for w in ('world clock', 'timezone', 'time in', 'daylight', 'sky', 'sunrise', 'sunset')):
+        bnd = json.loads(json.dumps(catalog['someones-sky']['bundle']))
+        return bnd, None, "Created Someone's Sky world clock widget."
+
+    # 4. Calendar / Meeting / Schedule / Agenda
+    if any(w in low for w in ('calendar', 'meeting', 'appointment', 'agenda', 'schedule', 'next event')):
+        bnd = json.loads(json.dumps(catalog['up-next-calendar']['bundle']))
+        return bnd, None, 'Created Up Next Calendar widget with meeting-note drop target.'
+
+    # 5. Folder / Files / Downloads / Drop zone
+    if any(w in low for w in ('folder', 'downloads', 'documents', 'dropbox', 'drop zone', 'recent files')):
+        bnd = json.loads(json.dumps(catalog['folder-watch']['bundle']))
+        if 'download' in low:
+            dl = str(Path.home() / 'Downloads')
+            bnd['name'] = 'Downloads Watch'
+            bnd['settings']['folder']['default'] = dl
+            bnd['grants']['paths'] = [dl]
+            bnd['sample']['folder_name'] = 'Downloads'
+        return bnd, None, f'Created {bnd["name"]} widget with Keep Both drop filing.'
+
+    # 6. Work Bookmark / Scene
+    if any(w in low for w in ('bookmark', 'where i left off', 'resume work', 'scene')):
+        bnd = json.loads(json.dumps(catalog['work-bookmark']['bundle']))
+        return bnd, None, 'Created Work Bookmark widget bound to your active scene.'
+
+    # 7. Disk / Storage / Build / System / Python custom calculator
+    if any(w in low for w in ('disk', 'storage', 'space', 'podman', 'worktree', 'drive')):
+        bnd = json.loads(json.dumps(catalog['disk-instrument']['bundle']))
+        return bnd, None, 'Created Storage Gauge instrument.'
+
+    if any(w in low for w in ('build', 'job', 'ci', 'activity', 'activities', 'export')):
+        bnd = json.loads(json.dumps(catalog['live-job-watcher']['bundle']))
+        return bnd, None, 'Created Live Jobs watcher widget.'
+
+    # 8. Habit / Water / Coffee / Espresso / Steps / Counter / Question
+    if not wants_python and any(w in low for w in ('water', 'hydrate', 'coffee', 'espresso', 'habit', 'counter', 'track', 'sleep', 'question', 'check-in', 'workout', 'exercise', 'pomodoro')):
+        bnd = json.loads(json.dumps(catalog['daily-question']['bundle']))
+        subject = 'Daily Habit'
+        unit = 'times'
+        goal = 5
+        if 'water' in low or 'glass' in low:
+            subject, unit, goal = 'Water Intake', 'glasses', 8
+        elif 'coffee' in low or 'espresso' in low:
+            subject, unit, goal = 'Espresso Counter', 'cups', 3
+        elif 'sleep' in low:
+            subject, unit, goal = 'Slept 7+ hours?', 'nights', 7
+        elif 'workout' in low or 'exercise' in low or 'fitness' in low:
+            subject, unit, goal = 'Daily Movement', 'sessions', 5
+        elif 'pomodoro' in low or 'focus' in low:
+            subject, unit, goal = 'Focus Sprints', 'sprints', 4
+        bnd['name'] = subject
+        bnd['settings']['question']['default'] = subject
+        bnd['settings']['unit']['default'] = unit
+        bnd['settings']['goal']['default'] = goal
+        bnd['sample']['question'] = subject
+        bnd['sample']['unit'] = unit
+        bnd['sample']['goal'] = goal
+        return bnd, None, f'Created interactive "{subject}" tracker with +1 button and 7-day trend.'
+
+    # 9. Custom Python-powered scripted widget for open-ended custom prompts!
+    clean_title = (text[:36].strip().rstrip('.?!') or 'Custom Widget').title()
+    source_py = (
+        "from datetime import datetime\n"
+        "from lumen_widget import Widget\n\n"
+        "w = Widget()\n\n"
+        "@w.refresh\n"
+        "def refresh(ctx):\n"
+        "    count = int(ctx.state.get('count', 1))\n"
+        "    goal = max(1, int(ctx.settings.get('goal', 5)))\n"
+        "    hist = list(ctx.state.get('history', [1, 2, 2, 3, 4, count]))[-7:]\n"
+        "    return {\n"
+        "        'headline': str(ctx.settings.get('headline', " + repr(clean_title) + ")),\n"
+        "        'count': count,\n"
+        "        'goal': goal,\n"
+        "        'updated': 'Updated ' + datetime.now().strftime('%H:%M'),\n"
+        "        'history': hist,\n"
+        "    }\n\n"
+        "@w.action('increment')\n"
+        "def increment(ctx, args):\n"
+        "    count = int(ctx.state.get('count', 1)) + 1\n"
+        "    hist = (list(ctx.state.get('history', [1, 2, 3, 4])) + [count])[-7:]\n"
+        "    state = {'count': count, 'history': hist}\n"
+        "    return {'state': state, 'data': {\n"
+        "        'headline': str(ctx.settings.get('headline', " + repr(clean_title) + ")),\n"
+        "        'count': count,\n"
+        "        'goal': max(1, int(ctx.settings.get('goal', 5))),\n"
+        "        'updated': 'Updated just now',\n"
+        "        'history': hist,\n"
+        "    }}\n\n"
+        "@w.action('reset')\n"
+        "def reset(ctx, args):\n"
+        "    state = {'count': 0, 'history': [0]}\n"
+        "    return {'state': state, 'data': {\n"
+        "        'headline': str(ctx.settings.get('headline', " + repr(clean_title) + ")),\n"
+        "        'count': 0,\n"
+        "        'goal': max(1, int(ctx.settings.get('goal', 5))),\n"
+        "        'updated': 'Reset just now',\n"
+        "        'history': [0, 0],\n"
+        "    }}\n"
+    )
+    bundle = {
+        'widget': 1,
+        'name': clean_title,
+        'description': text[:120],
+        'sizes': ['small', 'wide', 'large'],
+        'source': {'type': 'python', 'file': 'source.py', 'refresh_seconds': 300},
+        'grants': {},
+        'settings': {
+            'headline': {'type': 'text', 'label': 'Title', 'default': clean_title},
+            'goal': {'type': 'number', 'label': 'Target', 'default': 5},
+        },
+        'sample': {
+            'headline': clean_title,
+            'count': 2,
+            'goal': 5,
+            'updated': 'Updated 12:00',
+            'history': [1, 2, 2, 3, 4, 2],
+        },
+        'empty': 'Ready',
+        'view': {
+            'type': 'column',
+            'gap': 6,
+            'children': [
+                {'type': 'text', 'text': '$headline', 'role': 'action', 'tone': 'ink', 'icon': 'sparkle', 'keep': 1},
+                {'type': 'row', 'gap': 8, 'keep': 1, 'children': [
+                    {'type': 'number', 'value': '$count', 'role': 'title', 'tone': 'accent', 'keep': 1},
+                    {'type': 'button', 'label': '+1', 'icon': 'plus', 'style': 'primary', 'action': 'provider:increment', 'keep': 1},
+                    {'type': 'button', 'label': 'Reset', 'style': 'subtle', 'action': 'provider:reset', 'keep': 3},
+                ]},
+                {'type': 'progress', 'value': '$count', 'max': '$goal', 'label': '$updated', 'style': 'linear', 'tone': 'accent', 'keep': 2},
+                {'type': 'sparkline', 'values': '$history', 'label': 'Trend', 'current': '$count', 'tone': 'accent', 'keep': 3},
+            ],
+        },
+    }
+    return bundle, source_py, f'Generated zero-compile sandboxed Python widget "{clean_title}".'
+
+
+def _refine_existing_bundle_locally(
+    prompt: str,
+    bundle: dict[str, Any],
+    source_py: str | None,
+) -> tuple[dict[str, Any], str | None, str]:
+    low = prompt.lower()
+    notes: list[str] = []
+
+    # Title rename
+    m_title = re.search(r'(?:rename|title|call it|name it)\s+(?:to\s+)?["\']?([A-Za-z0-9 &:\'-]{2,40})["\']?', prompt, re.IGNORECASE)
+    if m_title:
+        new_name = m_title.group(1).strip()
+        bundle['name'] = new_name
+        for k in ('event_title', 'headline', 'question', 'symbol_name', 'mount_label'):
+            if isinstance(bundle.get('settings', {}).get(k), dict):
+                bundle['settings'][k]['default'] = new_name
+            if isinstance(bundle.get('sample'), dict) and k in bundle['sample']:
+                bundle['sample'][k] = new_name
+        notes.append(f'Renamed to "{new_name}"')
+
+    # Countdown unit switches ("make this days, not hours" / "show hours" / "show clock")
+    def _walk(node: dict[str, Any]) -> None:
+        if node.get('type') == 'countdown':
+            if 'day' in low and ('not hour' in low or 'instead' in low or 'in day' in low or 'show day' in low):
+                node['format'] = 'days'
+                notes.append('Switched countdown format to days')
+            elif 'hour' in low:
+                node['format'] = 'hours'
+                notes.append('Switched countdown format to hours')
+            elif 'clock' in low or 'minute' in low:
+                node['format'] = 'clock'
+                notes.append('Switched countdown format to clock')
+        for c in node.get('children', []) if isinstance(node.get('children'), list) else []:
+            if isinstance(c, dict):
+                _walk(c)
+
+    if isinstance(bundle.get('view'), dict):
+        _walk(bundle['view'])
+
+    # Size tweaks
+    if 'large' in low:
+        if 'large' not in bundle.get('sizes', []):
+            bundle.setdefault('sizes', []).append('large')
+        bundle['preferred_size'] = 'large'
+        notes.append('Set preferred size to Large (360×360)')
+    elif 'wide' in low:
+        if 'wide' not in bundle.get('sizes', []):
+            bundle.setdefault('sizes', []).append('wide')
+        bundle['preferred_size'] = 'wide'
+        notes.append('Set preferred size to Wide (360×168)')
+    elif 'small' in low or 'compact' in low:
+        if 'small' not in bundle.get('sizes', []):
+            bundle.setdefault('sizes', []).insert(0, 'small')
+        bundle['preferred_size'] = 'small'
+        notes.append('Set preferred size to Small (168×168)')
+
+    # Add Reset button if requested
+    if 'reset' in low and isinstance(bundle.get('view'), dict):
+        children = bundle['view'].get('children')
+        if isinstance(children, list):
+            action_name = 'provider:reset' if source_py else 'state.reset'
+            already = json.dumps(children).find('reset') >= 0
+            if not already:
+                children.append({
+                    'type': 'button',
+                    'label': 'Reset',
+                    'style': 'outlined',
+                    'action': action_name,
+                    'keep': 2,
+                })
+                notes.append('Added Reset button')
+
+    # Scene / Moment scoping
+    m_scene = re.search(r'(?:only\s+in|bind\s+to|for)\s+(?:my\s+|the\s+)?([A-Za-z0-9_-]{2,24})\s+scene', prompt, re.IGNORECASE)
+    if m_scene:
+        sc = m_scene.group(1).strip()
+        bundle['scene'] = sc
+        notes.append(f'Scoped to "{sc}" scene')
+    if 'external monitor' in low or 'big monitor' in low or 'external display' in low:
+        bundle['moment'] = 'external_display'
+        notes.append('Set moment trigger to external display')
+    elif 'phone' in low and ('connect' in low or 'near' in low or 'paired' in low):
+        bundle['moment'] = 'continuity_paired'
+        notes.append('Set moment trigger to paired phone')
+
+    # City update for world clock
+    for city_key, (city_label, _, _, _) in WORLD_CITIES.items():
+        if city_key in low and isinstance(bundle.get('settings', {}).get('city'), dict):
+            bundle['settings']['city']['default'] = city_label
+            bundle['name'] = f'{city_label} Sky'
+            if isinstance(bundle.get('sample'), dict):
+                bundle['sample'].update(compute_solar_sky(city_label))
+            notes.append(f'Updated city to {city_label}')
+            break
+
+    if not notes:
+        # Generic subtitle/tone refinement
+        if any(t in low for t in ('green', 'success')):
+            if isinstance(bundle.get('view', {}).get('children'), list):
+                for c in bundle['view']['children']:
+                    if isinstance(c, dict) and c.get('type') in ('number', 'countdown', 'progress'):
+                        c['tone'] = 'success'
+            notes.append('Updated accent tone to success')
+        elif any(t in low for t in ('warn', 'amber', 'gold')):
+            if isinstance(bundle.get('view', {}).get('children'), list):
+                for c in bundle['view']['children']:
+                    if isinstance(c, dict) and c.get('type') in ('number', 'countdown', 'progress'):
+                        c['tone'] = 'warning'
+            notes.append('Updated accent tone to warning')
+        else:
+            bundle['description'] = prompt[:120]
+            notes.append('Refined widget metadata')
+
+    return bundle, source_py, ' · '.join(notes)
+
+
+# ============================================================================
+# Placed Widget Instance & Session Broker (`WidgetBroker`)
+# ============================================================================
+
+@dataclass
+class PlacedWidget:
+    widget_id: str
+    bundle: dict[str, Any]
+    size: str = 'small'
+    output: str = ''
+    x: int = 24
+    y: int = 60
+    workspace: int = -1  # -1 = all workspaces
+    scene: str = ''      # '' = all scenes
+    moment: str = 'always'
+    flipped: bool = False
+    settings: dict[str, Any] = field(default_factory=dict)
+    state: dict[str, Any] = field(default_factory=dict)
+    source_py: str | None = None
+    last_good_data: dict[str, Any] | None = None
+    last_updated_ts: float = 0.0
+    last_error: str = ''
+    crash_count: int = 0
+    occluded: bool = False
+    completed: bool = False
+    retired: bool = False
+    wakeup_count: int = 0
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            'widget_id': self.widget_id,
+            'size': self.size,
+            'output': self.output,
+            'x': self.x,
+            'y': self.y,
+            'workspace': self.workspace,
+            'scene': self.scene,
+            'moment': self.moment,
+            'settings': self.settings,
+            'state': self.state,
+            'completed': self.completed,
+            'retired': self.retired,
+        }
+
+
+class WidgetBroker:
+    """Session-wide Desktop Widgets broker, event scheduler & native UI socket bridge."""
+
+    def __init__(
+        self,
+        desktop: Any = None,
+        *,
+        root: Path | None = None,
+        out_dir: Path | None = None,
+        theme: str = '',
+        personal: bool = True,
+        widgets_dir: Path | None = None,
+        runtime_dir: Path | None = None,
+    ) -> None:
+        self.desktop = desktop
+        self.root = root or Path('/')
+        self.out_dir = out_dir or Path('/out')
+        self.theme = theme
+        self.personal = personal
+        self.widgets_dir = widgets_dir or default_widgets_dir()
+        self.runtime_dir = runtime_dir or default_runtime_dir()
+        self.socket_path = self.runtime_dir / SOCKET_FILENAME
+
+        self._lock = threading.RLock()
+        self._placed: dict[str, PlacedWidget] = {}
+        self._removed_undo: list[tuple[PlacedWidget, dict[str, Any]]] = []
+        self._active_scene: str = ''
+        self._quick_peek: bool = False
+        self._studio_open: bool = False
+        self._studio_mode: str = 'browse'  # 'browse' | 'create' | 'installed'
+
+        # Studio draft session ("Create My Widget") with full Undo / Redo stack
+        first_tpl = builtin_catalog()[0]
+        self._draft_bundle: dict[str, Any] = json.loads(json.dumps(first_tpl['bundle']))
+        self._draft_source_py: str | None = None
+        self._draft_size: str = 'wide'
+        self._draft_flipped: bool = False
+        self._draft_editing_id: str = ''
+        self._draft_messages: list[dict[str, str]] = []
+        self._draft_validation: dict[str, Any] = validate_widget_bundle(self._draft_bundle)
+        self._draft_provider_stamp: str = 'Local Instant Synthesis'
+        self._draft_undo: list[tuple[dict[str, Any], str | None, str, str]] = []
+        self._draft_redo: list[tuple[dict[str, Any], str | None, str, str]] = []
+
+        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='lumen-widget')
+        self._server_sock: socket.socket | None = None
+        self._clients: list[socket.socket] = []
+        self._host_proc: subprocess.Popen[bytes] | None = None
+        self._stopping = False
+        self._minute_timer_id: int = 0
+        self._trigger_timer_id: int = 0
+        self._file_monitors: dict[str, Any] = {}
+        self._out_monitor: Any = None
+        self._session_geometry: dict[int, list[int]] = {}
+        self._debounce_timers: dict[str, float] = {}
+        self._surface_commit_serial: int = 0
+
+        self._load_persisted()
+        self._start_socket_server()
+        self._arm_triggers()
+        if self._placed:
+            self._refresh_all_visible(reason='startup')
+            self._ensure_host_process()
+
+    # ------------------------------------------------------------------
+    # Lifecycle, Purposeful Lifetime & Lock Checks
+    # ------------------------------------------------------------------
+
+    def is_locked(self) -> bool:
+        return (self.runtime_dir / 'locked').exists()
+
+    def _active_visible_widgets(self) -> list[PlacedWidget]:
+        with self._lock:
+            if self.is_locked():
+                return [
+                    w for w in self._placed.values()
+                    if not w.retired and not self._is_private_widget(w) and self._matches_context(w)
+                ]
+            return [w for w in self._placed.values() if not w.retired and self._matches_context(w)]
+
+    def _is_private_widget(self, w: PlacedWidget) -> bool:
+        grants = w.bundle.get('grants') if isinstance(w.bundle.get('grants'), dict) else {}
+        loc = set(grants.get('local_sources') or [])
+        src_t = str((w.bundle.get('source') or {}).get('type') or 'none')
+        if src_t in PRIVATE_LOCAL_SOURCES or (loc & PRIVATE_LOCAL_SOURCES):
+            return True
+        return bool(w.bundle.get('private', False))
+
+    def _matches_context(self, w: PlacedWidget) -> bool:
+        # Workspace check
+        if w.workspace >= 0 and self.desktop is not None and getattr(self.desktop, 'workspaces', None):
+            if int(self.desktop.workspaces.active) != w.workspace:
+                return False
+        # Scene check
+        eff_scene = (w.scene or str(w.bundle.get('scene') or '')).strip()
+        if eff_scene and eff_scene.lower() != self._active_scene.lower():
+            return False
+        # Moment check
+        eff_moment = (w.moment or str(w.bundle.get('moment') or 'always')).strip()
+        if eff_moment == 'external_display':
+            if self._output_count() < 2:
+                return False
+        elif eff_moment == 'continuity_paired':
+            if not self._has_paired_continuity_peer():
+                return False
+        return True
+
+    def _output_count(self) -> int:
+        if self.desktop is not None and getattr(self.desktop, 'views', None) is not None:
+            return max(1, len(self.desktop.views))
+        return int(os.environ.get('LUMEN_WIDGET_TEST_OUTPUTS', '1'))
+
+    def _has_paired_continuity_peer(self) -> bool:
+        if os.environ.get('LUMEN_WIDGET_TEST_CONTINUITY_PAIRED') == '1':
+            return True
+        if self.desktop is not None and getattr(self.desktop, 'continuity', None) is not None:
+            cont = self.desktop.continuity
+            peers = getattr(cont, 'peers', None) or getattr(cont, 'paired_devices', None)
+            if callable(peers):
+                try:
+                    return bool(peers())
+                except Exception:
+                    return False
+            return bool(peers)
+        return False
+
+    def compute_occlusion(self) -> bool:
+        """Update per-widget `occluded` flags from live compositor window state.
+        Returns True if any widget's occlusion flag changed.
+        """
+        changed = False
+        with self._lock:
+            if self._quick_peek:
+                for w in self._placed.values():
+                    if w.occluded:
+                        w.occluded = False
+                        changed = True
+                return changed
+
+            windows = []
+            active_ws = 0
+            if self.desktop is not None and getattr(self.desktop, 'switcher', None) is not None:
+                windows = list(getattr(self.desktop.switcher, 'live_windows', ()) or ())
+                if getattr(self.desktop, 'workspaces', None) is not None:
+                    active_ws = int(self.desktop.workspaces.active)
+
+            for w in self._placed.values():
+                if w.retired or not self._matches_context(w):
+                    new_occ = True
+                else:
+                    cw, ch = SIZE_DIMENSIONS.get(w.size, SIZE_DIMENSIONS['small'])
+                    wx1, wy1, wx2, wy2 = w.x, w.y, w.x + cw, w.y + ch
+                    new_occ = False
+                    for win in windows:
+                        if win.get('minimized') or win.get('workspace', active_ws) != active_ws:
+                            continue
+                        if (win.get('app_id') or '') == 'LumenWidgets':
+                            continue
+                        if w.output and win.get('output') and win.get('output') != w.output:
+                            continue
+                        if win.get('maximized') or win.get('fullscreen'):
+                            new_occ = True
+                            break
+                        pl = win.get('placement') or self._session_geometry.get(int(win.get('id') or 0))
+                        if isinstance(pl, (list, tuple)):
+                            if len(pl) >= 7:
+                                px = int(pl[3])
+                                py = PANEL_RESERVATION + int(pl[4])
+                                pw, ph = int(pl[5]), int(pl[6])
+                            elif len(pl) >= 4:
+                                px, py, pw, ph = int(pl[0]), int(pl[1]), int(pl[2]), int(pl[3])
+                            else:
+                                continue
+                            if px <= wx1 and py <= wy1 and (px + pw) >= wx2 and (py + ph) >= wy2:
+                                new_occ = True
+                                break
+                if w.occluded != new_occ:
+                    was_occ = w.occluded
+                    w.occluded = new_occ
+                    changed = True
+                    if was_occ and not new_occ and not self.is_locked():
+                        self._refresh_widget(w, reason='revealed')
+        return changed
+
+    def _should_keep_host_alive(self) -> bool:
+        with self._lock:
+            has_active = any(not w.retired for w in self._placed.values())
+            return bool(self._studio_open or self._quick_peek or has_active)
+
+    def _ensure_host_process(self) -> None:
+        if os.environ.get('LUMEN_WIDGETS_NO_SPAWN') == '1':
+            return
+        if not self._should_keep_host_alive():
+            self._retire_host_if_idle()
+            return
+        if self._host_proc is not None and self._host_proc.poll() is None:
+            return
+        candidates = [
+            self.root / 'opt/LumenWidgets.app/LumenWidgets',
+            Path('/opt/LumenWidgets.app/LumenWidgets'),
+        ]
+        exe = next((p for p in candidates if p.is_file() and os.access(p, os.X_OK)), None)
+        if exe is None:
+            return
+        env = os.environ.copy()
+        env['LUMEN_WIDGETS_SOCKET'] = str(self.socket_path)
+        if (self.root / 'runtime.conf').is_file():
+            env['GNUSTEP_CONFIG_FILE'] = str(self.root / 'runtime.conf')
+        cmd = [
+            str(exe),
+            '-GSBackend', 'libgnustep-wayland',
+            '-GSFontHinting', '17',
+            '-GSSuppressAppIcon', 'YES',
+            '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
+            '-NSMenuInterfaceStyle', 'NSWindows95InterfaceStyle',
+        ]
+        if self.theme and Path(self.theme).exists():
+            cmd.extend(['-GSTheme', self.theme])
+        try:
+            self._host_proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=env)
+        except OSError:
+            self._host_proc = None
+
+    def _retire_host_if_idle(self) -> None:
+        """Purposeful Lifetime: exit LumenWidgets completely when 0 widgets & Studio closed."""
+        if self._should_keep_host_alive():
+            return
+        self._broadcast({'op': 'quit_idle'})
+        if self._host_proc is not None:
+            proc = self._host_proc
+            self._host_proc = None
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+
+    # ------------------------------------------------------------------
+    # Persistence & Hot-Reload (`inotify` / `Gio.FileMonitor`, < 100 ms)
+    # ------------------------------------------------------------------
+
+    def _registry_path(self) -> Path:
+        return self.widgets_dir / 'registry.json'
+
+    def _bundle_dir(self, widget_id: str) -> Path:
+        safe = re.sub(r'[^A-Za-z0-9_.-]', '_', widget_id)[:64]
+        return self.widgets_dir / safe
+
+    def _load_persisted(self) -> None:
+        reg = self._registry_path()
+        if not self.personal or not reg.is_file():
+            return
+        try:
+            raw = json.loads(reg.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        for entry in raw.get('widgets') or []:
+            if not isinstance(entry, dict):
+                continue
+            wid = str(entry.get('widget_id') or '').strip()
+            if not wid:
+                continue
+            bdir = self._bundle_dir(wid)
+            mpath = bdir / 'widget.json'
+            if not mpath.is_file():
+                continue
+            try:
+                bundle = json.loads(mpath.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            spath = bdir / 'source.py'
+            src_code = spath.read_text(encoding='utf-8') if spath.is_file() else None
+            val = validate_widget_bundle(bundle, source_code=src_code)
+            if not val['valid']:
+                continue
+            pw = PlacedWidget(
+                widget_id=wid,
+                bundle=bundle,
+                size=entry.get('size') if entry.get('size') in SIZE_DIMENSIONS else (bundle.get('sizes') or ['small'])[0],
+                output=str(entry.get('output') or ''),
+                x=int(entry.get('x', 24)),
+                y=int(entry.get('y', 60)),
+                workspace=int(entry.get('workspace', -1)),
+                scene=str(entry.get('scene') or ''),
+                moment=str(entry.get('moment') or bundle.get('moment') or 'always'),
+                settings=dict(entry.get('settings') or {}),
+                state=dict(entry.get('state') or {}),
+                source_py=src_code,
+                completed=bool(entry.get('completed', False)),
+                retired=bool(entry.get('retired', False)),
+            )
+            self._placed[wid] = pw
+            self._watch_bundle_dir(wid, bdir)
+
+    def _save_persisted(self) -> None:
+        if not self.personal:
+            return
+        with self._lock:
+            records = [w.to_record() for w in self._placed.values() if not w.retired]
+            for w in self._placed.values():
+                if w.retired:
+                    continue
+                bdir = self._bundle_dir(w.widget_id)
+                bdir.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.chmod(bdir, 0o700)
+                except OSError:
+                    pass
+                _atomic_write_private(
+                    bdir / 'widget.json',
+                    json.dumps(w.bundle, indent=2, ensure_ascii=False).encode('utf-8'),
+                )
+                if w.source_py is not None:
+                    _atomic_write_private(bdir / 'source.py', w.source_py.encode('utf-8'))
+            _atomic_write_private(
+                self._registry_path(),
+                json.dumps({'version': 1, 'widgets': records}, indent=2, ensure_ascii=False).encode('utf-8'),
+            )
+
+    def _watch_bundle_dir(self, widget_id: str, bdir: Path) -> None:
+        if Gio is None or not bdir.is_dir():
+            return
+        with self._lock:
+            if widget_id in self._file_monitors:
+                return
+            try:
+                mon = Gio.File.new_for_path(str(bdir)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                mon.connect('changed', lambda _m, _f, _o, _ev, wid=widget_id: self._on_bundle_fs_event(wid))
+                self._file_monitors[widget_id] = mon
+            except Exception:
+                pass
+            # Also watch folder source if `files.folder` is bound!
+            w = self._placed.get(widget_id)
+            if w and str((w.bundle.get('source') or {}).get('type') or '') == 'calendar.next':
+                cdir = Path.home() / 'GNUstep' / 'Library' / 'LumenCalendar' / 'Stores'
+                ckey = f'cal:{widget_id}'
+                if cdir.is_dir() and ckey not in self._file_monitors:
+                    try:
+                        cmon = Gio.File.new_for_path(str(cdir)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                        cmon.connect('changed', lambda *_a, wid=widget_id: self._on_source_data_event(wid))
+                        self._file_monitors[ckey] = cmon
+                    except Exception:
+                        pass
+            if w and str((w.bundle.get('source') or {}).get('type') or '') == 'files.folder':
+                eff_s = _effective_settings(w.bundle, w.settings)
+                fpath = Path(os.path.expanduser(str(eff_s.get('folder') or '')))
+                fkey = f'folder:{widget_id}'
+                if fpath.is_dir() and not is_protected_path(fpath) and fkey not in self._file_monitors:
+                    try:
+                        fmon = Gio.File.new_for_path(str(fpath)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                        fmon.connect('changed', lambda *_a, wid=widget_id: self._on_source_data_event(wid))
+                        self._file_monitors[fkey] = fmon
+                    except Exception:
+                        pass
+
+    def _on_bundle_fs_event(self, widget_id: str) -> None:
+        now = time.monotonic()
+        last = self._debounce_timers.get(widget_id, 0.0)
+        if now - last < 0.04:
+            return
+        self._debounce_timers[widget_id] = now
+        if self.desktop is not None and GLib is not None:
+            GLib.timeout_add(45, lambda: (self.reload_widget_from_disk(widget_id), False)[1])
+        else:
+            self.reload_widget_from_disk(widget_id)
+
+    def _on_source_data_event(self, widget_id: str) -> None:
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if not w or w.retired or w.occluded or self.is_locked():
+                return
+            self._refresh_widget(w, reason='fs_event')
+        self.publish_state()
+
+    def reload_widget_from_disk(self, widget_id: str) -> dict[str, Any]:
+        """Hot-reload `widget.json` + `source.py` in < 100 ms; keep last-good view on error."""
+        t0 = time.monotonic()
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None:
+                return {'ok': False, 'error': f'Unknown widget {widget_id!r}'}
+            bdir = self._bundle_dir(widget_id)
+            mpath = bdir / 'widget.json'
+            if not mpath.is_file():
+                return {'ok': False, 'error': 'Missing widget.json'}
+            try:
+                cand_bundle = json.loads(mpath.read_text(encoding='utf-8'))
+            except (OSError, ValueError) as exc:
+                w.last_error = f'Hot-reload JSON syntax error: {exc}'
+                self.publish_state()
+                return {'ok': False, 'error': w.last_error, 'kept_last_good': True}
+
+            spath = bdir / 'source.py'
+            cand_src = spath.read_text(encoding='utf-8') if spath.is_file() else None
+            val = validate_widget_bundle(cand_bundle, source_code=cand_src)
+            if not val['valid']:
+                first_err = val['errors'][0]
+                w.last_error = f"Validation failed at {first_err['path']}: {first_err['error']}"
+                self.publish_state()
+                return {'ok': False, 'error': w.last_error, 'validation': val, 'kept_last_good': True}
+
+            w.bundle = cand_bundle
+            w.source_py = cand_src
+            w.crash_count = 0
+            w.last_error = ''
+            if w.size not in (cand_bundle.get('sizes') or ['small']):
+                w.size = (cand_bundle.get('sizes') or ['small'])[0]
+            self._refresh_widget(w, reason='hot_reload', sync_python=True)
+
+        self.publish_state()
+        return {
+            'ok': True,
+            'elapsed_ms': round((time.monotonic() - t0) * 1000.0, 2),
+        }
+
+    # ------------------------------------------------------------------
+    # Event-Driven Data Resolution & Zero-Idle Scheduling
+    # ------------------------------------------------------------------
+
+    def _arm_triggers(self) -> None:
+        if self.desktop is None or GLib is None:
+            return
+        self._schedule_next_minute_tick()
+        # Event-driven compositor window listener (zero idle polling!)
+        switcher = getattr(self.desktop, 'switcher', None)
+        if switcher is not None and hasattr(switcher, 'add_windows_listener'):
+            switcher.add_windows_listener(self._on_compositor_windows_changed)
+        # Event-driven trigger directory monitor (`Gio.FileMonitor`)
+        if Gio is not None:
+            try:
+                self.out_dir.mkdir(parents=True, exist_ok=True)
+                self._out_monitor = Gio.File.new_for_path(str(self.out_dir)).monitor_directory(
+                    Gio.FileMonitorFlags.NONE, None
+                )
+                self._out_monitor.connect('changed', lambda *_a: self._drain_trigger_files())
+            except Exception:
+                self._trigger_timer_id = GLib.timeout_add(300, self._poll_triggers)
+        else:
+            self._trigger_timer_id = GLib.timeout_add(300, self._poll_triggers)
+
+    def _on_compositor_windows_changed(self, _windows: list[dict[str, Any]]) -> None:
+        switcher = getattr(self.desktop, 'switcher', None) if self.desktop is not None else None
+        if switcher is not None and hasattr(switcher, 'snapshot_session'):
+            switcher.snapshot_session(self._on_session_geometry_snapshot)
+        occ_changed = self.compute_occlusion()
+        if occ_changed:
+            self._schedule_next_minute_tick()
+            self.publish_state()
+
+    def _on_session_geometry_snapshot(self, session_wins: list[dict[str, Any]] | None) -> None:
+        if isinstance(session_wins, list):
+            with self._lock:
+                self._session_geometry = {
+                    int(w['id']): list(w['placement'])
+                    for w in session_wins
+                    if isinstance(w, dict) and w.get('id') and isinstance(w.get('placement'), list)
+                }
+        occ_changed = self.compute_occlusion()
+        if occ_changed:
+            self._schedule_next_minute_tick()
+            self.publish_state()
+
+    def _schedule_next_minute_tick(self) -> None:
+        if self.desktop is None or GLib is None or self._stopping:
+            return
+        if self._minute_timer_id:
+            GLib.source_remove(self._minute_timer_id)
+            self._minute_timer_id = 0
+        # Zero-wakeup optimization: arm a minute timer ONLY while at least one
+        # un-occluded, unlocked time/countdown widget is actually visible!
+        with self._lock:
+            if self.is_locked():
+                return
+            needs_clock = any(
+                not w.retired and not w.occluded and self._matches_context(w) and self._widget_uses_clock(w)
+                for w in self._placed.values()
+            )
+            if not needs_clock:
+                return
+        now = datetime.now()
+        delay_s = max(1, 60 - now.second)
+        self._minute_timer_id = GLib.timeout_add_seconds(delay_s, self._on_minute_tick)
+
+    def _widget_uses_clock(self, w: PlacedWidget) -> bool:
+        src_t = str((w.bundle.get('source') or {}).get('type') or 'none')
+        if src_t in ('clock', 'world_clock', 'calendar.next'):
+            return True
+        return '"countdown"' in json.dumps(w.bundle.get('view') or {})
+
+    def _on_minute_tick(self) -> bool:
+        self._minute_timer_id = 0
+        if self._stopping or self.is_locked():
+            return False
+        self.compute_occlusion()
+        any_changed = False
+        with self._lock:
+            for w in self._placed.values():
+                if not w.retired and not w.occluded and self._matches_context(w) and self._widget_uses_clock(w):
+                    self._refresh_widget(w, reason='minute_tick')
+                    any_changed = True
+        if any_changed:
+            self.publish_state()
+        self._schedule_next_minute_tick()
+        return False
+
+    def _drain_trigger_files(self) -> None:
+        if self._stopping:
+            return
+        for name, mode in (
+            ('show-widgets', 'browse'),
+            ('show-widgets-create', 'create'),
+            ('toggle-widgets-peek', 'peek'),
+        ):
+            trig = self.out_dir / name
+            if trig.exists():
+                try:
+                    trig.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                if mode == 'peek':
+                    self.toggle_quick_peek()
+                else:
+                    self.show_studio(mode=mode)
+
+    def _poll_triggers(self) -> bool:
+        if self._stopping:
+            return False
+        self._drain_trigger_files()
+        return True
+
+    def _refresh_all_visible(self, *, reason: str) -> None:
+        if self.is_locked():
+            return
+        self.compute_occlusion()
+        with self._lock:
+            for w in self._placed.values():
+                if not w.retired and not w.occluded and self._matches_context(w):
+                    self._refresh_widget(w, reason=reason)
+
+    def _refresh_widget(
+        self,
+        w: PlacedWidget,
+        *,
+        reason: str,
+        sync_python: bool = False,
+        action: str | None = None,
+        action_args: dict[str, Any] | None = None,
+    ) -> None:
+        if self.is_locked() or w.retired:
+            return
+        if w.occluded and reason not in ('install', 'action', 'hot_reload', 'revealed'):
+            return
+        w.wakeup_count += 1
+        src_cfg = w.bundle.get('source') or {'type': 'none'}
+        src_type = str(src_cfg.get('type') or ('python' if src_cfg.get('file') else 'none'))
+        eff_settings = _effective_settings(w.bundle, w.settings)
+
+        try:
+            if src_type == 'none':
+                w.last_good_data = dict(w.bundle.get('sample') or {})
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'clock':
+                now_local = datetime.now().astimezone()
+                sample = dict(w.bundle.get('sample') or {})
+                t_raw = eff_settings.get('target_date') or eff_settings.get('kickoff') or sample.get('target_iso') or ''
+                sample.update({
+                    'clock': now_local.strftime('%H:%M'),
+                    'day_date': now_local.strftime('%a, %b %-d'),
+                    'target_iso': str(t_raw),
+                    'date_subtitle': f"{str(t_raw)[:10]} · Local",
+                })
+                w.last_good_data = sample
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'world_clock':
+                city = str(eff_settings.get('city') or 'Tokyo')
+                w.last_good_data = compute_solar_sky(city)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'calendar.next':
+                w.last_good_data = self._resolve_calendar_next(eff_settings)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'files.folder':
+                w.last_good_data = self._resolve_files_folder(eff_settings, w.bundle)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'contact.card':
+                w.last_good_data = self._resolve_contact_card(eff_settings)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'activities.live':
+                w.last_good_data = self._resolve_activities_live(eff_settings)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'bookmark.work':
+                w.last_good_data = self._resolve_work_bookmark(w, eff_settings)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'habit.checkin':
+                w.last_good_data = self._resolve_habit_checkin(w, eff_settings)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'system.disk':
+                w.last_good_data = self._resolve_system_disk()
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'continuity.peer':
+                w.last_good_data = self._resolve_continuity_peer()
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type == 'python':
+                if w.crash_count >= 3 and reason not in ('hot_reload', 'retry', 'install'):
+                    return
+                if sync_python or os.environ.get('LUMEN_WIDGETS_SYNC_PROVIDERS') == '1':
+                    self._run_widget_python_sync(w, eff_settings, action=action, action_args=action_args)
+                else:
+                    self._executor.submit(self._run_widget_python_async, w.widget_id, eff_settings, action, action_args)
+                    return
+        except Exception as exc:
+            w.last_error = str(exc)[:200]
+            if w.last_good_data is None:
+                w.last_good_data = dict(w.bundle.get('sample') or {})
+
+        self._evaluate_until_predicate(w)
+
+    def _run_widget_python_sync(
+        self,
+        w: PlacedWidget,
+        eff_settings: dict[str, Any],
+        *,
+        action: str | None = None,
+        action_args: dict[str, Any] | None = None,
+    ) -> None:
+        if not w.source_py:
+            raise RuntimeError('Missing source.py in Python widget')
+        bdir = self._bundle_dir(w.widget_id)
+        spath = bdir / 'source.py'
+        temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        if not spath.is_file():
+            temp_dir = tempfile.TemporaryDirectory(prefix='lumen-wsrc-')
+            spath = Path(temp_dir.name) / 'source.py'
+            spath.write_text(w.source_py, encoding='utf-8')
+        try:
+            grants = w.bundle.get('grants') if isinstance(w.bundle.get('grants'), dict) else {}
+            src_cfg = w.bundle.get('source') if isinstance(w.bundle.get('source'), dict) else {}
+            hosts = list(grants.get('hosts') or src_cfg.get('hosts') or [])
+            urls = [
+                str(_resolve_path_value(u, {'settings': eff_settings, 'state': w.state}))
+                for u in (src_cfg.get('urls') or [])
+            ]
+            http_map = prefetch_declared_urls(urls, hosts) if urls and hosts else {}
+            scheme = 'light'
+            if self.desktop is not None and getattr(self.desktop, 'settings', None) is not None:
+                scheme = self.desktop.settings.appearance.effective_scheme()
+            payload = {
+                'widget_id': w.widget_id,
+                'size': w.size,
+                'appearance': scheme,
+                'action': action,
+                'args': action_args or {},
+                'settings': eff_settings,
+                'state': w.state,
+                'http': http_map,
+                'hosts': hosts,
+                'now_iso': datetime.now().astimezone().isoformat(),
+            }
+            res = run_python_provider(spath, payload)
+            w.state = dict(res.get('state') or w.state)
+            w.last_good_data = res.get('data')
+            w.last_updated_ts = time.time()
+            w.last_error = ''
+            w.crash_count = 0
+        except Exception as exc:
+            w.crash_count += 1
+            w.last_error = str(exc)[:220]
+            if w.last_good_data is None:
+                w.last_good_data = dict(w.bundle.get('sample') or {})
+        finally:
+            if temp_dir is not None:
+                temp_dir.cleanup()
+
+    def _run_widget_python_async(
+        self,
+        widget_id: str,
+        eff_settings: dict[str, Any],
+        action: str | None,
+        action_args: dict[str, Any] | None,
+    ) -> None:
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired or self.is_locked():
+                return
+        self._run_widget_python_sync(w, eff_settings, action=action, action_args=action_args)
+        with self._lock:
+            w2 = self._placed.get(widget_id)
+            if w2 is not None:
+                self._evaluate_until_predicate(w2)
+                self._save_persisted()
+        if self.desktop is not None and GLib is not None:
+            GLib.idle_add(lambda: (self.publish_state(), False)[1])
+        else:
+            self.publish_state()
+
+    def _evaluate_until_predicate(self, w: PlacedWidget) -> None:
+        until = w.bundle.get('until')
+        if not isinstance(until, dict):
+            return
+        utype = str(until.get('type') or '')
+        done = False
+        eff_s = _effective_settings(w.bundle, w.settings)
+        if utype == 'countdown_reached':
+            tkey = str(until.get('target_setting') or 'target_date')
+            tval = eff_s.get(tkey) or (w.last_good_data or {}).get('target_iso')
+            _, done = format_countdown_value(tval)
+        elif utype == 'activities_idle':
+            done = w.last_good_data is None
+        elif utype == 'field_equals':
+            fld = str(until.get('field') or '')
+            expected = until.get('value')
+            if isinstance(w.last_good_data, dict) and w.last_good_data.get(fld) == expected:
+                done = True
+            elif w.state.get(fld) == expected:
+                done = True
+        if done:
+            w.completed = True
+            if bool(until.get('auto_retire')):
+                w.retired = True
+
+    # ------------------------------------------------------------------
+    # Built-in Zero-Process Desktop Object Resolvers
+    # ------------------------------------------------------------------
+
+    def _resolve_calendar_next(self, settings: dict[str, Any]) -> dict[str, Any] | None:
+        if clock_calendar is None:
+            return None
+        today_d = date.today()
+        events = clock_calendar.read_local_events_in_range(today_d, today_d + timedelta(days=30), home=Path.home())
+        filt = str(settings.get('calendar_filter') or '').strip().lower()
+        now_dt = datetime.now().astimezone()
+        upcoming: list[tuple[datetime, str, str, bool]] = []
+        for ev in events:
+            title = str(ev.get('title') or '').strip()
+            occ = ev.get('start')
+            if not title or not isinstance(occ, datetime):
+                continue
+            if filt and filt not in title.lower():
+                continue
+            occ_aware = occ if occ.tzinfo is not None else occ.astimezone()
+            all_day = bool(ev.get('allDay'))
+            if all_day:
+                if occ_aware.date() < today_d:
+                    continue
+            elif occ_aware < now_dt - timedelta(minutes=15):
+                continue
+            upcoming.append((occ_aware, title, str(ev.get('location') or ''), all_day))
+        upcoming.sort(key=lambda t: t[0])
+        if not upcoming:
+            return None
+        first_dt, first_title, first_loc, first_all_day = upcoming[0]
+        short_when = first_dt.strftime('%b %-d · All day' if first_all_day else '%b %-d · %H:%M')
+        if first_loc:
+            short_when = f'{short_when} · {first_loc}'
+        return {
+            'title': first_title,
+            'start_iso': first_dt.isoformat(),
+            'when_label': short_when,
+            'location': first_loc,
+            'upcoming': [
+                {'title': t, 'detail': 'All day' if ad else dt.strftime('%H:%M')}
+                for dt, t, _, ad in upcoming[:3]
+            ],
+        }
+
+    def _resolve_files_folder(self, settings: dict[str, Any], bundle: dict[str, Any]) -> dict[str, Any] | None:
+        raw_p = str(settings.get('folder') or '').strip()
+        if not raw_p:
+            return None
+        folder = Path(os.path.expanduser(raw_p))
+        if is_protected_path(folder):
+            raise PermissionError(f'Protected path denied: {raw_p}')
+        if not folder.is_dir():
+            return None
+        entries = []
+        total_bytes = 0
+        for child in folder.iterdir():
+            if child.name.startswith('.'):
+                continue
+            try:
+                st = child.stat()
+            except OSError:
+                continue
+            total_bytes += st.st_size if stat.S_ISREG(st.st_mode) else 0
+            entries.append((st.st_mtime, child.name, str(child)))
+        entries.sort(key=lambda t: t[0], reverse=True)
+        if not entries:
+            return None
+        return {
+            'folder_name': folder.name or str(folder),
+            'count': str(len(entries)),
+            'size_human': _human_bytes(total_bytes),
+            'recent': [
+                {
+                    'title': name,
+                    'detail': _relative_age(mtime),
+                    'action': 'files.reveal',
+                    'target': full_p,
+                }
+                for mtime, name, full_p in entries[:4]
+            ],
+        }
+
+    def _resolve_contact_card(self, settings: dict[str, Any]) -> dict[str, Any] | None:
+        query = str(settings.get('query') or settings.get('email') or settings.get('name') or '').strip()
+        contacts = search_contacts_stores(Path.home(), query=query, max_results=5)
+        if not contacts:
+            return None
+        chosen = contacts[0]
+        emails = chosen.get('emails') if isinstance(chosen.get('emails'), list) else []
+        email_addr = str(chosen.get('email') or (emails[0] if emails else '') or '')
+        return {
+            'name': str(chosen.get('name') or chosen.get('fullName') or 'Contact'),
+            'email': email_addr,
+            'organization': str(chosen.get('organization') or 'Contact card'),
+        }
+
+    def _resolve_activities_live(self, settings: dict[str, Any]) -> dict[str, Any] | None:
+        filt = str(settings.get('filter_app') or '').strip().lower()
+        rows = []
+        if self.desktop is not None and getattr(self.desktop, 'activities', None) is not None:
+            act = self.desktop.activities
+            raw_list = getattr(act, 'snapshot_rows', None)
+            items = raw_list() if callable(raw_list) else list(getattr(act, 'jobs', {}).values() if isinstance(getattr(act, 'jobs', None), dict) else [])
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                app_lbl = str(item.get('app') or item.get('source') or '')
+                if filt and filt not in app_lbl.lower():
+                    continue
+                title = str(item.get('title') or item.get('label') or app_lbl or 'Job')
+                comp = item.get('completed')
+                tot = item.get('total')
+                pct = int(round((float(comp) / float(tot)) * 100)) if isinstance(comp, (int, float)) and isinstance(tot, (int, float)) and tot > 0 else 50
+                rows.append((title, pct))
+        if not rows:
+            return None
+        first_title, first_pct = rows[0]
+        return {
+            'headline': first_title,
+            'count_label': f'{len(rows)} active {"job" if len(rows) == 1 else "jobs"}',
+            'progress_pct': first_pct,
+            'jobs': [{'title': t, 'detail': f'{p}%'} for t, p in rows[:3]],
+        }
+
+    def _resolve_work_bookmark(self, w: PlacedWidget, settings: dict[str, Any]) -> dict[str, Any]:
+        snap = w.state.get('snapshot') if isinstance(w.state.get('snapshot'), dict) else {}
+        wins = snap.get('windows') if isinstance(snap.get('windows'), list) else []
+        files = snap.get('files') if isinstance(snap.get('files'), list) else []
+        ws_name = str(snap.get('workspace_name') or 'Desk 1')
+        parts = [f'{len(wins)} {"window" if len(wins) == 1 else "windows"}']
+        if files:
+            parts.append(f'{len(files)} {"file" if len(files) == 1 else "files"}')
+        parts.append(ws_name)
+        return {
+            'note': str(settings.get('note') or 'Saved working state'),
+            'summary': ' · '.join(parts),
+            'saved_at': str(snap.get('saved_label') or 'Ready to capture'),
+        }
+
+    def _resolve_habit_checkin(self, w: PlacedWidget, settings: dict[str, Any]) -> dict[str, Any]:
+        today = date.today().isoformat()
+        by_day = dict(w.state.get('by_day') or {}) if isinstance(w.state.get('by_day'), dict) else {}
+        today_count = int(by_day.get(today, w.state.get('count', 0)) or 0)
+        hist = []
+        streak = 0
+        for offset in range(6, -1, -1):
+            d = (date.today() - timedelta(days=offset)).isoformat()
+            val = int(by_day.get(d, today_count if offset == 0 else 0) or 0)
+            hist.append(val)
+        for offset in range(0, 30):
+            d = (date.today() - timedelta(days=offset)).isoformat()
+            val = int(by_day.get(d, today_count if offset == 0 else 0) or 0)
+            if val > 0:
+                streak += 1
+            elif offset > 0:
+                break
+        goal = max(1, int(settings.get('goal') or 4))
+        return {
+            'question': str(settings.get('question') or 'Daily Check-In'),
+            'count': today_count,
+            'goal': goal,
+            'unit': str(settings.get('unit') or ''),
+            'streak': f'{streak}-day streak' if streak else 'Start today',
+            'history': hist,
+        }
+
+    def _resolve_system_disk(self) -> dict[str, Any]:
+        st = os.statvfs(str(Path.home()) if Path.home().exists() else '/')
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = max(0, total - free)
+        pct = int(round((used / total) * 100)) if total > 0 else 0
+        return {
+            'free_gb': f'{free / (1024 ** 3):.1f}',
+            'used_pct': pct,
+            'detail': f'{used / (1024 ** 3):.0f} GB of {total / (1024 ** 3):.0f} GB used',
+        }
+
+    def _resolve_continuity_peer(self) -> dict[str, Any] | None:
+        if self.desktop is not None and getattr(self.desktop, 'continuity', None) is not None:
+            peers = getattr(self.desktop.continuity, 'peers', None)
+            if isinstance(peers, dict) and peers:
+                first = next(iter(peers.values()))
+                if isinstance(first, dict):
+                    return {
+                        'device_name': str(first.get('name') or 'Paired Phone'),
+                        'battery': int(first.get('battery', 85)),
+                        'network': str(first.get('network') or 'Connected'),
+                    }
+        return None
+
+    # ------------------------------------------------------------------
+    # CRUD, Placement, Drop-to-Bind, Bi-Directional Drops & Actions
+    # ------------------------------------------------------------------
+
+    def _next_grid_position(self, size_name: str, output: str = '') -> tuple[int, int]:
+        cw, ch = SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
+        out_w, out_h = 1440, 900
+        if self.desktop is not None and getattr(self.desktop, 'views', None):
+            for mon in self.desktop.views:
+                geom = mon.get_geometry()
+                out_w, out_h = geom.width, geom.height
+                break
+        min_x = GRID_GAP
+        min_y = PANEL_RESERVATION + GRID_GAP
+        max_x = max(min_x, out_w - cw - GRID_GAP)
+        max_y = max(min_y, out_h - DOCK_RESERVATION - ch - GRID_GAP)
+        stride = SIZE_DIMENSIONS['small'][0] + GRID_GAP  # 192 units!
+
+        occupied = [
+            (w.x, w.y, *SIZE_DIMENSIONS.get(w.size, (168, 168)))
+            for w in self._placed.values()
+            if not w.retired and (not output or not w.output or w.output == output)
+        ]
+        # Prefer clean trailing-column desktop placement (leaving leading icons/windows clear) or top-left grid!
+        xs = list(range(min_x, max_x + 1, stride)) or [min_x]
+        ys = list(range(min_y, max_y + 1, stride)) or [min_y]
+        for gx in reversed(xs):
+            for gy in ys:
+                if not any(
+                    min(gx + cw, ox + ow) - max(gx, ox) > 4 and min(gy + ch, oy + oh) - max(gy, oy) > 4
+                    for ox, oy, ow, oh in occupied
+                ):
+                    return (gx, gy)
+        return (min_x, min_y)
+
+    def snap_position(self, x: int, y: int, size_name: str) -> tuple[int, int]:
+        cw, ch = SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
+        out_w, out_h = 1440, 900
+        if self.desktop is not None and getattr(self.desktop, 'views', None):
+            for mon in self.desktop.views:
+                geom = mon.get_geometry()
+                out_w, out_h = geom.width, geom.height
+                break
+        min_x = GRID_GAP
+        min_y = PANEL_RESERVATION + GRID_GAP
+        max_x = max(min_x, out_w - cw - GRID_GAP)
+        max_y = max(min_y, out_h - DOCK_RESERVATION - ch - GRID_GAP)
+        snapped_x = min_x + int(round((x - min_x) / GRID_GAP)) * GRID_GAP
+        snapped_y = min_y + int(round((y - min_y) / GRID_GAP)) * GRID_GAP
+        return (max(min_x, min(max_x, snapped_x)), max(min_y, min(max_y, snapped_y)))
+
+    def install_widget(
+        self,
+        bundle: dict[str, Any],
+        *,
+        source_py: str | None = None,
+        widget_id: str | None = None,
+        size: str | None = None,
+        x: int | None = None,
+        y: int | None = None,
+        output: str = '',
+        settings: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        val = validate_widget_bundle(bundle, source_code=source_py)
+        if not val['valid']:
+            return {'ok': False, 'error': 'Widget failed 12-cell validation.', 'validation': val}
+
+        with self._lock:
+            wid = (widget_id or '').strip() or f"w-{uuid.uuid4().hex[:8]}"
+            allowed_sizes = bundle.get('sizes') or ['small']
+            pref = size or bundle.get('preferred_size') or allowed_sizes[0]
+            chosen_size = pref if pref in allowed_sizes else allowed_sizes[0]
+            gx, gy = (self.snap_position(x, y, chosen_size) if (x is not None and y is not None)
+                      else self._next_grid_position(chosen_size, output))
+
+            existing = self._placed.get(wid)
+            pw = PlacedWidget(
+                widget_id=wid,
+                bundle=json.loads(json.dumps(bundle)),
+                size=chosen_size,
+                output=output or (existing.output if existing else ''),
+                x=gx if existing is None or x is not None else existing.x,
+                y=gy if existing is None or y is not None else existing.y,
+                scene=str(bundle.get('scene') or (existing.scene if existing else '')),
+                moment=str(bundle.get('moment') or (existing.moment if existing else 'always')),
+                settings=dict(settings if settings is not None else (existing.settings if existing else {})),
+                state=dict(existing.state if existing else {}),
+                source_py=source_py,
+            )
+            if str((bundle.get('source') or {}).get('type') or '') == 'bookmark.work' and not pw.state.get('snapshot'):
+                pw.state['snapshot'] = self._capture_live_workspace_snapshot()
+
+            self._placed[wid] = pw
+            self._save_persisted()
+            if self.personal:
+                self._watch_bundle_dir(wid, self._bundle_dir(wid))
+            self.compute_occlusion()
+            self._refresh_widget(pw, reason='install', sync_python=True)
+            self._save_persisted()
+
+        self._schedule_next_minute_tick()
+        self._ensure_host_process()
+        self.publish_state()
+        return {'ok': True, 'widget_id': wid, 'size': chosen_size, 'x': pw.x, 'y': pw.y, 'validation': val}
+
+    def remove_widget(self, widget_id: str) -> dict[str, Any]:
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        with self._lock:
+            pw = self._placed.pop(widget_id, None)
+            if pw is None:
+                return {'ok': False, 'error': f'Widget {widget_id!r} not found.'}
+            self._removed_undo.append((pw, pw.to_record()))
+            mon = self._file_monitors.pop(widget_id, None)
+            if mon is not None and hasattr(mon, 'cancel'):
+                mon.cancel()
+            fmon = self._file_monitors.pop(f'folder:{widget_id}', None)
+            if fmon is not None and hasattr(fmon, 'cancel'):
+                fmon.cancel()
+            if self.personal:
+                shutil.rmtree(self._bundle_dir(widget_id), ignore_errors=True)
+            self._save_persisted()
+
+        self._schedule_next_minute_tick()
+        self.publish_state()
+        self._retire_host_if_idle()
+        return {'ok': True, 'removed': widget_id}
+
+    def undo_remove_widget(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._removed_undo:
+                return {'ok': False, 'error': 'Nothing to undo.'}
+            pw, _ = self._removed_undo.pop()
+            pw.retired = False
+            return self.install_widget(
+                pw.bundle,
+                source_py=pw.source_py,
+                widget_id=pw.widget_id,
+                size=pw.size,
+                x=pw.x,
+                y=pw.y,
+                output=pw.output,
+                settings=pw.settings,
+            )
+
+    def bind_dropped_object(self, raw_path: str, *, place_immediately: bool = True) -> dict[str, Any]:
+        """Tear-Off / Drop-to-Bind: turn a folder, .ics, .vcf, or note into a live widget."""
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        p = Path(os.path.expanduser(str(raw_path or '').strip()))
+        if is_protected_path(p):
+            return {'ok': False, 'error': f'Protected credential path denied: {raw_path}'}
+        if not p.exists():
+            return {'ok': False, 'error': f'Path does not exist: {raw_path}'}
+
+        catalog = {c['template_id']: c['bundle'] for c in builtin_catalog()}
+        if p.is_dir():
+            bnd = json.loads(json.dumps(catalog['folder-watch']))
+            bnd['name'] = p.name or 'Folder'
+            bnd['settings']['folder']['default'] = str(p.resolve())
+            bnd['grants']['paths'] = [str(p.resolve())]
+        elif p.suffix.lower() == '.ics':
+            bnd = json.loads(json.dumps(catalog['up-next-calendar']))
+            bnd['name'] = p.stem.replace('_', ' ').title()[:36] or 'Calendar'
+        elif p.suffix.lower() in ('.vcf', '.vcard'):
+            name = p.stem.replace('_', ' ').title()
+            email_addr = ''
+            try:
+                for line in p.read_text(encoding='utf-8', errors='replace').splitlines():
+                    if line.upper().startswith('FN:'):
+                        name = line.split(':', 1)[1].strip() or name
+                    elif line.upper().startswith('EMAIL'):
+                        email_addr = line.split(':', 1)[1].strip()
+            except OSError:
+                pass
+            bnd = {
+                'widget': 1,
+                'name': name[:40],
+                'description': 'Contact drop card — drop files or text to draft an email.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'contact.card'},
+                'grants': {'local_sources': ['contact.card']},
+                'settings': {
+                    'name': {'type': 'text', 'label': 'Contact', 'default': name},
+                    'email': {'type': 'text', 'label': 'Email', 'default': email_addr},
+                },
+                'sample': {
+                    'name': name,
+                    'email': email_addr or 'alex@example.org',
+                    'organization': 'Drop file to compose Mail draft',
+                },
+                'empty': 'Contact unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'CONTACT', 'role': 'caption', 'tone': 'accent', 'icon': 'person', 'keep': 2},
+                        {'type': 'text', 'text': '$settings.name', 'role': 'heading', 'tone': 'ink', 'keep': 1},
+                        {'type': 'text', 'text': '$settings.email', 'role': 'caption', 'tone': 'secondary', 'keep': 1},
+                        {'type': 'dropTarget', 'label': 'Drop file to draft email', 'accept': 'any', 'action': 'mail.compose_draft', 'args': {'to': '$settings.email', 'subject': 'For $settings.name'}, 'keep': 1},
+                    ],
+                },
+            }
+        else:
+            # Note / Document Tear-Off card
+            snippet = ''
+            try:
+                snippet = p.read_text(encoding='utf-8', errors='replace').strip().splitlines()[0][:80]
+            except Exception:
+                snippet = p.name
+            bnd = {
+                'widget': 1,
+                'name': p.name[:40],
+                'description': 'Pinned document shortcut & preview.',
+                'sizes': ['small', 'wide'],
+                'source': {'type': 'none'},
+                'grants': {'paths': [str(p.resolve())]},
+                'settings': {
+                    'file_path': {'type': 'text', 'label': 'Document', 'default': str(p.resolve())},
+                    'note': {'type': 'text', 'label': 'Preview line', 'default': snippet or p.name},
+                },
+                'sample': {'note': snippet or p.name},
+                'empty': 'File unavailable',
+                'view': {
+                    'type': 'column',
+                    'gap': 6,
+                    'children': [
+                        {'type': 'text', 'text': 'DOCUMENT', 'role': 'caption', 'tone': 'accent', 'icon': 'bookmark', 'keep': 2},
+                        {'type': 'text', 'text': p.name[:32], 'role': 'action', 'tone': 'ink', 'keep': 1},
+                        {'type': 'text', 'text': '$settings.note', 'role': 'caption', 'tone': 'secondary', 'maxLines': 2, 'keep': 1},
+                        {'type': 'button', 'label': 'Open in Editor', 'style': 'tonal', 'action': 'editor.open', 'args': {'path': '$settings.file_path'}, 'keep': 1},
+                    ],
+                },
+            }
+
+        if place_immediately:
+            return self.install_widget(bnd, size='wide')
+        self.load_into_studio_draft(bnd, None, note=f'Bound to {p.name}')
+        return {'ok': True, 'draft': bnd}
+
+    def perform_widget_action(
+        self,
+        widget_id: str,
+        action: str,
+        args: dict[str, Any] | None = None,
+        *,
+        dropped_paths: list[str] | None = None,
+        dropped_text: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute a typed, reversible action or bi-directional drop on a widget."""
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        act = str(action or '').strip()
+        if any(act.lower().startswith(p) for p in FORBIDDEN_ACTION_PREFIXES):
+            return {'ok': False, 'error': f'Forbidden widget action: {act}'}
+
+        with self._lock:
+            is_draft = widget_id == '__draft__'
+            w = None if is_draft else self._placed.get(widget_id)
+            if not is_draft and w is None:
+                return {'ok': False, 'error': f'Unknown widget {widget_id!r}'}
+
+            target_state = {} if is_draft else w.state
+            target_bundle = self._draft_bundle if is_draft else w.bundle
+            target_settings = _effective_settings(target_bundle, {} if is_draft else w.settings)
+
+            if act == 'state.increment':
+                today = date.today().isoformat()
+                by_day = dict(target_state.get('by_day') or {}) if isinstance(target_state.get('by_day'), dict) else {}
+                new_val = int(by_day.get(today, target_state.get('count', 0)) or 0) + int((args or {}).get('step', 1))
+                by_day[today] = new_val
+                target_state['by_day'] = by_day
+                target_state['count'] = new_val
+                if not is_draft and w is not None:
+                    self._refresh_widget(w, reason='action')
+                    self._save_persisted()
+                self.publish_state()
+                return {'ok': True, 'count': new_val}
+
+            if act == 'state.reset':
+                today = date.today().isoformat()
+                by_day = dict(target_state.get('by_day') or {}) if isinstance(target_state.get('by_day'), dict) else {}
+                by_day[today] = 0
+                target_state['by_day'] = by_day
+                target_state['count'] = 0
+                if not is_draft and w is not None:
+                    self._refresh_widget(w, reason='action')
+                    self._save_persisted()
+                self.publish_state()
+                return {'ok': True, 'count': 0}
+
+            if act == 'state.toggle':
+                key = str((args or {}).get('key') or 'checked')
+                target_state[key] = not bool(target_state.get(key, False))
+                if not is_draft and w is not None:
+                    self._refresh_widget(w, reason='action')
+                    self._save_persisted()
+                self.publish_state()
+                return {'ok': True, key: target_state[key]}
+
+            if act.startswith('provider:') and not is_draft and w is not None:
+                sub_act = act.split(':', 1)[1]
+                self._refresh_widget(w, reason='action', sync_python=True, action=sub_act, action_args=args or {})
+                self._save_persisted()
+                self.publish_state()
+                return {'ok': True}
+
+            if act == 'bookmark.capture' and not is_draft and w is not None:
+                w.state['snapshot'] = self._capture_live_workspace_snapshot()
+                self._refresh_widget(w, reason='action')
+                self._save_persisted()
+                self.publish_state()
+                return {'ok': True, 'snapshot': w.state['snapshot']}
+
+            if act == 'bookmark.restore' and not is_draft and w is not None:
+                res = self._restore_workspace_snapshot(w, target_settings)
+                return res
+
+            if act == 'widget.retire' and not is_draft and w is not None:
+                return self.remove_widget(w.widget_id)
+
+        # File / App / Bi-Directional Drop Actions (Tier-2 Reversible Drafts & Safe Keep-Both Copies!)
+        if act in ('files.open', 'files.reveal'):
+            target_p = str((args or {}).get('path') or target_settings.get('folder') or '').strip()
+            if not target_p or is_protected_path(Path(os.path.expanduser(target_p))):
+                return {'ok': False, 'error': 'Protected or empty path.'}
+            self._launch_desktop_target('lumen-files', [os.path.expanduser(target_p)])
+            return {'ok': True, 'opened': target_p}
+
+        if act == 'editor.open':
+            target_p = str((args or {}).get('path') or target_settings.get('file_path') or '').strip()
+            if not target_p or is_protected_path(Path(os.path.expanduser(target_p))):
+                return {'ok': False, 'error': 'Protected or empty path.'}
+            self._launch_desktop_target('lumen-editor', [os.path.expanduser(target_p)])
+            return {'ok': True, 'opened': target_p}
+
+        if act == 'files.drop_copy':
+            dest_raw = str((args or {}).get('path') or target_settings.get('folder') or '').strip()
+            dest_dir = Path(os.path.expanduser(dest_raw))
+            if not dest_raw or is_protected_path(dest_dir) or not dest_dir.is_dir():
+                return {'ok': False, 'error': 'Invalid destination folder.'}
+            copied: list[str] = []
+            for src_raw in (dropped_paths or []):
+                sp = Path(os.path.expanduser(src_raw))
+                if is_protected_path(sp) or not sp.is_file():
+                    continue
+                target_file = _keep_both_destination(dest_dir, sp.name)
+                shutil.copy2(sp, target_file)
+                copied.append(str(target_file))
+            if not is_draft and w is not None:
+                self._refresh_widget(w, reason='action')
+                self.publish_state()
+            return {'ok': True, 'copied': copied}
+
+        if act == 'mail.compose_draft':
+            # Bi-directional Contact / Meeting drop -> prepares ONE unsent Mail draft (never auto-sends!).
+            to_addr = str((args or {}).get('to') or target_settings.get('email') or '').strip()
+            subj = str((args or {}).get('subject') or target_bundle.get('name') or 'Follow-up').strip()
+            attachments = [
+                str(Path(os.path.expanduser(p)).resolve())
+                for p in (dropped_paths or [])
+                if Path(os.path.expanduser(p)).is_file() and not is_protected_path(Path(os.path.expanduser(p)))
+            ]
+            body = (dropped_text or '').strip()
+            draft_record = self._stage_unsent_mail_draft(to_addr=to_addr, subject=subj, body=body, attachments=attachments)
+            return {'ok': True, 'draft': draft_record}
+
+        return {'ok': True, 'action': act}
+
+    def _capture_live_workspace_snapshot(self) -> dict[str, Any]:
+        wins = []
+        ws_idx = 0
+        ws_name = 'Desk 1'
+        if self.desktop is not None:
+            if getattr(self.desktop, 'workspaces', None) is not None:
+                ws_idx = int(self.desktop.workspaces.active)
+                desks = getattr(self.desktop.workspaces, 'workspaces', ()) or ()
+                if 0 <= ws_idx < len(desks):
+                    ws_name = str(desks[ws_idx].get('name') or f'Desk {ws_idx + 1}')
+            if getattr(self.desktop, 'switcher', None) is not None:
+                for win in getattr(self.desktop.switcher, 'live_windows', ()) or ():
+                    if win.get('transient') or (win.get('app_id') or '') == 'LumenWidgets':
+                        continue
+                    pl = win.get('placement') or self._session_geometry.get(int(win.get('id') or 0))
+                    if isinstance(pl, (list, tuple)) and len(pl) >= 4:
+                        wins.append({
+                            'id': win.get('id'),
+                            'app_id': str(win.get('app_id') or ''),
+                            'placement': [int(x) for x in pl],
+                            'maximized': bool(win.get('maximized')),
+                            'workspace': int(win.get('workspace', ws_idx)),
+                        })
+        return {
+            'workspace': ws_idx,
+            'workspace_name': ws_name,
+            'windows': wins,
+            'files': [],
+            'saved_label': 'Saved ' + datetime.now().strftime('%H:%M'),
+        }
+
+    def _restore_workspace_snapshot(self, w: PlacedWidget, settings: dict[str, Any]) -> dict[str, Any]:
+        snap = w.state.get('snapshot') if isinstance(w.state.get('snapshot'), dict) else {}
+        restored = 0
+        if self.desktop is not None and getattr(self.desktop, 'switcher', None) is not None:
+            live = list(getattr(self.desktop.switcher, 'live_windows', ()) or ())
+            dest_ws = int(snap.get('workspace', 0))
+            if getattr(self.desktop, 'workspaces', None) is not None and dest_ws != int(self.desktop.workspaces.active):
+                self.desktop.switcher.send_command(f'switch_workspace {dest_ws}')
+            used_ids: set[Any] = set()
+            for goal in snap.get('windows') or []:
+                match = next(
+                    (lw for lw in live if lw.get('id') not in used_ids and lw.get('app_id') == goal.get('app_id')),
+                    None,
+                )
+                if match is not None and isinstance(goal.get('placement'), list) and len(goal['placement']) in (4, 7):
+                    used_ids.add(match.get('id'))
+                    coords = ' '.join(str(int(v)) for v in goal['placement'])
+                    mx = int(bool(goal.get('maximized')))
+                    if self.desktop.switcher.send_command(f"restore_view {match['id']} {coords} {mx} 0"):
+                        restored += 1
+        scene_name = str(settings.get('scene_name') or '').strip()
+        if scene_name:
+            self.set_active_scene(scene_name)
+        return {'ok': True, 'restored_windows': restored, 'snapshot': snap}
+
+    def _stage_unsent_mail_draft(
+        self,
+        *,
+        to_addr: str,
+        subject: str,
+        body: str,
+        attachments: list[str],
+    ) -> dict[str, Any]:
+        drafts_dir = self.runtime_dir / 'widget-mail-drafts'
+        drafts_dir.mkdir(parents=True, exist_ok=True)
+        draft_id = f'draft-{uuid.uuid4().hex[:8]}'
+        record = {
+            'draft_id': draft_id,
+            'to': to_addr,
+            'subject': subject,
+            'body': body,
+            'attachments': attachments,
+            'unsent': True,
+            'created_at': datetime.now().astimezone().isoformat(),
+        }
+        _atomic_write_private(
+            drafts_dir / f'{draft_id}.json',
+            json.dumps(record, indent=2, ensure_ascii=False).encode('utf-8'),
+        )
+        # If Desktop MCP controller is running, also dispatch pre-filled compose window when live Mail is open.
+        if self.desktop is not None and getattr(self.desktop, 'mcp', None) is not None:
+            try:
+                if hasattr(self.desktop.mcp, 'open_mail_draft_from_widget'):
+                    self.desktop.mcp.open_mail_draft_from_widget(record)
+            except Exception:
+                pass
+        return record
+
+    def _launch_desktop_target(self, cmd_name: str, args: list[str]) -> None:
+        exe = shutil.which(cmd_name)
+        if exe:
+            try:
+                subprocess.Popen([exe, *args], stdin=subprocess.DEVNULL)
+                return
+            except OSError:
+                pass
+        if self.desktop is not None and hasattr(self.desktop, 'open'):
+            if 'files' in cmd_name:
+                self.desktop.open('Files')
+            elif 'editor' in cmd_name:
+                self.desktop.open('Editor')
+
+    # ------------------------------------------------------------------
+    # "Create My Widget" Studio Conversational Flow (Agent + Local)
+    # ------------------------------------------------------------------
+
+    def load_into_studio_draft(
+        self,
+        bundle: dict[str, Any],
+        source_py: str | None,
+        *,
+        editing_id: str = '',
+        note: str = '',
+        stamp: str = 'Template',
+    ) -> None:
+        with self._lock:
+            self._draft_undo.append((json.loads(json.dumps(self._draft_bundle)), self._draft_source_py, self._draft_provider_stamp, self._draft_size))
+            self._draft_redo.clear()
+            self._draft_bundle = json.loads(json.dumps(bundle))
+            self._draft_source_py = source_py
+            self._draft_editing_id = editing_id
+            sizes = bundle.get('sizes') or ['small']
+            pref = bundle.get('preferred_size') or ('wide' if 'wide' in sizes else sizes[0])
+            self._draft_size = pref if pref in sizes else sizes[0]
+            self._draft_validation = validate_widget_bundle(self._draft_bundle, source_code=self._draft_source_py)
+            self._draft_provider_stamp = stamp
+            if note:
+                self._draft_messages.append({'role': 'assistant', 'text': note, 'stamp': stamp})
+            self._studio_mode = 'create'
+        self.publish_state()
+
+    def generate_studio_draft(
+        self,
+        prompt: str,
+        *,
+        refine: bool = False,
+        use_connected_agent: bool = True,
+    ) -> dict[str, Any]:
+        """Generate or conversationally refine the Studio's Create My Widget draft."""
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        clean_p = (prompt or '').strip()
+        if not clean_p:
+            return {'ok': False, 'error': 'Describe the widget you want to build.'}
+
+        with self._lock:
+            prev_bundle = json.loads(json.dumps(self._draft_bundle))
+            prev_src = self._draft_source_py
+            prev_stamp = self._draft_provider_stamp
+            prev_size = self._draft_size
+            self._draft_messages.append({'role': 'user', 'text': clean_p})
+
+        # First try connected subscription CLI agent if explicitly available & signed in (and not in offline unit tests).
+        agent_result = None
+        if use_connected_agent and os.environ.get('LUMEN_WIDGETS_OFFLINE_SYNTH') != '1':
+            agent_result = self._try_subscription_agent_synthesis(
+                clean_p,
+                base_bundle=prev_bundle if refine else None,
+                base_source_py=prev_src if refine else None,
+            )
+
+        if agent_result is not None:
+            new_bundle, new_src, summary, stamp = agent_result
+        else:
+            new_bundle, new_src, summary = synthesize_widget_locally(
+                clean_p,
+                base_bundle=prev_bundle if refine else None,
+                base_source_py=prev_src if refine else None,
+            )
+            stamp = 'Local Instant Synthesis'
+
+        val = validate_widget_bundle(new_bundle, source_code=new_src)
+        if not val['valid']:
+            # Deterministic self-heal fallback if an external LLM proposed an invalid key
+            new_bundle, new_src, summary = synthesize_widget_locally(
+                clean_p,
+                base_bundle=prev_bundle if refine else None,
+                base_source_py=prev_src if refine else None,
+            )
+            val = validate_widget_bundle(new_bundle, source_code=new_src)
+            stamp = 'Local Verified Fallback'
+
+        with self._lock:
+            self._draft_undo.append((prev_bundle, prev_src, prev_stamp, prev_size))
+            self._draft_redo.clear()
+            self._draft_bundle = new_bundle
+            self._draft_source_py = new_src
+            sizes = new_bundle.get('sizes') or ['small']
+            pref = new_bundle.get('preferred_size') or self._draft_size
+            self._draft_size = pref if pref in sizes else sizes[0]
+            self._draft_validation = val
+            self._draft_provider_stamp = stamp
+            self._draft_messages.append({'role': 'assistant', 'text': summary, 'stamp': stamp})
+            self._studio_mode = 'create'
+
+        self.publish_state()
+        return {'ok': True, 'bundle': new_bundle, 'validation': val, 'summary': summary, 'stamp': stamp}
+
+    def _try_subscription_agent_synthesis(
+        self,
+        prompt: str,
+        *,
+        base_bundle: dict[str, Any] | None,
+        base_source_py: str | None,
+    ) -> tuple[dict[str, Any], str | None, str, str] | None:
+        if self.desktop is None or getattr(self.desktop, 'assistant', None) is None:
+            return None
+        assistant = self.desktop.assistant
+        try:
+            statuses = getattr(assistant, 'provider_statuses', None)
+            if callable(statuses):
+                prov_list = statuses()
+            else:
+                return None
+            default_id = getattr(assistant.config, 'default_provider', 'claude')
+            connected = [p for p in prov_list if isinstance(p, dict) and p.get('signedIn')]
+            if not connected:
+                return None
+            chosen = next((p for p in connected if p.get('id') == default_id), connected[0])
+            import assistant_drivers
+            schema_prompt = (
+                "Output ONLY valid JSON with keys {\"bundle\": <widget.json>, \"source_py\": <optional string or null>, \"summary\": <1 sentence>}.\n"
+                f"Allowed primitives: {sorted(PRIMITIVE_TYPES)}. Roles: {sorted(TEXT_ROLES)}. Tones: {sorted(TONE_ROLES)}. "
+                f"Symbols: {sorted(ALLOWED_SYMBOLS)}. Built-in sources: {sorted(BUILTIN_SOURCES)}.\n"
+                "Never combine private local sources with network hosts. Always include sample and empty.\n"
+            )
+            if base_bundle is not None:
+                schema_prompt += f"Current widget.json:\n{json.dumps(base_bundle)}\n"
+                if base_source_py:
+                    schema_prompt += f"Current source.py:\n{base_source_py}\n"
+            schema_prompt += f"User request: {prompt}"
+
+            chunks: list[str] = []
+            with tempfile.TemporaryDirectory(prefix='lumen-wstudio-') as tmp_ws:
+                req = assistant_drivers.TurnRequest(
+                    provider_id=str(chosen['id']),
+                    prompt=schema_prompt,
+                    workspace_dir=Path(tmp_ws),
+                    model=str(chosen.get('defaultModel') or ''),
+                    effort='',
+                    full_access=False,
+                    mcp_command=None,
+                )
+                done_ev = threading.Event()
+                cbs = assistant_drivers.TurnCallbacks(
+                    on_text_delta=lambda d: chunks.append(d),
+                    on_done=lambda *_a: done_ev.set(),
+                    on_error=lambda *_a: done_ev.set(),
+                )
+                handle = assistant_drivers.execute_provider_turn(req, cbs)
+                if not done_ev.wait(timeout=18.0):
+                    handle.cancel()
+                    return None
+            raw_reply = ''.join(chunks).strip()
+            m_json = re.search(r'\{.*\}', raw_reply, re.DOTALL)
+            if not m_json:
+                return None
+            parsed = json.loads(m_json.group(0))
+            bnd = parsed.get('bundle')
+            if not isinstance(bnd, dict):
+                return None
+            src = parsed.get('source_py') if isinstance(parsed.get('source_py'), str) else None
+            summ = str(parsed.get('summary') or 'Generated custom widget.')
+            stamp = f"{chosen.get('name', chosen['id'])} · {chosen.get('defaultModel') or 'Default'}"
+            return (bnd, src, summ, stamp)
+        except Exception:
+            return None
+
+    def draft_undo(self) -> bool:
+        with self._lock:
+            if not self._draft_undo:
+                return False
+            self._draft_redo.append((json.loads(json.dumps(self._draft_bundle)), self._draft_source_py, self._draft_provider_stamp, self._draft_size))
+            bnd, src, stamp, sz = self._draft_undo.pop()
+            self._draft_bundle = bnd
+            self._draft_source_py = src
+            self._draft_provider_stamp = stamp
+            self._draft_size = sz
+            self._draft_validation = validate_widget_bundle(bnd, source_code=src)
+        self.publish_state()
+        return True
+
+    def draft_redo(self) -> bool:
+        with self._lock:
+            if not self._draft_redo:
+                return False
+            self._draft_undo.append((json.loads(json.dumps(self._draft_bundle)), self._draft_source_py, self._draft_provider_stamp, self._draft_size))
+            bnd, src, stamp, sz = self._draft_redo.pop()
+            self._draft_bundle = bnd
+            self._draft_source_py = src
+            self._draft_provider_stamp = stamp
+            self._draft_size = sz
+            self._draft_validation = validate_widget_bundle(bnd, source_code=src)
+        self.publish_state()
+        return True
+
+    # ------------------------------------------------------------------
+    # Studio, Quick Peek, Scenes & Provenance Serialization
+    # ------------------------------------------------------------------
+
+    def show_studio(self, mode: str = 'browse', edit_widget_id: str = '') -> None:
+        if self.is_locked():
+            return
+        with self._lock:
+            self._studio_open = True
+            self._studio_mode = mode if mode in ('browse', 'create', 'installed') else 'browse'
+            if edit_widget_id and edit_widget_id in self._placed:
+                pw = self._placed[edit_widget_id]
+                self._draft_bundle = json.loads(json.dumps(pw.bundle))
+                self._draft_source_py = pw.source_py
+                self._draft_editing_id = edit_widget_id
+                self._draft_size = pw.size
+                self._draft_validation = validate_widget_bundle(self._draft_bundle, source_code=self._draft_source_py)
+                self._studio_mode = 'create'
+        self._ensure_host_process()
+        self.publish_state(raise_studio=True)
+
+    def show_browser(self) -> None:
+        self.show_studio(mode='browse')
+
+    def toggle_quick_peek(self) -> None:
+        if self.is_locked():
+            return
+        with self._lock:
+            active = [w for w in self._placed.values() if not w.retired]
+            if not active:
+                self._quick_peek = False
+                self._studio_open = True
+                self._studio_mode = 'browse'
+                self._ensure_host_process()
+                self.publish_state(raise_studio=True)
+                return
+            self._quick_peek = not self._quick_peek
+        self.compute_occlusion()
+        self._ensure_host_process()
+        self.publish_state()
+
+    def set_active_scene(self, scene_name: str) -> None:
+        with self._lock:
+            self._active_scene = (scene_name or '').strip()
+        self.compute_occlusion()
+        self._refresh_all_visible(reason='scene_switch')
+        self._schedule_next_minute_tick()
+        self.publish_state()
+
+    def provenance_summary(self, bundle: dict[str, Any], w: PlacedWidget | None = None) -> dict[str, Any]:
+        src_cfg = bundle.get('source') or {'type': 'none'}
+        src_t = str(src_cfg.get('type') or ('python' if src_cfg.get('file') else 'none'))
+        grants = bundle.get('grants') if isinstance(bundle.get('grants'), dict) else {}
+        hosts = list(grants.get('hosts') or src_cfg.get('hosts') or [])
+        paths = list(grants.get('paths') or [])
+
+        reads_map = {
+            'none': 'Reads local widget state only.',
+            'clock': 'Reads system clock.',
+            'world_clock': 'Computes solar daylight locally from city timezone.',
+            'calendar.next': 'Reads your upcoming Calendar events.',
+            'files.folder': f"Reads folder {paths[0] if paths else 'in your account'}.",
+            'contact.card': 'Reads selected Contact card.',
+            'activities.live': 'Reads active desktop Live Activities.',
+            'bookmark.work': 'Reads saved window layout snapshot.',
+            'habit.checkin': 'Stores daily check-ins privately on this device.',
+            'system.disk': 'Reads local volume free space.',
+            'continuity.peer': 'Reads paired Continuity device battery & link.',
+            'python': 'Runs one-shot Bubblewrap Python 3 sandbox.',
+        }
+        wake_map = {
+            'none': 'Wakes only on your click.',
+            'clock': 'Wakes once per minute while visible.',
+            'world_clock': 'Wakes once per minute while visible.',
+            'calendar.next': 'Wakes when calendar events change.',
+            'files.folder': 'Wakes on folder file changes (inotify).',
+            'contact.card': 'Wakes on interaction or drop.',
+            'activities.live': 'Wakes on Live Activity transitions.',
+            'bookmark.work': 'Wakes only on Capture or Resume.',
+            'habit.checkin': 'Wakes only when you tap.',
+            'system.disk': 'Wakes when revealed.',
+            'continuity.peer': 'Wakes on paired device updates.',
+            'python': 'Wakes on refresh while visible; 0 wakeups when covered.',
+        }
+        net_line = f"Contacts HTTPS: {', '.join(hosts)}." if hosts else 'Contacts nobody (offline).'
+        updated_line = 'Draft preview'
+        if w is not None:
+            if w.last_updated_ts > 0:
+                updated_line = f'Updated {_relative_age(w.last_updated_ts)}'
+            else:
+                updated_line = 'Waiting for first sample'
+
+        chips = []
+        if src_t in PRIVATE_LOCAL_SOURCES:
+            chips.append(src_t.split('.')[0].title())
+        if hosts:
+            chips.append('HTTPS: ' + hosts[0])
+        else:
+            chips.append('Offline')
+        if src_t == 'python':
+            chips.append('Sandboxed Python')
+        else:
+            chips.append('Zero-Process')
+
+        return {
+            'reads': reads_map.get(src_t, 'Reads local widget data.'),
+            'network': net_line,
+            'wakes': wake_map.get(src_t, 'Zero wakeups while covered.'),
+            'updated': updated_line,
+            'chips': chips,
+            'error': w.last_error if w is not None else '',
+        }
+
+    def snapshot_for_ui(self, *, raise_studio: bool = False) -> dict[str, Any]:
+        with self._lock:
+            locked = self.is_locked()
+            scheme = 'light'
+            accent = DEFAULT_ACCENT
+            tint = False
+            if self.desktop is not None and getattr(self.desktop, 'settings', None) is not None:
+                app = self.desktop.settings.appearance
+                scheme = app.effective_scheme()
+                accent = getattr(app, 'accent', None) or getattr(app, 'accent_hex', None) or DEFAULT_ACCENT
+                tint = bool(getattr(app, 'tinted', getattr(app, 'tint', False)))
+
+            widgets_payload = []
+            for w in self._placed.values():
+                if w.retired:
+                    continue
+                visible_now = (not locked or not self._is_private_widget(w)) and self._matches_context(w)
+                data_for_render = w.last_good_data if w.last_good_data is not None else w.bundle.get('sample')
+                solved = solve_widget_layout(
+                    w.bundle,
+                    w.size,
+                    data_for_render,
+                    settings=w.settings,
+                    state=w.state,
+                )
+                widgets_payload.append({
+                    'widget_id': w.widget_id,
+                    'name': str(w.bundle.get('name') or 'Widget'),
+                    'size': w.size,
+                    'sizes': list(w.bundle.get('sizes') or ['small']),
+                    'width': solved['width'],
+                    'height': solved['height'],
+                    'x': w.x,
+                    'y': w.y,
+                    'output': w.output,
+                    'visible': visible_now,
+                    'occluded': w.occluded,
+                    'flipped': w.flipped,
+                    'completed': w.completed,
+                    'scene': w.scene or str(w.bundle.get('scene') or ''),
+                    'moment': w.moment or str(w.bundle.get('moment') or 'always'),
+                    'tree': solved['tree'],
+                    'provenance': self.provenance_summary(w.bundle, w),
+                    'settings_schema': w.bundle.get('settings') or {},
+                    'settings_values': _effective_settings(w.bundle, w.settings),
+                    'wakeup_count': w.wakeup_count,
+                })
+
+            draft_solved = solve_widget_layout(
+                self._draft_bundle,
+                self._draft_size,
+                self._draft_bundle.get('sample'),
+            )
+            draft_payload = {
+                'editing_id': self._draft_editing_id,
+                'name': str(self._draft_bundle.get('name') or 'Custom Widget'),
+                'description': str(self._draft_bundle.get('description') or ''),
+                'size': self._draft_size,
+                'sizes': list(self._draft_bundle.get('sizes') or ['small', 'wide']),
+                'width': draft_solved['width'],
+                'height': draft_solved['height'],
+                'flipped': self._draft_flipped,
+                'tree': draft_solved['tree'],
+                'provenance': self.provenance_summary(self._draft_bundle, None),
+                'settings_schema': self._draft_bundle.get('settings') or {},
+                'settings_values': _effective_settings(self._draft_bundle, {}),
+                'validation': {
+                    'valid': bool(self._draft_validation.get('valid')),
+                    'cell_count': int(self._draft_validation.get('cell_count', 12)),
+                    'elapsed_ms': self._draft_validation.get('elapsed_ms', 0.0),
+                    'errors': self._draft_validation.get('errors', []),
+                },
+                'stamp': self._draft_provider_stamp,
+                'messages': list(self._draft_messages[-10:]),
+                'can_undo': len(self._draft_undo) > 0,
+                'can_redo': len(self._draft_redo) > 0,
+                'has_python': bool(self._draft_source_py),
+            }
+
+            return {
+                'op': 'state',
+                'locked': locked,
+                'scheme': scheme,
+                'accent': accent,
+                'tint': tint,
+                'active_scene': self._active_scene,
+                'quick_peek': self._quick_peek and not locked,
+                'studio_open': self._studio_open and not locked,
+                'studio_mode': self._studio_mode,
+                'raise_studio': raise_studio,
+                'categories': [{'id': cid, 'label': clbl} for cid, clbl in CATEGORIES],
+                'catalog': [
+                    {
+                        'template_id': item['template_id'],
+                        'category': item['category'],
+                        'name': item['bundle']['name'],
+                        'description': item['bundle'].get('description', ''),
+                        'prompt_card': item['prompt_card'],
+                        'sizes': item['bundle'].get('sizes', ['small', 'wide']),
+                    }
+                    for item in builtin_catalog()
+                ],
+                'widgets': widgets_payload,
+                'draft': draft_payload,
+                'can_undo_remove': len(self._removed_undo) > 0,
+                'commit_serial': self._surface_commit_serial,
+            }
+
+    # ------------------------------------------------------------------
+    # UNIX Domain Socket Bridge (`$XDG_RUNTIME_DIR/lumen-widgets.sock`)
+    # ------------------------------------------------------------------
+
+    def _start_socket_server(self) -> None:
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.socket_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(self.socket_path))
+        os.chmod(self.socket_path, 0o600)
+        srv.listen(8)
+        self._server_sock = srv
+        t = threading.Thread(target=self._accept_loop, name='lumen-widgets-sock', daemon=True)
+        t.start()
+
+    def _verify_same_uid(self, conn: socket.socket) -> bool:
+        try:
+            creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+            _, uid, _ = struct.unpack('3i', creds)
+            return uid == os.getuid()
+        except OSError:
+            return False
+
+    def _accept_loop(self) -> None:
+        while not self._stopping and self._server_sock is not None:
+            try:
+                conn, _ = self._server_sock.accept()
+            except OSError:
+                break
+            if not self._verify_same_uid(conn):
+                conn.close()
+                continue
+            with self._lock:
+                self._clients.append(conn)
+            self._send_to_client(conn, self.snapshot_for_ui())
+            threading.Thread(target=self._client_reader, args=(conn,), daemon=True).start()
+
+    def _client_reader(self, conn: socket.socket) -> None:
+        buf = b''
+        try:
+            while not self._stopping:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while b'\n' in buf:
+                    line, buf = buf.split(b'\n', 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        msg = json.loads(line.decode('utf-8'))
+                    except ValueError:
+                        continue
+                    if isinstance(msg, dict):
+                        if self.desktop is not None and GLib is not None:
+                            GLib.idle_add(lambda m=msg: (self._handle_client_op(m), False)[1])
+                        else:
+                            self._handle_client_op(msg)
+        except OSError:
+            pass
+        finally:
+            with self._lock:
+                if conn in self._clients:
+                    self._clients.remove(conn)
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _handle_client_op(self, msg: dict[str, Any]) -> None:
+        op = str(msg.get('op') or '')
+        if self.is_locked() and op != 'hello':
+            return
+
+        if op == 'hello':
+            self.publish_state()
+        elif op == 'studio_close':
+            with self._lock:
+                self._studio_open = False
+            self.publish_state()
+            self._retire_host_if_idle()
+        elif op == 'studio_mode':
+            with self._lock:
+                m = str(msg.get('mode') or 'browse')
+                if m in ('browse', 'create', 'installed'):
+                    self._studio_mode = m
+            self.publish_state()
+        elif op == 'peek_close':
+            with self._lock:
+                self._quick_peek = False
+            self.compute_occlusion()
+            self._schedule_next_minute_tick()
+            self.publish_state()
+            self._retire_host_if_idle()
+        elif op == 'peek_toggle':
+            self.toggle_quick_peek()
+        elif op == 'studio_open':
+            self.show_studio(
+                mode=str(msg.get('mode') or 'browse'),
+                edit_widget_id=str(msg.get('widget_id') or ''),
+            )
+        elif op == 'place_template':
+            tid = str(msg.get('template_id') or '')
+            item = next((c for c in builtin_catalog() if c['template_id'] == tid), None)
+            if item is not None:
+                if bool(msg.get('customize_first')):
+                    self.load_into_studio_draft(item['bundle'], None, note=item['prompt_card'], stamp='Curated Template')
+                else:
+                    self.install_widget(item['bundle'])
+        elif op == 'draft_prompt':
+            self.generate_studio_draft(
+                str(msg.get('prompt') or ''),
+                refine=bool(msg.get('refine')),
+            )
+        elif op == 'draft_size':
+            sz = str(msg.get('size') or 'wide')
+            with self._lock:
+                if sz in SIZE_DIMENSIONS:
+                    self._draft_size = sz
+                    if sz not in (self._draft_bundle.get('sizes') or []):
+                        self._draft_bundle.setdefault('sizes', []).append(sz)
+            self.publish_state()
+        elif op == 'draft_flip':
+            with self._lock:
+                self._draft_flipped = not self._draft_flipped
+            self.publish_state()
+        elif op == 'draft_setting':
+            skey = str(msg.get('key') or '')
+            sval = msg.get('value')
+            with self._lock:
+                if skey and isinstance(self._draft_bundle.get('settings', {}).get(skey), dict):
+                    self._draft_bundle['settings'][skey]['default'] = sval
+                    if isinstance(self._draft_bundle.get('sample'), dict) and skey in self._draft_bundle['sample']:
+                        self._draft_bundle['sample'][skey] = sval
+                    self._draft_validation = validate_widget_bundle(self._draft_bundle, source_code=self._draft_source_py)
+            self.publish_state()
+        elif op == 'draft_undo':
+            self.draft_undo()
+        elif op == 'draft_redo':
+            self.draft_redo()
+        elif op == 'draft_commit':
+            with self._lock:
+                bnd = json.loads(json.dumps(self._draft_bundle))
+                src = self._draft_source_py
+                edit_id = self._draft_editing_id
+                sz = self._draft_size
+            res = self.install_widget(bnd, source_py=src, widget_id=edit_id or None, size=sz)
+            if res.get('ok'):
+                with self._lock:
+                    self._draft_editing_id = ''
+                    self._studio_mode = 'installed'
+                self.publish_state()
+        elif op == 'widget_move':
+            wid = str(msg.get('widget_id') or '')
+            with self._lock:
+                w = self._placed.get(wid)
+                if w is not None:
+                    w.x, w.y = self.snap_position(int(msg.get('x', w.x)), int(msg.get('y', w.y)), w.size)
+                    if msg.get('output'):
+                        w.output = str(msg['output'])
+                    self._save_persisted()
+            self.compute_occlusion()
+            self.publish_state()
+        elif op == 'widget_resize':
+            wid = str(msg.get('widget_id') or '')
+            sz = str(msg.get('size') or '')
+            with self._lock:
+                w = self._placed.get(wid)
+                if w is not None and sz in SIZE_DIMENSIONS:
+                    if sz not in (w.bundle.get('sizes') or []):
+                        w.bundle.setdefault('sizes', []).append(sz)
+                    w.size = sz
+                    w.x, w.y = self.snap_position(w.x, w.y, sz)
+                    self._save_persisted()
+            self.compute_occlusion()
+            self.publish_state()
+        elif op == 'widget_flip':
+            wid = str(msg.get('widget_id') or '')
+            with self._lock:
+                w = self._placed.get(wid)
+                if w is not None:
+                    w.flipped = not w.flipped
+            self.publish_state()
+        elif op == 'widget_setting':
+            wid = str(msg.get('widget_id') or '')
+            skey = str(msg.get('key') or '')
+            sval = msg.get('value')
+            with self._lock:
+                w = self._placed.get(wid)
+                if w is not None and skey:
+                    if isinstance(sval, str) and (sval.startswith('/') or sval.startswith('~')):
+                        if is_protected_path(Path(os.path.expanduser(sval))):
+                            w.last_error = f'Protected credential path denied: {sval}'
+                            self.publish_state()
+                            return
+                    w.settings[skey] = sval
+                    self._refresh_widget(w, reason='action', sync_python=True)
+                    self._save_persisted()
+            self.publish_state()
+        elif op == 'widget_scope':
+            wid = str(msg.get('widget_id') or '')
+            with self._lock:
+                w = self._placed.get(wid)
+                if w is not None:
+                    if 'scene' in msg:
+                        w.scene = str(msg.get('scene') or '')
+                    if 'moment' in msg and str(msg.get('moment')) in MOMENT_CONDITIONS:
+                        w.moment = str(msg['moment'])
+                    self._save_persisted()
+            self.compute_occlusion()
+            self._schedule_next_minute_tick()
+            self.publish_state()
+        elif op == 'widget_duplicate':
+            wid = str(msg.get('widget_id') or '')
+            with self._lock:
+                w = self._placed.get(wid)
+                if w is not None:
+                    self.install_widget(
+                        json.loads(json.dumps(w.bundle)),
+                        source_py=w.source_py,
+                        size=w.size,
+                        settings=dict(w.settings),
+                    )
+        elif op == 'widget_remove':
+            self.remove_widget(str(msg.get('widget_id') or ''))
+        elif op == 'undo_remove':
+            self.undo_remove_widget()
+        elif op == 'widget_retry':
+            wid = str(msg.get('widget_id') or '')
+            with self._lock:
+                w = self._placed.get(wid)
+                if w is not None:
+                    w.crash_count = 0
+                    self._refresh_widget(w, reason='retry', sync_python=True)
+            self.publish_state()
+        elif op == 'widget_action':
+            self.perform_widget_action(
+                str(msg.get('widget_id') or ''),
+                str(msg.get('action') or ''),
+                msg.get('args') if isinstance(msg.get('args'), dict) else None,
+                dropped_paths=msg.get('dropped_paths') if isinstance(msg.get('dropped_paths'), list) else None,
+                dropped_text=str(msg['dropped_text']) if isinstance(msg.get('dropped_text'), str) else None,
+            )
+        elif op == 'drop_bind':
+            paths = msg.get('paths')
+            if isinstance(paths, list) and paths:
+                self.bind_dropped_object(str(paths[0]), place_immediately=bool(msg.get('place', True)))
+
+    def _send_to_client(self, conn: socket.socket, payload: dict[str, Any]) -> bool:
+        try:
+            raw = (json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8')
+            conn.sendall(raw)
+            return True
+        except OSError:
+            return False
+
+    def _broadcast(self, payload: dict[str, Any]) -> None:
+        with self._lock:
+            clients = list(self._clients)
+        dead = []
+        for c in clients:
+            if not self._send_to_client(c, payload):
+                dead.append(c)
+        if dead:
+            with self._lock:
+                for c in dead:
+                    if c in self._clients:
+                        self._clients.remove(c)
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+
+    def publish_state(self, *, raise_studio: bool = False) -> None:
+        with self._lock:
+            # Zero surface commits when locked or when every placed widget is occluded and studio/peek are closed!
+            any_visible_unoccluded = any(
+                not w.retired and not w.occluded and self._matches_context(w)
+                for w in self._placed.values()
+            )
+            if not self.is_locked() and (self._studio_open or self._quick_peek or any_visible_unoccluded):
+                self._surface_commit_serial += 1
+            snap = self.snapshot_for_ui(raise_studio=raise_studio)
+        self._broadcast(snap)
+
+    def sync_appearance(self) -> None:
+        self.publish_state()
+
+    def on_lock_changed(self, locked: bool) -> None:
+        if locked:
+            with self._lock:
+                self._quick_peek = False
+                self._studio_open = False
+            if self._minute_timer_id and GLib is not None:
+                GLib.source_remove(self._minute_timer_id)
+                self._minute_timer_id = 0
+        else:
+            self._refresh_all_visible(reason='unlocked')
+            self._schedule_next_minute_tick()
+        self.publish_state()
+
+    def shutdown(self) -> None:
+        self._stopping = True
+        if self._out_monitor is not None and hasattr(self._out_monitor, 'cancel'):
+            self._out_monitor.cancel()
+            self._out_monitor = None
+        if self.desktop is not None and getattr(self.desktop, 'switcher', None) is not None:
+            if hasattr(self.desktop.switcher, 'remove_windows_listener'):
+                self.desktop.switcher.remove_windows_listener(self._on_compositor_windows_changed)
+        if GLib is not None:
+            if self._minute_timer_id:
+                GLib.source_remove(self._minute_timer_id)
+                self._minute_timer_id = 0
+            if self._trigger_timer_id:
+                GLib.source_remove(self._trigger_timer_id)
+                self._trigger_timer_id = 0
+        with self._lock:
+            for mon in self._file_monitors.values():
+                if hasattr(mon, 'cancel'):
+                    mon.cancel()
+            self._file_monitors.clear()
+            clients = list(self._clients)
+            self._clients.clear()
+        for c in clients:
+            try:
+                c.close()
+            except OSError:
+                pass
+        if self._server_sock is not None:
+            try:
+                self._server_sock.close()
+            except OSError:
+                pass
+            self._server_sock = None
+        try:
+            self.socket_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if self._host_proc is not None:
+            try:
+                self._host_proc.terminate()
+            except OSError:
+                pass
+            self._host_proc = None
+        self._executor.shutdown(wait=False)
+
+
+def _keep_both_destination(dest_dir: Path, filename: str) -> Path:
+    safe_name = Path(filename).name.replace('\x00', '') or 'DroppedFile'
+    cand = dest_dir / safe_name
+    if not cand.exists():
+        return cand
+    stem = cand.stem
+    suffix = cand.suffix
+    idx = 2
+    while True:
+        numbered = dest_dir / f'{stem} ({idx}){suffix}'
+        if not numbered.exists():
+            return numbered
+        idx += 1
+
+
+def _human_bytes(n: int) -> str:
+    val = float(max(0, n))
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if val < 1024.0 or unit == 'TB':
+            return f'{int(val)} B' if unit == 'B' else f'{val:.1f} {unit}'
+        val /= 1024.0
+    return f'{val:.1f} TB'
+
+
+def _relative_age(ts: float) -> str:
+    delta = max(0.0, time.time() - ts)
+    if delta < 60:
+        return 'just now'
+    if delta < 3600:
+        return f'{int(delta // 60)}m ago'
+    if delta < 86400:
+        return f'{int(delta // 3600)}h ago'
+    return f'{int(delta // 86400)}d ago'

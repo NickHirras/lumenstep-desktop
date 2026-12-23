@@ -1,0 +1,134 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Headless verification for LumenStep Desktop Widgets & Create My Widget Studio:
+#   - Suite 1: 12-cell <100ms layout/WCAG-contrast validator, contact sheet PNG,
+#              Create My Widget synthesis & conversational refinement + undo/redo,
+#              tear-off / drop-to-bind objects, bi-directional Keep Both & unsent
+#              Mail draft drops, Work Bookmarks, `until` retirement, <100ms hot-reload,
+#              adversarial Bubblewrap (`bwrap`) / taint-isolation / ~/.ssh / lock /
+#              Full-Access grant non-inheritance checks (`test_widgets.py unit`).
+#   - Suite 2: Native compilation of LumenWidgets.app, LumenShell.app, LumenEditor.app,
+#              and LumenMenus.bundle with zero warnings.
+#   - Suite 3: Live headless Wayland verification across BOTH `appkit` and `gtk`
+#              shells: Purposeful Lifetime (0 processes when empty), per-widget
+#              `BOTTOM` layer surfaces, wallpaper right-click menu passthrough,
+#              Browse Widgets -> Create My Widget Studio + flip-back provenance,
+#              `SIGKILL` shell survival, 10-second 0-wakeup occlusion & lock freeze,
+#              `Super+W` Quick Peek `OVERLAY` promotion + live AT-SPI action dispatch,
+#              and Light / Dark / 2x high-craft captures.
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    exec </dev/null
+    shell_ui=${2:-appkit}
+    out=/out
+    cleanup() {
+        /opt/lumen/labwc-native --exit 2>/dev/null || true
+    }
+    trap cleanup EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland LUMEN_SHELL_UI="$shell_ui"
+    export LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT="$out"
+    export LUMEN_TRASH="$HOME/.local/share/Trash/files"
+    export LUMEN_ALLOW_CONTAINER_SANDBOX_FALLBACK=1
+    export PATH="/opt/lumen:$PATH"
+    export NO_AT_BRIDGE=0 GTK_A11Y=atspi
+    mkdir -p "$HOME/.local/share/applications" "$HOME/GNUstep/Library" "$HOME/Documents" "$LUMEN_TRASH"
+    /opt/lumen/gpbs --no-fork >"$out/pasteboard.log" 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    python3 -Bu /desktop/test_widgets.py wayland "$shell_ui" /shots | tee "$out/widgets.log"
+    touch "$out/passed"
+    exit 0
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+root_out=$PWD/build/widgets
+rm -rf "$root_out" && mkdir -p "$root_out"
+
+echo "=== Suite 1: 12-Cell Validator, Taint Security, bwrap Sandbox & MCP Unit Tests ==="
+PYTHONPATH=desktop /usr/bin/python3 -B desktop/test_widgets.py unit "$root_out"
+PYTHONPATH=desktop /usr/bin/python3 -B -m unittest desktop/test_lumen_mcp.py desktop/test_toolkit.py
+
+if [[ ! -d build/Lumen.theme ]]; then
+    podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/tmp -v "$PWD:/work" -w /work \
+        "$image" nice -n 15 bash -ec 'make -s build/Lumen.theme/Lumen'
+fi
+
+echo "=== Suite 2: Compiling LumenWidgets, LumenShell, LumenMenus, LumenHeader & LumenEditor ==="
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -v "$PWD:/source:ro" -v "$root_out:/out" \
+    "$image" nice -n 15 bash -ec '
+        cd /tmp
+        cp -r /source/desktop /source/kit /source/editor /source/wayland .
+        mkdir -p build
+        cp -r /opt/LumenMenus.bundle /opt/LumenHeader.bundle /out/
+        gcc $(gnustep-config --objc-flags) -Wall -Werror -std=gnu11 -shared \
+            -o /out/LumenHeader.bundle/LumenHeader desktop/LumenHeader.m $(gnustep-config --gui-libs)
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -shared \
+            -o /out/LumenMenus.bundle/LumenMenus desktop/LumenMenus.m \
+            $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+        gcc $(gnustep-config --objc-flags) -Wall -Werror -Wno-unused-parameter -std=gnu11 \
+            -o /tmp/check-widgets desktop/LumenWidgets.m $(gnustep-config --gui-libs)
+        rm -f /tmp/check-widgets
+        bash desktop/build-widgets /out/LumenWidgets.app
+        bash desktop/build-shell /out/LumenShell.app
+        bash desktop/build-actions /out/LumenActions.app
+        bash desktop/build-quick-insert /out/LumenQuickInsert.app
+        bash desktop/build-capture /out/LumenCapture.app
+        bash desktop/build-assistant /out/LumenAssistant.app
+        bash desktop/build-settings /out/LumenSettings.app
+        bash editor/build.sh
+        cp -r build/editor/LumenEditor.app /out/
+    '
+
+for shell_ui in appkit gtk; do
+    out=$root_out/native-${shell_ui}
+    mkdir -p "$out"
+    echo "=== Suite 3: Headless Wayland Desktop Widgets Integration ($shell_ui) ==="
+    podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        --security-opt mask=/usr/bin/Xwayland \
+        -e HOME=/home/lumen \
+        -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman \
+        -e WLR_BACKENDS=headless \
+        -e WLR_HEADLESS_OUTPUTS=1 \
+        -e LUMEN_SESSION=1 \
+        -e NO_AT_BRIDGE=0 \
+        -e GTK_A11Y=atspi \
+        -v "$PWD/desktop:/desktop:ro" \
+        -v "$PWD/docs/hig:/docs/hig:ro" \
+        -v "$PWD/editor:/work/editor:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$root_out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" \
+        -v "$root_out/LumenHeader.bundle:/opt/LumenHeader.bundle:ro" \
+        -v "$root_out/LumenWidgets.app:/opt/LumenWidgets.app:ro" \
+        -v "$root_out/LumenShell.app:/opt/LumenShell.app:ro" \
+        -v "$root_out/LumenActions.app:/opt/LumenActions.app:ro" \
+        -v "$root_out/LumenQuickInsert.app:/opt/LumenQuickInsert.app:ro" \
+        -v "$root_out/LumenCapture.app:/opt/LumenCapture.app:ro" \
+        -v "$root_out/LumenAssistant.app:/opt/LumenAssistant.app:ro" \
+        -v "$root_out/LumenSettings.app:/opt/LumenSettings.app:ro" \
+        -v "$root_out/LumenEditor.app:/opt/LumenEditor.app:ro" \
+        -v "$PWD/desktop/lumen-mcp:/usr/bin/lumen-mcp:ro" \
+        -v "$PWD/desktop/lumen:/usr/bin/lumen:ro" \
+        -v "$PWD/login/show-notifications:/usr/lib/lumenstep/show-notifications:ro" \
+        -v "$PWD/login/show-apps:/usr/lib/lumenstep/show-apps:ro" \
+        -v "$out:/out" \
+        -v "$root_out:/shots" \
+        "$image" nice -n 15 bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            LD_LIBRARY_PATH=/opt/lumen timeout 240 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "bash /desktop/widgets-test session '"$shell_ui"'" 2>/out/labwc.log
+        '
+    test -f "$out/passed" || { tail -60 "$out/labwc.log"; exit 1; }
+    echo "=== Wayland Desktop Widgets ($shell_ui) PASSED ==="
+done
+
+ls -lh "$root_out"/*.png
+echo "=== desktop/widgets-test ALL SUITES PASSED ==="

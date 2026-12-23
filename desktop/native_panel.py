@@ -218,7 +218,7 @@ class Menu:
 
 def is_application_menu(name, title):
     return title in (name, 'Lumen '+name, 'LumenContacts', 'LumenCalendar', 'LumenFiles',
-                     'LumenMail', 'LumenAssistant', 'InterfaceBuilder', 'Interface Builder',
+                     'LumenMail', 'LumenAssistant', 'LumenWidgets', 'InterfaceBuilder', 'Interface Builder',
                      'AddressManager', 'SimpleAgenda', 'GNUMail',
                      'GWorkspace', 'Gallery', 'Lumen Store', 'Info', 'App')
 

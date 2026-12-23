@@ -857,6 +857,81 @@ TOOL_DEFINITIONS: list[dict] = [
             ['title'],
         ),
     },
+    # --- Desktop Widgets ---
+    {
+        'name': 'widgets_catalog',
+        'tier': TIER_READ,
+        'description': 'List Desktop Widget primitives, built-in data sources, curated templates, and currently placed widgets.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'widgets_validate',
+        'tier': TIER_READ,
+        'description': 'Validate a Desktop Widget bundle across the 12-cell size/theme/scale/overflow/WCAG-contrast matrix in <100 ms and optionally render a PNG contact sheet.',
+        'inputSchema': _schema(
+            {
+                'bundle': {'type': 'object', 'description': 'Widget manifest and declarative view tree (widget.json).'},
+                'source_py': {'type': 'string', 'description': 'Optional zero-compile Python 3 stdlib source.py code.'},
+                'contact_sheet_path': {'type': 'string', 'description': 'Optional output PNG path inside attached workspace.'},
+            },
+            ['bundle'],
+        ),
+    },
+    {
+        'name': 'widgets_preview',
+        'tier': TIER_DRAFT,
+        'description': 'Stage a validated widget draft or plain-English prompt preview in Create My Widget Studio without persisting installation.',
+        'inputSchema': _schema(
+            {
+                'bundle': {'type': 'object', 'description': 'Optional explicit widget.json bundle.'},
+                'source_py': {'type': 'string', 'description': 'Optional Python 3 source.py.'},
+                'prompt': {'type': 'string', 'description': 'Optional plain-English request to synthesize or refine.'},
+                'refine': {'type': 'boolean', 'description': 'When true, conversationally refines the active studio draft.'},
+                'open_studio': {'type': 'boolean', 'description': 'Whether to raise the Widget Studio window.'},
+            },
+        ),
+    },
+    {
+        'name': 'widgets_install',
+        'tier': TIER_WRITE,
+        'description': 'Place a validated Desktop Widget onto the user desktop. Requests carrying private data grants, network hosts, or Python scripts always require explicit human approval even in Full Access.',
+        'inputSchema': _schema(
+            {
+                'bundle': {'type': 'object', 'description': 'Validated widget.json bundle.'},
+                'source_py': {'type': 'string', 'description': 'Optional sandboxed Python 3 source.py.'},
+                'size': {'type': 'string', 'enum': ['small', 'wide', 'large']},
+                'x': {'type': 'integer'},
+                'y': {'type': 'integer'},
+            },
+            ['bundle'],
+        ),
+    },
+    {
+        'name': 'widgets_update',
+        'tier': TIER_WRITE,
+        'description': 'Update an installed Desktop Widget definition, size, or settings.',
+        'inputSchema': _schema(
+            {
+                'widget_id': {'type': 'string'},
+                'bundle': {'type': 'object'},
+                'source_py': {'type': 'string'},
+                'size': {'type': 'string', 'enum': ['small', 'wide', 'large']},
+                'settings': {'type': 'object'},
+            },
+            ['widget_id', 'bundle'],
+        ),
+    },
+    {
+        'name': 'widgets_remove',
+        'tier': TIER_WRITE,
+        'description': 'Remove a placed Desktop Widget reversibly.',
+        'inputSchema': _schema(
+            {
+                'widget_id': {'type': 'string'},
+            },
+            ['widget_id'],
+        ),
+    },
     # --- Structured Clarifying Question & Claude Permission Bridges ---
     {
         'name': 'ask_question',
@@ -2142,6 +2217,40 @@ class MCPController:
                 allow_custom=allow_custom,
             )
 
+        # Hard security invariant (docs/hig/widgets.md §6): placed widgets outlive
+        # the Assistant session, so installing or updating a widget with private
+        # local grants, network hosts, or executable Python NEVER inherits Full Access!
+        if full_access and name in ('widgets_install', 'widgets_update'):
+            wbnd = args.get('bundle') if isinstance(args.get('bundle'), dict) else {}
+            wgrants = wbnd.get('grants') if isinstance(wbnd.get('grants'), dict) else {}
+            wsrc = wbnd.get('source') if isinstance(wbnd.get('source'), dict) else {}
+            needs_explicit_owner_grant = bool(
+                args.get('source_py')
+                or wsrc.get('type') == 'python'
+                or wsrc.get('file')
+                or wgrants.get('local_sources')
+                or wgrants.get('hosts')
+                or wgrants.get('paths')
+                or wsrc.get('hosts')
+                or wsrc.get('type') in ('calendar.next', 'files.folder', 'contact.card', 'bookmark.work', 'continuity.peer')
+            )
+            if needs_explicit_owner_grant:
+                if sess is not None and callable(sess.get('permission_requester')):
+                    summary = json.dumps({'name': wbnd.get('name'), 'grants': wgrants, 'source': wsrc}, ensure_ascii=False)[:360]
+                    approved = bool(
+                        sess['permission_requester'](
+                            title=f'Approve persistent widget grants for {wbnd.get("name", "Widget")}?',
+                            detail=summary,
+                            tool_name=name,
+                        )
+                    )
+                    if not approved:
+                        raise PermissionError(f'User declined persistent widget grants for {name}.')
+                else:
+                    raise PermissionError(
+                        f'{name} requests persistent widget grants or executable code and requires explicit user approval (Full Access does not auto-approve widget grants).'
+                    )
+
         allowed_folders = None
         if sess is not None and callable(sess.get('folders_getter')):
             raw_f = sess['folders_getter']()
@@ -2685,7 +2794,117 @@ class MCPController:
         if name == 'notifications_post':
             return self._tool_notifications_post(str(args['title']), str(args.get('body') or ''))
 
+        # --- Desktop Widgets ---
+        if name.startswith('widgets_'):
+            return self._dispatch_widgets_tool(
+                name,
+                args,
+                full_access=full_access,
+                allowed_folders=allowed_folders,
+            )
+
         raise ValueError(f'Unhandled tool: {name}')
+
+    def _get_widget_broker(self):
+        if self.desktop is not None and getattr(self.desktop, 'widgets', None) is not None:
+            return self.desktop.widgets
+        if getattr(self, '_headless_widget_broker', None) is None:
+            import widgets as widgets_mod
+            os.environ.setdefault('LUMEN_WIDGETS_NO_SPAWN', '1')
+            self._headless_widget_broker = widgets_mod.WidgetBroker(
+                None,
+                personal=self.personal,
+                widgets_dir=self.home_dir / '.local' / 'share' / 'lumenstep' / 'widgets',
+                runtime_dir=self.runtime_dir,
+            )
+        return self._headless_widget_broker
+
+    def _dispatch_widgets_tool(
+        self,
+        name: str,
+        args: dict,
+        *,
+        full_access: bool,
+        allowed_folders: list[Path] | None,
+    ) -> dict:
+        import widgets as widgets_mod
+        wb = self._get_widget_broker()
+
+        if name == 'widgets_catalog':
+            snap = self._call_on_main(wb.snapshot_for_ui)
+            return {
+                'primitives': sorted(widgets_mod.PRIMITIVE_TYPES),
+                'sources': sorted(widgets_mod.BUILTIN_SOURCES),
+                'sizes': widgets_mod.SIZE_DIMENSIONS,
+                'categories': snap.get('categories', []),
+                'templates': snap.get('catalog', []),
+                'placed': snap.get('widgets', []),
+            }
+
+        if name == 'widgets_validate':
+            sheet_p = None
+            if args.get('contact_sheet_path'):
+                sheet_p = self._check_safe_path(
+                    args['contact_sheet_path'],
+                    full_access=full_access,
+                    allowed_folders=allowed_folders,
+                )
+            return widgets_mod.validate_widget_bundle(
+                args.get('bundle'),
+                source_code=args.get('source_py'),
+                contact_sheet_path=sheet_p,
+            )
+
+        if name == 'widgets_preview':
+            prompt = str(args.get('prompt') or '').strip()
+            if prompt and not isinstance(args.get('bundle'), dict):
+                res = self._call_on_main(
+                    lambda: wb.generate_studio_draft(prompt, refine=bool(args.get('refine')), use_connected_agent=False)
+                )
+                if args.get('open_studio'):
+                    self._call_on_main(lambda: wb.show_studio(mode='create'))
+                return res
+            bnd = args.get('bundle')
+            src = args.get('source_py') if isinstance(args.get('source_py'), str) else None
+            val = widgets_mod.validate_widget_bundle(bnd, source_code=src)
+            if not val['valid']:
+                return {'ok': False, 'validation': val}
+            self._call_on_main(lambda: wb.load_into_studio_draft(bnd, src, note='MCP Draft Preview', stamp='Desktop MCP'))
+            if args.get('open_studio'):
+                self._call_on_main(lambda: wb.show_studio(mode='create'))
+            return {'ok': True, 'validation': val, 'draft': bnd}
+
+        if name == 'widgets_install':
+            bnd = args['bundle']
+            src = args.get('source_py') if isinstance(args.get('source_py'), str) else None
+            return self._call_on_main(
+                lambda: wb.install_widget(
+                    bnd,
+                    source_py=src,
+                    size=args.get('size'),
+                    x=args.get('x'),
+                    y=args.get('y'),
+                )
+            )
+
+        if name == 'widgets_update':
+            wid = str(args['widget_id'])
+            bnd = args['bundle']
+            src = args.get('source_py') if isinstance(args.get('source_py'), str) else None
+            return self._call_on_main(
+                lambda: wb.install_widget(
+                    bnd,
+                    source_py=src,
+                    widget_id=wid,
+                    size=args.get('size'),
+                    settings=args.get('settings') if isinstance(args.get('settings'), dict) else None,
+                )
+            )
+
+        if name == 'widgets_remove':
+            return self._call_on_main(lambda: wb.remove_widget(str(args['widget_id'])))
+
+        raise ValueError(f'Unknown widget tool: {name}')
 
     def _ensure_watch_running(self, timeout: float = 4.0) -> dict | None:
         ctx = self._dbus_app_mcp_get_context('org.lumenstep.tv')
@@ -2949,7 +3168,7 @@ class MCPController:
             os.chmod(self.socket_path, 0o600)
             srv.listen(16)
             self._server_sock = srv
-            if GLib is not None:
+            if self.desktop is not None and GLib is not None:
                 srv.setblocking(False)
                 self._server_watch = GLib.io_add_watch(
                     srv.fileno(),

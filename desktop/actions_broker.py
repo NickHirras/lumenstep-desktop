@@ -1103,10 +1103,20 @@ class ActionsBroker:
                 cap.prefs['kind'] = 'inspect'
                 cap.show_dialog()
 
+        has_widgets = getattr(self.desktop, 'widgets', None) is not None
         specs = [
             ('desktop:assistant', 'Assistant…', 'Super+A',
              self._assistant_available(), '',
              lambda: self.desktop.assistant.show()),
+            ('desktop:widgets', 'Browse Widgets…', '',
+             has_widgets, '',
+             lambda: self.desktop.widgets.show_browser()),
+            ('desktop:widgets-create', 'Create My Widget…', 'Super+Shift+W',
+             has_widgets, '',
+             lambda: self.desktop.widgets.show_studio(mode='create')),
+            ('desktop:widgets-peek', 'Quick Peek Widgets', 'Super+W',
+             has_widgets, '',
+             lambda: self.desktop.widgets.toggle_quick_peek()),
             ('desktop:theme', 'Switch to Light Mode' if dark else 'Switch to Dark Mode', '', True, '',
              getattr(self.desktop, 'toggle_scheme', None)),
             ('desktop:arrange', 'Arrange Windows…', 'Super+Z', has_target,

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Widgets (LumenStep)
+Comment=Browse desktop widgets and create custom zero-compile AI widgets
+Icon=org.lumenstep.widgets
+Categories=Utility;DesktopSettings;
+Keywords=widgets;desktop;create;clock;countdown;habits;bookmarks;ai;
+TryExec=/usr/bin/lumen-widgets
+Exec=/usr/bin/lumen-widgets
+StartupWMClass=LumenWidgets

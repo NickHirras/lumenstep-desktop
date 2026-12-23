@@ -39,6 +39,7 @@ from continuity import ContinuityService
 from dictation import DictationController
 from lumen_mcp import MCPController
 from assistant_broker import AssistantBroker
+from widgets import WidgetBroker
 from console_server import ConsoleServer
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
@@ -481,7 +482,7 @@ class Desktop:
         if INSTALLED:
             from drives import Drives
             self.drives = Drives()
-        self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenCapture':'Screenshot & Recording'})
+        self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenCapture':'Screenshot & Recording', 'LumenWidgets':'Widgets'})
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
         # A stable source for indicator updates even during a zero-output modeset.
         self.indicators = Gtk.Box()
@@ -514,6 +515,13 @@ class Desktop:
             theme=THEME,
             personal=PERSONAL,
             on_change=lambda: self.settings.publish() if self.settings.channel else None,
+        )
+        self.widgets = WidgetBroker(
+            self,
+            root=ROOT,
+            out_dir=OUT,
+            theme=THEME,
+            personal=PERSONAL,
         )
         self.dictation = DictationController(
             self,
@@ -695,6 +703,8 @@ class Desktop:
             self.launcher.sync_appearance()
         if getattr(self, 'tile_pairs', None):
             self.tile_pairs.sync_appearance()
+        if getattr(self, 'widgets', None):
+            self.widgets.sync_appearance()
         self.settings.bluetooth_controls.sync_appearance()
         self.settings.network_controls.sync_appearance()
 
@@ -778,6 +788,8 @@ class Desktop:
             self.dictation.shutdown()
         if getattr(self, 'assistant', None):
             self.assistant.shutdown()
+        if getattr(self, 'widgets', None):
+            self.widgets.shutdown()
         if getattr(self, 'mcp', None):
             self.mcp.shutdown()
         if getattr(self, 'continuity', None):
@@ -805,6 +817,7 @@ class Desktop:
         self.leaving.refresh()
         choices = [('System Settings…', lambda: self.settings.show()),
                    ('Assistant…     Super+A', self.assistant.show),
+                   ('Widgets…     Super+W', self.widgets.show_browser),
                    ('Actions…     Super+/', self.clipboard.actions.show),
                    ('Clipboard History…     Super+V', self.clipboard.show)]
         if INSTALLED and self.accounts_hub.is_file():
@@ -957,8 +970,11 @@ class Desktop:
             self.dictation.check_health()
         if getattr(self, 'assistant', None):
             locked_now = self.assistant.lock_path.exists()
-            if locked_now and not getattr(self, '_was_locked', False):
+            prev_locked = getattr(self, '_was_locked', False)
+            if locked_now and not prev_locked:
                 self.assistant.on_lock()
+            if locked_now != prev_locked and getattr(self, 'widgets', None):
+                self.widgets.on_lock_changed(locked_now)
             self._was_locked = locked_now
         if self.console:
             self.console.events.check_access()

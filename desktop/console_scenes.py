@@ -457,6 +457,9 @@ def _apply(desktop, windows, scene, name, preview, revision, targets, skipped, o
         raise ValueError('Scene or desktop changed. Preview the scene again.')
     changed = bool(switch or prefs or plan or routes or launches)
     started = []
+    if not preview:
+        if getattr(desktop, 'widgets', None) is not None:
+            desktop.widgets.set_active_scene(name)
     if not preview and changed:
         before = {w['id']: (ws.workspaces[w['workspace']]['id'], _layout(w), slot) for w, slot in plan}
         previous = getattr(desktop, 'console_undo', None)

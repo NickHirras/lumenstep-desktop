@@ -42,8 +42,9 @@ class ToolkitTests(unittest.TestCase):
         menus = ET.parse(config / 'menu.xml')
         desktop = menus.find('menu[@id="root-menu"]')
         self.assertEqual([a.get('command') for a in desktop.findall('item/action')],
-                         ['/usr/lib/lumenstep/show-apps --settings' + page
-                          for page in (' desktop', ' appearance', ' displays', '')])
+                         ['/usr/lib/lumenstep/show-notifications widgets',
+                          *('/usr/lib/lumenstep/show-apps --settings' + page
+                            for page in (' desktop', ' appearance', ' displays', ''))])
         window = menus.find('menu[@id="client-menu"]')
         actions = [a.get('name') for a in window.findall('item/action')]
         self.assertEqual(actions[-1], 'Close')
