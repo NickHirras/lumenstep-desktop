@@ -12,6 +12,8 @@ The backend uses the XKB compose table for the current character locale. Focus a
 
 [WaylandSeat.h](WaylandSeat.h) selects the first advertised seat by default. If the compositor publishes several seats, set `LUMEN_WAYLAND_SEAT` before starting both GNUstep apps and `gpbs`. Use the name from `wl_seat.name`, which can differ from the login seat. An absent name leaves input and clipboard integration unavailable. Unset the variable and restart the session to recover. This selects a seat for GNUstep clients only.
 
+For simultaneous users, give each session its own pasteboard service and user environment. A single shell still has one focus and one selected seat. The seat name controls routing and does not provide a security boundary. Run `bash desktop/clipboard-test` with a freshly built desktop image to check both default and explicit seat selection against the headless compositor.
+
 ## Components
 
 - **`wayland/src/`:** Owned Wayland server and Cairo SHM surface sources (`WaylandServer*.[hm]`, `WaylandCairoShmSurface.[hm]`) implementing native window lifecycle, independent keyboard focus, XKB key & Caps Lock (`XKB_MOD_NAME_CAPS`) mapping, key repeat, `xdg-decoration` SSD/CSD negotiation, `xdg-activation-v1`, Open Beside (`lumen-beside`), KDE AppMenu export, `wlr-layer-shell-unstable-v1` integration with integer buffer scaling for `LumenShell` and `LumenGreeter`, and `wl_seat` v8 normalized wheel/touchpad scroll events with closed-form Android/Chromium spline coasting, flywheel boosting, output-refresh pacing and Reduce Motion support.

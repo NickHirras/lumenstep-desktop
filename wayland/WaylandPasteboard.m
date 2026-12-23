@@ -175,8 +175,10 @@ static const struct zwlr_data_control_source_v1_listener sourceEvents = {sendTex
 {
     display = wl_display_connect(NULL);
     if (!display) return NO;
-    struct wl_registry *registry = wl_display_get_registry(display);
+    // The seat probe dispatches roundtrips. Finish it before requesting
+    // globals so the pasteboard listener receives every announcement.
     uint32_t wanted = preferredSeat(display);
+    struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry, &registryEvents, &wanted);
     wl_display_roundtrip(display);
     wl_registry_destroy(registry);

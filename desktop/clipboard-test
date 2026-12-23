@@ -44,6 +44,8 @@ for renderer in ${LUMEN_CLIPBOARD_RENDERERS:-gtk appkit}; do
         source /desktop/toolkit-env
         export PATH="/opt/lumen:$PATH" LD_LIBRARY_PATH=/opt/lumen
         mkdir -p "$HOME/GNUstep/Library"
+        # Exercise named-seat discovery as well as the default first-seat path.
+        if [[ $LUMEN_SHELL_UI == appkit ]]; then export LUMEN_WAYLAND_SEAT=seat0; fi
         /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
         export PYTHONPATH=/desktop
         python3 -u -B /desktop/test_clipboard.py -v'
