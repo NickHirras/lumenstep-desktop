@@ -6,7 +6,7 @@ Lumen lets you check what’s running, troubleshoot a problem and plan desktop c
 
 **On LumenStep**, choose **All Apps → Lumen** to open the console in your default terminal. You can also type `lumen` in Terminal and press **Return**. Press **F1** for help or [tour the console](https://lumenstep.org/apps/lumen/).
 
-**From a checkout**, run `./lumen console` in the project root. This starts the client in your current terminal without building or installing the desktop. Type `/doctor storage` and press **Return** to see how much space is free on the disk holding your home folder. Local checks also work on a text console. Use **Ctrl+D** at an empty prompt to quit.
+**From a checkout**, run `./lumen console` in the project root. This starts the client in your current terminal without building or installing the desktop. Type `/doctor storage` and press **Return** to see how much space is free on the disk holding your home folder. Local checks also work on a text console. To quit, type `/exit` or `/quit`, or press **Ctrl+D** at an empty prompt.
 
 **To try a sample session**, start the [disposable desktop](../README.md#try-it-in-a-window) with `./lumen desktop`. Inside that window, choose **All Apps → Lumen**. Live commands need the LumenStep shell on the same Wayland display.
 
@@ -63,7 +63,7 @@ Press **F1** at the command prompt or while drafting a chat message to see the s
 | **Ctrl+R** | Search command history. **Return** or **Tab** recalls the selection. **Esc** restores your draft. |
 | **Shift+Return** | Insert a line break. Use **Ctrl+N** if your terminal treats **Shift+Return** as **Return**. |
 | **Page Up** and **Page Down** | Scroll through a long result or review. |
-| **Esc** or **Ctrl+D** | **Esc** backs out of a view or review. **Ctrl+D** at an empty prompt or `/quit` exits Lumen. |
+| **Esc** or **Ctrl+D** | **Esc** backs out of a view or review. Type `/exit` or `/quit` at the command prompt, or press **Ctrl+D** at an empty prompt to exit Lumen. |
 
 Try `/help windows`, then press **↑**. Replace `windows` with `apps` and press **Enter**. Press **↑** twice to return to `/help windows`. If a list of suggestions is open, **↑↓** move the selection. Press **Esc** to close it first. In a multiline draft, the arrows move between lines.
 

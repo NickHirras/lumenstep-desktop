@@ -56,6 +56,30 @@ class Composer(unittest.TestCase):
             self.view.key(key)
             self.view.draw()
 
+    def test_exit_and_quit_share_completion_and_recording_guard(self):
+        v = self.view
+        for command in ('exit', 'quit'):
+            with self.subTest(command=command):
+                v.set_line('/' + command[:3])
+                v.draw()
+                # /qui also matches /quiet.
+                index = [word for word, _ in v.options].index(command)
+                self.keys(*([curses.KEY_DOWN] * index))
+                self.keys('\t')
+                self.assertEqual(v.line, '/' + command + ' ')
+                self.assertTrue(v.key('\n'))
+                for prefix in ('/', ''):
+                    v.set_line(prefix + command)
+                    v.draw()
+                    self.assertTrue(v.key('\n'))
+                v.record = 'Focus'
+                v.set_line('/' + command)
+                v.draw()
+                with self.assertRaisesRegex(ValueError, 'Save or cancel'):
+                    v.key('\n')
+                self.assertEqual(v.record, 'Focus')
+                v.record = ''
+
     def test_arrows_repeat_and_edit_the_last_command(self):
         v = self.view
         self.submit('/help')

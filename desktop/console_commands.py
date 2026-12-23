@@ -26,7 +26,7 @@ def _reserved(name):
     # Look up the current vocabulary on every load. An app upgrade may have
     # added a command since this template was saved.
     from console_cli import HELP, INTERACTIVE
-    return name in HELP or name in INTERACTIVE or name in ('commands', 'complete', 'exit')
+    return name in HELP or name in INTERACTIVE or name == 'complete'
 
 
 def _name(name):

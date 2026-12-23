@@ -87,6 +87,7 @@ INTERACTIVE = {
     'record': ('NAME|stop|cancel', 'Record desktop actions as a workflow'),
     'clear': ('', 'Clear the transcript'),
     'quit': ('', 'Return to your shell'),
+    'exit': ('', 'Return to your shell (alias for /quit)'),
 }
 CHOICES = {
     'home': ('customize',), 'git': ('status', 'branches', 'diff'),

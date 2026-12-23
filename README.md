@@ -193,7 +193,7 @@ Choose **All Apps → Lumen** or run `lumen` in Terminal. Press **F1** for keybo
 2. Type `/wndws` and press **Tab** to fill in `/windows`. Press **Return**, type part of a window title and use **↑↓** to select it. Press **Return** to focus it or **→** to see its actions. Try the same controls in `/apps`.
 3. Type `Switch to dark mode and silence notifications for 30 minutes`. Press **Return** to see the steps and **Return** again to review them. Press **Esc** twice to leave everything as it was.
 
-From the checkout root, `./lumen console` runs the client directly. Try `/doctor storage` even outside LumenStep. Press **Ctrl+D** at an empty prompt to quit.
+From the checkout root, `./lumen console` runs the client directly. Try `/doctor storage` even outside LumenStep. To quit, type `/exit` or `/quit`, or press **Ctrl+D** at an empty prompt.
 
 SSH logins open with the Lumen artwork, machine stats and pending repairs. Install `openssh-server` to use it, or create `~/.hushlogin` to [turn it off](docs/console.md#sign-in-over-ssh).
 

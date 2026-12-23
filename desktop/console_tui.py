@@ -166,7 +166,7 @@ class Shortcuts:
             yield '↑ ↓', 'Recall older or newer commands to edit'
             yield 'Ctrl+R', 'Search command history'
             yield 'Ctrl+L', 'Clear the screen'
-            yield 'Ctrl+D', 'Exit from an empty prompt'
+            yield 'Ctrl+D', 'Exit at an empty prompt, or use /exit or /quit'
             yield '', 'Lists'
             yield '↑ ↓', 'Select · Home/End jump to either end'
             yield 'Enter', 'Open the selection or review the action'
@@ -917,7 +917,7 @@ class Console:
             return
         # Keep slash commands explicit. In particular, a sentence beginning
         # with "open" must not accidentally launch apps before a review.
-        if (raw and not raw.startswith('/') and first not in INTERACTIVE and first != 'exit'
+        if (raw and not raw.startswith('/') and first not in INTERACTIVE
                 and (first not in HELP or first == 'open' or raw.startswith(('quiet for ', 'quiet mode'))
                      or (first == 'run' and 'workflow' in raw.casefold().split()))):
             self.propose(plans.parse(raw))
@@ -1010,7 +1010,7 @@ class Console:
             self.recipe_result(data)
             self.browse_results(argv)
             return
-        if raw.startswith('/') and verb not in HELP and verb not in INTERACTIVE and verb != 'exit':
+        if raw.startswith('/') and verb not in HELP and verb not in INTERACTIVE:
             if self.record:
                 raise ValueError('Finish recording before using custom commands.')
             draft = console_commands.expand(verb, args)
