@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+state=/var/lib/lumenstep-welcome
+case $1 in remove|purge) ;; *) exit 0 ;; esac
+[ -d "$state" ] || exit 0
+
+# Restore only what postinst changed and nobody has edited since.
+if [ -e "$state/motd" ] && [ -f /etc/motd ] && [ ! -s /etc/motd ]; then
+    cat /usr/share/base-files/motd > /etc/motd
+fi
+if [ -f "$state/overrides" ]; then
+    while read -r file; do
+        if [ "$(dpkg-statoverride --list "$file")" = "root root 644 $file" ]; then
+            dpkg-statoverride --quiet --remove "$file"
+            [ ! -e "$file" ] || chmod 755 "$file"
+        fi
+    done < "$state/overrides"
+fi
+if [ -e "$state/fwupd" ] && [ "$(readlink /etc/motd.d/85-fwupd)" = /dev/null ]; then
+    rm /etc/motd.d/85-fwupd
+    rmdir --ignore-fail-on-non-empty /etc/motd.d
+fi
+rm -rf "$state"

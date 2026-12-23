@@ -47,6 +47,7 @@ For user-facing changes, run the relevant [HIG acceptance tests](docs/hig/README
 - Native desktop — `./lumen desktop-native-test` or `./lumen apps-test`
 - Printers — `bash desktop/printers-test` builds a disposable CUPS with a simulated IPP Everywhere printer and exercises the service. `bash desktop/printers-ui-test` drives the Settings page with sample data, then runs the shell, the service, Activities, notifications and Settings together in a headless session. Never point either at the host's print service.
 - Debian — `./lumen packages` then `bash google/check` and `LUMEN_TEST_IMAGE=localhost/lumen-goa-test bash google/build-test`. Tests use disposable data. See google/AGENTS.md.
+- SSH greeting — after packaging, `bash login/welcome/test PATH/lumenstep-shell_*.deb` installs it before and after OpenSSH in disposable containers, signs in and removes it.
 - Login or migration — see login/README.md for `./lumen session-test` and its VM requirements. Run `bash login/greeter/test` after packaging for mock greetd authentication and `bash desktop/toolkit-test` for GTK and Qt palette changes. A package build alone does not exercise login or hardware.
 
 For a crash or misbehavior in the installed session, start with `~/.local/state/lumenstep/logs/latest` and `coredumpctl list`. See Logs and crashes in login/README.md.

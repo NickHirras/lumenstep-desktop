@@ -21,6 +21,16 @@ Use `/preferences` or **F6** at an empty command prompt. Select a row with the a
 
 Preferences are stored in `$XDG_CONFIG_HOME/lumenstep/console/preferences.json`, normally under `~/.config`. They contain model identifiers and console settings. Credentials stay with the provider.
 
+## Sign in over SSH
+
+An interactive SSH login opens with the Lumen artwork, the LumenStep and Debian versions and a snapshot of the machine: address, uptime, kernel, load, temperature, memory, disk and battery. Failed system services, a pending restart and firmware updates appear below with the command to run next. Everything is read locally. The artwork adapts to the width of the terminal and `NO_COLOR`.
+
+Scripts, `scp`, nested shells and tmux panes stay quiet. Create `~/.hushlogin` to turn the greeting off for your account.
+
+The greeting comes with `lumenstep-shell` and works whether you install OpenSSH before or after LumenStep. LumenStep never installs or enables an SSH server.
+
+On first installation the package silences Debian's stock kernel line, warranty text and firmware notice, which the greeting replaces. A customized `/etc/motd` is kept and appears above it. Later upgrades leave these settings alone, and removing the package restores them. To bring back Debian's text yourself, run `sudo cp /usr/share/base-files/motd /etc/motd`.
+
 ## Live dashboards
 
 Type a command below without arguments. The view refreshes once a second while open. Press Escape to return to the prompt, Tab to browse available actions, or **/** to begin another command. A shell command such as `lumen windows --json` still returns a single snapshot. For a stream use `lumen watch windows`.

@@ -1,0 +1,64 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Install the greeting from a built lumenstep-shell package in disposable Debian
+# containers, before and after OpenSSH, then sign in and remove it. Needs network.
+set -euo pipefail
+if [[ ${1:-} != inside ]]; then
+    deb=$(realpath "${1:?Usage: login/welcome/test path/to/lumenstep-shell.deb}")
+    pids=()
+    for order in before after; do
+        podman run --rm --init -v "$deb:/shell.deb:ro" -v "$(realpath "$0"):/test:ro" \
+            docker.io/library/debian:trixie bash /test inside "$order" &
+        pids+=("$!")
+    done
+    failed=0
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    exit "$failed"
+fi
+export DEBIAN_FRONTEND=noninteractive
+stock() { stat -c '%a %n' /etc/update-motd.d/*; cat /etc/motd; ls -d /etc/motd.d 2>/dev/null || true; }
+login() {
+    printf 'exit\n' | timeout 10 ssh -tt -o StrictHostKeyChecking=no -o LogLevel=ERROR alex@127.0.0.1 "$@" 2>&1
+}
+# set -e ignores a negated command, so fail explicitly.
+absent() { if grep -E "$1" "$2"; then return 1; fi; }
+apt-get update -qq
+apt-get install -y -qq python3 >/dev/null
+# Keep the real files and maintainer scripts. Drop the desktop dependencies.
+dpkg-deb -R /shell.deb /tmp/shell
+sed -i '/^\(Depends\|Recommends\):/d' /tmp/shell/DEBIAN/control
+rm -rf /tmp/shell/usr/lib/lumenstep/{opt,themes,seed}
+dpkg-deb --root-owner-group -Znone -b /tmp/shell /tmp/small.deb >/dev/null
+server() { apt-get install -y -qq openssh-server fwupd >/dev/null 2>&1; }
+umask 077
+if [[ $2 == after ]]; then server; stock >/tmp/stock; fi
+dpkg -i /tmp/small.deb >/dev/null
+if [[ $2 == before ]]; then server; fi
+umask 022
+useradd -m -s /bin/bash alex
+install -d -m700 -o alex /home/alex/.ssh
+[[ -f ~/.ssh/id_ed25519 ]] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+install -m600 -o alex ~/.ssh/id_ed25519.pub /home/alex/.ssh/authorized_keys
+mkdir -p /run/sshd /run/motd.d
+echo '1 device has a firmware upgrade available.' >/run/motd.d/85-fwupd
+/usr/sbin/sshd
+trap 'echo "Failed at line $LINENO" >&2; cat -v /tmp/greeting >&2' ERR
+export TERM=xterm-256color
+login >/tmp/greeting
+grep -q LumenStep /tmp/greeting
+[[ $(grep -c 'firmware upgrade' /tmp/greeting) == 1 ]]
+absent 'WARRANTY|^Linux ' /tmp/greeting
+login true >/tmp/greeting
+absent LumenStep /tmp/greeting
+# Upgrades respect a message that the administrator restored or wrote.
+echo 'Property of Example' >/etc/motd
+dpkg -i /tmp/small.deb >/dev/null
+login | grep -q 'Property of Example'
+: >/etc/motd
+dpkg --purge lumenstep-shell >/dev/null
+if [[ $2 == after ]]; then stock | diff /tmp/stock -; fi
+login >/tmp/greeting
+grep -q WARRANTY /tmp/greeting
+grep -q '^Linux ' /tmp/greeting
+absent LumenStep /tmp/greeting
+echo "Installed $2 OpenSSH: passed"

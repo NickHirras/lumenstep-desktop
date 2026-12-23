@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+[ "$1" = configure ] || exit 0
+umask 022
+
+# The SSH greeting replaces Debian's stock login message. Change it only once,
+# so an administrator can bring it back, and record each change for removal.
+# Overrides also apply to files from packages that are installed later.
+state=/var/lib/lumenstep-welcome
+[ ! -e "$state" ] || exit 0
+mkdir -p "$state"
+if cmp -s /etc/motd /usr/share/base-files/motd; then
+    : > "$state/motd"
+    : > /etc/motd
+fi
+for part in 10-uname 85-fwupd; do
+    file=/etc/update-motd.d/$part
+    if ! dpkg-statoverride --list "$file" >/dev/null; then
+        echo "$file" >> "$state/overrides"
+        dpkg-statoverride --force-statoverride-add --quiet --update --add root root 0644 "$file"
+    fi
+done
+# pam_motd also reads this notice directly. The greeting includes it.
+if [ ! -e /etc/motd.d/85-fwupd ] && [ ! -L /etc/motd.d/85-fwupd ]; then
+    [ -d /etc/motd.d ] || install -d -m755 /etc/motd.d
+    ln -s /dev/null /etc/motd.d/85-fwupd
+    : > "$state/fwupd"
+fi
