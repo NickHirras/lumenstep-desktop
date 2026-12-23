@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import csv
 from datetime import datetime, timedelta
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -22,6 +24,7 @@ from urllib.parse import quote
 import uuid
 
 import assistant_drivers
+import recall
 
 try:
     import gi
@@ -47,6 +50,9 @@ except ImportError:  # pragma: no cover
 
 MAX_SELECTION_BYTES = 32768
 MAX_MENU_ITEMS = 512
+MIN_RECALL_CHARS = 3
+MAX_RECALL_ITEMS = 3
+RECALL_PREFIX = 'org.lumenstep.recall:'
 
 CONFIG_FILE_NAME = 'lumenstep-actions.json'
 PROVIDERS_DIR_NAME = 'lumenstep-actions/providers'
@@ -1488,6 +1494,12 @@ class ActionsBroker:
         self.active_generation = 0
         self.selection_meta: dict = {}
         self.current_selection_actions: list[dict] = []
+        self.recall_targets: dict[str, dict] = {}
+        self._recall_index: recall.RecallIndex | None = None
+        self._recall_lock = threading.Lock()
+        self._recall_next: tuple | None = None
+        self._recall_busy = False
+        self._recall_epoch = 0
 
     def is_open(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -1755,8 +1767,112 @@ class ActionsBroker:
         if handle is not None:
             handle.cancel()
 
+    # Local recall
+
+    def _recall_allowed(self, query: str) -> bool:
+        return bool(
+            self.personal
+            and not self.lock_path.exists()
+            and not self.selection_meta.get('protected')
+            and len(''.join(query.split())) >= MIN_RECALL_CHARS
+        )
+
+    def _find_recall(self, query: str) -> tuple[list[dict], dict[str, dict]]:
+        """Search the on-device index. A failure means no Recall rows, never a failed search."""
+        if not self._recall_allowed(query):
+            return [], {}
+        try:
+            if self._recall_index is None:
+                self._recall_index = recall.RecallIndex(runtime_dir=self.runtime, personal=True)
+            hits = self._recall_index.search(query, limit=MAX_RECALL_ITEMS)
+        except (OSError, sqlite3.Error):
+            return [], {}
+        rows, targets = [], {}
+        for hit in hits:
+            identity = '\0'.join(str(hit[key]) for key in ('kind', 'path', 'item_id', 'title', 'page'))
+            rid = RECALL_PREFIX + hashlib.sha256(identity.encode('utf-8', 'replace')).hexdigest()[:16]
+            targets[rid] = hit
+            snippet = f" — {hit['snippet']}" if hit['snippet'] else ''
+            rows.append({
+                'id': rid,
+                'group': 'Recall',
+                'label': f"Open “{hit['title']}”",
+                'provider': f"Recall · {hit['subtitle']}{snippet}",
+                'shortcut': '',
+                'enabled': True,
+                'disabled_reason': '',
+                'checked': False,
+                'destructive': False,
+                'effect': 'read',
+                'location': 'local',
+            })
+        return rows, targets
+
+    def recall_actions(self, query: str) -> list[dict]:
+        """Return up to three Recall rows for `query` and remember what they open."""
+        rows, self.recall_targets = self._find_recall(query)
+        return rows
+
+    def _request_recall(self, query: str, seq: int) -> None:
+        """Search on a worker thread. Only the newest waiting query runs."""
+        with self._recall_lock:
+            self._recall_next = (query, seq, self._recall_epoch)
+            if self._recall_busy:
+                return
+            self._recall_busy = True
+        threading.Thread(target=self._recall_worker, name='lumen-recall', daemon=True).start()
+
+    def _recall_worker(self) -> None:
+        while True:
+            with self._recall_lock:
+                request, self._recall_next = self._recall_next, None
+                if request is None:
+                    self._recall_busy = False
+                    return
+            query, seq, epoch = request
+            rows, targets = self._find_recall(query)
+            if GLib is not None:
+                GLib.idle_add(self._deliver_recall, query, seq, epoch, rows, targets)
+            else:
+                self._deliver_recall(query, seq, epoch, rows, targets)
+
+    def _deliver_recall(self, query, seq, epoch, rows, targets) -> bool:
+        if epoch == self._recall_epoch and self.channel is not None:
+            if not self._recall_allowed(query):
+                rows, targets = [], {}
+            self.recall_targets = targets
+            self._send({'op': 'recall_results', 'seq': seq, 'items': rows})
+        return False
+
+    def _open_recall(self, hit: dict) -> None:
+        if self.lock_path.exists() or self.desktop is None:
+            return
+        outcome = recall.outcome_for_hit(hit)
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is not None and hasattr(assistant, 'activate_outcome'):
+            # Shares path checks and running-app navigation with the Assistant chips.
+            assistant.activate_outcome('', outcome)
+            return
+        args = None
+        if hit['kind'] == 'note':
+            args = [hit['path']]
+        elif hit['kind'] == 'pdf':
+            args = ['-Document', hit['path'], '-Page', str(hit['page'])]
+        elif hit['kind'] == 'recording':
+            args = ['-SelectRecording', hit['item_id'] or hit['title']]
+            if hit['seek_seconds'] is not None:
+                args += ['-SeekSeconds', f"{hit['seek_seconds']:.2f}"]
+        elif hit['kind'] == 'article':
+            args = ['-SelectArticle', hit['item_id'] or hit['title']]
+        if not hit['path'] or Path(hit['path']).is_file():
+            self.desktop.open(hit['app'], args=args)
+
     def dismiss(self):
         self._cancel_ai_transform()
+        with self._recall_lock:
+            self._recall_epoch += 1
+            self._recall_next = None
+        self.recall_targets = {}
         if self.pending_update_id and GLib is not None:
             GLib.source_remove(self.pending_update_id)
             self.pending_update_id = 0
@@ -1805,6 +1921,9 @@ class ActionsBroker:
 
     def shutdown(self):
         self.dismiss()
+        if self._recall_index is not None:
+            self._recall_index.close()
+            self._recall_index = None
 
     def show(self):
         if self.lock_path.exists():
@@ -1842,6 +1961,7 @@ class ActionsBroker:
                 'width': int(width or 0),
                 'height': int(height or 0),
                 'assistant_available': self._assistant_available(),
+                'recall_available': self.personal,
                 'app_commands': app_cmds,
                 'desktop_commands': self._desktop_commands(self.target is not None),
             }
@@ -2243,10 +2363,26 @@ class ActionsBroker:
             self.dismiss()
             return
 
+        if op == 'recall_query':
+            query = msg.get('query')
+            self._request_recall(query if isinstance(query, str) else '', int(msg.get('seq') or 0))
+            return
+
         if op == 'invoke_command':
             cid = str(msg.get('id') or '')
             group = str(msg.get('group') or '')
             gen = int(msg.get('generation', -1))
+            if cid.startswith(RECALL_PREFIX):
+                hit = self.recall_targets.get(cid)
+                self.committing = True
+                self._send({'op': 'done', 'ok': hit is not None})
+                if hit is not None:
+                    if GLib is not None:
+                        GLib.idle_add(lambda h=hit: (self._open_recall(h), False)[1])
+                    else:
+                        self._open_recall(hit)
+                self.dismiss()
+                return
             if group == 'Desktop':
                 fn = self.desktop_actions.get(cid)
                 self.committing = True

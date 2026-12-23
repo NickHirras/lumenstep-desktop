@@ -45,6 +45,8 @@ static NSMutableDictionary *gSelectionMeta = nil;
 static NSMutableArray *gSelectionActions = nil;
 static NSMutableArray *gAppActions = nil;
 static NSMutableArray *gDesktopActions = nil;
+static NSArray *gRecallActions = nil;
+static BOOL gRecallAvailable = NO;
 static NSMutableArray *gPendingMessages = nil;
 
 static void sendBrokerJSON(NSDictionary *dict) {
@@ -349,8 +351,19 @@ static NSArray *filterAndGroupActions(NSArray *rawItems, NSString *groupName, NS
     return matches;
 }
 
+static void appendGroup(NSMutableArray *rows, NSString *name, NSArray *matched) {
+    if (![matched count]) return;
+    ActionDisplayRow *hdr = [ActionDisplayRow new];
+    hdr->isHeader = YES;
+    hdr->group = [name copy];
+    hdr->label = [name copy];
+    [rows addObject:hdr];
+    [hdr release];
+    [rows addObjectsFromArray:matched];
+}
+
 static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSString *appName,
-                                 NSArray *desktopItems, NSString *rawQuery,
+                                 NSArray *desktopItems, NSArray *recallItems, NSString *rawQuery,
                                  BOOL includeAssistant, BOOL *outHadCommandMatch,
                                  NSString *preferredHighlightId, NSUInteger *outHighlightRow) {
     NSString *query = [rawQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
@@ -367,19 +380,16 @@ static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSS
         NSString *gName = [pair objectAtIndex:0];
         NSArray *items = [pair objectAtIndex:1];
         if (![items count]) continue;
-        NSArray *matched = filterAndGroupActions(items, gName, query);
-        if (![matched count]) continue;
-        ActionDisplayRow *hdr = [ActionDisplayRow new];
-        hdr->isHeader = YES;
-        hdr->group = [gName copy];
-        hdr->label = [gName copy];
-        [rows addObject:hdr];
-        [hdr release];
-        [rows addObjectsFromArray:matched];
+        appendGroup(rows, gName, filterAndGroupActions(items, gName, query));
     }
 
     BOOL hadCommandMatch = ([rows count] > 0);
     if (outHadCommandMatch) *outHadCommandMatch = hadCommandMatch;
+
+    // The broker already matched and ranked these against document contents.
+    // They arrive late, so only a preferred identity ever highlights one.
+    NSUInteger commandRows = [rows count];
+    if ([query length]) appendGroup(rows, @"Recall", filterAndGroupActions(recallItems, @"Recall", @""));
 
     NSUInteger highlight = NSNotFound;
     if ([preferredHighlightId length]) {
@@ -392,7 +402,7 @@ static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSS
         }
     }
     if (highlight == NSNotFound && [query length]) {
-        for (NSUInteger i = 0; i < [rows count]; i++) {
+        for (NSUInteger i = 0; i < commandRows; i++) {
             ActionDisplayRow *r = [rows objectAtIndex:i];
             if (!r->isHeader && r->enabled && !r->destructive) {
                 highlight = i;
@@ -436,7 +446,8 @@ static NSArray *buildGroupedRows(NSArray *selectionItems, NSArray *appItems, NSS
         [rows addObject:ar];
         [ar release];
 
-        if ([preferredHighlightId isEqualToString:@"assistant:ask_query"] || !hadCommandMatch) {
+        if ([preferredHighlightId isEqualToString:@"assistant:ask_query"] ||
+            (highlight == NSNotFound && !hadCommandMatch)) {
             highlight = [rows count] - 1;
         }
     }
@@ -572,6 +583,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     LMBarButton *clearButton;
     NSTextField *footerLabel;
     NSString *highlightedId;
+    int recallSeq;
     BOOL committing;
     BOOL waitingForResult;
     BOOL waitingForPreview;
@@ -1026,7 +1038,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     NSString *trimmed = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
     NSUInteger hl = NSNotFound;
     BOOL hadCommandMatch = NO;
-    NSArray *rows = buildGroupedRows(gSelectionActions, gAppActions, gAppName, gDesktopActions,
+    NSArray *rows = buildGroupedRows(gSelectionActions, gAppActions, gAppName, gDesktopActions, gRecallActions,
                                      query, gAssistantAvailable, &hadCommandMatch, keepId, &hl);
     [highlightedId release];
     highlightedId = nil;
@@ -1043,14 +1055,31 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     if (hl != NSNotFound) [list scrollRectToVisible:[list rectForRow:hl]];
     else [scroll scrollPoint:NSZeroPoint];
 }
-- (void)controlTextDidChange:(NSNotification *)note {
-    if ([note object] == search && aiPhase == AITransformHidden) {
-        [self rebuildListPreservingId:nil];
+- (void)requestRecall {
+    sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+        @"recall_query", @"op",
+        [[[search stringValue] copy] autorelease] ?: @"", @"query",
+        [NSNumber numberWithInt:recallSeq], @"seq", nil]);
+}
+- (void)queryChanged {
+    // Drop results of the previous query at once so none can be opened by mistake.
+    recallSeq++;
+    [gRecallActions release];
+    gRecallActions = nil;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(requestRecall) object:nil];
+    NSString *dense = [[[search stringValue] componentsSeparatedByCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsJoinedByString:@""];
+    if (gRecallAvailable && [dense length] >= 3) {
+        [self performSelector:@selector(requestRecall) withObject:nil afterDelay:0.12];
     }
+    [self rebuildListPreservingId:nil];
+}
+- (void)controlTextDidChange:(NSNotification *)note {
+    if ([note object] == search && aiPhase == AITransformHidden) [self queryChanged];
 }
 - (void)clearSearch:(id)sender {
     [search setStringValue:@""];
-    [self rebuildListPreservingId:nil];
+    [self queryChanged];
     [[self window] makeFirstResponder:search];
 }
 - (void)exitCleanly {
@@ -1483,6 +1512,16 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
             [gDesktopActions release]; gDesktopActions = [desk mutableCopy];
         }
         if (!showingReview && !waitingForResult && !committing && aiPhase == AITransformHidden) {
+            [self rebuildListPreservingId:highlightedId];
+        }
+        return;
+    }
+    if ([op isEqualToString:@"recall_results"]) {
+        NSArray *items = [msg objectForKey:@"items"];
+        if ([[msg objectForKey:@"seq"] intValue] != recallSeq || ![items isKindOfClass:[NSArray class]]) return;
+        [gRecallActions release];
+        gRecallActions = [items copy];
+        if ([items count] && !showingReview && !waitingForResult && !committing && aiPhase == AITransformHidden) {
             [self rebuildListPreservingId:highlightedId];
         }
         return;
@@ -2215,6 +2254,7 @@ static int runRankCLI(const char *queryCStr) {
                                      [root objectForKey:@"app"],
                                      [root objectForKey:@"app_name"],
                                      [root objectForKey:@"desktop"],
+                                     [root objectForKey:@"recall"],
                                      query, incAsst, NULL, nil, &hl);
     NSMutableArray *outItems = [NSMutableArray array];
     for (ActionDisplayRow *r in rows) {
@@ -2277,6 +2317,7 @@ int main(int argc, char **argv) {
     gOutW = [[cfg objectForKey:@"width"] intValue];
     gOutH = [[cfg objectForKey:@"height"] intValue];
     gAssistantAvailable = [[cfg objectForKey:@"assistant_available"] boolValue];
+    gRecallAvailable = [[cfg objectForKey:@"recall_available"] boolValue];
     gAppName = [[cfg objectForKey:@"app_name"] copy] ?: @"";
     NSArray *apps = [cfg objectForKey:@"app_commands"];
     if ([apps isKindOfClass:[NSArray class]]) [gAppActions addObjectsFromArray:apps];

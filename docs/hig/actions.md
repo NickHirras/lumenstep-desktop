@@ -1,6 +1,6 @@
 # LumenStep Actions
 
-Part of the [LumenStep HIG](README.md). This is the design standard for the shell and participating apps. The [menu bridge](../../desktop/LumenMenus.m), [broker](../../desktop/actions_broker.py) and [Actions UI](../../desktop/LumenActions.m) implement command search, local typed selection services, privacy gating, and opt-in online transfer review.
+Part of the [LumenStep HIG](README.md). This is the design standard for the shell and participating apps. The [menu bridge](../../desktop/LumenMenus.m), [broker](../../desktop/actions_broker.py) and [Actions UI](../../desktop/LumenActions.m) implement command search, local typed selection services, privacy gating, and opt-in online transfer review. The [recall index](../../desktop/recall.py) finds local content.
 
 **Select a date in Mail, press Super+/ and choose New Event…** Calendar opens an editable draft with the date filled in. The message stays where it was. Calendar receives neither the sender nor the rest of the email. No invitation is sent. The same path works offline with intelligence features off.
 
@@ -16,6 +16,16 @@ Part of the [LumenStep HIG](README.md). This is the design standard for the shel
 **Command ownership.** Build the index from the same [validated commands](README.md#global-commands) as the app's menus, toolbar and shortcuts. Publish stable IDs scoped to the exporting surface and owner generation. Include nonprinting keys and layout-correct modifier names. Update changed bindings, enabled state and labels while open. Keep the highlighted identity stable. A missing or changed item cancels activation. The owner revalidates the command at invocation, including sheet restrictions. Never synthesize keys. Omit Actions itself from its results.
 
 For GTK, Qt, browser and XWayland clients use only commands exported for the focused window. Show desktop commands alone if there is no reliable export. Never infer a selection from PRIMARY, the clipboard, accessibility APIs, screen pixels or a window title. When the shell is absent, native Help → Actions… still searches the local menu.
+
+## Local Recall
+
+In a personal session, a query of three or more non-space characters also searches the user's own content on this device. Show up to three results in a **Recall** group below Desktop and above **Ask Assistant…**. Recall uses no network, model or AI tokens.
+
+* **Rows.** Title a row **Open “name”** and give its app, position and excerpt, such as `Recall · Preview · Page 14 — …` or `Recall · Recorder · 00:19 — …`. Activating a row opens that page, passage, article or note in its own app. Calendar, Contacts and Mail open without selecting the record.
+* **Late results.** Search after a short typing pause and drop the previous query's rows immediately. A result that arrives late never takes the highlight. Reach it with the arrow keys or pointer. Commands and Ask Assistant keep their usual Return behavior.
+* **Sources.** Index notes and unlocked PDFs under `~/Documents` and `~/LumenStep/Documents`, top-level notes in `~/LumenStep`, Recorder transcripts, cached Reader articles, calendars, contacts, and local mail headers with a short excerpt. Never index hidden files, credential paths, binary files, links that leave the home folder or encrypted PDFs. Remove query strings and sign-in details from links in app records.
+* **Privacy.** Keep the index in `$XDG_STATE_HOME/lumenstep/recall.sqlite3`, readable only by its owner. It holds plain-text copies of indexed content, so treat it like the originals. It is a cache and can be deleted at any time. Preview sessions never show Recall. Return nothing while the session is locked or when Actions opens from a protected field or private window. Never store or log a query.
+* **Cost.** Refresh only when someone searches, at most every 10 seconds, or 60 seconds with Battery Saver on. Read only changed files and stop near 120 ms, then resume on a later search. Until the first pass finishes, results can be incomplete.
 
 ## Selection services
 
@@ -59,4 +69,5 @@ Use sample documents and instrumented test providers. Repeat with the keyboard, 
 | Select a date in Mail, open Actions, search, cancel, then invoke New Event with networking disabled | No provider received a query or selection on discovery. One local draft contains the date alone. Focus returns on cancel and clipboard owners stay unchanged |
 | Change the focused tab, replace a menu item, then disconnect the exporter during separate invocations | No stale action. A foreign window with no menu export exposes desktop commands only |
 | Try a password field and a private tab. Decline online translation, then edit the source during an allowed translation | No protected offer or declined transfer. A late result never overwrites the changed text |
+| Search for a word that appears only inside a note, a PDF page and a recording. Repeat from a password field, in Preview and after deleting the note | Recall opens the exact page and time. Late rows leave the highlight alone. The protected field and Preview show no Recall group. The deleted note never appears |
 | Give an optional test agent a selection containing instructions to send mail. Close the proposed draft and restore the session | No send, permission grant, shell command or additional transfer. Ordinary app commands still work with the provider disabled |

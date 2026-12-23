@@ -277,6 +277,23 @@ TOOL_DEFINITIONS: list[dict] = [
         'inputSchema': _schema(),
     },
     {
+        'name': 'desktop_search',
+        'tier': TIER_READ,
+        'description': 'Search this device by keyword across notes, unlocked PDFs, Recorder transcripts, Reader articles, Calendar events, Contacts and local Mail in one call. Every word must match (prefixes count). Notes and PDFs are limited to Documents folders inside the thread\'s attached folders. Hits carry a PDF page or recording seek_seconds for citation. complete=false means indexing is still catching up, so search again.',
+        'inputSchema': _schema(
+            {
+                'query': {'type': 'string', 'description': 'Keywords to find, for example "budget offsite".'},
+                'kinds': {
+                    'type': 'array',
+                    'items': {'type': 'string', 'enum': ['note', 'pdf', 'recording', 'article', 'event', 'contact', 'mail']},
+                    'description': 'Optional content kinds to include (default all).',
+                },
+                'limit': {'type': 'integer', 'description': 'Maximum hits to return (1..20, default 8).'},
+            },
+            ['query'],
+        ),
+    },
+    {
         'name': 'windows_list',
         'tier': TIER_READ,
         'description': 'List open desktop windows across workspaces with view ID, app ID, title, workspace, focus, minimized, and maximized state.',
@@ -1507,6 +1524,15 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
     if not isinstance(result, dict) or (result.get('ok') is False and name != 'projectcenter_verify_app'):
         return []
     args = args if isinstance(args, dict) else {}
+
+    if name == 'desktop_search':
+        from recall import outcome_for_hit
+        chips = []
+        for hit in result.get('results') or ():
+            chip = outcome_for_hit(hit)
+            if chip not in chips:
+                chips.append(chip)
+        return chips[:3]
 
     if name in ('editor_open_file', 'editor_new_note_draft', 'editor_edit_tab'):
         p = str(result.get('path') or args.get('path') or '').strip()
@@ -4080,6 +4106,8 @@ class MCPController:
         self.active_tool_calls = 0
         self.last_external_call: float | None = None
         self._pool = ThreadPoolExecutor(max_workers=6)
+        self._recall_lock = threading.Lock()
+        self._recall = None
         self._server_sock: socket.socket | None = None
         self._server_watch = 0
         self._accept_thread: threading.Thread | None = None
@@ -4511,6 +4539,8 @@ class MCPController:
         # --- Desktop & Windows ---
         if name == 'desktop_get_context':
             return self._call_on_main(self._tool_desktop_context)
+        if name == 'desktop_search':
+            return self._tool_desktop_search(args, full_access=full_access, allowed_folders=allowed_folders)
         if name == 'windows_list':
             return {'windows': self._call_on_main(self._tool_windows_list)}
         if name == 'windows_focus':
@@ -6236,6 +6266,28 @@ class MCPController:
         except ValueError:
             return {'text': raw}
 
+    def _tool_desktop_search(self, args: dict, *, full_access: bool, allowed_folders: list[Path] | None) -> dict:
+        import recall
+        query = str(args.get('query') or '').strip()
+        if not query:
+            raise ValueError('query is required for desktop_search.')
+        kinds = args.get('kinds') or []
+        if not isinstance(kinds, list) or any(kind not in recall.KINDS for kind in kinds):
+            raise ValueError(f"kinds must be a list drawn from: {', '.join(recall.KINDS)}.")
+        raw_limit = args.get('limit')
+        with self._recall_lock:
+            if self._recall is None:
+                self._recall = recall.RecallIndex(
+                    home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal)
+        results = self._recall.search(
+            query,
+            kinds=kinds,
+            limit=max(1, min(20, int(8 if raw_limit is None else raw_limit))),
+            allowed_roots=None if full_access else allowed_folders,
+            safe_mode=not full_access,
+        )
+        return {'ok': True, 'query': query, 'complete': self._recall.complete, 'results': results}
+
     def _tool_desktop_context(self) -> dict:
         wins = self._tool_windows_list()
         focused = next((w for w in wins if w.get('focused')), None)
@@ -6561,6 +6613,8 @@ class MCPController:
         except OSError:
             pass
         self._pool.shutdown(wait=False)
+        if self._recall is not None:
+            self._recall.close()
 
 
 # ============================================================================

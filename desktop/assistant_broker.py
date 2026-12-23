@@ -2012,7 +2012,7 @@ class AssistantBroker:
                     str(outcome.get('app') or ''),
                     str(outcome.get('path') or ''),
                     str(outcome.get('page') or ''),
-                    str(outcome.get('article_id') or outcome.get('package') or outcome.get('query') or ''),
+                    str(outcome.get('article_id') or outcome.get('recording_id') or outcome.get('package') or outcome.get('query') or ''),
                 )
                 already = any(
                     (
@@ -2020,7 +2020,7 @@ class AssistantBroker:
                         str(x.get('app') or ''),
                         str(x.get('path') or ''),
                         str(x.get('page') or ''),
-                        str(x.get('article_id') or x.get('package') or x.get('query') or ''),
+                        str(x.get('article_id') or x.get('recording_id') or x.get('package') or x.get('query') or ''),
                     ) == dedup_key
                     for x in outcomes
                 )

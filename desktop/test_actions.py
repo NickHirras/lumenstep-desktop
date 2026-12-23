@@ -1309,10 +1309,42 @@ sys.exit(1)
             os.environ.pop('LUMEN_ASSISTANT_TEST', None)
             self.desktop.assistant.refresh_providers()
 
+        # ---------------- LOCAL RECALL ----------------
+        documents = Path.home() / 'Documents'
+        documents.mkdir(exist_ok=True)
+        note = documents / 'Turbine notes.md'
+        note.write_text('# Site visit\nThe quokka housing needs a chamfer before Friday.\n', encoding='utf-8')
+
+        # Preview sessions never search personal content.
+        self.open_actions()
+        self.keys('quokka')
+        harness.pump(.6)
+        self.assertNotIn('Turbine notes', ' | '.join(self.find_atspi_names('LumenActions')))
+        self.keys('-k', 'Escape')
+        self.wait_editor()
+
+        with patch.object(broker, 'personal', True), \
+                patch.dict(os.environ, XDG_STATE_HOME='/tmp/recall-state'), \
+                patch.object(self.desktop.assistant, 'activate_outcome') as activate:
+            self.open_actions()
+            self.keys('quokka')
+            harness.wait(lambda: broker.recall_targets, timeout=6)
+            harness.pump(.25)
+            names = ' | '.join(self.find_atspi_names('LumenActions'))
+            self.assertIn('Open “Turbine notes.md”', names)
+            self.assertIn('Recall · Editor — ', names)
+            self.assertLess(names.index('Turbine notes.md'), names.index('Ask Assistant…'))
+            self.shot('recall')
+            # Ask Assistant keeps the highlight, so a late row never takes over Return.
+            self.keys('-k', 'Up', '-k', 'Return')
+            harness.wait(lambda: activate.called, timeout=6)
+            self.assertEqual(activate.call_args.args[1]['path'], str(note))
+            self.wait_editor()
+
         # Log privacy hygiene check
         for log_file in Path('/out').glob('*.log'):
             data = log_file.read_bytes()
-            for secret in (b'DO_NOT_LEAK_CONTEXT', b'KEEP_CLIPBOARD_SAFE', b'secret123'):
+            for secret in (b'DO_NOT_LEAK_CONTEXT', b'KEEP_CLIPBOARD_SAFE', b'secret123', b'quokka'):
                 self.assertNotIn(secret, data, f'Leaked sensitive string into {log_file.name}')
 
         h.shutdown()
