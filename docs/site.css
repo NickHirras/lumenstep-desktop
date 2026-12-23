@@ -37,7 +37,19 @@ kbd{font:inherit;font-size:.9em;background:white;border:1px solid #cad5e4;border
 @media(max-width:420px){nav strong{font-size:1.05rem}footer{gap:16px;flex-wrap:wrap}}
 .more{margin:16px 0 0}
 .intro{margin-left:0}
-.video-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:100%;aspect-ratio:16/9;border-radius:14px;background:radial-gradient(circle at 50% 24%,#1d3c7a,#101f43 72%);color:#f4f7ff;box-shadow:0 24px 62px #0a244d29;padding:28px;text-align:center;border:1px solid #2c4a86}
+.tour{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:0 auto 56px;padding:0;border:0;min-width:0;max-width:980px}
+.tour legend,.tour input{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.tour label{padding:9px 16px;border-radius:24px;font-size:1rem;font-weight:600;cursor:pointer;color:#1957bc}
+.tour label:hover{background:#e2ebfc}
+.tour input:checked+label{background:#195fd7;color:white}
+.tour input:focus-visible+label{outline:3px solid #13213e;outline-offset:2px}
+.tour figure{display:none;order:1;width:100%;margin-top:14px}
+.tour input:checked+label+figure{display:block}
+.tour img{margin:0}
+.tour figcaption{max-width:68ch;margin-inline:auto}
+@media(max-width:600px){.tour label{font-size:.9rem;padding:10px}.tour{gap:4px}}
+@media(forced-colors:active){.tour input:checked+label{text-decoration:underline}}
+.video-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:100%;aspect-ratio:16/9;border-radius:14px;background:linear-gradient(180deg,#0b1733c4,#0c1938eb),url(screenshots/tour/widgets-create.webp) center/cover no-repeat,#101f43;color:#f4f7ff;box-shadow:0 24px 62px #0a244d29;padding:28px;text-align:center;border:1px solid #2c4a86}
 .video-placeholder .play-badge{display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:50%;background:#2264d7;color:white;box-shadow:0 10px 28px #07122966}
 .video-placeholder strong{font-size:clamp(1.15rem,2.4vw,1.6rem);letter-spacing:-.03em}
-.video-placeholder span{color:#bfd1f2;font-size:.95rem;max-width:46ch}
+.video-placeholder span{color:#d3e0fa;font-size:.95rem;max-width:48ch}

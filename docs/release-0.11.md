@@ -1,6 +1,6 @@
 ## LumenStep 0.11
 
-- **Desktop Widgets** put live cards on the wallpaper. Press **Super+W** for Quick Peek, or right-click the wallpaper and choose **Browse Widgets…**. Drag folders, notes, calendars and contacts from Files to keep them on the desktop, or describe a widget in **Create My Widget** (**Super+Shift+W**).
+- **Desktop Widgets** sit recessed in the wallpaper so they stay distinct from open windows. Press **Super+W** for Quick Peek, right-click the wallpaper for **Browse Widgets…**, drag folders, notes, calendars and contacts onto the desktop (or choose **File → Keep on Desktop**), control **Now Playing** and a **Paired Phone**, or describe a custom widget in **Create My Widget** (**Super+Shift+W**).
 - **Lumen** is a new desktop console in **All Apps** and Terminal. Check system status, troubleshoot problems, save window layouts as scenes and plan desktop changes in plain English, with a review before anything is applied. These tools need no AI account. Connect a provider to chat, compare replies or work with a team of agents. SSH logins now open with a short machine summary.
 - **Recorder** is a new app for voice memos and meetings. It transcribes on your device, and selecting a line of the transcript plays that moment.
 - **Live Captions** (**Super+Shift+C**) show on-device captions for system audio or your microphone. They are off by default.

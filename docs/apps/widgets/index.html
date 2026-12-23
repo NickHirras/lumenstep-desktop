@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Desktop Widgets — LumenStep</title>
-<meta name="description" content="Native Wayland desktop widgets with zero WebViews and zero compile steps. Describe a custom widget in Create My Widget, pin live files and appointments, or build shareable .lumenwidget bundles.">
+<meta name="description" content="Native Wayland desktop widgets recessed into milled wallpaper apertures—with zero WebViews and zero compile steps. Describe custom widgets in Create My Widget, pin live files and appointments, or share grant-stripped .lumenwidget bundles.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -13,44 +13,90 @@
 <main>
 <header>
 <h1>Desktop Widgets</h1>
-<p>Native LumenKit cards on per-widget Wayland surfaces—with zero WebViews, zero JavaScript engines and zero compile steps.</p>
-<a class="cta" href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/widgets.md">Widgets HIG &amp; specification ↗</a>
+<p>Native LumenKit cards recessed into milled wallpaper apertures on per-widget Wayland surfaces—with zero WebViews, zero JavaScript engines and zero compile steps.</p>
+<div class="links"><a href="#aperture">Milled apertures</a><a href="#create">Create My Widget</a><a href="#pin">Keep on Desktop</a><a href="#provenance">Provenance &amp; sandbox</a><a href="#walkthrough-video">Walkthrough</a></div>
 </header>
+
+<fieldset class="tour">
+<legend>Explore Desktop Widgets across light and dark sessions</legend>
+<input id="tour-desktop" name="view" type="radio" checked aria-describedby="tour-desktop-tip">
+<label for="tour-desktop">Milled apertures</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/widgets-desktop.webp"><img src="../../screenshots/tour/widgets-desktop.webp" width="1440" height="900" alt="Three native widgets sitting recessed inside milled apertures in the Dusk wallpaper with an overhead inset shadow and lower-lip catchlight"></a>
+<figcaption id="tour-desktop-tip">Resting cards sit optically behind the wallpaper with an overhead inset shadow and 1px lower-lip catchlight, so widgets never compete with floating app windows.</figcaption>
+</figure>
+<input id="tour-browse" name="view" type="radio" aria-describedby="tour-browse-tip">
+<label for="tour-browse">Browse catalog</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/widgets-browse.webp"><img loading="lazy" src="../../screenshots/tour/widgets-browse.webp" width="1440" height="900" alt="Widget Studio browsing curated templates across eight categories beside live desktop cards"></a>
+<figcaption id="tour-browse-tip">Right-click empty wallpaper and choose <b>Browse Widgets…</b> to pick from eight curated categories or jump straight to <b>+ Create</b>.</figcaption>
+</figure>
+<input id="tour-create" name="view" type="radio" aria-describedby="tour-create-tip">
+<label for="tour-create">Create My Widget</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/widgets-create.webp"><img loading="lazy" src="../../screenshots/tour/widgets-create.webp" width="1440" height="900" alt="Create My Widget synthesizing and verifying an Arsenal matchday countdown across 12 layout and contrast cells"></a>
+<figcaption id="tour-create-tip">Press <kbd>Super+Shift+W</kbd> to describe any custom widget in plain English, refine it conversationally with Undo/Redo, and verify all 12 size, theme and contrast cells in under 100 ms.</figcaption>
+</figure>
+<input id="tour-media" name="view" type="radio" aria-describedby="tour-media-tip">
+<label for="tour-media">Media &amp; Phone</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/widgets-media-phone.webp"><img loading="lazy" src="../../screenshots/tour/widgets-media-phone.webp" width="1440" height="900" alt="Drop to Keep on Desktop target at the top of the screen beside Now Playing and Paired Phone Pixel 9 continuity widgets"></a>
+<figcaption id="tour-media-tip">Drag items from Files onto <b>Drop to Keep on Desktop</b>, control active MPRIS2 playback in <b>Now Playing</b>, or toggle Hotspot and drop photos on <b>Paired Phone</b>.</figcaption>
+</figure>
+<input id="tour-flip" name="view" type="radio" aria-describedby="tour-flip-tip">
+<label for="tour-flip">Flip &amp; Dark mode</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/widgets-flipped.webp"><img loading="lazy" src="../../screenshots/tour/widgets-flipped.webp" width="1440" height="900" alt="Dark desktop showing a flipped Daily Check-In widget with plain-English provenance and inline form settings"></a>
+<figcaption id="tour-flip-tip">Secondary-click any card and choose <b>Flip for Info &amp; Settings</b> to read plain-English data provenance alongside an auto-generated <code>LMForm</code> inspector.</figcaption>
+</figure>
+</fieldset>
+
 <figure id="walkthrough-video">
 <!-- YOUTUBE_WIDGETS_DEMO_EMBED: replace div.video-placeholder below with <iframe src="https://www.youtube-nocookie.com/embed/VIDEO_ID" title="LumenStep Desktop Widgets & Create My Widget Walkthrough" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe> -->
 <div class="video-placeholder" role="region" aria-label="Desktop Widgets walkthrough video placeholder">
 <div class="play-badge" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10.5-6.5z"/></svg></div>
 <strong>Desktop Widgets &amp; Create My Widget — Walkthrough</strong>
-<span>Video walkthrough coming momentarily — building, refining and placing live native widgets with AI on LumenStep Desktop.</span>
+<span>Walkthrough video — describing, refining and placing live native widgets with AI on LumenStep Desktop.</span>
 </div>
-<figcaption>Right-click empty desktop wallpaper → <strong>Browse Widgets…</strong> → <strong>+ Create</strong>, or press <kbd>Super+Shift+W</kbd>.</figcaption>
+<figcaption>Right-click empty desktop wallpaper → <strong>Browse Widgets…</strong> → <strong>+ Create</strong>, or press <kbd>Super+Shift+W</kbd> · <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/widgets.md">Widgets HIG &amp; specification ↗</a></figcaption>
 </figure>
-<section>
+
+<section id="aperture">
+<div><h2>Recessed into the desktop. Ready at a glance.</h2>
+<p>Instead of floating on top of your wallpaper like stray utility windows, resting widgets sit inside <strong>milled wallpaper apertures</strong> on per-widget Wayland <code>BOTTOM</code> surfaces—painted on a recessed matte well with an overhead inset shadow and a 1px lower-lip catchlight while empty wallpaper clicks pass straight through to the desktop menu.</p>
+<p>Drag any card to lift it onto a raised surface over a 24-unit snap-grid ghost, press <kbd>Super+W</kbd> to lift every widget into <strong>Quick Peek</strong> above maximized apps with full keyboard and screen-reader focus, or toggle visibility anytime in <strong>System Settings → Desktop &amp; Dock → Desktop Widgets</strong> without losing your layout.</p></div>
+<a class="shot" href="../../screenshots/tour/widgets-desktop.webp"><img loading="lazy" src="../../screenshots/tour/widgets-desktop.webp" width="1440" height="900" alt="Three native widgets recessed into milled openings in the Dusk wallpaper above the Dock"></a>
+</section>
+
+<section id="create">
 <div><h2>Describe it in plain English. Refine it live.</h2>
-<p>Open <strong>Create My Widget</strong> (<kbd>Super+Shift+W</kbd>) or ask <strong>Assistant</strong> (<kbd>Super+A</kbd>) for a custom countdown, habit tracker, transit board or folder watcher. Every revision is checked across a 12-cell size, theme, contrast and 2× HiDPI matrix in under 100 ms before it reaches your desktop.</p>
-<p>Follow up conversationally to change units, add buttons or switch between <strong>Small</strong>, <strong>Wide</strong> and <strong>Large</strong> with full undo and redo.</p></div>
+<p>Open <strong>Create My Widget</strong> (<kbd>Super+Shift+W</kbd>) or ask <a href="../assistant/"><strong>Assistant</strong></a> (<kbd>Super+A</kbd>) for a custom countdown, habit tracker, transit board or folder watcher. Assistant renders inline preview cards with one-click <strong>Open in Widget Studio</strong> and <strong>Quick Peek Widgets</strong> chips, and every revision is verified across a 12-cell size, theme, WCAG contrast and 2× HiDPI matrix in under 100 ms.</p>
+<p>Follow up conversationally to change units, add action buttons or switch between <strong>Small</strong>, <strong>Wide</strong> and <strong>Large</strong> with full undo and redo.</p></div>
 <a class="shot" href="../../screenshots/tour/widgets-create.webp"><img loading="lazy" src="../../screenshots/tour/widgets-create.webp" width="1440" height="900" alt="Create My Widget generating and verifying an Arsenal matchday countdown widget"></a>
 </section>
-<section>
+
+<section id="pin">
 <div><h2>Pin real objects, media and devices.</h2>
-<p>Drag a folder, Markdown note, calendar event or vCard straight from <strong>Files</strong> onto the desktop—or choose <strong>File → Keep on Desktop</strong> in <strong>Files</strong>, <strong>Calendar</strong>, <strong>Contacts</strong> and <strong>Editor</strong>. Bound widgets keep updating through filesystem notifications even after the app closes, and accept file drops right on the card.</p>
-<p>Control active playback with <strong>Now Playing</strong>, toggle your phone’s hotspot or drop photos to send with <strong>Paired Phone</strong>, and press <kbd>Super+W</kbd> anytime to peek above maximized windows.</p></div>
+<p>Drag a folder, Markdown note, calendar event, vCard or <code>.lumenwidget</code> bundle straight from <strong>Files</strong> onto the transient <strong>Drop to Keep on Desktop</strong> target—or choose <strong>File → Keep on Desktop</strong> in <strong>Files</strong>, <strong>Calendar</strong>, <strong>Contacts</strong> and <strong>Editor</strong>. Bound widgets keep updating through filesystem notifications even after the app closes, and accept file drops right on the card with safe <strong>Keep Both</strong> filing or unsent <strong>Mail</strong> drafts.</p>
+<p>Control active playback and cover art with <strong>Now Playing</strong>, or check battery, toggle Hotspot in one click and drop photos to send with <strong>Paired Phone</strong>.</p></div>
 <a class="shot" href="../../screenshots/tour/widgets-media-phone.webp"><img loading="lazy" src="../../screenshots/tour/widgets-media-phone.webp" width="1440" height="900" alt="Drop to Keep on Desktop target beside Now Playing and Paired Phone Pixel 9 continuity widgets"></a>
 </section>
-<section>
+
+<section id="provenance">
 <div><h2>Flip for provenance. Quiet when covered.</h2>
 <p>Secondary-click any card and choose <strong>Flip for Info &amp; Settings</strong> to read plain-language provenance—what it reads, whether it contacts any network host and when it last woke—alongside an auto-generated <code>LMForm</code> inspector.</p>
-<p>Custom Python 3 providers run one-shot inside an air-gapped Bubblewrap sandbox with Private Data XOR Network taint isolation and broker-cached <code>ETag</code> HTTPS fetches. Covered or locked widgets drop to <code>0.0</code> wakeups per second.</p></div>
+<p>Custom Python 3 providers run one-shot inside an air-gapped Bubblewrap sandbox with Private Data XOR Network taint isolation and broker-cached <code>ETag</code> HTTPS fetches. Covered or locked widgets freeze to <code>0.0</code> wakeups per second.</p></div>
 <a class="shot" href="../../screenshots/tour/widgets-flipped.webp"><img loading="lazy" src="../../screenshots/tour/widgets-flipped.webp" width="1440" height="900" alt="Dark desktop showing a flipped widget card with plain-English provenance and inline form settings"></a>
 </section>
-<h2>Built for non-programmers, agents and developers alike.</h2>
+
+<h2>Built for everyday desks, scenes and developers.</h2>
 <div class="gallery">
-<article><h3>24-unit snap grid</h3>
-<p>Each widget lives on its own Wayland <code>BOTTOM</code> surface so empty wallpaper clicks pass straight through to the desktop menu. Dragging a card reveals a subtle 24-unit snap ghost.</p></article>
 <article><h3>Work Bookmarks &amp; Scenes</h3>
 <p>Save a one-line context note alongside your live window arrangement to restore both in one click, or pin specific widgets to named <code>lumen</code> Scenes and external-monitor moments.</p></article>
+<article><h3>Widgets that finish</h3>
+<p>Trip countdowns, sprint trackers and recovery plans support an <code>until</code> completion timestamp and retire cleanly into the <strong>Completed</strong> drawer once their job is done.</p></article>
 <article><h3>ProjectCenter starter</h3>
-<p>Choose <strong>New project… → Desktop widget</strong> in ProjectCenter to edit <code>widget.json</code> and <code>source.py</code> with <kbd>Ctrl+B</kbd> 12-cell line diagnostics, PNG contact sheets and <kbd>Ctrl+R</kbd> live preview.</p></article>
+<p>Choose <strong>New project… → Desktop widget</strong> in ProjectCenter to edit <code>widget.json</code> and <code>source.py</code> with <kbd>Ctrl+B</kbd> 12-cell line diagnostics in Issues, PNG contact sheets and <kbd>Ctrl+R</kbd> live preview.</p></article>
 <article><h3>Grant-stripped <code>.lumenwidget</code> bundles</h3>
 <p>Export any custom widget to share it. Personal paths, settings and grant approvals are stripped automatically, and opening a <code>.lumenwidget</code> stages it as a zero-grant preview first.</p></article>
 </div>
