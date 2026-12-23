@@ -20,6 +20,7 @@ import console_context
 from console_composer import matches
 from console_dashboard import Dashboard
 import console_diagnose
+import console_edit
 import console_events
 import console_home
 from console_picker import Picker
@@ -352,7 +353,16 @@ class Console:
         self.pos = pos
         self.sweep.trigger()
 
-    def set_line(self, text):
+    @property
+    def command_prompt(self):
+        return not (self.chat or self.planner or self.browsing or self.search is not None)
+
+    def set_line(self, text, *, editing=False):
+        if editing and self.command_prompt:
+            if text != self.line:
+                self.edits.remember(self.line, self.pos)
+        else:
+            self.edits = console_edit.PromptEdits()
         self.line = text
         self.ghost = ''
         self.search = None
@@ -376,6 +386,7 @@ class Console:
             self.restore_draft()
         elif index != self.history_index:
             self.history_index = index
+            self.edits = console_edit.PromptEdits()
             self.line = history[index]
             self.pos = len(self.line)
             # A recalled command is complete, even if its last argument
@@ -742,7 +753,7 @@ class Console:
             line = composer.completion(self.line, word, self.message)
             if len(line) > 4096:
                 raise ValueError('Shorten the draft before inserting this item.')
-            self.set_line(line)
+            self.set_line(line, editing=True)
         self.sweep.trigger()
 
     def insert_message(self, text):
@@ -1382,6 +1393,8 @@ class Console:
         return self.dispatch(key)
 
     def key(self, key):
+        if not isinstance(key, str) or not key.isprintable():
+            self.edits.typing = None
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
             return
         owner = self.list_owner()
@@ -1562,6 +1575,16 @@ class Console:
             self.edit(key)
 
     def edit(self, key):
+        prompt = self.command_prompt
+        if prompt:
+            change = self.edits.apply(console_edit.normalize(key), self.line, self.pos, self.history)
+            if change is not None:
+                if change[0] != self.line:
+                    self.selected = 0
+                    self.navigated = self.dismissed = False
+                    self.ghost = ''
+                self.line, self.pos = change
+                return
         if key in (curses.KEY_LEFT, '\x02'):
             self.pos = max(0, self.pos-1)
         elif key in (curses.KEY_RIGHT, '\x06'):
@@ -1580,6 +1603,7 @@ class Console:
                 self.output.clear()
             self.sweep.trigger()
         else:
+            before = self.line, self.pos
             self.selected = 0
             self.browsing = False
             self.navigated = False
@@ -1590,13 +1614,18 @@ class Console:
             elif key == curses.KEY_DC:
                 self.line = self.line[:self.pos]+self.line[self.pos+1:]
             elif key == '\x15':
-                self.set_line('')
+                if prompt and self.line:
+                    self.edits.killed = self.line
+                self.set_line('', editing=prompt)
+                return
             elif key == '\x0e' and not self.planner and len(self.line) < 4096:
                 self.line = self.line[:self.pos] + '\n' + self.line[self.pos:]
                 self.pos += 1
             elif isinstance(key, str) and key.isprintable() and len(self.line) < 4096:
                 self.line = self.line[:self.pos]+key+self.line[self.pos:]
                 self.pos += 1
+            if prompt and self.line != before[0]:
+                self.edits.remember(*before, typing=isinstance(key, str) and key.isprintable())
 
     def chat_key(self, key):
         chat = self.chat
@@ -1767,7 +1796,6 @@ class Console:
         screen = self.screen
         screen.timeout(35)
         sequence = ''
-        shifted = ('[13;2u', '[27;2;13~')
         while sequence != '[200~':
             try:
                 char = screen.get_wch()
@@ -1779,10 +1807,10 @@ class Console:
             if not isinstance(char, str):
                 return False
             sequence += char
-            if sequence in shifted:
-                self.key('\x0e')
+            if sequence in console_edit.ESCAPES:
+                self.key(console_edit.ESCAPES[sequence])
                 return True
-            if not any(marker.startswith(sequence) for marker in ('[200~', *shifted)):
+            if not any(marker.startswith(sequence) for marker in ('[200~', *console_edit.ESCAPES)):
                 return False
         screen.timeout(-1)
         tail, chars = '', []
@@ -1830,7 +1858,10 @@ class Console:
                 return True
             search = self.search
             text = text[:4096-len(self.line)]
-            self.set_line(self.line[:self.pos]+text+self.line[self.pos:])
+            pos = self.pos + len(text) if self.command_prompt else None
+            self.set_line(self.line[:self.pos]+text+self.line[self.pos:], editing=True)
+            if pos is not None:
+                self.pos = pos
             self.search = search
             self.diagnosis = None
         return True
