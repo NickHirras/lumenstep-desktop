@@ -5,7 +5,9 @@
 // are an explicit save and never contain terminal output or shell commands.
 @interface LTWorkspace : NSObject {
     NSString *recoveryFile;
+    NSString *parkedFile;
     NSArray *lastSnapshot;
+    BOOL parked;
     id delegate;
     NSPanel *panel;
     NSTextField *nameField;
@@ -14,6 +16,7 @@
 - (id)initWithDelegate:(id)owner;
 - (NSArray *)recoverableWindows:(NSArray *)sessions;
 - (BOOL)checkpoint:(NSArray *)layouts;
+- (BOOL)park:(NSArray *)layouts;
 - (void)discard;
 - (void)showSaving:(BOOL)saving;
 @end

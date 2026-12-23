@@ -247,6 +247,28 @@ check_clients 4
 terminal_command 'echo "$book $$" >/tmp/tab-after'
 cmp /tmp/tab-before /tmp/tab-after
 
+# Cleanly close the Terminal window and reopen Terminal: all open tabs, split
+# panes, running shells and variables must reattach automatically as-is.
+grim /out/terminal-before-close.png
+tmux -L lumenstep-terminal list-sessions -F '#{pane_pid}' | sort >/tmp/pids-close-before
+wlrctl toplevel close app_id:LumenTerminal
+check_clients 0
+for _ in {1..40}; do
+    if ! pgrep -x LumenTerminal >/dev/null; then break; fi
+    sleep .1
+done
+! pgrep -x LumenTerminal
+echo Terminal >/out/.launch
+mv /out/.launch /out/launch
+expect_active LumenTerminal
+check_clients 4
+sleep 1
+tmux -L lumenstep-terminal list-sessions -F '#{pane_pid}' | sort >/tmp/pids-close-after
+cmp /tmp/pids-close-before /tmp/pids-close-after
+terminal_command 'echo "$book $$" >/tmp/tab-reopened'
+cmp /tmp/tab-before /tmp/tab-reopened
+grim /out/terminal-reopened.png
+
 # A named workspace reproduces the layout and folders with fresh shells.
 terminal_command 'cd /tmp/FieldNotes/drafts'
 terminal_shortcut s
@@ -260,4 +282,4 @@ terminal_command 'pwd >/tmp/new-folder; echo "${book-unset}" >/tmp/new-book'
 grep -qx /tmp/FieldNotes/drafts /tmp/new-folder
 grep -qx unset /tmp/new-book
 if grep -Ei 'exception|unrecognized selector' /out/Terminal.log; then exit 1; fi
-echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Ctrl+Click URL dispatch, Shift+Arrow copy and paste, image paste, key repeat, rounded floating corners and square maximized corners, nested panes, crash recovery, live tab resume and fresh workspaces' >/out/passed
+echo 'Verified Terminal on native Wayland, Lumen theme, global menu export, interactive PTY, Ctrl+Click URL dispatch, Shift+Arrow copy and paste, image paste, key repeat, rounded floating corners and square maximized corners, nested panes, crash recovery, window-close tab parking and automatic reopen, live tab resume and fresh workspaces' >/out/passed

@@ -7,6 +7,7 @@
 #import "../LTFontSettings.h"
 #import "../LTManager.h"
 #import "../LTSessionStore.h"
+#import "../LTWorkspace.h"
 #import "../../kit/LumenForm.h"
 #import "../../kit/LumenBar.h"
 #import "../../kit/LumenTabStrip.h"
@@ -70,6 +71,55 @@ static int gFailed = 0;
 - (void)terminalWindowDidConfirmQuit:(BOOL)shouldQuit {
     didConfirmQuitCount++;
     didConfirmQuitValue = shouldQuit;
+}
+@end
+
+@interface LTParkTestDelegate : NSObject {
+@public
+    NSMutableArray *windows;
+    LTWorkspace *workspace;
+}
+@end
+
+@implementation LTParkTestDelegate
+- (id)init {
+    if ((self = [super init])) {
+        windows = [[NSMutableArray alloc] init];
+        workspace = [[LTWorkspace alloc] initWithDelegate:self];
+    }
+    return self;
+}
+- (void)dealloc {
+    [workspace release];
+    [windows release];
+    [super dealloc];
+}
+- (NSArray *)windowLayouts {
+    NSMutableArray *layouts = [NSMutableArray array];
+    for (LTWindowController *c in windows)
+        if ([[c tabs] count]) [layouts addObject:[c workspaceLayout]];
+    return layouts;
+}
+- (NSArray *)allTerminalViews {
+    NSMutableArray *views = [NSMutableArray array];
+    for (LTWindowController *c in windows) [views addObjectsFromArray:[c allTerminalViews]];
+    return views;
+}
+- (void)detachAllSessions {
+    for (LTTerminalView *v in [self allTerminalViews]) [v detachShell];
+}
+- (void)parkAllWindows {
+    NSArray *layouts = [self windowLayouts];
+    if ([layouts count]) [workspace park:layouts];
+}
+- (void)terminalWindowWillPark:(LTWindowController *)c {
+    if ([windows count] == 1 && [windows firstObject] == c && [[c tabs] count])
+        [workspace park:[NSArray arrayWithObject:[c workspaceLayout]]];
+}
+- (void)terminalWindowWillClose:(LTWindowController *)c {
+    [[c retain] autorelease];
+    [windows removeObject:c];
+    [workspace checkpoint:[self windowLayouts]];
 }
 @end
 
@@ -689,8 +739,178 @@ int main(void) {
               "Default LTKeepOnClose=YES closes window with resumable session quietly with no LMReview sheet");
     LT_ASSERT(waitForSessionState(winSid, NO),
               "Quietly closed window leaves resumable session alive and detached in session server");
+    // Keep one anchor LMDocumentWindow registered in LMLifetime while testing
+    // multi-window closes outside -[NSApp run] so exitIfIdle does not terminate
+    // the test runner mid-suite.
+    LMDocumentWindow *lifetimeAnchor = [[LMDocumentWindow alloc]
+        initWithContentRect:NSMakeRect(0, 0, 120, 120)
+                  styleMask:NSTitledWindowMask
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    [lifetimeAnchor setReleasedWhenClosed:NO];
+    [lifetimeAnchor orderFront:nil];
     [resWin close];
     [resCtrl release];
+
+    // Window-close & Quit workspace parking: closing the last window (or
+    // quitting with multiple windows) parks open tabs, splits, zoom and tab
+    // numbers so reopening Terminal reattaches them as-is; explicitly closing
+    // individual tabs (including the last tab) retires them instead.
+    {
+        LTParkTestDelegate *parkDel = [[LTParkTestDelegate alloc] init];
+        LTWindowController *w1 = [[LTWindowController alloc] initWithDelegate:parkDel];
+        LTWindowController *w2 = [[LTWindowController alloc] initWithDelegate:parkDel];
+        [parkDel->windows addObject:w1];
+        [parkDel->windows addObject:w2];
+        [w1 showWindow];
+        [w2 showWindow];
+        [w1 newTab:nil];
+        [w1 splitRight:nil];
+        [w1 moveLeft:nil]; // Reorder tab 2 ahead of tab 1 to verify tabNumber preservation
+        [w1 zoomIn:nil];
+        CGFloat zoomedFont = [w1 fontSize];
+
+        NSArray *w1Views = [w1 allTerminalViews];
+        LT_ASSERT([w1Views count] == 3, "w1 has 2 tabs with 3 total panes before close");
+        NSString *s0 = [[[w1Views objectAtIndex:0] sessionID] copy];
+        NSString *s1 = [[[w1Views objectAtIndex:1] sessionID] copy];
+        NSString *s2 = [[[w1Views objectAtIndex:2] sessionID] copy];
+        NSString *sDrop = [[[w2 activeTerminalView] sessionID] copy];
+        LT_ASSERT(waitForSessionState(s0, YES) && waitForSessionState(s1, YES) &&
+                  waitForSessionState(s2, YES) && waitForSessionState(sDrop, YES),
+                  "All panes in both windows attached before window closes");
+        [parkDel->workspace checkpoint:[parkDel windowLayouts]];
+
+        // Close secondary window w2 while w1 stays open: w2 detaches to Running
+        // Sessions, while w1 remains the active workspace.
+        LT_ASSERT([(id)w2 windowShouldClose:[w2 window]], "Secondary window w2 closes quietly");
+        [[w2 window] close];
+        [w2 release];
+        LT_ASSERT([parkDel->windows count] == 1 && waitForSessionState(sDrop, NO),
+                  "Secondary window closed and detached while primary window stays live");
+
+        // Now close the last open window w1: must park w1's tabs & splits and survive discard.
+        LT_ASSERT([(id)w1 windowShouldClose:[w1 window]], "Last window w1 closes quietly and parks layout");
+        [[w1 window] close];
+        [w1 release];
+        [parkDel->workspace discard]; // Simulates applicationWillTerminate:
+        LT_ASSERT(waitForSessionState(s0, NO) && waitForSessionState(s1, NO) && waitForSessionState(s2, NO),
+                  "Parked panes from closed last window stay alive and detached");
+        [parkDel release];
+
+        // Relaunch: new LTWorkspace discovers parked layout and reattaches w1's tabs & splits.
+        LTParkTestDelegate *reopenDel = [[LTParkTestDelegate alloc] init];
+        NSArray *liveSessions = [LTSessionStore sessionsForHost:nil error:NULL];
+        NSArray *recovered = [reopenDel->workspace recoverableWindows:liveSessions];
+        LT_ASSERT([recovered count] == 1,
+                  "Relaunch recovers 1 parked window (excluding earlier closed w2), got %lu",
+                  (unsigned long)[recovered count]);
+        LTWindowController *reopened = [[LTWindowController alloc] initWithDelegate:reopenDel];
+        [reopenDel->windows addObject:reopened];
+        if ([recovered count]) {
+            [reopened restoreWorkspaceLayout:[recovered firstObject] reconnect:YES];
+        }
+        [reopened showWindow];
+        LT_ASSERT([[reopened tabs] count] == 2 && [[reopened allTerminalViews] count] == 3,
+                  "Reopened window restores both open tabs and split panes");
+        if ([[reopened tabs] count] == 2) {
+            LTTerminalTab *rt0 = [[reopened tabs] objectAtIndex:0];
+            LTTerminalTab *rt1 = [[reopened tabs] objectAtIndex:1];
+            LT_ASSERT([rt0 tabNumber] == 2 && [rt1 tabNumber] == 1,
+                      "Reopened window preserves reordered tab numbers (%lu, %lu)",
+                      (unsigned long)[rt0 tabNumber], (unsigned long)[rt1 tabNumber]);
+            LT_ASSERT([reopened activeIndex] == 0 && [[rt0 allTerminalViews] count] == 2,
+                      "Reopened window restores active tab index and split structure");
+        }
+        LT_ASSERT(fabs([reopened fontSize] - zoomedFont) < 0.01,
+                  "Reopened window restores font zoom (%.1f vs %.1f)",
+                  (double)[reopened fontSize], (double)zoomedFont);
+        LT_ASSERT(waitForSessionState(s0, YES) && waitForSessionState(s1, YES) &&
+                  waitForSessionState(s2, YES) && waitForSessionState(sDrop, NO),
+                  "Reopened window reattaches exact parked sessions and leaves retired window detached");
+
+        // Explicitly closing all remaining tabs via Close Tab (Ctrl+Shift+W)
+        // retires each tab instead of parking the window.
+        [reopened closeActiveTab:nil];
+        LT_ASSERT([[reopened tabs] count] == 1, "First Close Tab leaves 1 tab");
+        [reopened closeActiveTab:nil];
+        LT_ASSERT([[reopened tabs] count] == 0 && [reopenDel->windows count] == 0,
+                  "Closing last tab via Close Tab retires tab and closes window");
+        [reopenDel->workspace discard];
+        [reopened release];
+        [reopenDel release];
+
+        LTWorkspace *freshCheck = [[[LTWorkspace alloc] initWithDelegate:nil] autorelease];
+        NSArray *afterExplicitTabClose = [freshCheck recoverableWindows:
+            [LTSessionStore sessionsForHost:nil error:NULL]];
+        LT_ASSERT([afterExplicitTabClose count] == 0,
+                  "Explicitly closing last tab via Close Tab leaves 0 parked windows (got %lu)",
+                  (unsigned long)[afterExplicitTabClose count]);
+
+        // Multi-window Quit parks all open windows together, and login layout
+        // override cleans up any stale parked-*.plist files.
+        LTParkTestDelegate *quitDel = [[LTParkTestDelegate alloc] init];
+        LTWindowController *qa = [[LTWindowController alloc] initWithDelegate:quitDel];
+        LTWindowController *qb = [[LTWindowController alloc] initWithDelegate:quitDel];
+        [quitDel->windows addObject:qa];
+        [quitDel->windows addObject:qb];
+        [qa showWindow];
+        [qb showWindow];
+        NSString *qaSid = [[[qa activeTerminalView] sessionID] copy];
+        NSString *qbSid = [[[qb activeTerminalView] sessionID] copy];
+        LT_ASSERT(waitForSessionState(qaSid, YES) && waitForSessionState(qbSid, YES),
+                  "Both multi-window Quit panes attached");
+        [quitDel parkAllWindows];
+        [quitDel detachAllSessions];
+        [qa stopAllSessions];
+        [qb stopAllSessions];
+        [quitDel->workspace discard];
+        LT_ASSERT(waitForSessionState(qaSid, NO) && waitForSessionState(qbSid, NO),
+                  "Multi-window Quit detaches both windows");
+
+        LTWorkspace *quitRestore = [[[LTWorkspace alloc] initWithDelegate:nil] autorelease];
+        NSArray *quitLayouts = [quitRestore recoverableWindows:
+            [LTSessionStore sessionsForHost:nil error:NULL]];
+        LT_ASSERT([quitLayouts count] == 2,
+                  "Multi-window Quit parks and recovers both windows (got %lu)",
+                  (unsigned long)[quitLayouts count]);
+
+        // Re-park and verify LUMEN_TERMINAL_LAYOUT=login-* sweeps stale parked files.
+        [quitDel->workspace park:quitLayouts];
+        NSString *termRuntime = [[NSString stringWithUTF8String:runtimeDir]
+            stringByAppendingPathComponent:@"lumen-terminal"];
+        NSString *loginPath = [termRuntime stringByAppendingPathComponent:@"login-override"];
+        NSData *loginData = [NSPropertyListSerialization dataWithPropertyList:
+            [NSArray arrayWithObject:[quitLayouts firstObject]]
+            format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+        [loginData writeToFile:loginPath atomically:YES];
+        setenv("LUMEN_TERMINAL_LAYOUT", "login-override", 1);
+        LTWorkspace *loginCheck = [[[LTWorkspace alloc] initWithDelegate:nil] autorelease];
+        NSArray *loginLayouts = [loginCheck recoverableWindows:
+            [LTSessionStore sessionsForHost:nil error:NULL]];
+        NSArray *afterLogin = [loginCheck recoverableWindows:
+            [LTSessionStore sessionsForHost:nil error:NULL]];
+        LT_ASSERT([loginLayouts count] == 1 && [afterLogin count] == 0,
+                  "Login restore consumes login layout and sweeps stale parked-*.plist files");
+
+        [[qa window] close];
+        [[qb window] close];
+        [qa release];
+        [qb release];
+        [quitDel release];
+        [LTSessionStore endSession:s0 host:nil];
+        [LTSessionStore endSession:s1 host:nil];
+        [LTSessionStore endSession:s2 host:nil];
+        [LTSessionStore endSession:sDrop host:nil];
+        [LTSessionStore endSession:qaSid host:nil];
+        [LTSessionStore endSession:qbSid host:nil];
+        [s0 release];
+        [s1 release];
+        [s2 release];
+        [sDrop release];
+        [qaSid release];
+        [qbSid release];
+    }
 
     // Explicitly opting out (LTKeepOnClose=NO) restores close confirmation prompts.
     [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"LTKeepOnClose"];
@@ -804,7 +1024,10 @@ int main(void) {
         if ([pv sessionID]) [LTSessionStore endSession:[pv sessionID] host:nil];
     }
     [pasteCtrl stopAllSessions];
+    [[pasteCtrl window] close];
     [pasteCtrl release];
+    [lifetimeAnchor close];
+    [lifetimeAnchor release];
 
     [LTSessionStore endSession:paneSid host:nil];
     [LTSessionStore endSession:tabSid host:nil];

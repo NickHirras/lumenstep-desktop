@@ -1114,12 +1114,21 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
         }
         [savedTabs addObject:[NSDictionary dictionaryWithObjectsAndKeys:
             panes, @"panes", ltSplitLayout([tab rootView]), @"tree",
+            [NSNumber numberWithUnsignedInteger:[tab tabNumber]], @"tabNumber",
             [NSNumber numberWithUnsignedInteger:[views indexOfObjectIdenticalTo:[tab terminalView]]], @"active", nil]];
+    }
+    NSDictionary *geom = [window utilityGeometry];
+    CGFloat width = [[geom objectForKey:@"width"] doubleValue];
+    CGFloat height = [[geom objectForKey:@"height"] doubleValue];
+    if (width < LMLayoutCompactMin || height < LMLayoutCompactMin) {
+        width = NSWidth([surface bounds]);
+        height = NSHeight([surface bounds]);
     }
     return [NSDictionary dictionaryWithObjectsAndKeys:savedTabs, @"tabs",
         [NSNumber numberWithInteger:activeIndex], @"active",
-        [NSNumber numberWithDouble:NSWidth([surface bounds])], @"width",
-        [NSNumber numberWithDouble:NSHeight([surface bounds])], @"height",
+        [NSNumber numberWithDouble:width], @"width",
+        [NSNumber numberWithDouble:height], @"height",
+        [geom objectForKey:@"maximized"] ?: [NSNumber numberWithBool:NO], @"maximized",
         [NSNumber numberWithDouble:fontSize], @"fontSize", nil];
 }
 
@@ -1127,11 +1136,12 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
     if ([tabs count]) return;
     CGFloat width = [[layout objectForKey:@"width"] doubleValue];
     CGFloat height = [[layout objectForKey:@"height"] doubleValue];
-    NSRect screen = [[NSScreen mainScreen] visibleFrame];
-    if (width >= LMLayoutCompactMin && height >= LMLayoutCompactMin)
-        [window setContentSize:NSMakeSize(MIN(width, NSWidth(screen)), MIN(height, NSHeight(screen)))];
+    if (width >= LMLayoutCompactMin && height >= LMLayoutCompactMin) {
+        [window restoreUtilityGeometry:layout];
+    }
     CGFloat size = [[layout objectForKey:@"fontSize"] doubleValue];
     if (size >= kMinFontSize && size <= kMaxFontSize) fontSize = size;
+    NSMutableIndexSet *usedNumbers = [NSMutableIndexSet indexSet];
     for (NSDictionary *savedTab in [layout objectForKey:@"tabs"]) {
         NSMutableArray *views = [NSMutableArray array];
         for (NSDictionary *pane in [savedTab objectForKey:@"panes"]) {
@@ -1147,8 +1157,17 @@ static void ltSyncSplitsInTree(NSView *node, BOOL animated) {
                                        [terminalHost bounds]);
         [terminalHost addSubview:root];
         NSUInteger selected = MIN([[savedTab objectForKey:@"active"] unsignedIntegerValue], [views count] - 1);
+        NSUInteger savedNum = reconnect ? [[savedTab objectForKey:@"tabNumber"] unsignedIntegerValue] : 0;
+        NSUInteger num = (savedNum > 0 && ![usedNumbers containsIndex:savedNum]) ? savedNum : 0;
+        if (!num) {
+            while ([usedNumbers containsIndex:nextTabNumber]) nextTabNumber++;
+            num = nextTabNumber++;
+        } else if (num >= nextTabNumber) {
+            nextTabNumber = num + 1;
+        }
+        [usedNumbers addIndex:num];
         LTTerminalTab *tab = [[[LTTerminalTab alloc] initWithView:[views objectAtIndex:selected]
-                                                      tabNumber:nextTabNumber++] autorelease];
+                                                      tabNumber:num] autorelease];
         [tabs addObject:tab];
     }
     if ([tabs count]) [self selectTabAtIndex:MIN([[layout objectForKey:@"active"] unsignedIntegerValue], [tabs count]-1)];
@@ -1714,8 +1733,17 @@ static BOOL ltKeepOnCloseEnabled(void) {
         return;
     }
     if (keep) {
-        if (kind == 3) [delegate detachAllSessions];
-        else for (LTTerminalView *view in views) [view detachShell];
+        if (kind == 3) {
+            if ([delegate respondsToSelector:@selector(parkAllWindows)]) {
+                [delegate parkAllWindows];
+            }
+            [delegate detachAllSessions];
+        } else {
+            if (kind == 2 && [delegate respondsToSelector:@selector(terminalWindowWillPark:)]) {
+                [delegate terminalWindowWillPark:self];
+            }
+            for (LTTerminalView *view in views) [view detachShell];
+        }
     }
     [self dismissConfirmWindow];
     if (kind == 1) {
@@ -1750,6 +1778,9 @@ static BOOL ltKeepOnCloseEnabled(void) {
 
     NSArray *views = [self allTerminalViews];
     if (ltViewsAreResumable(views) && ltKeepOnCloseEnabled()) {
+        if ([delegate respondsToSelector:@selector(terminalWindowWillPark:)]) {
+            [delegate terminalWindowWillPark:self];
+        }
         for (LTTerminalView *view in views) [view detachShell];
         return YES;
     }

@@ -11,7 +11,8 @@
 - (id)initWithDelegate:(id)owner {
     if (!(self = [super init])) return nil;
     delegate = owner;
-    NSString *runtime = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_RUNTIME_DIR"];
+    const char *env = getenv("XDG_RUNTIME_DIR");
+    NSString *runtime = env ? [NSString stringWithUTF8String:env] : nil;
     if ([runtime isAbsolutePath]) {
         NSString *dir = [runtime stringByAppendingPathComponent:@"lumen-terminal"];
         mkdir([dir fileSystemRepresentation], 0700);
@@ -20,6 +21,8 @@
             st.st_uid == getuid() && !(st.st_mode & 077)) {
             recoveryFile = [[dir stringByAppendingPathComponent:
                 [NSString stringWithFormat:@"%d.plist", getpid()]] copy];
+            parkedFile = [[dir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"parked-%d.plist", getpid()]] copy];
         }
     }
     return self;
@@ -28,24 +31,44 @@
 - (void)dealloc {
     [panel release];
     [lastSnapshot release];
+    [parkedFile release];
     [recoveryFile release];
     [super dealloc];
 }
 
 - (void)discard {
     if (recoveryFile) [[NSFileManager defaultManager] removeItemAtPath:recoveryFile error:NULL];
+    if (!parked && parkedFile) [[NSFileManager defaultManager] removeItemAtPath:parkedFile error:NULL];
     [lastSnapshot release];
     lastSnapshot = nil;
 }
 
+- (BOOL)park:(NSArray *)layouts {
+    if (!parkedFile || ![layouts count]) return NO;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:layouts
+        format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    if (![data writeToFile:parkedFile atomically:YES]) return NO;
+    chmod([parkedFile fileSystemRepresentation], 0600);
+    parked = YES;
+    if (recoveryFile) [[NSFileManager defaultManager] removeItemAtPath:recoveryFile error:NULL];
+    [lastSnapshot release];
+    lastSnapshot = nil;
+    return YES;
+}
+
 - (BOOL)checkpoint:(NSArray *)layouts {
     if (!recoveryFile) return NO;
-    if ([layouts isEqual:lastSnapshot] && [[NSFileManager defaultManager] fileExistsAtPath:recoveryFile]) return YES;
     if (![layouts count]) { [self discard]; return YES; }
+    if (parked) {
+        parked = NO;
+        if (parkedFile) [[NSFileManager defaultManager] removeItemAtPath:parkedFile error:NULL];
+    }
+    if ([layouts isEqual:lastSnapshot] && [[NSFileManager defaultManager] fileExistsAtPath:recoveryFile]) return YES;
     // The shell reads this private checkpoint only on an opted-in logout.
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:layouts
         format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
     if ([data writeToFile:recoveryFile atomically:YES]) {
+        chmod([recoveryFile fileSystemRepresentation], 0600);
         [lastSnapshot release];
         lastSnapshot = [layouts copy];
         return YES;
@@ -68,12 +91,22 @@
     NSString *dir = [recoveryFile stringByDeletingLastPathComponent];
     NSMutableArray *restore = [NSMutableArray array];
     BOOL resume = [login hasPrefix:@"login-"] && [login isEqual:[login lastPathComponent]];
-    NSArray *files = resume ? [NSArray arrayWithObject:login] : [fm contentsOfDirectoryAtPath:dir error:NULL];
+    if (resume) {
+        for (NSString *stale in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+            if ([stale hasPrefix:@"parked-"] && [[stale pathExtension] isEqual:@"plist"])
+                [fm removeItemAtPath:[dir stringByAppendingPathComponent:stale] error:NULL];
+        }
+    }
+    NSArray *files = resume ? [NSArray arrayWithObject:login]
+                            : [[fm contentsOfDirectoryAtPath:dir error:NULL]
+                                  sortedArrayUsingSelector:@selector(compare:)];
     for (NSString *file in files) {
         if (!resume) {
             if (![[file pathExtension] isEqual:@"plist"]) continue;
-            int pid = [file intValue];
-            if (pid <= 0 || !kill(pid, 0) || errno != ESRCH) continue;
+            if (![file hasPrefix:@"parked-"]) {
+                int pid = [file intValue];
+                if (pid <= 0 || !kill(pid, 0) || errno != ESRCH) continue;
+            }
         }
         NSString *path = [dir stringByAppendingPathComponent:file];
         NSString *claim = [path stringByAppendingFormat:@".%d", getpid()];

@@ -7,6 +7,7 @@
 #import "LTSession.h"
 #import "LTWorkspace.h"
 #import "LTSessionStore.h"
+#import "../kit/LumenLifetime.h"
 
 @interface LTAppDelegate : NSObject {
     NSMutableArray *windows;
@@ -458,6 +459,18 @@
     [[NSNotificationCenter defaultCenter] postNotificationName:@"LumenSessionRevisionChanged" object:self];
 }
 
+- (void)parkAllWindows {
+    NSArray *layouts = [self windowLayouts];
+    if (workspace && [layouts count]) [workspace park:layouts];
+}
+
+- (void)terminalWindowWillPark:(LTWindowController *)controller {
+    if (!workspace || [windows count] != 1 || [windows firstObject] != controller) return;
+    if ([[controller tabs] count]) {
+        [workspace park:[NSArray arrayWithObject:[controller workspaceLayout]]];
+    }
+}
+
 - (void)terminalWindowWillClose:(LTWindowController *)controller {
     [[controller retain] autorelease];
     [windows removeObject:controller];
@@ -482,6 +495,7 @@
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self loadLumenTheme];
+    [[LMLifetime shared] handleTerminationOnMainThread];
     [LTTerminalView enablePersistentSessions];
     [self installMainMenu];
     BOOL directCommand = ([cliProgram length] > 0);
@@ -489,6 +503,9 @@
         workspace = [[LTWorkspace alloc] initWithDelegate:self];
         NSArray *live = [LTSessionStore sessionsForHost:nil error:NULL];
         [self restoreLayouts:[workspace recoverableWindows:live] reconnect:YES];
+        for (NSDictionary *info in live)
+            for (LTTerminalView *view in [self allTerminalViews])
+                if ([[info objectForKey:@"id"] isEqual:[view sessionID]]) [view updateSessionInfo:info];
     }
     if (directCommand) {
         LTWindowController *ctrl = [[[LTWindowController alloc] initWithDelegate:self] autorelease];
@@ -544,6 +561,7 @@
         return NSTerminateNow;
     }
     if (resumable && [[NSUserDefaults standardUserDefaults] boolForKey:@"LTKeepOnClose"]) {
+        [self parkAllWindows];
         [self detachAllSessions];
         for (LTWindowController *ctrl in windows) {
             [ctrl stopAllSessions];

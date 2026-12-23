@@ -151,7 +151,9 @@
 
 @interface NSObject (LTWindowControllerDelegate)
 - (void)terminalWindowDidChangeTabs:(LTWindowController *)controller;
+- (void)terminalWindowWillPark:(LTWindowController *)controller;
 - (void)terminalWindowWillClose:(LTWindowController *)controller;
+- (void)parkAllWindows;
 - (NSArray *)allTerminalViews;
 - (void)detachAllSessions;
 - (void)terminalWindowDidConfirmQuit:(BOOL)shouldQuit;

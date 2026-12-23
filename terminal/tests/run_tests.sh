@@ -42,6 +42,7 @@ gcc $objc_flags -Wno-unused-parameter -I"$repo_dir/terminal" \
     "$repo_dir/terminal/LTTerminalView.m" \
     "$repo_dir/terminal/LTSessionStore.m" \
     "$repo_dir/terminal/LTManager.m" \
+    "$repo_dir/terminal/LTWorkspace.m" \
     "$repo_dir/terminal/LTWindow.m" \
     "$repo_dir/terminal/tests/test_window.m" \
     $gui_libs \

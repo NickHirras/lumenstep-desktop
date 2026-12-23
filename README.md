@@ -179,7 +179,7 @@ Run `./lumen apps-test` to launch the additional apps with XWayland disabled, ch
 
 ### Developer tools
 
-Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. Terminal sends pasted text with bracketed paste and blocks unsafe control sequences (enable **Edit → Confirm Multiline Paste** for an optional review prompt on line breaks). Closing a tab or window keeps resumable local shells running in the background by default; press **Ctrl+Shift+R** to resume. **Sessions** also offers split panes, saved workspaces and remote shells over SSH. See the [Terminal guide](terminal/README.md).
+Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. Terminal sends pasted text with bracketed paste and blocks unsafe control sequences (enable **Edit → Confirm Multiline Paste** for an optional review prompt on line breaks). Closing the Terminal window or quitting keeps running shells alive and reopens your tabs and split panes automatically next time; closing an individual tab retires it to the background where **Ctrl+Shift+R** resumes it. **Sessions** also offers split panes, saved workspaces and remote shells over SSH. See the [Terminal guide](terminal/README.md).
 
 [![Lumen Terminal showing Debian and the installed apps on Wayland](docs/screenshots/terminal.png)](terminal/README.md)
 
