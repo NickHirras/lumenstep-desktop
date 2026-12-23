@@ -265,7 +265,7 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     NSArray *items, *recapRows;
     NSMutableArray *itemIcons;
     int moreCount;
-    BOOL logout, restore, canBrief;
+    BOOL logout, restore, captureResume, canBrief;
     int focus;
 }
 @end
@@ -291,6 +291,7 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     buttons[DialogBrief] = NSZeroRect;
     logout = [[state objectForKey:@"name"] isEqual:@"logout"];
     restore = [[state objectForKey:@"name"] isEqual:@"restore"];
+    captureResume = [[state objectForKey:@"name"] isEqual:@"captureResume"];
     focus = restore ? DialogAccept : DialogCancel;
     if (restore) {
         title = [state objectForKey:@"title"];
@@ -317,6 +318,24 @@ enum { DialogCancel, DialogAccept, DialogBrief };
             buttons[DialogCancel] = NSMakeRect(150, 44, 116, 36);
             buttons[DialogAccept] = NSMakeRect(278, 44, 138, 36);
         }
+    } else if (captureResume) {
+        title = [state objectForKey:@"title"];
+        body = [state objectForKey:@"body"];
+        secondary = [state objectForKey:@"secondary"] ?: @"Keep Paused";
+        primary = [state objectForKey:@"primary"] ?: @"Stop & Save";
+        briefLabel = [state objectForKey:@"tertiary"];
+        canBrief = [briefLabel length] > 0;
+        CGFloat winW = MAX(460, number(state, @"width") ?: 460);
+        CGFloat winH = MAX(236, number(state, @"height") ?: 236);
+        card = NSMakeRect(20, 24, winW - 40, winH - 44);
+        if (canBrief) {
+            buttons[DialogBrief] = NSMakeRect(44, 44, 112, 36);
+            buttons[DialogCancel] = NSMakeRect(164, 44, 116, 36);
+            buttons[DialogAccept] = NSMakeRect(288, 44, 168, 36);
+        } else {
+            buttons[DialogCancel] = NSMakeRect(winW - 300, 44, 124, 36);
+            buttons[DialogAccept] = NSMakeRect(winW - 168, 44, 124, 36);
+        }
     } else if (logout) {
         title = [state objectForKey:@"title"];
         body = [state objectForKey:@"body"];
@@ -340,7 +359,7 @@ enum { DialogCancel, DialogAccept, DialogBrief };
 }
 - (int)hit:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    int count = (restore && canBrief) ? 3 : 2;
+    int count = ((restore || captureResume) && canBrief) ? 3 : 2;
     for (int i=0; i<count; i++) if (NSPointInRect(p,buttons[i])) return i;
     return NSPointInRect(p,card) ? -1 : -2;
 }
@@ -363,11 +382,11 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     NSString *chars = [event charactersIgnoringModifiers];
     if (![chars length]) return;
     unichar key = [chars characterAtIndex:0];
-    BOOL modalCard = logout || restore;
+    BOOL modalCard = logout || restore || captureResume;
     if (key == 27) [self activate:DialogCancel];
     else if (modalCard && (key == NSTabCharacter || key == NSBackTabCharacter ||
                            key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
-        if (restore && canBrief) {
+        if ((restore || captureResume) && canBrief) {
             int order[3] = { DialogBrief, DialogCancel, DialogAccept };
             int idx = (focus == DialogBrief) ? 0 : ((focus == DialogCancel) ? 1 : 2);
             BOOL backward = (key == NSBackTabCharacter || key == NSLeftArrowFunctionKey) ||
@@ -388,7 +407,7 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     NSRect box = buttons[i];
     BOOL isHover = (hover == i);
     BOOL isPressed = (pressed == i);
-    BOOL modalCard = logout || restore;
+    BOOL modalCard = logout || restore || captureResume;
     LMControlUpdate(&buttonMotion[i], self, YES, isHover, isPressed, NO);
     CGFloat press = (isPressed && LMReducedMotion())
         ? 1.0 : MIN(1.25, MAX(0.0, buttonMotion[i].press.value));
@@ -420,14 +439,14 @@ enum { DialogCancel, DialogAccept, DialogBrief };
 - (void)drawRect:(NSRect)rect {
     NSRectFillUsingOperation(rect, NSCompositeClear);
     [self plate:card radius:18];
-    if (restore && canBrief) [self button:DialogBrief title:briefLabel];
+    if ((restore || captureResume) && canBrief) [self button:DialogBrief title:briefLabel];
     [self button:DialogCancel title:secondary];
     [self button:DialogAccept title:primary];
-    if (!logout && !restore) {
+    if (!logout && !restore && !captureResume) {
         [icon drawInRect:NSMakeRect(NSMinX(card)+22,NSMaxY(card)-64,44,44)
             fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
     }
-    CGFloat x = NSMinX(card) + ((logout || restore) ? 24 : 82), y = NSMaxY(card)-20;
+    CGFloat x = NSMinX(card) + ((logout || restore || captureResume) ? 24 : 82), y = NSMaxY(card)-20;
     CGFloat width = NSMaxX(card)-x-22;
     NSDictionary *heading = [self attributes:ink size:15 bold:YES];
     [LMFit(title,width,heading) drawAtPoint:NSMakePoint(x,y-18) withAttributes:heading];
@@ -1219,7 +1238,7 @@ static void ovFillStrokeRounded(NSRect box, CGFloat r, NSColor *fill, NSColor *s
     for (NSString *key in [windows allKeys]) {
         LayerWindow *window = [windows objectForKey:key];
         if (![outputs containsObject:[window output]]) {
-            if ([key isEqual:@"restore"] && [outputs count]) {
+            if (([key isEqual:@"restore"] || [key isEqual:@"captureResume"]) && [outputs count]) {
                 NSDictionary *saved = [[messages objectForKey:key] retain];
                 [self hide:key];
                 if (saved) {

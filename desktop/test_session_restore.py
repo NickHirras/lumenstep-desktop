@@ -515,6 +515,25 @@ class NativeDialogTests(unittest.TestCase):
             self.desktop.leaving.answer.assert_called_once_with(decision == 'primary')
             self.desktop.leaving.answer.reset_mock()
 
+    def test_capture_resume_recovery_dialog_dispatch_and_stale_serial(self):
+        self.layers.sizes = {'eDP-1': (1280, 720)}
+        self.desktop.switcher.live_windows = []
+        for decision in ('cancel', 'primary', 'brief'):
+            self.dialogs.offer_capture_resume(
+                'Recording webcam disconnected',
+                'The webcam is no longer connected.',
+                primary='Resume Without Cam',
+                secondary='Keep Paused',
+                tertiary='Stop & Save',
+            )
+            serial = self.dialogs.serial
+            self.dialogs.dispatch(dict(name='captureResume', serial=serial - 1, action='primary'))
+            self.desktop.capture.answer_resume_prompt.assert_not_called()
+            self.dialogs.dispatch(dict(name='captureResume', serial=serial, action=decision))
+            self.dialogs.dispatch(dict(name='captureResume', serial=serial, action='primary'))
+            self.desktop.capture.answer_resume_prompt.assert_called_once_with(decision)
+            self.desktop.capture.answer_resume_prompt.reset_mock()
+
     def test_native_restore_prompt_dispatch(self):
         self.layers.sizes = {'HEADLESS-1': (1600, 1000)}
         self.layers.scales = {'HEADLESS-1': 2}

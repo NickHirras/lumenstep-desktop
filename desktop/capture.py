@@ -3387,6 +3387,7 @@ class Capture:
         self._pause_done: threading.Event | None = None
         self._pause_ok = True
         self._resuming_recording = False
+        self._resume_prompt_mode: str | None = None
         self._last_disk_check = 0.0
         self._low_disk_notice = ''
         self.pool = ThreadPoolExecutor(max_workers=2)
@@ -3437,6 +3438,7 @@ class Capture:
     def _lock_changed(self, monitor, file, other, event):
         if event == Gio.FileMonitorEvent.CREATED or self.locked():
             self._starting_capture = False
+            self._dismiss_resume_prompt()
             self._scroll_abort_event.set()
             self._scroll_stop_event.set()
             self._clear_inspect_state(publish=True)
@@ -5745,10 +5747,17 @@ class Capture:
         webcam_device = None if use_stage else (self.inputs.get('webcam') or {}).get('device')
 
         out_path = unique_capture_path(target_dir, 'recording')
+        out_entry = next((o for o in (self.outputs or []) if o.get('name') == output_name), None)
+        output_label = (out_entry or {}).get('label') or output_name or 'Recorded display'
+        mic_entry = next((m for m in (self.audio.get('mics') or []) if m.get('id') == mic_audio), None)
+        mic_label = (mic_entry or {}).get('label') or mic_audio or ''
+        cam_entry = self.inputs.get('webcam') if isinstance(self.inputs.get('webcam'), dict) else None
+        webcam_label = (cam_entry or {}).get('label') or (cam_entry or {}).get('name') or (cam_entry or {}).get('device') or ''
         spec = {
             'helper': helper,
             'region': region,
             'output_name': output_name,
+            'output_label': output_label,
             'pointer': pointer,
             'fps': fps,
             'width': width,
@@ -5757,8 +5766,10 @@ class Capture:
             'hybrid_flags': hybrid_flags,
             'device_audio': device_audio,
             'mic_audio': mic_audio,
+            'mic_label': mic_label,
             'mic_agc': mic_agc,
             'webcam_device': webcam_device,
+            'webcam_label': webcam_label,
             'out_path': out_path,
         }
 
@@ -5828,18 +5839,148 @@ class Capture:
 
         threading.Thread(target=finish_segment, name='lumen-capture-pause', daemon=True).start()
 
-    def resume_recording(self):
+    def _dismiss_resume_prompt(self):
+        self._resume_prompt_mode = None
+        layers = getattr(self.desktop, 'layers', None)
+        dialogs = getattr(layers, 'dialogs', None) if layers is not None else None
+        if dialogs is not None:
+            dialogs.hide('captureResume')
+
+    def _check_resume_inputs(self, spec: dict, *, skip_webcam_check: bool = False) -> dict:
+        """Verify that the display, microphone, and webcam used by a paused recording are still connected."""
+        missing_display = None
+        missing_mic = None
+        missing_webcam = None
+
+        outputs = discover_outputs()
+        out_name = spec.get('output_name')
+        region = spec.get('region')
+        if out_name:
+            if not any(o.get('name') == out_name for o in outputs):
+                missing_display = spec.get('output_label') or out_name
+        elif region is not None:
+            rx, ry, rw, rh = (int(v) for v in region)
+            corners = ((rx, ry), (rx + rw - 1, ry), (rx, ry + rh - 1), (rx + rw - 1, ry + rh - 1))
+            covered = any(
+                all(o['x'] <= px < o['x'] + o['width'] and o['y'] <= py < o['y'] + o['height'] for px, py in corners)
+                for o in outputs
+            )
+            if not covered:
+                missing_display = spec.get('output_label') or 'Recorded display'
+
+        mic_id = spec.get('mic_audio')
+        if mic_id:
+            audio = discover_audio_sources()
+            mic_match = next(
+                (m for m in (audio.get('mics') or []) if m.get('id') == mic_id and m.get('available', True)),
+                None,
+            )
+            if mic_match is None:
+                missing_mic = spec.get('mic_label') or mic_id
+
+        if not skip_webcam_check and 'webcam' in self.inputs:
+            cam_info = self.inputs.get('webcam')
+            cam_dev = cam_info.get('device') if isinstance(cam_info, dict) else None
+            if cam_dev and not str(cam_dev).startswith('testsrc2'):
+                cams = discover_webcams()
+                if not any(c.get('device') == cam_dev or c.get('id') == cam_dev for c in cams):
+                    missing_webcam = spec.get('webcam_label') or cam_dev
+
+        return {
+            'missing_display': missing_display,
+            'missing_mic': missing_mic,
+            'missing_webcam': missing_webcam,
+        }
+
+    def _show_resume_recovery_dialog(self, missing: dict):
+        clock = format_recording_elapsed(self._recording_elapsed_seconds())
+        m_disp = missing.get('missing_display')
+        m_mic = missing.get('missing_mic')
+        m_cam = missing.get('missing_webcam')
+        blocking = bool(m_disp or m_mic)
+
+        if blocking:
+            parts = []
+            if m_disp:
+                parts.append(f'display ({m_disp})')
+            if m_mic:
+                parts.append(f'microphone ({m_mic})')
+            if m_cam:
+                parts.append(f'webcam ({m_cam})')
+            if len(parts) == 1:
+                listed = f'The {parts[0]}'
+                verb = 'is'
+                pronoun = 'it'
+            elif len(parts) == 2:
+                listed = f'The {parts[0]} and {parts[1]}'
+                verb = 'are'
+                pronoun = 'them'
+            else:
+                listed = f'The {parts[0]}, {parts[1]}, and {parts[2]}'
+                verb = 'are'
+                pronoun = 'them'
+            if len(parts) > 1:
+                title = 'Recording devices disconnected'
+            elif m_disp:
+                title = 'Recorded display disconnected'
+            else:
+                title = 'Recording microphone disconnected'
+            body = (
+                f'{listed} {verb} no longer connected. Reconnect {pronoun} to continue '
+                f'recording, or stop now to save the {clock} already recorded.'
+            )
+            self._resume_prompt_mode = 'blocking'
+            primary, secondary, tertiary = 'Stop & Save', 'Keep Paused', None
+        else:
+            title = 'Recording webcam disconnected'
+            body = (
+                f'The webcam ({m_cam}) is no longer connected. Reconnect it to keep the '
+                f'webcam inset, resume without it, or stop now to save the {clock} already recorded.'
+            )
+            self._resume_prompt_mode = 'webcam_only'
+            primary, secondary, tertiary = 'Resume Without Cam', 'Keep Paused', 'Stop & Save'
+
+        self.status_note = body
+        layers = getattr(self.desktop, 'layers', None)
+        dialogs = getattr(layers, 'dialogs', None) if layers is not None else None
+        if dialogs is not None:
+            dialogs.offer_capture_resume(
+                title, body, primary=primary, secondary=secondary, tertiary=tertiary
+            )
+
+    def answer_resume_prompt(self, action: str):
+        mode = self._resume_prompt_mode
+        self._resume_prompt_mode = None
+        if self.state != 'paused' or not mode:
+            return
+        if mode == 'blocking':
+            if action == 'primary':
+                self.stop_recording(interrupted=False)
+            return
+        if mode == 'webcam_only':
+            if action == 'brief':
+                self.stop_recording(interrupted=False)
+            elif action == 'primary':
+                self.inputs.pop('webcam', None)
+                if self._record_spec is not None:
+                    self._record_spec['webcam_device'] = None
+                self.resume_recording(skip_webcam_check=True)
+
+    def resume_recording(self, *, skip_webcam_check: bool = False):
         if self.state != 'paused' or self._resuming_recording or not self._record_spec or self.locked():
             return
+        self._dismiss_resume_prompt()
         self._resuming_recording = True
         pause_ev = self._pause_done
+        spec_snapshot = dict(self._record_spec)
 
-        def wait_pause():
+        def wait_and_check():
             if pause_ev is not None:
                 pause_ev.wait(timeout=35)
-            GLib.idle_add(finish_resume)
+            missing = self._check_resume_inputs(spec_snapshot, skip_webcam_check=skip_webcam_check)
+            GLib.idle_add(finish_resume, missing)
 
-        def finish_resume():
+        def finish_resume(missing):
             self._resuming_recording = False
             if self.stopped or self.state != 'paused' or not self._record_spec:
                 return False
@@ -5848,6 +5989,9 @@ class Capture:
                 return False
             if not self._pause_ok:
                 self.stop_recording(interrupted=True)
+                return False
+            if missing.get('missing_display') or missing.get('missing_mic') or missing.get('missing_webcam'):
+                self._show_resume_recovery_dialog(missing)
                 return False
             spec = self._record_spec
             out_path = spec['out_path']
@@ -5875,10 +6019,7 @@ class Capture:
             GLib.timeout_add(400, self._watch_recording)
             return False
 
-        if pause_ev is None or pause_ev.is_set():
-            finish_resume()
-        else:
-            threading.Thread(target=wait_pause, name='lumen-capture-resume', daemon=True).start()
+        threading.Thread(target=wait_and_check, name='lumen-capture-resume', daemon=True).start()
 
     def _stop_audio_output_follower(self):
         wake = getattr(self, '_audio_follow_wake', None)
@@ -6011,6 +6152,7 @@ class Capture:
             print(f'Capture stop_recording called (state={self.state})', flush=True)
         if self.state not in ('recording', 'paused'):
             return
+        self._dismiss_resume_prompt()
         was_paused = (self.state == 'paused')
         self._stop_audio_output_follower()
         sc = self.screencopy_proc
@@ -6065,19 +6207,32 @@ class Capture:
                                 ff.kill()
                                 ff.wait()
                     seg_ok = bool(not interrupted and ff and ff.returncode == 0 and sc and sc.returncode == 0)
+                salvaged = False
                 if seg_ok and out_path:
                     if len(segments) <= 1:
                         if usable_recording(out_path):
                             saved = out_path
                     elif concat_recording_segments(segments, out_path):
                         saved = out_path
+                elif out_path and len(segments) > 1:
+                    # If a later resumed segment was interrupted, salvage earlier completed
+                    # segments cleanly into out_path and drop any empty trailing fragment.
+                    valid_segs = [s for s in segments if usable_recording(s)]
+                    for s in segments:
+                        if s not in valid_segs and s != out_path:
+                            s.unlink(missing_ok=True)
+                    if valid_segs and concat_recording_segments(valid_segs, out_path):
+                        saved = out_path
+                        salvaged = True
             except Exception:
                 saved = None
-            GLib.idle_add(done, saved)
+                salvaged = False
+            GLib.idle_add(done, saved, salvaged)
 
-        def done(saved):
+        def done(saved, salvaged=False):
             if saved:
-                self._saved(saved)
+                detail = 'interrupted — saved completed portion' if salvaged else ''
+                self._saved(saved, detail=detail)
             else:
                 self._low_disk_notice = ''
                 self._failed('Recording incomplete. Check the save folder for a recoverable file.')
@@ -6103,6 +6258,7 @@ class Capture:
             self.countdown_timer = 0
         if self.overlay is not None:
             self.overlay._finish(None)
+        self._dismiss_resume_prompt()
         self._cleanup_recording_procs()
         self._starting_capture = False
         self._stop_mic_monitor()

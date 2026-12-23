@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -863,6 +864,7 @@ class CaptureUnitTests(unittest.TestCase):
             svc._pause_done = None
             svc._pause_ok = True
             svc._resuming_recording = False
+            svc._resume_prompt_mode = None
             svc.recording_mic_muted = True
             svc.source_mic_muted = False
             svc.recording_webcam_hidden = False
@@ -905,10 +907,21 @@ class CaptureUnitTests(unittest.TestCase):
                 return True
 
             svc._start_recording_segment = Mock(side_effect=fake_start)
+            done_resume = threading.Event()
+            def run_idle(fn, *args):
+                fn(*args)
+                done_resume.set()
+                return 0
+
             with patch.object(capture, 'free_disk_bytes', return_value=5 * 1024**3), \
                     patch.object(capture.time, 'monotonic', return_value=172.0), \
-                    patch.object(capture.GLib, 'timeout_add', return_value=0):
+                    patch.object(capture.GLib, 'timeout_add', return_value=0), \
+                    patch.object(capture.GLib, 'idle_add', side_effect=run_idle), \
+                    patch.object(svc, '_check_resume_inputs', return_value={
+                        'missing_display': None, 'missing_mic': None, 'missing_webcam': None,
+                    }):
                 svc.resume_recording()
+                self.assertTrue(done_resume.wait(timeout=3))
                 self.assertEqual(svc.state, 'recording')
                 self.assertEqual(len(svc._record_segments), 2)
                 self.assertEqual(svc._record_segments[1].name, '.demo.part001.mp4')
@@ -918,6 +931,98 @@ class CaptureUnitTests(unittest.TestCase):
             with patch.object(capture.time, 'monotonic', return_value=180.0):
                 self.assertEqual(svc._recording_elapsed_seconds(), 20)
                 self.assertEqual(svc.indicator()[1], '00:20')
+
+    def test_resume_disconnected_devices_shows_recovery_dialog_and_handles_choices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / 'dock-demo.mp4'
+            out_path.write_bytes(b'seg0')
+
+            svc = capture.Capture.__new__(capture.Capture)
+            svc.state = 'paused'
+            svc.stopped = False
+            svc.locked = lambda: False
+            svc.inputs = {'micAudio': 'usb_mic', 'webcam': {'device': '/dev/video0', 'label': 'Logitech Brio'}}
+            svc.prefs = {'videosDir': tmp, 'micAgc': True, 'clipboard': False}
+            svc.out = Path(tmp) / 'logs'
+            svc.desktop = Mock()
+            svc.desktop.layers.dialogs = Mock()
+            svc.active_record_path = out_path
+            svc._record_segments = [out_path]
+            svc._record_elapsed_base = 312.0
+            svc._record_segment_started_at = 0.0
+            svc.record_started_at = 0.0
+            svc._pause_done = None
+            svc._pause_ok = True
+            svc._resuming_recording = False
+            svc._resume_prompt_mode = None
+            svc._record_spec = {
+                'helper': Path('/opt/lumen/lumen-screencopy'),
+                'region': None, 'output_name': 'DP-1', 'output_label': 'DP-1',
+                'pointer': True, 'fps': 30, 'width': 1920, 'height': 1080, 'pixfmt': 'bgr0',
+                'hybrid_flags': '+hybrid_fragmented',
+                'device_audio': None, 'mic_audio': 'usb_mic', 'mic_label': 'Studio USB Mic',
+                'mic_agc': True, 'webcam_device': None, 'webcam_label': 'Logitech Brio',
+                'out_path': out_path,
+            }
+            svc.stop_recording = Mock()
+
+            # 1. Undocked (display + mic + webcam gone): presents Keep Paused vs Stop & Save
+            ev = threading.Event()
+            def run_idle(fn, *args):
+                fn(*args)
+                ev.set()
+                return 0
+
+            with patch.object(capture, 'discover_outputs', return_value=[{'name': 'eDP-1', 'x': 0, 'y': 0, 'width': 1920, 'height': 1080}]), \
+                    patch.object(capture, 'discover_audio_sources', return_value={'mics': []}), \
+                    patch.object(capture, 'discover_webcams', return_value=[]), \
+                    patch.object(capture.GLib, 'idle_add', side_effect=run_idle):
+                svc.resume_recording()
+                self.assertTrue(ev.wait(timeout=3))
+
+            self.assertEqual(svc.state, 'paused')
+            self.assertEqual(svc._resume_prompt_mode, 'blocking')
+            dlg = svc.desktop.layers.dialogs.offer_capture_resume
+            dlg.assert_called_once()
+            title, body = dlg.call_args.args
+            self.assertEqual(title, 'Recording devices disconnected')
+            self.assertIn('DP-1', body)
+            self.assertIn('Studio USB Mic', body)
+            self.assertIn('05:12', body)
+            self.assertEqual(dlg.call_args.kwargs['primary'], 'Stop & Save')
+            self.assertEqual(dlg.call_args.kwargs['secondary'], 'Keep Paused')
+            self.assertIsNone(dlg.call_args.kwargs['tertiary'])
+
+            # Choosing Keep Paused leaves recording safely paused without stopping
+            svc.answer_resume_prompt('cancel')
+            self.assertEqual(svc.state, 'paused')
+            svc.stop_recording.assert_not_called()
+
+            # Choosing Stop & Save cleanly finalizes the completed pre-pause recording
+            svc._resume_prompt_mode = 'blocking'
+            svc.answer_resume_prompt('primary')
+            svc.stop_recording.assert_called_once_with(interrupted=False)
+
+            # 2. Webcam-only disconnect: offers Resume Without Cam, Keep Paused, and Stop & Save
+            dlg.reset_mock()
+            svc.stop_recording.reset_mock()
+            ev.clear()
+            with patch.object(capture, 'discover_outputs', return_value=[{'name': 'DP-1', 'x': 0, 'y': 0, 'width': 1920, 'height': 1080}]), \
+                    patch.object(capture, 'discover_audio_sources', return_value={'mics': [{'id': 'usb_mic', 'available': True}]}), \
+                    patch.object(capture, 'discover_webcams', return_value=[]), \
+                    patch.object(capture.GLib, 'idle_add', side_effect=run_idle):
+                svc.resume_recording()
+                self.assertTrue(ev.wait(timeout=3))
+
+            self.assertEqual(svc._resume_prompt_mode, 'webcam_only')
+            self.assertEqual(dlg.call_args.kwargs['primary'], 'Resume Without Cam')
+            self.assertEqual(dlg.call_args.kwargs['secondary'], 'Keep Paused')
+            self.assertEqual(dlg.call_args.kwargs['tertiary'], 'Stop & Save')
+
+            with patch.object(svc, 'resume_recording') as resume_again:
+                svc.answer_resume_prompt('primary')
+                self.assertNotIn('webcam', svc.inputs)
+                resume_again.assert_called_once_with(skip_webcam_check=True)
 
     @unittest.skipIf(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), 'ffmpeg/ffprobe unavailable')
     def test_concat_recording_segments_lossless_hybrid_mp4_av(self):

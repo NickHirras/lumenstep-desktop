@@ -84,6 +84,26 @@ class NativeDialogs:
             self.show('logout', width=460, height=218, title=title, body=body, primary=primary,
                       output=window.get('output') or '')
 
+    def offer_capture_resume(self, title, body, *, primary='Stop & Save', secondary='Keep Paused', tertiary=None):
+        window = next((w for w in getattr(getattr(self.desktop, 'switcher', None), 'live_windows', ()) or () if w.get('focused')), {})
+        output = window.get('output') or next(iter(self.layers.sizes), '')
+        extra = {}
+        width = 460
+        if tertiary:
+            extra['tertiary'] = tertiary
+            width = 500
+        self.show(
+            'captureResume',
+            width=width,
+            height=236,
+            title=title,
+            body=body,
+            primary=primary,
+            secondary=secondary,
+            output=output,
+            **extra,
+        )
+
     def offer_restore(
         self,
         title,
@@ -175,6 +195,9 @@ class NativeDialogs:
         elif name == 'logout' and action in ('primary', 'cancel'):
             self.hide(name)
             self.desktop.leaving.answer(action == 'primary')
+        elif name == 'captureResume' and action in ('primary', 'cancel', 'brief'):
+            self.hide(name)
+            self.desktop.capture.answer_resume_prompt(action)
         elif name == 'restore' and action in ('primary', 'cancel', 'brief'):
             self.hide(name)
             if action == 'brief':
