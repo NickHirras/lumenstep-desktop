@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Clock-side indicators and a single keyboard-accessible Wayland history layer."""
 from datetime import datetime
+import json
 import math
 import os
 from pathlib import Path
+import socket
+import threading
 import time
 
 import cairo
@@ -151,6 +154,48 @@ def ease(curve, elapsed):
     return cubic(y1, y2, t)
 
 
+def digest_colors(palette):
+    """Calm accent tint for the digest card, with ink held at 4.5:1 or better on it."""
+    dark = palette.get('scheme') == 'dark'
+    ground = appearance._mix_rgb(palette['card_bg'], palette['accent_outline'], 0.12 if dark else 0.07)
+    return dict(ground=ground,
+                border=appearance._mix_rgb(ground, palette['accent_outline'], 0.34),
+                ink=appearance.ensure_contrast(palette['fg_primary'], ground, 4.5),
+                muted=appearance.ensure_contrast(palette['fg_secondary'], ground, 4.5))
+
+
+def digest_title(digest):
+    return 'While You Were Focused' if digest['kind'] == 'focus' else 'While Quiet'
+
+
+def digest_subtitle(digest):
+    names = [f"{g['name']} ({g['count']})" for g in digest['groups']]
+    if len(names) > 3:
+        names = [*names[:2], f'{len(names) - 2} more apps']
+    noun = 'notification' if digest['total'] == 1 else 'notifications'
+    return f"{digest['total']} {noun} · {', '.join(names)}"
+
+
+def assistant_socket(runtime):
+    override = os.getenv('LUMEN_ASSISTANT_SOCKET')
+    return Path(override) if override else runtime/'lumen-assistant.sock'
+
+
+def stage_prompt(path, prompt):
+    """Leave an unsent draft in Assistant. `stage_attachment` is the broker request that never sends."""
+    request = dict(op='stage_attachment', new_thread=True, auto_send=False, prompt=prompt)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(2)
+        peer.connect(str(path))
+        peer.sendall((json.dumps(request) + '\n').encode())
+        peer.shutdown(socket.SHUT_WR)
+        try:  # The broker writes its state first. Closing early would drop the request.
+            while peer.recv(65536):
+                pass
+        except TimeoutError:
+            pass
+
+
 def _activities_controller(desktop):
     act = getattr(desktop, 'activities', None)
     return act if getattr(act, '_is_activities_controller', False) is True else None
@@ -269,6 +314,38 @@ class Notifications(Store):
         return ((self.runtime/'sharing').exists() or (self.runtime/'presenting').exists()
                 or bool(getattr(self, 'sharing_privacy', False))
                 or self.desktop.capture.state != 'idle')
+
+    def visible_digest(self):
+        """The digest names senders and subjects, so it follows the same rules as the list."""
+        if self.private() or (self.runtime/'locked').exists():
+            return None
+        return self.quiet_digest
+
+    def assistant_available(self):
+        return getattr(self.desktop, 'assistant', None) is not None or assistant_socket(self.runtime).exists()
+
+    def summarize_digest(self):
+        """Open the digest as an unsent Assistant draft. Only the person can send it."""
+        prompt = self.quiet_digest_assistant_prompt() if self.visible_digest() else ''
+        self.hide()
+        if not prompt:
+            return
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is not None:
+            if assistant.show(prompt=prompt, auto_send=False, new_thread=True) is False:
+                self._assistant_unavailable()
+            return
+
+        def deliver():
+            try:
+                stage_prompt(assistant_socket(self.runtime), prompt)
+            except OSError:
+                GLib.idle_add(self._assistant_unavailable)
+        threading.Thread(target=deliver, daemon=True).start()
+
+    def _assistant_unavailable(self):
+        self.desktop.settings.error('Could not open Assistant. Try again.')
+        return False
 
     def on_sharing_privacy_changed(self, active):
         if active and self.cue:
@@ -1019,6 +1096,57 @@ def _tnum_label(text, style=''):
     return item
 
 
+class DigestCard:
+    """What a quiet period held back, assembled on this computer from the list itself."""
+    def __init__(self, history, digest):
+        self.history, self.store = history, history.store
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.box.get_style_context().add_class('digest-card')
+        self.box.get_accessible().set_role(Atk.Role.PANEL)
+        heading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.title, self.subtitle = label('', 'digest-title'), label('', 'digest-muted')
+        heading.add(self.title)
+        heading.add(self.subtitle)
+        self.box.add(heading)
+        self.highlights = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.box.add(self.highlights)
+        actions = Gtk.Box(spacing=GAP)
+        self.summarize = None
+        if self.store.assistant_available():
+            self.summarize = button('Summarize in Assistant…', self.store.summarize_digest)
+            self.summarize.get_accessible().set_description('Opens a draft. Nothing is sent until you press Send.')
+            actions.pack_start(self.summarize, True, True, 0)
+        self.dismiss = button('Dismiss', self.store.dismiss_quiet_digest)
+        self.dismiss.get_accessible().set_name('Dismiss digest')
+        self.dismiss.get_accessible().set_description('The notifications stay in the list')
+        actions.pack_start(self.dismiss, self.summarize is None, True, 0)
+        self.box.add(actions)
+        self.first = self.summarize or self.dismiss
+        self.shown = None
+        self.update(digest)
+
+    def update(self, digest):
+        if digest == self.shown:
+            return
+        self.shown = digest
+        title, subtitle = digest_title(digest), digest_subtitle(digest)
+        self.title.set_text(title)
+        self.subtitle.set_text(subtitle)
+        self.subtitle.set_tooltip_text(', '.join(f"{g['name']} ({g['count']})" for g in digest['groups']))
+        self.box.get_accessible().set_name(f'{title}, {subtitle}')
+        for child in self.highlights.get_children():
+            child.destroy()
+        for item in digest['highlights']:
+            row = Gtk.Box(spacing=6)
+            name = tag(item['name'], 'digest-app')
+            name.set_ellipsize(Pango.EllipsizeMode.END)
+            name.set_max_width_chars(14)
+            row.pack_start(name, False, False, 0)
+            row.pack_start(label(item['summary'] or 'New notification', 'digest-line'), True, True, 0)
+            self.highlights.add(row)
+        self.highlights.show_all()
+
+
 class ActivityRow:
     """In-place updatable live operation card inside the Super+N Activities section."""
     def __init__(self, history, item):
@@ -1190,6 +1318,7 @@ class History:
         self.activities_chevron = None
         self.activities_revealer = None
         self.activities_items_box = None
+        self.digest_card = None
         self.sections = {}
         self.section_counts = {}
         self._open_timer = 0
@@ -1413,6 +1542,7 @@ class History:
         def hx(c):
             return '#' + appearance.rgb_to_hex(c).lower()
 
+        digest = {key: hx(value) for key, value in digest_colors(palette).items()}
         count_bg, count_fg, count_bd = hx(count_bg_rgb), hx(count_fg_rgb), hx(count_bd_rgb)
         unseen_bg, unseen_fg, unseen_bd = hx(unseen_bg_rgb), hx(unseen_fg_rgb), hx(unseen_bd_rgb)
         plate_bg = hx(plate_bg_rgb)
@@ -1473,6 +1603,15 @@ class History:
           #history .notice .detail.last-child {{ border-bottom-left-radius: 12px;
             border-bottom-right-radius: 12px; }}
           #history .notice .detail.only-child {{ border-radius: 12px; }}
+
+          /* Digest of the last quiet period */
+          #history .digest-card {{ background: {digest['ground']}; border: 1px solid {digest['border']};
+            border-radius: 16px; padding: 12px; }}
+          #history label.digest-title {{ font-size: 15px; font-weight: 600; color: {digest['ink']}; }}
+          #history label.digest-muted {{ font-size: 13px; color: {digest['muted']}; }}
+          #history label.digest-app {{ font-size: 13px; font-weight: 600; color: {digest['ink']}; }}
+          #history label.digest-line {{ font-size: 13px; color: {digest['ink']}; }}
+          #history .digest-card button label {{ font-size: 13px; font-weight: 600; color: {p['fg_primary']}; }}
 
           /* Buttons & inputs: tactile M3E squircle morph (12px -> 7px on press), strict disabled guard */
           #history button, #history entry {{ background: {p['btn_bg']}; color: {p['fg_primary']};
@@ -1577,6 +1716,7 @@ class History:
         try:
             self.store.set_preference('dnd', switch.get_active())
             self.error.hide()
+            self.sync_digest(admit=True)
         except OSError:
             switch.set_active(self.store.dnd)
             self.error.set_text('Could not save Do Not Disturb. Check the settings folder and try again.')
@@ -1590,6 +1730,27 @@ class History:
         else:
             self.populate()
         self.focus_first()
+
+    def sync_digest(self, admit=False):
+        """Keep the card current. Only a new snapshot or the person's own switch may add one."""
+        if not hasattr(self, 'items') or self._closing or self.window is None:
+            return
+        filtering = self.search.get_text().split() or self.sources.get_active_id()
+        digest = None if filtering else self.store.visible_digest()
+        if self.digest_card and digest:
+            self.digest_card.update(digest)
+        elif self.digest_card:
+            focus = self.window.get_focus()
+            held_focus = focus and focus.is_ancestor(self.digest_card.box)
+            self.digest_card.box.destroy()
+            self.digest_card = None
+            if held_focus:
+                self.focus_first()
+        elif digest and admit:
+            self.digest_card = DigestCard(self, digest)
+            self.list.pack_start(self.digest_card.box, False, False, 0)
+            self.list.reorder_child(self.digest_card.box, 0)
+            self.digest_card.box.show_all()
 
     def _ensure_activities_section(self, container):
         self.activities_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1727,6 +1888,7 @@ class History:
     def populate(self, *_, open_states=None, settled_bundles=None):
         for child in self.list.get_children():
             child.destroy()
+        self.digest_card = None
         self.rows.clear()
         self.sections = {}
         self.section_counts = {}
@@ -1798,12 +1960,14 @@ class History:
             self.empty.add(reset)
         self.list.add(self.empty)
         self.list.show_all()
+        self.sync_digest(admit=True)
         self.sync_activities(rebuild=True)
         self.sync()
 
     def sync(self):
         if not hasattr(self, 'items') or self._closing or self.window is None:
             return
+        self.sync_digest()
         size = sum(self.included(e, section) for e, section in self.items)
         pending = size < len(self.store.entries)
         self.refresh.set_sensitive(pending)
@@ -1939,7 +2103,7 @@ class History:
             self.set_activities_open(key == Gdk.KEY_Right)
             return True
         if key in (Gdk.KEY_Up, Gdk.KEY_Down):
-            nav = []
+            nav = [self.digest_card.first] if self.digest_card else []
             for r in rows:
                 if r.section == 'Needs attention':
                     nav.append(r.header)
@@ -1950,6 +2114,8 @@ class History:
             for r in rows:
                 if r.section != 'Needs attention':
                     nav.append(r.header)
+            if self.digest_card and focus is self.digest_card.dismiss:
+                focus = self.digest_card.first
             if nav and (focus in nav or focus == self.search or any(focus and focus.is_ancestor(ar.wrap) for ar in self.activity_rows)):
                 step = 1 if key == Gdk.KEY_Down else -1
                 if focus in nav:

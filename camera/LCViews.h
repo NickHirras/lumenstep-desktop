@@ -65,6 +65,13 @@ typedef enum {
     NSUInteger scanDone, scanTotal;
     NSString *scanningLabel;
     LMActivity *activity;
+    NSTextView *photoText;
+    NSMutableDictionary *photoTexts;
+    NSMutableArray *textTasks;
+    NSTask *textTask;
+    NSFileHandle *textOutput;
+    LCPhotoItem *textItem;
+    NSString *pendingPhotoPath;
     LCImportResult *result;
     NSArray *batch;
     NSString *batchDestination;
@@ -93,6 +100,12 @@ typedef enum {
 - (void)addFolderSourcePath:(NSString *)path select:(BOOL)selectNow;
 - (void)beginAsyncScanForSource:(LCPhotoSource *)source;
 - (void)showActivity:(id)sender;
+- (void)extractText:(id)sender;
+- (void)askAssistant:(id)sender;
+- (void)cancelTextJob;
+- (LCPhotoText *)focusedText;
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)args;
 - (NSArray *)visibleItems;
 - (LCPhotoItem *)focusedItem;
 - (LCViewMode)viewMode;

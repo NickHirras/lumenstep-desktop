@@ -97,6 +97,11 @@
     [self addItemTo:viewMenu title:@"Toggle Photo Inspector" action:@selector(toggleInspector:) target:controller
       keyEquivalent:@"3" modifierMask:NSCommandKeyMask];
     [viewMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:viewMenu title:@"Extract Text & Codes" action:@selector(extractText:) target:controller
+      keyEquivalent:@"T" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    [self addItemTo:viewMenu title:@"Ask Assistant…" action:@selector(askAssistant:) target:controller
+      keyEquivalent:@"A" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:viewMenu title:@"Previous Photo" action:@selector(previousPhoto:) target:controller
       keyEquivalent:@"[" modifierMask:NSCommandKeyMask];
     [self addItemTo:viewMenu title:@"Next Photo" action:@selector(nextPhoto:) target:controller

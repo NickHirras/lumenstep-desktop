@@ -56,8 +56,13 @@ sleep 1.4
 exec 3> >(python3 /desktop/pointer.py)
 Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
 sleep .3
-DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
-reader=$!
+reader=
+if command -v orca >/dev/null; then
+    DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+    reader=$!
+else
+    echo "Orca is not installed. Skipping screen reader focus checks." | tee "$OUT/orca.log"
+fi
 bash /work/camera/start >"$OUT/camera-main.log" 2>&1 &
 app_pid=$!
 
@@ -164,11 +169,13 @@ for scale in 1.25 1.5 2 1; do
     sleep .5
     grim "$OUT/camera-scale-$scale.png"
 done
-kill -0 "$reader"
-grep -i 'Changing locus of focus' /tmp/orca-debug >"$OUT/focus.log"
-grep -q "to .icon: .IMG_0415.JPG" "$OUT/focus.log"
-grep -q "to .list item: .IMG_0417.JPG" "$OUT/focus.log"
-grep -q "to .button: .Enable Webcam" "$OUT/focus.log"
+if [[ -n $reader ]]; then
+    kill -0 "$reader"
+    grep -i 'Changing locus of focus' /tmp/orca-debug >"$OUT/focus.log"
+    grep -q "to .icon: .IMG_0415.JPG" "$OUT/focus.log"
+    grep -q "to .list item: .IMG_0417.JPG" "$OUT/focus.log"
+    grep -q "to .button: .Enable Webcam" "$OUT/focus.log"
+fi
 # Simulate a source file going offline after selection, restore it and retry.
 wtype -k End -s 200 -M shift -k Up -m shift
 sleep .3
@@ -193,6 +200,7 @@ wtype -M ctrl -k w -m ctrl
 wait "$app_pid"
 LUMEN_REDUCED_MOTION=YES timeout 12 "$OUT/camera-workflows" -GSBackend libgnustep-wayland \
     -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES >"$OUT/workflow.log" 2>&1
+grep -q "Assistant requests passed" "$OUT/workflow.log"
 grep -q "idle exit passed" "$OUT/workflow.log"
 
 if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/camera-main.log"; then

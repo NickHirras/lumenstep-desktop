@@ -201,6 +201,30 @@ int main(int argc, const char *argv[]) {
     EXPECT([cams count] == 0 && [gpStatus length] > 0,
            "libgphoto2 no-hardware guard returned 0 cameras cleanly (%s)", [gpStatus UTF8String]);
 
+    // Recognized text from the helper, and private Editor drafts
+    LCPhotoText *read = [LCPhotoText textFromHelperOutput:[
+        @"{\"ok\":true,\"text\":\" Agenda\\nRoom 4 \",\"truncated\":true,\"codes\":[{\"type\":\"QR-Code\",\"data\":\"https://example.org\"},7,{\"type\":1}]}"
+        dataUsingEncoding:NSUTF8StringEncoding]];
+    EXPECT(![read error] && [[read text] isEqual:@"Agenda\nRoom 4"] && [[read codes] count]==1 && [read isTruncated] && ![read isStaged] &&
+        [[read plainText] isEqual:@"Agenda\nRoom 4\n\nQR-Code: https://example.org"],"Helper output becomes text and well-formed codes");
+    for (NSString *broken in [@"|[]|{\"text\":\"x\"}|Traceback" componentsSeparatedByString:@"|"])
+        EXPECT([[[LCPhotoText textFromHelperOutput:[broken dataUsingEncoding:NSUTF8StringEncoding]] error] length],
+            "Broken helper output is an error: '%s'",[broken UTF8String]);
+    EXPECT([[[LCPhotoText textFromHelperOutput:[@"{\"ok\":false,\"error\":\"No photo\"}" dataUsingEncoding:NSUTF8StringEncoding]]
+        error] isEqual:@"No photo"],"Helper errors keep their reason");
+    NSString *state = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+    setenv("XDG_STATE_HOME",[state fileSystemRepresentation],1);
+    NSString *why = nil, *draftA = [read writeDraftForPhotoNamed:@"IMG_1.JPG" error:&why];
+    NSString *draftB = [read writeDraftForPhotoNamed:@"IMG_1.JPG" error:&why];
+    struct stat draftInfo, folderInfo;
+    EXPECT(draftA && draftB && ![draftA isEqual:draftB] && !stat([draftA fileSystemRepresentation],&draftInfo) &&
+        !stat([[draftA stringByDeletingLastPathComponent] fileSystemRepresentation],&folderInfo) &&
+        (draftInfo.st_mode & 0777)==0600 && (folderInfo.st_mode & 0777)==0700 && [[draftA lastPathComponent] hasPrefix:@"photo-ocr-"],
+        "Drafts are private and never overwrite each other");
+    EXPECT([[NSString stringWithContentsOfFile:draftA encoding:NSUTF8StringEncoding error:NULL]
+        isEqual:@"# Text from IMG_1.JPG\n\nAgenda\nRoom 4\n\n- QR-Code: https://example.org\n"],"Draft holds the text and codes");
+    [fm removeItemAtPath:state error:NULL];
+
     // 6. Webcam is strictly OFF by default and refuses hardware access in no-hardware sandbox
     LCWebcamController *wc = [[[LCWebcamController alloc] init] autorelease];
     EXPECT(![wc isActive], "Webcam starts strictly OFF by default");

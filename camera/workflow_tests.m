@@ -5,6 +5,7 @@
 #import "LCViews.h"
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 @interface PausedDevice : LCDigitalCamera {
 @public BOOL slowList;
@@ -32,9 +33,11 @@
 - (void)toggleInspector:(id)sender;
 - (void)filterNewPhotos:(id)sender;
 - (void)filterAllPhotos:(id)sender;
+- (void)protectSources;
 @end
 
 @interface Workflow : LCCameraController
+- (void)checkPhotoText;
 @end
 @implementation Workflow
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -57,6 +60,8 @@
     while ([self isScanningSource] && [scanLimit timeIntervalSinceNow] > 0)
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
     assert(![self isScanningSource] && [progress isHidden] && [[self visibleItems] count] == 1);
+
+    [self checkPhotoText];
 
     // 2. Reduce Motion (or live NSUserDefaults toggle) settles inspector, loupe,
     //    and filter pill mark in 0 ms with zero overshoot.
@@ -105,6 +110,118 @@
     [self startBatch:input];
     assert([[[LMLifetime shared] activities] count]==1);
     [self performSelector:@selector(closeSource) withObject:nil afterDelay:.5];
+}
+// Text recognition, Assistant context and one-photo requests, with a private helper and photos.
+static void drain(NSTimeInterval limit, BOOL (*busy)(LCCameraController *), LCCameraController *app) {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:limit];
+    while (busy(app) && [end timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(!busy(app));
+}
+static BOOL scanningNow(LCCameraController *app) { return [app isScanningSource]; }
+static BOOL readingNow(LCCameraController *app) { return ((Workflow *)app)->textTask!=nil; }
+static BOOL childrenLeft(LCCameraController *app) { return [((Workflow *)app)->textTasks count]>0; }
+- (NSDictionary *)perform:(NSString *)operation key:(NSString *)key value:(NSString *)value {
+    return [self lumenMCPPerform:operation arguments:key ? [NSDictionary dictionaryWithObject:value forKey:key] : nil];
+}
+- (void)checkPhotoText {
+    NSFileManager *files = [NSFileManager defaultManager];
+    LCPhotoSource *before = [[activeSource retain] autorelease];
+    NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+    [files createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSBitmapImageRep *pixels = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:8 pixelsHigh:8
+        bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+        bytesPerRow:0 bitsPerPixel:0] autorelease];
+    NSString *first = [root stringByAppendingPathComponent:@"board.png"], *second = [root stringByAppendingPathComponent:@"menu.png"];
+    memset([pixels bitmapData],255,[pixels bytesPerRow]*8);
+    [[pixels representationUsingType:NSPNGFileType properties:nil] writeToFile:first atomically:YES];
+    memset([pixels bitmapData],90,[pixels bytesPerRow]*8);
+    [[pixels representationUsingType:NSPNGFileType properties:nil] writeToFile:second atomically:YES];
+    NSString *helper = [root stringByAppendingPathComponent:@"helper.py"];
+    [@"import json,sys,time\nif 'menu' in sys.argv[2]: time.sleep(30)\n"
+     "print(json.dumps(dict(ok=True,text='Agenda',codes=[],staged='assistant' in sys.argv[1])))\n"
+        writeToFile:helper atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    setenv("LUMEN_CAMERA_MCP_HELPER",[helper fileSystemRepresentation],1);
+
+    // Opening a file scans its folder, then shows it.
+    NSDictionary *reply = [self perform:@"open_photo" key:@"path" value:first];
+    assert([[reply objectForKey:@"ok"] boolValue] && [[reply objectForKey:@"opening"] boolValue]);
+    assert(![[[self perform:@"open_photo" key:@"name" value:@"menu"] objectForKey:@"ok"] boolValue]);
+    drain(3,scanningNow,self);
+    assert(viewMode==LCModeLoupe && [[[self focusedItem] sourcePath] isEqual:first]);
+    NSDictionary *context = [self lumenMCPContext], *photo = [context objectForKey:@"focused_photo"];
+    assert([[context objectForKey:@"view_mode"] isEqual:@"loupe"] && [[context objectForKey:@"photo_count"] intValue]==2 &&
+        [[context objectForKey:@"selected_count"] intValue]==1);
+    assert([[photo objectForKey:@"path"] isEqual:first] && [[photo objectForKey:@"width"] intValue]==8 && ![photo objectForKey:@"extracted_text"]);
+
+    // Recognition stays off the main thread, then reaches the Inspector and context.
+    [self extractText:nil];
+    assert(textTask && ![self focusedText]);
+    drain(5,readingNow,self);
+    assert([[[self focusedText] text] isEqual:@"Agenda"] && [[photoText string] isEqual:@"Agenda"] && ![photoText isHidden]);
+    assert([self isInspectorVisible] && [[status stringValue] isEqual:@"Found text in board.png"]);
+    assert([[[[self lumenMCPContext] objectForKey:@"focused_photo"] objectForKey:@"extracted_text"] isEqual:@"Agenda"]);
+    [self askAssistant:nil];
+    drain(5,readingNow,self);
+    assert([[status stringValue] rangeOfString:@"Nothing was sent"].length);
+
+    // Text belongs to its own photo. A second request cancels a slow read.
+    assert([[[self perform:@"open_photo" key:@"query" value:@"MENU png"] objectForKey:@"name"] isEqual:@"menu.png"]);
+    assert(![self focusedText] && [photoText isHidden]);
+    [self extractText:nil];
+    assert(textTask && [textTasks count]);
+    [self extractText:nil];
+    assert(!textTask && [[status stringValue] rangeOfString:@"canceled"].length);
+    drain(3,childrenLeft,self);
+
+    // Requests are checked, and nothing reaches the webcam.
+    assert([[[self perform:@"open_photo" key:@"name" value:@"nowhere"] objectForKey:@"not_found"] boolValue]);
+    NSString *alias = [root stringByAppendingPathComponent:@"alias.png"];
+    [files createSymbolicLinkAtPath:alias withDestinationPath:first error:NULL];
+    for (NSString *path in [NSArray arrayWithObjects:alias,helper,root,@"relative.png",nil])
+        assert(![[[self perform:@"open_photo" key:@"path" value:path] objectForKey:@"ok"] boolValue]);
+    assert([[[self perform:@"set_view_mode" key:@"mode" value:@"grid"] objectForKey:@"view_mode"] isEqual:@"grid"]);
+    NSString *refused = @"Webcam hardware cannot be controlled via MCP.";
+    for (NSArray *request in [NSArray arrayWithObjects:
+            [NSArray arrayWithObjects:@"set_view_mode",@"mode",@"webcam",nil],
+            [NSArray arrayWithObjects:@"set_view_mode",@"mode",@" WebCam ",nil],
+            [NSArray arrayWithObjects:@"enable_webcam",@"mode",@"grid",nil],
+            [NSArray arrayWithObjects:@"capture_still",@"mode",@"grid",nil],
+            [NSArray arrayWithObjects:@"open_photo",@"path",@"/dev/video0",nil],
+            [NSArray arrayWithObjects:@"open_photo",@"webcam",@"on",nil],nil]) {
+        reply = [self perform:[request objectAtIndex:0] key:[request objectAtIndex:1] value:[request objectAtIndex:2]];
+        assert([[reply objectForKey:@"error"] isEqual:refused] && ![[reply objectForKey:@"ok"] boolValue]);
+        assert(viewMode==LCModeGrid && ![webcam isActive]);
+    }
+    [self selectWebcamView:nil];
+    context = [self lumenMCPContext];
+    assert([[context objectForKey:@"view_mode"] isEqual:@"webcam"] && ![context objectForKey:@"focused_photo"]);
+    [self extractText:nil];
+    assert(!textTask);
+
+    // The lock covers both directions.
+    NSString *run = [root stringByAppendingPathComponent:@"run"], *lock = [run stringByAppendingPathComponent:@"locked"];
+    const char *old = getenv("LUMEN_RUN");
+    NSString *previous = old ? [NSString stringWithUTF8String:old] : nil;
+    [files createDirectoryAtPath:run withIntermediateDirectories:YES attributes:nil error:NULL];
+    [files createFileAtPath:lock contents:[NSData data] attributes:nil];
+    setenv("LUMEN_RUN",[run fileSystemRepresentation],1);
+    assert([[[self lumenMCPContext] objectForKey:@"error"] isEqual:@"Session is locked."] && ![[self lumenMCPContext] objectForKey:@"view_mode"]);
+    assert([[[self perform:@"set_view_mode" key:@"mode" value:@"grid"] objectForKey:@"error"] isEqual:@"Session is locked."]);
+    if (previous) setenv("LUMEN_RUN",[previous UTF8String],1); else unsetenv("LUMEN_RUN");
+
+    // Viewing a folder that holds the import destination keeps imports from other sources working.
+    [importEngine setDestinationDirectory:[root stringByAppendingPathComponent:@"Imports"]];
+    [self protectSources];
+    assert([importEngine canWriteTo:[importEngine destinationDirectory]]);
+    [importEngine setDestinationDirectory:NSTemporaryDirectory()];
+    [self protectSources];
+    assert(![importEngine canWriteTo:first]);
+
+    unsetenv("LUMEN_CAMERA_MCP_HELPER");
+    [self selectSource:before];
+    [files removeItemAtPath:root error:NULL];
+    NSLog(@"Camera photo text and Assistant requests passed");
 }
 - (void)closeSource {
     assert(worker && ![progress isHidden]);

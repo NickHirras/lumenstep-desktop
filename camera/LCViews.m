@@ -11,7 +11,10 @@
 #import "../kit/LumenImageCollection.inc"
 #import "../kit/LumenIcons.h"
 #import "../kit/LumenLayout.h"
+#import "../kit/LumenClipboard.h"
 #import <GNUstepGUI/GSTheme.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static inline BOOL LCRTL(NSView *v) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"] || LMViewIsRTL(v);
@@ -506,6 +509,26 @@ static void place(NSView *v, NSRect r) {
     if (!NSIsEmptyRect(r) && !NSEqualRects([v frame], r)) [v setFrame:r];
 }
 
+@interface LCPhotoTextView : NSTextView
+@end
+@implementation LCPhotoTextView
+- (NSString *)accessibilityLabel { return @"Extracted text"; }
+@end
+
+static const CGFloat LCInspectorTextTop = 652;
+
+@interface LCCameraController ()
+- (LCPhotoSource *)folderSourceForPath:(NSString *)path;
+- (void)openStartupPhoto:(NSString *)request;
+- (void)protectSources;
+- (BOOL)canReadText;
+- (BOOL)showPhotoAtPath:(NSString *)path name:(NSString *)name query:(NSString *)query;
+- (CGFloat)photoTextBottomAtWidth:(CGFloat)w;
+- (void)layoutPhotoTextAtWidth:(CGFloat)w palette:(LMPalette)p;
+- (LMBarButton *)readButton:(SEL)action in:(NSView *)parent rect:(NSRect)rect title:(NSString *)title;
+- (void)toggleInspector:(id)sender;
+@end
+
 @implementation LCCameraController
 
 - (id)init {
@@ -513,6 +536,8 @@ static void place(NSView *v, NSRect r) {
     if (!self) return nil;
     folderSources = [[NSMutableArray alloc] init];
     gphotoSources = [[NSMutableArray alloc] init];
+    photoTexts = [NSMutableDictionary new];
+    textTasks = [NSMutableArray new];
     inspectorVisible = YES;
     inspectorProgress = 1.0;
     loupeProgress = 0.0;
@@ -556,12 +581,13 @@ static void place(NSView *v, NSRect r) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [buttons release]; [visits release]; [stops release]; [visibleButtons release]; [labels release];
     [visible release]; [batch release]; [batchDestination release]; [result release];
+    [photoTexts release]; [textTasks release]; [pendingPhotoPath release];
     [activityWindow release];
     [window release];
     [super dealloc];
 }
 
-- (void)shutdown { [webcam deactivate]; }
+- (void)shutdown { [webcam deactivate]; [self cancelTextJob]; }
 
 - (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)p {
     if (change == inspectorTransition) {
@@ -616,6 +642,12 @@ static void place(NSView *v, NSRect r) {
     inspPanel->isInspectorPane = YES;
     inspector = inspPanel;
     infoScroll = pane(inspectorReveal, inspector);
+    photoText = [[[LCPhotoTextView alloc] initWithFrame:NSMakeRect(0,0,200,20)] autorelease];
+    [photoText setEditable:NO]; [photoText setRichText:NO]; [photoText setDrawsBackground:NO];
+    [photoText setFont:LMFont(14,NO)]; [photoText setTextContainerInset:NSZeroSize];
+    [[photoText textContainer] setLineFragmentPadding:0];
+    [photoText setHidden:YES];
+    [inspector addSubview:photoText];
 
     loupe = [[[LCLoupe alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:loupe];
@@ -672,6 +704,7 @@ static void place(NSView *v, NSRect r) {
     [NSApp activateIgnoringOtherApps:YES];
     NSLog(@"LumenCamera: ready sources=%lu photos=%lu webcamActive=%d",
         (unsigned long)([folderSources count]+[gphotoSources count]),(unsigned long)[visible count],[webcam isActive]);
+    [self openStartupPhoto:[[NSUserDefaults standardUserDefaults] stringForKey:@"SelectPhoto"]];
 }
 
 - (void)windowWillStartLiveResize:(NSNotification *)n {
@@ -847,10 +880,15 @@ static void place(NSView *v, NSRect r) {
 
     LMPalette p = LMPaletteCurrent();
     LCPhotoItem *it = [self focusedItem];
-    CGFloat h = MAX(NSHeight(visRect),640);
-    [infoScroll setHasVerticalScroller:h>NSHeight(visRect)];
-    CGFloat w = [infoScroll contentSize].width;
-    [inspector setFrameSize:NSMakeSize(w,h)];
+    // Text can bring in the scroller, which narrows the column it wraps in.
+    [infoScroll setHasVerticalScroller:LCInspectorTextTop>NSHeight(visRect)];
+    CGFloat w = [infoScroll contentSize].width, h = [self photoTextBottomAtWidth:w];
+    if (h>NSHeight(visRect) && ![infoScroll hasVerticalScroller]) {
+        [infoScroll setHasVerticalScroller:YES];
+        w = [infoScroll contentSize].width;
+        h = [self photoTextBottomAtWidth:w];
+    }
+    [inspector setFrameSize:NSMakeSize(w,MAX(h,NSHeight(visRect)))];
     [self text:[it filename] key:@"photo" in:inspector rect:NSMakeRect(16,14,w-32,26) size:18 bold:YES color:p.ink];
     [self text:[it caption] ?: [it relativeFolder] key:@"caption" in:inspector rect:NSMakeRect(16,44,w-32,40) size:14 bold:NO color:p.mutedStrong];
     NSTextFieldCell *caption = [[labels objectForKey:@"caption"] cell];
@@ -886,6 +924,11 @@ static void place(NSView *v, NSRect r) {
               in:inspector rect:NSMakeRect(16,524,w-32,32)
             icon:alreadyImported ? LMIconCheck : LMIconDown
         outlined:YES marked:alreadyImported enabled:canImportOne];
+    [self readButton:@selector(extractText:) in:inspector rect:NSMakeRect(16,564,w-32,LMSizeControl)
+        title:@"Extract Text & Codes"];
+    [self button:@"Ask Assistant…" label:@"Ask Assistant…" action:@selector(askAssistant:) in:inspector
+        rect:NSMakeRect(16,604,w-32,LMSizeControl) icon:-1 outlined:YES marked:NO enabled:[self canReadText]];
+    [self layoutPhotoTextAtWidth:w palette:p];
 }
 
 - (void)layoutViews {
@@ -1074,6 +1117,9 @@ static void place(NSView *v, NSRect r) {
                         rect:NSMakeRect(x+lead+116,cy,32,32) icon:-1 outlined:YES marked:NO enabled:YES];
                 [self button:@"Fit" label:@"Fit" action:@selector(fit:) in:surface
                         rect:NSMakeRect(x+lead+156,cy,56,32) icon:-1 outlined:YES marked:NO enabled:YES];
+                if (right-80-(x+lead+220) >= 128)
+                    [self readButton:@selector(extractTextFromLoupe:) in:surface
+                        rect:NSMakeRect(x+lead+220,cy,128,LMSizeControl) title:@"Extract Text"];
                 if (right - (x + lead + 220) >= 76) {
                     NSUInteger fIdx = [selection focusIndex];
                     [self button:@"Previous Photo" label:@"" action:@selector(previousPhoto:) in:surface
@@ -1262,25 +1308,34 @@ static void place(NSView *v, NSRect r) {
     }
 }
 
-- (void)addFolderSourcePath:(NSString *)path select:(BOOL)selectNow {
+// Nothing may be written to an opened card or folder. A folder that holds the
+// import destination, such as ~/Pictures, cannot be one of those. The engine
+// still refuses to import a folder's own photos back into it.
+- (void)protectSources {
+    NSString *destination = [[importEngine destinationDirectory] stringByResolvingSymlinksInPath];
+    NSMutableArray *roots = [NSMutableArray array];
+    for (NSString *root in [folderSources valueForKey:@"rootPath"])
+        if (![destination hasPrefix:[[root stringByResolvingSymlinksInPath] stringByAppendingString:@"/"]]) [roots addObject:root];
+    [importEngine setReadOnlyRoots:roots];
+}
+// Returns the listed folder or adds it. The caller loads its photos.
+- (LCPhotoSource *)folderSourceForPath:(NSString *)path {
     NSString *std = [path stringByStandardizingPath];
-    for (LCPhotoSource *existing in folderSources) {
-        if ([[existing rootPath] isEqualToString:std]) {
-            [existing reloadItems];
-            [importEngine annotateItemsWithImportStatus:[existing items]];
-            if (selectNow) [self selectSource:existing];
-            return;
-        }
-    }
+    for (LCPhotoSource *existing in folderSources)
+        if ([[existing rootPath] isEqualToString:std]) return existing;
     NSString *label = [[std lastPathComponent] isEqualToString:@"lumen-camera-card"]
         ? @"EOS_DIGITAL (SD)" : [std lastPathComponent];
     LCPhotoSource *src = [[[LCPhotoSource alloc] initFolderSourceNamed:label
                                                                   path:std
                                                                   kind:LCSourceKindFolder] autorelease];
+    [folderSources addObject:src];
+    [self protectSources];
+    return src;
+}
+- (void)addFolderSourcePath:(NSString *)path select:(BOOL)selectNow {
+    LCPhotoSource *src = [self folderSourceForPath:path];
     [src reloadItems];
     [importEngine annotateItemsWithImportStatus:[src items]];
-    [folderSources addObject:src];
-    [importEngine setReadOnlyRoots:[folderSources valueForKey:@"rootPath"]];
     if (selectNow || !activeSource) {
         [self selectSource:src];
     }
@@ -1314,19 +1369,7 @@ static void place(NSView *v, NSRect r) {
     [panel setCanChooseDirectories:YES];
     [panel setTitle:@"Open Removable Card or Photo Folder"];
     if ([panel runModal] == NSOKButton) {
-        NSString *std = [[panel filename] stringByStandardizingPath];
-        LCPhotoSource *target = nil;
-        for (LCPhotoSource *existing in folderSources) {
-            if ([[existing rootPath] isEqualToString:std]) { target = existing; break; }
-        }
-        if (!target) {
-            target = [[[LCPhotoSource alloc] initFolderSourceNamed:[std lastPathComponent]
-                                                              path:std
-                                                              kind:LCSourceKindFolder] autorelease];
-            [folderSources addObject:target];
-            [importEngine setReadOnlyRoots:[folderSources valueForKey:@"rootPath"]];
-        }
-        [self beginAsyncScanForSource:target];
+        [self beginAsyncScanForSource:[self folderSourceForPath:[panel filename]]];
     }
 }
 
@@ -1341,6 +1384,7 @@ static void place(NSView *v, NSRect r) {
         if (![importEngine canWriteTo:dest]) { [self setBanner:@"Choose a folder outside the source." isError:YES]; return; }
         BOOL library = activeSource==importedSource;
         [importEngine setDestinationDirectory:dest];
+        [self protectSources];
         [importedSource release];
         importedSource = [[LCPhotoSource alloc] initFolderSourceNamed:@"Imported Photos"
                                                                  path:dest
@@ -1494,6 +1538,8 @@ static void place(NSView *v, NSRect r) {
 }
 
 #import "LCImport.inc"
+#import "LCText.inc"
+#import "LCBridge.inc"
 
 - (BOOL)handleKey:(NSEvent *)event {
     if ([event type]!=NSKeyDown || [window attachedSheet]) return NO;
@@ -1543,7 +1589,19 @@ static void place(NSView *v, NSRect r) {
         case 'd': [self chooseDestinationPanel:self]; break;
         case 'r': [self rescanSources:self]; break;
         case 'l': [self selectImportedLibrary:self]; [self enterSource:nil]; break;
-        case 'a': [self selectAllVisible:self]; break;
+        case 'a':
+            if (shift) { if (![event isARepeat]) [self askAssistant:self]; }
+            else if ([window firstResponder]==photoText) [photoText selectAll:self];
+            else [self selectAllVisible:self];
+            break;
+        case 'c':
+            if ([window firstResponder]!=photoText) return NO;
+            LMCopyPlainText([[photoText string] substringWithRange:[photoText selectedRange]],photoText,NSZeroRect);
+            break;
+        case 't':
+            if (!shift) return NO;
+            if (![event isARepeat]) [self extractText:self];
+            break;
         case 'i': if (![event isARepeat]) [self importSelected:self]; break;
         case '1': [self setViewMode:LCModeGrid]; break;
         case '2': [self setViewMode:LCModeLoupe]; break;

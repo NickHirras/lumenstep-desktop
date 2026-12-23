@@ -868,3 +868,89 @@ done:
     return r;
 }
 @end
+
+// ============================================================================
+// LCPhotoText (recognized text and private drafts)
+// ============================================================================
+
+@implementation LCPhotoText
++ (LCPhotoText *)textFromHelperOutput:(NSData *)json {
+    LCPhotoText *found = [[LCPhotoText new] autorelease];
+    NSDictionary *reply = [json length] ? [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL] : nil;
+    if (![reply isKindOfClass:[NSDictionary class]]) reply = nil;
+    if (![[reply objectForKey:@"ok"] boolValue]) {
+        NSString *reason = [reply objectForKey:@"error"];
+        found->error = [[reason isKindOfClass:[NSString class]] && [reason length] ? reason :
+            @"Text recognition stopped unexpectedly" copy];
+        return found;
+    }
+    NSString *text = [reply objectForKey:@"text"];
+    if ([text isKindOfClass:[NSString class]])
+        found->text = [[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] copy];
+    NSMutableArray *codes = [NSMutableArray array];
+    id listed = [reply objectForKey:@"codes"];
+    if ([listed isKindOfClass:[NSArray class]]) for (NSDictionary *code in listed) {
+        if (![code isKindOfClass:[NSDictionary class]]) continue;
+        NSString *type = [code objectForKey:@"type"], *data = [code objectForKey:@"data"];
+        if ([type isKindOfClass:[NSString class]] && [data isKindOfClass:[NSString class]] && [data length])
+            [codes addObject:[NSDictionary dictionaryWithObjectsAndKeys:type,@"type",data,@"data",nil]];
+    }
+    found->codes = [codes copy];
+    found->truncated = [[reply objectForKey:@"truncated"] boolValue];
+    found->staged = [[reply objectForKey:@"staged"] boolValue];
+    return found;
+}
+- (void)dealloc { [text release]; [error release]; [codes release]; [super dealloc]; }
+- (NSString *)text { return text ?: @""; }
+- (NSArray *)codes { return codes ?: [NSArray array]; }
+- (NSString *)error { return error; }
+- (BOOL)isTruncated { return truncated; }
+- (BOOL)isStaged { return staged; }
+- (NSString *)joinedWithCodePrefix:(NSString *)prefix {
+    NSMutableArray *parts = [NSMutableArray array], *lines = [NSMutableArray array];
+    if ([text length]) [parts addObject:text];
+    for (NSDictionary *code in codes)
+        [lines addObject:[NSString stringWithFormat:@"%@%@: %@",prefix,[code objectForKey:@"type"],[code objectForKey:@"data"]]];
+    if ([lines count]) [parts addObject:[lines componentsJoinedByString:@"\n"]];
+    return [parts componentsJoinedByString:@"\n\n"];
+}
+- (NSString *)plainText { return [self joinedWithCodePrefix:@""]; }
+- (NSString *)writeDraftForPhotoNamed:(NSString *)name error:(NSString **)reason {
+    *reason = @"Could not save the draft. Check free space in your home folder.";
+    const char *configured = getenv("XDG_STATE_HOME");
+    NSString *state = configured && configured[0]=='/' ? [NSString stringWithUTF8String:configured] :
+        [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
+    NSString *folder = [state stringByAppendingPathComponent:@"lumenstep/drafts"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES
+        attributes:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions] error:NULL];
+    int dir = open([folder fileSystemRepresentation],O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (dir < 0) return nil;
+    fchmod(dir,0700);
+
+    NSDateFormatter *stamp = [[NSDateFormatter new] autorelease];
+    [stamp setDateFormat:@"yyyyMMdd-HHmmss"];
+    NSString *base = [@"photo-ocr-" stringByAppendingString:[stamp stringFromDate:[NSDate date]]], *file = nil;
+    int fd = -1;
+    for (int copy=1; copy<100; copy++) {
+        file = [base stringByAppendingString:copy>1 ? [NSString stringWithFormat:@"-%d.md",copy] : @".md"];
+        fd = openat(dir,[file fileSystemRepresentation],O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    if (fd < 0) { close(dir); return nil; }
+    NSData *body = [[NSString stringWithFormat:@"# Text from %@\n\n%@\n",name,[self joinedWithCodePrefix:@"- "]]
+        dataUsingEncoding:NSUTF8StringEncoding];
+    const char *bytes = [body bytes];
+    size_t left = [body length];
+    while (left) {
+        ssize_t wrote = write(fd,bytes,left);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) break;
+        bytes += wrote; left -= wrote;
+    }
+    BOOL saved = !fsync(fd) && !left;
+    if (close(fd)) saved = NO;
+    if (!saved) unlinkat(dir,[file fileSystemRepresentation],0);
+    close(dir);
+    return saved ? [folder stringByAppendingPathComponent:file] : nil;
+}
+@end

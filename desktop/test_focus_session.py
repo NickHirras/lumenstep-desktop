@@ -378,6 +378,50 @@ class FocusSessionTests(unittest.TestCase):
         finally:
             broker.shutdown()
 
+    def _arrive(self, count: int, source: str = 'sample') -> None:
+        self.store.names[source] = source.title()
+        for index in range(count):
+            self.store.notify(':1.1', 'Sample', 0, '', f'Update {index}', 'Body', [],
+                              {'desktop-entry': source}, -1)
+
+    def test_completion_reports_what_focus_held_back(self):
+        ctrl = self._make_controller()
+        ctrl.start(duration_minutes=25, title='Deep Work', quiet=True)
+        self.assertEqual(self.store.quiet_reason, 'focus')
+        self._arrive(3)
+        self.clock.advance(25 * 60 + 1)
+        ctrl.tick()
+        digest = self.store.quiet_digest
+        self.assertEqual((digest['kind'], digest['focus_title'], digest['total']), ('focus', 'Deep Work', 3))
+        notice = next(e for e in self.store.entries.values() if e.notice_key)
+        self.assertEqual(notice.body, 'Deep Work (25m) finished. 3 notifications arrived while you were focused.')
+
+        # A later session that missed nothing must not repeat the earlier count.
+        ctrl.start(duration_minutes=25, quiet=True)
+        self._arrive(1)
+        self.clock.advance(25 * 60 + 1)
+        ctrl.tick()
+        notice = next(e for e in self.store.entries.values() if e.notice_key)
+        self.assertEqual(notice.body, '25-minute Focus session finished.')
+
+    def test_early_stop_builds_the_digest_and_prior_quiet_keeps_waiting(self):
+        ctrl = self._make_controller()
+        ctrl.start(duration_minutes=25, title='Review', quiet=True)
+        self._arrive(2)
+        ctrl.stop()
+        self.assertEqual(self.store.quiet_digest['focus_title'], 'Review')
+        self.store.dismiss_quiet_digest()
+
+        # Focus inside the person's own Do Not Disturb: nothing appears until that ends.
+        self.store.dnd = True
+        ctrl.start(duration_minutes=25, quiet=True)
+        self._arrive(2)
+        ctrl.stop()
+        self.assertIsNone(self.store.quiet_digest)
+        self.assertEqual(self.store.quiet_reason, 'quiet')
+        self.store.dnd = False
+        self.assertEqual((self.store.quiet_digest['kind'], self.store.quiet_digest['total']), ('focus', 2))
+
 
 if __name__ == '__main__':
     unittest.main()

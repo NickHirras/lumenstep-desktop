@@ -118,6 +118,7 @@ class _BaselineSnapshot:
     focus_enabled_quiet: bool = False
     used_quiet_for: bool = False
     applied_dnd_until: float = 0.0
+    prior_digest_at: float = 0.0
     started_music: bool = False
     started_music_bus: str = ''
     started_music_owner: str = ''
@@ -538,6 +539,9 @@ class FocusSessionController:
                 baseline.used_quiet_for = False
                 baseline.applied_dnd_until = 0.0
 
+        # Label what arrives from here on, even when the person was already in Do Not Disturb.
+        self._annotate_quiet('focus' if want_quiet else None, cleaned_title)
+
         # 1. Apply Quiet / Do Not Disturb BEFORE scene application so console_scenes
         #    respects active timed DND (`Keeping timed Do Not Disturb`).
         if want_quiet:
@@ -658,8 +662,11 @@ class FocusSessionController:
         """Handle natural timer expiry: restore baseline, then post one calm notification."""
         completed_title = self._title
         duration_mins = int(round(max(60.0, self._total_seconds) / 60.0))
+        prior_digest_at = self._baseline.prior_digest_at if self._baseline else 0.0
         self._teardown_session(natural_completion=True, undo_scene=False)
-        self._post_completion_notification(completed_title, duration_mins)
+        digest = self._quiet_digest()
+        missed = digest.get('total', 0) if digest.get('created_at', 0.0) != prior_digest_at else 0
+        self._post_completion_notification(completed_title, duration_mins, missed)
         self._notify_listeners()
 
     def _teardown_session(self, *, natural_completion: bool, undo_scene: bool) -> dict:
@@ -671,6 +678,7 @@ class FocusSessionController:
         self._withdraw_activity()
 
         restored_quiet = self._restore_quiet_baseline(baseline, now)
+        self._annotate_quiet(None)
         paused_music = False
         if baseline.started_music:
             paused_music = self._pause_focus_started_music(baseline)
@@ -705,6 +713,7 @@ class FocusSessionController:
         self._cancel_music_retry()
         if self._active:
             self._withdraw_activity()
+            self._annotate_quiet(None)
             self._active = False
         if self._socket_peer is not None:
             self._socket_peer.close()
@@ -727,7 +736,17 @@ class FocusSessionController:
             prior_indefinite_dnd=indef_dnd,
             prior_dnd_active=dnd_active,
             prior_dnd_until=dnd_until,
+            prior_digest_at=self._quiet_digest().get('created_at', 0.0),
         )
+
+    def _annotate_quiet(self, reason: str | None, title: str = '') -> None:
+        annotate = getattr(self._notifications, 'set_quiet_context', None)
+        if callable(annotate):
+            annotate(reason, title=title)
+
+    def _quiet_digest(self) -> dict:
+        digest = getattr(self._notifications, 'quiet_digest', None)
+        return digest if isinstance(digest, dict) else {}
 
     def _apply_quiet(self, baseline: _BaselineSnapshot, seconds: int) -> None:
         notif = self._notifications
@@ -1097,13 +1116,15 @@ class FocusSessionController:
             return True
         return False
 
-    def _post_completion_notification(self, completed_title: str, duration_minutes: int) -> None:
+    def _post_completion_notification(self, completed_title: str, duration_minutes: int, missed: int = 0) -> None:
         notif = self._notifications
         body = (
             f'{completed_title} ({duration_minutes}m) finished.'
             if completed_title
             else f'{duration_minutes}-minute Focus session finished.'
         )
+        if missed:
+            body += f' {missed} notifications arrived while you were focused.'
         if notif is not None:
             if callable(getattr(notif, 'shell_notice', None)):
                 try:

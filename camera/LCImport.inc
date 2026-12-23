@@ -109,6 +109,7 @@
 - (void)windowWillClose:(NSNotification *)note {
     if ([note object]!=window) return;
     [self leaveWebcam];
+    [self cancelTextJob];
     if (viewMode==LCModeWebcam) [self setViewMode:LCModeGrid];
     if (worker && !quitting) [self showActivity:nil];
 }
@@ -174,6 +175,13 @@
     }
     [self publish];
     [self updateReport];
+    NSString *wanted = [pendingPhotoPath autorelease];
+    pendingPhotoPath = nil;
+    if (wanted && !wasCanceled) {
+        if (![self showPhotoAtPath:wanted name:nil query:nil])
+            [self setBanner:[NSString stringWithFormat:@"%@ is no longer in this folder",[wanted lastPathComponent]] isError:YES];
+        return;
+    }
     if ([window isKeyWindow] && !locationsPage && !infoPage && viewMode != LCModeWebcam) {
         NSView *target = [visible count] ? (NSView *)photos : [buttons objectForKey:@"emptyAction:"];
         if (target) [window makeFirstResponder:target];
@@ -291,6 +299,8 @@
         [sender setState:[self isInspectorVisible] ? NSOnState : NSOffState];
         return viewMode != LCModeWebcam && [self focusedItem] != nil;
     }
+    if (sel_isEqual(action,@selector(extractText:)) || sel_isEqual(action,@selector(askAssistant:)))
+        return [self canReadText];
     if (sel_isEqual(action,@selector(selectWebcamView:))) {
         [sender setState:viewMode == LCModeWebcam ? NSOnState : NSOffState];
         return !worker && !scanning;

@@ -152,4 +152,21 @@ typedef enum {
 - (LCImportResult *)importItems:(NSArray *)items progressTarget:(id)target;
 @end
 
+// Text, QR codes and barcodes that desktop/camera_mcp.py read from one photo.
+@interface LCPhotoText : NSObject {
+    NSString *text, *error;
+    NSArray *codes;
+    BOOL truncated, staged;
+}
++ (LCPhotoText *)textFromHelperOutput:(NSData *)json;
+- (NSString *)text;
+- (NSArray *)codes; // dictionaries with string `type` and `data`
+- (NSString *)error; // set only when recognition failed
+- (BOOL)isTruncated;
+- (BOOL)isStaged; // an unsent draft is waiting in Assistant
+- (NSString *)plainText;
+// Creates a private Markdown file and returns its path.
+- (NSString *)writeDraftForPhotoNamed:(NSString *)name error:(NSString **)reason;
+@end
+
 NSString *LCComputeFileSHA256(NSString *path);

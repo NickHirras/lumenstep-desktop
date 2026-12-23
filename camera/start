@@ -13,6 +13,8 @@ else
     app="build/camera/LumenCamera.app/LumenCamera"
 fi
 
+export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.camera}"
+
 # Demo sessions use sample media only.
 if [[ -z "${LUMEN_PERSONAL:-}" ]]; then export LUMEN_CAMERA_NO_HARDWARE=1; fi
 
