@@ -12,5 +12,8 @@ if [ "$(plymouth-set-default-theme)" = lumenstep ]; then
     fi
     update-initramfs -u -k all
 fi
-rm -f "$state/previous" /boot/grub/themes/lumenstep/menu.pf2
+rm -f "$state/previous"
+for prefix in '' 2x-; do
+    rm -f "/boot/grub/themes/lumenstep/${prefix}menu.pf2" "/boot/grub/themes/lumenstep/${prefix}console.pf2"
+done
 rmdir --ignore-fail-on-non-empty "$state" 2>/dev/null || true

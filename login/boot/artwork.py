@@ -2,6 +2,7 @@
 """Render the greeter's Dusk scene and star for GRUB and Plymouth."""
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -62,10 +63,20 @@ scene = background()
 logo = brand()
 for directory in (grub, plymouth):
     scene.save(directory / "dusk.png")
-logo.resize((240, 124), Image.Resampling.LANCZOS).save(grub / "brand.png")
 logo.crop((176, 0, 304, 128)).save(plymouth / "star.png")
 logo.crop((0, 128, 480, 248)).save(plymouth / "name.png")
-box("panel", tokens["radius"]["overlay"], dark["header"] + "e8", dark["outline"])
-box("focus", tokens["radius"]["control"], dark["accentText"])
-# Both item states need the same insets or the label jumps on selection.
-box("idle", tokens["radius"]["control"], "#00000000")
+
+# GRUB accepts percentages for positioning, but fonts, row geometry and
+# bitmaps use pixels. Expand only the marked pixel lengths in the template.
+template = Path("login/boot/theme.txt.in").read_text()
+# Double the type, but grow the surrounding artwork more slowly. Firmware
+# may fall back to 800x600 even when Linux reports a much larger panel.
+for scale, font, prefix in ((1, 18, ""), (1.5, 36, "2x-")):
+    theme = re.sub(r"@(\d+)", lambda m: str(round(int(m[1]) * scale)), template)
+    (grub / f"{prefix}theme.txt").write_text(theme.replace("@prefix", prefix).replace("@font", str(font)))
+    logo.resize((int(240 * scale), int(124 * scale)), Image.Resampling.LANCZOS).save(grub / f"{prefix}brand.png")
+    box(prefix + "panel", int(scale * tokens["radius"]["overlay"]), dark["header"] + "e8", dark["outline"])
+    # Both item states need the same insets or the label jumps on selection.
+    radius = int(scale * tokens["radius"]["control"])
+    box(prefix + "focus", radius, dark["accentText"])
+    box(prefix + "idle", radius, "#00000000")

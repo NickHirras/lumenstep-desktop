@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+title-text: ""
+desktop-image: "dusk.png"
+desktop-image-scale-method: "stretch"
+desktop-color: "#171A21"
+terminal-font: "DejaVu Sans Mono Regular @font"
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "@24"
+
++ image {
+    left = 50%-@120
+    top = 19%-@62
+    file = "@prefixbrand.png"
+}
+
++ boot_menu {
+    left = 28%-@148
+    top = 46%-@38
+    width = 44%+@296
+    height = 2%+@166
+    item_font = "DejaVu Sans Regular @font"
+    item_color = "#E8EDF6"
+    selected_item_color = "#171A21"
+    item_height = @28
+    item_padding = @4
+    item_spacing = @18
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    menu_pixmap_style = "@prefixpanel_*.png"
+    item_pixmap_style = "@prefixidle_*.png"
+    selected_item_pixmap_style = "@prefixfocus_*.png"
+}
+
++ label {
+    left = 0
+    width = 100%
+    top = 56%+@114
+    align = "center"
+    font = "DejaVu Sans Regular @font"
+    color = "#FFFFFF"
+    text = "↑↓ Choose   Enter Start   e Edit   c Console"
+}
+
++ label {
+    id = "__timeout__"
+    left = 0
+    width = 100%
+    top = 62%+@118
+    align = "center"
+    font = "DejaVu Sans Regular @font"
+    color = "#FFFFFF"
+    text = "Starting in %d s"
+}

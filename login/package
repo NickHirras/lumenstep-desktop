@@ -105,7 +105,6 @@ begin boot all
 grub="$dest/boot/grub/themes/lumenstep"
 plymouth="$dest/usr/share/plymouth/themes/lumenstep"
 PYTHONPATH=desktop python3 -B login/boot/artwork.py "$grub" "$plymouth"
-install -m644 login/boot/theme.txt "$grub/"
 install -m644 login/boot/lumenstep.{plymouth,script} "$plymouth/"
 install -Dm644 login/boot/grub.cfg "$dest/etc/default/grub.d/60_lumenstep.cfg"
 echo /etc/default/grub.d/60_lumenstep.cfg >"$dest/DEBIAN/conffiles"

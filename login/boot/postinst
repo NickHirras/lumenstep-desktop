@@ -3,7 +3,13 @@
 set -eu
 [ "$1" = configure ] || exit 0
 theme=/boot/grub/themes/lumenstep
-grub-mkfont -s 18 -o "$theme/menu.pf2" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+fonts=/usr/share/fonts/truetype/dejavu
+for size in 18 36; do
+    prefix=
+    if [ "$size" = 36 ]; then prefix=2x-; fi
+    grub-mkfont -s "$size" -o "$theme/${prefix}menu.pf2" "$fonts/DejaVuSans.ttf"
+    grub-mkfont -s "$size" -o "$theme/${prefix}console.pf2" "$fonts/DejaVuSansMono.ttf"
+done
 
 # Only take over Plymouth on first installation. Remember whether to return
 # to distribution policy or to a specific theme selected by the administrator.

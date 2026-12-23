@@ -20,21 +20,80 @@ chmod +x /usr/local/sbin/update-{initramfs,grub}
 plymouth-set-default-theme tribar
 dpkg -i "${package[@]}"
 test "$(plymouth-set-default-theme)" = lumenstep
-test -s /boot/grub/themes/lumenstep/menu.pf2
+theme=/boot/grub/themes/lumenstep
+for prefix in '' 2x-; do
+    for asset in menu.pf2 console.pf2 brand.png panel_c.png focus_c.png idle_c.png theme.txt; do
+        test -s "$theme/$prefix$asset"
+    done
+    if grep -q '@' "$theme/${prefix}theme.txt"; then exit 1; fi
+done
+grep -q 'item_font = "DejaVu Sans Regular 36"' "$theme/2x-theme.txt"
+grep -q 'terminal-font: "DejaVu Sans Mono Regular 36"' "$theme/2x-theme.txt"
 test -s /usr/share/plymouth/themes/lumenstep/lumenstep.script
 for asset in dusk.png name.png star.png; do
     test -s "/usr/share/plymouth/themes/lumenstep/$asset"
 done
 dropin=/etc/default/grub.d/60_lumenstep.cfg
+# Supply a sample framebuffer for auto mode. The test must be independent
+# of the display, if any, on the machine running this container.
+sed 's|/sys/class/graphics/fb0/virtual_size|/tmp/framebuffer|' "$dropin" >/tmp/defaults
+check_mode() {
+    printf '%s\n' "$1" >/tmp/framebuffer
+    GRUB_GFXMODE=$2 LUMENSTEP_GRUB_SCALE=$3 sh -eu -c '
+        . /tmp/defaults
+        test "$GRUB_THEME" = "/boot/grub/themes/lumenstep/$1"
+        test "$GRUB_BACKGROUND" = /boot/grub/themes/lumenstep/dusk.png
+        test "$GRUB_GFXMODE" = "$2"
+    ' sh "$4" "$2"
+}
+check_mode 3840,2400 auto auto 2x-theme.txt
+check_mode 1920,1080 auto auto theme.txt
+check_mode 3840,2400 1280x800 auto theme.txt
+check_mode 800,600 3840x2400,auto auto 2x-theme.txt
+check_mode 3440,1080 auto auto theme.txt
+check_mode 1280,800 2560x1440x32,auto auto 2x-theme.txt
+check_mode 3840,2400 auto 1 theme.txt
+check_mode 1920,1080 auto 2 2x-theme.txt
+check_mode unknown auto auto theme.txt
+rm /tmp/framebuffer
+sh -eu -c '. /tmp/defaults; test "$GRUB_THEME" = /boot/grub/themes/lumenstep/theme.txt'
+# Exercise Debian's actual menu and terminal background generators. A
+# disposable container has no boot device, so supply the disk probe results.
+mkdir -p /boot/grub/fonts
+cp /usr/share/grub/unicode.pf2 /boot/grub/fonts/
+touch /boot/grub/png.mod
+cat >/usr/sbin/grub-probe <<'PROBE'
+#!/bin/sh
+case "$*" in
+    *--target=device*) echo /dev/vda1 ;;
+    *--target=fs) echo ext2 ;;
+    *--target=compatibility_hint) echo hd0,gpt1 ;;
+esac
+PROBE
+printf '#!/bin/sh\necho "$1"\n' >/usr/bin/grub-mkrelpath
+echo GRUB_GFXMODE=3840x2400 >/etc/default/grub
+/usr/sbin/update-grub
+grep -Fq "set theme=(\$root)$theme/2x-theme.txt" /boot/grub/grub.cfg
+grep -Fq "if background_image $theme/dusk.png" /boot/grub/grub.cfg
+grub-script-check /boot/grub/grub.cfg
+
+GRUB_GFXMODE=1280x800
 GRUB_CMDLINE_LINUX_DEFAULT="quiet test=1"
 source "$dropin"
 source "$dropin"
 test "$GRUB_THEME" = /boot/grub/themes/lumenstep/theme.txt
 test "$GRUB_CMDLINE_LINUX_DEFAULT" = "quiet test=1 splash"
+test "$GRUB_BACKGROUND" = "$theme/dusk.png"
+unset GRUB_THEME
+GRUB_BACKGROUND=
+source "$dropin"
+test -z "$GRUB_BACKGROUND"
+unset GRUB_BACKGROUND
 GRUB_THEME=/custom/theme.txt
 GRUB_CMDLINE_LINUX_DEFAULT=nosplash
 source "$dropin"
 test "$GRUB_THEME" = /custom/theme.txt
+test -z "${GRUB_BACKGROUND+x}"
 test "$GRUB_CMDLINE_LINUX_DEFAULT" = nosplash
 GRUB_CMDLINE_LINUX=plymouth.enable=0
 GRUB_CMDLINE_LINUX_DEFAULT=quiet
@@ -43,7 +102,7 @@ test "$GRUB_CMDLINE_LINUX_DEFAULT" = quiet
 dpkg -i "${package[@]}"
 dpkg --remove lumenstep-boot
 test "$(plymouth-set-default-theme)" = tribar
-test ! -e /boot/grub/themes/lumenstep/menu.pf2
+test ! -d "$theme"
 unset GRUB_THEME GRUB_CMDLINE_LINUX_DEFAULT
 source "$dropin"
 test -z "${GRUB_THEME-}${GRUB_CMDLINE_LINUX_DEFAULT-}"
