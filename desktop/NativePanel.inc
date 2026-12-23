@@ -276,7 +276,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *clipboardButton, *bluetooth, *network, *sound, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
+    PanelButton *bell, *star, *camera, *captureMic, *captureCam, *capturePause, *clipboardButton, *bluetooth, *network, *sound, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -319,10 +319,12 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         camera = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         captureMic = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         captureCam = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        capturePause = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         clipboardButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [self addSubview:camera];
         [self addSubview:captureMic];
         [self addSubview:captureCam];
+        [self addSubview:capturePause];
         [self addSubview:clipboardButton];
         bluetooth = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         network = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -507,7 +509,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             shellRound(NSInsetRect(clockRect, 0, 2), hover);
         shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
     }
-    BOOL hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasClipboard = NO;
+    BOOL hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
     BOOL hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         int size = number(item, @"size") ?: 18;
@@ -544,11 +546,13 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             [key isEqual:@"capture"] ? camera :
             [key isEqual:@"captureMic"] ? captureMic :
             [key isEqual:@"captureCam"] ? captureCam :
+            [key isEqual:@"capturePause"] ? capturePause :
             [key isEqual:@"clipboard"] ? clipboardButton : nil;
         if (button) {
             hasCamera |= button == camera;
             hasCaptureMic |= button == captureMic;
             hasCaptureCam |= button == captureCam;
+            hasCapturePause |= button == capturePause;
             hasClipboard |= button == clipboardButton;
             hasBluetooth |= button == bluetooth;
             hasNetwork |= button == network;
@@ -841,6 +845,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     BOOL visibilityChanged = ([camera isHidden] == hasCamera) ||
         ([captureMic isHidden] == hasCaptureMic) ||
         ([captureCam isHidden] == hasCaptureCam) ||
+        ([capturePause isHidden] == hasCapturePause) ||
         ([clipboardButton isHidden] == hasClipboard) ||
         ([bluetooth isHidden] == hasBluetooth) ||
         ([sound isHidden] == hasSound) || ([bell isHidden] == hasBell) ||
@@ -853,6 +858,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [camera setHidden:!hasCamera];
     [captureMic setHidden:!hasCaptureMic];
     [captureCam setHidden:!hasCaptureCam];
+    [capturePause setHidden:!hasCapturePause];
     [clipboardButton setHidden:!hasClipboard];
     [bluetooth setHidden:!hasBluetooth];
     [network setHidden:!hasNetwork]; [battery setHidden:!hasBattery];

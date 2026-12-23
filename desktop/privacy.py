@@ -1286,7 +1286,7 @@ class SystemProbeBackend:
     def stop_sharing(self, streams: list[PrivacyAccess], desktop=None) -> bool:
         stopped_any = False
         capture = getattr(desktop, 'capture', None)
-        if capture is not None and getattr(capture, 'state', 'idle') == 'recording':
+        if capture is not None and getattr(capture, 'state', 'idle') in ('recording', 'paused'):
             capture.stop_recording()
             stopped_any = True
 

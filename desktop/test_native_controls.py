@@ -64,6 +64,8 @@ class ControlTests(unittest.TestCase):
         self.desktop.capture.toggle_recording_mic_mute.assert_called_once_with()
         self.indicator('captureCam')
         self.desktop.capture.toggle_recording_webcam.assert_called_once_with()
+        self.indicator('capturePause')
+        self.desktop.capture.toggle_recording_pause.assert_called_once_with()
 
     def test_recording_presenter_indicators(self):
         cap = self.desktop.capture
@@ -73,16 +75,30 @@ class ControlTests(unittest.TestCase):
         cap.inputs = {'micAudio': 'usb_mic', 'webcam': {'device': 'testsrc2'}}
         cap.mic_indicator.return_value = (2, False, '', 'Mute recording microphone')
         cap.cam_indicator.return_value = (False, '', 'Hide webcam in recording')
+        cap.pause_indicator.return_value = (False, '', 'Pause recording')
         cap.indicator.return_value = ('recording', '00:05', 'Stop recording')
         with patch('native_controls.recording_mic_icon', return_value='mic'), \
                 patch('native_controls.recording_cam_icon', return_value='cam'), \
+                patch('native_controls.recording_pause_icon', return_value='pause'), \
                 patch('native_controls.camera_icon', return_value='stop'), \
                 patch('native_controls.indicator', return_value={'key': 'stub'}):
             self.desktop.tray.items = {}
             self.desktop.clipboard = None
             icons = self.controls.indicators()
         keys = [item['key'] for item in icons if item['key'].startswith('capture')]
-        self.assertEqual(keys, ['captureMic', 'captureCam', 'capture'])
+        self.assertEqual(keys, ['captureMic', 'captureCam', 'capturePause', 'capture'])
+
+        # While paused, mic/cam hide cleanly and Pause switches to amber Resume beside Stop
+        cap.state = 'paused'
+        cap.pause_indicator.return_value = (True, 'Resume', 'Resume recording')
+        cap.indicator.return_value = ('recording', '00:05 · Paused', 'Stop paused recording')
+        with patch('native_controls.recording_pause_icon', return_value='resume'), \
+                patch('native_controls.camera_icon', return_value='stop'), \
+                patch('native_controls.indicator', return_value={'key': 'stub'}):
+            icons = self.controls.indicators()
+        keys = [item['key'] for item in icons if item['key'].startswith('capture')]
+        self.assertEqual(keys, ['capturePause', 'capture'])
+        self.assertEqual([i['text'] for i in icons if i['key'].startswith('capture')], ['Resume', '00:05 · Paused'])
 
     def test_network_provider_and_direct_fallback(self):
         self.settings.network_applet = Mock(menu_path='/Menu')

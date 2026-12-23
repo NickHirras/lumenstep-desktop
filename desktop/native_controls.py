@@ -15,6 +15,7 @@ from capture import (
     clamp_region_to_outputs,
     draw_recording_cam_icon,
     draw_recording_mic_icon,
+    draw_recording_pause_icon,
     draw_tray_icon,
 )
 
@@ -46,6 +47,14 @@ def recording_cam_icon(hidden):
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
     surface.set_device_scale(2, 2)
     draw_recording_cam_icon(cairo.Context(surface), 22, 22, hidden)
+    return artwork(surface)
+
+
+@lru_cache(maxsize=4)
+def recording_pause_icon(paused):
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+    surface.set_device_scale(2, 2)
+    draw_recording_pause_icon(cairo.Context(surface), 22, 22, paused)
     return artwork(surface)
 
 
@@ -209,7 +218,8 @@ class NativeControls:
                               hint=clipboard.indicator_tooltip(), size=20,
                               image=artwork(clipboard.image)))
         capture = d.capture
-        if getattr(capture, 'state', None) == 'recording':
+        cap_state = getattr(capture, 'state', None)
+        if cap_state == 'recording':
             inputs = getattr(capture, 'inputs', None) or {}
             if 'micAudio' in inputs:
                 step, muted, m_cap, m_title = capture.mic_indicator()
@@ -219,6 +229,10 @@ class NativeControls:
                 hidden, c_cap, c_title = capture.cam_indicator()
                 icons.append(dict(key='captureCam', title=c_title, text=c_cap, size=22,
                                   image=recording_cam_icon(hidden)))
+        if cap_state in ('recording', 'paused'):
+            paused, p_cap, p_title = capture.pause_indicator()
+            icons.append(dict(key='capturePause', title=p_title, text=p_cap, size=22,
+                              image=recording_pause_icon(paused)))
         state, caption, title = capture.indicator()
         icons.append(dict(key='capture', title=title, text=caption, size=22,
                           image=camera_icon(state, capture.countdown_left, False)))
@@ -279,6 +293,9 @@ class NativeControls:
         elif key == 'captureCam':
             if button == 1:
                 self.desktop.capture.toggle_recording_webcam()
+        elif key == 'capturePause':
+            if button == 1:
+                self.desktop.capture.toggle_recording_pause()
         elif key == 'clipboard':
             if button == 1:
                 self.desktop.clipboard.show()

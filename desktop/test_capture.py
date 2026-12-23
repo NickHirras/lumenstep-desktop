@@ -570,6 +570,8 @@ class CaptureUnitTests(unittest.TestCase):
                 self.assertEqual(count_stop_red(lambda c, w, h, s=step, m=muted: capture.draw_recording_mic_icon(c, w, h, s, m)), 0)
         for hidden in (False, True):
             self.assertEqual(count_stop_red(lambda c, w, h, hd=hidden: capture.draw_recording_cam_icon(c, w, h, hd)), 0)
+        for paused in (False, True):
+            self.assertEqual(count_stop_red(lambda c, w, h, p=paused: capture.draw_recording_pause_icon(c, w, h, p)), 0)
 
     def test_scroll_stitcher_preserves_sticky_chrome_once_and_ignores_hover_and_scrollbar(self):
         from PIL import Image, ImageDraw
@@ -827,6 +829,129 @@ class CaptureUnitTests(unittest.TestCase):
             self.assertFalse(keep_watching)
             self.assertIn('Low disk space', svc._low_disk_notice)
             svc.stop_recording.assert_called_once_with(interrupted=False)
+
+    def test_pause_resume_state_machine_and_elapsed_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / 'demo.mp4'
+            out_path.write_bytes(b'seg0')
+
+            svc = capture.Capture.__new__(capture.Capture)
+            svc.state = 'recording'
+            svc.stopped = False
+            svc.locked = lambda: False
+            svc.inputs = {'micAudio': 'usb_mic'}
+            svc.prefs = {'videosDir': tmp, 'micAgc': True, 'clipboard': False}
+            svc.out = Path(tmp) / 'logs'
+            svc.cli = None
+            svc.desktop = None
+            svc.reopen = False
+            svc.elapsed_timer = 0
+            svc.countdown_left = 0
+            svc.record_started_at = 100.0
+            svc._record_segment_started_at = 100.0
+            svc._record_elapsed_base = 0.0
+            svc._record_segments = [out_path]
+            svc._record_spec = {
+                'helper': Path('/opt/lumen/lumen-screencopy'),
+                'region': None, 'output_name': 'eDP-1', 'pointer': True,
+                'fps': 30, 'width': 640, 'height': 360, 'pixfmt': 'bgr0',
+                'hybrid_flags': '+hybrid_fragmented',
+                'device_audio': None, 'mic_audio': 'usb_mic', 'mic_agc': True,
+                'webcam_device': None, 'out_path': out_path,
+            }
+            svc.active_record_path = out_path
+            svc._pause_done = None
+            svc._pause_ok = True
+            svc._resuming_recording = False
+            svc.recording_mic_muted = True
+            svc.source_mic_muted = False
+            svc.recording_webcam_hidden = False
+            svc.audio_follow_proc = None
+            svc._audio_follow_wake = None
+            svc._last_disk_check = 0.0
+            svc._low_disk_notice = ''
+            svc.runtime = Path(tmp)
+            svc._sync_live_previews = Mock()
+            svc._update_indicator_tooltip = Mock()
+            svc._apply_recording_mic_mute = Mock()
+
+            fake_sc = Mock(poll=Mock(return_value=0), returncode=0, wait=Mock(return_value=0))
+            fake_ff = Mock(poll=Mock(return_value=0), returncode=0, wait=Mock(return_value=0), pid=4242)
+            svc.screencopy_proc = fake_sc
+            svc.ffmpeg_proc = fake_ff
+
+            # Pause after 12s of active recording
+            with patch.object(capture.time, 'monotonic', return_value=112.0), \
+                    patch.object(capture.GLib, 'timeout_add', return_value=0):
+                svc.pause_recording()
+                self.assertEqual(svc.state, 'paused')
+                self.assertEqual(svc.pause_indicator(), (True, 'Resume', 'Resume recording'))
+                self.assertEqual(svc.indicator()[1], '00:12 · Paused')
+                if svc._pause_done is not None:
+                    svc._pause_done.wait(timeout=3)
+                self.assertTrue(svc._pause_ok)
+
+            # Even 60s later while paused, elapsed time stays frozen at 00:12
+            with patch.object(capture.time, 'monotonic', return_value=172.0):
+                self.assertEqual(svc._recording_elapsed_seconds(), 12)
+                self.assertEqual(svc.indicator()[1], '00:12 · Paused')
+
+            # Resume launches segment 1, restores muted mic, and resumes clock from 00:12
+            resumed_ff = Mock(pid=5151, poll=Mock(return_value=None))
+            def fake_start(spec, seg_path, append_log=False):
+                seg_path.write_bytes(b'seg1')
+                svc.screencopy_proc = Mock(poll=Mock(return_value=None), returncode=0, wait=Mock(return_value=0))
+                svc.ffmpeg_proc = resumed_ff
+                return True
+
+            svc._start_recording_segment = Mock(side_effect=fake_start)
+            with patch.object(capture, 'free_disk_bytes', return_value=5 * 1024**3), \
+                    patch.object(capture.time, 'monotonic', return_value=172.0), \
+                    patch.object(capture.GLib, 'timeout_add', return_value=0):
+                svc.resume_recording()
+                self.assertEqual(svc.state, 'recording')
+                self.assertEqual(len(svc._record_segments), 2)
+                self.assertEqual(svc._record_segments[1].name, '.demo.part001.mp4')
+                svc._apply_recording_mic_mute.assert_called_once_with(5151, 'usb_mic', True, retries=8)
+
+            # 8 seconds after resume -> total elapsed is 12 + 8 = 20s
+            with patch.object(capture.time, 'monotonic', return_value=180.0):
+                self.assertEqual(svc._recording_elapsed_seconds(), 20)
+                self.assertEqual(svc.indicator()[1], '00:20')
+
+    @unittest.skipIf(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), 'ffmpeg/ffprobe unavailable')
+    def test_concat_recording_segments_lossless_hybrid_mp4_av(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seg0 = root / 'Recording 2026-12-23 at 15.05.17.mp4'
+            seg1 = root / '.Recording 2026-12-23 at 15.05.17.part001.mp4'
+            for idx, seg in enumerate((seg0, seg1)):
+                freq = 330 if idx == 0 else 440
+                subprocess.run([
+                    'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
+                    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=1.0',
+                    '-f', 'lavfi', '-i', f'sine=frequency={freq}:sample_rate=48000:duration=1.0',
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30',
+                    '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+                    '-movflags', '+hybrid_fragmented', '-frag_duration', '2000000',
+                    '-f', 'mp4', str(seg),
+                ], check=True)
+
+            ok = capture.concat_recording_segments([seg0, seg1], seg0)
+            self.assertTrue(ok)
+            self.assertTrue(seg0.is_file())
+            self.assertFalse(seg1.exists())
+            self.assertFalse((root / '.Recording 2026-12-23 at 15.05.17.concat.txt').exists())
+
+            info = json.loads(subprocess.check_output([
+                'ffprobe', '-v', 'error', '-show_entries', 'format=duration:stream=codec_type',
+                '-of', 'json', str(seg0),
+            ], text=True))
+            stream_types = {s['codec_type'] for s in info['streams']}
+            self.assertEqual(stream_types, {'video', 'audio'})
+            dur = float(info['format']['duration'])
+            self.assertGreaterEqual(dur, 1.8)
+            self.assertLessEqual(dur, 2.3)
 
     @unittest.skipIf(not shutil.which('ffmpeg'), 'ffmpeg unavailable')
     def test_mic_agc_dsp_normalizes_quiet_voice_gates_noise_and_mixes_without_cut(self):

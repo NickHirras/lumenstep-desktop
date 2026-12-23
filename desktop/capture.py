@@ -2413,6 +2413,61 @@ def usable_recording(path: Path) -> bool:
         return False
 
 
+def concat_recording_segments(
+    segments: list[Path],
+    out_path: Path,
+    *,
+    ffmpeg_bin: str = 'ffmpeg',
+) -> bool:
+    """Losslessly concatenate paused recording segments into out_path without re-encoding."""
+    existing = [p for p in segments if p.is_file() and p.stat().st_size > 0]
+    if not existing:
+        return False
+    if len(existing) == 1:
+        if existing[0] != out_path:
+            try:
+                existing[0].replace(out_path)
+            except OSError:
+                return False
+        return usable_recording(out_path)
+
+    list_path = out_path.with_name(f'.{out_path.stem}.concat.txt')
+    merged_tmp = out_path.with_name(f'.{out_path.stem}.merged.mp4')
+    try:
+        lines = []
+        for seg in existing:
+            escaped = str(seg.resolve()).replace("'", "'\\''")
+            lines.append(f"file '{escaped}'\n")
+        list_path.write_text(''.join(lines), encoding='utf-8')
+        res = subprocess.run(
+            [
+                ffmpeg_bin, '-hide_banner', '-loglevel', 'warning', '-y',
+                '-f', 'concat', '-safe', '0', '-i', str(list_path),
+                '-c', 'copy',
+                '-movflags', '+faststart',
+                str(merged_tmp),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=180,
+            check=False,
+        )
+        if res.returncode != 0 or not usable_recording(merged_tmp):
+            return False
+        merged_tmp.replace(out_path)
+        for seg in existing:
+            if seg != out_path:
+                seg.unlink(missing_ok=True)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        list_path.unlink(missing_ok=True)
+        if merged_tmp.exists() and merged_tmp != out_path:
+            merged_tmp.unlink(missing_ok=True)
+
+
 WEBCAM_PRESET_WIDTHS = (176, 240, 336)
 WEBCAM_MIN_WIDTH = 128
 WEBCAM_MAX_WIDTH = 480
@@ -2789,6 +2844,40 @@ def draw_recording_cam_icon(ctx, width: int, height: int, hidden: bool = False):
         ctx.set_source_rgba(64 / 255.0, 192 / 255.0, 87 / 255.0, 0.98)
         ctx.new_sub_path()
         ctx.arc(bx + 3.2, by + 3.2, 1.6, 0, math.tau)
+        ctx.fill()
+
+
+def draw_recording_pause_icon(ctx, width: int, height: int, paused: bool = False):
+    """Draw the recording pause/resume control icon. Never uses red (g < 90)."""
+    if cairo is None:
+        return
+    cx, cy = width / 2.0, height / 2.0
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    if paused:
+        # Warm amber (#F59F00) Resume play triangle — matches Muted / Cam off palette.
+        ctx.set_source_rgba(245 / 255.0, 159 / 255.0, 0.0, 0.98)
+        ctx.move_to(cx - 4.2, cy - 6.0)
+        ctx.line_to(cx + 6.2, cy)
+        ctx.line_to(cx - 4.2, cy + 6.0)
+        ctx.close_path()
+        ctx.fill()
+        return
+
+    # Crisp white double pause bars
+    ctx.set_source_rgba(1.0, 1.0, 1.0, 0.96)
+    bar_w, bar_h, gap = 3.2, 11.4, 3.0
+    left_x = cx - gap / 2.0 - bar_w
+    right_x = cx + gap / 2.0
+    top_y = cy - bar_h / 2.0
+    r = 1.1
+    for bx in (left_x, right_x):
+        ctx.new_sub_path()
+        ctx.arc(bx + bar_w - r, top_y + r, r, -math.pi / 2, 0)
+        ctx.arc(bx + bar_w - r, top_y + bar_h - r, r, 0, math.pi / 2)
+        ctx.arc(bx + r, top_y + bar_h - r, r, math.pi / 2, math.pi)
+        ctx.arc(bx + r, top_y + r, r, math.pi, 3 * math.pi / 2)
+        ctx.close_path()
         ctx.fill()
 
 
@@ -3291,6 +3380,13 @@ class Capture:
         self.ffmpeg_proc = None
         self.audio_follow_proc = None
         self.active_record_path: Path | None = None
+        self._record_spec: dict | None = None
+        self._record_segments: list[Path] = []
+        self._record_elapsed_base = 0.0
+        self._record_segment_started_at = 0.0
+        self._pause_done: threading.Event | None = None
+        self._pause_ok = True
+        self._resuming_recording = False
         self._last_disk_check = 0.0
         self._low_disk_notice = ''
         self.pool = ThreadPoolExecutor(max_workers=2)
@@ -3345,7 +3441,7 @@ class Capture:
             self._scroll_stop_event.set()
             self._clear_inspect_state(publish=True)
             self._sync_live_previews()
-            if self.state == 'recording':
+            if self.state in ('recording', 'paused'):
                 self.stop_recording()
             elif self.state == 'scrolling':
                 self.status_note = ''
@@ -3392,14 +3488,33 @@ class Capture:
         title = 'Show webcam in recording' if hidden else 'Hide webcam in recording'
         return hidden, caption, title
 
+    def pause_indicator(self):
+        paused = (self.state == 'paused')
+        caption = 'Resume' if paused else ''
+        title = 'Resume recording' if paused else 'Pause recording'
+        return paused, caption, title
+
+    def _recording_elapsed_seconds(self) -> int:
+        base = float(getattr(self, '_record_elapsed_base', 0.0))
+        if self.state == 'recording':
+            started = float(getattr(self, '_record_segment_started_at', 0.0) or self.record_started_at)
+            return max(0, int(base + max(0.0, time.monotonic() - started)))
+        if self.state == 'paused':
+            return max(0, int(base))
+        return 0
+
     def indicator(self):
         """Same stop target and status on every output."""
         if self.state == 'recording':
-            elapsed = max(0, int(time.monotonic() - self.record_started_at))
+            elapsed = self._recording_elapsed_seconds()
             clock = format_recording_elapsed(elapsed)
             if 'deviceAudio' in self.inputs:
                 return 'recording', f'{clock}  Audio', f'Stop recording · {clock} (Print Screen)'
             return 'recording', clock, f'Stop recording · {clock} (Print Screen)'
+        if self.state == 'paused':
+            elapsed = self._recording_elapsed_seconds()
+            clock = format_recording_elapsed(elapsed)
+            return 'recording', f'{clock} · Paused', f'Stop paused recording · {clock} (Print Screen)'
         if self.state == 'scrolling':
             frames = max(1, int(self.scroll_frames))
             noun = 'frame' if frames == 1 else 'frames'
@@ -3449,7 +3564,9 @@ class Capture:
             GLib.source_remove(self.elapsed_timer)
             self.elapsed_timer = 0
         if state == 'recording':
-            self.record_started_at = time.monotonic()
+            now = time.monotonic()
+            self.record_started_at = now
+            self._record_segment_started_at = now
             self.elapsed_timer = GLib.timeout_add(1000, self._elapsed_tick)
         self._update_indicator_tooltip()
         # Publish lightweight state file for diagnostics/tests
@@ -3625,7 +3742,7 @@ class Capture:
             # Remember a request to review it, never launch a second capture.
             self.reopen = True
             return
-        if self.state == 'recording':
+        if self.state in ('recording', 'paused'):
             self.stop_recording()
             return
         if self.state == 'scrolling':
@@ -4078,25 +4195,13 @@ class Capture:
 
         self.pool.submit(work).add_done_callback(lambda f: GLib.idle_add(done, f))
 
-    def toggle_recording_mic_mute(self):
-        if self.state != 'recording' or 'micAudio' not in self.inputs:
-            return
-        mic_id = self.inputs['micAudio']
-        target_mute = not self._effective_mic_muted()
-        self.recording_mic_muted = target_mute
-        if not target_mute:
-            self.source_mic_muted = False
-        else:
-            self.mic_level = 0.0
-            self.mic_level_step = 0
-        self._update_indicator_tooltip()
-        ff_pid = self.ffmpeg_proc.pid if self.ffmpeg_proc else None
-        unmute_source = (not target_mute)
+    def _apply_recording_mic_mute(self, ff_pid: int, mic_id: str, target_mute: bool, *, retries: int = 1):
         if not shutil.which('pactl') or ff_pid is None:
             return
         env = dict(os.environ, LC_ALL='C.UTF-8', NO_COLOR='1')
         mic_entry = next((d for d in (self.audio.get('mics') or []) if d['id'] == mic_id), None)
         mic_idx = mic_entry.get('index') if mic_entry else None
+        unmute_source = (not target_mute)
 
         def work():
             if unmute_source:
@@ -4124,35 +4229,57 @@ class Capture:
                                 resolved_mic_idx = idx
                 except (OSError, subprocess.SubprocessError, ValueError):
                     pass
-            try:
-                raw = subprocess.check_output(
-                    ['pactl', '--format=json', 'list', 'source-outputs'],
-                    text=True, timeout=3, stderr=subprocess.DEVNULL, env=env,
-                )
-                outputs = json.loads(raw)
-            except (OSError, subprocess.SubprocessError, ValueError):
-                return
-            for item in outputs:
-                if not isinstance(item, dict):
-                    continue
-                props = item.get('properties') or {}
-                pid = str(props.get('application.process.id') or '')
-                if pid != str(ff_pid):
-                    continue
-                src_idx = item.get('source')
-                if src_idx in monitor_indices:
-                    continue
-                if resolved_mic_idx is not None and src_idx != resolved_mic_idx:
-                    continue
-                so_idx = item.get('index')
-                if type(so_idx) is int:
-                    subprocess.run(
-                        ['pactl', 'set-source-output-mute', str(so_idx), '1' if target_mute else '0'],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL, timeout=3, env=env, check=False,
+            for attempt in range(max(1, int(retries))):
+                try:
+                    raw = subprocess.check_output(
+                        ['pactl', '--format=json', 'list', 'source-outputs'],
+                        text=True, timeout=3, stderr=subprocess.DEVNULL, env=env,
                     )
+                    outputs = json.loads(raw)
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    return
+                applied = False
+                for item in outputs:
+                    if not isinstance(item, dict):
+                        continue
+                    props = item.get('properties') or {}
+                    pid = str(props.get('application.process.id') or '')
+                    if pid != str(ff_pid):
+                        continue
+                    src_idx = item.get('source')
+                    if src_idx in monitor_indices:
+                        continue
+                    if resolved_mic_idx is not None and src_idx != resolved_mic_idx:
+                        continue
+                    so_idx = item.get('index')
+                    if type(so_idx) is int:
+                        subprocess.run(
+                            ['pactl', 'set-source-output-mute', str(so_idx), '1' if target_mute else '0'],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=3, env=env, check=False,
+                        )
+                        applied = True
+                if applied or attempt + 1 >= retries:
+                    return
+                time.sleep(0.15)
 
         self.pool.submit(work)
+
+    def toggle_recording_mic_mute(self):
+        if self.state != 'recording' or 'micAudio' not in self.inputs:
+            return
+        mic_id = self.inputs['micAudio']
+        target_mute = not self._effective_mic_muted()
+        self.recording_mic_muted = target_mute
+        if not target_mute:
+            self.source_mic_muted = False
+        else:
+            self.mic_level = 0.0
+            self.mic_level_step = 0
+        self._update_indicator_tooltip()
+        ff_pid = self.ffmpeg_proc.pid if self.ffmpeg_proc else None
+        if ff_pid is not None:
+            self._apply_recording_mic_mute(ff_pid, mic_id, target_mute)
 
     def toggle_recording_webcam(self):
         if self.state != 'recording' or 'webcam' not in self.inputs:
@@ -5547,6 +5674,45 @@ class Capture:
         self._set_state('pending')
         self.preparing.add_done_callback(lambda f: GLib.idle_add(ready, f))
 
+    def _start_recording_segment(self, spec: dict, seg_path: Path, *, append_log: bool = False) -> bool:
+        sc_cmd = build_screencopy_command(
+            spec['helper'], pointer=spec['pointer'], fps=spec['fps'],
+            region=spec['region'], output_name=spec['output_name'],
+            probe=False, inhibit_idle=True,
+        )
+        ff_cmd = build_ffmpeg_command(
+            seg_path,
+            width=spec['width'],
+            height=spec['height'],
+            pixfmt=spec['pixfmt'],
+            fps=spec['fps'],
+            device_audio=spec['device_audio'],
+            mic_audio=spec['mic_audio'],
+            mic_agc=spec['mic_agc'],
+            webcam_device=spec['webcam_device'],
+            hybrid_flags=spec['hybrid_flags'],
+        )
+        self.out.mkdir(parents=True, exist_ok=True)
+        log_path = self.out / 'capture-recording.log'
+        try:
+            log_file = log_path.open('a' if append_log else 'w')
+            self.screencopy_proc = subprocess.Popen(
+                sc_cmd, stdout=subprocess.PIPE, stderr=log_file
+            )
+            self.ffmpeg_proc = subprocess.Popen(
+                ff_cmd, stdin=self.screencopy_proc.stdout,
+                stdout=log_file, stderr=log_file
+            )
+            if self.screencopy_proc.stdout:
+                self.screencopy_proc.stdout.close()
+            log_file.close()
+        except OSError:
+            self._cleanup_recording_procs()
+            return False
+        if spec['device_audio'] == DEFAULT_AUDIO_MONITOR:
+            self._start_audio_output_follower(self.ffmpeg_proc)
+        return True
+
     def _launch_recording(self, helper, region, output_name, pointer, fps, width, height, pixfmt, hybrid_flags):
         target_dir = Path(self.prefs['videosDir'])
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -5567,6 +5733,11 @@ class Capture:
         self._mic_agc_gain = 6.0
         self._low_disk_notice = ''
         self._last_disk_check = time.monotonic()
+        self._record_elapsed_base = 0.0
+        self._record_segment_started_at = 0.0
+        self._pause_done = None
+        self._pause_ok = True
+        self._resuming_recording = False
         # When WebcamStage is active on Wayland, lumen-screencopy captures the
         # live rounded card directly — avoiding V4L2 device-busy errors and
         # supporting live drag, resize, and hide/show during recording.
@@ -5574,50 +5745,140 @@ class Capture:
         webcam_device = None if use_stage else (self.inputs.get('webcam') or {}).get('device')
 
         out_path = unique_capture_path(target_dir, 'recording')
+        spec = {
+            'helper': helper,
+            'region': region,
+            'output_name': output_name,
+            'pointer': pointer,
+            'fps': fps,
+            'width': width,
+            'height': height,
+            'pixfmt': pixfmt,
+            'hybrid_flags': hybrid_flags,
+            'device_audio': device_audio,
+            'mic_audio': mic_audio,
+            'mic_agc': mic_agc,
+            'webcam_device': webcam_device,
+            'out_path': out_path,
+        }
 
-        sc_cmd = build_screencopy_command(
-            helper, pointer=pointer, fps=fps, region=region, output_name=output_name,
-            probe=False, inhibit_idle=True,
-        )
-        ff_cmd = build_ffmpeg_command(
-            out_path,
-            width=width,
-            height=height,
-            pixfmt=pixfmt,
-            fps=fps,
-            device_audio=device_audio,
-            mic_audio=mic_audio,
-            mic_agc=mic_agc,
-            webcam_device=webcam_device,
-            hybrid_flags=hybrid_flags,
-        )
-
-        self.out.mkdir(parents=True, exist_ok=True)
-        log_path = self.out / 'capture-recording.log'
-        try:
-            log_file = log_path.open('w')
-            self.screencopy_proc = subprocess.Popen(
-                sc_cmd, stdout=subprocess.PIPE, stderr=log_file
-            )
-            self.ffmpeg_proc = subprocess.Popen(
-                ff_cmd, stdin=self.screencopy_proc.stdout,
-                stdout=log_file, stderr=log_file
-            )
-            if self.screencopy_proc.stdout:
-                self.screencopy_proc.stdout.close()
-            log_file.close()
-        except OSError:
-            self._cleanup_recording_procs()
+        if not self._start_recording_segment(spec, out_path, append_log=False):
             self._failed('Cannot start recording. Check inputs and the save folder.')
             return
 
         self.active_record_path = out_path
-        if device_audio == DEFAULT_AUDIO_MONITOR:
-            self._start_audio_output_follower(self.ffmpeg_proc)
+        self._record_spec = spec
+        self._record_segments = [out_path]
         self._starting_capture = False
         self._set_state('recording', 0)
         self._sync_live_previews()
         GLib.timeout_add(400, self._watch_recording)
+
+    def toggle_recording_pause(self):
+        if self.state == 'recording':
+            self.pause_recording()
+        elif self.state == 'paused':
+            self.resume_recording()
+
+    def pause_recording(self):
+        if self.state != 'recording' or self._resuming_recording:
+            return
+        started = float(self._record_segment_started_at or self.record_started_at)
+        self._record_elapsed_base += max(0.0, time.monotonic() - started)
+        self._stop_audio_output_follower()
+        sc = self.screencopy_proc
+        ff = self.ffmpeg_proc
+        self.screencopy_proc = None
+        self.ffmpeg_proc = None
+        if sc and sc.poll() is None:
+            try:
+                sc.send_signal(signal.SIGINT)
+            except OSError:
+                pass
+        done_ev = threading.Event()
+        self._pause_done = done_ev
+        self._pause_ok = True
+        self._set_state('paused', 0)
+        self._sync_live_previews()
+
+        def finish_segment():
+            ok = False
+            try:
+                if sc and sc.poll() is None:
+                    try:
+                        sc.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        sc.kill()
+                        sc.wait()
+                if ff and ff.poll() is None:
+                    try:
+                        ff.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            ff.send_signal(signal.SIGINT)
+                            ff.wait(timeout=15)
+                        except (OSError, subprocess.TimeoutExpired):
+                            ff.kill()
+                            ff.wait()
+                ok = bool(sc and sc.returncode == 0 and ff and ff.returncode == 0)
+            except Exception:
+                ok = False
+            self._pause_ok = ok
+            done_ev.set()
+
+        threading.Thread(target=finish_segment, name='lumen-capture-pause', daemon=True).start()
+
+    def resume_recording(self):
+        if self.state != 'paused' or self._resuming_recording or not self._record_spec or self.locked():
+            return
+        self._resuming_recording = True
+        pause_ev = self._pause_done
+
+        def wait_pause():
+            if pause_ev is not None:
+                pause_ev.wait(timeout=35)
+            GLib.idle_add(finish_resume)
+
+        def finish_resume():
+            self._resuming_recording = False
+            if self.stopped or self.state != 'paused' or not self._record_spec:
+                return False
+            if self.locked():
+                self.stop_recording()
+                return False
+            if not self._pause_ok:
+                self.stop_recording(interrupted=True)
+                return False
+            spec = self._record_spec
+            out_path = spec['out_path']
+            avail = free_disk_bytes(out_path.parent)
+            if avail is not None and avail < MIN_RECORDING_CONTINUE_FREE_BYTES:
+                self._low_disk_notice = (
+                    f'Low disk space — stopped early and saved {out_path.name}.'
+                )
+                self.stop_recording(interrupted=False)
+                return False
+            seg_idx = len(self._record_segments)
+            seg_path = out_path.with_name(f'.{out_path.stem}.part{seg_idx:03d}.mp4')
+            if not self._start_recording_segment(spec, seg_path, append_log=True):
+                self.stop_recording(interrupted=True)
+                return False
+            self._record_segments.append(seg_path)
+            self._pause_done = None
+            self._last_disk_check = time.monotonic()
+            self._set_state('recording', 0)
+            self._sync_live_previews()
+            if self.recording_mic_muted and spec.get('mic_audio') and self.ffmpeg_proc:
+                self._apply_recording_mic_mute(
+                    self.ffmpeg_proc.pid, spec['mic_audio'], True, retries=8
+                )
+            GLib.timeout_add(400, self._watch_recording)
+            return False
+
+        if pause_ev is None or pause_ev.is_set():
+            finish_resume()
+        else:
+            threading.Thread(target=wait_pause, name='lumen-capture-resume', daemon=True).start()
 
     def _stop_audio_output_follower(self):
         wake = getattr(self, '_audio_follow_wake', None)
@@ -5748,48 +6009,68 @@ class Capture:
     def stop_recording(self, interrupted=False):
         if 'LUMEN_SESSION_TEST' in os.environ:
             print(f'Capture stop_recording called (state={self.state})', flush=True)
-        if self.state != 'recording':
+        if self.state not in ('recording', 'paused'):
             return
+        was_paused = (self.state == 'paused')
         self._stop_audio_output_follower()
-        if self.screencopy_proc and self.screencopy_proc.poll() is None:
-            try:
-                self.screencopy_proc.send_signal(signal.SIGINT)
-            except OSError:
-                pass
-        else:
-            interrupted = True
-        self._set_state('saving')
-        out_path = self.active_record_path
-        self.active_record_path = None
         sc = self.screencopy_proc
         ff = self.ffmpeg_proc
         self.screencopy_proc = None
         self.ffmpeg_proc = None
+        pause_ev = self._pause_done if was_paused else None
+        if not was_paused:
+            if sc and sc.poll() is None:
+                try:
+                    sc.send_signal(signal.SIGINT)
+                except OSError:
+                    pass
+            else:
+                interrupted = True
+        out_path = self.active_record_path
+        segments = list(self._record_segments) if self._record_segments else ([out_path] if out_path else [])
+        self.active_record_path = None
+        self._record_spec = None
+        self._record_segments = []
+        self._record_elapsed_base = 0.0
+        self._record_segment_started_at = 0.0
+        self._pause_done = None
+        self._resuming_recording = False
+        self._set_state('saving')
+        self._sync_live_previews()
 
         def finalize():
             saved = None
             try:
-                if sc and sc.poll() is None:
-                    try:
-                        sc.wait(timeout=4)
-                    except subprocess.TimeoutExpired:
-                        sc.kill()
-                        sc.wait()
-                if ff and ff.poll() is None:
-                    try:
-                        # Multi-hour Hybrid MP4 recordings can write a multi-MB trailing moov
-                        # index and flush page-cache buffers; allow generous EOF finalization.
-                        ff.wait(timeout=30)
-                    except subprocess.TimeoutExpired:
+                if was_paused:
+                    if pause_ev is not None:
+                        pause_ev.wait(timeout=35)
+                    seg_ok = (not interrupted) and bool(self._pause_ok)
+                else:
+                    if sc and sc.poll() is None:
                         try:
-                            ff.send_signal(signal.SIGINT)
-                            ff.wait(timeout=15)
-                        except (OSError, subprocess.TimeoutExpired):
-                            ff.kill()
-                            ff.wait()
-                if (not interrupted and ff and ff.returncode == 0 and sc and sc.returncode == 0
-                        and out_path and usable_recording(out_path)):
-                    saved = out_path
+                            sc.wait(timeout=4)
+                        except subprocess.TimeoutExpired:
+                            sc.kill()
+                            sc.wait()
+                    if ff and ff.poll() is None:
+                        try:
+                            # Multi-hour Hybrid MP4 recordings can write a multi-MB trailing moov
+                            # index and flush page-cache buffers; allow generous EOF finalization.
+                            ff.wait(timeout=30)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                ff.send_signal(signal.SIGINT)
+                                ff.wait(timeout=15)
+                            except (OSError, subprocess.TimeoutExpired):
+                                ff.kill()
+                                ff.wait()
+                    seg_ok = bool(not interrupted and ff and ff.returncode == 0 and sc and sc.returncode == 0)
+                if seg_ok and out_path:
+                    if len(segments) <= 1:
+                        if usable_recording(out_path):
+                            saved = out_path
+                    elif concat_recording_segments(segments, out_path):
+                        saved = out_path
             except Exception:
                 saved = None
             GLib.idle_add(done, saved)

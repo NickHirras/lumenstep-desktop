@@ -11,6 +11,7 @@ import socket
 import stat
 import struct
 import sys
+import time
 
 LIMIT = 16384
 REPLY_LIMIT = 65536
@@ -200,6 +201,7 @@ class CaptureServer(SeatServer):
         self.capture = capture
         self.owner = self.previous = None
         self.duration = self.timer = 0
+        self._duration_started_at = 0.0
         self.color_reply = None
         self.inspect_peer = None
         super().__init__(glib, 'capture')
@@ -242,7 +244,7 @@ class CaptureServer(SeatServer):
         command = message.get('command')
         if controller.locked():
             raise ValueError('Session locked. Unlock before using capture.')
-        if command in ('status', 'outputs', 'stop', 'pick-color') and len(message) != 1:
+        if command in ('status', 'outputs', 'stop', 'pause', 'resume', 'pick-color') and len(message) != 1:
             raise ValueError('Unexpected capture options.')
         if command == 'status':
             self._reply(peer, state='dialog' if controller.channel else controller.state)
@@ -250,8 +252,20 @@ class CaptureServer(SeatServer):
         if command == 'outputs':
             self._reply(peer, outputs=discover_outputs())
             return
+        if command == 'pause':
+            if controller.state != 'recording':
+                raise ValueError('No active recording to pause. Check lumen-capture status.')
+            controller.pause_recording()
+            self._reply(peer, state='paused')
+            return
+        if command == 'resume':
+            if controller.state != 'paused':
+                raise ValueError('No paused recording to resume. Check lumen-capture status.')
+            controller.resume_recording()
+            self._reply(peer, state='recording')
+            return
         if command == 'stop':
-            if controller.state not in ('recording', 'scrolling'):
+            if controller.state not in ('recording', 'paused', 'scrolling'):
                 raise ValueError('No active recording. Check lumen-capture status.')
             self.waiters.add(peer)
             self._stop()
@@ -385,7 +399,7 @@ class CaptureServer(SeatServer):
             return
         if self.capture.state == 'scrolling':
             self.capture.stop_scrolling()
-        elif self.capture.state == 'recording':
+        elif self.capture.state in ('recording', 'paused'):
             self.capture.stop_recording()
         elif self.capture.preparing or self.color_reply is not None:
             self.capture.on_trigger()
@@ -408,7 +422,16 @@ class CaptureServer(SeatServer):
         if not self.previous and not self.waiters:
             return
         if state == 'recording' and self.duration:
+            if self.timer:
+                self.glib.source_remove(self.timer)
+            self._duration_started_at = time.monotonic()
             self.timer = self.glib.timeout_add(math.ceil(self.duration * 1000), self._deadline)
+        elif state == 'paused' and self.timer:
+            self.glib.source_remove(self.timer)
+            self.timer = 0
+            if self.duration and self._duration_started_at:
+                elapsed = max(0.0, time.monotonic() - self._duration_started_at)
+                self.duration = max(0.05, self.duration - elapsed)
         if state != 'idle':
             return
         if self.timer:
@@ -467,6 +490,7 @@ def main():
     commands = parser.add_subparsers(required=True, dest='command')
     for name, help_text in [('screenshot', 'save a PNG'), ('record', 'record an MP4 until Ctrl+C or Stop'),
                             ('inspect', 'extract text, QR/barcodes and dominant color offline'),
+                            ('pause', 'pause the active recording'), ('resume', 'resume a paused recording'),
                             ('stop', 'finish the active recording'), ('status', 'show the current state'),
                             ('pick-color', 'select a screen color as #RRGGBB'),
                             ('outputs', 'list active displays in logical coordinates')]:
