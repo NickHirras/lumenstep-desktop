@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recorder — LumenStep</title>
+<meta name="description" content="Record voice memos, system audio or dual-channel local meeting transcripts on native Wayland—transcribed offline with Vulkan-accelerated Whisper.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<nav><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../../apps/">Apps</a><a href="../../video/">Tour</a></nav>
+<main>
+<header>
+<h1>Recorder</h1>
+<p>Capture voice memos and dual-channel local meeting transcripts—transcribed entirely on your computer with Vulkan-accelerated Whisper.</p>
+<a class="cta" href="https://github.com/NickHirras/lumenstep-desktop/tree/main/recorder">Recorder guide ↗</a>
+</header>
+<a class="shot" href="../../screenshots/tour/recorder.webp"><img src="../../screenshots/tour/recorder.webp" width="1440" height="900" alt="Recorder on the LumenStep Wayland desktop showing a dual-channel Meeting transcript with You and System speaker pills"></a>
+<section>
+<div><h2>Separate speakers without cloud diarization.</h2>
+<p>Choose <strong>Microphone</strong> for a voice memo, <strong>System Audio</strong> for a broadcast or lecture, or <strong>Meeting · Mic + System</strong> to record your microphone and active PipeWire output monitor onto separate local channels.</p>
+<p>Bundled <code>whisper.cpp</code> transcribes both tracks offline and merges timestamped <code>[You]</code> and <code>[System]</code> turns automatically—so audio never leaves your device.</p></div>
+<a class="shot" href="../../screenshots/tour/recorder-dark.webp"><img loading="lazy" src="../../screenshots/tour/recorder-dark.webp" width="1440" height="900" alt="Recorder in dark mode scrubbed to 00:19 with the active System segment highlighted"></a>
+</section>
+<h2>Built for quick review and follow-through.</h2>
+<div class="gallery">
+<article><h3>Click any line to scrub</h3>
+<p>Click a timestamped transcript row to jump audio playback straight to that moment, step back or ahead 15 seconds with <kbd>-15s</kbd> / <kbd>+15s</kbd>, or press <kbd>Ctrl+F</kbd> to filter across titles and spoken words in zero milliseconds.</p></article>
+<article><h3>Keep recording in the background</h3>
+<p>Closing the Recorder window mid-session keeps capture alive through <code>LMLifetime</code> and <strong>Live Activities</strong> while lighting the top-panel green <strong>Hardware Privacy Pill</strong> whenever a microphone is active.</p></article>
+<article><h3>Notes &amp; Markdown in one click</h3>
+<p>Copy the formatted transcript to the clipboard, open a private <code>0600</code> scratch draft in <a href="../editor/">Editor</a>, or export clean timestamped Markdown to your documents.</p></article>
+<article><h3>Summarize with Assistant &amp; MCP</h3>
+<p>Click <strong>Summarize in Assistant…</strong> to stage a transcript unsent in <a href="../assistant/">Assistant</a>, or let approved Desktop MCP agents search recordings and open cited timestamps with <code>recorder_*</code> tools.</p></article>
+</div>
+</main>
+<footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>
+</body>
+</html>

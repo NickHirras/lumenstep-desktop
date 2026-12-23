@@ -343,6 +343,8 @@ Run `./lumen desktop-test` on a headless Wayland output to exercise the shell. T
 | [![An online address book with 10,000 contacts](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) | [![Mail reading a message about the North Shore exhibition](docs/screenshots/tour/mail.webp)](docs/screenshots/tour/mail.webp) |
 | **[Watch](https://lumenstep.org/apps/watch/)** | **[Terminal](https://lumenstep.org/apps/terminal/)** |
 | [![Watch streaming live IPTV with closed captions and an XMLTV program schedule](docs/screenshots/tour/watch.webp)](docs/screenshots/tour/watch.webp) | [![Terminal split into three panes with resumable background sessions](docs/screenshots/tour/terminal.webp)](docs/screenshots/tour/terminal.webp) |
+| **[Assistant & Desktop AI](https://lumenstep.org/apps/assistant/)** | **[Recorder](https://lumenstep.org/apps/recorder/)** |
+| [![Assistant building and launching a native LumenKit app on Wayland](docs/screenshots/tour/assistant-studio.webp)](docs/screenshots/tour/assistant-studio.webp) | [![Recorder showing a dual-channel local meeting transcript](docs/screenshots/tour/recorder.webp)](docs/screenshots/tour/recorder.webp) |
 
 ## Desktop applications
 

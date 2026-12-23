@@ -14,21 +14,27 @@
 <header>
 <h1>LumenStep apps</h1>
 <p>Take a look around the native Wayland desktop. Open any screenshot at full size to see the active app’s menu in the top panel.</p>
-<div class="links"><a href="#create">Write &amp; capture</a><a href="#organize">Organize</a><a href="#media">Media</a><a href="#tools">Utilities</a><a href="widgets/">Desktop Widgets</a><a href="assistant/">Assistant</a><a href="lumen/">Lumen console</a><a href="#develop">Development</a></div>
+<div class="links"><a href="#create">Write &amp; capture</a><a href="#organize">Organize</a><a href="#media">Media</a><a href="#tools">Utilities</a><a href="widgets/">Desktop Widgets</a><a href="assistant/">Assistant</a><a href="recorder/">Recorder</a><a href="lumen/">Lumen console</a><a href="#develop">Development</a></div>
 </header>
 <h2 id="create">Write and capture</h2>
 <div class="gallery">
 <article>
 <a class="shot" href="../screenshots/tour/editor.webp"><img src="../screenshots/tour/editor.webp" alt="Search a Markdown journal with two tabs open"></a>
 <h3>Editor</h3>
-<p>Give a new draft a name just by typing its first line. Search with regular expressions, rearrange tabs, print formatted Markdown or numbered source with <kbd>Ctrl+P</kbd>, and reopen unfinished notes.</p>
+<p>Give a new draft a name just by typing its first line. Search with regular expressions, rearrange tabs, format or rewrite selections inline with <kbd>Super+/</kbd>, print formatted Markdown or numbered source with <kbd>Ctrl+P</kbd> and reopen unfinished notes.</p>
 <a href="editor/">Explore Editor →</a>
 </article>
 <article>
 <a class="shot" href="../screenshots/tour/record.webp"><img src="../screenshots/tour/record.webp" alt="Recording options over an Editor window"></a>
 <h3>Screenshot &amp; Recording</h3>
-<p>Press <kbd>Print Screen</kbd> to grab a selection, a window or the whole display. Record a walkthrough with narration and a webcam inset.</p>
+<p>Press <kbd>Print Screen</kbd> to grab a selection, scroll a full window, record a walkthrough with narration and webcam, or press <kbd>I</kbd> to inspect text, smart actions and charts offline.</p>
 <a href="capture/">Explore screen capture →</a>
+</article>
+<article>
+<a class="shot" href="../screenshots/tour/recorder.webp"><img loading="lazy" src="../screenshots/tour/recorder.webp" width="1440" height="900" alt="Recorder showing a dual-channel local meeting transcript on the Wayland desktop"></a>
+<h3>Recorder</h3>
+<p>Capture voice memos, system audio or dual-channel <b>Meeting · Mic + System</b> sessions transcribed locally with Vulkan Whisper. Click any timestamped row to scrub or stage a summary in Assistant.</p>
+<a href="recorder/">Explore Recorder →</a>
 </article>
 </div>
 <h2 id="organize">Files, mail and planning</h2>
@@ -102,7 +108,7 @@
 <article>
 <a class="shot" href="../screenshots/tour/assistant-outcomes.webp"><img loading="lazy" src="../screenshots/tour/assistant-outcomes.webp" width="1440" height="900" alt="Assistant over Editor with verified Desktop MCP tool badges and a one-click Show in Editor outcome chip"></a>
 <h3>Assistant</h3>
-<p>Press <kbd>Super+A</kbd> to work across open apps using your existing CLI agent login, with zero stored API keys. Empty threads adapt starter prompts locally to attached context or folders, mid-turn decisions pause on inline choice cards and completed tools attach one-click chips to open drafts and files.</p>
+<p>Press <kbd>Super+A</kbd> to work across open PDFs, feeds, notes and ProjectCenter using your existing CLI agent login, with zero stored API keys. Empty threads adapt starter prompts locally, mid-turn decisions pause on inline choice cards, <kbd>Super+/</kbd> reviews selection diffs in place and completed tools attach one-click chips to open drafts, cited pages and compiled apps.</p>
 <a href="assistant/">Explore Assistant →</a>
 </article>
 <article>
@@ -133,12 +139,12 @@
 <article>
 <a class="shot" href="../screenshots/settings-dark.png"><img loading="lazy" src="../screenshots/settings-dark.png" alt="Appearance controls in dark mode"></a>
 <h3>System Settings</h3>
-<p>Choose from eight built-in wallpapers, show or hide Desktop Widgets, set an accent color, toggle Reduce Motion and schedule the switch between light and dark. Adjust display layout, scaling and driverless CUPS printers and queues from the same app.</p>
+<p>Choose from eight built-in wallpapers, show or hide Desktop Widgets, set an accent color, manage displays, driverless CUPS printers, laptop power and Bluetooth, pair phones over Continuity with one-click drop intake, or configure subscription AI providers and External MCP Servers in the same app.</p>
 </article>
 <article>
 <a class="shot" href="../screenshots/login.png"><img loading="lazy" src="../screenshots/login.png" alt="Lumen Greeter sign-in card and frosted top status bar"></a>
 <h3>Greeter &amp; Shell</h3>
-<p>Sign in with the frosted Lumen Greeter, switch windows with the expressive Dock and Alt+Tab platter, open Clipboard History with <kbd>Super+V</kbd> (saved privately across logins, crashes and reboots once enabled, or memory-only in System Settings → Clipboard), or click the panel Date &amp; Clock for a browsable calendar and agenda popover.</p>
+<p>Sign in with the frosted Lumen Greeter to a local Welcome back recap, switch windows with the Dock and Alt+Tab platter, open Clipboard History with <kbd>Super+V</kbd> (saved privately across logins and reboots once enabled), toggle offline Live Captions with <kbd>Super+Shift+C</kbd>, or start a Focus Session from the Date &amp; Clock popover.</p>
 <a href="../startup/">Explore startup, sign-in and shutdown →</a>
 </article>
 <article>
@@ -165,7 +171,7 @@
 <article>
 <a class="shot" href="../screenshots/projectcenter.png"><img loading="lazy" src="../screenshots/projectcenter.png" alt="Tidewatch running beside ProjectCenter"></a>
 <h3>ProjectCenter</h3>
-<p>Choose Explore the Sample to run Tidewatch, or create a native LumenKit form, collection reader, visual app or Desktop Widget bundle with 12-cell validation.</p>
+<p>Choose Explore the Sample to run Tidewatch, create a native LumenKit form, collection reader, visual app or Desktop Widget bundle with 12-cell validation, or let Assistant scaffold and build apps over Desktop MCP.</p>
 </article>
 <article>
 <a class="shot" href="../screenshots/gorm.png"><img loading="lazy" src="../screenshots/gorm.png" alt="Editing a window in Interface Builder"></a>

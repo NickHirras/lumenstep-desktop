@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Assistant — LumenStep</title>
-<meta name="description" content="Work across open apps with your existing AI subscription. Local context-aware starters, inline clarifying choice cards, 1-click outcome chips and scoped Desktop MCP permissions—with zero stored API keys.">
+<meta name="description" content="Work across open apps with your existing AI subscription. Local context-aware starters, inline clarifying choice cards, 1-click outcome chips, Super+/ selection diffs, ProjectCenter native app building and on-device Vulkan Whisper.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -14,33 +14,67 @@
 <header>
 <h1>Assistant</h1>
 <p>Work across your open apps with the AI subscription you already have—with zero stored API keys, scoped folder grants and reviewable actions.</p>
-<a class="cta" href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/assistant.md">Assistant &amp; Desktop MCP guide ↗</a>
+<div class="links"><a href="#starters">Context starters</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
 </header>
 <a class="shot" href="../../screenshots/tour/assistant-outcomes.webp"><img src="../../screenshots/tour/assistant-outcomes.webp" width="1440" height="900" alt="Assistant completing an architecture note draft over Editor with verified tool badges and a one-click Show in Editor outcome chip"></a>
-<section>
+<section id="starters">
 <div><h2>Start from what’s in front of you.</h2>
-<p>Press <kbd>Super+A</kbd> to open Assistant, send a selection from <kbd>Super+/</kbd> <strong>Actions</strong>, or hand off an excerpt from <kbd>Print Screen</kbd> <strong>Inspect</strong>. Empty threads offer local, zero-token starter prompts tailored to an attached error, screen capture, project folder or open apps.</p>
+<p>Press <kbd>Super+A</kbd> to open Assistant, send a selection from <kbd>Super+/</kbd> <strong>Actions</strong>, or hand off a cropped image and OCR excerpt from <kbd>Print Screen</kbd> <strong>Inspect</strong>. Empty threads offer local, zero-token starter prompts tailored to an attached error, screen capture, project folder or open apps.</p>
 <p>Choosing a starter pre-fills and focuses the composer without sending anything online until you review or edit the prompt.</p></div>
 <a class="shot" href="../../screenshots/tour/assistant-starters.webp"><img loading="lazy" src="../../screenshots/tour/assistant-starters.webp" width="1440" height="900" alt="An empty Assistant thread with a Selected Error attachment and three local starter prompts tailored to troubleshooting and bug notes"></a>
 </section>
-<section>
+<section id="questions">
 <div><h2>Clarifying questions, not filler chat.</h2>
 <p>Completed replies stay quiet, without trailing “next prompt” clutter. When an agent genuinely needs a decision between concrete options mid-task, <code>ask_question</code> pauses the turn on an inline <strong>Clarification Needed</strong> card.</p>
 <p>Pick an option in one click, choose <strong>Skip</strong>, or type in the composer to switch <strong>Stop</strong> to <strong>Answer</strong> (<kbd>Ctrl+Enter</kbd>) and reply in your own words.</p></div>
 <a class="shot" href="../../screenshots/tour/assistant-question.webp"><img loading="lazy" src="../../screenshots/tour/assistant-question.webp" width="1440" height="900" alt="Dark-mode Assistant paused on an inline Clarification Needed card with three options, Skip, and a custom reply switching the composer button to Answer"></a>
 </section>
+<section id="read">
+<div><h2>Read across your apps and jump to the page.</h2>
+<p>Ask about an open PDF in <strong>Preview</strong>, saved feeds in <strong>Reader</strong>, notes in <strong>Editor</strong> or your schedule in <strong>Calendar</strong>. Replies cite exact pages and attach one-click outcome chips—such as <strong>Open p. 14 in Preview</strong>—that tile the cited page right beside your thread.</p>
+<p>Switch models or reasoning effort directly in the composer across Claude Code, OpenAI Codex, Google Antigravity, Grok or any custom ACP agent.</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-preview.webp"><img loading="lazy" src="../../screenshots/tour/assistant-preview.webp" width="1440" height="900" alt="Assistant cross-checking an inspected chart against Page 14 of FieldManual.pdf tiled beside Preview in dark mode"></a>
+</section>
+<section id="write">
+<div><h2>Rewrite or format in place.</h2>
+<p>Select text in a participating window and press <kbd>Super+/</kbd> for <strong>Actions</strong>. Apply instant, offline 1-undo-step formatters—<strong>Bullet List</strong>, <strong>Numbered List</strong>, <strong>Format as Markdown Table</strong> or <strong>Join Wrapped Lines</strong>—without sending anything over the network.</p>
+<p>When you choose an online rewrite (<strong>Proofread</strong>, <strong>Tighten &amp; Clarify</strong>, <strong>Make Formal</strong>, <strong>Summarize</strong>, <strong>Translate…</strong> or <strong>Draft at Caret…</strong>), Actions shows the destination provider first, runs the turn in a tool-disabled sandbox, lets you compare <strong>Proposed</strong>, <strong>Compare</strong> and <strong>Original</strong> word counts, and commits cleanly in a single <kbd>Ctrl+Z</kbd> step.</p></div>
+<a class="shot" href="../../screenshots/tour/actions-diff.webp"><img loading="lazy" src="../../screenshots/tour/actions-diff.webp" width="1440" height="900" alt="Actions inline Tighten &amp; Clarify card comparing original and proposed wording above Editor"></a>
+</section>
+<section id="studio">
+<div><h2>Build native Wayland apps from a prompt.</h2>
+<p>With <strong>Desktop MCP</strong> enabled, coding agents can drive <strong>ProjectCenter</strong> directly through <code>org.lumenstep.projectcenter</code>. Ask for a unit converter, reading log or custom tool: your agent scaffolds an Objective-C <code>LumenKit</code> project (<code>LMForm</code>, <code>LMReader</code> or Interface Builder <code>.gorm</code>), compiles it with structured line-and-column diagnostics and launches the native Wayland <code>.app</code> beside the conversation.</p>
+<p>Click <strong>Open in ProjectCenter</strong> on any turn to inspect or extend the generated source in the IDE.</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-studio.webp"><img loading="lazy" src="../../screenshots/tour/assistant-studio.webp" width="1440" height="900" alt="A newly compiled native LumenKit FieldConverter app tiled beside Assistant with ProjectCenter outcome chips"></a>
+</section>
+<section id="local">
+<div><h2>On-device captions and focus sessions.</h2>
+<p>Not every smart feature needs a cloud model. Press <kbd>Super+Shift+C</kbd> (or open <strong>Media Controls → Live Captions</strong>) to caption system audio or your microphone completely offline through Vulkan-accelerated <code>whisper.cpp</code>, lighting the green <strong>Hardware Privacy Pill</strong> whenever a microphone or screen is read.</p>
+<p>Start a 25- or 45-minute <strong>Focus Session</strong> from the panel clock to quiet alerts and track remaining time in the top-panel Live Update Pill, or press <kbd>Print Screen</kbd> → <strong>Inspect</strong> (<kbd>I</kbd>) for offline OCR smart chips and cropped-image vision staging.</p></div>
+<a class="shot" href="../../screenshots/tour/live-captions-focus.webp"><img loading="lazy" src="../../screenshots/tour/live-captions-focus.webp" width="1440" height="900" alt="Floating on-device Live Captions strip above the Dock alongside an active Writing Focus Session in the top panel and clock popover"></a>
+</section>
+<section id="recap">
+<div><h2>Pick up where you left off.</h2>
+<p>When you sign back in to a personal session, the centered <strong>Welcome back</strong> card assembles a zero-token local recap—today’s upcoming <strong>Calendar</strong> appointments, counts of unfinished <strong>Mail</strong> or <strong>Editor</strong> drafts and parked <strong>Terminal</strong> shells, and saved <code>lumen</code> Scenes—without reading message bodies or contacting a server.</p>
+<p>Press <kbd>Enter</kbd> to <strong>Restore</strong>, <kbd>Esc</kbd> to <strong>Start Fresh</strong>, or choose <strong>Brief Me…</strong> to restore your workspace and pre-fill an unsent morning-briefing prompt in Assistant.</p></div>
+<a class="shot" href="../../screenshots/tour/welcome-recap.webp"><img loading="lazy" src="../../screenshots/tour/welcome-recap.webp" width="1440" height="900" alt="Welcome back card showing today’s schedule, unfinished draft counts, saved scenes and Brief Me button"></a>
+</section>
 <h2>Grounded in real desktop objects.</h2>
 <div class="gallery">
 <article><h3>One-click outcome chips</h3>
-<p>When a Desktop MCP tool creates or edits a draft, note or file, Assistant attaches a verified button—such as <strong>Show in Editor</strong>, <strong>Reveal in Files</strong>, <strong>Show Mail Draft</strong> or <strong>Show Event Draft</strong>—and checks that local files still exist before opening them.</p></article>
+<p>When a Desktop MCP tool creates or edits a draft, note, PDF citation or app, Assistant attaches a verified button—such as <strong>Show in Editor</strong>, <strong>Open p. 14 in Preview</strong>, <strong>Open in ProjectCenter</strong> or <strong>Show Event Draft</strong>—and checks that local files still exist before opening them.</p></article>
 <article><h3>Bring your own CLI login</h3>
 <p>Connect Claude Code, OpenAI Codex, Google Antigravity, Grok or any custom ACP agent through its official browser login in Terminal. Pick the model and reasoning effort directly in the composer.</p></article>
 <article><h3>Scoped folders &amp; Safe Mode</h3>
-<p>Every thread starts in an isolated scratch folder and shields <code>~/.ssh</code>, <code>~/.gnupg</code> and keyrings even when Home is attached. Persistent writes pause for inline approval unless you arm Full Access.</p></article>
+<p>Every thread starts in an isolated scratch folder, shields <code>~/.ssh</code>, <code>~/.gnupg</code> and keyrings even when Home is attached, and cuts off all tool access immediately when the screen locks. Persistent writes pause for inline approval unless you arm Full Access.</p></article>
 <article><h3>Continues in Live Activities</h3>
 <p>Close the Assistant window and active turns keep running in the top panel’s Live Update Pill, showing <code>Working…</code>, <code>Needs approval</code> or <code>Needs answer</code> until you reopen the thread.</p></article>
+<article><h3>External MCP Servers hub</h3>
+<p>Register custom <code>stdio</code> MCP servers once—or click <strong>Import Clipboard JSON</strong>—in <strong>System Settings → Actions &amp; AI</strong> to attach them automatically across Claude Code, Codex, Antigravity, Custom ACP and <a href="../lumen/">Lumen</a> <code>/chat</code>.</p></article>
+<article><h3>Continuity intake &amp; Recorder</h3>
+<p>Photos, PDFs and voice memos dropped from a paired phone offer one-click local staging, offline OCR or Whisper transcription, and <a href="../recorder/">Recorder</a> captures dual-channel local meeting transcripts ready to summarize.</p></article>
 </div>
 </main>
-<footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>
+<footer><a href="../../apps/">All apps</a><a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/assistant.md">Assistant &amp; Desktop MCP guide ↗</a></footer>
 </body>
 </html>
