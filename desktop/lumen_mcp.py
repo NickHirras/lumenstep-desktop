@@ -811,6 +811,60 @@ TOOL_DEFINITIONS: list[dict] = [
             ['action'],
         ),
     },
+    # --- Focus Sessions & Listen (Audio / MPRIS2) ---
+    {
+        'name': 'focus_get_status',
+        'tier': TIER_READ,
+        'description': 'Read the current Focus Session timer state: active/idle status, remaining minutes, progress (0.0..1.0), Quiet mode state, music state, active scene, and available saved workspace scenes.',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'focus_start',
+        'tier': TIER_DRAFT,
+        'description': 'Start a reversible timed Focus Session (1..240 minutes) with Live Update Pill progress, optional Quiet / Do Not Disturb, optional workspace scene from scenes.json, and optional Listen / MPRIS2 music playback.',
+        'inputSchema': _schema(
+            {
+                'duration_minutes': {'type': 'integer', 'description': 'Focus session length in minutes (1..240, default 25).'},
+                'title': {'type': 'string', 'description': 'Optional short focus label (e.g. "Writing" or "Deep Work").'},
+                'scene': {'type': 'string', 'description': 'Optional saved workspace scene name from scenes.json.'},
+                'quiet': {'type': 'boolean', 'description': 'Enable Quiet / Do Not Disturb for the session duration (default true).'},
+                'play_music': {'type': 'boolean', 'description': 'Start or resume Listen / active MPRIS2 playback (default false).'},
+            }
+        ),
+    },
+    {
+        'name': 'focus_stop',
+        'tier': TIER_DRAFT,
+        'description': 'End the active Focus Session early, restoring pre-focus Do Not Disturb state and pausing Focus-initiated music playback.',
+        'inputSchema': _schema(
+            {
+                'undo_scene': {'type': 'boolean', 'description': 'Optional: undo any scene layout applied at session start if unchanged (default false).'},
+            }
+        ),
+    },
+    {
+        'name': 'listen_get_status',
+        'tier': TIER_READ,
+        'description': 'Inspect the active MPRIS2 media session and Lumen Listen saved library, queue, and playlists under ~/.local/share/lumen-music/ safely (even when Listen is closed, with private server URLs/tokens redacted).',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'listen_control',
+        'tier': TIER_DRAFT,
+        'description': 'Control Lumen Listen or the active MPRIS2 media player (play, pause, toggle, next, previous, or open_listen with an optional local track or playlist).',
+        'inputSchema': _schema(
+            {
+                'action': {
+                    'type': 'string',
+                    'enum': ['play', 'pause', 'toggle', 'next', 'previous', 'open_listen'],
+                    'description': 'Media playback or Listen launch action.',
+                },
+                'path': {'type': 'string', 'description': 'Optional local audio file or playlist (.m3u/.pls) path to open in Listen.'},
+                'playlist': {'type': 'string', 'description': 'Optional saved playlist name from listen_get_status to open in Listen.'},
+            },
+            ['action'],
+        ),
+    },
     # --- System Settings & Notifications ---
     {
         'name': 'settings_get_status',
@@ -1039,6 +1093,12 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
 
     if name in ('watch_play_channel', 'watch_record_stream'):
         return [{'label': 'Show Watch', 'action': 'focus_app', 'app': 'Watch', 'icon': 'video'}]
+
+    if name == 'focus_start':
+        return [{'label': 'Show Focus Session', 'action': 'show_focus', 'icon': 'sliders'}]
+
+    if name == 'listen_control':
+        return [{'label': 'Show Listen', 'action': 'focus_app', 'app': 'Listen', 'icon': 'sliders'}]
 
     if name in ('settings_open_page', 'settings_set_preference', 'appearance_set'):
         pg = str(result.get('page') or args.get('page') or '').strip()
@@ -1848,6 +1908,223 @@ def list_offline_watch_recordings(home: Path) -> dict:
         'running': False,
         'recordings': st['recordings'],
     }
+
+
+_LISTEN_URL_RE = re.compile(r'(?i)\b(?:https?|rtsps?|subsonic|jellyfin)://[^\s"\'<>()\[\]{}]+')
+_LISTEN_SECRET_KEYS = frozenset({
+    'url', 'uri', 'streamuri', 'stream_uri', 'server', 'account', 'token',
+    'access_token', 'apikey', 'api_key', 'password', 'passwd', 'secret',
+    'salt', 'auth', 'authorization', 'cookie', 'headers',
+})
+
+
+def redact_listen_text(text: str) -> str:
+    """Strip any remote server URLs, tokens, or credentials from Listen strings."""
+    if not text:
+        return ''
+    cleaned = _LISTEN_URL_RE.sub('[redacted-url]', str(text))
+    cleaned = re.sub(r'(?i)\b(token|api_key|apikey|password|passwd|auth|salt)=([^\s&"\']+)', r'\1=[redacted]', cleaned)
+    return cleaned
+
+
+def _listen_data_dir(home: Path) -> Path:
+    env_dir = (os.environ.get('LUMEN_MUSIC_DATA_DIR') or '').strip()
+    if env_dir:
+        return Path(env_dir)
+    return home / '.local/share/lumen-music'
+
+
+def _parse_playlist_summary(path: Path, home: Path) -> dict | None:
+    try:
+        if not path.is_file() or path.is_symlink():
+            return None
+        size = path.stat().st_size
+        if size < 0 or size > 2 * 1024 * 1024:
+            return None
+        raw_text = path.read_bytes().decode('utf-8', 'replace')
+    except OSError:
+        return None
+
+    ext = path.suffix.lower()
+    track_count = 0
+    sample_tracks: list[str] = []
+    if ext == '.pls':
+        for line in raw_text.splitlines():
+            stripped = line.strip()
+            if stripped.lower().startswith('file') and '=' in stripped:
+                val = stripped.split('=', 1)[1].strip()
+                if not val:
+                    continue
+                track_count += 1
+                if len(sample_tracks) < 10:
+                    if _LISTEN_URL_RE.search(val):
+                        sample_tracks.append('[redacted-url]')
+                    else:
+                        sample_tracks.append(Path(val).stem or Path(val).name)
+    else:
+        for line in raw_text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            track_count += 1
+            if len(sample_tracks) < 10:
+                if _LISTEN_URL_RE.search(stripped):
+                    sample_tracks.append('[redacted-url]')
+                else:
+                    sample_tracks.append(Path(stripped).stem or Path(stripped).name)
+
+    safe_path = '' if is_protected_credential_path(path, home=home) else str(path)
+    return {
+        'name': path.stem,
+        'path': safe_path,
+        'track_count': track_count,
+        'sample_tracks': sample_tracks,
+    }
+
+
+def read_offline_listen_library(home: Path) -> dict:
+    """Read Listen saved queue, catalog metadata, and playlists under `~/.local/share/lumen-music/` with full token/URL redaction."""
+    data_dir = _listen_data_dir(home)
+    plist_path = data_dir / 'player.plist'
+    saved: dict = {}
+    if plist_path.is_file() and not plist_path.is_symlink():
+        try:
+            if plist_path.stat().st_size <= 16 * 1024 * 1024:
+                raw = plistlib.loads(plist_path.read_bytes())
+                if isinstance(raw, dict):
+                    saved = raw
+        except Exception:
+            saved = {}
+
+    listen_state = saved.get('listen') if isinstance(saved.get('listen'), dict) else {}
+    catalog_raw = listen_state.get('catalog') if isinstance(listen_state.get('catalog'), list) else []
+    catalog_by_id: dict[str, dict] = {}
+    for item in catalog_raw:
+        if not isinstance(item, dict):
+            continue
+        # Never copy any secret/server/URL keys from catalog items!
+        cid = str(item.get('id') or '').strip()
+        if not cid:
+            continue
+        dur_val = item.get('duration')
+        dur = round(float(dur_val), 1) if isinstance(dur_val, (int, float)) and dur_val >= 0 else 0.0
+        catalog_by_id[cid] = {
+            'id': cid,
+            'title': redact_listen_text(str(item.get('title') or '').strip())[:160],
+            'artist': redact_listen_text(str(item.get('artist') or '').strip())[:160],
+            'album': redact_listen_text(str(item.get('album') or '').strip())[:160],
+            'kind': redact_listen_text(str(item.get('kind') or 'song').strip())[:32],
+            'duration_seconds': dur,
+        }
+
+    queue_raw = saved.get('queue') if isinstance(saved.get('queue'), list) else []
+    queued_tracks: list[dict] = []
+    for entry in queue_raw[:50]:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        val = entry.strip()
+        if val in catalog_by_id:
+            cat = catalog_by_id[val]
+            queued_tracks.append({
+                'title': cat['title'],
+                'artist': cat['artist'],
+                'kind': cat['kind'],
+                'duration_seconds': cat['duration_seconds'],
+            })
+        elif _LISTEN_URL_RE.search(val):
+            queued_tracks.append({
+                'title': 'Remote stream',
+                'artist': '',
+                'kind': 'stream',
+                'path': '[redacted-url]',
+            })
+        else:
+            p = Path(val)
+            safe_p = '' if is_protected_credential_path(p, home=home) else str(p)
+            queued_tracks.append({
+                'title': p.stem or p.name,
+                'artist': '',
+                'kind': 'file',
+                'path': safe_p,
+            })
+
+    playlist_paths: list[Path] = []
+    seen_pl: set[Path] = set()
+    pl_dir = data_dir / 'playlists'
+    if pl_dir.is_dir() and not pl_dir.is_symlink():
+        try:
+            for child in sorted(pl_dir.iterdir(), key=lambda x: x.name.casefold()):
+                if child.suffix.lower() in ('.m3u', '.m3u8', '.pls'):
+                    resolved = child.resolve()
+                    if resolved not in seen_pl:
+                        seen_pl.add(resolved)
+                        playlist_paths.append(child)
+        except OSError:
+            pass
+
+    for raw_pl in (saved.get('playlists') if isinstance(saved.get('playlists'), list) else ()):
+        if not isinstance(raw_pl, str) or not raw_pl.strip() or _LISTEN_URL_RE.search(raw_pl):
+            continue
+        cand = Path(raw_pl.strip())
+        if cand.suffix.lower() in ('.m3u', '.m3u8', '.pls') and cand.is_file() and not cand.is_symlink():
+            try:
+                resolved = cand.resolve()
+            except OSError:
+                continue
+            if resolved not in seen_pl:
+                seen_pl.add(resolved)
+                playlist_paths.append(cand)
+
+    playlists = []
+    for pl_path in playlist_paths[:50]:
+        summary = _parse_playlist_summary(pl_path, home)
+        if summary is not None:
+            playlists.append(summary)
+
+    roots = []
+    default_music = home / 'Music'
+    if default_music.is_dir() and not is_protected_credential_path(default_music, home=home):
+        roots.append(str(default_music))
+    for r in (saved.get('roots') if isinstance(saved.get('roots'), list) else ()):
+        if isinstance(r, str) and r.strip() and not _LISTEN_URL_RE.search(r):
+            rp = Path(r.strip())
+            if not is_protected_credential_path(rp, home=home) and str(rp) not in roots:
+                roots.append(str(rp))
+
+    vol_raw = saved.get('volume')
+    vol_pct = int(round(float(vol_raw) * 100.0)) if isinstance(vol_raw, (int, float)) else 100
+    q_idx = saved.get('index')
+    queue_index = int(q_idx) if isinstance(q_idx, (int, float)) else -1
+    pos_raw = saved.get('time')
+    pos_sec = round(float(pos_raw), 1) if isinstance(pos_raw, (int, float)) and pos_raw >= 0 else 0.0
+    fav_local = saved.get('favorites') if isinstance(saved.get('favorites'), list) else []
+    fav_online = listen_state.get('favorites') if isinstance(listen_state.get('favorites'), list) else []
+    books = listen_state.get('books') if isinstance(listen_state.get('books'), list) else []
+    subs = listen_state.get('subscriptions') if isinstance(listen_state.get('subscriptions'), list) else []
+
+    saved_track = None
+    if 0 <= queue_index < len(queued_tracks):
+        saved_track = dict(queued_tracks[queue_index], position_seconds=pos_sec)
+
+    out_err = redact_listen_text(str(saved.get('outputError') or '').strip())
+    result = {
+        'volume': max(0, min(100, vol_pct)),
+        'muted': bool(saved.get('mute', False)),
+        'queue_count': len(queue_raw),
+        'queue_index': queue_index,
+        'position_seconds': pos_sec,
+        'favorite_count': len(fav_local) + len(fav_online),
+        'audiobook_count': len(books),
+        'subscription_count': len(subs),
+        'roots': roots,
+        'playlists': playlists,
+        'queued_tracks': queued_tracks[:25],
+    }
+    if saved_track is not None:
+        result['saved_track'] = saved_track
+    if out_err:
+        result['output_error'] = out_err
+    return result
 
 
 # ============================================================================
@@ -2775,6 +3052,34 @@ class MCPController:
                 raise RuntimeError('Lumen Watch is not currently open.')
             return res
 
+        # --- Focus Sessions & Listen (Audio / MPRIS2) ---
+        if name == 'focus_get_status':
+            return self._call_on_main(lambda: self._get_focus_controller().status())
+        if name == 'focus_start':
+            dur = int(args.get('duration_minutes')) if args.get('duration_minutes') is not None else 25
+            if isinstance(args.get('duration_minutes'), bool):
+                raise ValueError('duration_minutes must be an integer between 1 and 240.')
+            title = str(args.get('title') or '')
+            scene = str(args.get('scene') or '')
+            quiet = bool(args['quiet']) if 'quiet' in args and args['quiet'] is not None else True
+            play_music = bool(args.get('play_music', False))
+            return self._call_on_main(
+                lambda: self._get_focus_controller().start(
+                    duration_minutes=dur,
+                    title=title,
+                    scene_name=scene,
+                    quiet=quiet,
+                    play_music=play_music,
+                )
+            )
+        if name == 'focus_stop':
+            undo_sc = bool(args.get('undo_scene', False))
+            return self._call_on_main(lambda: self._get_focus_controller().stop(undo_scene=undo_sc))
+        if name == 'listen_get_status':
+            return self._tool_listen_get_status()
+        if name == 'listen_control':
+            return self._tool_listen_control(args, full_access=full_access, allowed_folders=allowed_folders)
+
         # --- Settings & Notifications ---
         if name == 'settings_get_status':
             return self._call_on_main(self._tool_settings_status)
@@ -2804,6 +3109,241 @@ class MCPController:
             )
 
         raise ValueError(f'Unhandled tool: {name}')
+
+    def _get_focus_controller(self):
+        if self.desktop is not None and getattr(self.desktop, 'focus_session', None) is not None:
+            return self.desktop.focus_session
+        if getattr(self, '_headless_focus_controller', None) is None:
+            from focus_session import FocusSessionController
+            self._headless_focus_controller = FocusSessionController(
+                self.desktop,
+                runtime_dir=self.runtime_dir,
+                config_home=self.pref_path.parent,
+                home_dir=self.home_dir,
+            )
+        return self._headless_focus_controller
+
+    def _discover_mpris_players(self) -> list[dict]:
+        if self.desktop is not None:
+            mk = getattr(self.desktop, 'media_keys', None)
+            mpris = getattr(mk, 'mpris', None)
+            if mpris is not None and callable(getattr(mpris, 'discover_players', None)):
+                try:
+                    return [p for p in self._call_on_main(mpris.discover_players) if p.get('can_control', True)]
+                except Exception:
+                    return []
+        if Gio is None or GLib is None:
+            return []
+        try:
+            from media_keys import MprisController
+            client = MprisController(bus_getter=lambda: Gio.bus_get_sync(Gio.BusType.SESSION, None))
+            return [p for p in client.discover_players() if p.get('can_control', True)]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _pick_listen_mpris_player(players: list[dict]) -> dict | None:
+        if not players:
+            return None
+        for p in players:
+            bname = str(p.get('bus_name') or '')
+            ident = str(p.get('identity') or '')
+            if bname == 'org.mpris.MediaPlayer2.LumenListen' or ident.casefold() == 'listen':
+                return p
+        playing = [p for p in players if p.get('status') == 'Playing']
+        return playing[0] if playing else players[0]
+
+    def _invoke_mpris_player(self, owner: str, method: str) -> bool:
+        if self.desktop is not None:
+            mk = getattr(self.desktop, 'media_keys', None)
+            mpris = getattr(mk, 'mpris', None)
+            if mpris is not None and callable(getattr(mpris, '_call', None)) and callable(getattr(mpris, '_bus', None)):
+                try:
+                    def _do_call():
+                        bus = mpris._bus()
+                        if bus is None:
+                            return False
+                        mpris._call(bus, owner, '/org/mpris/MediaPlayer2', 'org.mpris.MediaPlayer2.Player', method)
+                        return True
+                    return bool(self._call_on_main(_do_call))
+                except Exception:
+                    return False
+        if Gio is None:
+            return False
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            bus.call_sync(
+                owner,
+                '/org/mpris/MediaPlayer2',
+                'org.mpris.MediaPlayer2.Player',
+                method,
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                800,
+                None,
+            )
+            return True
+        except Exception:
+            return False
+
+    def _tool_listen_get_status(self) -> dict:
+        lib = read_offline_listen_library(self.home_dir)
+        players = self._discover_mpris_players()
+        chosen = self._pick_listen_mpris_player(players)
+        if chosen is None:
+            return {
+                'ok': True,
+                'running': False,
+                'active_player': 'Listen',
+                'playback_status': 'Stopped',
+                'current_track': lib.get('saved_track'),
+                'can_play': bool(lib.get('queue_count') or lib.get('playlists')),
+                'can_pause': False,
+                'can_next': False,
+                'can_previous': False,
+                'library': lib,
+            }
+        caps = chosen.get('capabilities') if isinstance(chosen.get('capabilities'), dict) else {}
+        meta = caps.get('Metadata') if isinstance(caps.get('Metadata'), dict) else {}
+        length_us = meta.get('mpris:length', 0)
+        pos_us = caps.get('Position', 0)
+        dur_sec = round(float(length_us) / 1e6, 1) if isinstance(length_us, (int, float)) and length_us > 0 else 0.0
+        pos_sec = round(max(0.0, float(pos_us)) / 1e6, 1) if isinstance(pos_us, (int, float)) and pos_us > 0 else 0.0
+        album_raw = meta.get('xesam:album')
+        album = redact_listen_text(str(album_raw).strip())[:160] if isinstance(album_raw, str) else ''
+        title = redact_listen_text(str(chosen.get('title') or '').strip())[:160]
+        artist = redact_listen_text(str(chosen.get('artist') or '').strip())[:160]
+        cur_track = (
+            {
+                'title': title,
+                'artist': artist,
+                'album': album,
+                'duration_seconds': dur_sec,
+                'position_seconds': pos_sec,
+            }
+            if (title or artist)
+            else lib.get('saved_track')
+        )
+        return {
+            'ok': True,
+            'running': True,
+            'active_player': redact_listen_text(str(chosen.get('identity') or 'Listen'))[:80],
+            'playback_status': str(chosen.get('status') or 'Stopped'),
+            'current_track': cur_track,
+            'can_play': bool(caps.get('CanPlay', True)),
+            'can_pause': bool(caps.get('CanPause', True)),
+            'can_next': bool(caps.get('CanGoNext', False)),
+            'can_previous': bool(caps.get('CanGoPrevious', False)),
+            'library': lib,
+        }
+
+    def _tool_listen_control(
+        self,
+        args: dict,
+        *,
+        full_access: bool,
+        allowed_folders: list[Path] | None,
+    ) -> dict:
+        action = str(args.get('action') or '').strip().lower()
+        if action not in ('play', 'pause', 'toggle', 'next', 'previous', 'open_listen'):
+            raise ValueError(f'Unsupported listen_control action: {action}')
+
+        target_path: Path | None = None
+        if args.get('path'):
+            target_path = self._check_safe_path(
+                args['path'],
+                full_access=full_access,
+                allowed_folders=allowed_folders,
+            )
+            if not target_path.exists():
+                raise FileNotFoundError(f'Audio file or playlist not found: {target_path}')
+        elif args.get('playlist'):
+            want_pl = str(args['playlist']).strip().casefold()
+            lib = read_offline_listen_library(self.home_dir)
+            matched_pl = next(
+                (
+                    pl for pl in lib.get('playlists', ())
+                    if str(pl.get('name') or '').casefold() == want_pl
+                    or want_pl in str(pl.get('name') or '').casefold()
+                ),
+                None,
+            )
+            if matched_pl is None or not matched_pl.get('path'):
+                raise FileNotFoundError(f"Playlist not found: {args['playlist']}")
+            cand = Path(matched_pl['path']).resolve()
+            if not cand.is_file():
+                raise FileNotFoundError(f"Playlist file missing: {matched_pl['path']}")
+            target_path = cand
+
+        if action == 'open_listen':
+            extra = [str(target_path)] if target_path is not None else None
+            if self.desktop is not None:
+                self._call_on_main(lambda: self.desktop.open('Listen', args=extra))
+            return {
+                'ok': True,
+                'action': 'open_listen',
+                'path': str(target_path) if target_path is not None else '',
+            }
+
+        if target_path is not None and action == 'play':
+            if self.desktop is not None:
+                self._call_on_main(lambda: self.desktop.open('Listen', args=[str(target_path)]))
+            players = self._discover_mpris_players()
+            chosen = self._pick_listen_mpris_player(players)
+            if chosen is not None and chosen.get('status') != 'Playing':
+                self._invoke_mpris_player(chosen['owner'], 'Play')
+            return {'ok': True, 'action': 'play', 'path': str(target_path)}
+
+        players = self._discover_mpris_players()
+        chosen = self._pick_listen_mpris_player(players)
+        if chosen is None:
+            if action == 'pause':
+                return {'ok': True, 'action': 'pause', 'playback_status': 'Stopped'}
+            if action in ('play', 'toggle') and self.desktop is not None:
+                self._call_on_main(lambda: self.desktop.open('Listen'))
+                if threading.current_thread() is not threading.main_thread():
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline:
+                        time.sleep(0.10)
+                        players = self._discover_mpris_players()
+                        chosen = self._pick_listen_mpris_player(players)
+                        if chosen is not None:
+                            self._invoke_mpris_player(chosen['owner'], 'Play')
+                            return {'ok': True, 'action': action, 'launched': True, 'playback_status': 'Playing'}
+                return {'ok': True, 'action': action, 'launched': True}
+            raise RuntimeError('No active media player is running. Use open_listen or play with Listen available.')
+
+        cur_status = str(chosen.get('status') or 'Stopped')
+        if action == 'play':
+            if cur_status != 'Playing':
+                if not self._invoke_mpris_player(chosen['owner'], 'Play'):
+                    raise RuntimeError('Failed to start MPRIS2 playback.')
+            next_status = 'Playing'
+        elif action == 'pause':
+            if cur_status == 'Playing':
+                if not self._invoke_mpris_player(chosen['owner'], 'Pause'):
+                    raise RuntimeError('Failed to pause MPRIS2 playback.')
+            next_status = 'Paused' if cur_status == 'Playing' else cur_status
+        elif action == 'toggle':
+            if not self._invoke_mpris_player(chosen['owner'], 'PlayPause'):
+                raise RuntimeError('Failed to toggle MPRIS2 playback.')
+            next_status = 'Paused' if cur_status == 'Playing' else 'Playing'
+        elif action == 'next':
+            if not self._invoke_mpris_player(chosen['owner'], 'Next'):
+                raise RuntimeError('Failed to skip to next track.')
+            next_status = cur_status
+        else:
+            if not self._invoke_mpris_player(chosen['owner'], 'Previous'):
+                raise RuntimeError('Failed to return to previous track.')
+            next_status = cur_status
+
+        return {
+            'ok': True,
+            'action': action,
+            'player': redact_listen_text(str(chosen.get('identity') or 'Listen'))[:80],
+            'playback_status': next_status,
+        }
 
     def _get_widget_broker(self):
         if self.desktop is not None and getattr(self.desktop, 'widgets', None) is not None:
@@ -3259,6 +3799,12 @@ class MCPController:
 
     def shutdown(self) -> None:
         self._stopped = True
+        if getattr(self, '_headless_focus_controller', None) is not None:
+            try:
+                self._headless_focus_controller.shutdown()
+            except Exception:
+                pass
+            self._headless_focus_controller = None
         if self._server_watch and GLib is not None:
             GLib.source_remove(self._server_watch)
             self._server_watch = 0

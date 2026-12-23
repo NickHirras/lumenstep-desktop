@@ -255,17 +255,17 @@ static NSBezierPath *dialogBox(NSRect box, CGFloat radius, NSColor *fill) {
 }
 @end
 
-enum { DialogCancel, DialogAccept };
+enum { DialogCancel, DialogAccept, DialogBrief };
 
 @interface PromptView : ShellDialog {
-    NSRect card, buttons[2];
-    LMControlMotion buttonMotion[2];
-    NSString *title, *body, *secondary, *primary;
+    NSRect card, buttons[3];
+    LMControlMotion buttonMotion[3];
+    NSString *title, *body, *secondary, *primary, *briefLabel;
     NSImage *icon;
-    NSArray *items;
+    NSArray *items, *recapRows;
     NSMutableArray *itemIcons;
     int moreCount;
-    BOOL logout, restore;
+    BOOL logout, restore, canBrief;
     int focus;
 }
 @end
@@ -281,9 +281,14 @@ enum { DialogCancel, DialogAccept };
     hover = pressed = -1;
     [items release];
     items = nil;
+    [recapRows release];
+    recapRows = nil;
     [itemIcons release];
     itemIcons = nil;
     moreCount = 0;
+    canBrief = NO;
+    briefLabel = nil;
+    buttons[DialogBrief] = NSZeroRect;
     logout = [[state objectForKey:@"name"] isEqual:@"logout"];
     restore = [[state objectForKey:@"name"] isEqual:@"restore"];
     focus = restore ? DialogAccept : DialogCancel;
@@ -292,16 +297,26 @@ enum { DialogCancel, DialogAccept };
         body = [state objectForKey:@"body"];
         secondary = [state objectForKey:@"secondary"] ?: @"Start Fresh";
         primary = [state objectForKey:@"primary"] ?: @"Restore";
+        canBrief = number(state, @"canBrief") != 0;
+        briefLabel = [state objectForKey:@"briefLabel"] ?: @"Brief Me…";
         items = [[state objectForKey:@"items"] retain];
+        recapRows = [[state objectForKey:@"recapRows"] retain];
         moreCount = number(state, @"more");
         itemIcons = [NSMutableArray new];
         for (NSDictionary *item in items) {
             NSImage *img = dialogImage(item);
             [itemIcons addObject:img ?: (id)[NSNull null]];
         }
-        card = NSMakeRect(20,24,420,234);
-        buttons[DialogCancel] = NSMakeRect(150,44,116,36);
-        buttons[DialogAccept] = NSMakeRect(278,44,138,36);
+        CGFloat winH = MAX(278, number(state, @"height") ?: 278);
+        card = NSMakeRect(20, 24, 420, winH - 44);
+        if (canBrief) {
+            buttons[DialogBrief] = NSMakeRect(44, 44, 104, 36);
+            buttons[DialogCancel] = NSMakeRect(164, 44, 116, 36);
+            buttons[DialogAccept] = NSMakeRect(290, 44, 126, 36);
+        } else {
+            buttons[DialogCancel] = NSMakeRect(150, 44, 116, 36);
+            buttons[DialogAccept] = NSMakeRect(278, 44, 138, 36);
+        }
     } else if (logout) {
         title = [state objectForKey:@"title"];
         body = [state objectForKey:@"body"];
@@ -325,11 +340,13 @@ enum { DialogCancel, DialogAccept };
 }
 - (int)hit:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    for (int i=0; i<2; i++) if (NSPointInRect(p,buttons[i])) return i;
+    int count = (restore && canBrief) ? 3 : 2;
+    for (int i=0; i<count; i++) if (NSPointInRect(p,buttons[i])) return i;
     return NSPointInRect(p,card) ? -1 : -2;
 }
 - (void)activate:(int)button {
-    [self respond:button == DialogAccept ? @"primary" : @"cancel" index:button];
+    NSString *act = (button == DialogBrief) ? @"brief" : (button == DialogAccept ? @"primary" : @"cancel");
+    [self respond:act index:button];
 }
 - (void)mouseDown:(NSEvent *)event {
     pressed = [self hit:event];
@@ -350,7 +367,15 @@ enum { DialogCancel, DialogAccept };
     if (key == 27) [self activate:DialogCancel];
     else if (modalCard && (key == NSTabCharacter || key == NSBackTabCharacter ||
                            key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
-        focus = focus == DialogCancel ? DialogAccept : DialogCancel;
+        if (restore && canBrief) {
+            int order[3] = { DialogBrief, DialogCancel, DialogAccept };
+            int idx = (focus == DialogBrief) ? 0 : ((focus == DialogCancel) ? 1 : 2);
+            BOOL backward = (key == NSBackTabCharacter || key == NSLeftArrowFunctionKey) ||
+                            (key == NSTabCharacter && ([event modifierFlags] & NSShiftKeyMask));
+            focus = order[(idx + (backward ? 2 : 1)) % 3];
+        } else {
+            focus = focus == DialogCancel ? DialogAccept : DialogCancel;
+        }
         [self setNeedsDisplay:YES];
     } else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter || key == ' ') {
         if (modalCard) [self activate:focus];
@@ -395,6 +420,7 @@ enum { DialogCancel, DialogAccept };
 - (void)drawRect:(NSRect)rect {
     NSRectFillUsingOperation(rect, NSCompositeClear);
     [self plate:card radius:18];
+    if (restore && canBrief) [self button:DialogBrief title:briefLabel];
     [self button:DialogCancel title:secondary];
     [self button:DialogAccept title:primary];
     if (!logout && !restore) {
@@ -406,14 +432,16 @@ enum { DialogCancel, DialogAccept };
     NSDictionary *heading = [self attributes:ink size:15 bold:YES];
     [LMFit(title,width,heading) drawAtPoint:NSMakePoint(x,y-18) withAttributes:heading];
     if (restore) {
-        [body drawInRect:NSMakeRect(x, 160, width, 54)
+        CGFloat bodyY = NSMaxY(card) - 98;
+        CGFloat wellY = NSMaxY(card) - 160;
+        [body drawInRect:NSMakeRect(x, bodyY, width, 54)
             withAttributes:[self attributes:muted size:12.5 bold:NO]];
         BOOL dark = number(state, @"dark");
         NSColor *badgeHalo = [(dark ? LMRawColor(0x0f1726) : [NSColor whiteColor]) colorWithAlphaComponent:.88];
         NSColor *badgeFg = dark ? LMRawColor(0x0f1726) : [NSColor whiteColor];
         NSUInteger count = [items count];
         for (NSUInteger i = 0; i < count; i++) {
-            NSRect well = NSMakeRect(x + i * 58, 98, 48, 48);
+            NSRect well = NSMakeRect(x + i * 58, wellY, 48, 48);
             NSBezierPath *wellPath = dialogBox(well, 12, [ink colorWithAlphaComponent:.06]);
             [[ink colorWithAlphaComponent:.12] setStroke];
             [wellPath setLineWidth:1.0];
@@ -436,12 +464,30 @@ enum { DialogCancel, DialogAccept };
             }
         }
         if (moreCount > 0) {
-            NSRect well = NSMakeRect(x + count * 58, 98, 48, 48);
+            NSRect well = NSMakeRect(x + count * 58, wellY, 48, 48);
             NSBezierPath *wellPath = dialogBox(well, 12, [ink colorWithAlphaComponent:.06]);
             [[ink colorWithAlphaComponent:.12] setStroke];
             [wellPath setLineWidth:1.0];
             [wellPath stroke];
             [self label:[NSString stringWithFormat:@"+%d", moreCount] box:well color:muted size:13 bold:YES];
+        }
+        if ([recapRows count] > 0) {
+            CGFloat divY = wellY - 12;
+            [[ink colorWithAlphaComponent:.10] setFill];
+            NSRectFill(NSMakeRect(x, divY, width, 1));
+            NSDictionary *secHeadAttrs = [self attributes:ink size:11.5 bold:YES];
+            NSDictionary *secLineAttrs = [self attributes:muted size:12.0 bold:NO];
+            CGFloat cursorY = divY - 20;
+            for (NSDictionary *sec in recapRows) {
+                NSString *secHeading = [sec objectForKey:@"heading"] ?: @"";
+                [LMFit(secHeading, width, secHeadAttrs) drawAtPoint:NSMakePoint(x, cursorY) withAttributes:secHeadAttrs];
+                cursorY -= 18;
+                for (NSString *line in [sec objectForKey:@"lines"]) {
+                    [LMFit(line, width, secLineAttrs) drawAtPoint:NSMakePoint(x, cursorY) withAttributes:secLineAttrs];
+                    cursorY -= 18;
+                }
+                cursorY -= 6;
+            }
         }
     } else {
         CGFloat bottom = NSMaxY(buttons[DialogAccept])+6;
@@ -450,6 +496,7 @@ enum { DialogCancel, DialogAccept };
     }
 }
 - (void)dealloc {
+    [recapRows release];
     [items release];
     [itemIcons release];
     [icon release];

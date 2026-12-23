@@ -630,6 +630,7 @@ def build_state(
     events: list[dict],
     now: datetime | None = None,
     limit: int = 4,
+    focus: dict | None = None,
 ) -> dict:
     """Build the full JSON-serializable popover state shared by GTK and AppKit shells."""
     full_date, tz_label = format_header(now)
@@ -646,6 +647,11 @@ def build_state(
             'allDay': bool(ev.get('allDay')),
             'color': ev.get('color') or CALENDAR_PALETTE[0],
         })
+    focus_state = (
+        dict(focus)
+        if isinstance(focus, dict)
+        else {'active': False, 'label': 'Focus', 'presets': [25, 45]}
+    )
     return {
         'fullDate': full_date,
         'tzLabel': tz_label,
@@ -656,6 +662,7 @@ def build_state(
         'events': shown,
         'moreCount': max(0, len(day_items) - limit),
         'emptyText': 'No events scheduled',
+        'focus': focus_state,
     }
 
 
@@ -860,9 +867,21 @@ class CalendarPopover:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _focus_controller(self):
+        ctrl = getattr(self.desktop, 'focus_session', None)
+        return ctrl if ctrl is not None and callable(getattr(ctrl, 'popover_model', None)) else None
+
+    def on_focus_changed(self):
+        if self.window is not None:
+            self._render_gtk()
+        if self.native_output is not None and getattr(self.desktop, 'layers', None):
+            self._send_native(present=True)
+
     def state(self) -> dict:
         now = self._now_fn()
         events = self._events_for_month(self.year, self.month)
+        focus_ctrl = self._focus_controller()
+        focus_model = focus_ctrl.popover_model() if focus_ctrl is not None else None
         return build_state(
             today=now.date(),
             selected_day=self.selected_day,
@@ -870,6 +889,7 @@ class CalendarPopover:
             month=self.month,
             events=events,
             now=now,
+            focus=focus_model,
         )
 
     def open_calendar_app(self):
@@ -905,6 +925,21 @@ class CalendarPopover:
             self.selected_day = chosen
             if (chosen.year, chosen.month) != (self.year, self.month):
                 self.year, self.month = chosen.year, chosen.month
+        elif action in ('focusStart25', 'focusStart45', 'focusExtend', 'focusStop'):
+            focus_ctrl = self._focus_controller()
+            if focus_ctrl is None:
+                return
+            try:
+                if action == 'focusStart25':
+                    focus_ctrl.start(duration_minutes=25, quiet=True)
+                elif action == 'focusStart45':
+                    focus_ctrl.start(duration_minutes=45, quiet=True)
+                elif action == 'focusExtend':
+                    focus_ctrl.extend(15)
+                elif action == 'focusStop':
+                    focus_ctrl.stop()
+            except Exception:
+                return
         elif action == 'openCalendar':
             self.open_calendar_app()
             return
@@ -1036,6 +1071,7 @@ class CalendarPopover:
           #calendar-card .cal-event-meta {{ font-size: 12px; color: {p['fg_secondary']}; }}
           #calendar-card .cal-divider {{ background: {p['card_border']}; min-height: 1px; }}
           #calendar-card button.cal-nav,
+          #calendar-card button.cal-focus,
           #calendar-card button.cal-open {{
             background: transparent;
             color: {p['fg_primary']};
@@ -1046,10 +1082,23 @@ class CalendarPopover:
             box-shadow: none;
             transition: background-color 80ms ease-out, border-radius 80ms ease-out;
           }}
+          #calendar-card button.cal-focus {{
+            border-radius: 14px;
+            padding: 3px 10px;
+            font-size: 12px;
+            font-weight: 600;
+          }}
           #calendar-card button.cal-nav:hover,
+          #calendar-card button.cal-focus:hover,
           #calendar-card button.cal-open:hover {{ background: {hover_rgba}; }}
           #calendar-card button.cal-nav:active,
+          #calendar-card button.cal-focus:active,
           #calendar-card button.cal-open:active {{ background: {active_rgba}; border-radius: 5px; }}
+          #calendar-card .cal-focus-active {{
+            font-size: 12.5px;
+            font-weight: 700;
+            color: {p['fg_primary']};
+          }}
           #calendar-card button.cal-day {{
             background: transparent;
             color: {p['fg_primary']};
@@ -1275,6 +1324,47 @@ class CalendarPopover:
                 more = Gtk.Label(label=f"+{st['moreCount']} more in Calendar", xalign=0)
                 more.get_style_context().add_class('cal-muted')
                 self.content.pack_start(more, False, False, 0)
+
+        # Compact Focus Session row (zero vertical shift between idle and active)
+        focus_div = Gtk.Box()
+        focus_div.get_style_context().add_class('cal-divider')
+        self.content.pack_start(focus_div, False, False, 0)
+
+        focus_st = st.get('focus') if isinstance(st.get('focus'), dict) else {'active': False}
+        focus_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        if focus_st.get('active'):
+            focus_lbl = Gtk.Label(label=str(focus_st.get('label') or 'Focus'), xalign=0)
+            focus_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            focus_lbl.get_style_context().add_class('cal-focus-active')
+            focus_row.pack_start(focus_lbl, True, True, 0)
+
+            ext_btn = Gtk.Button(label='+15m')
+            ext_btn.get_style_context().add_class('cal-focus')
+            ext_btn.set_sensitive(bool(focus_st.get('canExtend', True)))
+            ext_btn.get_accessible().set_name('Extend Focus session by 15 minutes')
+            ext_btn.connect('clicked', lambda *_: (self._apply_action('focusExtend'), self._render_gtk()))
+            focus_row.pack_start(ext_btn, False, False, 0)
+
+            end_btn = Gtk.Button(label='End')
+            end_btn.get_style_context().add_class('cal-focus')
+            end_btn.get_accessible().set_name('End Focus session')
+            end_btn.connect('clicked', lambda *_: (self._apply_action('focusStop'), self._render_gtk()))
+            focus_row.pack_start(end_btn, False, False, 0)
+        else:
+            focus_lbl = Gtk.Label(label='Focus', xalign=0)
+            focus_lbl.get_style_context().add_class('cal-heading')
+            focus_row.pack_start(focus_lbl, True, True, 0)
+
+            for btn_label, a11y_name, act in (
+                ('Focus 25m', 'Start 25 minute Focus session', 'focusStart25'),
+                ('45m', 'Start 45 minute Focus session', 'focusStart45'),
+            ):
+                fbtn = Gtk.Button(label=btn_label)
+                fbtn.get_style_context().add_class('cal-focus')
+                fbtn.get_accessible().set_name(a11y_name)
+                fbtn.connect('clicked', lambda _, a=act: (self._apply_action(a), self._render_gtk()))
+                focus_row.pack_start(fbtn, False, False, 0)
+        self.content.pack_start(focus_row, False, False, 0)
 
         open_btn = Gtk.Button(label='Open Calendar')
         open_btn.get_style_context().add_class('cal-open')

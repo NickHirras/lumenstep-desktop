@@ -512,6 +512,146 @@ class LumenMCPUnitTests(unittest.TestCase):
         body = raw_reply.split(b'\r\n\r\n', 1)[1]
         self.assertEqual(json.loads(body.decode('utf-8'))['id'], 9)
 
+    def test_focus_and_listen_tools_offline_redaction_and_outcomes(self):
+        music_dir = self.home / '.local/share/lumen-music'
+        pl_dir = music_dir / 'playlists'
+        pl_dir.mkdir(parents=True, exist_ok=True)
+        os.environ['LUMEN_MUSIC_DATA_DIR'] = str(music_dir)
+
+        local_song = self.project / 'Northern Lights.flac'
+        local_song.write_bytes(b'fLaC')
+
+        m3u_path = pl_dir / 'Deep Focus.m3u'
+        m3u_path.write_text(
+            '#EXTM3U\n'
+            f'{local_song}\n'
+            'https://navidrome.private.lan:4533/rest/stream?u=nick&t=9988secret_tok&s=mysalt12&id=tr-9\n',
+            encoding='utf-8',
+        )
+
+        cat_id = 'a' * 64
+        player_plist = {
+            'queue': [str(local_song), cat_id],
+            'index': 1,
+            'time': 42.4,
+            'volume': 0.65,
+            'mute': False,
+            'favorites': [str(local_song)],
+            'roots': [str(self.project)],
+            'playlists': [str(m3u_path)],
+            'outputError': 'Lost connection to http://nick:supersecretpw@jellyfin.lan:8096/Audio/1/stream?api_key=jf_priv_777',
+            'listen': {
+                'catalog': [
+                    {
+                        'id': cat_id,
+                        'title': 'Midnight Etude',
+                        'artist': 'Claire Vance',
+                        'album': 'Nocturnes',
+                        'kind': 'song',
+                        'duration': 215.0,
+                        'url': 'https://abs.private.lan/api/items/book1/play?token=abs_bearer_secret_123',
+                        'server': 'https://abs.private.lan',
+                        'token': 'abs_bearer_secret_123',
+                    }
+                ],
+                'books': [],
+                'subscriptions': ['sub-1'],
+                'favorites': [],
+            },
+        }
+        (music_dir / 'player.plist').write_bytes(plistlib.dumps(player_plist, fmt=plistlib.FMT_BINARY))
+
+        self.ctrl.set_enabled(True)
+        recorded_outcomes = []
+        tok = self.ctrl.register_session(
+            thread_id='t-focus-listen',
+            mode_getter=lambda: 'safe',
+            folders_getter=lambda: [str(self.project), str(music_dir)],
+            outcome_recorder=recorded_outcomes.append,
+        )
+
+        # 1. Offline listen_get_status reads queue & playlists and redacts all private server URLs/tokens
+        st = self.ctrl.execute_tool('listen_get_status', {}, session_token=tok)
+        self.assertTrue(st['ok'])
+        self.assertFalse(st['running'])
+        self.assertEqual(st['library']['volume'], 65)
+        self.assertEqual(st['library']['queue_count'], 2)
+        self.assertEqual(st['library']['playlists'][0]['name'], 'Deep Focus')
+        self.assertEqual(st['library']['playlists'][0]['track_count'], 2)
+        self.assertEqual(st['current_track']['title'], 'Midnight Etude')
+
+        dumped = json.dumps(st)
+        for leak in (
+            'navidrome.private.lan',
+            '9988secret_tok',
+            'mysalt12',
+            'supersecretpw',
+            'jellyfin.lan',
+            'jf_priv_777',
+            'abs.private.lan',
+            'abs_bearer_secret_123',
+        ):
+            self.assertNotIn(leak, dumped)
+
+        # 2. listen_control with mocked MPRIS session & open_listen playlist resolution + outcome chip
+        fake_players = [
+            {
+                'bus_name': 'org.mpris.MediaPlayer2.LumenListen',
+                'owner': ':1.91',
+                'identity': 'Listen',
+                'status': 'Paused',
+                'title': 'Northern Lights',
+                'artist': 'Aurora Ensemble',
+                'can_control': True,
+                'capabilities': {'CanPlay': True, 'CanPause': True, 'CanGoNext': True, 'CanGoPrevious': True},
+            }
+        ]
+        mpris_calls = []
+        with patch.object(self.ctrl, '_discover_mpris_players', return_value=fake_players), \
+             patch.object(self.ctrl, '_invoke_mpris_player', side_effect=lambda owner, method: (mpris_calls.append((owner, method)) or True)):
+            live_st = self.ctrl.execute_tool('listen_get_status', {}, session_token=tok)
+            self.assertTrue(live_st['running'])
+            self.assertEqual(live_st['current_track']['title'], 'Northern Lights')
+
+            play_res = self.ctrl.execute_tool('listen_control', {'action': 'play'}, session_token=tok)
+            self.assertTrue(play_res['ok'])
+            self.assertEqual(play_res['playback_status'], 'Playing')
+            self.assertEqual(mpris_calls[-1], (':1.91', 'Play'))
+
+            next_res = self.ctrl.execute_tool('listen_control', {'action': 'next'}, session_token=tok)
+            self.assertTrue(next_res['ok'])
+            self.assertEqual(mpris_calls[-1], (':1.91', 'Next'))
+
+        open_res = self.ctrl.execute_tool(
+            'listen_control',
+            {'action': 'open_listen', 'playlist': 'Deep Focus'},
+            session_token=tok,
+        )
+        self.assertTrue(open_res['ok'])
+        self.assertEqual(Path(open_res['path']).name, 'Deep Focus.m3u')
+
+        # 3. Focus MCP tools (`focus_start`, `focus_get_status`, `focus_stop`) and outcome chips
+        with patch('focus_session.GLib', None):
+            f_start = self.ctrl.execute_tool(
+                'focus_start',
+                {'duration_minutes': 45, 'title': 'Deep Work', 'quiet': True},
+                session_token=tok,
+            )
+            self.assertTrue(f_start['active'])
+            self.assertEqual(f_start['label'], 'Deep Work \u00b7 45m left')
+
+            f_status = self.ctrl.execute_tool('focus_get_status', {}, session_token=tok)
+            self.assertTrue(f_status['active'])
+            self.assertEqual(f_status['remaining_minutes'], 45)
+
+            f_stop = self.ctrl.execute_tool('focus_stop', {}, session_token=tok)
+            self.assertTrue(f_stop['was_active'])
+            self.assertFalse(self.ctrl.execute_tool('focus_get_status', {}, session_token=tok)['active'])
+
+        outcome_labels = [o['label'] for o in recorded_outcomes]
+        self.assertIn('Show Listen', outcome_labels)
+        self.assertIn('Show Focus Session', outcome_labels)
+
 
 def run_live_wayland_bridge_test() -> None:
     """Exercise live D-Bus `org.lumenstep.MCP` against a real `LumenEditor` Wayland client."""

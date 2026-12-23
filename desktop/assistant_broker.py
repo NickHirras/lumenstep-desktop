@@ -1467,6 +1467,7 @@ class AssistantBroker:
                 'Calendar': ('LumenCalendar', 'org.lumenstep.calendar'),
                 'Contacts': ('LumenContacts', 'org.lumenstep.contacts'),
                 'Preview': ('LumenPreview', 'org.lumenstep.preview'),
+                'Listen': ('LumenListen', 'org.lumenstep.music'),
                 'Watch': ('LumenWatch', 'org.lumenstep.tv'),
                 'Terminal': ('LumenTerminal', 'org.lumenstep.terminal'),
             }
@@ -1490,6 +1491,21 @@ class AssistantBroker:
 
             self._run_on_desktop_main(_focus_or_open)
             return {'ok': True, 'action': action, 'app': app_name}
+
+        if action == 'show_focus':
+            def _open_focus():
+                if self.desktop is None:
+                    return
+                focus_ctrl = getattr(self.desktop, 'focus_session', None)
+                if focus_ctrl is not None and callable(getattr(focus_ctrl, '_show_focus_controls', None)):
+                    if focus_ctrl._show_focus_controls():
+                        return
+                notif = getattr(self.desktop, 'notifications', None)
+                if notif is not None and callable(getattr(notif, 'toggle', None)):
+                    notif.toggle(focus_activities=True)
+
+            self._run_on_desktop_main(_open_focus)
+            return {'ok': True, 'action': action}
 
         if action == 'open_settings_page':
             page = str(outcome.get('page') or 'actions').strip().lower() or 'actions'

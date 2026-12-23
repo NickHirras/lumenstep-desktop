@@ -2,16 +2,20 @@
 """One-shot, personal-login workspace. Only catalog IDs and built-ins can launch."""
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 import json
 import math
 import os
 from pathlib import Path
 import plistlib
+import stat
 from tempfile import NamedTemporaryFile
 from xml.parsers.expat import ExpatError
 
 from gi.repository import GLib
 
+import clock_calendar
+from focus_session import list_saved_scenes
 from preferences import RESTORE_MODES
 
 STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lumenstep/session.json'
@@ -23,6 +27,10 @@ EXCLUDED = {'lumencamera', 'lumencapture', 'org.lumenstep.camera', 'org.lumenste
 PROMPT_TITLE = 'Welcome back'
 PROMPT_ICON_SIZE = 32
 MAX_PROMPT_ICONS = 6
+RESPONSE_BRIEF_ME = 101
+MORNING_BRIEFING_PROMPT = (
+    "Give me a quick morning briefing of today's calendar events and unread priority messages."
+)
 
 
 def format_restore_summary(entries):
@@ -42,6 +50,243 @@ def format_restore_summary(entries):
     extra = len(pairs) - 3
     noun = 'app' if extra == 1 else 'apps'
     return f'Reopen {named[0]}, {named[1]}, {named[2]}, and {extra} other {noun}?'
+
+
+def _clean_recap_label(raw: str, limit: int = 48) -> str:
+    cleaned = ' '.join(''.join(ch for ch in (raw or '') if ord(ch) >= 0x20 and ord(ch) != 0x7f).split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: limit - 1].rstrip() + '\u2026'
+
+
+def _is_regular_private_file(path: Path, max_size: int = MAX_BYTES) -> tuple[bool, int]:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False, 0
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        return False, 0
+    if st.st_size <= 0 or st.st_size > max_size:
+        return False, 0
+    return True, int(st.st_size)
+
+
+def _count_mail_drafts(state_root: Path, *, use_env_override: bool) -> int:
+    mail_dir_override = (os.environ.get('LUMEN_MAIL_DATA_DIR') or '').strip() if use_env_override else ''
+    drafts_dir = (
+        Path(mail_dir_override) / 'drafts'
+        if mail_dir_override and os.path.isabs(mail_dir_override)
+        else state_root / 'lumenstep' / 'mail' / 'drafts'
+    )
+    if not drafts_dir.is_dir() or drafts_dir.is_symlink():
+        return 0
+    count = 0
+    try:
+        for entry in drafts_dir.iterdir():
+            if not (entry.name.startswith('draft-') and entry.name.endswith('.json')):
+                continue
+            ok, size = _is_regular_private_file(entry, 8 * 1024 * 1024)
+            if ok and size > 2:
+                count += 1
+    except OSError:
+        return 0
+    return count
+
+
+def _count_editor_and_preview_drafts(state_root: Path, home_root: Path) -> tuple[int, int]:
+    editor_count = 0
+    drafts_dir = state_root / 'lumenstep' / 'drafts'
+    if drafts_dir.is_dir() and not drafts_dir.is_symlink():
+        try:
+            for entry in drafts_dir.iterdir():
+                if entry.name.startswith('.') or entry.name.endswith('.lock'):
+                    continue
+                ok, _ = _is_regular_private_file(entry, 16 * 1024 * 1024)
+                if ok:
+                    editor_count += 1
+        except OSError:
+            pass
+
+    editor_session = home_root / 'GNUstep' / 'Library' / 'ApplicationSupport' / 'LumenEditor' / 'Session.plist'
+    ok_sess, _ = _is_regular_private_file(editor_session, MAX_BYTES)
+    if ok_sess:
+        try:
+            records = plistlib.loads(editor_session.read_bytes())
+            if isinstance(records, list):
+                for rec in records:
+                    if isinstance(rec, dict) and rec.get('draft'):
+                        editor_count += 1
+        except Exception:
+            pass
+
+    preview_count = 0
+    preview_dir = state_root / 'lumenstep' / 'preview'
+    if preview_dir.is_dir() and not preview_dir.is_symlink():
+        try:
+            for entry in preview_dir.iterdir():
+                if entry.name.startswith('.') or entry.name == 'session.plist' or entry.name.endswith('.lock'):
+                    continue
+                ok, _ = _is_regular_private_file(entry, 16 * 1024 * 1024)
+                if not ok:
+                    continue
+                if entry.suffix.lower() == '.plist':
+                    try:
+                        parsed = plistlib.loads(entry.read_bytes())
+                        if isinstance(parsed, dict) and not parsed:
+                            continue
+                    except Exception:
+                        pass
+                preview_count += 1
+        except OSError:
+            pass
+
+    return editor_count, preview_count
+
+
+def _count_parked_terminal_sessions(runtime_root: Path, state_root: Path) -> int:
+    count = 0
+    seen_paths: set[Path] = set()
+    for term_dir in (runtime_root / 'lumen-terminal', state_root / 'lumenstep' / 'terminal'):
+        if not term_dir.is_dir() or term_dir.is_symlink():
+            continue
+        try:
+            entries = sorted(term_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if not (entry.name.startswith('parked-') and entry.suffix.lower() == '.plist'):
+                continue
+            ok, _ = _is_regular_private_file(entry, MAX_BYTES)
+            if not ok or entry in seen_paths:
+                continue
+            seen_paths.add(entry)
+            try:
+                parsed = plistlib.loads(entry.read_bytes())
+                if isinstance(parsed, list):
+                    panes_found = 0
+                    for win in parsed:
+                        if not isinstance(win, dict):
+                            continue
+                        for tab in win.get('tabs') or ():
+                            if not isinstance(tab, dict):
+                                continue
+                            for pane in tab.get('panes') or ():
+                                if isinstance(pane, dict) and not pane.get('host'):
+                                    panes_found += 1
+                    count += max(1, panes_found) if parsed else 0
+                elif parsed:
+                    count += 1
+            except Exception:
+                count += 1
+    return count
+
+
+def collect_welcome_recap(
+    *,
+    personal: bool | None = None,
+    locked: bool | None = None,
+    now: datetime | None = None,
+    home: str | Path | None = None,
+    state_home: str | Path | None = None,
+    config_home: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+) -> dict:
+    """Gather a 0 ms local, offline, privacy-safe login recap (personal sessions only)."""
+    empty_result = {
+        'schedule': [],
+        'unfinished': [],
+        'scenes': [],
+        'counts': {
+            'mail_drafts': 0,
+            'editor_drafts': 0,
+            'preview_drafts': 0,
+            'terminal_sessions': 0,
+        },
+        'empty': True,
+    }
+    if os.environ.get('USER') == '_greetd' or os.environ.get('LUMEN_GREETER'):
+        return empty_result
+    is_personal = ('LUMEN_PERSONAL' in os.environ) if personal is None else bool(personal)
+    if not is_personal:
+        return empty_result
+
+    rt_root = (
+        Path(runtime_dir)
+        if runtime_dir is not None
+        else Path(os.environ.get('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR') or '/nonexistent')
+    )
+    is_locked = (rt_root / 'locked').exists() if locked is None else bool(locked)
+    if is_locked:
+        return empty_result
+
+    home_root = Path(home) if home is not None else Path.home()
+    st_root = (
+        Path(state_home)
+        if state_home is not None
+        else Path(os.environ.get('XDG_STATE_HOME') or (home_root / '.local/state'))
+    )
+    cfg_root = (
+        Path(config_home)
+        if config_home is not None
+        else Path(os.environ.get('XDG_CONFIG_HOME') or (home_root / '.config'))
+    )
+
+    local_now = now if now is not None else datetime.now().astimezone()
+    today = local_now.date()
+    naive_now = local_now.replace(tzinfo=None)
+
+    # 1. Today's Schedule (up to 3 upcoming events today, local-only)
+    schedule: list[str] = []
+    try:
+        raw_events = clock_calendar.read_local_events_in_range(today, today, home=home_root)
+        day_events = clock_calendar.group_events_by_day(raw_events, today, today).get(today.isoformat(), [])
+        for ev in day_events:
+            title = _clean_recap_label(str(ev.get('title') or '(No title)'), limit=44)
+            if not title:
+                continue
+            start_dt = ev.get('start')
+            if bool(ev.get('allDay')) or (isinstance(start_dt, datetime) and start_dt.date() < today):
+                schedule.append(f'All day \u00b7 {title}')
+            elif isinstance(start_dt, datetime):
+                dur_mins = max(0, int(ev.get('durationMinutes') or 0))
+                end_dt = start_dt + timedelta(minutes=dur_mins)
+                if end_dt >= naive_now:
+                    schedule.append(f"{start_dt.strftime('%H:%M')} \u00b7 {title}")
+            if len(schedule) >= 3:
+                break
+    except Exception:
+        schedule = []
+
+    # 2. Unfinished Work (counts only — never sensitive message or document bodies)
+    mail_drafts = _count_mail_drafts(st_root, use_env_override=(state_home is None))
+    editor_drafts, preview_drafts = _count_editor_and_preview_drafts(st_root, home_root)
+    terminal_sessions = _count_parked_terminal_sessions(rt_root, st_root)
+
+    unfinished: list[str] = []
+    if mail_drafts > 0:
+        unfinished.append(f"{mail_drafts} unsent Mail {'draft' if mail_drafts == 1 else 'drafts'}")
+    if editor_drafts > 0:
+        unfinished.append(f"{editor_drafts} Editor {'draft' if editor_drafts == 1 else 'drafts'}")
+    if preview_drafts > 0:
+        unfinished.append(f"{preview_drafts} Preview {'draft' if preview_drafts == 1 else 'drafts'}")
+    if terminal_sessions > 0:
+        unfinished.append(f"{terminal_sessions} parked Terminal {'session' if terminal_sessions == 1 else 'sessions'}")
+
+    # 3. Saved Scenes (up to 3 scene names from scenes.json)
+    scenes = list_saved_scenes(config_home=cfg_root, home=home_root)[:3]
+
+    return {
+        'schedule': schedule,
+        'unfinished': unfinished,
+        'scenes': scenes,
+        'counts': {
+            'mail_drafts': mail_drafts,
+            'editor_drafts': editor_drafts,
+            'preview_drafts': preview_drafts,
+            'terminal_sessions': terminal_sessions,
+        },
+        'empty': not (schedule or unfinished or scenes),
+    }
 
 
 def _rounded_box(ctx, x, y, w, h, r):
@@ -217,9 +462,29 @@ class Workspace:
         self.timer = self.writer = self.last_checkpoint = None
         self.prompt_state = None
         self.prompt_apps = ()
+        self.prompt_recap = None
         self.prompt_dialog = None
         self.prompt_hidden = False
         self.saved_workspaces = None
+
+    def _is_personal_session(self) -> bool:
+        for attr in ('assistant', 'mcp'):
+            svc = getattr(self.desktop, attr, None)
+            pflag = getattr(svc, 'personal', None)
+            if isinstance(pflag, bool):
+                return pflag
+        return 'LUMEN_PERSONAL' in os.environ
+
+    def _assistant_available(self) -> bool:
+        if not self._is_personal_session():
+            return False
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is None or not callable(getattr(assistant, 'show', None)):
+            return False
+        pflag = getattr(assistant, 'personal', None)
+        if isinstance(pflag, bool):
+            return pflag
+        return 'Assistant' in self.app_ids
 
     def _should_checkpoint(self):
         prefs = getattr(self.desktop, 'preferences', None)
@@ -273,13 +538,18 @@ class Workspace:
             result.append((key, app_id, label, counts[key]))
         return result
 
-    def offer_restore(self, state):
+    def offer_restore(self, state, *, recap=None):
         apps = self.restorable_apps(state)
         if not apps:
             return False
         self.close_prompt(discard_saved=False)
         self.prompt_state = state
         self.prompt_apps = tuple(apps)
+        self.prompt_recap = (
+            recap
+            if isinstance(recap, dict)
+            else collect_welcome_recap(personal=self._is_personal_session())
+        )
         self.prompt_hidden = False
         self.switcher.add_windows_listener(self._watch_prompt_windows)
         self._show_prompt_ui()
@@ -303,7 +573,18 @@ class Workspace:
             dialog, self.prompt_dialog = self.prompt_dialog, None
             dialog.destroy()
         body = format_restore_summary(self.prompt_apps)
-        self.desktop.layers.dialogs.offer_restore(PROMPT_TITLE, body, self.prompt_apps)
+        recap = self.prompt_recap
+        can_brief = self._assistant_available()
+        if (recap and not recap.get('empty', True)) or can_brief:
+            self.desktop.layers.dialogs.offer_restore(
+                PROMPT_TITLE,
+                body,
+                self.prompt_apps,
+                recap=recap,
+                can_brief=can_brief,
+            )
+        else:
+            self.desktop.layers.dialogs.offer_restore(PROMPT_TITLE, body, self.prompt_apps)
 
     def present_gtk_prompt(self):
         if self.prompt_state is not None and not self.prompt_hidden:
@@ -422,9 +703,35 @@ class Workspace:
 
         strip.connect('draw', draw_strip)
         card.pack_start(strip, False, False, 0)
+
+        recap = self.prompt_recap if isinstance(self.prompt_recap, dict) else {}
+        if not recap.get('empty', True):
+            recap_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            recap_box.set_margin_top(12)
+            sections = []
+            if recap.get('schedule'):
+                sections.append(("Today's Schedule", list(recap['schedule'][:3])))
+            if recap.get('unfinished'):
+                sections.append(('Unfinished Work', [' \u00b7 '.join(recap['unfinished'])]))
+            if recap.get('scenes'):
+                sections.append(('Saved Scenes', [', '.join(recap['scenes'][:3])]))
+            for sec_title, sec_lines in sections:
+                sec_lbl = Gtk.Label(xalign=0)
+                sec_lbl.set_markup(f'<b>{GLib.markup_escape_text(sec_title)}</b>')
+                recap_box.pack_start(sec_lbl, False, False, 0)
+                for line_txt in sec_lines:
+                    row_lbl = Gtk.Label(label=line_txt, xalign=0)
+                    row_lbl.set_line_wrap(True)
+                    row_lbl.set_max_width_chars(46)
+                    recap_box.pack_start(row_lbl, False, False, 0)
+            card.pack_start(recap_box, False, False, 0)
+
         acc = dialog.get_accessible()
         acc.set_name(PROMPT_TITLE)
         acc.set_description(body)
+        brief_btn = None
+        if self._assistant_available():
+            brief_btn = dialog.add_button('Brief Me\u2026', RESPONSE_BRIEF_ME)
         fresh = dialog.add_button('Start Fresh', Gtk.ResponseType.CANCEL)
         accept = dialog.add_button('Restore', Gtk.ResponseType.ACCEPT)
         accept.set_name('session-accept')
@@ -433,22 +740,33 @@ class Workspace:
         buttons.set_spacing(12)
         dialog.set_default_response(Gtk.ResponseType.ACCEPT)
 
+        focus_order = [b for b in (brief_btn, fresh, accept) if b is not None]
+
         def respond(widget, response):
             if self.prompt_dialog is widget:
                 self.prompt_dialog = None
             widget.destroy()
-            self.answer_prompt(response == Gtk.ResponseType.ACCEPT)
+            if response == RESPONSE_BRIEF_ME:
+                self.answer_prompt(True, brief_me=True)
+            else:
+                self.answer_prompt(response == Gtk.ResponseType.ACCEPT)
 
         def key(widget, event):
             if event.keyval == Gdk.KEY_Escape:
                 widget.response(Gtk.ResponseType.CANCEL)
             elif event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
-                target = fresh if widget.get_focus() == accept else accept
-                target.grab_focus()
+                cur = widget.get_focus()
+                idx = focus_order.index(cur) if cur in focus_order else len(focus_order) - 1
+                step = -1 if event.keyval == Gdk.KEY_Left else 1
+                focus_order[(idx + step) % len(focus_order)].grab_focus()
             elif event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-                widget.response(
-                    Gtk.ResponseType.CANCEL if widget.get_focus() == fresh else Gtk.ResponseType.ACCEPT
-                )
+                focused = widget.get_focus()
+                if focused == fresh:
+                    widget.response(Gtk.ResponseType.CANCEL)
+                elif brief_btn is not None and focused == brief_btn:
+                    widget.response(RESPONSE_BRIEF_ME)
+                else:
+                    widget.response(Gtk.ResponseType.ACCEPT)
             else:
                 return False
             return True
@@ -490,6 +808,7 @@ class Workspace:
         was_open = self.prompt_state is not None or self.prompt_dialog is not None
         self.prompt_state = None
         self.prompt_apps = ()
+        self.prompt_recap = None
         self.prompt_hidden = False
         if was_open:
             self.switcher.remove_windows_listener(self._watch_prompt_windows)
@@ -497,7 +816,7 @@ class Workspace:
         if discard_saved:
             discard(self.path)
 
-    def answer_prompt(self, accepted):
+    def answer_prompt(self, accepted, *, brief_me=False):
         if self.prompt_state is None:
             return
         state = self.prompt_state
@@ -507,6 +826,10 @@ class Workspace:
             self.restore(state)
         if self._should_checkpoint():
             self.start_checkpoints()
+        if brief_me:
+            assistant = getattr(self.desktop, 'assistant', None)
+            if assistant is not None and callable(getattr(assistant, 'show', None)):
+                assistant.show(prompt=MORNING_BRIEFING_PROMPT, auto_send=False)
 
     def skip_prompt(self):
         if self.prompt_state is not None:

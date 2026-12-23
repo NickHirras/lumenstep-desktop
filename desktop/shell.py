@@ -34,6 +34,7 @@ from clock_calendar import CalendarPopover
 from workspaces import WorkspaceController
 from privacy import PrivacyController
 from activities import ActivitiesController
+from focus_session import FocusSessionController
 import printers
 from continuity import ContinuityService
 from dictation import DictationController
@@ -500,6 +501,8 @@ class Desktop:
         self.notifications = Notifications(self, OUT, PERSONAL)
         self.privacy = PrivacyController(self, surface)
         self.activities = ActivitiesController(self)
+        self.focus_session = FocusSessionController(self)
+        self.focus_session.add_listener(self.clock_popover.on_focus_changed)
         self.print_feedback = printers.PrintFeedback(
             self.settings.printer_service, activities=self.activities, notices=self.notifications,
             show=lambda: self.settings.show('printers'))
@@ -808,6 +811,8 @@ class Desktop:
             self.mcp.shutdown()
         if getattr(self, 'continuity', None):
             self.continuity.shutdown()
+        if getattr(self, 'focus_session', None):
+            self.focus_session.shutdown()
         if getattr(self, 'activities', None):
             self.activities.shutdown()
         if getattr(self, 'tile_pairs', None):
@@ -991,6 +996,8 @@ class Desktop:
                 self.assistant.on_lock()
             if locked_now != prev_locked and getattr(self, 'widgets', None):
                 self.widgets.on_lock_changed(locked_now)
+            if locked_now != prev_locked and getattr(self, 'focus_session', None):
+                self.focus_session.on_lock_changed(locked_now)
             self._was_locked = locked_now
         if self.console:
             self.console.events.check_access()

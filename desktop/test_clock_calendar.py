@@ -197,6 +197,53 @@ class ClockCalendarTests(unittest.TestCase):
             self.assertEqual(st['events'][0]['time'], 'All day')
             self.assertEqual(st['events'][1]['title'], 'Creative review')
             self.assertEqual(st['events'][1]['time'], '9:30 \u2013 10:15 AM')
+            self.assertEqual(st['focus'], {'active': False, 'label': 'Focus', 'presets': [25, 45]})
+
+    def test_popover_focus_session_quick_actions(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import focus_session
+        from focus_session import FocusSessionController
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(focus_session, 'GLib', None):
+            base = Path(tmp)
+            now_dt = datetime(2026, 12, 23, 9, 0, tzinfo=timezone.utc)
+            desktop = SimpleNamespace(layers=None, notifications=SimpleNamespace(dnd=False))
+            focus_ctrl = FocusSessionController(
+                desktop,
+                notifications=desktop.notifications,
+                runtime_dir=base / 'run',
+                config_home=base / 'cfg',
+                home_dir=base,
+                enable_socket_client=False,
+            )
+            desktop.focus_session = focus_ctrl
+            popover = clock_calendar.CalendarPopover(desktop, now_fn=lambda: now_dt, home=base)
+
+            idle_state = popover.state()
+            self.assertFalse(idle_state['focus']['active'])
+            self.assertEqual(idle_state['focus']['presets'], [25, 45])
+
+            popover._apply_action('focusStart25')
+            active_25 = popover.state()['focus']
+            self.assertTrue(active_25['active'])
+            self.assertEqual(active_25['remainingMinutes'], 25)
+            self.assertEqual(active_25['label'], 'Focus \u00b7 25m left')
+            self.assertTrue(desktop.notifications.dnd)
+
+            popover._apply_action('focusExtend')
+            extended = popover.state()['focus']
+            self.assertEqual(extended['remainingMinutes'], 40)
+            self.assertEqual(extended['label'], 'Focus \u00b7 40m left')
+
+            popover._apply_action('focusStop')
+            stopped = popover.state()['focus']
+            self.assertFalse(stopped['active'])
+            self.assertFalse(desktop.notifications.dnd)
+
+            popover._apply_action('focusStart45')
+            self.assertEqual(popover.state()['focus']['remainingMinutes'], 45)
+            focus_ctrl.shutdown()
 
 
 if __name__ == '__main__':

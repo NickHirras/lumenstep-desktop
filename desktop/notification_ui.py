@@ -14,12 +14,13 @@ for _ns, _ver in (('Atk', '1.0'), ('Gdk', '3.0'), ('Gtk', '3.0'),
 from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
 
 import appearance
-from notifications import Store, POWER, PRINTERS, UNKNOWN, POLICY, TOKENS
+from notifications import Store, POWER, PRINTERS, FOCUS, UNKNOWN, POLICY, TOKENS
 import power
 from switcher import APP_ID_TO_DESKTOP, rounded_rect
 
 APP_ICONS = {desktop.removesuffix('.desktop'): key for key, desktop in APP_ID_TO_DESKTOP.items()}
 APP_ICONS[POWER] = APP_ICONS[PRINTERS] = 'LumenSettings'
+APP_ICONS[FOCUS] = 'LumenCalendar'
 
 SIZE = TOKENS['size']
 GAP = SIZE['headerInset']

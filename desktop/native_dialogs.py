@@ -84,7 +84,17 @@ class NativeDialogs:
             self.show('logout', width=460, height=218, title=title, body=body, primary=primary,
                       output=window.get('output') or '')
 
-    def offer_restore(self, title, body, apps, *, primary='Restore', secondary='Start Fresh'):
+    def offer_restore(
+        self,
+        title,
+        body,
+        apps,
+        *,
+        primary='Restore',
+        secondary='Start Fresh',
+        recap=None,
+        can_brief=False,
+    ):
         display = Gdk.Display.get_default()
         mon_scale = display.get_monitor(0).get_scale_factor() if display and display.get_n_monitors() else 1
         scale = max(self.layers.scales.values(), default=max(1, mon_scale))
@@ -99,9 +109,41 @@ class NativeDialogs:
             )
             for _, app_id, label, count in apps[:limit]
         ]
+        recap_rows = []
+        if isinstance(recap, dict) and not recap.get('empty', True):
+            if recap.get('schedule'):
+                recap_rows.append({'heading': "Today's Schedule", 'lines': list(recap['schedule'][:3])})
+            if recap.get('unfinished'):
+                recap_rows.append({'heading': 'Unfinished Work', 'lines': [' \u00b7 '.join(recap['unfinished'])]})
+            if recap.get('scenes'):
+                recap_rows.append({'heading': 'Saved Scenes', 'lines': [', '.join(recap['scenes'][:3])]})
+
+        extra_height = 0
+        if recap_rows:
+            extra_height = 16
+            for sec in recap_rows:
+                extra_height += 18 + 18 * len(sec['lines']) + 6
+
         output = next(iter(self.layers.sizes), '')
-        self.show('restore', width=460, height=278, title=title, body=body,
-                  primary=primary, secondary=secondary, items=items, more=more, output=output)
+        extra_fields = {}
+        if recap_rows:
+            extra_fields['recapRows'] = recap_rows
+        if can_brief:
+            extra_fields['canBrief'] = 1
+            extra_fields['briefLabel'] = 'Brief Me\u2026'
+        self.show(
+            'restore',
+            width=460,
+            height=278 + extra_height,
+            title=title,
+            body=body,
+            primary=primary,
+            secondary=secondary,
+            items=items,
+            more=more,
+            output=output,
+            **extra_fields,
+        )
 
     def dispatch(self, message):
         name, action = message.get('name'), message.get('action')
@@ -126,9 +168,12 @@ class NativeDialogs:
         elif name == 'logout' and action in ('primary', 'cancel'):
             self.hide(name)
             self.desktop.leaving.answer(action == 'primary')
-        elif name == 'restore' and action in ('primary', 'cancel'):
+        elif name == 'restore' and action in ('primary', 'cancel', 'brief'):
             self.hide(name)
-            self.desktop.workspace.answer_prompt(action == 'primary')
+            if action == 'brief':
+                self.desktop.workspace.answer_prompt(True, brief_me=True)
+            else:
+                self.desktop.workspace.answer_prompt(action == 'primary')
 
     def fallback(self):
         if 'logout' in self.visible:

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Unit tests for login snapshots, exclusions and window matching."""
 import json
+import os
 from pathlib import Path
 import plistlib
 from tempfile import TemporaryDirectory
@@ -527,6 +528,245 @@ class NativeDialogTests(unittest.TestCase):
         self.dialogs.fallback()
         self.desktop.workspace.present_gtk_prompt.assert_called_once()
 
+    def test_native_restore_recap_rows_and_brief_me_dispatch(self):
+        self.layers.sizes = {'HEADLESS-1': (1600, 1000)}
+        self.layers.scales = {'HEADLESS-1': 1}
+        self.desktop.switcher.resolver = AppResolver()
+        apps = [('Editor', 'LumenEditor', 'Editor', 1)]
+
+        # Empty recap keeps baseline minimal card height (278) with no recapRows
+        empty_recap = {'schedule': [], 'unfinished': [], 'scenes': [], 'empty': True}
+        self.dialogs.offer_restore('Welcome back', 'Reopen Editor?', apps, recap=empty_recap, can_brief=False)
+        sent_empty = self.layers.send.call_args.kwargs
+        self.assertEqual(sent_empty['height'], 278)
+        self.assertNotIn('recapRows', sent_empty)
+        self.assertNotIn('canBrief', sent_empty)
+
+        # Populated recap adds structured recapRows and Brief Me… button, and dispatches 'brief'
+        rich_recap = {
+            'schedule': ['09:30 \u00b7 Design Review', 'All day \u00b7 Studio Sprint'],
+            'unfinished': ['2 unsent Mail drafts', '1 Editor draft'],
+            'scenes': ['Coding', 'Writing'],
+            'empty': False,
+        }
+        self.dialogs.offer_restore('Welcome back', 'Reopen Editor?', apps, recap=rich_recap, can_brief=True)
+        sent_rich = self.layers.send.call_args.kwargs
+        self.assertGreater(sent_rich['height'], 278)
+        self.assertEqual(sent_rich['canBrief'], 1)
+        self.assertEqual(len(sent_rich['recapRows']), 3)
+        serial = self.dialogs.serial
+        self.dialogs.dispatch(dict(name='restore', serial=serial, action='brief'))
+        self.desktop.workspace.answer_prompt.assert_called_once_with(True, brief_me=True)
+
+
+class WelcomeRecapTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.home = self.base / 'home'
+        self.state = self.base / 'state'
+        self.config = self.base / 'config'
+        self.runtime = self.base / 'run'
+        for d in (self.home, self.state, self.config, self.runtime):
+            d.mkdir(parents=True, exist_ok=True)
+
+    def test_empty_profile_stays_minimal_and_quiet(self):
+        from datetime import datetime
+        recap = session.collect_welcome_recap(
+            personal=True,
+            locked=False,
+            now=datetime(2026, 12, 23, 8, 30),
+            home=self.home,
+            state_home=self.state,
+            config_home=self.config,
+            runtime_dir=self.runtime,
+        )
+        self.assertTrue(recap['empty'])
+        self.assertEqual(recap['schedule'], [])
+        self.assertEqual(recap['unfinished'], [])
+        self.assertEqual(recap['scenes'], [])
+
+    def test_collects_schedule_unfinished_counts_and_scenes_without_leaking_bodies_or_preview(self):
+        from datetime import datetime
+
+        # 1. Seed Calendar events (1 past event, 1 all-day, 3 upcoming -> capped at 3)
+        ics_dir = self.home / 'GNUstep/Library/LumenCalendar/Stores'
+        ics_dir.mkdir(parents=True)
+        (ics_dir / 'Personal.ics').write_text(
+            'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n'
+            'BEGIN:VEVENT\r\nUID:e-past\r\nSUMMARY:Early Workout\r\nDTSTART:20261223T060000\r\nDURATION:PT45M\r\nEND:VEVENT\r\n'
+            'BEGIN:VEVENT\r\nUID:e-all\r\nSUMMARY:Release Freeze\r\nDTSTART;VALUE=DATE:20261223\r\nEND:VEVENT\r\n'
+            'BEGIN:VEVENT\r\nUID:e-1\r\nSUMMARY:Architecture Sync\r\nDTSTART:20261223T093000\r\nDURATION:PT30M\r\nEND:VEVENT\r\n'
+            'BEGIN:VEVENT\r\nUID:e-2\r\nSUMMARY:Design Critique\r\nDTSTART:20261223T133000\r\nDURATION:PT60M\r\nEND:VEVENT\r\n'
+            'BEGIN:VEVENT\r\nUID:e-3\r\nSUMMARY:Late Retro\r\nDTSTART:20261223T160000\r\nDURATION:PT30M\r\nEND:VEVENT\r\n'
+            'END:VCALENDAR\r\n',
+            encoding='utf-8',
+        )
+
+        # 2. Seed unsent Mail drafts with confidential subject/body (must NEVER appear in recap!)
+        mail_drafts = self.state / 'lumenstep/mail/drafts'
+        mail_drafts.mkdir(parents=True)
+        (mail_drafts / 'draft-1111.json').write_text(
+            json.dumps({'id': '1111', 'to': 'ceo@secret.invalid', 'subject': 'TOP_SECRET_ACQUISITION', 'body': 'PRIVATE_BODY_99'}),
+            encoding='utf-8',
+        )
+        (mail_drafts / 'draft-2222.json').write_text(
+            json.dumps({'id': '2222', 'to': 'hr@secret.invalid', 'subject': 'CONFIDENTIAL_COMP', 'body': 'PRIVATE_SALARY'}),
+            encoding='utf-8',
+        )
+
+        # 3. Seed dirty Editor & Preview recovery drafts + clean empty Preview checkpoint + session.plist
+        editor_drafts = self.state / 'lumenstep/drafts'
+        editor_drafts.mkdir(parents=True)
+        (editor_drafts / 'scratch-1.txt').write_text('PRIVATE_EDITOR_NOTES', encoding='utf-8')
+
+        preview_dir = self.state / 'lumenstep/preview'
+        preview_dir.mkdir(parents=True)
+        (preview_dir / 'session.plist').write_bytes(plistlib.dumps({'format': '1', 'tabs': ['/a.pdf']}))
+        (preview_dir / 'clean-doc.plist').write_bytes(plistlib.dumps({}))
+        (preview_dir / 'dirty-doc.plist').write_bytes(plistlib.dumps({'annotations': ['PRIVATE_ANNOTATION']}))
+        (preview_dir / 'dirty-doc.plist.lock').write_text('', encoding='utf-8')
+
+        # 4. Seed parked Terminal sessions (2 local panes + 1 remote pane which is excluded)
+        term_dir = self.runtime / 'lumen-terminal'
+        term_dir.mkdir(parents=True)
+        os.chmod(term_dir, 0o700)
+        (term_dir / 'parked-404.plist').write_bytes(
+            plistlib.dumps([
+                {
+                    'tabs': [
+                        {'panes': [{'id': 'p1', 'cwd': '/work'}, {'id': 'p2', 'cwd': '/docs'}, {'id': 'p3', 'host': 'prod.invalid'}]}
+                    ]
+                }
+            ])
+        )
+
+        # 5. Seed 4 saved scenes -> capped at 3 sorted names
+        scenes_dir = self.config / 'lumenstep'
+        scenes_dir.mkdir(parents=True)
+        scenes_path = scenes_dir / 'scenes.json'
+        scenes_path.write_text(
+            json.dumps({
+                'version': 1,
+                'scenes': {
+                    'Writing': {'desk': 'Desk 1', 'mode': 'light', 'dnd': None, 'windows': []},
+                    'Coding': {'desk': 'Desk 1', 'mode': 'dark', 'dnd': None, 'windows': []},
+                    'Focus': {'desk': 'Desk 1', 'mode': 'dark', 'dnd': True, 'windows': []},
+                    'Zeta': {'desk': 'Desk 1', 'mode': 'dark', 'dnd': None, 'windows': []},
+                },
+            }),
+            encoding='utf-8',
+        )
+        os.chmod(scenes_path, 0o600)
+
+        now_9am = datetime(2026, 12, 23, 9, 0)
+        recap = session.collect_welcome_recap(
+            personal=True,
+            locked=False,
+            now=now_9am,
+            home=self.home,
+            state_home=self.state,
+            config_home=self.config,
+            runtime_dir=self.runtime,
+        )
+        self.assertFalse(recap['empty'])
+        self.assertEqual(
+            recap['schedule'],
+            [
+                'All day \u00b7 Release Freeze',
+                '09:30 \u00b7 Architecture Sync',
+                '13:30 \u00b7 Design Critique',
+            ],
+        )
+        self.assertEqual(
+            recap['counts'],
+            {
+                'mail_drafts': 2,
+                'editor_drafts': 1,
+                'preview_drafts': 1,
+                'terminal_sessions': 2,
+            },
+        )
+        self.assertIn('2 unsent Mail drafts', recap['unfinished'])
+        self.assertIn('1 Editor draft', recap['unfinished'])
+        self.assertIn('1 Preview draft', recap['unfinished'])
+        self.assertIn('2 parked Terminal sessions', recap['unfinished'])
+        self.assertEqual(recap['scenes'], ['Coding', 'Focus', 'Writing'])
+
+        # Privacy check: zero message bodies, email recipients, or document contents in serialized recap
+        dumped = json.dumps(recap)
+        for secret in ('TOP_SECRET', 'PRIVATE_BODY', 'ceo@secret', 'CONFIDENTIAL_COMP', 'PRIVATE_EDITOR', 'PRIVATE_ANNOTATION', 'prod.invalid'):
+            self.assertNotIn(secret, dumped)
+
+        # Preview isolation (personal=False), Lock Screen (locked=True), and Greeter (_greetd) never collect personal recap!
+        preview_recap = session.collect_welcome_recap(
+            personal=False,
+            locked=False,
+            now=now_9am,
+            home=self.home,
+            state_home=self.state,
+            config_home=self.config,
+            runtime_dir=self.runtime,
+        )
+        self.assertTrue(preview_recap['empty'])
+
+        locked_recap = session.collect_welcome_recap(
+            personal=True,
+            locked=True,
+            now=now_9am,
+            home=self.home,
+            state_home=self.state,
+            config_home=self.config,
+            runtime_dir=self.runtime,
+        )
+        self.assertTrue(locked_recap['empty'])
+
+        with patch.dict('os.environ', {'USER': '_greetd'}):
+            greeter_recap = session.collect_welcome_recap(
+                personal=True,
+                locked=False,
+                now=now_9am,
+                home=self.home,
+                state_home=self.state,
+                config_home=self.config,
+                runtime_dir=self.runtime,
+            )
+            self.assertTrue(greeter_recap['empty'])
+
+    @patch.object(session.GLib, 'source_remove')
+    @patch.object(session.GLib, 'timeout_add_seconds', return_value=88)
+    def test_brief_me_prefills_unsent_assistant_prompt_and_preserves_startup_preference(self, _timer, _remove):
+        desktop = Mock()
+        desktop.layers = None
+        desktop.views = {}
+        desktop.preferences.startup = preferences.ASK_RESTORE
+        desktop.switcher.live_windows = []
+        desktop.switcher.resolver = AppResolver()
+        desktop.launcher.catalog.apps = {}
+        desktop.assistant = Mock(personal=True)
+
+        path = self.state / 'session.json'
+        progs = {**PROGRAMS, 'Assistant': ('LumenAssistant', [])}
+        ws = session.Workspace(desktop, progs, path)
+        self.addCleanup(ws.stop_checkpoints)
+
+        self.assertTrue(ws._assistant_available())
+        saved = ws.snapshot([dict(app_id='LumenEditor', id=1, placement=BOX)])
+        session.save(saved, path)
+
+        with patch.object(ws, '_present_gtk_prompt'):
+            self.assertTrue(ws.offer_restore(saved, recap={'schedule': [], 'unfinished': [], 'scenes': [], 'empty': True}))
+
+        ws.answer_prompt(True, brief_me=True)
+        self.assertFalse(path.exists())
+        desktop.open.assert_called_once_with('Editor', restore_env={})
+        desktop.assistant.show.assert_called_once_with(
+            prompt=session.MORNING_BRIEFING_PROMPT,
+            auto_send=False,
+        )
+        desktop.preferences.update.assert_not_called()
+        ws.finish()
 
 
 if __name__ == '__main__':

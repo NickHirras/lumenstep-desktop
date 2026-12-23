@@ -21,8 +21,8 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
 @interface CalendarCard : NSView {
     CalendarControls *owner;
     NSDictionary *state;
-    LMBarButton *prevBtn, *todayBtn, *nextBtn, *openBtn;
-    NSRect card, gridRect, dividerRect, eventRects[4], cellRects[42];
+    LMBarButton *prevBtn, *todayBtn, *nextBtn, *focusPrimaryBtn, *focusSecondaryBtn, *openBtn;
+    NSRect card, gridRect, dividerRect, focusDividerRect, focusLabelRect, eventRects[4], cellRects[42];
     LMSpring cellWash[42], cellPress[42];
     NSTimer *animTimer;
     int hoveredCell, pressedCell, focusedCell;
@@ -97,11 +97,19 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
     [nextBtn setOutlined:YES];
     [nextBtn configure:@"Next month" label:@"" selected:NO palette:pal];
 
+    focusPrimaryBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [focusPrimaryBtn setOutlined:YES];
+    [focusPrimaryBtn configure:@"Start 25 minute Focus session" label:@"Focus 25m" selected:NO palette:pal];
+
+    focusSecondaryBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [focusSecondaryBtn setOutlined:YES];
+    [focusSecondaryBtn configure:@"Start 45 minute Focus session" label:@"45m" selected:NO palette:pal];
+
     openBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [openBtn setOutlined:YES];
     [openBtn configure:@"Open Calendar" label:@"Open Calendar" selected:NO palette:pal];
 
-    for (LMBarButton *btn in [NSArray arrayWithObjects:prevBtn, todayBtn, nextBtn, openBtn, nil]) {
+    for (LMBarButton *btn in [NSArray arrayWithObjects:prevBtn, todayBtn, nextBtn, focusPrimaryBtn, focusSecondaryBtn, openBtn, nil]) {
         [btn setTarget:self];
         [btn setAction:@selector(buttonPressed:)];
         [self addSubview:btn];
@@ -147,9 +155,13 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
 }
 
 - (void)buttonPressed:(id)sender {
+    NSDictionary *focus = [state objectForKey:@"focus"];
+    BOOL focusActive = [focus isKindOfClass:[NSDictionary class]] && number(focus, @"active") != 0;
     if (sender == prevBtn) [self sendAction:@"prevMonth" date:nil];
     else if (sender == todayBtn) [self sendAction:@"today" date:nil];
     else if (sender == nextBtn) [self sendAction:@"nextMonth" date:nil];
+    else if (sender == focusPrimaryBtn) [self sendAction:focusActive ? @"focusExtend" : @"focusStart25" date:nil];
+    else if (sender == focusSecondaryBtn) [self sendAction:focusActive ? @"focusStop" : @"focusStart45" date:nil];
     else if (sender == openBtn) [owner close:@"openCalendar"];
 }
 
@@ -210,6 +222,21 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
         top += LMSpace2;
     }
 
+    focusDividerRect = NSMakeRect(left, top, inner, LMStrokeRule);
+    top += LMStrokeRule + LMSpace2;
+
+    NSDictionary *focus = [state objectForKey:@"focus"];
+    BOOL focusActive = [focus isKindOfClass:[NSDictionary class]] && number(focus, @"active") != 0;
+    CGFloat focusH = 28;
+    CGFloat secW = focusActive ? 54 : 52;
+    CGFloat priW = focusActive ? 58 : 90;
+    CGFloat secX = left + inner - secW;
+    CGFloat priX = secX - LMSpace1 - priW;
+    [focusPrimaryBtn setFrame:NSMakeRect(priX, top, priW, focusH)];
+    [focusSecondaryBtn setFrame:NSMakeRect(secX, top, secW, focusH)];
+    focusLabelRect = NSMakeRect(left, top, MAX(40, priX - left - LMSpace2), focusH);
+    top += focusH + LMSpace3;
+
     [openBtn setFrame:NSMakeRect(left, top, inner, LMSizeControl)];
     top += LMSizeControl + LMSpace4;
 
@@ -225,6 +252,20 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
     [prevBtn configure:@"Previous month" label:@"" selected:NO palette:pal];
     [todayBtn configure:@"Jump to today" label:@"Today" selected:NO palette:pal];
     [nextBtn configure:@"Next month" label:@"" selected:NO palette:pal];
+    NSDictionary *focus = [state objectForKey:@"focus"];
+    BOOL focusActive = [focus isKindOfClass:[NSDictionary class]] && number(focus, @"active") != 0;
+    if (focusActive) {
+        BOOL canExtend = [focus objectForKey:@"canExtend"] ? (number(focus, @"canExtend") != 0) : YES;
+        [focusPrimaryBtn setEnabled:canExtend];
+        [focusPrimaryBtn configure:@"Extend Focus session by 15 minutes" label:@"+15m" selected:NO palette:pal];
+        [focusSecondaryBtn setEnabled:YES];
+        [focusSecondaryBtn configure:@"End Focus session" label:@"End" selected:NO palette:pal];
+    } else {
+        [focusPrimaryBtn setEnabled:YES];
+        [focusPrimaryBtn configure:@"Start 25 minute Focus session" label:@"Focus 25m" selected:NO palette:pal];
+        [focusSecondaryBtn setEnabled:YES];
+        [focusSecondaryBtn configure:@"Start 45 minute Focus session" label:@"45m" selected:NO palette:pal];
+    }
     [openBtn configure:@"Open Calendar" label:@"Open Calendar" selected:NO palette:pal];
     hoveredCell = -1;
     pressedCell = -1;
@@ -504,6 +545,25 @@ static unsigned calendarHexColor(NSString *hex, unsigned fallback) {
             [moreStr drawAtPoint:NSMakePoint(left, NSMaxY(eventRects[count - 1]) + 4) withAttributes:tzAttrs];
         }
     }
+
+    // Focus Session compact row
+    [LMRawColor(pal.border) setFill];
+    NSRectFill(focusDividerRect);
+    NSDictionary *focus = [state objectForKey:@"focus"];
+    BOOL focusActive = [focus isKindOfClass:[NSDictionary class]] && number(focus, @"active") != 0;
+    NSString *focusLabel = focusActive ? ([focus objectForKey:@"label"] ?: @"Focus") : @"Focus";
+    CGFloat focusTextX = NSMinX(focusLabelRect);
+    CGFloat focusTextW = NSWidth(focusLabelRect);
+    if (focusActive) {
+        [LMRawColor(pal.accentFill) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(focusTextX, round(NSMidY(focusLabelRect) - 3.5), 7, 7)] fill];
+        focusTextX += 12;
+        focusTextW = MAX(24, focusTextW - 12);
+    }
+    NSSize fs = [focusLabel sizeWithAttributes:headingAttrs];
+    [LMFit(focusLabel, focusTextW, headingAttrs)
+        drawAtPoint:NSMakePoint(focusTextX, round(NSMinY(focusLabelRect) + (NSHeight(focusLabelRect) - fs.height) / 2.0))
+     withAttributes:headingAttrs];
 }
 
 - (void)dealloc {
