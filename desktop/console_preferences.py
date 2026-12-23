@@ -2,6 +2,7 @@
 """Local console preferences. Navigation keys can only open known views."""
 from copy import deepcopy
 import curses
+from console_lists import Collection, Item
 import json
 import os
 from pathlib import Path
@@ -165,6 +166,13 @@ class Preferences:
             self.values['preferred'] = [self.agent['id'], self.model['id'], value]
             self.revision = self.catalog['revision']
         self.menu = ''
+
+    def collection(self):
+        rows = [Item(i, name) for i, name in enumerate(self._rows(False))]
+        if self.menu:
+            return Collection('Choose ' + self.menu, rows, self.index, lambda i: [('Choose', '\n')], ' ')
+        return Collection('Preferences', rows, self.row, lambda i: [('Change', '\n')], ' sr',
+                          lambda i: setattr(self, 'row', i))
 
     def key(self, key):
         """Return saved settings, False for cancel or None to continue editing."""

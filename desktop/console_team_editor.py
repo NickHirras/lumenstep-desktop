@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Local, unsent drafts for a team assignment or another round of questions."""
 import curses
+from console_lists import Collection, Item
 
 import console_context
 from console_rich import clip, width, wrap
@@ -38,7 +39,20 @@ class Draft:
         self.pos += len(text)
         return ''
 
+    def collection(self):
+        rows = [Item(word, word[9:].capitalize(), desc) for word, (_, desc) in console_context.CHOICES.items()]
+        return Collection('Insert summary', rows, self.context, lambda i: [('Insert', '\n')],
+                          select=lambda i: setattr(self, 'context', i))
+
     def context_key(self, key, rpc):
+        if key == curses.KEY_MOUSE:
+            _, _, y, _, event = curses.getmouse()
+            if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and 0 <= y-3 < len(console_context.CHOICES):
+                self.context = y-3
+                if event & curses.BUTTON1_DOUBLE_CLICKED:
+                    return self.context_key('\n', rpc)
+            elif event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
+                key = curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN
         if key in ('\x1b', '\x03', '\x04'):
             self.context = None
         elif key in (curses.KEY_UP, curses.KEY_DOWN):

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Inspect a completed reply and optionally open one reviewed block as plain text."""
 import curses
+from console_lists import Collection, Item
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -166,6 +167,13 @@ class Results:
         self.index = index % len(self.blocks)
         self.scroll = 0
 
+    def collection(self):
+        if self.review is None and self.find is None:
+            rows = [Item(i, block.label, block.text.strip().split('\n', 1)[0])
+                    for i, block in enumerate(self.blocks)]
+            return Collection('Reply blocks', rows, self.index,
+                              lambda i: [('Review in Editor', 'e'), ('Find', '/')], '/nNe', self._select)
+
     def key(self, key):
         self.note = ''
         if self.find is not None:
@@ -187,10 +195,12 @@ class Results:
                 self.scroll -= 3
             elif button & curses.BUTTON5_PRESSED:
                 self.scroll += 3
-            elif not self.review and button & curses.BUTTON1_CLICKED:
+            elif not self.review and button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
                 for (row, left, right), index in self.cells.items():
                     if y == row and left <= x < right:
                         self._select(index)
+                        if button & curses.BUTTON1_DOUBLE_CLICKED:
+                            return self.key('\n')
                         break
         elif key in (curses.KEY_UP, curses.KEY_DOWN):
             self.scroll += 1 if key == curses.KEY_DOWN else -1
@@ -316,7 +326,7 @@ class Results:
             controls, hint = 'Find   '+part, 'Return Find   Ctrl+U Clear   Esc Cancel'
             cursor = 2+width(controls)
         else:
-            controls = 'Tab Block   ↑↓ Scroll   / Find   e Open in Editor   Esc Back'
+            controls = 'Tab Block   ↑↓ Scroll   → Actions   / Find   e Editor   Esc Back'
             size = f'{len(block.text):,} characters'
             hint = f'{size}   ·   PgUp/PgDn Scroll   Return Review .txt copy'
             if w < 66:

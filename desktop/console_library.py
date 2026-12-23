@@ -2,6 +2,7 @@
 """A shared conversation browser and live view of Assistant turns."""
 from collections import Counter
 import curses
+from console_lists import Collection, Item
 import hashlib
 import json
 import time
@@ -240,6 +241,18 @@ class Library:
             self.target = None
         self.refresh()
 
+    def collection(self):
+        if self.editing or self.data.get('redacted') or self.data.get('unavailable'):
+            return
+        rows = [Item(r['id'], r['title'], r['provider'] + ' · ' + r['state']) for r in self.rows]
+
+        def actions(i):
+            favorite = 'Remove favorite' if self.rows[i]['favorite'] else 'Favorite'
+            return [('Open', '\n'), (favorite, 'f'), ('Rename', 'r'), ('New chat', 'n')]
+
+        return Collection(self.topic.title(), rows, self.index, actions, '/nfr',
+                          lambda i: setattr(self, 'selected', rows[i].id))
+
     def key(self, key):
         self.note = ''
         if self.editing:
@@ -267,8 +280,10 @@ class Library:
             return 'new'
         elif key == curses.KEY_MOUSE:
             _, _, y, _, button = curses.getmouse()
-            if button & curses.BUTTON1_CLICKED and y in self.cells:
+            if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells:
                 self.selected = self.cells[y]
+                if button & curses.BUTTON1_DOUBLE_CLICKED:
+                    return self.key('\n')
             elif button & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
                 self.key(curses.KEY_UP if button & curses.BUTTON4_PRESSED else curses.KEY_DOWN)
         elif self.rows:
@@ -368,7 +383,7 @@ class Library:
             hint = 'Return Save' if self.editing == 'rename' else 'Return Search'
             hint += '   Ctrl+U Clear   Esc Cancel'
         else:
-            controls = '↑↓ Select   Enter Open   / Search   f Favorite   r Rename   n New'
+            controls = '↑↓ Move   Enter Open   → Actions   / Search   f Favorite   n New'
             hint = ('Tab Conversations' if agents else 'Tab Agents') + '   Ctrl+R Refresh   Esc Back'
             if w < 68:
                 controls, hint = '↑↓ Enter / Find f Fav', 'r Name n New Esc Back'

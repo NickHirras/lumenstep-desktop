@@ -86,7 +86,7 @@ mv "$dest$completion" "$completion"
 rm -f /opt/lumen/tokens.json
 # Reuse the compact PTY walkthrough, with only the installed client beside it.
 install -d /tmp/check
-install -m644 desktop/{test_console_cli,check_installed_console}.py /tmp/check/
+install -m644 desktop/{testenv,test_console_cli,check_installed_console}.py /tmp/check/
 ln -s /usr/bin/lumen /tmp/check/lumen
 mkdir -m700 /tmp/console-home
 chown 1000:1000 /tmp/console-home

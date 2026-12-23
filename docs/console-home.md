@@ -2,7 +2,7 @@
 
 Open [Lumen](console.md) for a snapshot beneath the landscape. Click a shortcut to fill the prompt or type **/home** and press **Return** to browse live details. In a small terminal the prompt can show a shorter command list instead. The snapshot stays still while you type and uses no idle timer.
 
-In Home, use **↑↓**, **Page Up**, **Page Down** or the mouse wheel to move. Click a row to select it. The command appears below the gradient line. **Return** puts it in the prompt for editing. **Return at the prompt** submits it. **Esc** goes back without choosing a command. If an item disappears during a refresh, select another row before continuing.
+In Home, use **↑↓**, **Page Up**, **Page Down** or the mouse wheel to move. Click a row to select it. The command appears below the gradient line. Press **Return** or double-click to open a dashboard, chat or schedule, or to review an SSH connection. Changes such as pausing notifications fill the prompt for editing. Press **→** for actions on a row, or **/** to filter by name or section. **Esc** goes back without choosing a command. If an item disappears during a refresh, select another row before continuing.
 
 | Section | What you can do |
 | --- | --- |

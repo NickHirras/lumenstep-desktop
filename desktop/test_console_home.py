@@ -92,7 +92,7 @@ class HomeTests(unittest.TestCase):
         panel.refresh()
         self.assertIn('CPU —', panel.rows[0].label)
 
-    def test_prompt_integration_no_timer_or_command_dispatch(self):
+    def test_prompt_integration_opens_notification_history(self):
         from console_tui import Console
         self.state.update(lines=['Desk'], dnd=False, personal=False)
         screen = Mock()
@@ -111,10 +111,10 @@ class HomeTests(unittest.TestCase):
             view.key('\x1b')
             view.key(curses.KEY_DOWN)
             view.key('\n')
-            self.assertEqual(view.line, '/notifications open')
+            self.assertEqual(view.line, '')
             self.assertIsNone(view.panel)
             self.assertIsNone(view.deadline())
-            run.assert_called_once_with(['status'])
+            run.assert_any_call(['notifications', 'open'], interactive=True)
 
     def test_sharing_lock_and_missing_status_erase_rows(self):
         panel = home.Home(self.view, [])

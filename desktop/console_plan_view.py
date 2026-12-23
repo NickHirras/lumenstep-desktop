@@ -2,6 +2,7 @@
 """Foreground review, editing, progress and guarded reversal in Lumen."""
 from concurrent.futures import ThreadPoolExecutor
 import curses
+from console_lists import Collection, Item
 import time
 
 import console_plans as plans
@@ -52,6 +53,14 @@ class Planner:
         self.select(index)
         self.note = ''
 
+    def collection(self):
+        if self.editing or self.phase != 'draft':
+            return
+        rows = [Item(i, label) for i, label in enumerate(step.label for step in self.plan.steps)]
+        return Collection('Steps', rows, self.index,
+                          lambda i: [('Review', '\n'), ('Edit', 'e'), ('Add step', 'a'),
+                                     ('Move up', '['), ('Move down', ']')], 'saedu[]', self.select)
+
     def key(self, view, key):
         if self.running:
             if key in ESC:
@@ -100,8 +109,10 @@ class Planner:
             return
         if key == curses.KEY_MOUSE:
             _, _, y, _, event = curses.getmouse()
-            if event & curses.BUTTON1_CLICKED and y in self.cells:
+            if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells:
                 self.select(self.cells[y])
+                if self.phase == 'draft' and event & curses.BUTTON1_DOUBLE_CLICKED:
+                    return self._key(view, '\n')
             elif event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
                 self.scroll += -3 if event & curses.BUTTON4_PRESSED else 3
                 self.follow = False

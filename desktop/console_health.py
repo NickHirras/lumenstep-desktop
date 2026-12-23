@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Short local investigations. Only aggregate readings can leave the health panel."""
 import curses
+from console_lists import Collection, Item
 from datetime import datetime, timezone
 import json
 import os
@@ -303,6 +304,12 @@ class Health:
             return
         self.next_tick = time.monotonic() + 1
 
+    def collection(self):
+        if 'snapshots' in self.data and 'apply' not in self.data:
+            rows = [Item(name, name) for name in self.data['snapshots']]
+            return Collection('Health snapshots', rows, self.index,
+                              lambda i: [('Compare', '\n'), ('Review removal', 'd'), ('New reading', 'r')], 'selrd')
+
     def key(self, view, key):
         if key in ('\x1b', '\x03', '\x04'):
             return 'back'
@@ -313,8 +320,10 @@ class Health:
             _, x, y, _, button = curses.getmouse()
             if button & curses.BUTTON1_CLICKED and (y, x) in self.buttons:
                 return self.key(view, self.buttons[y, x])
-            if button & curses.BUTTON1_CLICKED and y in self.cells:
+            if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells:
                 self.index = self.cells[y]
+                if button & curses.BUTTON1_DOUBLE_CLICKED:
+                    return self.key(view, '\n')
             if button & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
                 key = curses.KEY_UP if button & curses.BUTTON4_PRESSED else curses.KEY_DOWN
         if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_NPAGE, curses.KEY_PPAGE):
@@ -436,7 +445,7 @@ class Health:
         elif self.next_tick is None:
             hint, extra = 'Esc Back', ''
         elif saved:
-            hint, extra = 'Enter Compare   d Remove   Esc Back', '↑↓ Select   r New reading'
+            hint, extra = 'Enter Compare   d Remove   Esc Back', '↑↓ Move   → Actions   / Filter   r New reading'
         else:
             hint, extra = 'r Refresh   l List   Esc Back', 's Save   e Export'
             if 'snapshot' in self.data:

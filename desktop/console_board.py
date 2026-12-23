@@ -2,6 +2,7 @@
 """Local, named work queues. Store only explicit drafts, assignments and links to replies."""
 from copy import deepcopy
 import curses
+from console_lists import Collection, Item
 import json
 import math
 import os
@@ -425,6 +426,27 @@ class Board:
         self.mode = ''
         self._run()
 
+    def collection(self):
+        if self.panel:
+            return self.panel.collection()
+        if self.mode:
+            return
+        if not self.name:
+            return Collection('Boards', [Item(n, n) for n in self.saved], self.index,
+                              lambda i: [('Open', '\n'), ('New board', 'n')], 'n')
+        rows = [Item(i, t['text'], self._status(t)) for i, t in enumerate(self.data['tasks'])]
+
+        def actions(i):
+            task = self.data['tasks'][i]
+            choices = [('Open' if task['refs'] else 'Review', '\n'), ('Handoff', 'h')]
+            if task['refs'] is None:
+                choices.append(('Edit task', 'e'))
+            elif task['refs']:
+                choices.append(('Artifacts and usage', 'v'))
+            return choices + [('Add task', 'a'), ('Choose team', 't'), ('Instructions', 'i')]
+
+        return Collection(self.name, rows, self.index, actions, 'ntipcdah ev')
+
     def key(self, view, key):
         try:
             return self._key(key)
@@ -485,8 +507,10 @@ class Board:
             return
         if key == curses.KEY_MOUSE:
             _, x, y, _, button = curses.getmouse()
-            if button & curses.BUTTON1_CLICKED and x < self.edge and y in self.rows:
+            if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and x < self.edge and y in self.rows:
                 self.index = self.rows[y]
+                if button & curses.BUTTON1_DOUBLE_CLICKED:
+                    return self._key('\n')
             elif button & curses.BUTTON4_PRESSED:
                 return self._key(curses.KEY_UP)
             elif button & curses.BUTTON5_PRESSED:
@@ -568,13 +592,13 @@ class Board:
                 if h >= 16:
                     put(3, 2, clip(self.data['instructions'] or 'i  Add project instructions', cells), 'muted')
                     start = 5
-                controls = '↑↓ Move   Enter Review or open   a Add   e Edit   h Handoff   v Artifacts'
+                controls = '↑↓ Move   Enter Review or open   → Actions   / Filter   a Add   e Edit'
                 hint = 't Team   i Instructions   p Project   c Copy team   d Delete board   Esc Back'
                 if w < 80:
                     controls, hint = 'a Add  t Team  Enter', 'h Next  i Setup  Esc'
             else:
                 put(2, 2, 'Saved on this device', 'muted')
-                controls, hint = 'n New   Enter Open', '↑↓ Move   Esc Back'
+                controls, hint = 'n New   Enter Open   → Actions   / Filter', '↑↓ Move   Esc Back'
             if not items:
                 label = 'a  Add the first task' if self.name else 'n  Create a board'
                 put(start, 2, label, 'text')

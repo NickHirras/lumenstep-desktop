@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One shared Assistant conversation. This view never interprets messages as commands."""
 import curses
+from console_lists import Collection, Item
 import time
 
 from console_art import reduced_motion
@@ -125,6 +126,16 @@ class Chat:
         self.review = ('Apply to thread', ['_chat', 'choose', self.id, self.catalog['revision'],
                                            agent['id'], model['id'], effort])
 
+    def collection(self):
+        if self.review[1][1] == 'menu':
+            rows = [Item(i, text) for i, (_, text) in enumerate(self.menu.items)]
+            owner = self.menu
+        else:
+            rows = [Item(o['id'], o.get('name') or o.get('label') or o['id']) for o in self.options]
+            owner = self
+        return Collection(self.review[0], rows, owner.index, lambda i: [('Choose', '\n')],
+                          select=lambda i: setattr(owner, 'index', i))
+
     def control(self, key):
         if self.review:
             action = self.review[1][1]
@@ -217,7 +228,7 @@ class Chat:
             start = max(0, min(self.index-2, len(self.options)-5))
             for i, o in enumerate(self.options[start:start+5], start):
                 name = o.get('name') or o.get('label') or o['id']
-                yield ('chosen', ' ❯ ' + name) if i == self.index else ('text', '   ' + name)
+                yield f'item-{i}', (' ❯ ' if i == self.index else '   ') + name
         elif action == 'choose':
             agent, model = self.picked
             yield 'warning', 'Use for future messages in this conversation?'

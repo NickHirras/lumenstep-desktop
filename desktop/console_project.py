@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read-only project queries, reviewed Lumen developer jobs and unsent code reviews."""
 import curses
+from console_lists import Collection, Item
 import os
 from pathlib import Path
 import re
@@ -338,6 +339,17 @@ class Project:
         else:
             return 'back'
 
+    def collection(self):
+        if self.mode == 'project':
+            rows = [Item(k, *_ACTIONS[k][1:]) for k in self.actions]
+            return Collection('Project', rows, self.index,
+                              lambda i: [(_ACTIONS[k][1], k) for k in self.actions[i:] + self.actions[:i]],
+                              ''.join(self.actions))
+        if self.mode == 'files':
+            rows = [Item(f['path'], f['path'], f['state']) for f in self.files]
+            return Collection('Changes', rows, self.index,
+                              lambda i: [('Diff', '\n'), ('Branches', 'b'), ('Refresh', 'r')], 'br')
+
     def key(self, view, key):
         try:
             self.note = ''
@@ -439,7 +451,7 @@ class Project:
                     put(y, 24, description, 'text' if selected else 'muted')
             if h >= 19:
                 put(h-5, 2, 'Esc then Ctrl+O   Choose another folder', 'muted')
-            controls = '↑↓ Move   Enter Open   Esc Back' if w >= 36 else '↑↓ Enter   Esc Back'
+            controls = '↑↓ Move   Enter Open   → Actions   / Filter   Esc Back' if w >= 36 else '↑↓ Enter   Esc Back'
         elif mode == 'files':
             status = self.branch
             self.scroll = max(0, min(self.index, max(self.index+1-self.page, self.scroll)))
@@ -452,7 +464,7 @@ class Project:
                     palette.selection(0) if selected else 'text')
             if not self.files:
                 put(3, 2, 'Working tree clean', 'good')
-            controls = 'Enter Diff   b Branches   r Refresh   Esc Back' if w >= 50 else 'Enter Diff  b  r  Esc'
+            controls = 'Enter Diff   → Actions   / Filter   b Branches   r Refresh   Esc Back' if w >= 50 else 'Enter Diff  b  r  Esc'
         else:
             if self.width != w:
                 if mode == 'diff':

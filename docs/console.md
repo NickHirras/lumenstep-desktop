@@ -11,7 +11,7 @@ Lumen lets you check what’s running, troubleshoot a problem and plan desktop c
 **To try a sample session**, start the [disposable desktop](../README.md#try-it-in-a-window) with `./lumen desktop`. Inside that window, choose **All Apps → Lumen**. Live commands need the LumenStep shell on the same Wayland display.
 
 1. Press **F5** or enter `/status`. In the demo the graphs show sample readings. Press **Esc** to return to the prompt.
-2. Type `/wndws` and press **Tab**. Lumen fills in `/windows`. Press **Return** to see the windows on each workspace. Use **↑** and **↓** to explore, then press **Esc**.
+2. Type `/wndws` and press **Tab**. Lumen fills in `/windows`. Press **Return** to see the windows on each workspace. Type part of a title, use **↑↓** to select a window and press **Return** to focus it. Try **→** for tiling or moving a window.
 3. Type `Switch to dark mode and silence notifications for 30 minutes` and press **Return**. Lumen turns the request into two editable steps locally. Press **Return** again to review them.
 4. Press **Esc** to return to the steps and **Esc** again to discard the plan. Only **y** at the plan review applies it. Direct commands such as `/theme dark` take effect on **Return**.
 
@@ -27,13 +27,27 @@ The [`lumenstep-shell` package](../login/README.md#install-local-builds-on-debia
 
 The landscape on the welcome screen sits above a summary of your desktop. Enter [**/home**](console-home.md) to browse recent chats, requests from agents, scheduled workflows, pins and SSH favorites. Press **c** to choose and reorder sections. The live view refreshes every two seconds. The welcome screen takes a snapshot and stays idle.
 
-Press **Ctrl+P** at the main prompt to find a command. Type `hlth` for `/health` or search for a word in the description. On a wide screen, the right pane shows syntax and examples. Use the arrows or click to select a row. **Return**, **Tab** or a double-click fills the prompt. You can edit the command before running it. **Esc** returns to your original draft.
+Press **Ctrl+P** at the main prompt to find a command. Type `hlth` for `/health` or search for a word in the description. On a wide screen, the right pane shows syntax and examples. Use the arrows or click to select a row. From an empty prompt, **Return** or a double-click opens views such as `/health`. **Tab** fills the prompt for editing. Commands that need arguments also fill the prompt. Press **→** for actions, including **Use example** when available. **Esc** returns to your original draft.
 
 Press **Ctrl+O** at the prompt to browse local files. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
 
 In a chat, start an attachment with **Ctrl+V**, then use **Ctrl+O** in the path field. Selecting a file only fills the path. Reading it and sending it are separate steps. Outside that field **Ctrl+O** opens Assistant. **Ctrl+P** in chat still opens a pending question or permission request.
 
 Use **Ctrl+B** and **Ctrl+F** to move the divider in wide command, file, status and task board views. Narrowing the terminal collapses the second pane and preserves your selection.
+
+## Choosing from a list
+
+Try `/apps`, type `edit` and press **Enter** to open the highlighted app. For windows, enter `/windows` and type part of the app name or title. If two names match, use the ID shown alongside the selection.
+
+| Input | What happens |
+| --- | --- |
+| **↑↓**, wheel or click | Select an item. **Home** and **End** jump to the first and last items. |
+| **Enter** or double-click | Take the primary action shown at the bottom. Operations such as canceling a job still have a review. |
+| **→** | Show actions for this item. For example, choose **Move to workspace** and then a destination, or **Tile left**. |
+| **←** or **Esc** | Back out of an action menu or filter. Press again to leave the list. |
+| Type | Filter the list. **Backspace** removes a character. **Ctrl+U** clears the filter. |
+
+Some views have single-letter shortcuts. Start with **/** in Home, projects or boards to search for a word that starts with a shortcut. Use **Ctrl+F** in Audio, Power or Jobs. In chats, **/** searches message text as well as titles. In multi-select lists, **Space** marks choices and **Enter** opens the review.
 
 ## Keyboard basics
 
@@ -50,7 +64,7 @@ Press **F1** at the command prompt or while drafting a chat message to see the s
 | **Page Up** and **Page Down** | Scroll through a long result or review. |
 | **Esc** or **Ctrl+D** | **Esc** backs out of a view or review. **Ctrl+D** at an empty prompt or `/quit` exits Lumen. |
 
-Use quotes around names with spaces or choose a completion. After a result, press **Tab** at an empty prompt for actions on those items. In chat or `/ask`, line breaks stay in the message. At the main prompt, separate lines of instructions become one editable plan. Run direct slash commands one at a time. Bracketed paste folds line breaks into spaces and never submits.
+Use quotes around names with spaces or choose a completion. Lists such as `/widgets` and `/workflow` show their actions immediately. Use **Tab** to edit a selected command. After other results, press **Tab** at an empty prompt to browse available actions. In chat or `/ask`, line breaks stay in the message. At the main prompt, separate lines of instructions become one editable plan. Run direct slash commands one at a time. Bracketed paste folds line breaks into spaces and never submits.
 
 ## Connect a chat provider
 
@@ -91,16 +105,18 @@ On first installation the package silences Debian's stock kernel line, warranty 
 
 Try **F5** and press **Return** to expand a graph, **p** to search your processes, **d** for home disk usage or **c** to choose and reorder panels. [Explore the status dashboard](console-dashboard.md).
 
-Type a command below without arguments. The view refreshes once a second while open. Press Escape to return to the prompt, Tab to browse available actions, or **/** to begin another command. A shell command such as `lumen windows --json` still returns a single snapshot. For a stream use `lumen watch windows`.
+These views refresh once a second while open. Press **Esc** to return to the prompt. On dashboards, **Tab** lists related commands and **/** starts a new command. A shell command such as `lumen windows --json` still returns a single snapshot. For a stream use `lumen watch windows`.
 
 | Command | What to look for |
 | --- | --- |
 | `/status` | CPU, memory, home disk, battery and network history over the last minute. Preview shows labeled sample metrics. |
-| `/windows` | Workspace counts, window placement and the focused window. Select with ↑ and ↓ or click a window. Return fills its focus command. |
-| `/audio` | Select an output or input. On the default device, ← and → change volume by five points and **m** toggles mute immediately. On another device, Return fills its selection command. |
-| `/jobs` | Live Activities and progress. Return fills a show command where available. Tab offers supported actions including cancel, which requires confirmation. |
-| `/network` | Current connection, Wi-Fi signal when reported by the driver, transfer rates and VPN status. Return fills the command for Network settings. |
-| `/power` | Battery or AC status, live Watts, health, active source rule (`On Battery` / `Plugged In`), Power mode, Stay awake / agent & SSH inhibitors, and brightness bars (`←`/`→` adjusts brightness, **a** toggles Keep Awake, **s** toggles Battery Saver). |
+| `/windows` | Workspace counts, window placement and the focused window. Return focuses the selected window. **→** offers tiling, moving, maximizing and restoring. |
+| `/apps [SEARCH]` | Type to filter application names and IDs. Return launches the selection. Tab puts the launch command in the prompt. |
+| `/workspace` | Return switches to the highlighted workspace. Press **→** to start a rename or create a workspace. |
+| `/audio` | Select an output or input. On the default device, **−** and **+** change volume by five points and **m** toggles mute. Return opens Sound settings or switches to the selected device. |
+| `/jobs` | Live Activities and progress. Return shows the activity where available. Press **→** to review a cancellation. |
+| `/network` | Current connection, Wi-Fi signal when reported by the driver, transfer rates and VPN status. Return opens Network settings. |
+| `/power` | Battery or AC status, live Watts, health, active source rule (`On Battery` / `Plugged In`), Power mode, Stay awake / agent & SSH inhibitors, and brightness bars (`-`/`+` adjusts brightness, **a** toggles Keep Awake, **s** toggles Battery Saver). |
 
 The views hide details while screen sharing is active. Only a personal login samples system counters. Rate measurements need two samples. A dash indicates missing data. The graphs use local counters, so they generate no network traffic.
 
@@ -275,7 +291,7 @@ Use `off` for launch, document or audio to clear that option. The scene file sto
 
 ## Manage desktop widgets
 
-Type `/widgets` to see each placed widget with its ID, size, display, position, scene and state. Press **Tab** for actions on those widgets. A **covered** widget is behind a window, a **parked** one is waiting for its display, scene, workspace or moment, and a **hidden** one is off with the rest. [Desktop Widgets](hig/widgets.md) explains how widgets behave.
+Type `/widgets` to see each placed widget with its ID, size, display, position, scene and state. Use **↑↓** to choose a widget and **Enter** to inspect it. A **covered** widget is behind a window, a **parked** one is waiting for its display, scene, workspace or moment, and a **hidden** one is off with the rest. [Desktop Widgets](hig/widgets.md) explains how widgets behave.
 
 | Command | What happens |
 | --- | --- |
@@ -379,7 +395,7 @@ For a short report to review or share, run `lumen recover report` or `lumen reco
 
 ## Control devices
 
-List devices with `/audio`, `/bluetooth`, `/network` or `/power`, then press Tab to browse available actions. Volume and brightness bars show the current level. Choose a five-point change, mute or unmute, toggle Stay awake or Battery Saver, or switch the default device. For a specific level try `/audio volume 35`, `/audio input volume 80` or `/power brightness 60`. Output ranges from 0 to 100 and input from 0 to 150.
+Select a device in `/audio`, `/bluetooth` or `/power` and press **→** for actions. In `/network`, press **Tab** for connection commands. Volume and brightness bars show the current level. Choose a five-point change, mute or unmute, toggle Stay awake or Battery Saver, or switch the default device. For a specific level try `/audio volume 35`, `/audio input volume 80` or `/power brightness 60`. Output ranges from 0 to 100 and input from 0 to 150.
 
 Use `/bluetooth connect @` for a paired device, `/network vpn connect @` for a saved VPN or `/network wifi off` for the radio. Use `disconnect` to end a connection. Check the target and any disruption warning before pressing **y**. A changed target requires a fresh review. In the CLI append `--dry-run` to preview these requests. Use `/bluetooth open` to pair devices or `/network open` to join a network and enter credentials in Settings.
 
@@ -439,7 +455,7 @@ Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conv
 
 ### Find part of a reply and open it in Editor
 
-After a Safe Mode reply finishes, press **Ctrl+W** to inspect its text, code and tables. Tab or ← and → switch blocks. Use ↑ and ↓ to scroll. Press **/** or **Ctrl+F**, enter a search and press Return. **n** and **N** move to the next and previous matching lines across blocks. Escape clears the search, then returns to your chat draft.
+After a Safe Mode reply finishes, press **Ctrl+W** to inspect its text, code and tables. Tab and Shift+Tab switch blocks. Press → for block actions. Use ↑ and ↓ to scroll. Press **/** or **Ctrl+F**, enter a search and press Return. **n** and **N** move to the next and previous matching lines across blocks. Escape clears the search, then returns to your chat draft.
 
 Press **e** or Return to review the selected block as plain text. Press **y** to save a private `.txt` copy under `$XDG_STATE_HOME/lumenstep/drafts` and open it in Editor. Code stays inert and tables keep their Markdown markup. If the reply changes, refresh the chat and review it again. Use Ctrl+O to read a reply that exceeds the terminal’s message limit.
 

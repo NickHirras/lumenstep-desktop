@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Explicit SSH destinations. No discovery, arbitrary shell commands or stored credentials."""
 import curses
+from console_lists import Collection, Item
 import json
 import os
 from pathlib import Path
@@ -229,6 +230,15 @@ class Remotes:
             self.reports[self.name] = [str(error)]
         self.close()
 
+    def collection(self):
+        if self.review or self.probe:
+            return
+        rows = [Item(name, name, self.hosts[name]) for name in self.names]
+        checks = [(topic.title(), key) for key, topic in _CHECKS.items()]
+        return Collection('SSH machines', rows, self.index,
+                          lambda i: [('Check', 'd'), ('Status', 's'), ('Connect…', 'c'), ('Check service', checks)],
+                          'adsc1234')
+
     def key(self, key):
         if key in ('\x1b', '\x03', '\x04'):
             if self.probe:
@@ -249,10 +259,17 @@ class Remotes:
         elif self.names:
             if key == curses.KEY_MOUSE:
                 _, x, y, _, button = curses.getmouse()
-                if button & curses.BUTTON1_CLICKED and y in self.cells and x < self.edge:
+                if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells and x < self.edge:
                     self.index, self.scroll = self.cells[y], 0
+                    if button & curses.BUTTON1_DOUBLE_CLICKED:
+                        return self.key('\n')
                 elif button & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
-                    self.scroll += -3 if button & curses.BUTTON4_PRESSED else 3
+                    if x < self.edge:
+                        self.index = max(0, min(len(self.names)-1,
+                                               self.index + (-1 if button & curses.BUTTON4_PRESSED else 1)))
+                        self.scroll = 0
+                    else:
+                        self.scroll += -3 if button & curses.BUTTON4_PRESSED else 3
             elif key in (curses.KEY_UP, curses.KEY_DOWN):
                 self.index = (self.index + (1 if key == curses.KEY_DOWN else -1)) % len(self.names)
                 self.scroll = 0
@@ -318,7 +335,7 @@ class Remotes:
                     if h >= 22:
                         detail += ['', 'Checks use your existing SSH login.', 'No connection until you choose an action.']
             lines = [s for line in [self.hosts[self.name], '', *detail] for s in wrap(line, cols)]
-            hint = 'Esc Cancel check' if self.probe else '↑↓ Select   Enter Doctor   s Status   c Connect   a Add   PgUp/Dn Scroll   Esc Back'
+            hint = 'Esc Cancel check' if self.probe else '↑↓ Move   Enter Check   → Actions   / Filter   c Connect   a Add   Esc Back'
         else:
             lines = list(wrap('Save an SSH destination with /remote add studio user@studio.local. '
                               'Verify the host in Terminal first. Lumen never saves passwords.', w-4))

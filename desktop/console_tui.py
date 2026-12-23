@@ -23,6 +23,7 @@ import console_diagnose
 import console_events
 import console_home
 from console_picker import Picker
+import console_lists as lists
 from console_rich import width, clip, wrap
 from console_sessions import Sessions, snapshot, safe_command
 import console_plans as plans
@@ -41,7 +42,7 @@ ERRORS = (OSError, RuntimeError, ValueError)
 PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
 
 
-DASHBOARDS = ('status', 'audio', 'windows', 'jobs', 'network', 'power')
+DASHBOARDS = ('status', 'audio', 'windows', 'workspace', 'jobs', 'network', 'power')
 SESSION_COMMANDS = ('session', 'resume', 'pin', 'bookmark')
 
 
@@ -79,7 +80,7 @@ def actions(data):
     for job in data.get('jobs', ()):
         if job['can_show']:
             yield '/jobs show ' + job['id'], job['label']
-        if job['can_cancel']:
+        if job['can_cancel'] and not job.get('stopping'):
             yield '/jobs cancel ' + job['id'], job['label']
     for key, label in data.get('tasks', {}).items():
         yield '/dev ' + key, label
@@ -125,6 +126,12 @@ class Shortcuts:
             yield 'Ctrl+R', 'Search command history'
             yield 'Ctrl+L', 'Clear the screen'
             yield 'Ctrl+D', 'Exit from an empty prompt'
+            yield '', 'Lists'
+            yield '↑ ↓', 'Select · Home/End jump to either end'
+            yield 'Enter', 'Open the selection or review the action'
+            yield '→', 'Show actions for the selected item'
+            yield '← / Esc', 'Go back'
+            yield 'Type', 'Filter · / or Ctrl+F before a shortcut letter'
             yield '', 'Empty prompt'
             for i, action in enumerate(view.prefs['shortcuts'], 2):
                 yield f'F{i}', action or 'Off'
@@ -193,7 +200,7 @@ class Console:
         self.rows = []
         self.sessions = Sessions()
         self.last = self.last_result = None
-        self.panel = self.picker = self.project_root = None
+        self.panel = self.picker = self.project_root = self.browser = None
         self.remotes = None
         self.dashboard = self.search = self.diagnosis = None
         self.ghost = ''
@@ -377,7 +384,7 @@ class Console:
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
         overlay = self.picker or (self.panel if not self.chat else None) or self.remotes or self.image_view or self.results or (self.compare if not self.chat else None)
-        panel = overlay or self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
+        panel = self.browser or overlay or self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
         self.compact = h < (12 if panel else 7) or w < 24
         if self.compact:
             self.focus.start = None
@@ -388,6 +395,14 @@ class Console:
             self.focus.start = None
             self.shortcuts.draw(self, put, h, w, age)
             return
+        if self.browser:
+            owner = self.list_owner()
+            spec = owner.collection() if owner else None
+            if spec is not None:
+                self.browser.update(spec)
+                self.browser.draw(self, put, h, w, age)
+                return
+            self.browser = None
         if overlay:
             self.focus.start = None
             overlay.draw(self, put, h, w, age)
@@ -495,7 +510,7 @@ class Console:
                 picker = self.chat.menu if menu else self.chat
                 focus_row = (id(picker.items if menu else picker.options), picker.index, h, w)
                 if getattr(self, 'menu_focus', None) != focus_row:
-                    selected = f'item-{picker.index}' if menu else 'chosen'
+                    selected = f'item-{picker.index}'
                     first = next(i for i, (style, _) in enumerate(lines) if style == selected)
                     self.offset = max(0, len(lines)-space-first)
                     self.menu_focus = focus_row
@@ -506,8 +521,8 @@ class Console:
             for i, (style, line) in enumerate(lines[max(0, end-space):end]):
                 if isinstance(style, str) and style.startswith('item-'):
                     index = int(style[5:])
-                    self.picks[i+2] = ('menu', index)
-                    selected = self.chat.menu.index == index
+                    self.picks[i+2] = ('menu' if menu else 'picker', index)
+                    selected = picker.index == index
                     if selected:
                         put(i+2, 2, '▌', 'accent')
                         put(i+2, 3, ' ' * (w-5), 'chosen')
@@ -552,6 +567,8 @@ class Console:
             placeholder = 'Message Assistant · @ to reference' if self.chat else 'Describe a task · / commands · @ targets'
             if self.chat and self.chat.path_draft is not None:
                 placeholder = 'Path to a document or screenshot'
+            if self.browsing:
+                placeholder = 'Type to filter actions'
             if self.search is not None:
                 placeholder = 'Search command history'
             elif count and self.line and not self.browsing:
@@ -575,7 +592,9 @@ class Console:
                         put(y, 4+col, desc, 'muted')
                     self.picks[y] = i+first
                 hint = f' ↑↓ choose   Tab complete   Esc dismiss     {self.selected+1}/{len(self.options)}'
-                if self.ghost.strip():
+                if self.browsing:
+                    hint = ' ↑↓ Move   Enter Choose   → Actions   Type to filter   Tab Edit   Esc Back'
+                elif self.ghost.strip():
                     hint = ' → accept  ' + hint
             elif self.line:
                 key = self.line.split(' ')[0].removeprefix('/')
@@ -717,11 +736,16 @@ class Console:
 
     def refresh_dashboard(self):
         self.dashboard.refresh()
+        if self.dashboard.topic in ('apps', 'workspace') and not self.browser:
+            if spec := self.dashboard.collection():
+                self.browser = lists.Browser(spec, root=True)
         self.status(self.dashboard.status)
         self.next_tick = time.monotonic() + 1
 
     def dashboard_key(self, key):
         panel = self.dashboard
+        if key == curses.KEY_LEFT and panel.monitor:
+            key = '\x1b'
         if key == '\x1b' and panel.back():
             return
         command = None
@@ -731,7 +755,10 @@ class Console:
                 return
         self.dashboard = None
         if not panel.data.get('redacted'):
-            self.result([panel.topic], panel.data)
+            data = panel.data
+            if panel.topic in ('apps', 'workspace'):
+                data = dict(data, lines=[f'{len(panel.items)} results'])
+            self.result([panel.topic], data)
         if key == '\x04':
             return self.key(key)
         if key == '\t' and self.actions:
@@ -742,6 +769,8 @@ class Console:
             self.set_line(key)
         elif command:
             self.set_line(command)
+            if panel.topic != 'power':
+                self.submit()
 
     def investigate(self, question):
         report = console_diagnose.diagnose(question, execute)
@@ -775,6 +804,17 @@ class Console:
         self.planner = Planner(rpc, proposal, source=source)
         self.actions = []
         self.set_line('')
+
+    def browse_results(self, argv):
+        # Give explicit list queries keyboard focus. Keep other command output
+        # in the transcript, with follow-up actions available through Tab.
+        if not self.actions or self.pending or self.record or self.line:
+            return
+        if argv[0] in ('widgets', 'bluetooth', 'dev', 'settings', 'scene', 'workflow', 'run',
+                       'schedule', 'recipe', 'commands', 'comparisons', 'pin', 'bookmark', 'session'):
+            if argv[1:] == ['list'] or len(argv) == 1 and argv[0] not in ('pin', 'bookmark'):
+                self.selected = 0
+                self.browsing = True
 
     def submit(self):
         raw = self.line.strip()
@@ -853,6 +893,8 @@ class Console:
                     self.remotes = console_remote.Remotes(args)
             self.last = self.last_result = None
             self.set_line('')
+            if verb == 'schedule':
+                self.browse_results(argv)
             return
         if verb == 'comparisons' and args and args != ['list']:
             if self.record:
@@ -890,6 +932,7 @@ class Console:
             self.set_line('')
             self.last = self.last_result = None
             self.recipe_result(data)
+            self.browse_results(argv)
             return
         if raw.startswith('/') and verb not in HELP and verb not in INTERACTIVE and verb != 'exit':
             if self.record:
@@ -901,6 +944,7 @@ class Console:
             return
         if verb == 'recipe':
             self.recipe(args)
+            self.browse_results(argv)
             return
         if verb == 'diagnose':
             self.set_line('/diagnose ')
@@ -954,6 +998,7 @@ class Console:
                 raise ValueError('Finish recording before managing sessions.')
             previous = self.sessions.name
             self.session_result(self.sessions.handle(argv, last=self.last, result=self.last_result), previous)
+            self.browse_results(argv)
             return
         private = (verb in PRIVATE or verb == 'history' or (verb == 'scene' and args[:1] == ['edit'] and 'document' in args)
                    or (verb == 'workflow' and args[:1] == ['insert']))
@@ -966,9 +1011,12 @@ class Console:
         if not private:
             self.sessions.remember(argv)
         self.index = len(self.history)
-        if verb in DASHBOARDS and not args and not self.record:
+        if not self.record and (verb == 'apps' or verb in DASHBOARDS and not args
+                                or verb in ('windows', 'workspace') and args == ['list']):
             self.dashboard = Dashboard(verb, execute)
             self.refresh_dashboard()
+            if verb == 'apps' and args and self.browser:
+                self.browser.filter(' '.join(args))
             return
         if verb == 'scene' and len(args) == 1 and args[0] not in CHOICES['scene']:
             args.insert(0, 'apply')
@@ -1007,6 +1055,7 @@ class Console:
             raise ValueError('Recording full. Use /record stop.')
         else:
             self.perform(argv)
+            self.browse_results(argv)
         if not self.live:
             self.status()
 
@@ -1038,7 +1087,7 @@ class Console:
         self.refresh()
 
     def stop(self):
-        self.picker = None
+        self.browser = self.picker = None
         if self.panel:
             self.panel.close()
             self.panel = None
@@ -1071,19 +1120,31 @@ class Console:
 
     def mouse(self):
         _, x, y, _, event = curses.getmouse()
+        if event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED) and (self.options or self.list_owner()):
+            return self.key(curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN)
         if event & curses.BUTTON4_PRESSED:
             self.offset += 3
         elif event & curses.BUTTON5_PRESSED:
             self.offset -= 3
-        elif event & curses.BUTTON1_CLICKED and y in self.picks:
+        elif event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.picks:
             item = self.picks[y]
             if isinstance(item, tuple) and item[0] == 'help':
                 if item[1] <= x < item[1]+7:
                     self.key(curses.KEY_F1)
-            elif isinstance(item, tuple) and item[0] == 'menu':
-                self.chat.menu.index = item[1]
+            elif isinstance(item, tuple) and item[0] in ('menu', 'picker'):
+                picker = self.chat.menu if item[0] == 'menu' else self.chat
+                picker.index = item[1]
+                if event & curses.BUTTON1_DOUBLE_CLICKED:
+                    self.chat_key('\n')
             elif isinstance(item, int):
-                self.complete(item)
+                if self.browsing and event & curses.BUTTON1_CLICKED:
+                    self.selected = item
+                elif event & curses.BUTTON1_DOUBLE_CLICKED:
+                    self.selected = item
+                    self.navigated = True
+                    self.key('\n')
+                else:
+                    self.complete(item)
             else:
                 for left, command in reversed(item):
                     if x >= left:
@@ -1099,8 +1160,11 @@ class Console:
             self.sweep.trigger()
         if not result:
             return
+        run = False
         if result != 'back':
             action, value = result
+            if action == 'run':
+                return self.choose_command(value)
             if action == 'open_chat':
                 self.open_chat(value)
                 return
@@ -1109,6 +1173,7 @@ class Console:
                 self.set_line(value)
             elif action == 'draft':
                 self.set_line(value)
+                run = isinstance(panel, console_home.Home) and panel.primary(value)
             elif action == 'team':
                 self.compare = Compare(value, rpc, kind='team')
             elif action == 'plan':
@@ -1121,10 +1186,112 @@ class Console:
         else:
             self.panel = None
         self.sweep.trigger()
+        if run:
+            self.submit()
+
+    def collection(self):
+        rows = [lists.Item(i, word, label) for i, (word, label) in enumerate(self.actions)]
+
+        def choices(i):
+            line = self.actions[i][0]
+            command = lists.action_command(line)
+            if not command:
+                return [('Fill prompt', '\t')]
+            return [('Open or review', command), ('Edit command', '\t')]
+
+        return lists.Collection('Commands', rows, self.selected, choices,
+                                select=lambda i: setattr(self, 'selected', i))
+
+    def list_owner(self):
+        if self.shortcuts or self.image_view:
+            return
+        if self.picker or self.results:
+            return self.picker or self.results
+        if self.chat:
+            if self.chat.review and self.chat.review[1][1] in ('menu', 'picker'):
+                return self.chat
+            return
+        panel = (self.panel or self.remotes or self.compare or self.planner
+                 or self.dashboard or self.preferences or self.library)
+        if not panel and self.browsing:
+            return self
+        return panel
+
+    def choose_command(self, command):
+        self.browser = self.picker = None
+        self.dashboard = None
+        self.set_line(command.line + (' ' if command.draft else ''))
+        if not command.draft:
+            return self.submit()
+
+    def list_key(self, owner, spec, key):
+        browser = self.browser
+        if browser:
+            browser.update(spec)
+            result = browser.key(key)
+            self.sweep.trigger()
+            if result is None:
+                return
+            self.browser = None
+            if result == 'back':
+                if browser.root:
+                    self.dashboard_key('\x1b')
+                return
+            if isinstance(result, lists.Command):
+                return self.choose_command(result)
+            index = browser.positions[browser.selected]
+            spec.focus(owner, index)
+            if owner is self and result == '\t':
+                self.set_line(self.actions[index][0] + ' ')
+                return
+            if owner is self.picker and result == 'example':
+                self.set_line(owner.example())
+                self.picker = None
+                return
+            return self.dispatch(result)
+        if key == curses.KEY_LEFT:
+            return self.dispatch('\x1b')
+        if key in (curses.KEY_HOME, curses.KEY_END) and spec.rows:
+            i = 0 if key == curses.KEY_HOME else len(spec.rows)-1
+            spec.focus(owner, i)
+            return
+        if key == curses.KEY_RIGHT and spec.index >= 0:
+            browser = lists.Browser(spec)
+            browser.key(key)
+            if browser.stack:
+                self.browser = browser
+                self.sweep.trigger()
+            return
+        if owner is self and key == '/':
+            self.set_line('/')
+            return
+        if owner is self and key in lists.ENTER and self.actions:
+            command = lists.action_command(self.actions[self.selected][0])
+            if command:
+                return self.choose_command(command)
+        if owner is self.dashboard and key in ('/', '@'):
+            return self.dispatch(key)
+        filter_key = key == '\x06' and owner is self.dashboard and not owner.monitor
+        if filter_key or (isinstance(key, str) and key.isprintable() and key not in spec.shortcuts):
+            self.browser = lists.Browser(spec)
+            if key != '/' and not filter_key:
+                self.browser.filter(key)
+            self.sweep.trigger()
+            return
+        return self.dispatch(key)
 
     def key(self, key):
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
             return
+        owner = self.list_owner()
+        if self.picker and not self.browser and key != curses.KEY_RIGHT:
+            return self.dispatch(key)
+        if owner and (spec := owner.collection()) is not None:
+            return self.list_key(owner, spec, key)
+        self.browser = None
+        return self.dispatch(key)
+
+    def dispatch(self, key):
         if self.picker or (self.panel and not self.chat):
             return self.panel_key(key)
         if self.shortcuts:
@@ -1528,6 +1695,10 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
+        if self.browser:
+            if not self.browser.stack:
+                self.browser.filter(self.browser.query + text)
+            return True
         if self.picker or (self.panel and not self.chat):
             panel = self.picker or self.panel
             if hasattr(panel, 'paste'):

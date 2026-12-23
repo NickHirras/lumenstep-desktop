@@ -10,7 +10,7 @@ Press **Space** to pause readings and **Space** again to start a new series. **E
 
 From the live overview, press **p** to list your own processes. Press **s** to switch between sorting by CPU usage and resident memory (RSS). One fully occupied core counts as 100%, so a multithreaded process can exceed 100%. CPU rates need two readings.
 
-Press **Ctrl+F** to filter by name or PID, then **Return** to keep the filter while browsing. **Esc** clears it and returns to the original process if still running. Selection follows the process across updates using both PID and start time. This list is read-only. Use Activity Monitor if you need to quit a process.
+Type to filter by name or PID, or press **Ctrl+F** first to include a shortcut letter, then **Return** to keep the filter while browsing. **Esc** clears it and returns to the original process if still running. Selection follows the process across updates using both PID and start time. This list is read-only. Use Activity Monitor if you need to quit a process.
 
 ## Check free space
 
@@ -18,7 +18,7 @@ Press **d** from the overview to see capacity, used space, space available to ap
 
 ## Choose the panels
 
-Press **c** from the overview. Use **↑** and **↓** to choose a panel, **Space** to show or hide it and **←** or **→** to move it. Keep at least one visible. Press **r** to reset the draft to the default order, **s** to save or **Esc** to discard.
+Press **c** from the overview. Use **↑** and **↓** to choose a panel, **Space** to show or hide it and **−** or **+** to move it up or down. Press **→** for the same options in a menu. Keep at least one visible. Press **r** to reset the draft to the default order, **s** to save or **Esc** to discard.
 
 Lumen stores the visible panel names in order in `$XDG_CONFIG_HOME/lumenstep/console/dashboard.json` (normally `~/.config/lumenstep/console/dashboard.json`). Readings, process names and search terms stay in memory. A nested desktop shows labeled sample data. Only a personal login reads local counters. Screen sharing clears the readings and hides details, even when you pause the dashboard.
 

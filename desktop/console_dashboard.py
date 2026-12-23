@@ -2,6 +2,7 @@
 """Foreground desktop dashboards. Only refresh samples the system or polls the shell."""
 from collections import deque
 import curses
+from console_lists import Collection, Command, Item
 from pathlib import Path
 import shutil
 import textwrap
@@ -205,6 +206,10 @@ class Dashboard:
                           for kind in ('outputs', 'inputs') for d in data.get(kind, ())]
         elif self.topic == 'windows':
             self.items = sorted(data.get('windows', ()), key=lambda w: w['workspace'])
+        elif self.topic == 'apps':
+            self.items = data.get('apps', [])
+        elif self.topic == 'workspace':
+            self.items = data.get('workspaces', [])
         elif self.topic == 'power':
             self.items = list(_power_items(data))
             now = time.monotonic()
@@ -222,21 +227,105 @@ class Dashboard:
             self.index = next((i for i, row in enumerate(self.items) if row['id'] == previous), -1)
         elif self.index == 0:
             self.index = next((i for i, row in enumerate(self.items)
-                               if row.get('focused') or row.get('selected')), 0)
+                               if row.get('focused') or row.get('selected') or row.get('active')), 0)
         return data
+
+    def collection(self):
+        if self.data.get('redacted'):
+            return
+        if self.monitor and self.monitor.mode == 'edit':
+            rows = [Item(name, name) for name in self.monitor.order]
+            return Collection('Panels', rows, self.monitor.index,
+                              lambda i: [('Toggle', ' '), ('Move up', '-'), ('Move down', '+')],
+                              ' rs+-', lambda i: setattr(self.monitor, 'index', i))
+        if self.monitor and self.monitor.mode == 'overview':
+            rows = [Item(name, name) for name in self.monitor.visible]
+            return Collection('System', rows, self.monitor.visible.index(self.monitor.selected),
+                              lambda i: [('Expand', '\n'), ('Processes', 'p'), ('Disk', 'd'), ('Customize', 'c')],
+                              ' pdc/', lambda i: setattr(self.monitor, 'selected', rows[i].id))
+        topic = self.topic
+        if topic == 'windows':
+            rows = [Item(r['id'], r['app'] + ' · ' + r['title'],
+                         f"Desk {r['workspace']} · {r['placement']} · @{r['id']}") for r in self.items]
+        elif topic == 'apps':
+            rows = [Item(r['id'], r['name'], r['id']) for r in self.items]
+        elif topic == 'workspace':
+            rows = [Item(r['id'], f"{r['number']}  {r['name']}",
+                         ('Current · ' if r['active'] else '') + f"{r['windows']} open") for r in self.items]
+        elif topic == 'jobs':
+            rows = [Item(r['id'], r['app'] + ' · ' + r['label'], r['status']) for r in self.items]
+        elif topic == 'audio':
+            rows = [Item(r['id'], r['label'], r['kind'].capitalize() + (' · Default' if r['selected'] else ''))
+                    for r in self.items]
+        elif topic == 'power':
+            rows = [Item(r['id'], r['label'], r['value']) for r in self.items]
+        else:
+            return
+        shortcuts = {'audio': 'm+-', 'power': 'as+-'}.get(topic, '')
+        return Collection('Workspaces' if topic == 'workspace' else topic.capitalize(),
+                          rows, self.index, self.actions, shortcuts)
+
+    def actions(self, i):
+        row = self.items[i]
+        if self.topic == 'windows':
+            target = '@' + str(row['id'])
+            focus = ('windows', 'focus', target)
+            choices = [('Focus', Command(focus))]
+            desks = [(d['name'], Command(('windows', 'move', target, str(d['number']))))
+                     for d in self.data['workspaces'] if d['number'] != row['workspace']]
+            if desks:
+                choices.append(('Move to workspace', desks))
+            for position in ('left', 'right', 'top', 'bottom', 'maximize', 'restore'):
+                label = 'Tile ' + position if position in ('left', 'right', 'top', 'bottom') else position.title()
+                choices.append((label, Command(('windows', 'tile', target, position))))
+            return choices + [('Edit focus command', Command(focus, True))]
+        if self.topic == 'apps':
+            argv = ('open', row['id'])
+            return [('Open', Command(argv)), ('Edit launch command', Command(argv, True))]
+        if self.topic == 'workspace':
+            number = str(row['number'])
+            return [('Switch', Command(('workspace', 'switch', number))),
+                    ('Rename…', Command(('workspace', 'rename', number), True)),
+                    ('New workspace…', Command(('workspace', 'create'), True))]
+        if self.topic == 'jobs':
+            choices = []
+            if row['can_show']:
+                choices.append(('Show', Command(('jobs', 'show', row['id']))))
+            if row['can_cancel'] and not row['stopping']:
+                choices.append(('Review cancellation', Command(('jobs', 'cancel', row['id']))))
+            return choices
+        if self.topic == 'audio':
+            prefix = ('audio', 'input') if row['kind'] == 'inputs' else ('audio',)
+            settings = ('Sound settings', Command(('settings', 'open', 'sound')))
+            if not row['available']:
+                return [settings]
+            if row['selected']:
+                toggle = 'unmute' if row['mute'] else 'mute'
+                return [settings, (toggle.title(), 'm'), ('Volume up', '+'), ('Volume down', '-')]
+            return [('Use', Command((*prefix, 'use', row['target']))), settings]
+        choices = [('Fill level', '\n'), ('Increase', '+'), ('Decrease', '-')] if row.get('editable') else []
+        if row.get('command'):
+            choices.append(('Fill command', '\n'))
+        return choices + [('Power settings', Command(('power', 'open')))]
 
     def key(self, key):
         if self.monitor and not self.data.get('redacted'):
+            if self.monitor.mode == 'edit':
+                key = {'+': curses.KEY_RIGHT, '-': curses.KEY_LEFT}.get(key, key)
             action = self.monitor.key(key)
             if action == 'resume':
                 self.samples = Samples()
             if action:
                 self.refresh(detail_only=action == 'refresh')
             return
+        if self.topic in ('audio', 'power'):
+            key = {'+': curses.KEY_RIGHT, '-': curses.KEY_LEFT}.get(key, key)
         if key == curses.KEY_MOUSE:
             _, _, y, _, event = curses.getmouse()
-            if event & curses.BUTTON1_CLICKED and y in self.cells:
+            if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells:
                 self.index = self.cells[y]
+                if event & curses.BUTTON1_DOUBLE_CLICKED:
+                    return self.key('\n')
                 return
             if not event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
                 return
@@ -272,8 +361,11 @@ class Dashboard:
             return self._power_key(row, key)
         if self.topic == 'windows' and key in ENTER:
             return f"/windows focus @{row['id']}"
-        if self.topic == 'jobs' and row['can_show'] and key in ENTER:
-            return '/jobs show ' + row['id']
+        if self.topic == 'jobs' and key in ENTER:
+            if row['can_show']:
+                return '/jobs show ' + row['id']
+            if row['can_cancel'] and not row['stopping']:
+                return '/jobs cancel ' + row['id']
         if self.topic != 'audio' or not row['available']:
             return
         cmd = ['audio', 'input'] if row['kind'] == 'inputs' else ['audio']
@@ -281,6 +373,8 @@ class Dashboard:
             if key in ENTER:
                 return '/' + ' '.join([*cmd, 'use', row['target']])
             return
+        if key in ENTER:
+            return '/settings open sound'
         if key in (curses.KEY_LEFT, curses.KEY_RIGHT):
             step = -5 if key == curses.KEY_LEFT else 5
             level = max(0, min(row['max_volume'], row['volume'] + step))
@@ -314,20 +408,24 @@ class Dashboard:
         if self.data.get('redacted'):
             return ''
         if self.topic == 'network':
-            return 'Enter  Fill settings' if w < 30 else 'Enter  Fill /network open'
+            return 'Enter Open settings'
         if not self.items:
             return ''
         if self.index < 0:
             return 'Target gone  ↑↓ Select'
         row = self.items[self.index]
         if self.topic == 'windows':
-            return '↑↓ Select  Enter Focus' if w < 34 else '↑↓ Select   Enter Fill focus'
+            return '↑↓ Enter Focus  → More' if w < 48 else '↑↓ Move   Enter Focus   → Actions   Type to filter'
+        if self.topic in ('apps', 'workspace'):
+            return 'Esc Back'
         if self.topic == 'jobs':
-            return '↑↓ Select' + ('  Enter Show' if row['can_show'] else '')
+            if row['can_show']:
+                return '↑↓ Move   Enter Show'
+            return '↑↓ Move   Enter Review cancellation' if row['can_cancel'] and not row['stopping'] else '↑↓ Move'
         if self.topic == 'power':
             hint = '↑↓' if w < 42 else '↑↓ Select '
             if row.get('editable'):
-                hint += '  ←→ ±5'
+                hint += '  +/- 5'
             elif row.get('command'):
                 hint += '  Enter Fill'
             if self.data.get('stayAwakeMode'):
@@ -339,9 +437,9 @@ class Dashboard:
         if not row['available']:
             return '↑↓ Select  Unavailable'
         if not row['selected']:
-            return '↑↓ Select  Enter Use' if w < 36 else '↑↓ Select   Enter Fill device choice'
+            return '↑↓ Enter Use  → More' if w < 40 else '↑↓ Move   Enter Use   → Actions'
         toggle = 'Unmute' if row['mute'] else 'Mute'
-        return ('↑↓  ←→ ±5  m ' if w < 42 else '↑↓ Select   ←→ Volume ±5   m ') + toggle
+        return ('↑↓  +/-  m ' if w < 42 else '↑↓ Move   Enter Settings   +/- Volume   m ') + toggle
 
     def _network(self, w, roomy):
         lines = self.data['lines']
@@ -389,6 +487,8 @@ class Dashboard:
         return summary, rows
 
     def _cards(self, w, roomy):
+        if self.topic in ('apps', 'workspace'):
+            return '', []
         if self.topic == 'windows':
             desks = self.data.get('workspaces', [])
             summary = '   '.join(('● ' if d['active'] else '○ ') + d['name'] +
@@ -503,7 +603,9 @@ class Dashboard:
         palette.rail(put, h-3, w, None)
         put(h-2, 1, self.note or self._controls(w), 'warning' if self.note else 'accent')
         actions = self.topic in ('status', 'network', 'audio') or self.items
-        hint = 'Tab Actions  ' if actions and not data.get('redacted') else ''
+        hint = 'Tab Commands  ' if actions and not data.get('redacted') else ''
+        if self.items and w >= 48 and self.topic != 'windows':
+            hint = '→ Actions   Ctrl+F Filter   ' + hint
         hint += 'Esc Back'
         if len(rows) > space and w >= len(hint)+21:
             hint += '   PgUp/PgDn Scroll'

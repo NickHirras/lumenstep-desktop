@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A quiet prompt snapshot and an explicitly opened, live console home."""
 import curses
+from console_lists import Collection, Item
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -293,6 +294,28 @@ class Home:
         self.scroll = 0
         self.refresh()
 
+    @staticmethod
+    def primary(line):
+        # Never run a pinned setting, custom command or recording by selecting it.
+        return (line in ('/status', '/doctor', '/notifications open', '/agents', '/chats',
+                         '/session', '/schedule', '/remote')
+                or line.startswith(('/chat ', '/remote connect ', '/schedule show ')))
+
+    def collection(self):
+        rows = [Item(self._identity(i), row.label, _SECTIONS[row.section]) for i, row in enumerate(self.rows)]
+
+        def actions(i):
+            row = self.rows[i]
+            if self.custom:
+                return [('Toggle', ' '), ('Move up', '+'), ('Move down', '-')]
+            options = [('Open' if self.primary(row.draft) else 'Fill prompt', '\n')]
+            if row.machine:
+                options.append(('Toggle favorite', 'f'))
+            return options + [('Customize Home', 'c')]
+
+        return Collection('Home', rows, self.index, actions, ' +-c' if self.custom else 'cf',
+                          lambda i: setattr(self, 'selected', rows[i].id))
+
     def key(self, view, key):
         self.note = ''
         if key in ('\x1b', '\x03', '\x04'):
@@ -308,8 +331,10 @@ class Home:
             return
         if key == curses.KEY_MOUSE:
             _, _, y, _, button = curses.getmouse()
-            if button & curses.BUTTON1_CLICKED and y in self.cells:
+            if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells:
                 self.selected = self.cells[y]
+                if button & curses.BUTTON1_DOUBLE_CLICKED:
+                    return self.key(view, '\n')
                 return
             if not button & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
                 return
@@ -429,14 +454,15 @@ class Home:
                 hint = '+/- Move   Esc Done'
             preview = 'Changes save immediately'
         else:
-            action = '↑↓ Select   Enter Fill prompt   c Customize   Ctrl+R Refresh   Esc Back'
+            verb = 'Open' if self.index >= 0 and self.primary(self.rows[self.index].draft) else 'Fill prompt'
+            action = f'↑↓ Move   Enter {verb}   → Actions   / Filter   c Customize   Esc Back'
             if current and current.machine:
-                action = '↑↓ Select   Enter Fill prompt   f Favorite   c Customize   Esc Back'
+                action = '↑↓ Move   Enter Review   → Actions   f Favorite   c Customize   Esc Back'
             preview = current.draft if current else 'Choose with ↑↓'
             hint = ''
             if w < width(action)+3:
                 action = '↑↓ Move   c Customize'
-                hint = 'Enter Fill   Esc Back'
+                hint = f'Enter {verb}   Esc Back'
                 if current and current.machine:
                     action = 'f Favorite   c Edit'
                 elif current and w < 42:

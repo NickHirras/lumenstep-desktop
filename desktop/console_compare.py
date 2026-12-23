@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Review one question for two or three independent Safe Mode conversations."""
 import curses
+from console_lists import Collection, Item
 import hashlib
 import json
 import secrets
@@ -371,6 +372,31 @@ class Compare:
         except _ERRORS as exc:
             self.note = f'{exc} Check /agents before sending again.'
 
+    def collection(self):
+        if self.phase in ('task', 'followup') and self.draft.context is not None:
+            return self.draft.collection()
+        if self.phase == 'results':
+            rows = [Item(i, _label(self.catalog['options'][choice]),
+                         self.catalog['roles'][i] if self.kind == 'team' else '')
+                    for i, choice in enumerate(self.picks)]
+            choices = [('Open chat', '\n'), ('Save', 's')]
+            if self.kind == 'team':
+                choices += [('Follow up', 'f'), ('Review synthesis', 'm')]
+            return Collection('Replies', rows, self.index, lambda i: choices, 'sfm[]',
+                              lambda i: setattr(self, 'index', i))
+        if self.phase == 'choose':
+            rows = [Item(i, _label(o), 'Selected' if i in self.picks else o['provider'])
+                    for i, o in enumerate(self.catalog['options'])]
+
+            def actions(i):
+                options = [('Remove' if i in self.picks else 'Select', ' ')]
+                if self.kind == 'team' and i in self.picks:
+                    options.append(('Edit assignment', 'e'))
+                return options + [('Review choices', '\n')]
+
+            return Collection('Models', rows, self.index, actions, ' e',
+                              lambda i: setattr(self, 'index', i))
+
     def key(self, key):
         if self.phase in ('task', 'followup'):
             return self._edit(key)
@@ -382,10 +408,12 @@ class Compare:
                 key = curses.KEY_UP if self.phase == 'choose' else curses.KEY_PPAGE
             elif button & curses.BUTTON5_PRESSED:
                 key = curses.KEY_DOWN if self.phase == 'choose' else curses.KEY_NPAGE
-            elif button & curses.BUTTON1_CLICKED:
+            elif button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
                 for left, top, right, bottom, index in self.targets:
                     if left <= x < right and top <= y < bottom:
                         self.index = index
+                        if button & curses.BUTTON1_DOUBLE_CLICKED:
+                            return self.key(' ' if self.phase == 'choose' else '\n')
                         if self.phase == 'results':
                             self.scroll = 0
                         break

@@ -271,9 +271,18 @@ class Monitor:
         if self.mode == 'overview' and (offset := resize_split(self.split_offset, key)) is not None:
             self.split_offset = offset
             return
+        if self.mode == 'processes' and key in (curses.KEY_HOME, curses.KEY_END):
+            self.index = 0 if key == curses.KEY_HOME else max(0, len(self.processes)-1)
+            return
+        if (self.mode == 'processes' and not self.searching and isinstance(key, str)
+                and key.isprintable() and key not in ('s', ' ')):
+            self.origin = self.origin or self.anchor()
+            self.searching = True
+            if key == '/':
+                return
         if key == curses.KEY_MOUSE:
             _, x, y, _, event = curses.getmouse()
-            if event & curses.BUTTON1_CLICKED:
+            if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
                 if y in self.cells:
                     limit, target = self.cells[y]
                     if x < limit:
@@ -284,6 +293,8 @@ class Monitor:
                                                if row.identity == target), self.index)
                         else:
                             self.index = target
+                        if event & curses.BUTTON1_DOUBLE_CLICKED:
+                            return self.key('\n')
                 return
             if not event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
                 return
@@ -438,7 +449,7 @@ class Monitor:
                 mark = '✓' if name in self.enabled else ' '
                 style = palette.selection(0) if i == self.index else 'text'
                 put(y, 2, f'[{mark}]  {name:<10}', style)
-            hint = 'Space Show  ←→ Move' if small else '↑↓ Select    Space Show/hide    ←→ Move    r Reset'
+            hint = 'Space Show  +/- Move' if small else '↑↓ Select    Space Show/hide    +/- Move    → Actions    r Reset'
             extra = 's Save   Esc Cancel'
         elif self.mode == 'processes':
             title = 'My processes' if small else f'My processes  ·  {len(self.processes)}'

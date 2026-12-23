@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Keyboard editor for a local recording. This panel never executes its rows."""
 import curses
+from console_lists import Collection, Item
 import shlex
 
 import console_workflows as workflows
@@ -46,6 +47,14 @@ class WorkflowEditor:
         view.set_line('')
         view.offset = 0
 
+    def collection(self):
+        if self.editing or self.phase != 'draft':
+            return
+        rows = [Item(i, label) for i, label in enumerate(shlex.join(step) for step in self.rows)]
+        return Collection('Steps', rows, self.index,
+                          lambda i: [('Review', '\n'), ('Edit', 'e'), ('Add step', 'a'),
+                                     ('Move up', '['), ('Move down', ']')], 'saedu[]', self._select)
+
     def key(self, view, key):
         try:
             self._key(view, key)
@@ -80,8 +89,10 @@ class WorkflowEditor:
             return
         if key == curses.KEY_MOUSE:
             _, _, y, _, event = curses.getmouse()
-            if event & curses.BUTTON1_CLICKED and y in self.cells:
+            if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells:
                 self._select(self.cells[y])
+                if self.phase == 'draft' and event & curses.BUTTON1_DOUBLE_CLICKED:
+                    return self._key(view, '\n')
             elif event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
                 self.scroll += -3 if event & curses.BUTTON4_PRESSED else 3
                 self.follow = False

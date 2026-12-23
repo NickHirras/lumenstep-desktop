@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Local, draft-only command and path pickers. Never open file contents."""
+"""Local command and path pickers. Never open file contents."""
 import curses
+from console_lists import Collection, Item, action_command
 from itertools import islice
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ class Picker:
     def __init__(self, view, files=False):
         self.files = files
         self.attachment = bool(view.chat)
+        self.can_open = not view.line and not files
         self.folder = None
         self.query = self.note = ''
         self.index = self.adjust = 0
@@ -76,8 +78,10 @@ class Picker:
         self.query = (self.query + text)[:128]
         self.filter()
 
-    def choose(self, here=False):
+    def choose(self, here=False, draft=False):
         if not self.files:
+            if self.can_open and not draft and (command := action_command('/' + self.items[self.index][0])):
+                return 'run', command
             return 'draft', '/' + self.items[self.index][0] + ' '
         path = self.folder if here else self.folder / self.items[self.index][0]
         if not here and self.items[self.index][1] == 'Folder':
@@ -87,6 +91,26 @@ class Picker:
             return 'draft', str(path)
         project = here and ((path/'.git').exists() or (path/'lumen').is_file())
         return 'draft', ('/project ' if project else '/files ') + shlex.quote(str(path))
+
+    def example(self):
+        return _EXAMPLES[self.items[self.index][0]]
+
+    def collection(self):
+        if not self.items:
+            return
+        rows = [Item(word, word, desc) for word, desc in self.items]
+
+        def actions(i):
+            word, kind = self.items[i]
+            if self.files:
+                return [('Open folder' if kind == 'Folder' else 'Fill path', '\n')]
+            options = [('Open', '\n')] if self.can_open and action_command('/' + word) else []
+            options.append(('Fill prompt', '\t'))
+            if word in _EXAMPLES:
+                options.append(('Use example', 'example'))
+            return options
+
+        return Collection('Files' if self.files else 'Commands', rows, self.index, actions)
 
     def key(self, view, key):
         if key in _BACK:
@@ -107,12 +131,16 @@ class Picker:
             if key in (curses.KEY_UP, curses.KEY_PPAGE):
                 step = -step
             self.index = max(0, min(len(self.items)-1, self.index+step))
+        elif key in (curses.KEY_HOME, curses.KEY_END):
+            self.index = 0 if key == curses.KEY_HOME else max(0, len(self.items)-1)
+        elif not self.files and key == curses.KEY_LEFT:
+            return 'back'
         elif self.files and key == curses.KEY_LEFT:
             self.load(self.folder.parent, self.folder.name)
         elif self.files and not self.attachment and key == '\x0f':
             return self.choose(here=True)
         elif self.items and key in ('\r', '\n', '\t', curses.KEY_ENTER, curses.KEY_RIGHT):
-            return self.choose()
+            return self.choose(draft=key == '\t')
         elif (adjust := resize_split(self.adjust, key)) is not None:
             self.adjust = adjust
         elif key in ('\x15', '\b', '\x7f', curses.KEY_BACKSPACE):
@@ -166,7 +194,8 @@ class Picker:
                          (desc, 'text'), ('', 'text')]
                 if word in _EXAMPLES:
                     lines += [('Example', 'muted'), (_EXAMPLES[word], 'title'), ('', 'text')]
-                lines += [('Return fills the prompt.', 'muted')]
+                hint = 'Enter opens this view. Tab fills the prompt.' if self.can_open and action_command('/' + word) else 'Enter fills the prompt.'
+                lines += [(hint, 'muted')]
             y = start
             for text, style in lines:
                 for line in wrap(text, w-self.edge-6):
@@ -179,6 +208,6 @@ class Picker:
         if self.files:
             detail = '← Up   ' + ('' if self.attachment else 'Ctrl+O Use folder   ') + detail
         put(h-2, 2, self.note or detail, 'warning' if self.note else 'muted')
-        put(h-1, 2, '↑↓  Enter  Esc' if w < 40 else '↑↓ Select   Return Choose   Esc Back', 'accent')
+        put(h-1, 2, '↑↓  Enter  Esc' if w < 40 else '↑↓ Move   Enter Choose   → Actions   Esc Back', 'accent')
         view.screen.move(2, 4+width(prompt))
         view.screen.refresh()
