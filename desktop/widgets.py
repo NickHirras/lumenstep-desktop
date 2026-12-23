@@ -551,13 +551,13 @@ def _palette_colors(scheme: str, accent_seed: str = '#4263EB', tint: bool = Fals
         seed = '#4263EB'
     if dark:
         base = {
-            'surface': '#242935', 'window': '#171A21', 'rule': '#373F52', 'outline': '#94A3BD',
+            'surface': '#161C29', 'window': '#171A21', 'rule': '#373F52', 'outline': '#94A3BD',
             'ink': '#E8EDF6', 'secondary': '#B8C5DB', 'accent': '#B5C5FF',
             'success': '#73DEAD', 'warning': '#FFCB80', 'danger': '#FF9BA9',
         }
     else:
         base = {
-            'surface': '#FFFFFF', 'window': '#F6F8FC', 'rule': '#CBD2E0', 'outline': '#64738B',
+            'surface': '#EAEEF6', 'window': '#F6F8FC', 'rule': '#CBD2E0', 'outline': '#64738B',
             'ink': '#202B43', 'secondary': '#45526A', 'accent': '#2847C7',
             'success': '#126944', 'warning': '#854600', 'danger': '#AC2039',
         }
@@ -1851,6 +1851,66 @@ def _paint_resolved_tree_cairo(ctx: Any, node: dict[str, Any], ox: float, oy: fl
         ctx.restore()
 
 
+def _paint_aperture_rim_cairo(
+    ctx: Any,
+    cx: float,
+    cy: float,
+    w: float,
+    h: float,
+    *,
+    dark: bool,
+) -> None:
+    """Paint Variant B Milled Wallpaper Aperture overlay inset shadow + 1px bottom-lip catchlight."""
+    ctx.save()
+    _cairo_rounded_rect(ctx, cx, cy, w, h, 12.0)
+    ctx.clip()
+    sr, sg, sb = (0.004, 0.012, 0.039) if dark else (0.020, 0.043, 0.110)
+    base_alpha = 0.082 if dark else 0.046
+    ctx.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+    for k in range(10):
+        t = (k + 1.0) / 10.0
+        r_top = 0.9 + 13.6 * (t * t)
+        r_side = 0.4 + 4.4 * (t * t)
+        r_bot = 0.35 + 1.45 * (t * t)
+        ctx.new_path()
+        ctx.rectangle(cx - 28.0, cy - 28.0, w + 56.0, h + 56.0)
+        _cairo_rounded_rect(
+            ctx,
+            cx + r_side,
+            cy + r_top,
+            max(4.0, w - 2.0 * r_side),
+            max(4.0, h - r_top - r_bot),
+            max(3.0, 12.0 - r_side * 0.55),
+        )
+        wgt = 1.45 if k < 2 else (1.15 - 0.55 * t)
+        ctx.set_source_rgba(sr, sg, sb, base_alpha * wgt)
+        ctx.fill()
+    ctx.restore()
+
+    # Upper cut-edge dark bevel
+    ctx.save()
+    ctx.rectangle(cx - 2.0, cy - 2.0, w + 4.0, h * 0.5 + 2.0)
+    ctx.clip()
+    _cairo_rounded_rect(ctx, cx, cy, w, h, 12.0)
+    ctx.set_source_rgba(sr, sg, sb, 0.72 if dark else 0.36)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+    ctx.restore()
+
+    # Lower 1px bottom-lip grazing catchlight
+    ctx.save()
+    ctx.rectangle(cx - 2.0, cy + h * 0.5, w + 4.0, h * 0.5 + 4.0)
+    ctx.clip()
+    _cairo_rounded_rect(ctx, cx, cy + 0.9, w, h, 12.0)
+    if dark:
+        ctx.set_source_rgba(0.86, 0.92, 1.0, 0.30)
+    else:
+        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.52)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+    ctx.restore()
+
+
 def render_contact_sheet(
     bundle: dict[str, Any],
     cells: list[dict[str, Any]],
@@ -1891,14 +1951,13 @@ def render_contact_sheet(
         ctx.show_text(f"{cell['cell']} ({cell['scale']}x) · {status}")
 
         w, h = float(cell['width']), float(cell['height'])
+        dark_cell = cell['scheme'] == 'dark'
         _cairo_rounded_rect(ctx, cx, cy, w, h, 12)
         ctx.set_source_rgb(*_hex_to_rgb(pal['surface']))
-        ctx.fill_preserve()
-        ctx.set_source_rgb(*_hex_to_rgb(pal['rule']))
-        ctx.set_line_width(1.0)
-        ctx.stroke()
+        ctx.fill()
 
         _paint_resolved_tree_cairo(ctx, cell['tree'], cx, cy, pal)
+        _paint_aperture_rim_cairo(ctx, cx, cy, w, h, dark=dark_cell)
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     surface.write_to_png(str(dest_path))

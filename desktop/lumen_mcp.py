@@ -1174,12 +1174,13 @@ def _render_widget_outcome_preview(bundle: dict, size_name: str = 'wide') -> str
 
         widgets_mod._cairo_rounded_rect(ctx, float(margin), float(margin), float(card_w), float(card_h), 12.0)
         ctx.set_source_rgb(*widgets_mod._hex_to_rgb(pal['surface']))
-        ctx.fill_preserve()
-        ctx.set_source_rgb(*widgets_mod._hex_to_rgb(pal['rule']))
-        ctx.set_line_width(1.0)
-        ctx.stroke()
+        ctx.fill()
 
         widgets_mod._paint_resolved_tree_cairo(ctx, solved['tree'], float(margin), float(margin), pal)
+        if hasattr(widgets_mod, '_paint_aperture_rim_cairo'):
+            widgets_mod._paint_aperture_rim_cairo(
+                ctx, float(margin), float(margin), float(card_w), float(card_h), dark=False
+            )
 
         base_dir = Path(os.environ['XDG_RUNTIME_DIR']) if os.environ.get('XDG_RUNTIME_DIR') else Path(tempfile.gettempdir())
         preview_dir = base_dir / 'lumen-widget-previews'

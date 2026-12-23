@@ -429,6 +429,8 @@ static NSImage *wCachedImage(NSString *path) {
 }
 @end
 
+@class WidgetApertureOverlayView;
+
 @interface WidgetCardView : NSView {
 @public
     NSDictionary *widgetModel;
@@ -440,6 +442,7 @@ static NSImage *wCachedImage(NSString *path) {
     NSPoint dragInitialOrigin;
     NSString *dropAction;
     NSDictionary *dropArgs;
+    WidgetApertureOverlayView *apertureOverlay;
 }
 - (void)configureWithModel:(NSDictionary *)model draft:(BOOL)draft peek:(BOOL)peek;
 - (void)collectAccessibleTextFromNode:(NSDictionary *)node into:(NSMutableArray *)parts;
@@ -490,9 +493,92 @@ static NSImage *wCachedImage(NSString *path) {
 - (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb;
 @end
 
+@interface WidgetApertureOverlayView : NSView {
+@public
+    WidgetCardView *owner;
+}
+@end
+@implementation WidgetApertureOverlayView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+- (BOOL)accessibilityIsIgnored { return YES; }
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    if (!owner || owner->isQuickPeek || owner->draggingCard) return;
+    LMPalette pal = LMPaletteCurrent();
+    BOOL dark = (((pal.windowBg >> 16) & 0xff) + ((pal.windowBg >> 8) & 0xff) + (pal.windowBg & 0xff)) < 384;
+    NSRect bounds = [self bounds];
+    NSRect card = NSMakeRect(0.75, 0.75, NSWidth(bounds) - 1.5, NSHeight(bounds) - 2.0);
+    NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:card
+                                                          xRadius:LMRadiusWindow
+                                                          yRadius:LMRadiusWindow];
+
+    // 1. Directional overhead inset shadow cast over widget face & child controls
+    [NSGraphicsContext saveGraphicsState];
+    [plate addClip];
+    NSColor *umbra = dark
+        ? [NSColor colorWithCalibratedRed:0.004 green:0.012 blue:0.039 alpha:1.0]
+        : [NSColor colorWithCalibratedRed:0.020 green:0.043 blue:0.110 alpha:1.0];
+    const int kSteps = 10;
+    const CGFloat baseStepAlpha = dark ? 0.082 : 0.046;
+    NSRect outer = NSInsetRect(card, -32.0, -32.0);
+    for (int k = 0; k < kSteps; k++) {
+        CGFloat t = ((CGFloat)k + 1.0) / (CGFloat)kSteps; // 0.1 .. 1.0
+        CGFloat rTop = 0.9 + 13.6 * (t * t);
+        CGFloat rSide = 0.4 + 4.4 * (t * t);
+        CGFloat rBot = 0.35 + 1.45 * (t * t);
+        NSRect hole = NSMakeRect(card.origin.x + rSide,
+                                 card.origin.y + rTop,
+                                 MAX(4.0, card.size.width - 2.0 * rSide),
+                                 MAX(4.0, card.size.height - rTop - rBot));
+        CGFloat hRad = MAX(3.0, LMRadiusWindow - rSide * 0.55);
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRect:outer];
+        [ring setWindingRule:NSEvenOddWindingRule];
+        [ring appendBezierPath:[NSBezierPath bezierPathWithRoundedRect:hole xRadius:hRad yRadius:hRad]];
+        CGFloat wgt = (k < 2) ? 1.45 : (1.15 - 0.55 * t);
+        [[umbra colorWithAlphaComponent:(baseStepAlpha * wgt)] setFill];
+        [ring fill];
+    }
+    if (owner->dragHovering) {
+        NSBezierPath *focusInner = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(card, 1.0, 1.0)
+                                                                   xRadius:MAX(2.0, LMRadiusWindow - 1.0)
+                                                                   yRadius:MAX(2.0, LMRadiusWindow - 1.0)];
+        [LMRawColor(pal.accentFocus) setStroke];
+        [focusInner setLineWidth:2.0];
+        [focusInner stroke];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+
+    // 2. Top outer shaded cut edge (y = 0 .. midY)
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(NSMakeRect(0, 0, NSWidth(bounds), NSMidY(card)));
+    [[umbra colorWithAlphaComponent:(dark ? 0.72 : 0.36)] setStroke];
+    [plate setLineWidth:1.0];
+    [plate stroke];
+    [NSGraphicsContext restoreGraphicsState];
+
+    // 3. 1px bottom-lip grazing catchlight outside the lower cut rim (y = midY .. H)
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(NSMakeRect(0, NSMidY(card), NSWidth(bounds), NSHeight(bounds) - NSMidY(card)));
+    NSBezierPath *lip = [NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(card, 0.0, 0.9)
+                                                        xRadius:LMRadiusWindow
+                                                        yRadius:LMRadiusWindow];
+    NSColor *catchlight = dark
+        ? [NSColor colorWithCalibratedRed:0.86 green:0.92 blue:1.0 alpha:0.30]
+        : [NSColor colorWithCalibratedWhite:1.0 alpha:0.50];
+    [catchlight setStroke];
+    [lip setLineWidth:1.0];
+    [lip stroke];
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
 @implementation WidgetCardView
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return !isPreviewDraft; }
 - (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
 - (BOOL)acceptsFirstResponder { return isQuickPeek || isPreviewDraft; }
 
 - (id)initWithFrame:(NSRect)frame {
@@ -506,6 +592,7 @@ static NSImage *wCachedImage(NSString *path) {
     [widgetModel release];
     [dropAction release];
     [dropArgs release];
+    [apertureOverlay release];
     [super dealloc];
 }
 
@@ -621,6 +708,16 @@ static NSImage *wCachedImage(NSString *path) {
             [retireBtn setAction:@selector(retireCompletedWidget:)];
             [self addSubview:retireBtn];
         }
+    }
+    if (!peek) {
+        if (!apertureOverlay) {
+            apertureOverlay = [[WidgetApertureOverlayView alloc] initWithFrame:[self bounds]];
+            apertureOverlay->owner = self;
+            [apertureOverlay setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+        } else {
+            [apertureOverlay setFrame:[self bounds]];
+        }
+        [self addSubview:apertureOverlay];
     }
     [self setNeedsDisplay:YES];
 }
@@ -930,7 +1027,11 @@ static NSImage *wCachedImage(NSString *path) {
     CGFloat dx = curScreen.x - dragStartScreen.x;
     CGFloat dy = curScreen.y - dragStartScreen.y;
     if (!draggingCard && hypot(dx, dy) < LMDragThreshold) return;
-    draggingCard = YES;
+    if (!draggingCard) {
+        draggingCard = YES;
+        [self setNeedsDisplay:YES];
+        [apertureOverlay setNeedsDisplay:YES];
+    }
     int nx = MAX(8, (int)round(dragInitialOrigin.x + dx));
     int ny = MAX(LMSizePanel + 8, (int)round(dragInitialOrigin.y + dy));
     [lw updatePositionX:nx y:ny keyboard:lw->keyboardEnabled];
@@ -947,6 +1048,8 @@ static NSImage *wCachedImage(NSString *path) {
     if (draggingCard && [[self window] isKindOfClass:[WidgetLayerWindow class]]) {
         WidgetLayerWindow *lw = (WidgetLayerWindow *)[self window];
         draggingCard = NO;
+        [self setNeedsDisplay:YES];
+        [apertureOverlay setNeedsDisplay:YES];
         // Release onto the ghost's grid cell: hide the ghost, snap the card and persist the snapped cell.
         NSPoint snap = wSnapGridCoord(lw->posX, lw->posY);
         [(WidgetAppController *)[NSApp delegate] hideSnapGhost];
@@ -964,17 +1067,20 @@ static NSImage *wCachedImage(NSString *path) {
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
     dragHovering = YES;
     [self setNeedsDisplay:YES];
+    [apertureOverlay setNeedsDisplay:YES];
     return NSDragOperationCopy;
 }
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
     dragHovering = NO;
     [self setNeedsDisplay:YES];
+    [apertureOverlay setNeedsDisplay:YES];
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     dragHovering = NO;
     [self setNeedsDisplay:YES];
+    [apertureOverlay setNeedsDisplay:YES];
     NSPasteboard *pb = [sender draggingPasteboard];
     NSArray *files = [pb propertyListForType:NSFilenamesPboardType];
     NSString *txt = [pb stringForType:NSStringPboardType];
@@ -997,24 +1103,44 @@ static NSImage *wCachedImage(NSString *path) {
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
     LMPalette pal = LMPaletteCurrent();
     NSRect bounds = [self bounds];
-    NSRect card = NSInsetRect(bounds, 0.5, 0.5);
-
-    // 96% opaque raised surface with 1-unit outer rule (HIG §1 & docs/hig/widgets.md)
-    NSColor *surfColor = [LMRawColor(pal.controlBg) colorWithAlphaComponent:0.96];
+    BOOL recessed = !isQuickPeek && !draggingCard;
+    BOOL dark = (((pal.windowBg >> 16) & 0xff) + ((pal.windowBg >> 8) & 0xff) + (pal.windowBg & 0xff)) < 384;
+    NSRect card = recessed
+        ? NSMakeRect(0.75, 0.75, NSWidth(bounds) - 1.5, NSHeight(bounds) - 2.0)
+        : NSInsetRect(bounds, 0.5, 0.5);
     NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
-    [surfColor setFill];
-    [plate fill];
 
-    if (dragHovering || (isQuickPeek && [[self window] firstResponder] == self)) {
-        [LMRawColor(pal.accentFocus) setStroke];
-        [plate setLineWidth:2.0];
-        [plate stroke];
+    if (recessed) {
+        // Variant B — Milled Wallpaper Aperture (Z - 1): 4.5% cooler matte substrate
+        // blended subtly with pal.windowBg so user surface tints carry into the well.
+        // Use [plate fill] directly (never NSGradient drawInRect:, which ignores Bezier
+        // corner clipping in GNUstep and leaks square corners outside the rounded aperture).
+        NSColor *winCol = [LMRawColor(pal.windowBg) colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+        NSColor *wellBase = dark
+            ? [NSColor colorWithCalibratedRed:0.086 green:0.110 blue:0.161 alpha:1.0]  // #161C29
+            : [NSColor colorWithCalibratedRed:0.918 green:0.933 blue:0.965 alpha:1.0]; // #EAEEF6
+        if (winCol) {
+            wellBase = [wellBase blendedColorWithFraction:0.16 ofColor:winCol] ?: wellBase;
+        }
+        [wellBase setFill];
+        [plate fill];
     } else {
-        [LMRawColor(pal.border) setStroke];
-        [plate setLineWidth:1.0];
-        [plate stroke];
+        // Lifted state (Super+W Quick Peek or actively dragged card -> Z + 1 raised surface)
+        NSColor *surfColor = [LMRawColor(pal.controlBg) colorWithAlphaComponent:0.98];
+        [surfColor setFill];
+        [plate fill];
+        if (dragHovering || (isQuickPeek && [[self window] firstResponder] == self)) {
+            [LMRawColor(pal.accentFocus) setStroke];
+            [plate setLineWidth:2.0];
+            [plate stroke];
+        } else {
+            [LMRawColor(pal.border) setStroke];
+            [plate setLineWidth:1.0];
+            [plate stroke];
+        }
     }
 
     if (wBool(widgetModel, @"flipped")) {
