@@ -152,6 +152,9 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                 '  "text/vcard": "org.lumenstep.contacts.desktop",\n'
                 '  "application/vnd.debian.binary-package": "org.lumenstep.store.desktop",\n'
                 '  "text/x-opml": "org.lumenstep.reader.desktop",\n'
+                '  "application/zip": "org.lumenstep.files.desktop",\n'
+                '  "application/gzip": "org.lumenstep.files.desktop",\n'
+                '  "application/x-7z-compressed": "org.lumenstep.files.desktop",\n'
                 '}\n'
                 'for mime, expected in checks.items():\n'
                 '  app = Gio.AppInfo.get_default_for_type(mime, False)\n'
@@ -178,8 +181,9 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
             a.equal.side_effect = lambda other: other is not None and other.get_id() == app_id
             return a
 
-        files_app = fake_app('org.lumenstep.files.desktop', 'Files (LumenStep)', ('inode/directory',))
-        zipper_app = fake_app('Zipper.desktop', 'Zipper', ('inode/directory',))
+        files_app = fake_app('org.lumenstep.files.desktop', 'Files (LumenStep)',
+                             ('inode/directory', 'application/zip', 'application/gzip'))
+        zipper_app = fake_app('Zipper.desktop', 'Zipper', ('inode/directory', 'application/zip'))
         gws_app = fake_app('GWorkspace.desktop', 'GWorkspace', ('inode/directory',))
         listen_app = fake_app('org.lumenstep.music.desktop', 'Listen (LumenStep)', ('audio/mpeg', 'audio/flac'))
         cyn_app = fake_app('Cynthiune.desktop', 'Cynthiune', ('audio/mpeg',))
@@ -190,12 +194,20 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                  a for a in all_apps if m in a.get_supported_types()
              ]), \
              patch.object(prefs_mod.Gio.AppInfo, 'get_default_for_type', side_effect=lambda m, _: (
-                 zipper_app if m == 'inode/directory' else listen_app if m == 'audio/mpeg' else None
+                 zipper_app if m == 'inode/directory'
+                 else files_app if m == 'application/zip'
+                 else listen_app if m == 'audio/mpeg'
+                 else None
              )):
             p = prefs_mod.Preferences(MagicMock(), False, {})
             defaults = p.defaults()
             self.assertEqual(defaults['Folders'], {'names': ['Files (LumenStep)'], 'index': -1})
+            self.assertEqual(defaults['Archives'], {'names': ['Files (LumenStep)'], 'index': 0})
             self.assertEqual(defaults['Audio'], {'names': ['Listen (LumenStep)'], 'index': 0})
+            p.update('Archives', 0)
+            arc_mimes = [c.args[0] for c in files_app.set_as_default_for_type.call_args_list]
+            self.assertIn('application/zip', arc_mimes)
+            self.assertIn('application/gzip', arc_mimes)
             p.update('Audio', 0)
             set_mimes = [c.args[0] for c in listen_app.set_as_default_for_type.call_args_list]
             self.assertIn('audio/mpeg', set_mimes)

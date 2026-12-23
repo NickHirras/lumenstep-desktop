@@ -174,7 +174,7 @@ static NSDictionary *dragRevisions;
         else if (item->skipped) { skipped++; state = @"Skipped"; group = finished; }
         else if (item->reason) { failed++; state = @"Failed"; group = attention; }
         if (!log) continue;
-        [group appendFormat:@"%@   ·   %@\n", state, [item->source lastPathComponent]];
+        [group appendFormat:@"%@   ·   %@\n", state, [item displayLabel]];
         if (item != running && item->reason) [group appendFormat:@"%@\n",item->reason];
         [group appendString:item->source];
         if (item != running && item->target) [group appendFormat:@"  →  %@",item->target];
@@ -200,7 +200,15 @@ static NSDictionary *dragRevisions;
     // The batch measures successful items. No byte estimate is available for
     // the running transfer, and a skip or failure earns no completed units.
     [progress setWavy:YES];
-    [progress setCompleted:done total:[batch count] label:origin ?: @"File transfer"];
+    NSUInteger progTotal = [batch count] * 1000;
+    NSUInteger progDone = done * 1000;
+    if (running && running->subTotal > 0) {
+        double frac = (double)running->subCompleted / (double)running->subTotal;
+        if (frac < 0.0) frac = 0.0;
+        if (frac > 0.99) frac = 0.99;
+        progDone += (NSUInteger)llround(frac * 1000.0);
+    }
+    [progress setCompleted:progDone total:progTotal label:origin ?: @"File transfer"];
     if (registration && left) {
         BOOL activelyWorking = (running != nil) && !stopping && !awaitingChoice;
         if (![panel isVisible] && done == 0 && activelyWorking) {

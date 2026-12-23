@@ -849,7 +849,7 @@ static LMIcon dockIconForPath(NSString *path) {
         [ext isEqual:@"m4a"] || [ext isEqual:@"ogg"] || [ext isEqual:@"opus"]) return LMIconAudio;
     if ([ext isEqual:@"mp4"] || [ext isEqual:@"mkv"] || [ext isEqual:@"webm"] ||
         [ext isEqual:@"mov"] || [ext isEqual:@"avi"]) return LMIconVideo;
-    if ([ext isEqual:@"zip"] || [ext isEqual:@"tar"] || [ext isEqual:@"gz"] || [ext isEqual:@"xz"]) return LMIconArchive;
+    if (LMArchiveIsFilename(path)) return LMIconArchive;
     if ([ext isEqual:@"deb"] || [ext isEqual:@"rpm"]) return LMIconPackage;
     return LMIconDocument;
 }

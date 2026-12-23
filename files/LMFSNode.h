@@ -2,6 +2,7 @@
 // Self-contained POSIX + Foundation filesystem node model replacing FSNode.framework.
 #pragma once
 #import <Foundation/Foundation.h>
+#import "../kit/LumenArchive.h"
 #include <sys/types.h>
 #include <time.h>
 
@@ -12,6 +13,9 @@
     NSString *name;
     NSString *parentPath;
     BOOL valid;
+    BOOL virtualArchiveNode;
+    NSString *virtualArchiveFile;
+    NSString *virtualArchiveInner;
     mode_t stMode;
     uid_t uid;
     gid_t gid;
@@ -53,6 +57,10 @@
 
 - (BOOL)isPackage;
 - (BOOL)isApplication;
+- (BOOL)isArchive;
+- (BOOL)isVirtualArchiveEntry;
+- (NSString *)virtualArchiveFilePath;
+- (NSString *)virtualArchiveInnerPath;
 
 - (unsigned long long)size;
 - (unsigned long long)fileSize;

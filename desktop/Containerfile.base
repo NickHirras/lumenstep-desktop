@@ -103,7 +103,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     dbus-daemon dconf-gsettings-backend dconf-service dict-gcide dict-wn dpkg-dev featherpad ffmpeg \
     fonts-dejavu-core fonts-liberation2 fonts-noto-color-emoji gir1.2-dbusmenu-gtk3-0.4 gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 gnupg gnustep-make \
     gobjc grim gsettings-desktop-schemas gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly \
-    labwc libaspell-dev libatk-bridge2.0-dev libcairo2-dev libdbusmenu-glib-dev libexif-dev libglib2.0-dev libgnustep-gui-dev \
+    labwc libarchive-dev libaspell-dev libatk-bridge2.0-dev libcairo2-dev libdbusmenu-glib-dev libexif-dev libglib2.0-dev libgnustep-gui-dev \
     libgomp1 libgphoto2-dev libgstreamer-plugins-base1.0-dev libgstreamer1.0-dev libjpeg-dev libmd4c-dev libnotify-bin libpng-dev \
     libpoppler-glib-dev libpulse-dev librsvg2-common libsndfile1-dev libtag-c-dev libv4l-dev libvterm-dev libvulkan1 \
     libx11-dev make mousepad openssh-client patch pkg-config pulseaudio pulseaudio-utils \

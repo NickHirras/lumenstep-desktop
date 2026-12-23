@@ -2,6 +2,7 @@
 // Self-contained POSIX + Foundation implementation for LMFSNode.
 #pragma once
 #import "LMFSNode.h"
+#import "../kit/LumenArchive.inc"
 #include <dirent.h>
 #include <errno.h>
 #include <grp.h>
@@ -117,6 +118,63 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
     }
     NSString *clean = [apath stringByStandardizingPath];
     if (![clean length]) clean = apath;
+
+    NSString *arcFile = nil;
+    NSString *arcInner = nil;
+    if (LMArchiveParseVirtualPath(clean, &arcFile, &arcInner)) {
+        virtualArchiveNode = YES;
+        if ([[NSFileManager defaultManager] fileExistsAtPath:arcFile]) {
+            arcFile = [arcFile stringByResolvingSymlinksInPath];
+        }
+        virtualArchiveFile = [arcFile copy];
+        virtualArchiveInner = [(arcInner ?: @"") copy];
+        path = [LMArchiveVirtualPath(arcFile, arcInner) copy];
+
+        struct stat arcSt;
+        const char *arcC = [arcFile fileSystemRepresentation];
+        BOOL hasArcStat = (arcC && lstat(arcC, &arcSt) == 0 && S_ISREG(arcSt.st_mode));
+        LMArchiveIndex *idx = hasArcStat ? [LMArchiveIndex indexForArchiveAtPath:arcFile error:NULL] : nil;
+        if (idx && hasArcStat) {
+            uid = arcSt.st_uid;
+            gid = arcSt.st_gid;
+            NSTimeInterval arcMtime = (NSTimeInterval)arcSt.st_mtim.tv_sec + (NSTimeInterval)arcSt.st_mtim.tv_nsec * 1e-9;
+            crTimestamp = (NSTimeInterval)arcSt.st_ctim.tv_sec + (NSTimeInterval)arcSt.st_ctim.tv_nsec * 1e-9;
+            if (![arcInner length]) {
+                valid = YES;
+                stMode = S_IFDIR | 0555;
+                fileSize = 0ULL;
+                modTimestamp = arcMtime;
+                name = [[arcFile lastPathComponent] copy];
+                parentPath = [[arcFile stringByDeletingLastPathComponent] copy];
+            } else {
+                LMArchiveEntry *entry = [idx entryForInnerPath:arcInner];
+                if (entry) {
+                    valid = YES;
+                    BOOL isDir = [entry isDirectory];
+                    unsigned long perm = [entry posixPermissions] & 0777UL;
+                    if (!perm) perm = isDir ? 0555UL : 0444UL;
+                    perm &= ~(unsigned long)0222UL;
+                    stMode = (isDir ? S_IFDIR : S_IFREG) | (mode_t)perm;
+                    fileSize = [entry uncompressedSize];
+                    modTimestamp = (entry->modificationTimestamp > 0) ? entry->modificationTimestamp : arcMtime;
+                    name = [[entry name] copy];
+                    parentPath = [LMArchiveVirtualPath(arcFile, [entry parentInnerPath]) copy];
+                } else {
+                    name = [[arcInner lastPathComponent] copy];
+                    NSString *pInner = [arcInner stringByDeletingLastPathComponent];
+                    if ([pInner isEqualToString:@"."] || [pInner isEqualToString:arcInner]) pInner = @"";
+                    parentPath = [LMArchiveVirtualPath(arcFile, pInner) copy];
+                }
+            }
+        } else {
+            name = [([arcInner length] ? [arcInner lastPathComponent] : [arcFile lastPathComponent]) copy];
+            NSString *pInner = [arcInner stringByDeletingLastPathComponent];
+            if ([pInner isEqualToString:@"."] || [pInner isEqualToString:arcInner]) pInner = @"";
+            parentPath = [([arcInner length] ? LMArchiveVirtualPath(arcFile, pInner) : [arcFile stringByDeletingLastPathComponent]) copy];
+        }
+        return self;
+    }
+
     path = [clean copy];
     name = [([path isEqualToString:@"/"] ? @"/" : [path lastPathComponent]) copy];
     parentPath = [([path isEqualToString:@"/"] ? @"/" : [path stringByDeletingLastPathComponent]) copy];
@@ -140,6 +198,8 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
     [path release];
     [name release];
     [parentPath release];
+    [virtualArchiveFile release];
+    [virtualArchiveInner release];
     [modDate release];
     [crDate release];
     [ownerName release];
@@ -167,13 +227,14 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 - (BOOL)isReadable
 {
     if (!valid) return NO;
+    if (virtualArchiveNode) return YES;
     const char *cpath = [path fileSystemRepresentation];
     return cpath && access(cpath, R_OK) == 0;
 }
 
 - (BOOL)isWritable
 {
-    if (!valid) return NO;
+    if (!valid || virtualArchiveNode) return NO;
     const char *cpath = [path fileSystemRepresentation];
     return cpath && access(cpath, W_OK) == 0;
 }
@@ -181,15 +242,36 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 - (BOOL)isExecutable
 {
     if (!valid) return NO;
+    if (virtualArchiveNode) return (stMode & 0111) != 0;
     const char *cpath = [path fileSystemRepresentation];
     return cpath && access(cpath, X_OK) == 0;
 }
 
 - (BOOL)isDeletable
 {
-    if (!valid || [path isEqualToString:@"/"]) return NO;
+    if (!valid || virtualArchiveNode || [path isEqualToString:@"/"]) return NO;
     const char *p = [parentPath fileSystemRepresentation];
     return p && access(p, W_OK | X_OK) == 0;
+}
+
+- (BOOL)isArchive
+{
+    return valid && !virtualArchiveNode && S_ISREG(stMode) && LMArchiveIsFilename(name);
+}
+
+- (BOOL)isVirtualArchiveEntry
+{
+    return virtualArchiveNode;
+}
+
+- (NSString *)virtualArchiveFilePath
+{
+    return virtualArchiveFile;
+}
+
+- (NSString *)virtualArchiveInnerPath
+{
+    return virtualArchiveInner;
 }
 
 - (BOOL)isApplication
@@ -319,6 +401,16 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 - (NSArray *)subNodeNames
 {
     if (![self isDirectory]) return [NSArray array];
+    if (virtualArchiveNode) {
+        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:virtualArchiveFile error:NULL];
+        if (!idx) return [NSArray array];
+        NSArray *entries = [idx entriesInDirectory:virtualArchiveInner includeHidden:YES];
+        NSMutableArray *names = [NSMutableArray arrayWithCapacity:[entries count]];
+        for (LMArchiveEntry *e in entries) {
+            if ([e name]) [names addObject:[e name]];
+        }
+        return names;
+    }
     const char *cpath = [path fileSystemRepresentation];
     if (!cpath) return [NSArray array];
     DIR *dir = opendir(cpath);
@@ -338,6 +430,20 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
 - (NSArray *)subNodes
 {
     if (![self isDirectory]) return [NSArray array];
+    if (virtualArchiveNode) {
+        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:virtualArchiveFile error:NULL];
+        if (!idx) return [NSArray array];
+        NSArray *entries = [idx entriesInDirectory:virtualArchiveInner includeHidden:YES];
+        NSMutableArray *nodes = [NSMutableArray arrayWithCapacity:[entries count]];
+        for (LMArchiveEntry *e in entries) {
+            LMFSNode *node = [[LMFSNode alloc] initWithPath:[e virtualPath]];
+            if (node) {
+                if ([node isValid]) [nodes addObject:node];
+                [node release];
+            }
+        }
+        return nodes;
+    }
     NSArray *names = [self subNodeNames];
     if (![names count]) return [NSArray array];
     NSMutableArray *nodes = [NSMutableArray arrayWithCapacity:[names count]];

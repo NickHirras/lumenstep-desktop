@@ -5,6 +5,8 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenForm.inc"
+#import "../kit/LumenChoice.h"
+#import "../kit/LumenArchive.h"
 #import "../kit/LumenReader.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenBar.inc"

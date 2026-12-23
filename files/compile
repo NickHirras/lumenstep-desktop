@@ -15,10 +15,10 @@ flags=$(gnustep-config --objc-flags)
 libs=$(gnustep-config --gui-libs)
 gcc $flags -std=gnu11 -Ifiles -Ikit \
     -o "$app/LumenFiles" files/FilesDemo.m $libs \
-    $(pkg-config --cflags --libs gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 md4c) -lpthread -lm
+    $(pkg-config --cflags --libs gio-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 md4c libarchive) -lpthread -lm
 gcc $flags -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
-    -o build/files/drive-test files/drive-test.m $libs $(pkg-config --cflags --libs gio-2.0)
+    -o build/files/drive-test files/drive-test.m $libs $(pkg-config --cflags --libs gio-2.0 libarchive)
 gcc $flags -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
-    -o build/files/transfer-test files/transfer-test.m $libs $(pkg-config --cflags --libs gio-2.0)
+    -o build/files/transfer-test files/transfer-test.m $libs $(pkg-config --cflags --libs gio-2.0 libarchive)
 gcc $flags -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
     -o build/files/markdown-test files/markdown-test.m $libs $(pkg-config --cflags --libs md4c)

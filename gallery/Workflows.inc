@@ -33,6 +33,7 @@
                 help:@"This draft stays in the gallery." remedy:@"Enter a shorter value."];
             [form addField:@"venue" label:@"Venue" required:NO value:@"North Shore Gallery"
                 help:@"Nothing is sent." remedy:@"Enter a shorter value."];
+            [form addAction:@"Create archive…" target:self selector:@selector(openArchiveSheet:)];
         } else {
             [form addField:@"words" label:@"Word count" required:YES value:@"1200"
                 help:@"Use the total number of words in your draft." remedy:@"Enter a whole number from 1 to 999999."];
@@ -57,6 +58,50 @@
     }
     [form showResult:discarded?@"Draft discarded.":@"Draft kept."];
     if (getenv("LUMEN_TEST")) NSLog(@"Review %@",discarded?@"discarded":@"kept");
+}
+- (void)archiveSheetFormatChanged:(LMChoice *)sender {
+    if (![review isKindOfClass:[LMFormSheet class]]) return;
+    LMFormSheet *fs=(LMFormSheet *)review;
+    LMArchiveFormat fmts[]={LMArchiveFormatZIP,LMArchiveFormatTarGz,LMArchiveFormat7z};
+    NSInteger idx=[sender indexOfSelectedItem];
+    if (idx<0 || idx>2) idx=0;
+    NSString *updated=LMArchiveApplyFormatToFilename([fs stringForKey:@"archive"],fmts[idx]);
+    [fs setString:updated forKey:@"archive"];
+    NSString *stem=LMArchiveStemForFilename(updated);
+    [fs focusFieldForKey:@"archive" selectingRange:NSMakeRange(0,[stem length])];
+}
+- (void)archiveSheetFinished:(LMFormSheet *)decision {
+    review=nil;
+    if ([decision confirmed]) {
+        [form showResult:[NSString stringWithFormat:@"Ready: %@",[decision stringForKey:@"archive"]]];
+    } else {
+        [form showResult:@"Archive canceled."];
+    }
+}
+- (void)openArchiveSheet:(id)sender {
+    (void)sender;
+    if (review) return;
+    NSString *subj=[[form stringForKey:@"subject"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *initial=LMArchiveApplyFormatToFilename([subj length]?subj:@"Invitation",LMArchiveFormatZIP);
+    LMFormSheet *fs=[LMFormSheet presentFormIn:window header:header title:@"Create Archive"
+        explanation:@"Choose a filename and format for this sample bundle."
+        confirm:@"Create Archive" target:self action:@selector(archiveSheetFinished:)];
+    if (!fs) return;
+    review=fs;
+    [fs addField:@"archive" label:@"Archive name" required:YES value:initial
+        help:@"Compatible with Files and standard archive tools." remedy:@"Enter a filename without slashes."];
+    LMChoice *fmt=[[[LMChoice alloc] initWithFrame:R(0,0,240,LMSizeControl) pullsDown:NO] autorelease];
+    [fmt addItemsWithTitles:[NSArray arrayWithObjects:
+        @"ZIP (.zip) — Compatible everywhere",
+        @"TAR.GZ (.tar.gz) — Linux & macOS archive",
+        @"7-Zip (.7z) — High compression",nil]];
+    [fmt selectItemAtIndex:0];
+    [fmt setTarget:self];
+    [fmt setAction:@selector(archiveSheetFormatChanged:)];
+    [fs addControl:@"format" label:@"Format" control:fmt help:nil];
+    [fs setTextScale:[large state]?2:1 touch:NO rightToLeft:[mirror state]];
+    NSString *stem=LMArchiveStemForFilename(initial);
+    [fs focusFieldForKey:@"archive" selectingRange:NSMakeRange(0,[stem length])];
 }
 - (void)submitForm:(LMForm *)sender {
     if (review || sender!=form) return;

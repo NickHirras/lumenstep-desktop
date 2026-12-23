@@ -23,6 +23,8 @@ static NSString *navigationRoot(void)
 static BOOL isInsideRoot(NSString *path)
 {
     if (![path length]) return NO;
+    NSString *arcFile = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
     if (installedSession()) return [path isAbsolutePath];
     NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
     NSString *real = [path stringByResolvingSymlinksInPath];
@@ -32,6 +34,8 @@ static BOOL isInsideRoot(NSString *path)
 static BOOL isStrictlyInsideRoot(NSString *path)
 {
     if (![path length]) return NO;
+    NSString *arcFile = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
     if (installedSession()) return [path isAbsolutePath] && ![[path stringByResolvingSymlinksInPath] isEqual:@"/"];
     NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
     NSString *real = [path stringByResolvingSymlinksInPath];
@@ -157,8 +161,13 @@ static BOOL isCodeExtension(NSString *ext)
 
 static NSString *kind(FSNode *node)
 {
+    if ([node isVirtualArchiveEntry] && ![[node virtualArchiveInnerPath] length]) {
+        return LMArchiveKindDescription(LMArchiveFormatForFilename([node virtualArchiveFilePath]));
+    }
     if ([node isDirectory]) return @"Folder";
     if (driveRoot([node path]) && [extension(node) isEqual:@"url"]) return @"Web shortcut";
+    LMArchiveFormat arcFmt = LMArchiveFormatForFilename(displayNodeName(node));
+    if (arcFmt != LMArchiveFormatUnknown) return LMArchiveKindDescription(arcFmt);
     NSDictionary *types = [NSDictionary dictionaryWithObjectsAndKeys:
         @"PNG image", @"png",
         @"JPEG image", @"jpg",
@@ -213,13 +222,14 @@ static NSString *kind(FSNode *node)
 
 static Glyph nodeGlyph(FSNode *node)
 {
+    if ([node isVirtualArchiveEntry] && ![[node virtualArchiveInnerPath] length]) return Archive;
     if ([node isDirectory]) return Folder;
     NSString *ext = extension(node);
     if (isImageExtension(ext) || [ext isEqual:@"svg"]) return Image;
     if (isVideoExtension(ext)) return Video;
     if (isAudioExtension(ext)) return Audio;
     if ([ext isEqual:@"deb"]) return Package;
-    if ([ext isEqual:@"zip"] || [ext isEqual:@"tar"] || [ext isEqual:@"gz"]) return Archive;
+    if (LMArchiveIsFilename(displayNodeName(node))) return Archive;
     return Document;
 }
 
@@ -285,6 +295,7 @@ static NSString *listValue(FSNode *node, FilesSortKey field, BOOL time)
 
 static NSString *formatPermissions(FSNode *node)
 {
+    if ([node isVirtualArchiveEntry]) return @"Read Only (Archive)";
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL read = [fm isReadableFileAtPath:[node path]];
     BOOL write = [fm isWritableFileAtPath:[node path]];
@@ -294,6 +305,12 @@ static NSString *formatPermissions(FSNode *node)
 
 static NSString *relativeDisplayPath(NSString *path)
 {
+    NSString *arcFile = nil, *arcInner = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, &arcInner)) {
+        NSString *arcRel = relativeDisplayPath(arcFile);
+        if (![arcInner length]) return arcRel;
+        return [NSString stringWithFormat:@"%@ / %@", arcRel, [[arcInner pathComponents] componentsJoinedByString:@" / "]];
+    }
     NSString *root = [documentsRoot() stringByResolvingSymlinksInPath];
     NSString *real = [path stringByResolvingSymlinksInPath];
     root = driveRoot(real) ?: root;
@@ -307,6 +324,20 @@ static NSString *relativeDisplayPath(NSString *path)
     return installedSession() ? real : [real lastPathComponent];
 }
 
+static NSData *readBoundedNodeData(FSNode *node, unsigned long long maxBytes)
+{
+    if (!node || [node isDirectory] || [node isLink]) return nil;
+    if ([node isVirtualArchiveEntry]) {
+        NSString *inner = [node virtualArchiveInnerPath];
+        if (![inner length]) return nil;
+        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:[node virtualArchiveFilePath] error:NULL];
+        if (!idx) return nil;
+        return [idx dataForEntryAtInnerPath:inner maxBytes:maxBytes error:NULL];
+    }
+    if ([node fileSize] > maxBytes) return nil;
+    return [NSData dataWithContentsOfFile:[node path]];
+}
+
 static NSString *extractTextPreview(FSNode *node, NSUInteger *outLineCount)
 {
     if (outLineCount) *outLineCount = 0;
@@ -314,7 +345,7 @@ static NSString *extractTextPreview(FSNode *node, NSUInteger *outLineCount)
     if ([node fileSize] > 1024 * 1024) return nil;
     NSString *ext = extension(node);
     if (!isTextExtension(ext)) return nil;
-    NSData *data = [NSData dataWithContentsOfFile:[node path]];
+    NSData *data = readBoundedNodeData(node, 1024 * 1024);
     if (!data || ![data length]) return nil;
     NSString *plain = nil;
     if ([ext isEqual:@"rtf"]) {
@@ -421,8 +452,17 @@ static NSString *uniqueDestinationPath(NSString *destDir, NSString *filename)
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *candidate = [destDir stringByAppendingPathComponent:filename];
     if (![fm fileExistsAtPath:candidate]) return candidate;
-    NSString *ext = [filename pathExtension];
-    NSString *stem = [ext length] ? [filename stringByDeletingPathExtension] : filename;
+    NSString *arcSuffix = LMArchiveSuffixForFilename(filename);
+    NSString *dotExt = nil;
+    NSString *stem = nil;
+    if (arcSuffix && [filename length] > [arcSuffix length]) {
+        dotExt = arcSuffix;
+        stem = [filename substringToIndex:[filename length] - [arcSuffix length]];
+    } else {
+        NSString *ext = [filename pathExtension];
+        dotExt = [ext length] ? [@"." stringByAppendingString:ext] : @"";
+        stem = [ext length] ? [filename stringByDeletingPathExtension] : filename;
+    }
     // Avoid chaining " copy copy" when duplicating an existing copy.
     if ([stem hasSuffix:@" copy"]) {
         stem = [stem substringToIndex:[stem length] - 5];
@@ -440,8 +480,8 @@ static NSString *uniqueDestinationPath(NSString *destDir, NSString *filename)
     }
     for (NSUInteger i = 1; i < 1000; i++) {
         NSString *suffix = (i == 1) ? @" copy" : [NSString stringWithFormat:@" copy %lu", (unsigned long)i];
-        NSString *name = [ext length] ? [NSString stringWithFormat:@"%@%@.%@", stem, suffix, ext]
-                                      : [stem stringByAppendingString:suffix];
+        NSString *name = [dotExt length] ? [NSString stringWithFormat:@"%@%@%@", stem, suffix, dotExt]
+                                         : [stem stringByAppendingString:suffix];
         candidate = [destDir stringByAppendingPathComponent:name];
         if (![fm fileExistsAtPath:candidate]) return candidate;
     }
@@ -464,7 +504,7 @@ static NSString *uniqueNewFolderPath(NSString *destDir)
 
 static BOOL isProtectedItemPath(NSString *path)
 {
-    if (![path length]) return YES;
+    if (![path length] || LMArchiveIsVirtualPath(path)) return YES;
     NSString *real = [path stringByResolvingSymlinksInPath];
     // Studio sidebar shortcuts are ordinary sample folders.
     if (!isStrictlyInsideRoot(real) || (installedSession() && isBuiltInFavoritePath(real))) return YES;

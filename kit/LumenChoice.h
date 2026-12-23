@@ -100,9 +100,11 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     LMAccessibilityCollectionDidChange(self);
 }
 - (void)drawRect:(NSRect)dirty {
+    (void)dirty;
     LMPalette p = LMPaletteCurrent();
-    LMFill(NSInsetRect(box,-1,-1),0xc2ccdb,8);
-    LMFill(box,0xffffff,7);
+    LMFill(NSInsetRect(box,-1,-1),p.border,8);
+    LMFill(box,p.controlBg,7);
+    unsigned selBg = LMSelectionOnSurface(&p, p.controlBg, YES);
     for (NSInteger i=0;i<count;i++) {
         CGFloat top=NSMinY(box)+4+i*31;
         NSInteger index=first+i;
@@ -113,9 +115,9 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
             NSRectFill(NSMakeRect(box.origin.x+8,top,MAX(0.0,box.size.width-16),LMStrokeRule));
         }
         if (enabled && index==highlight)
-            LMFill(NSMakeRect(box.origin.x+4,top,box.size.width-8,31),0xdceafd,5);
+            LMFill(NSMakeRect(box.origin.x+4,top,box.size.width-8,31),selBg,5);
         if (index==[button indexOfSelectedItem])
-            LMFill(NSMakeRect(box.origin.x+11,top+12,7,7),0x1766d8,3);
+            LMFill(NSMakeRect(box.origin.x+11,top+12,7,7),p.accentFill,3);
         CGFloat trailing=43.0;
         id rep=[item representedObject];
         if ([rep isKindOfClass:[NSString class]] && [(NSString *)rep length]) {
@@ -139,13 +141,14 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
                         NSMakeRect(box.origin.x+25,top+7,MAX(0.0,box.size.width-trailing),19),
                         LMFont(13,NO),LMRawColor(p.disabledText));
         } else {
-            LMLabel([button itemTitleAtIndex:index],box.origin.x+25,top+7,MAX(0.0,box.size.width-trailing),13,
-                    index==highlight,index==highlight ? 0x175da4 : 0x27364d);
+            LMDrawLabel([button itemTitleAtIndex:index],
+                        NSMakeRect(box.origin.x+25,top+7,MAX(0.0,box.size.width-trailing),19),
+                        LMFont(13,index==highlight),LMRawColor(p.ink));
         }
     }
     if ([button numberOfItems]>count) {
         CGFloat h=box.size.height*count/[button numberOfItems];
-        LMFill(NSMakeRect(NSMaxX(box)-8,box.origin.y+first*box.size.height/[button numberOfItems],4,h),0x93a4be,2);
+        LMFill(NSMakeRect(NSMaxX(box)-8,box.origin.y+first*box.size.height/[button numberOfItems],4,h),p.muted,2);
     }
 }
 - (void)finish:(BOOL)apply {

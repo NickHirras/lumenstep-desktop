@@ -2,6 +2,7 @@
 #import "../kit/LumenKit.h"
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenIcons.h"
+#import "../kit/LumenArchive.h"
 #import <GNUstepGUI/GSDisplayServer.h>
 #include <errno.h>
 #include <sys/socket.h>

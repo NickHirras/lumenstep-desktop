@@ -90,3 +90,35 @@
 - (BOOL)confirmed;
 - (void)cancel:(id)sender;
 @end
+
+@class LMFormSheet;
+@protocol LMFormSheetValidator <NSObject>
+@optional
+- (BOOL)formSheet:(LMFormSheet *)sheet acceptsValue:(NSString *)value forKey:(NSString *)key;
+- (NSString *)formSheet:(LMFormSheet *)sheet remedyForKey:(NSString *)key value:(NSString *)value;
+@end
+
+// Owner-bound form sheet flush with the window header, sharing LMReview's scrim,
+// spring motion, activeIn:/cancelActiveIn: lifecycle and focus restoration.
+@interface LMFormSheet : LMReview <NSTextFieldDelegate> {
+    id<LMFormSheetValidator> validator;
+    NSMutableArray *entries;
+    BOOL submittingSheet;
+}
++ (instancetype)presentFormIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
+    explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
+- (void)setValidator:(id<LMFormSheetValidator>)delegate;
+- (id<LMFormSheetValidator>)validator;
+- (NSTextField *)addField:(NSString *)key label:(NSString *)label required:(BOOL)required
+                    value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy;
+- (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
+                          help:(NSString *)help remedy:(NSString *)remedy;
+- (void)addControl:(NSString *)key label:(NSString *)label control:(NSControl *)control help:(NSString *)help;
+- (NSTextField *)fieldForKey:(NSString *)key;
+- (NSControl *)controlForKey:(NSString *)key;
+- (NSString *)stringForKey:(NSString *)key;
+- (void)setString:(NSString *)value forKey:(NSString *)key;
+- (void)focusFieldForKey:(NSString *)key selectingRange:(NSRange)range;
+- (BOOL)revalidateKey:(NSString *)key;
+- (void)submitSheet:(id)sender;
+@end

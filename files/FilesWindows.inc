@@ -77,6 +77,14 @@
 - (void)chooseMode:(id)sender
 {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
+    if ([self isBrowsingArchive]) {
+        [[menu addItemWithTitle:@"Extract All" action:@selector(extractAllFromCurrentArchive:) keyEquivalent:@""] setTarget:self];
+        [[menu addItemWithTitle:@"Extract to Folder…" action:@selector(presentExtractDestinationSheet:) keyEquivalent:@""] setTarget:self];
+        if ([[self extractableSelectedVirtualNodes] count] > 0) {
+            [[menu addItemWithTitle:@"Extract Selected" action:@selector(extractSelectedFromCurrentArchive:) keyEquivalent:@""] setTarget:self];
+        }
+        [menu addItem:[NSMenuItem separatorItem]];
+    }
     FilesViewMode cur = [self activeTab] ? [self activeTab]->viewMode : ViewList;
     NSArray *titles = [NSArray arrayWithObjects:@"As List", @"As Icons", @"As Columns", nil];
     for (NSInteger i = 0; i < 3; i++) {
@@ -131,31 +139,63 @@
     [inspectorControlsClip setBoundsOrigin:NSMakePoint(rtl ? (Preview - iw) : 0, 0)];
     BOOL accepting = (w >= 875 ? inspectorVisible : compactInspector) && iw >= Preview - 2;
     [inspectorControlsClip setAcceptingInput:accepting];
-    if ([[collection selectedKeys] count] > 1) {
+    NSUInteger selCount = [[collection selectedKeys] count];
+    if (selCount > 1) {
         [inspectorQuickLookButton setHidden:YES];
         [inspectorOpenWithButton setHidden:YES];
         [inspectorFavoriteButton setHidden:YES];
         [inspectorDeleteButton setHidden:YES];
+        NSString *multiArcTitle = nil;
+        NSString *multiArcTip = nil;
+        BOOL multiPrimary = NO;
+        if ([self isBrowsingArchive] && [[self extractableSelectedVirtualNodes] count] > 1) {
+            multiArcTitle = [NSString stringWithFormat:@"Extract %lu Items", (unsigned long)selCount];
+            multiArcTip = @"Extract Selected Items from Archive";
+            multiPrimary = YES;
+        } else if ([[self extractableSelectedArchiveFiles] count] == selCount) {
+            multiArcTitle = [NSString stringWithFormat:@"Extract %lu Archives", (unsigned long)selCount];
+            multiArcTip = @"Extract Selected Archives";
+            multiPrimary = YES;
+        } else if ([[self compressibleSelectedPaths] count] == selCount) {
+            multiArcTitle = [NSString stringWithFormat:@"Compress %lu Items", (unsigned long)selCount];
+            multiArcTip = @"Create ZIP Archive of Selected Items";
+            multiPrimary = NO;
+        }
+        if (multiArcTitle && paneH >= 320) {
+            CGFloat ay = MIN(paneH - 44, 435);
+            [inspectorArchiveButton setHidden:NO];
+            [inspectorArchiveButton setPrimary:multiPrimary];
+            [inspectorArchiveButton setOutlined:!multiPrimary];
+            [inspectorArchiveButton setIcon:LMIconArchive];
+            [inspectorArchiveButton setFrame:NSMakeRect(16, ay, Preview - 32, 32)];
+            [inspectorArchiveButton configure:multiArcTip label:multiArcTitle selected:NO palette:p];
+        } else {
+            [inspectorArchiveButton setHidden:YES];
+        }
         return;
     }
 
+    BOOL browsingArc = [self isBrowsingArchive];
+    BOOL selectedDiskArc = (!browsingArc && selection && [selection isArchive]);
+    BOOL showArchiveBtn = browsingArc || selectedDiskArc;
     NSString *pinTarget = [self pinnableFolderPath];
     BOOL showPin = (!selection || [selection isDirectory]) && pinTarget != nil;
     NSString *defAppName = nil;
     NSArray *openWithHandlers = nil;
-    if (selection && ![selection isDirectory]) {
+    if (selection && ![selection isDirectory] && !browsingArc) {
         NSString *ctype = filesContentTypeForNode(selection);
         if ([ctype length]) openWithHandlers = filesHandlersForContentType(ctype, NULL, &defAppName);
     }
     BOOL showOpenWith = [openWithHandlers count] > 0;
     BOOL inTrash = isTrashDirectory([self currentPath]);
     BOOL canDeletePerm = inTrash && selection && ![selection isLink] && !isProtectedItemPath([selection path]);
-    NSUInteger buttonCount = 1 + (showOpenWith ? 1 : 0) + (showPin ? 1 : 0) + (canDeletePerm ? 1 : 0);
+    NSUInteger buttonCount = 1 + (showArchiveBtn ? 1 : 0) + (showOpenWith ? 1 : 0) + (showPin ? 1 : 0) + (canDeletePerm ? 1 : 0);
     CGFloat stackH = buttonCount * 32 + (buttonCount - 1) * 6;
     CGFloat maxY = paneH - stackH - 12;
     CGFloat startY = MIN(maxY, 435);
     if (startY < 180 || startY + stackH > paneH - 8) {
         [inspectorQuickLookButton setHidden:YES];
+        [inspectorArchiveButton setHidden:YES];
         [inspectorOpenWithButton setHidden:YES];
         [inspectorFavoriteButton setHidden:YES];
         [inspectorDeleteButton setHidden:YES];
@@ -170,6 +210,27 @@
     [inspectorQuickLookButton configure:@"Quick Look (Space)" label:@"Quick Look"
                                selected:(previewWindow && [previewWindow isVisible]) palette:p];
     startY += 38;
+
+    [inspectorArchiveButton setHidden:!showArchiveBtn];
+    if (showArchiveBtn) {
+        NSString *arcLabel = nil;
+        NSString *arcTip = nil;
+        if (browsingArc) {
+            arcLabel = selection ? @"Extract Selected" : @"Extract All";
+            arcTip = selection ? @"Extract Selected Entry from Archive" : @"Extract Entire Archive";
+        } else {
+            NSString *parentDir = [[[selection path] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+            BOOL writable = [self isWritableExtractionDirectory:parentDir];
+            arcLabel = writable ? @"Extract Here" : @"Extract to Folder…";
+            arcTip = writable ? @"Extract Archive into Current Folder" : @"Choose Folder to Extract Archive";
+        }
+        [inspectorArchiveButton setPrimary:browsingArc];
+        [inspectorArchiveButton setOutlined:!browsingArc];
+        [inspectorArchiveButton setIcon:LMIconArchive];
+        [inspectorArchiveButton setFrame:NSMakeRect(bx, startY, bw, 32)];
+        [inspectorArchiveButton configure:arcTip label:arcLabel selected:NO palette:p];
+        startY += 38;
+    }
 
     [inspectorOpenWithButton setHidden:!showOpenWith];
     if (showOpenWith) {
@@ -220,10 +281,14 @@
     NSString *query = [searchField stringValue] ?: @"";
     BOOL hasQuery = [query length] > 0;
     BOOL inTrash = isTrashDirectory([self currentPath]);
-    NSString *curReal = [[self currentPath] stringByResolvingSymlinksInPath];
+    BOOL inArchive = [self isBrowsingArchive];
+    NSString *curReal = resolveBrowsePath([self currentPath]);
     BOOL canBack = tab && tab->historyIndex > 0;
     BOOL canFwd = tab && (tab->historyIndex + 1 < (NSInteger)[tab->history count]);
     BOOL canUp = ![curReal isEqual:(driveRoot([self currentPath]) ?: navigationRoot())];
+
+    [locationButton setIcon:inArchive ? LMIconArchive : LMIconFolder];
+    pathContainer->leadIcon = inArchive ? LMIconArchive : LMIconFolder;
 
     [backButton setEnabled:canBack];
     [forwardButton setEnabled:canFwd];
@@ -264,6 +329,7 @@
         [copyLocationButton setHidden:YES];
         [restoreTrashButton setHidden:YES];
         [emptyTrashButton setHidden:YES];
+        [extractArchiveButton setHidden:YES];
 
         CGFloat y1 = NSMinY(band) + 8;
         CGFloat y2 = NSMinY(band) + 48;
@@ -405,8 +471,19 @@
                 rx -= 8;
             }
 
+            BOOL showArchiveBtn = !inTrash && inArchive && (rx - leadEnd >= 270);
+            [extractArchiveButton setHidden:!showArchiveBtn];
+            if (showArchiveBtn) {
+                CGFloat splitW = 148;
+                [extractArchiveButton setEnabled:YES];
+                [extractArchiveButton configure:@"Extract All" label:@"Extract All" menuLabel:@"Extract Options" palette:p];
+                rx -= splitW;
+                [extractArchiveButton setFrame:LMLogicalRect(band, NSMakeRect(rx, y, splitW, LMSizeControl), rtl)];
+                rx -= 8;
+            }
+
             BOOL canShowScope = hasQuery && !driveRoot([self currentPath]) && (rx - leadEnd >= 290);
-            BOOL fullViewLabels = (w >= 1020) && !canShowScope && !showTrashBtns && (rx - leadEnd >= 380);
+            BOOL fullViewLabels = (w >= 1020) && !canShowScope && !showTrashBtns && !showArchiveBtn && (rx - leadEnd >= 380);
             CGFloat segW = fullViewLabels ? 270 : 108;
             NSInteger targetSeg = segmentIndexForViewMode(mode);
             [viewSegments setHidden:NO];
@@ -507,10 +584,12 @@
         ![scopeSegments isHidden] ? (id)[scopeSegments selectedButton] : (id)[NSNull null],
         ![viewSegments isHidden] ? (id)[viewSegments selectedButton] : (id)[NSNull null],
         modeButton, newTabButton, activityButton, inspectorButton,
+        ![extractArchiveButton isHidden] ? (id)[extractArchiveButton primaryButton] : (id)[NSNull null],
+        ![extractArchiveButton isHidden] ? (id)[extractArchiveButton menuButton] : (id)[NSNull null],
         restoreTrashButton, emptyTrashButton,
         searchField, clearSearchButton,
         self, columnButton,
-        inspectorQuickLookButton, inspectorOpenWithButton, inspectorFavoriteButton, inspectorDeleteButton,
+        inspectorQuickLookButton, inspectorArchiveButton, inspectorOpenWithButton, inspectorFavoriteButton, inspectorDeleteButton,
         footerCancelButton, nil];
     NSView *first = nil, *prev = nil;
     for (id item in candidates) {
@@ -661,7 +740,7 @@
 {
     for (NSUInteger i = 0; i < [tabs count]; i++) {
         FilesTab *tab = [tabs objectAtIndex:i];
-        if ([[tab->currentPath stringByResolvingSymlinksInPath] isEqual:realPath]) return i;
+        if ([resolveBrowsePath(tab->currentPath) isEqual:realPath]) return i;
     }
     return NSNotFound;
 }
@@ -720,6 +799,18 @@
         NSString *selectPath = nil;
         if (!revealMode && isDir) {
             containerDir = resolved;
+        } else if (!revealMode && !isDir && LMArchiveIsFilename(resolved)) {
+            NSString *arcErr = nil;
+            if ([LMArchiveIndex indexForArchiveAtPath:resolved error:&arcErr]) {
+                containerDir = LMArchiveVirtualRootPath(resolved);
+            } else {
+                lastError = arcErr ?: @"This archive is damaged or cannot be read.";
+                if (getenv("LUMEN_FILES_TEST")) {
+                    NSLog(@"FilesOpen: rejected action=%@ path=%@ reason=invalid-archive",
+                          normAction ?: @"open", resolved);
+                }
+                continue;
+            }
         } else if ([resolved isEqual:@"/"] || [resolved isEqual:navRoot]) {
             containerDir = resolved;
         } else {
@@ -775,7 +866,7 @@
         } else if (canReuse) {
             [self navigate:containerDir record:YES];
             FilesTab *tab = [self activeTab];
-            if (tab && [[tab->currentPath stringByResolvingSymlinksInPath] isEqual:containerDir]) {
+            if (tab && [resolveBrowsePath(tab->currentPath) isEqual:containerDir]) {
                 [tab->history setArray:[NSArray arrayWithObject:containerDir]];
                 tab->historyIndex = 0;
                 [tab->visits removeAllObjects];
@@ -1025,9 +1116,15 @@
 - (void)openBesidePath:(NSString *)path
 {
     BOOL dir = NO;
-    if (!isInsideRoot(path) || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir]) return;
+    if (LMArchiveIsVirtualPath(path)) {
+        LMFSNode *vn = [LMFSNode nodeWithPath:path];
+        if (!isInsideRoot(path) || !vn || ![vn isValid]) return;
+        dir = [vn isDirectory];
+    } else if (!isInsideRoot(path) || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir]) {
+        return;
+    }
     path = [[path copy] autorelease];
-    NSString *folder = dir ? path : [path stringByDeletingLastPathComponent];
+    NSString *folder = dir ? path : (LMArchiveIsVirtualPath(path) ? [[LMFSNode nodeWithPath:path] parentPath] : [path stringByDeletingLastPathComponent]);
     NSWindow *source = [self window];
     NSSize minimum = NSMakeSize(LMLayoutCompactMin,440);
     FilesDemo *other = nil;

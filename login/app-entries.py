@@ -6,7 +6,16 @@ from app_icons import svg
 
 # Package, title, category, search keywords, accepted MIME types / URI schemes.
 APPS = {
-    'files': ('Files', 'System;FileTools;FileManager', 'folders;documents;directory', 'inode/directory'),
+    'files': (
+        'Files',
+        'System;FileTools;FileManager',
+        'folders;documents;directory;archives;zip;tar;7z;compress;extract',
+        'inode/directory;application/zip;application/x-tar;application/gzip;'
+        'application/x-compressed-tar;application/x-bzip2;application/x-bzip-compressed-tar;'
+        'application/x-xz;application/x-xz-compressed-tar;application/zstd;'
+        'application/x-zstd-compressed-tar;application/x-7z-compressed;'
+        'application/vnd.rar;application/x-rar;application/x-cpio',
+    ),
     'calendar': ('Calendar', 'Office;Calendar', 'agenda;events;ics', 'text/calendar'),
     'contacts': ('Contacts', 'Office;ContactManagement', 'address book;vcard;vcf', 'text/vcard;text/x-vcard'),
     'mail': ('Mail', 'Network;Email', 'email;inbox;mailto', 'x-scheme-handler/mailto'),

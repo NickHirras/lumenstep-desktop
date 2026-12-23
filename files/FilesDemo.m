@@ -15,6 +15,7 @@
 #import "../kit/LumenBeside.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
+#import "../kit/LumenChoice.h"
 #import "FilesTypes.inc"
 #include <sys/inotify.h>
 #include <sys/socket.h>
@@ -315,6 +316,8 @@ static BOOL updateContinuityMounts(void)
 static NSString *continuityMountRoot(NSString *path)
 {
     if (![path length] || ![continuityMounts count]) return nil;
+    NSString *arcFile = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
     NSString *real = [path stringByResolvingSymlinksInPath];
     for (NSString *root in [continuityMounts allValues]) {
         if ([real isEqual:root] || [real hasPrefix:[root stringByAppendingString:@"/"]]) {
@@ -358,6 +361,8 @@ static BOOL lumenIsStrictlyInsideRoot(NSString *path)
 {
     if (isStrictlyInsideRoot(path)) return YES;
     if (![path length]) return NO;
+    NSString *arcFile = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
     NSString *root = continuityMountRoot(path);
     if (!root) return NO;
     NSString *real = [path stringByResolvingSymlinksInPath];
@@ -856,7 +861,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (BOOL)cancelTabDrag;
 @end
 
-@interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout, RunLoopEvents>
+@interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout, RunLoopEvents, LMSplitButtonMenuProvider, LMFormSheetValidator>
 {
     NSMutableArray *tabs;
     NSUInteger activeTabIndex;
@@ -905,6 +910,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     FilesViewSegments *viewSegments;
     LMSegments *scopeSegments;
     LMBarButton *newTabButton, *activityButton, *inspectorButton;
+    LMSplitButton *extractArchiveButton;
     LMBarButton *restoreTrashButton, *emptyTrashButton;
     LMBarButton *locationsButton, *modeButton;
 
@@ -934,9 +940,20 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 
     LMRevealView *inspectorControlsClip;
     LMBarButton *inspectorQuickLookButton;
+    LMBarButton *inspectorArchiveButton;
     LMBarButton *inspectorOpenWithButton;
     FilesStarBarButton *inspectorFavoriteButton;
     LMBarButton *inspectorDeleteButton;
+
+    LMFormSheet *activeArchiveFormSheet;
+    BOOL archiveSheetIsExtract;
+    BOOL archiveExtractSelective;
+    LMChoice *archiveFormatChoice;
+    LMChoice *archiveDestinationChoice;
+    NSArray *pendingArchiveSources;
+    NSArray *pendingArchiveDestDirs;
+    NSString *pendingExtractArchiveFile;
+    NSArray *pendingExtractInnerPaths;
 
     LMProgress *directoryProgress;
     LMProgress *transferProgress;
@@ -1131,6 +1148,21 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (NSRect)tabRectAtIndex:(NSUInteger)idx width:(CGFloat)width;
 - (void)quickLookClose;
 - (void)transfer:(NSArray *)paths to:(NSString *)folder move:(BOOL)move origin:(NSString *)origin;
+- (BOOL)isBrowsingArchive;
+- (NSString *)currentBrowsedArchiveFile;
+- (NSArray *)compressibleSelectedPaths;
+- (NSArray *)extractableSelectedArchiveFiles;
+- (NSArray *)extractableSelectedVirtualNodes;
+- (BOOL)isWritableExtractionDirectory:(NSString *)dirPath;
+- (void)compressSelected:(id)sender;
+- (void)presentCreateArchiveSheet:(id)sender;
+- (void)extractSelectedHere:(id)sender;
+- (void)extractAllFromCurrentArchive:(id)sender;
+- (void)extractSelectedFromCurrentArchive:(id)sender;
+- (void)presentExtractDestinationSheet:(id)sender;
+- (void)presentExtractSelectedDestinationSheet:(id)sender;
+- (void)inspectorArchiveAction:(id)sender;
+- (void)clearArchiveSheetContext;
 @end
 
 @implementation FilesLocationButton
@@ -1405,6 +1437,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
         tb->tabIndex = i;
         [cb setTag:(NSInteger)i];
         FilesTab *tab = [tabList objectAtIndex:i];
+        [tb setIcon:LMArchiveIsVirtualPath(tab->currentPath) ? LMIconArchive : LMIconFolder];
         NSString *name = displayPathName(tab->currentPath) ?: @"Files";
         BOOL active = (i == activeIdx);
         CGFloat x = (CGFloat)i * m.stride;
@@ -1560,6 +1593,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return separateTabHeight;
 }
 
+#import "FilesArchive.inc"
 #import "FilesWindows.inc"
 
 - (CGFloat)contentTop
@@ -1774,9 +1808,14 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             NSDictionary *d = (NSDictionary *)obj;
             NSString *p = [d objectForKey:@"path"];
             if (![p isKindOfClass:[NSString class]]) continue;
-            NSString *real = [p stringByResolvingSymlinksInPath];
-            BOOL isDir = NO;
-            if (!isInsideRoot(real) || ![fm fileExistsAtPath:real isDirectory:&isDir] || !isDir) continue;
+            NSString *real = resolveBrowsePath(p);
+            if (LMArchiveIsVirtualPath(real)) {
+                FSNode *vn = [LMFSNode nodeWithPath:real];
+                if (!isInsideRoot(real) || !vn || ![vn isValid] || ![vn isDirectory]) continue;
+            } else {
+                BOOL isDir = NO;
+                if (!isInsideRoot(real) || ![fm fileExistsAtPath:real isDirectory:&isDir] || !isDir) continue;
+            }
             FilesTab *tab = [[[FilesTab alloc] initWithPath:real] autorelease];
             id record = i < [navigation count] ? [navigation objectAtIndex:i] : nil;
             if (![record isKindOfClass:[NSDictionary class]]) record = nil;
@@ -1865,7 +1904,15 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
     NSUInteger left = total >= (done + failed + skipped + unknown) ? (total - done - failed - skipped - unknown) : 0;
     [transferProgress setWavy:YES];
-    [transferProgress setCompleted:done total:total label:job->origin ?: @"File transfer"];
+    NSUInteger progTotal = total * 1000;
+    NSUInteger progDone = done * 1000;
+    if (job->running && job->running->subTotal > 0) {
+        double frac = (double)job->running->subCompleted / (double)job->running->subTotal;
+        if (frac < 0.0) frac = 0.0;
+        if (frac > 0.99) frac = 0.99;
+        progDone += (NSUInteger)llround(frac * 1000.0);
+    }
+    [transferProgress setCompleted:progDone total:progTotal label:job->origin ?: @"File transfer"];
     if (job->registration && left > 0) {
         BOOL activelyWorking = (job->running != nil) && !job->stopping && !job->awaitingChoice;
         if ([transferProgress isHidden] && done == 0 && activelyWorking) {
@@ -2006,6 +2053,18 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [emptyTrashButton setDestructive:YES];
     [emptyTrashButton setFont:LMFont(LMTypeCaptionSize, NO)];
 
+    extractArchiveButton = [[[LMSplitButton alloc] initWithFrame:NSZeroRect
+                                                           title:@"Extract All"
+                                                          target:self
+                                                          action:@selector(extractAllFromCurrentArchive:)] autorelease];
+    [extractArchiveButton setPrimary:YES];
+    [extractArchiveButton setIcon:LMIconArchive];
+    [extractArchiveButton setFont:LMFont(LMTypeCaptionSize, YES)];
+    [extractArchiveButton setMenuProvider:self];
+    [extractArchiveButton setOpensMenuOnDownArrow:YES];
+    [extractArchiveButton setHidden:YES];
+    [self addSubview:extractArchiveButton];
+
     columnButton = [self barButton:@selector(chooseColumns:) icon:LMIconEllipsis outlined:NO];
 
     searchContainer = [[[FilesFieldBox alloc] initWithFrame:NSMakeRect(0, 0, 192, LMSizeControl)] autorelease];
@@ -2121,6 +2180,15 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [inspectorQuickLookButton setAction:@selector(toggleQuickLook:)];
     [inspectorControlsClip addSubview:inspectorQuickLookButton];
 
+    inspectorArchiveButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [inspectorArchiveButton setIcon:LMIconArchive];
+    [inspectorArchiveButton setOutlined:YES];
+    [inspectorArchiveButton setFont:LMFont(12.5, NO)];
+    [inspectorArchiveButton setTarget:self];
+    [inspectorArchiveButton setAction:@selector(inspectorArchiveAction:)];
+    [inspectorArchiveButton setHidden:YES];
+    [inspectorControlsClip addSubview:inspectorArchiveButton];
+
     inspectorOpenWithButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [inspectorOpenWithButton setIcon:LMIconChevronDown];
     [inspectorOpenWithButton setOutlined:YES];
@@ -2224,8 +2292,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [renamingPath release];
     [reviewedDeletion release]; [renameStamp release];
     [contextTargetPath release];
+    [self clearArchiveSheetContext];
     [previewWindow close];
     [previewWindow release];
+    lumenCleanupQuickLookTempDir();
     [searchField release];
     [pathField release];
     [inlineEditField release];
@@ -2290,12 +2360,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         NSInteger rowIdx = (NSInteger)floor((p.y - (top + 32) + colOff) / 34.0);
         if (rowIdx < 0 || rowIdx >= (NSInteger)[colNodes count]) return nil;
         FSNode *n = [colNodes objectAtIndex:(NSUInteger)rowIdx];
-        return [[n path] stringByResolvingSymlinksInPath];
+        return resolveBrowsePath([n path]);
     }
     if (p.y < top + (vm == ViewGrid ? 1 : 34)) return nil;
     NSUInteger idx = LMCollectionIndexAtPoint([self collectionLayout], p);
     if (idx == NSNotFound || idx >= [items count]) return nil;
-    return [[[items objectAtIndex:idx] path] stringByResolvingSymlinksInPath];
+    return resolveBrowsePath([[items objectAtIndex:idx] path]);
 }
 
 - (void)updateHoverFromEvent:(NSEvent *)event
@@ -2449,7 +2519,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)volumesChanged:(NSNotification *)note
 {
-    NSString *cur = [self currentPath];
+    NSString *cur = [self currentBrowsedArchiveFile] ?: [self currentPath];
     if (!volumeName(cur)) for (NSDictionary *mount in [[note object] allValues]) {
         NSString *root = [mount objectForKey:@"path"];
         if ([cur isEqual:root] || [cur hasPrefix:[root stringByAppendingString:@"/"]]) {
@@ -2559,28 +2629,30 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self setNeedsDisplay:YES];
 }
 
+- (void)addWatchDirectoryForPath:(NSString *)rawPath intoSet:(NSMutableSet *)set
+{
+    if (![rawPath length]) return;
+    NSString *arcFile = nil;
+    NSString *watchTarget = LMArchiveParseVirtualPath(rawPath, &arcFile, NULL)
+        ? [arcFile stringByDeletingLastPathComponent]
+        : rawPath;
+    NSString *real = [watchTarget stringByResolvingSymlinksInPath];
+    if ([real length] && isInsideRoot(real) && !driveRoot(real)) {
+        [set addObject:real];
+    }
+}
+
 - (NSSet *)desiredWatchedDirectories
 {
     NSMutableSet *set = [NSMutableSet set];
     if (closingWindow) return set;
-    NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
-    if ([cur length] && isInsideRoot(cur) && !driveRoot(cur)) {
-        [set addObject:cur];
-    }
+    [self addWatchDirectoryForPath:[self currentPath] intoSet:set];
     FilesTab *tab = [self activeTab];
     if (tab && tab->viewMode == ViewColumns) {
-        for (NSString *cp in [self columnPaths]) {
-            NSString *real = [cp stringByResolvingSymlinksInPath];
-            if ([real length] && isInsideRoot(real) && !driveRoot(real)) {
-                [set addObject:real];
-            }
-        }
+        for (NSString *cp in [self columnPaths]) [self addWatchDirectoryForPath:cp intoSet:set];
     }
-    if (previewWindow && [previewWindow isVisible] && selection && [selection isDirectory]) {
-        NSString *selDir = [[selection path] stringByResolvingSymlinksInPath];
-        if ([selDir length] && isInsideRoot(selDir) && !driveRoot(selDir)) {
-            [set addObject:selDir];
-        }
+    if (previewWindow && [previewWindow isVisible] && selection && ([selection isDirectory] || [selection isArchive])) {
+        [self addWatchDirectoryForPath:[selection path] intoSet:set];
     }
     return set;
 }
@@ -2686,6 +2758,28 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     pendingWatchRefresh = NO;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *cur = [self currentPath];
+    NSString *arcFile = nil;
+    if (LMArchiveParseVirtualPath(cur, &arcFile, NULL)) {
+        [LMArchiveIndex invalidateCacheForPath:arcFile];
+        LMFSNode *vn = [LMFSNode nodeWithPath:cur];
+        if (!vn || ![vn isValid] || ![vn isDirectory]) {
+            NSString *fallback = [arcFile stringByDeletingLastPathComponent];
+            BOOL fbDir = NO;
+            while ([fallback length] > 1 && isInsideRoot(fallback)) {
+                if ([fm fileExistsAtPath:fallback isDirectory:&fbDir] && fbDir) break;
+                NSString *next = [fallback stringByDeletingLastPathComponent];
+                if ([next isEqual:fallback]) break;
+                fallback = next;
+            }
+            if (!isInsideRoot(fallback) || ![fm fileExistsAtPath:fallback isDirectory:&fbDir] || !fbDir) {
+                fallback = documentsRoot();
+            }
+            [self navigate:fallback record:YES];
+            return;
+        }
+        [self refresh];
+        return;
+    }
     BOOL isDir = NO;
     if ([cur length] && !driveRoot(cur) && (![fm fileExistsAtPath:cur isDirectory:&isDir] || !isDir)) {
         NSString *fallback = [cur stringByDeletingLastPathComponent];
@@ -3005,11 +3099,16 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (!previewWindow || ![previewWindow isVisible]) return;
     FSNode *target = selection ?: [LMFSNode nodeWithPath:[self currentPath]];
     if (!target || ![target isValid]) return;
-    NSArray *children = [target isDirectory] ? [self sortedSubnodesOfPath:[target path]] : nil;
+    NSArray *children = [target isDirectory]
+        ? [self sortedSubnodesOfPath:[target path]]
+        : ([target isArchive] ? [self sortedSubnodesOfPath:LMArchiveVirtualRootPath([target path])] : nil);
     NSImage *img = nil;
     if (![target isDirectory] && isImageExtension(extension(target))) {
         img = (selection && [target isEqual:selection]) ? thumbnail : nil;
-        if (!img) img = [[[NSImage alloc] initWithContentsOfFile:[target path]] autorelease];
+        if (!img) {
+            NSData *imgData = readBoundedNodeData(target, 16ULL * 1024ULL * 1024ULL);
+            if (imgData) img = [[[NSImage alloc] initWithData:imgData] autorelease];
+        }
     }
     [previewWindow displayNode:target image:img folderChildren:children];
 }
@@ -3067,8 +3166,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             // Selecting a cloud item should never download its contents.
             // Space or Open explicitly requests the file.
         } else if (![node isDirectory] && isImageExtension(ext)) {
-            thumbnail = [[NSImage alloc] initWithContentsOfFile:[node path]];
-        } else if (![node isDirectory] && isMediaExtension(ext)) {
+            NSData *imgData = readBoundedNodeData(node, 16ULL * 1024ULL * 1024ULL);
+            if (imgData) thumbnail = [[NSImage alloc] initWithData:imgData];
+        } else if (![node isDirectory] && isMediaExtension(ext) && ![node isVirtualArchiveEntry]) {
             if (!(previewWindow && [previewWindow isVisible])) {
                 lumenStartMediaProbeAsync([node path], isVideoExtension(ext), mediaProbeGeneration, self);
             }
@@ -3234,13 +3334,32 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [directoryProgress setWorkingDelayed:NO];
     [self endPathEditAndFocusSelf:NO];
     [self endRenameAndFocusSelf:NO];
-    NSString *real = [[[path stringByResolvingSymlinksInPath] copy] autorelease];
+    NSString *real = [[resolveBrowsePath(path) copy] autorelease];
     if (!isInsideRoot(real)) return;
-    FSNode *node = [LMFSNode nodeWithPath:real];
-    if (![node isValid] || ![node isDirectory] || access([real fileSystemRepresentation], R_OK|X_OK)) {
-        [failedPath release]; failedPath = [real copy];
-        [self showStatus:[NSString stringWithFormat:@"Cannot open %@. Retry in Go.", [real lastPathComponent]]];
-        return;
+    NSString *arcFile = nil, *arcInner = nil;
+    BOOL enteringArchive = LMArchiveParseVirtualPath(real, &arcFile, &arcInner);
+    if (enteringArchive) {
+        NSString *arcErr = nil;
+        LMArchiveIndex *idx = [LMArchiveIndex indexForArchiveAtPath:arcFile error:&arcErr];
+        if (!idx) {
+            [self showStatus:arcErr ?: [NSString stringWithFormat:@"Cannot open %@.", [arcFile lastPathComponent]]];
+            if (getenv("LUMEN_FILES_TEST")) {
+                NSLog(@"FilesArchive: error %@ (%@)", [arcFile lastPathComponent], arcErr ?: @"invalid");
+            }
+            return;
+        }
+        FSNode *vnode = [LMFSNode nodeWithPath:real];
+        if (![vnode isValid] || ![vnode isDirectory]) {
+            [self showStatus:[NSString stringWithFormat:@"Folder not found in %@", [arcFile lastPathComponent]]];
+            return;
+        }
+    } else {
+        FSNode *node = [LMFSNode nodeWithPath:real];
+        if (![node isValid] || ![node isDirectory] || access([real fileSystemRepresentation], R_OK|X_OK)) {
+            [failedPath release]; failedPath = [real copy];
+            [self showStatus:[NSString stringWithFormat:@"Cannot open %@. Retry in Go.", [real lastPathComponent]]];
+            return;
+        }
     }
     FilesTab *tab = [self activeTab];
     NSString *prevPath = tab ? [[tab->currentPath copy] autorelease] : nil;
@@ -3282,6 +3401,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 [self ensureColumnVisible];
             }
         }
+    }
+    if (enteringArchive && getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesArchive: browse %@ (%@)", [arcFile lastPathComponent], [arcInner length] ? arcInner : @"/");
     }
     [self persistState];
 }
@@ -3328,7 +3450,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (void)openNewTabAtPath:(NSString *)path
 {
-    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *real = resolveBrowsePath(path);
     if (!isInsideRoot(real)) real = documentsRoot();
     FSNode *node = [LMFSNode nodeWithPath:real];
     if (!node || ![node isValid] || ![node isDirectory]) real = documentsRoot();
@@ -3444,7 +3566,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)newTab:(id)sender
 {
     if (sender != newTabButton && sender != tabStrip->plusButton) [newTabButton acknowledgePress];
-    NSString *target = (selection && [selection isDirectory]) ? [selection path] : [self currentPath];
+    NSString *target = (selection && [selection isDirectory])
+        ? [selection path]
+        : ((selection && [selection isArchive]) ? LMArchiveVirtualRootPath([selection path]) : [self currentPath]);
     [self openNewTabAtPath:target];
 }
 
@@ -3487,11 +3611,16 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (!target || ![target isValid]) return;
     if ([target isLink] || !isInsideRoot([target path])) return;
 
-    NSArray *children = [target isDirectory] ? [self sortedSubnodesOfPath:[target path]] : nil;
+    NSArray *children = [target isDirectory]
+        ? [self sortedSubnodesOfPath:[target path]]
+        : ([target isArchive] ? [self sortedSubnodesOfPath:LMArchiveVirtualRootPath([target path])] : nil);
     NSImage *img = nil;
     if (![target isDirectory] && isImageExtension(extension(target))) {
         img = (selection && [[target path] isEqual:[selection path]]) ? thumbnail : nil;
-        if (!img) img = [[[NSImage alloc] initWithContentsOfFile:[target path]] autorelease];
+        if (!img) {
+            NSData *imgData = readBoundedNodeData(target, 16ULL * 1024ULL * 1024ULL);
+            if (imgData) img = [[[NSImage alloc] initWithData:imgData] autorelease];
+        }
     }
 
     if (previewWindow && [previewWindow isVisible]) {
@@ -3563,6 +3692,16 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self navigate:p record:YES];
         return;
     }
+    if ([selection isArchive]) {
+        NSString *vroot = LMArchiveVirtualRootPath([selection path]);
+        [self quickLookClose];
+        if (vroot) [self navigate:vroot record:YES];
+        return;
+    }
+    if ([selection isVirtualArchiveEntry]) {
+        [self quickLookClose];
+        return;
+    }
     if (getenv("LUMEN_PERSONAL")) {
         [self openSelected:self];
     } else {
@@ -3590,6 +3729,22 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [self toggleQuickLook:self];
         } else {
             [self navigate:path record:YES];
+        }
+        return;
+    }
+    if ([selection isArchive]) {
+        if (sender == nil) {
+            [self toggleQuickLook:self];
+        } else {
+            [self navigate:LMArchiveVirtualRootPath(path) record:YES];
+        }
+        return;
+    }
+    if ([selection isVirtualArchiveEntry]) {
+        if (sender == nil && previewWindow && [previewWindow isVisible]) {
+            [self quickLookClose];
+        } else {
+            [self showQuickLookForNode:selection];
         }
         return;
     }
@@ -3767,23 +3922,15 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return 216;
 }
 
-- (NSArray *)columnPaths
+static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root, NSString *cur)
 {
-    NSMutableArray *chain = [NSMutableArray array];
-    NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
-    NSString *root = driveRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
-    FilesTab *tab = [self activeTab];
-    if (tab && [tab->searchQuery length] > 0) {
-        [chain addObject:cur];
-        if (selection && [selection isDirectory] && ![[selection path] isEqual:cur]) {
-            [chain addObject:[[selection path] stringByResolvingSymlinksInPath]];
-        }
-        return chain;
-    }
-
-    [chain addObject:root];
-    if (![cur isEqual:root] && (installedSession() || [cur hasPrefix:[root stringByAppendingString:@"/"]])) {
-        NSString *rel = [cur substringFromIndex:[root isEqual:@"/"] ? 1 : [root length] + 1];
+    NSString *arcFile = nil, *arcInner = nil;
+    BOOL inArc = LMArchiveParseVirtualPath(cur, &arcFile, &arcInner);
+    NSString *diskStop = inArc
+        ? [[arcFile stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath]
+        : cur;
+    if (![diskStop isEqual:root] && (installedSession() || [diskStop hasPrefix:[root stringByAppendingString:@"/"]])) {
+        NSString *rel = [diskStop substringFromIndex:[root isEqual:@"/"] ? 1 : [root length] + 1];
         NSString *accum = root;
         for (NSString *part in [rel pathComponents]) {
             if (![part length] || [part isEqual:@"/"]) continue;
@@ -3791,10 +3938,48 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [chain addObject:accum];
         }
     }
+    if (inArc) {
+        [chain addObject:LMArchiveVirtualRootPath(arcFile)];
+        if ([arcInner length]) {
+            NSString *innerAccum = @"";
+            for (NSString *part in [arcInner pathComponents]) {
+                if (![part length] || [part isEqual:@"/"]) continue;
+                innerAccum = [innerAccum length] ? [innerAccum stringByAppendingPathComponent:part] : part;
+                [chain addObject:LMArchiveVirtualPath(arcFile, innerAccum)];
+            }
+        }
+    }
+}
+
+- (NSArray *)columnPaths
+{
+    NSMutableArray *chain = [NSMutableArray array];
+    NSString *cur = resolveBrowsePath([self currentPath]);
+    NSString *root = driveRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
+    FilesTab *tab = [self activeTab];
+    if (tab && [tab->searchQuery length] > 0) {
+        [chain addObject:cur];
+        if (selection && [selection isDirectory] && ![[selection path] isEqual:cur]) {
+            [chain addObject:resolveBrowsePath([selection path])];
+        } else if (selection && [selection isArchive] &&
+                   [LMArchiveIndex indexForArchiveAtPath:[selection path] error:NULL] != nil) {
+            [chain addObject:LMArchiveVirtualRootPath([selection path])];
+        }
+        return chain;
+    }
+
+    [chain addObject:root];
+    lmAppendBrowseSegmentsFromRoot(chain, root, cur);
     if (selection && [selection isDirectory]) {
-        NSString *selReal = [[selection path] stringByResolvingSymlinksInPath];
+        NSString *selReal = resolveBrowsePath([selection path]);
         if (![chain containsObject:selReal] && isInsideRoot(selReal)) {
             [chain addObject:selReal];
+        }
+    } else if (selection && [selection isArchive] &&
+               [LMArchiveIndex indexForArchiveAtPath:[selection path] error:NULL] != nil) {
+        NSString *vroot = LMArchiveVirtualRootPath([selection path]);
+        if (vroot && ![chain containsObject:vroot] && isInsideRoot(vroot)) {
+            [chain addObject:vroot];
         }
     }
     return chain;
@@ -3806,7 +3991,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (tab && [tab->searchQuery length] > 0 && colIdx == 0) {
         return items;
     }
-    if ([dirPath isEqual:[[self currentPath] stringByResolvingSymlinksInPath]]) {
+    if ([dirPath isEqual:resolveBrowsePath([self currentPath])]) {
         return items;
     }
     return [self sortedSubnodesOfPath:dirPath];
@@ -3836,7 +4021,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     BOOL rtl = LMViewIsRTL(self);
     NSRect footerBand = LMLogicalRect([self bounds],
         NSMakeRect([self navigationWidth], y, MAX(0, width - [self navigationWidth]), Footer), rtl);
-    NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *cur = resolveBrowsePath([self currentPath]);
     NSString *remote = driveRoot(cur);
     NSString *phoneRoot = remote ? nil : continuityMountRoot(cur);
     NSString *root = remote ?: phoneRoot ?: navigationRoot();
@@ -3844,15 +4029,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSString *rootLabel = remote ? displayPathName(remote) : (phoneRoot ? continuityMountName(phoneRoot) : [root lastPathComponent]);
     [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
         rootLabel, @"name", root, @"path", nil]];
-    if (![cur isEqual:root] && (installedSession() || [cur hasPrefix:[root stringByAppendingString:@"/"]])) {
-        NSString *rel = [cur substringFromIndex:[root isEqual:@"/"] ? 1 : [root length] + 1];
-        NSString *accum = root;
-        for (NSString *part in [rel pathComponents]) {
-            if (![part length] || [part isEqual:@"/"]) continue;
-            accum = [accum stringByAppendingPathComponent:part];
-            [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
-                displayPathName(accum), @"name", accum, @"path", nil]];
-        }
+    NSMutableArray *segPaths = [NSMutableArray array];
+    lmAppendBrowseSegmentsFromRoot(segPaths, root, cur);
+    for (NSString *segPath in segPaths) {
+        [allParts addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            displayPathName(segPath), @"name", segPath, @"path", nil]];
     }
 
     CGFloat trailReserve = [FilesActivity shared]->registration ? 340 : 190;
@@ -3992,7 +4173,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     CGFloat colW = [self columnWidth];
     CGFloat scrollX = tab ? tab->columnScrollX : 0;
     NSArray *colPaths = [self columnPaths];
-    NSString *curReal = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *curReal = resolveBrowsePath([self currentPath]);
 
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(NSMakeRect(startX, top, bw, bodyH));
@@ -4035,7 +4216,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         if (![colNodes count]) {
             BOOL isLoadingThis = loadingDirectory && [dirPath isEqual:curReal];
             BOOL searching = !isLoadingThis && c == 0 && tab && [tab->searchQuery length];
-            NSString *emptyTitle = isLoadingThis ? @"Opening folder…" : (searching ? @"No matching items" : @"Empty folder");
+            NSString *emptyTitle = isLoadingThis ? @"Opening folder…"
+                : (searching ? @"No matching items" : (LMArchiveIsVirtualPath(dirPath) ? @"Empty archive" : @"Empty folder"));
             LMDrawLabel(emptyTitle, NSMakeRect(colX + 14, rowYStart + 10, colW - 28, 18),
                         LMFont(12, YES), LMRawColor(p.mutedStrong));
             if (searching) {
@@ -4047,9 +4229,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             FSNode *node = [colNodes objectAtIndex:i];
             NSRect rowR = NSMakeRect(colX + 6, rowYStart + i * 34 - colOff, MAX(32, colW - 13 - colBarW), 31);
             if (NSMaxY(rowR) <= top + 29 || NSMinY(rowR) >= top + bodyH) continue;
-            NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
+            NSString *nodeReal = resolveBrowsePath([node path]);
+            BOOL isExpandable = [node isDirectory] || [node isArchive];
             BOOL isSelected = [self isNodeSelected:node];
-            BOOL isAncestor = (nextPath && [nextPath isEqual:nodeReal]);
+            BOOL isAncestor = (nextPath && ([nextPath isEqual:nodeReal] ||
+                ([node isArchive] && [nextPath isEqual:LMArchiveVirtualRootPath(nodeReal)])));
             BOOL isCurrentHighlight = isSelected || ([curReal isEqual:nodeReal] && !selection);
             BOOL isCut = [self isPathCut:nodeReal];
             BOOL isHidden = [[node name] hasPrefix:@"."];
@@ -4081,12 +4265,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
             nodeIcon(node, NSMinX(rowR) + 6, NSMinY(rowR) + 5.5, 20);
             if (!isRenaming) {
-                CGFloat textMaxW = NSWidth(rowR) - ([node isDirectory] ? 52 : 36);
+                CGFloat textMaxW = NSWidth(rowR) - (isExpandable ? 52 : 36);
                 unsigned textHex = !isCurrentHighlight && (isCut || isHidden) ? p.mutedStrong : p.ink;
                 LMDrawLabel(displayNodeName(node), NSMakeRect(NSMinX(rowR) + 32, NSMinY(rowR) + 7, textMaxW, 18),
                             LMFont(12, isCurrentHighlight || isAncestor), LMRawColor(textHex));
             }
-            if ([node isDirectory]) {
+            if (isExpandable) {
                 LMDrawIcon(LMIconChevron, NSMakeRect(NSMaxX(rowR) - 20, NSMinY(rowR) + 5.5, 20, 20),
                            LMRawColor(isCurrentHighlight ? p.accentText : p.mutedStrong), rtl);
             }
@@ -4150,15 +4334,19 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     if (![items count]) {
         BOOL searching = !loadingDirectory && [[searchField stringValue] length] > 0;
+        BOOL browsingArc = [self isBrowsingArchive];
         CGFloat left = itemStartX + 26, y = top + 34;
         [LMRawColor(p.accentSoft) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(left, y, 40, 40) xRadius:12 yRadius:12] fill];
-        LMDrawIcon(searching ? LMIconSearch : LMIconFolder, NSMakeRect(left + 10, y + 10, 20, 20),
+        LMIcon emptyIcon = searching ? LMIconSearch : (browsingArc ? LMIconArchive : LMIconFolder);
+        LMDrawIcon(emptyIcon, NSMakeRect(left + 10, y + 10, 20, 20),
                    LMRawColor(p.accentText), rtl);
         NSString *emptyHeading = loadingDirectory ? @"Opening folder…"
-                               : (searching ? @"No matching items" : @"This folder is empty");
+                               : (searching ? @"No matching items"
+                                  : (browsingArc ? @"This archive is empty" : @"This folder is empty"));
         NSString *hint = loadingDirectory ? @"Reading folder contents without interrupting navigation."
-                       : !searching ? @"Drag files here to add them to this folder."
+                       : !searching ? (browsingArc ? @"No files or folders are stored inside this archive."
+                                                   : @"Drag files here to add them to this folder.")
                        : ((driveRoot([self currentPath]) || (tab && tab->searchRecursive))
                             ? @"Try a shorter search, or press Esc to clear."
                             : @"Try Subfolders, or press Esc to clear.");
@@ -4169,7 +4357,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 
     BOOL showRelFolder = tab && tab->searchRecursive && [tab->searchQuery length] > 0;
-    NSString *curReal = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *curReal = resolveBrowsePath([self currentPath]);
     unsigned stripeHex = LMMixHex(p.canvas, p.surfaceAltBg, p.dark ? 0.34 : 0.50);
 
     // Limit layout work to the viewport, including partially visible rows.
@@ -4183,7 +4371,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         FSNode *node = [items objectAtIndex:i];
         NSRect r = [self itemRect:i];
         if (NSMaxY(r) <= top || NSMinY(r) >= height - Footer) continue;
-        NSString *nodeReal = [[node path] stringByResolvingSymlinksInPath];
+        NSString *nodeReal = resolveBrowsePath([node path]);
         BOOL active = [self isNodeSelected:node];
         BOOL isCut = [self isPathCut:nodeReal];
         BOOL isHidden = [[node name] hasPrefix:@"."];
@@ -4225,7 +4413,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             if (!isRenaming) {
                 NSString *label = displayNodeName(node);
                 if (showRelFolder) {
-                    NSString *parent = [[[node path] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+                    NSString *parent = resolveBrowsePath([node parentPath]);
                     if (![parent isEqual:curReal] && [parent hasPrefix:[curReal stringByAppendingString:@"/"]]) {
                         NSString *rel = [parent substringFromIndex:[curReal length] + 1];
                         label = [NSString stringWithFormat:@"%@  —  %@", [node name], rel];
@@ -4270,7 +4458,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     CGFloat buttonTop = ![inspectorQuickLookButton isHidden]
         ? (top + NSMinY([inspectorQuickLookButton frame]))
-        : (height - Footer - 16);
+        : (![inspectorArchiveButton isHidden]
+            ? (top + NSMinY([inspectorArchiveButton frame]))
+            : (height - Footer - 16));
     CGFloat available = buttonTop - top;
     CGFloat cardHeight = MIN(184, available - 250);
     NSRect card = NSMakeRect(x + inset, top + 38, Preview - 2 * inset, MAX(0, cardHeight));
@@ -4316,6 +4506,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 
     FSNode *inspected = selection ?: [LMFSNode nodeWithPath:[self currentPath]];
+    NSString *inspectedArcErr = nil;
+    LMArchiveIndex *inspectedArcIdx = nil;
+    if (inspected && [inspected isArchive]) {
+        inspectedArcIdx = [LMArchiveIndex indexForArchiveAtPath:[inspected path] error:&inspectedArcErr];
+    } else if (inspected && [inspected isVirtualArchiveEntry] && ![[inspected virtualArchiveInnerPath] length]) {
+        inspectedArcIdx = [LMArchiveIndex indexForArchiveAtPath:[inspected virtualArchiveFilePath] error:&inspectedArcErr];
+    }
     if (cardHeight >= 64) {
         [LMRawColor(p.surfaceAltBg) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:card xRadius:10 yRadius:10] fill];
@@ -4358,6 +4555,32 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             NSRectClip(NSInsetRect(page, 10, 8));
             [textSnippet drawInRect:NSInsetRect(page, 10, 8) withAttributes:snipAttrs];
             [NSGraphicsContext restoreGraphicsState];
+        } else if (selection && [selection isArchive] && inspectedArcIdx &&
+                   [[inspectedArcIdx topLevelPayloadEntries] count] > 0 && cardHeight >= 96) {
+            NSRect page = NSInsetRect(card, 12, 10);
+            [LMRawColor(p.canvas) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:page xRadius:6 yRadius:6] fill];
+            [LMRawColor(p.border) setStroke];
+            [[NSBezierPath bezierPathWithRoundedRect:page xRadius:6 yRadius:6] stroke];
+            NSArray *topEntries = [inspectedArcIdx topLevelPayloadEntries];
+            CGFloat ey = NSMinY(page) + 8;
+            NSUInteger shown = 0;
+            for (LMArchiveEntry *ae in topEntries) {
+                if (ey + 22 > NSMaxY(page) - 6) break;
+                LMIcon eIcon = [ae isDirectory] ? LMIconFolder
+                    : (LMArchiveIsFilename([ae name]) ? LMIconArchive
+                       : (isImageExtension([[[ae name] pathExtension] lowercaseString]) ? LMIconImage : LMIconDocument));
+                LMDrawFileIcon(eIcon, NSMakeRect(NSMinX(page) + 10, ey + 1, 16, 16));
+                LMDrawLabel([ae name], NSMakeRect(NSMinX(page) + 32, ey + 1, NSWidth(page) - 42, 16),
+                            LMFont(11, NO), LMRawColor(p.ink));
+                ey += 21;
+                shown++;
+            }
+            if ([topEntries count] > shown && ey + 14 <= NSMaxY(page) - 2) {
+                LMDrawLabel([NSString stringWithFormat:@"+ %lu more", (unsigned long)([topEntries count] - shown)],
+                            NSMakeRect(NSMinX(page) + 10, NSMaxY(page) - 18, NSWidth(page) - 20, 14),
+                            LMFont(10.5, NO), LMRawColor(p.mutedStrong));
+            }
         } else if (inspected) {
             nodeIcon(inspected, NSMidX(card) - 30, NSMidY(card) - 30, 60);
         } else {
@@ -4390,6 +4613,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     LMDrawLabel(@"Size", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
     NSString *sizeStr = [inspected isDirectory] && driveRoot([inspected path])
         ? (selection ? @"On Drive" : [NSString stringWithFormat:@"%lu visible", (unsigned long)[items count]])
+        : (inspectedArcIdx && [inspected isArchive])
+        ? [NSString stringWithFormat:@"%@ (%@ unpacked)",
+            ([[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—"),
+            formatByteSize([inspectedArcIdx totalUncompressedBytes])]
+        : (inspectedArcIdx && [inspected isVirtualArchiveEntry] && ![[inspected virtualArchiveInnerPath] length])
+        ? [NSString stringWithFormat:@"%@ unpacked", formatByteSize([inspectedArcIdx totalUncompressedBytes])]
         : [inspected isDirectory]
         ? [NSString stringWithFormat:@"%lu items", (unsigned long)[[self sortedSubnodesOfPath:[inspected path]] count]]
         : ([[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—");
@@ -4400,9 +4629,25 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSString *wherePath = [[inspected path] isEqual:driveRoot([inspected path])]
         ? @"Google Drive" : [[inspected path] isEqual:documentsRoot()]
         ? [documentsRoot() lastPathComponent]
-        : relativeDisplayPath([[inspected path] stringByDeletingLastPathComponent]);
+        : relativeDisplayPath([inspected parentPath]);
     LMDrawLabel(wherePath, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
     rowY += 23;
+
+    if ((inspectedArcIdx || [inspectedArcErr length]) && rowY + 18 < buttonTop) {
+        LMDrawLabel(@"Contents", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
+        if (inspectedArcIdx) {
+            NSString *cStr = ([inspectedArcIdx folderCount] > 0)
+                ? [NSString stringWithFormat:@"%lu %@, %lu %@",
+                    (unsigned long)[inspectedArcIdx fileCount], [inspectedArcIdx fileCount] == 1 ? @"file" : @"files",
+                    (unsigned long)[inspectedArcIdx folderCount], [inspectedArcIdx folderCount] == 1 ? @"folder" : @"folders"]
+                : [NSString stringWithFormat:@"%lu %@",
+                    (unsigned long)[inspectedArcIdx fileCount], [inspectedArcIdx fileCount] == 1 ? @"file" : @"files"];
+            LMDrawLabel(cStr, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
+        } else {
+            LMDrawLabel(inspectedArcErr, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.critical));
+        }
+        rowY += 23;
+    }
 
     if (selection && mediaDuration > 0.0 && rowY + 18 < buttonTop) {
         LMDrawLabel(@"Duration", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
@@ -4506,7 +4751,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     } else {
         rightText = [NSString stringWithFormat:@"%lu %@", (unsigned long)[items count], [items count] == 1 ? @"item" : @"items"];
         NSUInteger selCount = [[collection selectedKeys] count] ? [[collection selectedKeys] count] : (selection ? 1 : 0);
-        if (!selCount && driveRoot([self currentPath])) {
+        if ([self isBrowsingArchive]) {
+            rightText = [rightText stringByAppendingString:@"  ·  Read-only archive"];
+        } else if (!selCount && driveRoot([self currentPath])) {
             rightText = [rightText stringByAppendingString:@"  ·  Cloud storage"];
         }
         if (selCount > 0) {
@@ -4603,7 +4850,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     CGFloat rowYStart = top + 32;
     NSInteger rowIdx = (NSInteger)floor((p.y - rowYStart + colOff) / 34.0);
     if (rowIdx < 0 || rowIdx >= (NSInteger)[colNodes count]) {
-        if (![dirPath isEqual:[[self currentPath] stringByResolvingSymlinksInPath]]) {
+        if (![dirPath isEqual:resolveBrowsePath([self currentPath])]) {
             [self navigate:dirPath record:YES];
         } else {
             [self select:nil];
@@ -4616,7 +4863,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSUInteger mods = [event modifierFlags];
     BOOL toggleMod = (mods & (NSCommandKeyMask | NSControlKeyMask)) != 0;
     BOOL extendMod = (mods & NSShiftKeyMask) != 0;
-    BOOL inCurrentDir = [dirPath isEqual:[[self currentPath] stringByResolvingSymlinksInPath]];
+    BOOL inCurrentDir = [dirPath isEqual:resolveBrowsePath([self currentPath])];
 
     if (inCurrentDir && (toggleMod || extendMod)) {
         NSUInteger idx = [items indexOfObject:node];
@@ -5007,11 +5254,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                 NSInteger rowIdx = (NSInteger)floor((p.y - (top + 32) + colOff) / 34.0);
                 if (rowIdx >= 0 && rowIdx < (NSInteger)[colNodes count]) {
                     hitNode = [colNodes objectAtIndex:(NSUInteger)rowIdx];
-                    if (![colDir isEqual:[[self currentPath] stringByResolvingSymlinksInPath]]) {
+                    if (![colDir isEqual:resolveBrowsePath([self currentPath])]) {
                         [self navigate:colDir record:YES];
-                        NSString *hp = [[hitNode path] stringByResolvingSymlinksInPath];
+                        NSString *hp = resolveBrowsePath([hitNode path]);
                         for (FSNode *n in items) {
-                            if ([[[n path] stringByResolvingSymlinksInPath] isEqual:hp]) { hitNode = n; break; }
+                            if ([resolveBrowsePath([n path]) isEqual:hp]) { hitNode = n; break; }
                         }
                     }
                 }
@@ -5024,6 +5271,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
     BOOL canPaste = [self hasClipboardFiles];
     BOOL inTrash = isTrashDirectory([self currentPath]);
+    BOOL inArchive = [self isBrowsingArchive];
 
     if (hitNode) {
         NSUInteger index = [[collection keys] indexOfObject:[hitNode path]];
@@ -5035,16 +5283,22 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         BOOL single = (selCount == 1);
         FSNode *lead = single ? [sel objectAtIndex:0] : nil;
         BOOL singleDir = lead && [lead isDirectory];
+        BOOL singleArchive = lead && [lead isArchive];
+        NSArray *compressible = [self compressibleSelectedPaths];
+        NSArray *extractableArcs = [self extractableSelectedArchiveFiles];
         BOOL anyModifiable = NO;
         for (FSNode *n in sel) {
             if (![n isLink] && !isProtectedItemPath([n path])) { anyModifiable = YES; break; }
         }
-        BOOL canRename = single && !inTrash && lead && ![lead isLink] && !isProtectedItemPath([lead path]) &&
+        BOOL canRename = single && !inTrash && !inArchive && lead && ![lead isLink] && !isProtectedItemPath([lead path]) &&
             [[NSFileManager defaultManager] isWritableFileAtPath:[[lead path] stringByDeletingLastPathComponent]];
 
         if (single) {
-            [self addContextItemTo:entries title:@"Open" shortcut:@"Enter" action:@selector(openSelected:) enabled:YES checked:NO destructive:NO];
-            if (!singleDir) {
+            NSString *openTitle = singleArchive ? @"Browse Archive"
+                : ((inArchive && !singleDir) ? @"Quick Look" : @"Open");
+            [self addContextItemTo:entries title:openTitle shortcut:(inArchive && !singleDir) ? @"Space" : @"Enter"
+                            action:@selector(openSelected:) enabled:YES checked:NO destructive:NO];
+            if (!singleDir && !inArchive) {
                 NSMenu *openWith = [self openWithSubmenuForNode:lead includeSetDefault:YES];
                 if (openWith) {
                     NSMenuItem *owItem = [entries addItemWithTitle:@"Open With" action:NULL keyEquivalent:@""];
@@ -5052,13 +5306,27 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
                     [owItem setEnabled:YES];
                 }
             }
-            if (singleDir) {
-                contextTargetPath = [[lead path] copy];
+            if (singleDir || singleArchive) {
+                contextTargetPath = [(singleArchive ? LMArchiveVirtualRootPath([lead path]) : [lead path]) copy];
                 [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];
             }
             [self addContextItemTo:entries title:@"Open Beside" shortcut:@"" action:@selector(openBeside:) enabled:YES checked:NO destructive:NO];
-            [self addContextItemTo:entries title:@"Quick Look" shortcut:@"Space" action:@selector(toggleQuickLook:) enabled:YES checked:NO destructive:NO];
+            if (!(inArchive && !singleDir)) {
+                [self addContextItemTo:entries title:@"Quick Look" shortcut:@"Space" action:@selector(toggleQuickLook:) enabled:YES checked:NO destructive:NO];
+            }
             [self addContextSeparatorTo:entries];
+        }
+
+        if (inArchive) {
+            NSString *extTitle = (selCount > 1)
+                ? [NSString stringWithFormat:@"Extract %lu Items", (unsigned long)selCount]
+                : @"Extract Selected";
+            [self addContextItemTo:entries title:extTitle shortcut:@"Ctrl+U" action:@selector(extractSelectedFromCurrentArchive:) enabled:YES checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Extract Selected to Folder…" shortcut:@"Ctrl+Shift+U" action:@selector(presentExtractSelectedDestinationSheet:) enabled:YES checked:NO destructive:NO];
+            [self addContextSeparatorTo:entries];
+            [self addContextItemTo:entries title:@"Copy" shortcut:@"Ctrl+C" action:@selector(copy:) enabled:(selCount > 0) checked:NO destructive:NO];
+            [self addContextItemTo:entries title:(selCount > 1 ? @"Copy Paths" : @"Copy Path") shortcut:@"Ctrl+Shift+C" action:@selector(copyPath:) enabled:(selCount > 0) checked:NO destructive:NO];
+            return entries;
         }
 
         [self addContextItemTo:entries title:@"Cut" shortcut:@"Ctrl+X" action:@selector(cut:) enabled:anyModifiable checked:NO destructive:NO];
@@ -5071,6 +5339,25 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             [self addContextItemTo:entries title:@"Duplicate" shortcut:@"Ctrl+Shift+D" action:@selector(duplicateSelected:) enabled:anyModifiable checked:NO destructive:NO];
         }
         [self addContextItemTo:entries title:(selCount > 1 ? @"Copy Paths" : @"Copy Path") shortcut:@"Ctrl+Shift+C" action:@selector(copyPath:) enabled:(selCount > 0) checked:NO destructive:NO];
+
+        if ([extractableArcs count] > 0) {
+            [self addContextSeparatorTo:entries];
+            NSString *extHereTitle = ([extractableArcs count] > 1)
+                ? [NSString stringWithFormat:@"Extract %lu Archives Here", (unsigned long)[extractableArcs count]]
+                : @"Extract Here";
+            [self addContextItemTo:entries title:extHereTitle shortcut:@"Ctrl+U" action:@selector(extractSelectedHere:) enabled:YES checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Extract to Folder…" shortcut:@"Ctrl+Shift+U" action:@selector(presentExtractDestinationSheet:) enabled:YES checked:NO destructive:NO];
+            if ([compressible count] > 0) {
+                [self addContextItemTo:entries title:@"Create Archive…" shortcut:@"Ctrl+Shift+M" action:@selector(presentCreateArchiveSheet:) enabled:YES checked:NO destructive:NO];
+            }
+        } else if ([compressible count] > 0) {
+            [self addContextSeparatorTo:entries];
+            NSString *compTitle = (selCount == 1)
+                ? [NSString stringWithFormat:@"Compress “%@”", [lead name]]
+                : [NSString stringWithFormat:@"Compress %lu Items", (unsigned long)selCount];
+            [self addContextItemTo:entries title:compTitle shortcut:@"Ctrl+M" action:@selector(compressSelected:) enabled:YES checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Create Archive…" shortcut:@"Ctrl+Shift+M" action:@selector(presentCreateArchiveSheet:) enabled:YES checked:NO destructive:NO];
+        }
 
         if (single) {
             [self addContextSeparatorTo:entries];
@@ -5118,12 +5405,17 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self addContextItemTo:entries title:@"Delete Permanently…" shortcut:@"Shift+Del" action:@selector(deleteSelectedPermanently:) enabled:anyModifiable checked:NO destructive:YES];
     } else {
         [self select:nil];
-        BOOL writableDir = [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
-        if (!inTrash) {
-            [self addContextItemTo:entries title:@"New Folder" shortcut:@"Ctrl+Shift+N" action:@selector(createNewFolder:) enabled:writableDir checked:NO destructive:NO];
-            [self addContextItemTo:entries title:@"Paste" shortcut:@"Ctrl+V" action:@selector(paste:) enabled:(canPaste && writableDir) checked:NO destructive:NO];
+        if (inArchive) {
+            [self addContextItemTo:entries title:@"Extract All" shortcut:@"" action:@selector(extractAllFromCurrentArchive:) enabled:YES checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Extract to Folder…" shortcut:@"" action:@selector(presentExtractDestinationSheet:) enabled:YES checked:NO destructive:NO];
         } else {
-            [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:([items count] > 0) checked:NO destructive:YES];
+            BOOL writableDir = [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
+            if (!inTrash) {
+                [self addContextItemTo:entries title:@"New Folder" shortcut:@"Ctrl+Shift+N" action:@selector(createNewFolder:) enabled:writableDir checked:NO destructive:NO];
+                [self addContextItemTo:entries title:@"Paste" shortcut:@"Ctrl+V" action:@selector(paste:) enabled:(canPaste && writableDir) checked:NO destructive:NO];
+            } else {
+                [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:([items count] > 0) checked:NO destructive:YES];
+            }
         }
         [self addContextSeparatorTo:entries];
         [self addContextItemTo:entries title:@"Refresh" shortcut:@"Ctrl+R" action:@selector(reloadFolder:) enabled:YES checked:NO destructive:NO];
@@ -5166,6 +5458,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
             if (NSPointInRect(p, [self itemRect:i])) {
                 FSNode *node = [items objectAtIndex:i];
                 if ([node isDirectory]) [self openNewTabAtPath:[node path]];
+                else if ([node isArchive]) [self openNewTabAtPath:LMArchiveVirtualRootPath([node path])];
                 return;
             }
         }
@@ -5213,11 +5506,11 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     if (hypot(p.x - dragStart.x, p.y - dragStart.y) < LMDragThreshold) return;
     dragArmed = NO;
 
-    NSString *candReal = [dragCandidatePath stringByResolvingSymlinksInPath];
+    NSString *candReal = resolveBrowsePath(dragCandidatePath);
     NSMutableArray *dragList = [NSMutableArray array];
     if ([[collection selectedKeys] containsObject:candReal] && [[collection selectedKeys] count] > 1) {
         for (FSNode *n in [self selectedNodes]) {
-            [dragList addObject:[[n path] stringByResolvingSymlinksInPath]];
+            [dragList addObject:resolveBrowsePath([n path])];
         }
     } else {
         [dragList addObject:candReal];
@@ -5267,7 +5560,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 - (BOOL)canDropPaths:(NSArray *)paths intoDirectory:(NSString *)destDir
 {
-    if (![paths count] || ![destDir length]) return NO;
+    if (![paths count] || ![destDir length] || LMArchiveIsVirtualPath(destDir)) return NO;
     NSString *realDest = [destDir stringByResolvingSymlinksInPath];
     if (!isInsideRoot(realDest)) return NO;
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -5277,6 +5570,13 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     // A single invalid source invalidates the preview for this destination.
     if (isTrashDirectory(realDest)) return NO;
     for (NSString *src in paths) {
+        NSString *arcFile = nil, *arcInner = nil;
+        if (LMArchiveParseVirtualPath(src, &arcFile, &arcInner)) {
+            if (![arcInner length] || !isInsideRoot(arcFile)) return NO;
+            LMFSNode *vn = [LMFSNode nodeWithPath:src];
+            if (!vn || ![vn isValid]) return NO;
+            continue;
+        }
         if (!plainPath(src) || [[src stringByDeletingLastPathComponent] isEqual:realDest] ||
             isDescendantOrSame(realDest,src)) return NO;
     }
@@ -5439,6 +5739,9 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 // matches the operation queued for every item.
 - (BOOL)shouldMoveDrop:(NSArray *)paths sender:(id<NSDraggingInfo>)sender
 {
+    for (NSString *source in paths) {
+        if (LMArchiveIsVirtualPath(source)) return NO;
+    }
     // Native Wayland dispatches drag updates directly to the destination
     // window. NSApp.currentEvent may still be the original pointer press.
     NSUInteger mods = [(id)sender respondsToSelector:@selector(lumenDraggingModifierFlags)]
@@ -5459,8 +5762,12 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self resolveDropAtPoint:p paths:paths];
     if (dropTargetKind == DropTargetFolder) {
         dropMove = [self shouldMoveDrop:paths sender:sender];
-        dropHint = [[NSString alloc] initWithFormat:dropMove ? @"Move to %@" : @"Copy to %@",
-                    [self favoriteName:dropTargetPath]];
+        BOOL allVirtualArchive = ([paths count] > 0);
+        for (NSString *src in paths) {
+            if (!LMArchiveIsVirtualPath(src)) { allVirtualArchive = NO; break; }
+        }
+        NSString *fmt = allVirtualArchive ? @"Extract to %@" : (dropMove ? @"Move to %@" : @"Copy to %@");
+        dropHint = [[NSString alloc] initWithFormat:fmt, [self favoriteName:dropTargetPath]];
     }
     [self setNeedsDisplay:YES];
     return (dropTargetKind != DropTargetNone) ? NSDragOperationCopy : NSDragOperationNone;
@@ -5990,7 +6297,33 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 - (void)goUp:(id)sender
 {
     if (sender != upButton) [upButton acknowledgePress];
-    NSString *cur = [[self currentPath] stringByResolvingSymlinksInPath];
+    NSString *cur = resolveBrowsePath([self currentPath]);
+    NSString *arcFile = nil, *arcInner = nil;
+    if (LMArchiveParseVirtualPath(cur, &arcFile, &arcInner)) {
+        NSString *parent = nil;
+        NSString *exited = nil;
+        if ([arcInner length]) {
+            NSString *parentInner = [arcInner stringByDeletingLastPathComponent];
+            if ([parentInner isEqualToString:@"."] || [parentInner isEqualToString:arcInner]) parentInner = @"";
+            parent = LMArchiveVirtualPath(arcFile, parentInner);
+            exited = [[LMArchiveVirtualPath(arcFile, arcInner) copy] autorelease];
+        } else {
+            parent = [arcFile stringByDeletingLastPathComponent];
+            if (![parent length] || !isInsideRoot(parent)) return;
+            exited = [[[arcFile stringByResolvingSymlinksInPath] copy] autorelease];
+        }
+        [self navigate:parent record:YES];
+        for (NSUInteger i = 0; i < [items count]; i++) {
+            FSNode *n = [items objectAtIndex:i];
+            if ([resolveBrowsePath([n path]) isEqual:exited]) {
+                [self select:n];
+                [self scrollSelectionIntoView:i];
+                [self ensureColumnVisible];
+                break;
+            }
+        }
+        return;
+    }
     NSString *root = driveRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
     if (![cur length] || [cur isEqual:root]) return;
     NSString *parent = [cur stringByDeletingLastPathComponent];
@@ -6090,6 +6423,37 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         [self performSelector:@selector(refocusPathField) withObject:nil afterDelay:0.0];
         return;
     }
+    if (LMArchiveIsVirtualPath(target)) {
+        FSNode *vn = [LMFSNode nodeWithPath:target];
+        if (!vn || ![vn isValid]) {
+            pathEditError = YES;
+            pathContainer->hasError = YES;
+            committingPathEdit = NO;
+            LMSpringImpulse(&pathErrorSpring, 140.0, LMMotionNow(), LMReducedMotion());
+            [self showStatus:@"Entry not found in archive"];
+            if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: invalid %@", raw);
+            [self layoutControls];
+            [pathContainer setNeedsDisplay:YES];
+            [self performSelector:@selector(refocusPathField) withObject:nil afterDelay:0.0];
+            return;
+        }
+        committingPathEdit = NO;
+        [self endPathEditAndFocusSelf:YES];
+        if ([vn isDirectory]) {
+            [self navigate:[vn path] record:YES];
+        } else {
+            [self navigate:[vn parentPath] record:YES];
+            for (NSUInteger i = 0; i < [items count]; i++) {
+                FSNode *n = [items objectAtIndex:i];
+                if ([[n path] isEqual:[vn path]]) {
+                    [self select:n];
+                    [self scrollSelectionIntoView:i];
+                    break;
+                }
+            }
+        }
+        return;
+    }
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
     if (![fm fileExistsAtPath:target isDirectory:&isDir]) {
@@ -6111,6 +6475,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (isDir) {
         [self navigate:target record:YES];
         if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: navigated %@", target);
+    } else if (LMArchiveIsFilename(target) && [LMArchiveIndex indexForArchiveAtPath:target error:NULL] != nil) {
+        NSString *vroot = LMArchiveVirtualRootPath(target);
+        [self navigate:vroot record:YES];
+        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesPath: navigated %@", vroot);
     } else {
         [self revealFile:target];
     }
@@ -6250,6 +6618,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 
 - (NSString *)dockPinnableFolderPath:(NSString *)candidate
 {
+    if (LMArchiveIsVirtualPath(candidate)) return nil;
     NSString *norm = lumenDockNormalizeFolder(candidate);
     if (!norm || isTrashDirectory(norm)) return nil;
     BOOL isDir = NO;
@@ -6377,7 +6746,10 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     NSText *ed = [inlineEditField currentEditor];
     if (ed) {
         NSUInteger selLen = [name length];
-        if (![node isDirectory] && ![name hasPrefix:@"."]) {
+        NSString *arcSuffix = ![node isDirectory] ? LMArchiveSuffixForFilename(name) : nil;
+        if (arcSuffix && [name length] > [arcSuffix length]) {
+            selLen = [name length] - [arcSuffix length];
+        } else if (![node isDirectory] && ![name hasPrefix:@"."]) {
             NSRange dot = [name rangeOfString:@"." options:NSBackwardsSearch];
             if (dot.location != NSNotFound && dot.location > 0) selLen = dot.location;
         }
@@ -6569,7 +6941,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (![sel count]) return;
     NSMutableArray *staged = [NSMutableArray array];
     for (FSNode *n in sel) {
-        NSString *real = [[n path] stringByResolvingSymlinksInPath];
+        NSString *real = resolveBrowsePath([n path]);
         if (isCut && ([n isLink] || isProtectedItemPath(real) || driveRoot(real))) continue;
         [staged addObject:real];
     }
@@ -6694,6 +7066,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         if ([batch count]) {
             FilesOperation op = ((FilesTransfer *)[batch firstObject])->originalOperation;
             NSString *verb = op == FilesCopy ? @"Copy" : op == FilesMove ? @"Move"
+                : op == FilesCompress ? @"Compress" : op == FilesExtract ? @"Extract"
                 : op == FilesTrash ? @"Trash" : @"Restore";
             for (FilesTransfer *tItem in batch)
                 if (tItem->originalOperation != op) { verb = @"Transfer"; break; }
@@ -6716,7 +7089,37 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         if (![n isLink] && !isProtectedItemPath([n path])) { anyModifiable = YES; break; }
     }
     BOOL inTrash = isTrashDirectory([self currentPath]);
-    BOOL writableDir = [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
+    BOOL inArchive = [self isBrowsingArchive];
+    BOOL writableDir = !inArchive && [[NSFileManager defaultManager] isWritableFileAtPath:[self currentPath]];
+
+    if (sel_isEqual(action, @selector(compressSelected:))) {
+        NSArray *comp = [self compressibleSelectedPaths];
+        if ([comp count] == 1) {
+            [item setTitle:[NSString stringWithFormat:@"Compress “%@”", [[[comp firstObject] lastPathComponent] description]]];
+        } else if ([comp count] > 1) {
+            [item setTitle:[NSString stringWithFormat:@"Compress %lu Items", (unsigned long)[comp count]]];
+        } else {
+            [item setTitle:@"Compress"];
+        }
+        return [comp count] > 0 && ![FilesActivity shared]->registration;
+    }
+    if (sel_isEqual(action, @selector(presentCreateArchiveSheet:))) {
+        return [[self compressibleSelectedPaths] count] > 0 && ![FilesActivity shared]->registration;
+    }
+    if (sel_isEqual(action, @selector(extractSelectedHere:))) {
+        if (inArchive) {
+            NSArray *vn = [self extractableSelectedVirtualNodes];
+            [item setTitle:([vn count] > 0) ? @"Extract Selected" : @"Extract All"];
+            return ![FilesActivity shared]->registration;
+        }
+        NSArray *arcs = [self extractableSelectedArchiveFiles];
+        [item setTitle:([arcs count] > 1) ? [NSString stringWithFormat:@"Extract %lu Archives Here", (unsigned long)[arcs count]] : @"Extract Here"];
+        return [arcs count] > 0 && ![FilesActivity shared]->registration;
+    }
+    if (sel_isEqual(action, @selector(presentExtractDestinationSheet:))) {
+        if (inArchive) return ![FilesActivity shared]->registration;
+        return [[self extractableSelectedArchiveFiles] count] > 0 && ![FilesActivity shared]->registration;
+    }
 
     if (sel_isEqual(action, @selector(retryNavigation:))) return failedPath != nil;
     if (sel_isEqual(action,@selector(raiseCurrentFavorite:)) || sel_isEqual(action,@selector(lowerCurrentFavorite:))) {
@@ -6726,7 +7129,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (sel_isEqual(action, @selector(goBack:))) return tab && tab->historyIndex > 0;
     if (sel_isEqual(action, @selector(goForward:))) return tab && tab->historyIndex + 1 < (NSInteger)[tab->history count];
     if (sel_isEqual(action, @selector(goUp:))) {
-        return ![[[self currentPath] stringByResolvingSymlinksInPath] isEqual:(driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())];
+        return ![resolveBrowsePath([self currentPath]) isEqual:(driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())];
     }
     if (sel_isEqual(action, @selector(ejectCurrentVolume:))) {
         NSString *volume = volumeName([self currentPath]);
@@ -6734,7 +7137,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         return volume && ![ejecting objectForKey:volume];
     }
     if (sel_isEqual(action, @selector(sendSelectedToNearbyDevice:))) {
-        return hasSel && !inTrash && continuityBaseDir() != nil;
+        return hasSel && !inTrash && !inArchive && continuityBaseDir() != nil;
     }
     if (sel_isEqual(action, @selector(openSelected:))) return singleSel;
     if (sel_isEqual(action, @selector(toggleQuickLook:))) return YES;
@@ -6844,6 +7247,11 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
             [menu addItemWithTitle:@"Quick Look" action:@selector(toggleQuickLook:) keyEquivalent:@"y"];
             [menu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"t"];
             [menu addItemWithTitle:@"Close Tab" action:@selector(closeTab:) keyEquivalent:@"w"];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItemWithTitle:@"Compress" action:@selector(compressSelected:) keyEquivalent:@"m"];
+            [menu addItemWithTitle:@"Create Archive…" action:@selector(presentCreateArchiveSheet:) keyEquivalent:@"M"];
+            [menu addItemWithTitle:@"Extract Here" action:@selector(extractSelectedHere:) keyEquivalent:@"u"];
+            [menu addItemWithTitle:@"Extract to Folder…" action:@selector(presentExtractDestinationSheet:) keyEquivalent:@"U"];
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Move to Trash" action:@selector(trashSelected:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Restore from Trash" action:@selector(restoreSelectedFromTrash:) keyEquivalent:@""];
@@ -7031,6 +7439,16 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         }
         if ([lower isEqual:@"["]) { [backButton acknowledgePress]; [self step:-1]; return YES; }
         if ([lower isEqual:@"]"]) { [forwardButton acknowledgePress]; [self step:1]; return YES; }
+        if ([lower isEqual:@"m"] && !(mods & NSAlternateKeyMask)) {
+            if (shifted) [self presentCreateArchiveSheet:self];
+            else [self compressSelected:self];
+            return YES;
+        }
+        if ([lower isEqual:@"u"] && !(mods & NSAlternateKeyMask)) {
+            if (shifted) [self presentExtractDestinationSheet:self];
+            else [self extractSelectedHere:self];
+            return YES;
+        }
         if ([lower isEqual:@"y"]) { [self toggleQuickLook:self]; return YES; }
         if ([self moveFocusForKey:[chars characterAtIndex:0] modifiers:mods]) return YES;
         if ([chars characterAtIndex:0] == NSTabCharacter) {
@@ -7048,7 +7466,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (!tab) return;
     CGFloat top = [self contentTop];
     if (tab->viewMode == ViewColumns) {
-        NSString *path = [[self currentPath] stringByResolvingSymlinksInPath];
+        NSString *path = resolveBrowsePath([self currentPath]);
         CGFloat offset = [self columnOffsetForPath:path];
         CGFloat row = index * 34;
         CGFloat visible = MAX(0, [self columnBodyHeight] - 32);
@@ -7083,7 +7501,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (c == NSPageUpFunctionKey || c == NSPageDownFunctionKey) {
         CGFloat dir = (c == NSPageDownFunctionKey) ? 1.0 : -1.0;
         if (vm == ViewColumns) {
-            NSString *path = [[self currentPath] stringByResolvingSymlinksInPath];
+            NSString *path = resolveBrowsePath([self currentPath]);
             CGFloat limit = [self columnScrollLimitForNodes:items];
             CGFloat page = MAX(34.0, MAX(0, [self columnBodyHeight] - 29) * 0.9);
             CGFloat next = MAX(0, MIN(limit, [self columnOffsetForPath:path] + dir * page));
@@ -7153,6 +7571,12 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
                 NSString *target = [[[selection path] copy] autorelease];
                 [self navigate:target record:YES];
                 if ([items count]) [self select:[items objectAtIndex:0]];
+            } else if (selection && [selection isArchive]) {
+                NSString *target = LMArchiveVirtualRootPath([selection path]);
+                if (target) {
+                    [self navigate:target record:YES];
+                    if ([items count]) [self select:[items objectAtIndex:0]];
+                }
             } else if (!selection && [items count]) {
                 [self select:[items objectAtIndex:0]];
             }

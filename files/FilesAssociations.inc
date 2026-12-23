@@ -50,7 +50,7 @@ static BOOL filesShouldExcludeAppInfo(GAppInfo *app, NSSet *installedIDs)
 
 static NSString *filesContentTypeForNode(FSNode *node)
 {
-    if (!filesAssociationsEnabled() || !node || [node isDirectory] || [node isLink]) return nil;
+    if (!filesAssociationsEnabled() || !node || [node isDirectory] || [node isLink] || [node isVirtualArchiveEntry]) return nil;
     NSString *path = [node path];
     if (![path length] || !isStrictlyInsideRoot(path)) return nil;
     NSString *ext = [[path pathExtension] lowercaseString];

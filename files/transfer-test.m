@@ -61,13 +61,84 @@ int main(void)
     assert([move execute] && move->committed);
     unsetenv("STOP_AFTER_COPY");
     g_cancellable_reset(move->cancel);
+    usleep(15000);
     assert([changed writeToFile:dest atomically:NO]);
     assert([move execute] && [[fm contentsAtPath:path] isEqual:data] && [[fm contentsAtPath:dest] isEqual:changed]);
     move = [FilesTransfer from:path to:[folder stringByAppendingPathComponent:@"target"] operation:FilesMove];
+    usleep(15000);
     assert([changed writeToFile:path atomically:NO]);
     assert([move execute] && ![fm fileExistsAtPath:move->target] && [[fm contentsAtPath:path] isEqual:changed]);
+
+    // Archive creation, virtual LMFSNode browsing, smart extraction, Keep Both collision & Undo inverse
+    NSString *studyDir = [folder stringByAppendingPathComponent:@"Fieldwork"];
+    assert([fm createDirectoryAtPath:[studyDir stringByAppendingPathComponent:@"Data"]
+         withIntermediateDirectories:YES attributes:nil error:NULL]);
+    assert([@"# North Shore\nLine two\n" writeToFile:[studyDir stringByAppendingPathComponent:@"Brief.md"]
+                                          atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"a,b\n1,2\n" writeToFile:[studyDir stringByAppendingPathComponent:@"Data/Counts.csv"]
+                           atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    NSString *tarGz = [folder stringByAppendingPathComponent:@"Fieldwork.tar.gz"];
+    FilesTransfer *comp = [FilesTransfer compressSources:[NSArray arrayWithObject:studyDir]
+                                               toArchive:tarGz
+                                                  format:LMArchiveFormatTarGz];
+    assert(![comp execute]);
+    comp->complete = YES;
+    comp->committed = [fileStamp(comp->target, NO) copy];
+    FilesTransfer *compUndo = [comp inverse];
+    assert(compUndo && compUndo->operation == FilesTrash && compUndo->originalOperation == FilesCompress);
+
+    LMFSNode *arcNode = [LMFSNode nodeWithPath:tarGz];
+    assert([arcNode isValid] && [arcNode isArchive] && ![arcNode isDirectory]);
+    assert([kind(arcNode) isEqualToString:@"Gzip TAR archive"]);
+    assert([uniqueDestinationPath(folder, @"Fieldwork.tar.gz")
+            isEqualToString:[folder stringByAppendingPathComponent:@"Fieldwork copy.tar.gz"]]);
+
+    NSString *vRootPath = LMArchiveVirtualRootPath(tarGz);
+    LMFSNode *vRoot = [LMFSNode nodeWithPath:vRootPath];
+    assert([vRoot isValid] && [vRoot isDirectory] && [vRoot isVirtualArchiveEntry] && ![vRoot isWritable]);
+    assert([[vRoot subNodes] count] == 1);
+    NSString *vBriefPath = LMArchiveVirtualPath(tarGz, @"Fieldwork/Brief.md");
+    LMFSNode *vBrief = [LMFSNode nodeWithPath:vBriefPath];
+    assert([vBrief isValid] && ![vBrief isDirectory] && [vBrief isVirtualArchiveEntry]);
+    assert([formatPermissions(vBrief) isEqualToString:@"Read Only (Archive)"]);
+    NSUInteger lineCount = 0;
+    NSString *snippet = extractTextPreview(vBrief, &lineCount);
+    assert([snippet isEqualToString:@"# North Shore\nLine two\n"] && lineCount == 2);
+    assert([droppedPath(vBriefPath) isEqualToString:vBriefPath]);
+    assert([droppedPath([LMArchiveVirtualPath(tarGz, @"Fieldwork/Data") stringByAppendingString:@"/"])
+            isEqualToString:LMArchiveVirtualPath(tarGz, @"Fieldwork/Data")]);
+
+    // Extract into folder where Fieldwork already exists -> collision without overwrite, then Keep Both
+    FilesTransfer *ext = [FilesTransfer extractArchive:tarGz entry:nil to:folder explicitTarget:NO];
+    assert([ext execute] && ext->collision && ext->explicitTargetPath);
+    assert([ext->target isEqualToString:studyDir]);
+    NSString *altStudy = uniqueDestinationPath(folder, @"Fieldwork");
+    [ext->target release];
+    ext->target = [altStudy copy];
+    assert(![ext execute] && [fm fileExistsAtPath:[altStudy stringByAppendingPathComponent:@"Data/Counts.csv"]]);
+    ext->complete = YES;
+    ext->committed = [fileStamp(ext->target, NO) copy];
+    FilesTransfer *extUndo = [ext inverse];
+    assert(extUndo && extUndo->operation == FilesTrash && extUndo->originalOperation == FilesExtract);
+
+    // Selective subtree extraction across main-thread -> worker-thread pool drain
+    FilesTransfer *subExt = nil;
+    {
+        NSAutoreleasePool *stagePool = [NSAutoreleasePool new];
+        NSString *pickedCsv = [other stringByAppendingPathComponent:@"Counts.csv"];
+        subExt = [[FilesTransfer extractArchive:tarGz
+                                          entry:@"Fieldwork/Data/Counts.csv"
+                                             to:pickedCsv
+                                 explicitTarget:YES] retain];
+        [stagePool drain];
+    }
+    NSAutoreleasePool *workerPool = [NSAutoreleasePool new];
+    assert(![subExt execute] && [fm fileExistsAtPath:[other stringByAppendingPathComponent:@"Counts.csv"]]);
+    [workerPool drain];
+    [subExt release];
+
     assert([fm removeItemAtPath:folder error:NULL] && [fm removeItemAtPath:other error:NULL]);
-    puts("Cross-device move, interrupted removal, retry, collision and changed files passed");
+    puts("Cross-device move, interrupted removal, retry, collision, archive virtual nodes and extraction passed");
     [pool drain];
     return 0;
 }

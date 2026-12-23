@@ -336,11 +336,11 @@ The Lumen theme styles GNUstep controls, and [LumenKit](kit/LumenKit.h) supplies
 | --- | --- | --- |
 | `./lumen contacts` | Standalone `LumenContacts` three-column address book with vCard support | `./lumen contacts-test` |
 | `./lumen calendar` | Standalone `LumenCalendar` with RFC 5545 `.ics` stores, month/week/day/agenda views and reminders | `./lumen calendar-test` |
-| `./lumen files` | Standalone `LumenFiles` file browser with tabs, Miller columns, Quick Look and an inspector | `./lumen files-test` |
+| `./lumen files` | Standalone `LumenFiles` file browser with tabs, Miller columns, Quick Look, archive browsing/creation/extraction and an inspector | `./lumen files-test` |
 
 - **Contacts** starts with twelve fictional contacts. Select a group, type a name, or use Edit and New contact. Changes last until the container exits.
 - **Calendar** starts in the current month. Choose a date to see its agenda, toggle calendars in the sidebar, use + to add an appointment, or select an event and press Return to edit it. Live data stays in `build/calendar/profile`. Tests use an independent profile and a fixed date.
-- **Files** browses a private Studio folder, switches between list, grid and columns, and searches the current folder or subfolders. Double-click or press Space to preview a file. The demo has no access to your host home directory.
+- **Files** browses a private Studio folder, switches between list, grid and columns, searches the current folder or subfolders, and creates, browses in place and extracts archives (`.zip`, `.tar.gz`, `.tar.xz`, `.tar.zst`, `.7z`). Double-click an archive to browse it like a folder, or select a file and press Space to preview it. The demo has no access to your host home directory.
 
 Run `./lumen suite-test` for all three tests in parallel on separate virtual displays. Each writes a screenshot named `main.png` in its own directory under `build/`. The demo profiles and files are for experimentation. Keep personal data outside them. Cleaning the build directory removes any profiles stored there.
 

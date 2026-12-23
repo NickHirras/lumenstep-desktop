@@ -66,6 +66,7 @@
 {
     if ([[collection selectedKeys] count] > 1) return nil;
     NSString *candidate = (selection && [selection isDirectory]) ? [selection path] : [self currentPath];
+    if (LMArchiveIsVirtualPath(candidate)) return nil;
     NSString *real = [candidate stringByResolvingSymlinksInPath];
     return isInsideRoot(real) && !isTrashDirectory(real) ? real : nil;
 }
@@ -76,6 +77,7 @@
 {
     NSMutableArray *folders = [NSMutableArray array];
     for (NSString *path in paths) {
+        if (LMArchiveIsVirtualPath(path)) return nil;
         NSString *real = [path stringByResolvingSymlinksInPath];
         BOOL dir = NO;
         if (!isInsideRoot(real) || isTrashDirectory(real) ||

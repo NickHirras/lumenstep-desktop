@@ -31,6 +31,12 @@ static BOOL plainPath(NSString *path)
 static NSString *droppedPath(NSString *path)
 {
     if (![path isKindOfClass:[NSString class]] || ![path isAbsolutePath]) return nil;
+    NSString *arcFile = nil, *arcInner = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, &arcInner)) {
+        if (![arcInner length]) return nil;
+        LMFSNode *vn = [LMFSNode nodeWithPath:LMArchiveVirtualPath(arcFile, arcInner)];
+        return (vn && [vn isValid]) ? [vn path] : nil;
+    }
     if ([path length] > 1 && [path hasSuffix:@"/"]) {
         path = [path substringToIndex:[path length]-1];
         struct stat st;
@@ -84,20 +90,76 @@ static NSString *describeFile(NSString *path)
         [date stringFromDate:[a fileModificationDate]] ?: @"Unknown modification time"];
 }
 
-typedef enum { FilesCopy, FilesMove, FilesTrash, FilesRestore, FilesDelete } FilesOperation;
+typedef enum {
+    FilesCopy,
+    FilesMove,
+    FilesTrash,
+    FilesRestore,
+    FilesDelete,
+    FilesCompress,
+    FilesExtract
+} FilesOperation;
+
+@interface NSObject (FilesActivityNotify)
++ (id)shared;
+- (void)update;
+@end
 
 @interface FilesTransfer : NSObject {
 @public
     FilesOperation operation, originalOperation;
     NSString *source, *target, *revision, *destinationID, *committed, *reason;
     BOOL skipped, complete, collision, cloud, protectedSource, uncertain;
+    NSArray *archiveSources;
+    NSDictionary *archiveSourceStamps;
+    LMArchiveFormat archiveFormat;
+    NSString *archiveEntryPath;
+    BOOL explicitTargetPath;
+    BOOL navigateToExtractedOnSuccess;
+    volatile int archiveCancelFlag;
+    volatile unsigned long long subCompleted;
+    volatile unsigned long long subTotal;
+    NSTimeInterval lastProgressNotify;
     GCancellable *cancel;
 }
 + (instancetype)from:(NSString *)path to:(NSString *)destination operation:(FilesOperation)kind;
++ (instancetype)compressSources:(NSArray *)paths toArchive:(NSString *)destination format:(LMArchiveFormat)fmt;
++ (instancetype)extractArchive:(NSString *)archiveFile
+                         entry:(NSString *)innerPath
+                            to:(NSString *)destination
+                explicitTarget:(BOOL)isExplicit;
+- (NSString *)displayLabel;
+- (NSString *)incomingDescription;
 - (NSString *)execute;
 - (FilesTransfer *)inverse;
 - (BOOL)canRetry;
 @end
+
+static void lmFilesTransferArchiveProgress(unsigned long long completedEntries,
+                                           unsigned long long totalEntries,
+                                           unsigned long long completedBytes,
+                                           unsigned long long totalBytes,
+                                           void *ctx)
+{
+    FilesTransfer *item = (FilesTransfer *)ctx;
+    if (!item) return;
+    if (g_cancellable_is_cancelled(item->cancel)) {
+        item->archiveCancelFlag = 1;
+        return;
+    }
+    if (totalBytes > 0) {
+        item->subCompleted = completedBytes;
+        item->subTotal = totalBytes;
+    } else if (totalEntries > 0) {
+        item->subCompleted = completedEntries;
+        item->subTotal = totalEntries;
+    }
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - item->lastProgressNotify >= 0.06) {
+        item->lastProgressNotify = now;
+        [item performSelectorOnMainThread:@selector(notifyArchiveProgress) withObject:nil waitUntilDone:NO];
+    }
+}
 
 @implementation FilesTransfer
 + (instancetype)from:(NSString *)path to:(NSString *)destination operation:(FilesOperation)kind
@@ -108,15 +170,101 @@ typedef enum { FilesCopy, FilesMove, FilesTrash, FilesRestore, FilesDelete } Fil
     item->target = [destination copy];
     item->revision = [fileStamp(path,NO) copy];
     item->destinationID = [fileStamp([destination stringByDeletingLastPathComponent],YES) copy];
-    item->protectedSource = kind != FilesCopy && kind != FilesRestore && isProtectedItemPath(path);
+    item->protectedSource = kind != FilesCopy && kind != FilesRestore &&
+                            kind != FilesCompress && kind != FilesExtract &&
+                            isProtectedItemPath(path);
     item->cloud = driveRoot(path) || (destination && driveRoot(destination));
     item->cancel = g_cancellable_new();
     return item;
 }
++ (instancetype)compressSources:(NSArray *)paths toArchive:(NSString *)destination format:(LMArchiveFormat)fmt
+{
+    FilesTransfer *item = [[[self alloc] init] autorelease];
+    item->operation = item->originalOperation = FilesCompress;
+    item->archiveSources = [paths copy];
+    item->archiveFormat = fmt;
+    item->source = [[paths firstObject] copy];
+    item->target = [destination copy];
+    NSMutableDictionary *stamps = [NSMutableDictionary dictionaryWithCapacity:[paths count]];
+    BOOL anyCloud = (destination && driveRoot(destination) != nil);
+    for (NSString *p in paths) {
+        NSString *st = fileStamp(p, NO);
+        if (st) [stamps setObject:st forKey:p];
+        if (driveRoot(p)) anyCloud = YES;
+    }
+    item->archiveSourceStamps = [stamps copy];
+    item->revision = [[stamps objectForKey:item->source] copy];
+    item->destinationID = [fileStamp([destination stringByDeletingLastPathComponent], YES) copy];
+    item->protectedSource = NO;
+    item->cloud = anyCloud;
+    item->cancel = g_cancellable_new();
+    return item;
+}
++ (instancetype)extractArchive:(NSString *)archiveFile
+                         entry:(NSString *)innerPath
+                            to:(NSString *)destination
+                explicitTarget:(BOOL)isExplicit
+{
+    FilesTransfer *item = [[[self alloc] init] autorelease];
+    item->operation = item->originalOperation = FilesExtract;
+    item->source = [archiveFile copy];
+    item->archiveEntryPath = [innerPath length] ? [innerPath copy] : nil;
+    item->explicitTargetPath = isExplicit;
+    if (isExplicit || [innerPath length]) {
+        item->target = [destination copy];
+    } else {
+        NSString *stem = LMArchiveStemForFilename([archiveFile lastPathComponent]);
+        item->target = [[destination stringByAppendingPathComponent:stem] copy];
+    }
+    item->revision = [fileStamp(archiveFile, NO) copy];
+    item->destinationID = [fileStamp([item->target stringByDeletingLastPathComponent], YES) copy];
+    item->protectedSource = NO;
+    item->cloud = driveRoot(archiveFile) || (item->target && driveRoot(item->target));
+    item->cancel = g_cancellable_new();
+    return item;
+}
+- (void)notifyArchiveProgress
+{
+    Class actCls = NSClassFromString(@"FilesActivity");
+    if (actCls && [actCls respondsToSelector:@selector(shared)]) {
+        [[actCls shared] update];
+    }
+}
+- (NSString *)displayLabel
+{
+    if (operation == FilesCompress && [archiveSources count] > 1) {
+        return [NSString stringWithFormat:@"%lu items → %@",
+            (unsigned long)[archiveSources count], [target lastPathComponent]];
+    }
+    if (operation == FilesExtract && [archiveEntryPath length]) {
+        return [NSString stringWithFormat:@"%@ (from %@)",
+            [archiveEntryPath lastPathComponent], [source lastPathComponent]];
+    }
+    return [source lastPathComponent];
+}
+- (NSString *)incomingDescription
+{
+    if (operation == FilesExtract && [archiveEntryPath length]) {
+        LMFSNode *vn = [LMFSNode nodeWithPath:LMArchiveVirtualPath(source, archiveEntryPath)];
+        if (vn && [vn isValid]) {
+            return [NSString stringWithFormat:@"%@  (inside %@)\n%@ · %@",
+                archiveEntryPath, [source lastPathComponent],
+                [vn isDirectory] ? @"Folder" : @"File",
+                [vn isDirectory] ? @"Archive folder" : [vn sizeDescription]];
+        }
+    }
+    if (operation == FilesCompress && [archiveSources count] > 1) {
+        return [NSString stringWithFormat:@"%lu selected items\n%@",
+            (unsigned long)[archiveSources count], LMArchiveKindDescription(archiveFormat)];
+    }
+    return describeFile(source);
+}
 - (void)dealloc
 {
     [source release]; [target release]; [revision release]; [destinationID release];
-    [committed release]; [reason release]; g_object_unref(cancel);
+    [committed release]; [reason release];
+    [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release];
+    g_object_unref(cancel);
     [super dealloc];
 }
 - (BOOL)canRetry
@@ -126,7 +274,8 @@ typedef enum { FilesCopy, FilesMove, FilesTrash, FilesRestore, FilesDelete } Fil
 - (FilesTransfer *)inverse
 {
     if (!complete || !committed || operation == FilesDelete || cloud) return nil;
-    BOOL trash = operation == FilesCopy || operation == FilesRestore;
+    BOOL trash = (operation == FilesCopy || operation == FilesRestore ||
+                  operation == FilesCompress || operation == FilesExtract);
     FilesTransfer *back = [FilesTransfer from:target to:trash ? nil : source
         operation:trash ? FilesTrash : operation == FilesTrash ? FilesRestore : FilesMove];
     back->originalOperation = originalOperation;
@@ -167,6 +316,7 @@ typedef enum { FilesCopy, FilesMove, FilesTrash, FilesRestore, FilesDelete } Fil
     if (!synced) return @"Copied. Original remains. Could not sync the destination.";
     if (![committed isEqual:fileStamp(target,NO)] || ![revision isEqual:fileStamp(source,NO)] ||
         !plainPath(source) || !plainPath(target) || g_cancellable_is_cancelled(cancel) ||
+        ![[NSFileManager defaultManager] contentsEqualAtPath:source andPath:target] ||
         unlink([source fileSystemRepresentation]))
         return @"Copied. Original remains. Retry checks both files before removing the original.";
     return nil;
@@ -214,10 +364,97 @@ typedef enum { FilesCopy, FilesMove, FilesTrash, FilesRestore, FilesDelete } Fil
     committed = [fileStamp(target,NO) copy];
     return [self removeOriginal];
 }
+- (NSString *)executeArchiveCompress
+{
+    NSString *parent = [target stringByDeletingLastPathComponent];
+    if (!plainPath(parent) || !isInsideRoot(parent) || ![destinationID isEqual:fileStamp(parent, YES)] ||
+        isTrashDirectory(parent)) {
+        return @"Destination missing, changed or unsafe.";
+    }
+    if (![archiveSources count] || [archiveSourceStamps count] != [archiveSources count]) {
+        return @"Source changed or unavailable. Select it again.";
+    }
+    for (NSString *src in archiveSources) {
+        NSString *wantStamp = [archiveSourceStamps objectForKey:src];
+        if (!wantStamp || ![wantStamp isEqual:fileStamp(src, NO)] || !plainPath(src) || !isInsideRoot(src)) {
+            return @"Source changed or unavailable. Select it again.";
+        }
+    }
+    if (fileStamp(target, YES)) {
+        collision = YES;
+        return @"Name already in use";
+    }
+    archiveCancelFlag = g_cancellable_is_cancelled(cancel) ? 1 : 0;
+    subCompleted = 0ULL;
+    subTotal = 0ULL;
+    BOOL collided = NO;
+    NSString *err = LMArchiveCreate(archiveSources, target, archiveFormat,
+                                    &archiveCancelFlag, lmFilesTransferArchiveProgress, self, &collided);
+    if (collided) {
+        collision = YES;
+        return @"Name already in use";
+    }
+    return err;
+}
+
+- (NSString *)executeArchiveExtract
+{
+    if (![revision isEqual:fileStamp(source, NO)] || !plainPath(source)) {
+        return @"Archive changed or unavailable. Select it again.";
+    }
+    NSString *parent = [target stringByDeletingLastPathComponent];
+    if (!plainPath(parent) || !isInsideRoot(parent) || ![destinationID isEqual:fileStamp(parent, YES)] ||
+        isTrashDirectory(parent)) {
+        return @"Destination missing, changed or unsafe.";
+    }
+    archiveCancelFlag = g_cancellable_is_cancelled(cancel) ? 1 : 0;
+    subCompleted = 0ULL;
+    subTotal = 0ULL;
+
+    LMArchiveExtractResult res;
+    if ([archiveEntryPath length]) {
+        if (fileStamp(target, YES)) {
+            collision = YES;
+            return @"Name already in use";
+        }
+        res = LMArchiveExtractSubtree(source, archiveEntryPath, target,
+                                      &archiveCancelFlag, lmFilesTransferArchiveProgress, self);
+    } else {
+        if (explicitTargetPath && fileStamp(target, YES)) {
+            collision = YES;
+            return @"Name already in use";
+        }
+        res = LMArchiveExtractAll(source, parent, explicitTargetPath ? target : nil,
+                                  &archiveCancelFlag, lmFilesTransferArchiveProgress, self);
+    }
+    if (res.ok && [res.publishedPath length]) {
+        NSString *nextTarget = [res.publishedPath copy];
+        [target release];
+        target = nextTarget;
+        return nil;
+    }
+    if (res.collision) {
+        collision = YES;
+        explicitTargetPath = YES;
+        if ([res.collidingPath length]) {
+            NSString *nextTarget = [res.collidingPath copy];
+            [target release];
+            target = nextTarget;
+        }
+        return @"Name already in use";
+    }
+    if (res.canceled || g_cancellable_is_cancelled(cancel)) {
+        return @"Canceled";
+    }
+    return res.errorMessage ?: @"Could not extract archive.";
+}
+
 - (NSString *)execute
 {
     collision = NO;
     if (g_cancellable_is_cancelled(cancel)) return @"Canceled";
+    if (operation == FilesCompress) return [self executeArchiveCompress];
+    if (operation == FilesExtract) return [self executeArchiveExtract];
     if (committed) return [self removeOriginal];
     if (![revision isEqual:fileStamp(source,NO)] || !plainPath(source))
         return @"Source changed or unavailable. Select it again.";

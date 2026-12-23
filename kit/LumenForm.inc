@@ -830,3 +830,460 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)cancel:(id)sender { [self finish:NO closing:NO]; }
 - (void)confirm:(id)sender { [self finish:YES closing:NO]; }
 @end
+
+@interface LMFormSheetRow : NSObject {
+@public
+    NSString *key;
+    NSTextField *labelView;
+    NSControl *control;
+    LMFormInput *textInput;
+    NSTextField *helpView;
+    NSString *helpText;
+}
+@end
+
+@implementation LMFormSheetRow
+- (void)dealloc {
+    [key release];
+    [labelView release];
+    [control release];
+    [textInput release];
+    [helpView release];
+    [helpText release];
+    [super dealloc];
+}
+@end
+
+@implementation LMFormSheet
+
++ (instancetype)presentFormIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
+    explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector {
+    NSString *actionVerb = [verb length] ? verb : NSLocalizedString(@"Apply", nil);
+    LMFormSheet *sheet = [super presentIn:owner header:inset title:title
+                              explanation:message ?: @"" confirm:actionVerb
+                                   target:receiver action:selector];
+    if (!sheet) return nil;
+    sheet->entries = [[NSMutableArray alloc] init];
+    sheet->constructive = YES;
+    [sheet->confirmButton setAction:@selector(submitSheet:)];
+    [sheet->confirmButton setTitle:actionVerb];
+    [sheet->cancelButton setKeyEquivalent:@""];
+    [owner setDefaultButtonCell:[sheet->confirmButton cell]];
+    [sheet->confirmButton setKeyEquivalent:@"\r"];
+    [sheet refreshColors:nil];
+    [sheet resizeSubviewsWithOldSize:NSZeroSize];
+    return sheet;
+}
+
+- (void)dealloc {
+    for (LMFormSheetRow *row in entries) {
+        if (row->textInput) [row->textInput setDelegate:nil];
+    }
+    [entries release];
+    [super dealloc];
+}
+
+- (void)setValidator:(id<LMFormSheetValidator>)delegate { validator = delegate; }
+- (id<LMFormSheetValidator>)validator { return validator; }
+
+- (void)refreshColors:(NSNotification *)note {
+    LMPalette p = LMPaletteCurrent();
+    BOOL dark = p.dark;
+    NSColor *ink = LMRawColor(p.ink);
+    NSColor *secondary = LMRawColor(dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary);
+    NSColor *danger = LMRawColor(dark ? LMPaletteDarkDanger : LMPaletteLightDanger);
+    [heading setTextColor:ink];
+    [explanation setTextColor:secondary];
+    if (confirmButton) {
+        // Leave confirmButton with its plain title so Lumen.theme styles the
+        // window's defaultButtonCell with accentFill and white onAccent ink.
+        [confirmButton setTitle:[confirmButton title]];
+        [confirmButton setNeedsDisplay:YES];
+    }
+    for (LMFormSheetRow *row in entries) {
+        [row->labelView setTextColor:ink];
+        if (row->textInput) {
+            [row->textInput setTextColor:ink];
+            [row->textInput setBackgroundColor:LMRawColor(p.controlBg)];
+            LMSyncTextFieldEditor(row->textInput);
+            [row->textInput setNeedsDisplay:YES];
+            [row->textInput->hint setTextColor:(row->textInput->invalid ? danger : secondary)];
+        } else {
+            if (row->helpView) [row->helpView setTextColor:secondary];
+            [row->control setNeedsDisplay:YES];
+        }
+    }
+    [self setNeedsDisplay:YES];
+    [panel setNeedsDisplay:YES];
+    [cancelButton setNeedsDisplay:YES];
+    (void)note;
+}
+
+- (CGFloat)measureBody:(CGFloat)width {
+    CGFloat y = LMPlaceLabel(heading, 0, 0, width, LMTypeHeadingHeight * textScale, nil);
+    if ([[explanation stringValue] length]) {
+        y = LMPlaceLabel(explanation, 0, y + LMSpace2, width, LMTypeBodyHeight * textScale, nil);
+    }
+    if (![entries count]) return y;
+    y += LMSpace4;
+    CGFloat minTarget = touch ? LMSizeTouchTarget : LMSizeControl;
+    CGFloat controlH = MAX(minTarget, ceil(LMTypeLabelHeight * textScale) + LMSpace3);
+    for (NSUInteger i = 0; i < [entries count]; i++) {
+        LMFormSheetRow *row = [entries objectAtIndex:i];
+        y = LMPlaceLabel(row->labelView, 0, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+        [row->control setFrame:NSMakeRect(0, y, width, controlH)];
+        y += controlH;
+        if (row->textInput) {
+            y += LMSpace1;
+            NSString *alt = row->textInput->invalid ? row->textInput->help : row->textInput->remedy;
+            y = LMPlaceLabel(row->textInput->hint, 0, y, width, LMTypeCaptionHeight * textScale, alt);
+        } else if (row->helpView && [row->helpText length]) {
+            y += LMSpace1;
+            y = LMPlaceLabel(row->helpView, 0, y, width, LMTypeCaptionHeight * textScale, nil);
+        }
+        if (i + 1 < [entries count]) y += LMSpace4;
+    }
+    return y;
+}
+
+- (CGFloat)arrangeActionsAt:(NSPoint)origin width:(CGFloat)width {
+    if (!confirmButton) return [super arrangeActionsAt:origin width:width];
+    CGFloat minimum = touch ? LMSizeTouchTarget : LMSizeTarget;
+    CGFloat cancelWidth = MAX(minimum, ceil([[cancelButton cell] cellSize].width) + 2 * LMSpace3);
+    CGFloat verbWidth = MAX(minimum, ceil([[confirmButton cell] cellSize].width) + 2 * LMSpace3);
+    BOOL stacked = (cancelWidth + verbWidth + LMSpace2 > width);
+    CGFloat control = MAX(minimum, ceil(LMTypeActionHeight * textScale) + LMSpace3);
+    if (stacked) {
+        cancelWidth = verbWidth = width;
+        for (NSButton *b in [NSArray arrayWithObjects:cancelButton, confirmButton, nil]) {
+            CGFloat label = LMTextHeight([b title], [b font], MAX(1, width - 2 * LMSpace3));
+            control = MAX(control, label + LMSpace3);
+        }
+        [cancelButton setFrame:NSMakeRect(origin.x, origin.y, width, control)];
+        [confirmButton setFrame:NSMakeRect(origin.x, origin.y + control + LMSpace2, width, control)];
+        return control * 2 + LMSpace2;
+    }
+    CGFloat right = origin.x + width;
+    if (rtl) {
+        [confirmButton setFrame:NSMakeRect(origin.x, origin.y, verbWidth, control)];
+        [cancelButton setFrame:NSMakeRect(origin.x + verbWidth + LMSpace2, origin.y, cancelWidth, control)];
+    } else {
+        [confirmButton setFrame:NSMakeRect(right - verbWidth, origin.y, verbWidth, control)];
+        [cancelButton setFrame:NSMakeRect(right - verbWidth - LMSpace2 - cancelWidth, origin.y, cancelWidth, control)];
+    }
+    return control;
+}
+
+- (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft {
+    for (LMFormSheetRow *row in entries) {
+        CGFloat sc = scale > 0 ? scale : 1;
+        [row->labelView setFont:LMFont(LMTypeLabelSize * sc, NO)];
+        [row->labelView setAlignment:rightToLeft ? NSRightTextAlignment : NSLeftTextAlignment];
+        [row->control setFont:LMFont(LMTypeLabelSize * sc, NO)];
+        if (row->textInput) {
+            [row->textInput setAlignment:rightToLeft ? NSRightTextAlignment : NSLeftTextAlignment];
+            [row->textInput->hint setFont:LMFont(LMTypeCaptionSize * sc, NO)];
+            [row->textInput->hint setAlignment:[row->labelView alignment]];
+        } else if (row->helpView) {
+            [row->helpView setFont:LMFont(LMTypeCaptionSize * sc, NO)];
+            [row->helpView setAlignment:[row->labelView alignment]];
+        }
+    }
+    [super setTextScale:scale touch:coarse rightToLeft:rightToLeft];
+}
+
+- (NSArray *)focusOrder {
+    NSMutableArray *order = [NSMutableArray array];
+    for (LMFormSheetRow *row in entries) {
+        if (row->control && ![row->control isHidden] && [row->control isEnabled]) {
+            [order addObject:row->control];
+        }
+    }
+    if (cancelButton) [order addObject:cancelButton];
+    if (confirmButton) [order addObject:confirmButton];
+    return order;
+}
+
+- (void)rebuildFocusRing {
+    NSArray *order = [self focusOrder];
+    NSUInteger n = [order count];
+    for (NSUInteger i = 0; i < n; i++) {
+        NSView *cur = [order objectAtIndex:i];
+        NSView *nxt = [order objectAtIndex:(i + 1) % n];
+        [cur setNextKeyView:nxt];
+    }
+}
+
+- (NSTextField *)fieldForKey:(NSString *)key {
+    for (LMFormSheetRow *row in entries) {
+        if ([row->key isEqualToString:key] && row->textInput) return row->textInput;
+    }
+    return nil;
+}
+
+- (NSControl *)controlForKey:(NSString *)key {
+    for (LMFormSheetRow *row in entries) {
+        if ([row->key isEqualToString:key]) return row->control;
+    }
+    return nil;
+}
+
+- (NSString *)stringForKey:(NSString *)key {
+    LMFormInput *input = (LMFormInput *)[self fieldForKey:key];
+    return input ? [input currentValue] : nil;
+}
+
+- (NSTextField *)addField:(NSString *)key label:(NSString *)label required:(BOOL)required
+                    value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy {
+    NSParameterAssert([key length] && ![self controlForKey:key] && [remedy length]);
+    NSView *page = [body documentView];
+    LMFormInput *input = [[[LMFormInput alloc] initWithFrame:NSZeroRect] autorelease];
+    input->key = [key copy];
+    input->help = [(help ?: @"") copy];
+    input->remedy = [remedy copy];
+    input->required = required;
+    NSTextField *lbl = LMFormLabel(page, label ?: @"");
+    [input setFieldLabel:lbl];
+    [input setStringValue:value ?: @""];
+    [input setDelegate:self];
+    [page addSubview:input];
+    input->hint = [LMFormLabel(page, help ?: @"") retain];
+
+    LMFormSheetRow *row = [[[LMFormSheetRow alloc] init] autorelease];
+    row->key = [key copy];
+    row->labelView = [lbl retain];
+    row->control = [input retain];
+    row->textInput = [input retain];
+    [entries addObject:row];
+
+    [self rebuildFocusRing];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+    if ([entries count] == 1 && [self window]) {
+        [[self window] makeFirstResponder:input];
+        LMSyncTextFieldEditor(input);
+    }
+    return input;
+}
+
+- (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
+                          help:(NSString *)help remedy:(NSString *)remedy {
+    NSTextField *field = [self addField:key label:label required:YES value:@"" help:help remedy:remedy];
+    NSSecureTextFieldCell *cell = [[[NSSecureTextFieldCell alloc] initTextCell:@""] autorelease];
+    [cell setEditable:YES]; [cell setSelectable:YES]; [cell setBezeled:YES]; [cell setEchosBullets:YES];
+    [cell setScrollable:YES]; [cell setFont:[field font]];
+    [field setCell:cell];
+    [self refreshColors:nil];
+    return field;
+}
+
+- (void)addControl:(NSString *)key label:(NSString *)label control:(NSControl *)control help:(NSString *)help {
+    NSParameterAssert([key length] && ![self controlForKey:key] && control != nil);
+    NSView *page = [body documentView];
+    NSTextField *lbl = LMFormLabel(page, label ?: @"");
+    [page addSubview:control];
+    NSTextField *hlp = [help length] ? LMFormLabel(page, help) : nil;
+
+    LMFormSheetRow *row = [[[LMFormSheetRow alloc] init] autorelease];
+    row->key = [key copy];
+    row->labelView = [lbl retain];
+    row->control = [control retain];
+    row->helpView = [hlp retain];
+    row->helpText = [help copy];
+    [entries addObject:row];
+
+    [self rebuildFocusRing];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+
+- (void)focusFieldForKey:(NSString *)key selectingRange:(NSRange)range {
+    NSTextField *field = [self fieldForKey:key];
+    if (!field || ![self window]) return;
+    [[self window] makeFirstResponder:field];
+    LMSyncTextFieldEditor(field);
+    NSText *editor = [field currentEditor];
+    if (editor && range.location != NSNotFound) {
+        NSUInteger len = [[editor string] length];
+        NSUInteger loc = MIN(range.location, len);
+        NSUInteger span = MIN(range.length, len - loc);
+        [editor setSelectedRange:NSMakeRange(loc, span)];
+    }
+}
+
+- (BOOL)validateSheetInput:(LMFormInput *)input {
+    NSString *value = [input currentValue] ?: @"";
+    BOOL blank = ![[value stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] length];
+    BOOL valid = YES;
+    if (blank) {
+        valid = !input->required;
+    } else if ([validator respondsToSelector:@selector(formSheet:acceptsValue:forKey:)]) {
+        valid = [validator formSheet:self acceptsValue:value forKey:input->key];
+    }
+    input->changed = NO;
+    NSString *activeRemedy = input->remedy;
+    if (!valid && [validator respondsToSelector:@selector(formSheet:remedyForKey:value:)]) {
+        NSString *custom = [validator formSheet:self remedyForKey:input->key value:value];
+        if ([custom length]) activeRemedy = custom;
+    }
+    NSString *nextHint = valid ? (input->help ?: @"") : activeRemedy;
+    BOOL changedState = (input->invalid != !valid) || ![[input->hint stringValue] isEqualToString:nextHint];
+    if (changedState) {
+        input->invalid = !valid;
+        [input->hint setStringValue:nextHint];
+        [self refreshColors:nil];
+        [self resizeSubviewsWithOldSize:NSZeroSize];
+        if (!valid) LMAnnounce(input, activeRemedy);
+    }
+    return valid;
+}
+
+- (BOOL)revalidateKey:(NSString *)key {
+    LMFormInput *input = (LMFormInput *)[self fieldForKey:key];
+    return input ? [self validateSheetInput:input] : YES;
+}
+
+- (void)setString:(NSString *)value forKey:(NSString *)key {
+    LMFormInput *input = (LMFormInput *)[self fieldForKey:key];
+    if (!input) return;
+    [input setStringValue:value ?: @""];
+    if (input->invalid) [self validateSheetInput:input];
+}
+
+- (void)controlTextDidBeginEditing:(NSNotification *)note {
+    LMFormInput *input = [note object];
+    if ([input isKindOfClass:[NSTextField class]]) {
+        LMPalette p = LMPaletteCurrent();
+        [input setTextColor:LMRawColor(p.ink)];
+        [input setBackgroundColor:LMRawColor(p.controlBg)];
+        LMSyncTextFieldEditor(input);
+    }
+    [[body documentView] scrollRectToVisible:[input frame]];
+}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+    LMFormInput *input = [note object];
+    if ([input isKindOfClass:[LMFormInput class]]) {
+        input->changed = YES;
+        if (input->invalid) [self validateSheetInput:input];
+    }
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    LMFormInput *input = [note object];
+    if ([input isKindOfClass:[LMFormInput class]] && input->changed) {
+        [self validateSheetInput:input];
+    }
+}
+
+- (void)stepFocusBackward:(BOOL)reverse {
+    NSWindow *owner = [self window];
+    NSArray *order = [self focusOrder];
+    if (!owner || ![order count]) return;
+    id focus = [owner firstResponder];
+    if ([focus isKindOfClass:[NSText class]] && [(NSText *)focus isFieldEditor]) {
+        focus = [(NSText *)focus delegate];
+    }
+    NSUInteger i = [order indexOfObjectIdenticalTo:focus];
+    NSUInteger nextIdx = (i == NSNotFound)
+        ? 0
+        : (i + (reverse ? [order count] - 1 : 1)) % [order count];
+    NSView *next = [order objectAtIndex:nextIdx];
+    [owner makeFirstResponder:next];
+    if ([next isKindOfClass:[NSTextField class]]) {
+        LMSyncTextFieldEditor((NSTextField *)next);
+    }
+    if ([next isDescendantOf:[body documentView]]) {
+        [[body documentView] scrollRectToVisible:[next convertRect:[next bounds] toView:[body documentView]]];
+    }
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
+    (void)control;
+    (void)textView;
+    if (sel_isEqual(command, @selector(cancelOperation:))) {
+        [self cancel:self];
+        return YES;
+    }
+    if (sel_isEqual(command, @selector(insertNewline:))) {
+        [self submitSheet:self];
+        return YES;
+    }
+    if (sel_isEqual(command, @selector(insertTab:))) {
+        [self stepFocusBackward:NO];
+        return YES;
+    }
+    if (sel_isEqual(command, @selector(insertBacktab:))) {
+        [self stepFocusBackward:YES];
+        return YES;
+    }
+    return NO;
+}
+
+- (BOOL)choiceDropdownIsOpen {
+    Class menuClass = NSClassFromString(@"LMChoiceMenu");
+    return menuClass != Nil && [[[self window] firstResponder] isKindOfClass:menuClass];
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (dismissed || [event type] != NSKeyDown) return NO;
+    if ([self choiceDropdownIsOpen]) {
+        NSString *ck = [event charactersIgnoringModifiers];
+        if ([ck isEqual:@"\033"] || [ck isEqual:@"\r"] || [ck isEqual:@"\n"] || [ck isEqual:@"\003"]) {
+            if (![event isARepeat]) [[[self window] firstResponder] keyDown:event];
+            return YES;
+        }
+        return NO;
+    }
+    NSString *key = [event charactersIgnoringModifiers];
+    if ([key isEqual:@"\033"]) {
+        if (![event isARepeat]) [self cancel:self];
+        return YES;
+    }
+    if ([key isEqual:@"\r"] || [key isEqual:@"\n"] || [key isEqual:@"\003"]) {
+        if (![event isARepeat]) [self submitSheet:self];
+        return YES;
+    }
+    if ([key isEqual:@"\t"] || [key isEqual:@"\031"]) {
+        BOOL reverse = (([event modifierFlags] & NSShiftKeyMask) != 0) || [key isEqual:@"\031"];
+        [self stepFocusBackward:reverse];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)submitSheet:(id)sender {
+    (void)sender;
+    if (dismissed || submittingSheet) return;
+    if ([[NSApp currentEvent] type] == NSKeyDown && [[NSApp currentEvent] isARepeat]) return;
+    submittingSheet = YES;
+    LMFormInput *firstInvalid = nil;
+    for (LMFormSheetRow *row in entries) {
+        if (row->textInput && ![self validateSheetInput:row->textInput] && !firstInvalid) {
+            firstInvalid = row->textInput;
+        }
+    }
+    if (firstInvalid) {
+        [[self window] makeFirstResponder:firstInvalid];
+        LMSyncTextFieldEditor(firstInvalid);
+        [[body documentView] scrollRectToVisible:
+            NSUnionRect([firstInvalid->fieldLabel frame], [firstInvalid->hint frame])];
+        submittingSheet = NO;
+        return;
+    }
+    submittingSheet = NO;
+    [self finish:YES closing:NO];
+}
+
+- (void)finish:(BOOL)accepted closing:(BOOL)closing {
+    if (!dismissed) {
+        for (LMFormSheetRow *row in entries) {
+            if (row->textInput) [row->textInput setDelegate:nil];
+        }
+        if ([self window] && [[[self window] firstResponder] isKindOfClass:[NSText class]]) {
+            [[self window] makeFirstResponder:nil];
+        }
+    }
+    [super finish:accepted closing:closing];
+}
+
+@end

@@ -194,6 +194,109 @@ xdotool key Escape sleep .25
 rm "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep 1
 
+# --- Archive workflows: Compress, Create Archive… sheet, Quick Look card,
+#     in-place virtual browsing (List/Columns/Dark), inner Quick Look,
+#     Copy/Paste out of archive, Extract All + Keep Both, Undo & corrupt safety ---
+# 1. Multi-select in Notes and run 1-click Compress via Inspector button
+click 69 176
+xdotool windowfocus "$win" key ctrl+a sleep .3
+import -window "$win" archive-multiselect-inspector.png
+click 970 521
+for _ in {1..40}; do test -f "/tmp/Studio/Notes/Archive.zip" && break; sleep .1; done
+test -f "/tmp/Studio/Notes/Archive.zip"
+grep -Fq 'FilesArchive: compress count=4 format=zip target=/tmp/Studio/Notes/Archive.zip' run.log
+
+# Undo Compress moves Archive.zip to Trash; Redo restores it
+xdotool windowfocus "$win" key ctrl+z sleep .45
+test ! -f "/tmp/Studio/Notes/Archive.zip"
+xdotool windowfocus "$win" key ctrl+Z sleep .45
+test -f "/tmp/Studio/Notes/Archive.zip"
+
+# 2. Quick Look on Archive.zip shows Archive Contents Card; Return enters virtual archive
+for _ in {1..20}; do grep -Fq 'Files: Notes, 5 items' run.log && break; sleep .1; done
+# Archive.zip is row 1 in Notes (A Sample.md, Archive.zip, B Source.txt, Checklist.txt, Field Notes.rtf)
+click 292 171
+sleep .3
+import -window "$win" archive-selected-inspector.png
+xdotool windowfocus "$win" key space
+arcql=$(timeout 8 xdotool search --sync --onlyvisible --name '^Archive[.]zip$' | head -1)
+sleep .35
+import -window "$arcql" archive-quicklook-card.png
+xdotool windowfocus "$arcql" key Return sleep .45
+grep -Fq 'FilesArchive: browse Archive.zip (/)' run.log
+import -window "$win" archive-browse-list.png
+
+# Preview A Sample.md directly inside Archive.zip via Space without extracting to disk
+click 292 128
+xdotool windowfocus "$win" key space
+innerql=$(timeout 8 xdotool search --sync --onlyvisible --name '^A Sample[.]md$' | head -1)
+sleep .35
+import -window "$innerql" archive-inner-quicklook.png
+xdotool windowfocus "$innerql" key space sleep .3
+
+# Copy A Sample.md out of the browsed archive, exit via Backspace, and Paste into Archive folder
+xdotool windowfocus "$win" key ctrl+c sleep .25
+xdotool windowfocus "$win" key BackSpace sleep .35
+grep -F 'items, query <>' run.log | tail -1 | grep -Fq 'Files: Notes, 5 items'
+click 69 254
+for _ in {1..20}; do grep -Fq 'Files: Archive, 1 items' run.log && break; sleep .1; done
+xdotool windowfocus "$win" key ctrl+v
+for _ in {1..40}; do test -f "/tmp/Studio/Archive/A Sample.md" && break; sleep .1; done
+test -f "/tmp/Studio/Archive/A Sample.md"
+
+# 3. Create Archive… form sheet on Projects/Fieldwork (.tar.gz) + Column view + Dark Mode + Keep Both
+click 69 108
+click 292 128
+# Open Create Archive… sheet via Ctrl+Shift+M, verify Escape cancels cleanly, then re-open and select TAR.GZ
+xdotool windowfocus "$win" key ctrl+M sleep .4
+grep -Fq 'FilesArchive: sheet=create sources=1 default=Fieldwork.zip' run.log
+xdotool windowfocus "$win" key Escape sleep .35
+xdotool windowfocus "$win" key ctrl+M sleep .4
+# Tab from Archive name field to Format LMChoice, open dropdown, choose TAR.GZ (.tar.gz) and confirm dropdown
+xdotool windowfocus "$win" key Tab sleep .2 key space sleep .25 key Down sleep .2 key Return sleep .3
+import -window "$win" archive-create-sheet.png
+xdotool windowfocus "$win" key Return
+for _ in {1..40}; do test -f "/tmp/Studio/Projects/Fieldwork.tar.gz" && break; sleep .1; done
+test -f "/tmp/Studio/Projects/Fieldwork.tar.gz"
+grep -Fq 'FilesArchive: create count=1 format=tar.gz target=/tmp/Studio/Projects/Fieldwork.tar.gz' run.log
+
+# Switch to Column view (Ctrl+3), select Fieldwork.tar.gz (row 1) to preview contents in Miller columns
+xdotool windowfocus "$win" key ctrl+3 sleep .35
+click 510 160
+sleep .35
+import -window "$win" archive-columns-preview.png
+# Double-click Fieldwork.tar.gz to browse inside, then switch to Dark Mode with Extract All split button
+xdotool windowfocus "$win" key ctrl+1 sleep .3
+xdotool mousemove --window "$win" 292 171 click --repeat 2 --delay 70 1 sleep .4
+grep -Fq 'FilesArchive: browse Fieldwork.tar.gz (/)' run.log
+echo 'dark 3465D8 0' >"$XDG_RUNTIME_DIR/next"
+mv "$XDG_RUNTIME_DIR/next" "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .9
+import -window "$win" archive-browse-dark.png
+rm "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .8
+
+# Click primary "Extract All" segment on toolbar LMSplitButton (x=695, y=46):
+# Fieldwork already exists in /tmp/Studio/Projects -> collision review offers Keep Both!
+click 695 46
+sleep .5
+import -window "$win" archive-collision-keep-both.png
+xdotool windowfocus "$win" key Return
+for _ in {1..40}; do test -f "/tmp/Studio/Projects/Fieldwork copy/Brief.md" && break; sleep .1; done
+test -f "/tmp/Studio/Projects/Fieldwork copy/Brief.md"
+
+# 4. Corrupt archive fails cleanly without entering broken state
+printf 'PK\003\004corrupt-archive' >"/tmp/Studio/Projects/Broken.zip"
+xdotool windowfocus "$win" key ctrl+r sleep .35
+# Folders sort before files: Fieldwork (row 0), Fieldwork copy (row 1), Broken.zip (row 2)
+xdotool mousemove --window "$win" 292 214 click --repeat 2 --delay 70 1 sleep .35
+grep -Fq 'FilesArchive: error Broken.zip' run.log
+rm -f "/tmp/Studio/Projects/Broken.zip"
+
+# Return to Studio root before final compact 320x480 check
+click 67 74
+sleep .3
+
 # Reflow an existing selection and change appearance at minimum width.
 xdotool windowfocus "$win" windowsize "$win" 320 480 key ctrl+2 sleep .45
 import -window "$win" compact-grid.png

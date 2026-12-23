@@ -47,7 +47,11 @@ DEFAULT_CATEGORIES = [
     ('Font files', 'font/ttf', ('font/otf', 'font/woff', 'font/woff2')),
     ('Archives', ('application/zip', 'application/x-tar', 'application/gzip'), (
         'application/zip', 'application/gzip', 'application/x-tar',
-        'application/x-7z-compressed', 'application/x-xz', 'application/x-bzip2',
+        'application/x-compressed-tar', 'application/x-7z-compressed',
+        'application/x-xz', 'application/x-xz-compressed-tar',
+        'application/x-bzip2', 'application/x-bzip-compressed-tar',
+        'application/zstd', 'application/x-zstd-compressed-tar',
+        'application/vnd.rar', 'application/x-rar', 'application/x-cpio',
     )),
     ('Packages', 'application/vnd.debian.binary-package', ()),
 ]

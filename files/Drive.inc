@@ -8,6 +8,8 @@ static NSMutableDictionary *driveNames;
 
 static NSString *driveRoot(NSString *path)
 {
+    NSString *arcFile = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
     for (NSDictionary *mount in [driveRoots allValues]) {
         NSString *root=[mount objectForKey:@"path"];
         if ([path isEqual:root] || [path hasPrefix:[root stringByAppendingString:@"/"]]) return root;
@@ -55,6 +57,8 @@ static BOOL updateVolumeRoots(void)
 
 static NSString *volumeName(NSString *path)
 {
+    NSString *arcFile = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, NULL)) path = arcFile;
     for (NSString *label in volumeRoots) {
         NSString *root=[[volumeRoots objectForKey:label] objectForKey:@"path"];
         if ([path isEqual:root] || [path hasPrefix:[root stringByAppendingString:@"/"]]) return label;
@@ -78,6 +82,7 @@ static NSArray *volumeReleaseArguments(NSString *label)
 
 static void loadDriveNames(NSString *path)
 {
+    if (LMArchiveIsVirtualPath(path)) return;
     NSString *root=driveRoot(path);
     if (!root) return;
     for (NSDictionary *mount in [driveRoots allValues]) {
@@ -111,6 +116,11 @@ static void loadDriveNames(NSString *path)
 
 static NSString *displayPathName(NSString *path)
 {
+    NSString *arcFile = nil, *arcInner = nil;
+    if (LMArchiveParseVirtualPath(path, &arcFile, &arcInner)) {
+        if ([arcInner length]) return [arcInner lastPathComponent];
+        return [driveNames objectForKey:arcFile] ?: [arcFile lastPathComponent];
+    }
     return [driveNames objectForKey:path] ?: [path lastPathComponent];
 }
 

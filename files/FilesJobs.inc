@@ -6,7 +6,10 @@
     FilesActivity *job = [FilesActivity shared];
     if (job->owner != self || !job->registration) return;
     job->stopping = YES;
-    if (job->running) g_cancellable_cancel(job->running->cancel);
+    if (job->running) {
+        job->running->archiveCancelFlag = 1;
+        g_cancellable_cancel(job->running->cancel);
+    }
     [job update];
     [[LMReview activeIn:[self window]] cancel:self];
 }
@@ -46,8 +49,17 @@
     job->registration = nil;
     [job update];
     BOOL failed = NO;
-    for (FilesTransfer *item in job->batch) if (item->reason && !item->skipped) failed = YES;
+    NSString *revealDir = nil;
+    for (FilesTransfer *item in job->batch) {
+        if (item->reason && !item->skipped) failed = YES;
+        if (item->complete && item->navigateToExtractedOnSuccess && [item->target length] && !revealDir) {
+            revealDir = [item->target stringByDeletingLastPathComponent];
+        }
+    }
     [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesMutationFinished" object:self];
+    if (revealDir && ![revealDir isEqual:[self currentPath]] && ![LMReview activeIn:[self window]]) {
+        [self navigate:revealDir record:YES];
+    }
     NSMutableIndexSet *indexes = [NSMutableIndexSet indexSet];
     for (NSString *path in job->created) {
         NSUInteger index = [[collection keys] indexOfObject:path];
@@ -96,7 +108,7 @@
         job->alternative = [uniqueDestinationPath([item->target stringByDeletingLastPathComponent],
             [item->target lastPathComponent]) copy];
         NSString *message = [NSString stringWithFormat:@"Incoming\n%@\n\nAlready here\n%@\n\nKeep Both uses “%@”. Skip leaves this item in place. Cancel stops the remaining items.",
-            describeFile(item->source),describeFile(item->target),[job->alternative lastPathComponent]];
+            [item incomingDescription],describeFile(item->target),[job->alternative lastPathComponent]];
         LMReview *sheet = [LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:@"That name is already in use"
             explanation:message confirm:@"Skip" target:self action:@selector(resolveCollision:)];
         if (sheet) {
@@ -116,7 +128,7 @@
         FilesTransfer *inverse = [item inverse];
         if (inverse) [job->inverses addObject:inverse];
         if (item->target) [job->created addObject:item->target];
-        if (item->operation != FilesCopy) {
+        if (item->operation != FilesCopy && item->operation != FilesCompress && item->operation != FilesExtract) {
             NSUInteger idx = [favoritePaths indexOfObject:item->source];
             if (idx != NSNotFound) {
                 if (item->operation == FilesMove) [favoritePaths replaceObjectAtIndex:idx withObject:item->target];
@@ -158,6 +170,9 @@
     for (FilesTransfer *item in job->batch) {
         if (retry && ![item canRetry]) continue;
         [item->reason release]; item->reason = nil;
+        item->archiveCancelFlag = 0;
+        item->subCompleted = 0ULL;
+        item->subTotal = 0ULL;
         if (retry && item->protectedSource) item->protectedSource = isProtectedItemPath(item->source);
         g_cancellable_reset(item->cancel);
         [job->pending addObject:item];
@@ -197,6 +212,14 @@
     BOOL drop = [origin isEqual:@"Drop"];
     for (NSString *source in paths) {
         if (![source isKindOfClass:[NSString class]] || ![source isAbsolutePath]) continue;
+        NSString *arcFile = nil, *arcInner = nil;
+        if (LMArchiveParseVirtualPath(source, &arcFile, &arcInner)) {
+            if (![arcInner length] || !folder) continue;
+            NSString *target = [folder stringByAppendingPathComponent:[arcInner lastPathComponent]];
+            FilesTransfer *item = [FilesTransfer extractArchive:arcFile entry:arcInner to:target explicitTarget:YES];
+            [batch addObject:item];
+            continue;
+        }
         NSString *parent = [source stringByDeletingLastPathComponent];
         NSString *dest = folder ?: parent;
         NSString *target = [dest stringByAppendingPathComponent:[source lastPathComponent]];

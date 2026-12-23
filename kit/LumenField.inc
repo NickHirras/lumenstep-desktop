@@ -49,4 +49,12 @@
 - (NSString *)currentValue {
     return [self currentEditor] ? [[self currentEditor] string] : [self stringValue];
 }
+- (void)setStringValue:(NSString *)value {
+    NSString *safe = value ?: @"";
+    [super setStringValue:safe];
+    NSText *editor = [self currentEditor];
+    if (editor && ![[editor string] isEqualToString:safe]) {
+        [editor setString:safe];
+    }
+}
 @end

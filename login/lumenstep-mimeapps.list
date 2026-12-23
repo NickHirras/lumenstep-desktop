@@ -1,5 +1,19 @@
 [Default Applications]
 inode/directory=org.lumenstep.files.desktop
+application/zip=org.lumenstep.files.desktop
+application/x-tar=org.lumenstep.files.desktop
+application/gzip=org.lumenstep.files.desktop
+application/x-compressed-tar=org.lumenstep.files.desktop
+application/x-bzip2=org.lumenstep.files.desktop
+application/x-bzip-compressed-tar=org.lumenstep.files.desktop
+application/x-xz=org.lumenstep.files.desktop
+application/x-xz-compressed-tar=org.lumenstep.files.desktop
+application/zstd=org.lumenstep.files.desktop
+application/x-zstd-compressed-tar=org.lumenstep.files.desktop
+application/x-7z-compressed=org.lumenstep.files.desktop
+application/vnd.rar=org.lumenstep.files.desktop
+application/x-rar=org.lumenstep.files.desktop
+application/x-cpio=org.lumenstep.files.desktop
 text/plain=org.lumenstep.editor.desktop
 text/markdown=org.lumenstep.editor.desktop
 text/x-markdown=org.lumenstep.editor.desktop
