@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run inside the disposable gallery session to capture Files archive workflows.
+files_go() {
+    wtype -M ctrl -k l -m ctrl
+    sleep .22
+    wtype -d 6 "$1" -k Return
+    sleep .45
+}
+
+cp /desktop/FieldNotes.md "/tmp/Studio/Notes/Shoreline Notes.md"
+cat >"/tmp/Studio/Projects/Fieldwork/Shoreline.csv" <<'DATA'
+Time,Wind,Air,Water
+06:00,NW,6.2,9.8
+06:15,NW,6.4,9.8
+06:30,W,6.8,9.9
+06:45,W,7.1,9.9
+07:00,W,7.5,10.0
+DATA
+
+# 1. Create Archive… form sheet with TAR.GZ (.tar.gz) selected
+files_go /tmp/Studio/Projects
+wtype -M ctrl -k a -m ctrl
+sleep .25
+wtype -M ctrl -M shift -k m -m shift -m ctrl
+sleep .45
+wtype -k Tab
+sleep .2
+wtype -k space
+sleep .25
+wtype -k Down
+sleep .2
+wtype -k Return
+sleep .35
+capture files-archive-create
+wtype -k Return
+for _ in {1..40}; do test -f "/tmp/Studio/Projects/Fieldwork.tar.gz" && break; sleep .1; done
+sleep .35
+
+# 2. Miller Columns preview of Fieldwork.tar.gz without extracting
+wtype -M ctrl -k 3 -m ctrl
+sleep .45
+capture files-archive-columns
+wtype -M ctrl -k 1 -m ctrl
+sleep .3
+
+# 3. 1-click Compress in Notes -> browse Archive.zip in place
+files_go /tmp/Studio/Notes
+wtype -M ctrl -k a -m ctrl
+sleep .25
+wtype -M ctrl -k m -m ctrl
+for _ in {1..40}; do test -f "/tmp/Studio/Notes/Archive.zip" && break; sleep .1; done
+sleep .35
+wtype -k Return
+sleep .45
+capture files-archive-browse
+
+# 4. In-memory formatted Markdown Quick Look directly inside Archive.zip
+wtype -k End
+sleep .25
+wtype -k space
+sleep .5
+grim /out/showcase/files-archive-quicklook.png
+wtype -k Escape
+sleep .35
+files_go /tmp/Studio

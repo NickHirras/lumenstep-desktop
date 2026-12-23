@@ -17,6 +17,9 @@ while read -r title; do
     expect_active "$id"
     sleep 1
     case "$title" in
+        Files)
+            capture files
+            (source /desktop/showcase-files) ;;
         Editor)
             capture journal
             wtype -M ctrl -k t -m ctrl -s 350 '# Shoreline notes'
@@ -28,7 +31,7 @@ while read -r title; do
         Store) sleep 2 ;;
     esac
     name=${title%% *}
-    if [[ $title != Terminal && $title != Watch ]]; then capture "${name,,}"; fi
+    if [[ $title != Files && $title != Terminal && $title != Watch ]]; then capture "${name,,}"; fi
     if [[ $title == Editor ]]; then
         wtype -k Print
         expect_active LumenCapture

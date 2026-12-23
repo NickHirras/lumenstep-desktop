@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Files — LumenStep</title>
+<meta name="description" content="Browse folders, archives, USB drives and cloud accounts in tabs. Open any archive like a folder, preview files with Space, and compress or extract safely with one-step Undo.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<nav><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../../apps/">Apps</a><a href="../../video/">Tour</a></nav>
+<main>
+<header>
+<h1>Files</h1>
+<p>Browse folders, archives, USB drives and online accounts in one place. Preview with <kbd>Space</kbd>, work across tabs, and undo file operations with <kbd>Ctrl+Z</kbd>.</p>
+<div class="links"><a href="#archives">Browse archives</a><a href="#compress">Create archives</a><a href="#quick-look">Quick Look</a><a href="#locations">Drives &amp; cloud</a></div>
+</header>
+<figure>
+<a class="shot" href="../../screenshots/tour/files-archive-browse.webp"><img src="../../screenshots/tour/files-archive-browse.webp" width="1360" height="920" alt="Files browsing inside Archive.zip on the native Wayland desktop with the Extract All split button in the toolbar and Read Only (Archive) in the Inspector"></a>
+<figcaption>Browsing inside an archive · <a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/files">Files guide ↗</a></figcaption>
+</figure>
+<section id="archives">
+<div><h2>Open an archive like a folder.</h2>
+<p>Double-click or press <kbd>Return</kbd> on a <code>.zip</code>, <code>.tar.gz</code>, <code>.tar.xz</code>, <code>.tar.zst</code>, <code>.7z</code> or <code>.rar</code> file to step right inside it—without unpacking anything to your disk first. Switch between Icons, List and Columns, search subfolders, or copy and drag out just the one file you need.</p>
+<p>Click <b>Extract All</b> in the toolbar (or press <kbd>Ctrl+U</kbd>) when you want everything on disk. Single-folder archives extract directly without creating an extra wrapper folder, while loose files are grouped neatly under the archive’s name so they never clutter your current folder.</p></div>
+<a class="shot" href="../../screenshots/tour/files-archive-columns.webp"><img loading="lazy" src="../../screenshots/tour/files-archive-columns.webp" width="1360" height="920" alt="Miller Columns view in Files previewing the contents of Fieldwork.tar.gz in the next column alongside archive details in the Inspector"></a>
+</section>
+<section id="compress">
+<div><h2>Compress in one click, or pick a format.</h2>
+<p>Select any combination of files and folders and press <kbd>Ctrl+M</kbd> (or click <b>Compress</b> in the Inspector) to pack a <code>.zip</code> archive that opens anywhere. Your original files stay untouched, and <kbd>Ctrl+Z</kbd> undoes the new archive in one step.</p>
+<p>Need stronger compression or a Linux tarball? Choose <b>File → Create Archive…</b> (<kbd>Ctrl+Shift+M</kbd>) to name the archive, pick between <b>ZIP</b>, <b>TAR.GZ</b>, <b>TAR.XZ</b>, <b>TAR.ZST</b> and <b>7-Zip</b> with plain-language hints, and choose where to save it.</p></div>
+<a class="shot" href="../../screenshots/tour/files-archive-create.webp"><img loading="lazy" src="../../screenshots/tour/files-archive-create.webp" width="1360" height="920" alt="Create Archive sheet over Files with Fieldwork.tar.gz and TAR.GZ selected"></a>
+</section>
+<section id="quick-look">
+<div><h2>Preview with Space—even inside an archive.</h2>
+<p>Select a file and press <kbd>Space</kbd> to read formatted Markdown, rich text or code, inspect an image, or play audio and video—including files still packed inside an archive. Use the arrow keys to step through neighboring items without closing the preview.</p>
+<p>Press <kbd>Space</kbd> on a closed archive to see a quick card of what’s inside and its unpacked size, then press <kbd>Return</kbd> to browse it.</p></div>
+<a class="shot" href="../../screenshots/tour/files-archive-quicklook.webp"><img loading="lazy" src="../../screenshots/tour/files-archive-quicklook.webp" width="1360" height="920" alt="Formatted Markdown Quick Look previewing Shoreline Notes.md directly from inside Archive.zip"></a>
+</section>
+<h2 id="locations">Everywhere your files live</h2>
+<div class="gallery">
+<article><h3>USB sticks &amp; external drives</h3>
+<p>Plug in a USB drive, SD card or external disk in an installed session and it appears under <b>Locations</b> by its own name, with an eject button right on the row. Click eject—or press <kbd>Ctrl+E</kbd> from any folder on the drive—and wait for <b>can be removed</b> before unplugging.</p></article>
+<article><h3>Google Drive &amp; paired phones</h3>
+<p>Turn on <b>Drive</b> for each Google account you want in System Settings → Online Accounts; each account appears separately by email address. Enable Continuity to browse shared photos and downloads from a paired phone or send selected files straight to it.</p></article>
+<article><h3>Safe transfers &amp; Keep Both</h3>
+<p>Copies, moves and archive extractions never silently overwrite existing files. When a name is already in use, compare both items and press <kbd>Return</kbd> for <b>Keep Both</b>, skip the item, or follow batch progress in <b>Window → Activity</b> (<kbd>Ctrl+Shift+A</kbd>).</p></article>
+<article><h3>Tabs, Open Beside &amp; desktop pins</h3>
+<p>Open folders and archives in tabs (<kbd>Ctrl+T</kbd>), tile a second window beside the current one (<kbd>Ctrl+Alt+N</kbd>), pin favorite folders to the sidebar or Dock stacks, or drag a folder onto the wallpaper to keep a live card on your desktop.</p></article>
+</div>
+</main>
+<footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>
+</body>
+</html>
