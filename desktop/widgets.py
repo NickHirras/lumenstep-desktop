@@ -7,8 +7,9 @@ Core architecture invariants:
   Zero WebViews, zero JS engines, zero compile step.
 - Zero-process declarative sources: built-in bindings (`clock`, `world_clock`,
   `calendar.next`, `files.folder`, `contact.card`, `activities.live`,
-  `bookmark.work`, `habit.checkin`, `system.disk`, `continuity.peer`) resolve in
-  the broker on real events or shared minute boundaries with 0 subprocesses.
+  `bookmark.work`, `habit.checkin`, `system.disk`, `continuity.peer`, and the
+  Reader, Recorder and Mail sources in `widget_producers`) resolve in the
+  broker on real events or shared minute boundaries with 0 subprocesses.
 - Hermetic one-shot Python 3 sandbox: optional `source.py` scripts execute inside
   ephemeral Bubblewrap (`bwrap --unshare-all`) workers with no `$HOME`, no raw
   network, no Wayland socket, no session bus, no `lumen-mcp.sock`, bounded CPU &
@@ -79,6 +80,7 @@ from lumen_mcp import (
     is_protected_credential_path as is_protected_path,
     search_contacts_stores,
 )
+import widget_producers
 
 
 WIDGET_SCHEMA_VERSION = 1
@@ -168,7 +170,7 @@ BUILTIN_SOURCES = frozenset({
     'media.mpris',
     'continuity.peer',
     'python',
-})
+}) | widget_producers.SOURCES
 
 PRIVATE_LOCAL_SOURCES = frozenset({
     'calendar.next',
@@ -176,7 +178,7 @@ PRIVATE_LOCAL_SOURCES = frozenset({
     'contact.card',
     'bookmark.work',
     'continuity.peer',
-})
+}) | widget_producers.SOURCES
 
 MOMENT_CONDITIONS = frozenset({
     'always',
@@ -1663,6 +1665,9 @@ def validate_widget_bundle(
 
     grants = bundle.get('grants') if isinstance(bundle.get('grants'), dict) else {}
     local_sources = set(grants.get('local_sources') or [])
+    if src_type in widget_producers.SOURCES and src_type not in local_sources:
+        errors.append({'path': 'grants.local_sources', 'error': f'{src_type} needs an explicit local source grant.',
+                       'fix': f'Add {src_type!r} to grants.local_sources for the owner to review.'})
     if src_type in PRIVATE_LOCAL_SOURCES:
         local_sources.add(src_type)
     hosts_raw = grants.get('hosts') or source_cfg.get('hosts') or []
@@ -4192,6 +4197,17 @@ class WidgetBroker:
                         self._file_monitors[fkey] = fmon
                     except Exception:
                         pass
+            if w and (w.bundle.get('source') or {}).get('type') in widget_producers.SOURCES:
+                store = widget_producers.store_path(
+                    w.bundle['source']['type'], _effective_settings(w.bundle, w.settings), self.home_dir)
+                skey = f'store:{widget_id}'
+                if store is not None and store.parent.is_dir() and skey not in self._file_monitors:
+                    try:
+                        smon = Gio.File.new_for_path(str(store)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+                        smon.connect('changed', lambda *_a, wid=widget_id: self._on_source_data_event(wid))
+                        self._file_monitors[skey] = smon
+                    except GLib.Error:
+                        pass
 
     def _on_bundle_fs_event(self, widget_id: str) -> None:
         now = time.monotonic()
@@ -4561,6 +4577,10 @@ class WidgetBroker:
                 w.last_error = ''
             elif src_type == 'media.mpris':
                 w.last_good_data = self._resolve_media_mpris(eff_settings)
+                w.last_updated_ts = time.time()
+                w.last_error = ''
+            elif src_type in widget_producers.SOURCES:
+                w.last_good_data = widget_producers.resolve(src_type, eff_settings, self.home_dir)
                 w.last_updated_ts = time.time()
                 w.last_error = ''
             elif src_type == 'python':
@@ -5230,12 +5250,10 @@ class WidgetBroker:
             if pw is None:
                 return {'ok': False, 'error': f'Widget {widget_id!r} not found.'}
             self._removed_undo.append((pw, pw.to_record()))
-            mon = self._file_monitors.pop(widget_id, None)
-            if mon is not None and hasattr(mon, 'cancel'):
-                mon.cancel()
-            fmon = self._file_monitors.pop(f'folder:{widget_id}', None)
-            if fmon is not None and hasattr(fmon, 'cancel'):
-                fmon.cancel()
+            for prefix in ('', 'cal:', 'folder:', 'store:'):
+                mon = self._file_monitors.pop(prefix + widget_id, None)
+                if mon is not None and hasattr(mon, 'cancel'):
+                    mon.cancel()
             if self.personal:
                 shutil.rmtree(self._bundle_dir(widget_id), ignore_errors=True)
             self._save_persisted()
@@ -5364,6 +5382,9 @@ class WidgetBroker:
         """Pin a snapshot of an object supplied by a native app."""
         kind = msg.get('kind')
         output = str(msg.get('output') or '')
+        produced = widget_producers.pin(msg, self.home_dir)
+        if produced is not None:
+            return self.install_widget(produced[0], size='wide', output=output, settings=produced[1])
         if kind == 'folder' or 'path' in msg:
             return self.bind_dropped_object(str(msg.get('path') or ''), place_immediately=True, output=output)
 
@@ -5407,7 +5428,7 @@ class WidgetBroker:
                 {'type': 'text', 'role': 'caption', 'text': '$settings.text', 'maxLines': 3},
             ]
         else:
-            return {'ok': False, 'error': 'Choose an event, contact, note or folder to pin.'}
+            return {'ok': False, 'error': 'Choose an event, contact, note, feed, recording, message or folder to pin.'}
 
         bundle['settings'] = {
             key: {'type': 'text', 'label': key.replace('_', ' ').capitalize(), 'default': value}
@@ -5597,6 +5618,16 @@ class WidgetBroker:
             if act == 'widget.retire' and not is_draft and w is not None:
                 return self.remove_widget(w.widget_id)
 
+        if src_type in widget_producers.SOURCES:
+            produced = widget_producers.perform(
+                src_type, act, target_settings,
+                (w.last_good_data if w is not None else target_bundle.get('sample')) or {},
+                home=self.home_dir, open_app=self._open_app, request_app=self._request_app,
+                dropped_paths=dropped_paths, dropped_text=dropped_text,
+            )
+            if produced is not None:
+                return produced
+
         # File / App / Bi-Directional Drop Actions (Tier-2 Reversible Drafts & Safe Keep-Both Copies!)
         if act in ('files.open', 'files.reveal'):
             target_p = str((args or {}).get('path') or target_settings.get('folder') or '').strip()
@@ -5733,6 +5764,34 @@ class WidgetBroker:
             except Exception:
                 pass
         return record
+
+    def _open_app(self, app: str, args: list[str]) -> None:
+        if self.desktop is not None and hasattr(self.desktop, 'open'):
+            self.desktop.open(app, args=args or None)
+        else:
+            self._launch_desktop_target(f'lumen-{app.lower()}', args)
+
+    def _request_app(self, app: str, op: str, op_args: dict[str, Any], args: list[str]) -> None:
+        """Ask a running app over the session bus, or open it with `args`."""
+        def done(bus: Any, result: Any) -> None:
+            try:
+                accepted = json.loads(bus.call_finish(result).unpack()[0]).get('ok')
+            except (GLib.Error, ValueError, AttributeError):
+                accepted = False
+            # Without arguments an open app only comes to the front.
+            self._open_app(app, [] if accepted else args)
+
+        name = f'org.lumenstep.{app.lower()}'
+        if self.desktop is not None and Gio is not None:
+            try:
+                Gio.bus_get_sync(Gio.BusType.SESSION, None).call(
+                    name, '/' + name.replace('.', '/'), 'org.lumenstep.MCP', 'Perform',
+                    GLib.Variant('(ss)', (op, json.dumps(op_args))), GLib.VariantType('(s)'),
+                    Gio.DBusCallFlags.NO_AUTO_START, 3000, None, done)
+                return
+            except GLib.Error:
+                pass
+        self._open_app(app, args)
 
     def _launch_desktop_target(self, cmd_name: str, args: list[str]) -> None:
         exe = shutil.which(cmd_name)
@@ -6135,6 +6194,7 @@ class WidgetBroker:
             'media.mpris': 'Reads playback state and local album artwork.',
             'continuity.peer': 'Reads your paired phone status and recent received files.',
             'python': 'Runs one-shot Bubblewrap Python 3 sandbox.',
+            **widget_producers.READS,
         }
         wake_map = {
             'none': 'Wakes only on your click.',
@@ -6151,6 +6211,7 @@ class WidgetBroker:
             'media.mpris': 'Wakes when the player, track or playback state changes.',
             'continuity.peer': 'Wakes on paired device updates.',
             'python': 'Wakes on refresh while visible; 0 wakeups when covered.',
+            **widget_producers.WAKES,
         }
         net_line = f"Contacts HTTPS: {', '.join(hosts)}." if hosts else 'Contacts nobody (offline).'
         updated_line = 'Draft preview'

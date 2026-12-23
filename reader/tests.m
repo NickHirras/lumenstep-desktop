@@ -305,6 +305,36 @@ int main(int argc, const char *argv[]) {
         check([vipArt isRead] && ![vipArt isFavorite],
               @"Single undo reverts combined MCP set_marker toggle");
 
+        // Keep on Desktop queues the feed that the selected article came from.
+        {
+            char run[] = "/tmp/lumen-reader-pin.XXXXXX";
+            check(mkdtemp(run) != NULL, @"Private runtime directory for Keep on Desktop");
+            NSString *before = LMWidgetEnvironment("LUMEN_RUN");
+            setenv("LUMEN_RUN", run, 1);
+            setenv("LUMEN_WIDGETS_LAUNCHER", "/nonexistent", 1);
+            NSMenuItem *keep = [[[NSMenuItem alloc] initWithTitle:@"Keep on Desktop"
+                action:@selector(keepOnDesktop:) keyEquivalent:@""] autorelease];
+            check([(id)mcpReader validateMenuItem:keep], @"Keep on Desktop is available for a selected article");
+            [mcpReader keepOnDesktop:nil];
+            NSString *queue = [[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"lumen-widgets-pending.jsonl"];
+            NSData *line = [NSData dataWithContentsOfFile:queue];
+            NSDictionary *pin = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL] : nil;
+            check([[pin objectForKey:@"op"] isEqual:@"pin_object"] && [[pin objectForKey:@"kind"] isEqual:@"feed"] &&
+                  [[pin objectForKey:@"title"] isEqual:@"VIP Research"] &&
+                  [[pin objectForKey:@"feed_id"] isEqual:[secretFeed feedId]] &&
+                  [[pin objectForKey:@"store_path"] isEqual:mcpStorePath] &&
+                  [[pin objectForKey:@"unread_count"] unsignedIntegerValue] == [secretFeed unreadCount] &&
+                  [[pin objectForKey:@"latest_title"] isEqual:@"Quantum Photometer Notes"],
+                  @"Keep on Desktop sends the subscription and its newest title");
+            LRStore *emptyStore = [[[LRStore alloc] initWithStoragePath:
+                [[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"Empty.plist"]] autorelease];
+            LRReaderController *emptyReader = [[[LRReaderController alloc] initWithHeadlessStore:emptyStore] autorelease];
+            check(![(id)emptyReader validateMenuItem:keep], @"Keep on Desktop needs a subscription");
+            [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:run] error:NULL];
+            if (before) setenv("LUMEN_RUN", [before UTF8String], 1); else unsetenv("LUMEN_RUN");
+            unsetenv("LUMEN_WIDGETS_LAUNCHER");
+        }
+
         // set_scope via MCP
         NSDictionary *scopeRes = [mcpReader lumenMCPPerform:@"set_scope"
             arguments:[NSDictionary dictionaryWithObjectsAndKeys:

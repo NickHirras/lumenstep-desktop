@@ -24,6 +24,9 @@ NSString *LMailQuote(NSString *body, NSString *sender, NSString *date);
 NSString *LMailForwardBody(NSString *body, NSString *sender, NSString *subject, NSString *date);
 // One line of body text for list previews.
 NSString *LMailCollapse(NSString *text);
+// Plain-text fields that Keep on Desktop shares for one message, or nil when
+// there is no message or its account restricts it. Never includes HTML.
+NSDictionary *LMailDesktopFields(NSDictionary *row, NSString *mailboxPath);
 // Bounded private copy. A missing data field marks a failed import.
 NSDictionary *LMailImportFile(NSString *path, NSUInteger remaining);
 
@@ -38,6 +41,8 @@ BOOL LMailStatusFailed(NSString *status);
 // Parse an RFC 6068 mailto: URI into keys "to", "cc", "bcc", "subject", "body",
 // or return nil when rawURL is not a mailto: URI. Strictly ignores attach/unsafe headers.
 NSDictionary *LMParsedMailtoURL(NSString *rawURL);
+// The identifier in a lumen-draft: address, or nil when it is not one.
+NSString *LMailDraftURL(NSString *url);
 
 // Unsent messages are kept as private JSON files so that a crash, a closed
 // window or a failed send never loses what the person typed.

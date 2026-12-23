@@ -554,6 +554,7 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)forwardMessage:(id)sender;
 - (void)toggleRead:(id)sender;
 - (void)toggleStar:(id)sender;
+- (void)keepOnDesktop:(id)sender;
 - (void)selectNextMessage:(id)sender;
 - (void)selectPreviousMessage:(id)sender;
 - (void)refreshMail:(id)sender;
@@ -4385,6 +4386,17 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [self applyFlag:LMailBool([selectedRow objectForKey:@"star"]) ? @"unstar" : @"star" toRowId:selectedId];
 }
 
+- (void)keepOnDesktop:(id)sender {
+    (void)sender;
+    if ([self isDraftView]) return;
+    NSString *mailbox = [[localStore directory] stringByAppendingPathComponent:[self sourceTitle]];
+    NSDictionary *fields = LMailDesktopFields(selectedRow, mailbox);
+    if (!fields) return;
+    int result = LMWidgetPinObject(@"mail_thread", fields);
+    [self showBanner:LMWidgetSendMessage(result) kind:result == LMWidgetSendFailed ? 1
+        : result == LMWidgetSendDelivered ? 2 : 0];
+}
+
 - (void)toggleRead:(id)sender {
     if (sender != readBtn) [readBtn acknowledgePress];
     if (!selectedRow) return;
@@ -4557,8 +4569,29 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     for (NSDictionary *parsed in queued) [self openParsedMailto:parsed];
 }
 
+// A desktop card leaves dropped files in an unsent draft and opens it by id.
+// The address names only a draft already in this person's private store.
+- (BOOL)openStoredDraft:(NSString *)url {
+    NSString *identifier = LMailDraftURL(url);
+    if (!identifier) return NO;
+    [self draftsChanged];
+    for (LMComposer *c in composers)
+        if ([[c identifier] isEqual:identifier]) { [[c window] makeKeyAndOrderFront:nil]; return YES; }
+    for (NSDictionary *d in localDrafts) {
+        if (![[d objectForKey:@"id"] isEqual:identifier]) continue;
+        NSMutableDictionary *draft = [NSMutableDictionary dictionaryWithDictionary:d];
+        if (![LMailString([d objectForKey:@"source"]) length])
+            [draft setObject:[self defaultSenderSourceId] ?: @"" forKey:@"source"];
+        [self openComposerWithDraft:draft focusBody:YES how:@"draft"];
+        return YES;
+    }
+    [self showBanner:@"That draft is no longer available." kind:1];
+    return YES;
+}
+
 - (BOOL)openMailtoURLs:(NSArray *)urls {
     if (![urls isKindOfClass:[NSArray class]] || ![urls count]) return NO;
+    if ([self openStoredDraft:[urls objectAtIndex:0]]) return YES;
     NSMutableArray *parsedList = [NSMutableArray array];
     for (id item in urls) {
         if (![item isKindOfClass:[NSString class]]) continue;
@@ -5080,6 +5113,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (sel_isEqual(a,@selector(replyToMessage:)) || sel_isEqual(a,@selector(replyAllToMessage:)) || sel_isEqual(a,@selector(forwardMessage:))) return message && !bodyLoading && !bodyError;
     if (sel_isEqual(a,@selector(toggleRead:)) || sel_isEqual(a,@selector(toggleStar:)))
         return message && ![self sourceReadonly] && !LMailBool([selectedRow objectForKey:@"restricted"]);
+    if (sel_isEqual(a,@selector(keepOnDesktop:))) return message && !LMailBool([selectedRow objectForKey:@"restricted"]);
     if (sel_isEqual(a,@selector(selectNextMessage:))) return ready && ([nextBtn isEnabled] || hasMore);
     if (sel_isEqual(a,@selector(selectPreviousMessage:))) return ready && [prevBtn isEnabled];
     if (sel_isEqual(a,@selector(focusSearch:))) return ready;
@@ -5176,6 +5210,7 @@ static void LMQuitSignal(int sig) {
     [self item:@"Send When Online" in:file action:@selector(sendOnline:) target:nil key:@"\r" mask:cmdShift];
     [self item:@"Get New Mail" in:file action:@selector(refreshMail:) target:controller key:@"N" mask:cmdShift];
     [file addItem:[NSMenuItem separatorItem]];
+    [self item:@"Keep on Desktop" in:file action:@selector(keepOnDesktop:) target:controller key:@"" mask:0];
     [self item:@"Print…" in:file action:@selector(printCurrentMail:) target:nil key:@"p" mask:cmd];
     [file addItem:[NSMenuItem separatorItem]];
     [self item:@"Open Local Mail" in:file action:@selector(openLocalMail:) target:controller key:@"" mask:0];
@@ -5231,7 +5266,7 @@ static void LMQuitSignal(int sig) {
             }
             if ([arg hasPrefix:@"-"]) continue;
         }
-        if (LMParsedMailtoURL(arg)) [urls addObject:arg];
+        if (LMParsedMailtoURL(arg) || LMailDraftURL(arg)) [urls addObject:arg];
     }
     if ([urls count]) [controller openMailtoURLs:urls];
 }

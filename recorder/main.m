@@ -81,6 +81,8 @@
                 key:@"E" mask:NSCommandKeyMask | NSShiftKeyMask];
     [self addItemTo:fileMenu title:@"Summarize in Assistant…" action:@selector(summarizeInAssistant:) target:controller
                 key:@"A" mask:NSCommandKeyMask | NSShiftKeyMask];
+    [self addItemTo:fileMenu title:@"Keep on Desktop" action:@selector(keepOnDesktop:) target:controller
+                key:@"" mask:0];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:fileMenu title:@"Delete Recording" action:@selector(deleteSelectedRecording:) target:controller
                 key:@"" mask:0];

@@ -128,6 +128,32 @@ int main(void) {
     CHECK([[saved objectForKey:@"body"] isEqual:body]);
     CHECK([[saved objectForKey:@"delivery"] isEqual:@"unknown"]);
     CHECK([[saved objectForKey:@"caret"] integerValue] == 42);
+    CHECK([LMailDraftURL([@"lumen-draft:" stringByAppendingString:identifier]) isEqual:identifier]);
+    CHECK(!LMailDraftURL(@"lumen-draft:../evil") && !LMailDraftURL(@"lumen-draft:") && !LMailDraftURL(@"mailto:a@example.invalid"));
+    CHECK(!LMParsedMailtoURL([@"lumen-draft:" stringByAppendingString:identifier]));
+
+    // Keep on Desktop shares bounded plain text and never the message markup.
+    NSMutableDictionary *kept = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"mbox:Inbox:4", @"id", @"<one@example.invalid>", @"flagKey", @"Trail\n plan", @"title",
+        @"\"Alex Morgan\" <alex@example.invalid>", @"subtitle",
+        [@"First  line\n" stringByPaddingToLength:900 withString:@"x" startingAtIndex:0], @"detail",
+        @"<b>secret markup</b>", @"markup", nil];
+    NSDictionary *fields = LMailDesktopFields(kept, @"/mail/Inbox");
+    CHECK([[fields objectForKey:@"subject"] isEqual:@"Trail plan"]);
+    CHECK([[fields objectForKey:@"sender"] isEqual:@"Alex Morgan"]);
+    CHECK([[fields objectForKey:@"sender_email"] isEqual:@"alex@example.invalid"]);
+    CHECK([[fields objectForKey:@"thread_id"] isEqual:@"<one@example.invalid>"]);
+    CHECK([[fields objectForKey:@"mailbox_path"] isEqual:@"/mail/Inbox"]);
+    CHECK([[fields objectForKey:@"snippet"] hasPrefix:@"First line x"] && [[fields objectForKey:@"snippet"] length] <= 280);
+    CHECK([fields count] == 6 && [[fields description] rangeOfString:@"markup"].location == NSNotFound);
+    [kept setObject:@"conversation" forKey:@"thread"];
+    CHECK([[LMailDesktopFields(kept, nil) objectForKey:@"thread_id"] isEqual:@"conversation"]);
+    [kept removeObjectForKey:@"thread"];
+    [kept setObject:@"idx:4" forKey:@"flagKey"];
+    CHECK([[LMailDesktopFields(kept, nil) objectForKey:@"thread_id"] isEqual:@"mbox:Inbox:4"]);
+    [kept setObject:[NSNumber numberWithBool:YES] forKey:@"restricted"];
+    CHECK(!LMailDesktopFields(kept, nil) && !LMailDesktopFields(nil, nil));
+
     LMailDraftStore *blocked = [[LMailDraftStore alloc] initWithDirectory:first];
     CHECK(![blocked saveDraft:large]);
     CHECK(![blocked removeDraftWithIdentifier:identifier]);

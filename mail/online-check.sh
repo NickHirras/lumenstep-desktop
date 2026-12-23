@@ -250,7 +250,7 @@ compose_session() {
     shot 16-reply "$CW"
     discard_composer; sleep .5
     xdotool windowfocus "$WIN"; sleep .3
-    mark; click 693 77; expect 'Mail compose: open forward'
+    mark; xdotool key f; expect 'Mail compose: open forward'
     composer
     shot 17-forward "$CW"
     discard_composer; sleep .5
