@@ -70,7 +70,7 @@ A trace of the latest `32` samples under one header row.
 Widgets exist for the moments the desktop is visible and go completely quiet while you work.
 
 * **Event-driven first.** Clocks share one minute-boundary timer (showing seconds only in the final minute of an active countdown). Folder, Calendar, Contacts, Continuity and Live Activity widgets wake on filesystem or service events rather than polling loops.
-* **Occlusion freeze.** When a widget on an output is covered by a maximized, fullscreen or overlapping window on the active workspace—or sits on an inactive workspace, an inactive [Scene](../console.md#try-a-scene), an unsatisfied moment condition (`external_display`, `continuity_paired`), or under `$LUMEN_RUN/locked`—the broker suspends its visual timers and discretionary refreshes (**`0.0` wakeups/sec** and **`0` surface commits**). Revealing the desktop or pressing `Super+W` refreshes stale sources once.
+* **Occlusion freeze.** When a widget is covered by a maximized, fullscreen or overlapping window on the same display and the active workspace—or sits on an inactive workspace, an inactive [Scene](../console.md#try-a-scene), an unsatisfied moment condition (`external_display`, `continuity_paired`), or under `$LUMEN_RUN/locked`—the broker suspends its visual timers and discretionary refreshes (**`0.0` wakeups/sec** and **`0` surface commits**). Revealing the desktop or pressing `Super+W` refreshes stale sources once.
 * **Screen lock.** Whenever `$LUMEN_RUN/locked` exists, private widgets hide immediately, scripted providers freeze and every widget MCP or studio mutation request is rejected.
 
 ## 4. Browse Widgets & Create My Widget Studio
@@ -79,7 +79,7 @@ Open **Widgets** from the desktop background menu (**Browse Widgets…**), **`�
 
 1. **Browse Widgets.** Searchable catalog of ready-to-place widgets and **Create My Widget** prompt cards across **Productivity & Focus**, **Daily Habits**, **Important Dates & Travel**, **World Clock & Sky**, **Weather & Sports**, **Finance**, and **Tools & System**, with a prominent **`+ Create`** action in the header.
 2. **Create My Widget.** Combines curated starter prompt cards, a live interactive native widget preview stage (switchable across **Small**, **Wide** and **Large**, **Front** vs **Back / Settings**, and the **12-cell verification badge**), conversational follow-up history with `Ctrl+Z` / `Ctrl+Shift+Z` revision undo/redo, and a bottom **Describe your widget…** prompt field. Uses the user's signed-in subscription CLI in [Assistant](assistant.md) when connected (stamping `Agent · Model`) and falls back seamlessly to local deterministic synthesis offline or in Preview—with zero API keys required.
-3. **On My Desktop.** Lists placed widgets with size, scene/moment visibility, capability grants, **Edit**, **Flip** and **Remove**.
+3. **On My Desktop.** Lists placed widgets with size, display, scene/moment visibility, capability grants, **Edit**, **Flip** and **Remove**.
 
 ### Every widget has a back
 
@@ -113,10 +113,22 @@ Custom widgets that compute beyond built-in sources include an optional Python 3
 
 ## 8. Direct Wallpaper Drag-to-Pin, Now Playing & Paired Phone
 
-* **Direct Wallpaper Drag-to-Pin.** Dragging a local, non-Trash folder or a `.md`, `.txt`, `.ics`, `.vcf` or `.lumenwidget` file out of **Files** sends `wallpaper_drop_wake` with `active: true`; the end of the drag (drop, `Escape` or release) sends `active: false`. Only in between does a `312 × 64` **Drop to Keep on Desktop** target float on the `TOP` layer near the top-right widget rail: a dashed accent outline at rest, a solid focus outline with a soft accent wash on hover. Dropping binds and places a widget; a `.lumenwidget` opens as a zero-grant preview instead. Empty wallpaper never carries a standing drop surface, so right-click always reaches the desktop menu. The target takes no keyboard focus and is hidden while locked; keyboard users have **Keep on Desktop** (section 7).
+* **Direct Wallpaper Drag-to-Pin.** Dragging a local, non-Trash folder or a `.md`, `.txt`, `.ics`, `.vcf` or `.lumenwidget` file out of **Files** sends `wallpaper_drop_wake` with `active: true`; the end of the drag (drop, `Escape` or release) sends `active: false`. Only in between does a `360 × 64` **Drop to Keep on Desktop** target float on the `TOP` layer, centered below the panel of every connected display: a dashed accent outline at rest, a solid focus outline with a soft accent wash on hover. Dropping binds a widget and places it on the display that received the drop; a `.lumenwidget` opens as a zero-grant preview instead. Empty wallpaper never carries a standing drop surface, so right-click always reaches the desktop menu. The target takes no keyboard focus and is hidden while locked; keyboard users have **Keep on Desktop** (section 7).
 * **`image` primitive.** A readable local file is drawn aspect-fill inside a rounded frame; a missing or unreadable one shows a bordered placeholder plate with an optional `fallbackIcon`. It never fetches from the network.
 * **Now Playing** and **Paired Phone.** First-party cards that use the `image` primitive for album art and recent phone photo thumbnails. They stay legible with no player or no paired phone.
 * **Desktop Widget starter.** **ProjectCenter** offers a **Desktop Widget** template as the starting point for a custom widget project; the result passes the same validation and grant review as any other widget.
+
+## 9. Multi-Monitor Widget Bays
+
+Each connected display is its own widget bay. A widget belongs to the monitor the user put it on, not to a port or to whichever display is primary.
+
+* **Independent bays.** Every display has its own `24`-unit grid, bounded by that display's panel and dock. Snapping, free-cell search, collision and occlusion consider only that display, so a maximized window on the laptop never freezes a widget on the desk monitor.
+* **Identity follows the monitor.** Placement stores the connector (`output`) and the monitor's EDID identity (`display_id`). A monitor that returns on another port gets its widgets back. When the EDID is missing or unreadable, match by connector and keep the saved identity. Identical monitors that share an identity keep separate bays. Older placements without `display_id` gain one the first time their display is seen.
+* **Park, never migrate.** When a display disconnects, its widgets are parked: no surface, no timers, no refreshes and no change to their saved position. They never move onto another display by themselves. Reconnecting restores each one to its exact cell, clamped into bounds only if the display came back smaller. Turning every display off parks nothing. With only parked widgets left, `LumenWidgets` exits until a display returns (see [Purposeful Lifetime](README.md#purposeful-lifetime)).
+* **Bring Here.** **On My Desktop** names each widget's display. A parked widget reads **Parked · Display disconnected** and offers **Bring Here**, which places it on the display showing the studio. That is a deliberate move, so the widget stays there when its old display returns.
+* **Move to Display.** With two or more displays, a card's context menu lists each one: the current display is checked as **Display: *name***, the others read **Move to *name***. Moving takes the next free cell on that display. Displays that share a label add their connector name.
+* **Card context menu.** Secondary click on a card, or `Menu` / `Shift+F10` on a focused card in Quick Peek, opens the menu on a transparent `OVERLAY` surface covering that display, so it is never clipped to the card. It follows the shared menu keyboard behavior. `Escape` or a click elsewhere closes only the menu and leaves Quick Peek open.
+* **Event-driven inventory.** The broker caches the display list. It refreshes at startup, on display topology events, and on an explicit `outputs_changed` or `hello`, never on a timer.
 
 ## Acceptance
 
@@ -134,3 +146,9 @@ Custom widgets that compute beyond built-in sources include an optional Python 3
 | Drag a folder from **Files** over the wallpaper, drop it on the target, then repeat and cancel with `Escape`; right-click empty wallpaper before and after | The target appears only during the drag; the drop places one bound widget; cancel places nothing and `LumenWidgets` exits if it has no other work; right-click always opens the desktop menu |
 | Show **Now Playing** and **Paired Phone** with art present, missing and replaced at the same path | Art is aspect-filled within its rounded frame, a missing file shows the placeholder, and a replaced file is redrawn |
 | Create a **Desktop Widget** project in **ProjectCenter** from the template and preview it | The unmodified starter passes 12-cell validation and requests no grants until the user approves them |
+| With widgets on two displays, disconnect one, wait, then reconnect it on another port | Its widgets park with `0` wakeups and `0` surfaces; the other display's widgets do not move; each returns to its exact cell |
+| Reconnect a display at a lower resolution | Its widgets are clamped inside the new bounds and stay on that display |
+| While a display is disconnected, open **On My Desktop** and press **Bring Here** on a parked widget, then reconnect the display | The row reads **Parked · Display disconnected**; the widget lands in a free cell on the studio's display and stays there after the reconnect |
+| Secondary-click a card near the display edge, choose **Move to *name*** with the pointer, then again by typing its first letters and pressing `Return`; open the menu with `Shift+F10` in Quick Peek and press `Escape` | The full menu is visible; the widget moves to a free cell on the named display both ways; `Escape` closes the menu and Quick Peek stays open |
+| Maximize a window on one display | Only that display's widgets freeze |
+| Drag a folder from **Files** to the drop target on the second display | A target appears on every display; the widget is placed on the display that received the drop |

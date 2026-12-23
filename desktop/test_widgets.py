@@ -1235,6 +1235,223 @@ def load(ctx):
         self.assertEqual(widgets.synthesize_widget_locally('Countdown to ring fitting')[0]['source']['type'], 'clock')
         self.assertEqual(widgets.synthesize_widget_locally('Weather in Chicago')[0]['name'], 'Chicago Sky')
 
+    LAPTOP = {'name': 'eDP-1', 'display_id': 'edid-laptop', 'label': 'Built-in Display',
+              'width': 1440, 'height': 900, 'primary': True}
+    DESK = {'name': 'DP-1', 'display_id': 'edid-desk', 'label': 'Desk Monitor',
+            'width': 2560, 'height': 1440, 'x': 1440}
+
+    def _bay_broker(self, *outputs, desktop=None) -> widgets.WidgetBroker:
+        broker, _root = self._widget_broker(desktop)
+        broker.set_mock_outputs(list(outputs or (self.LAPTOP, self.DESK)))
+        return broker
+
+    def _place(self, broker, output, x=None, y=None, size='small') -> widgets.PlacedWidget:
+        bundle = next(c['bundle'] for c in widgets.builtin_catalog() if size in c['bundle']['sizes']
+                      and c['bundle'].get('source', {}).get('type') in ('clock', 'world_clock'))
+        result = broker.install_widget(bundle, size=size, output=output, x=x, y=y)
+        self.assertTrue(result['ok'], result)
+        return broker._placed[result['widget_id']]
+
+    def test_18_displays_have_independent_grids(self) -> None:
+        broker = self._bay_broker()
+        self.assertEqual([(o['name'], o['primary']) for o in broker.list_active_outputs()],
+                         [('eDP-1', True), ('DP-1', False)])
+        self.assertEqual(broker.snapshot_for_ui()['outputs'], broker.list_active_outputs())
+        laptop, desk = self._place(broker, ''), self._place(broker, 'DP-1')
+        self.assertEqual((laptop.output, laptop.display_id), ('eDP-1', 'edid-laptop'))
+        self.assertEqual((desk.output, desk.display_id), ('DP-1', 'edid-desk'))
+        # Each display starts at its own first free cell, even though the cells overlap numerically.
+        self.assertEqual(laptop.y, desk.y)
+        self.assertGreater(desk.x, laptop.x)
+        self.assertEqual(self._place(broker, 'DP-1').y, desk.y + 192)
+        self.assertEqual(broker.snap_position(9999, 9999, 'small', output='eDP-1'), (1248, 636))
+        x, y = broker.snap_position(9999, 9999, 'small', output='DP-1')
+        self.assertLessEqual(x + 168 + widgets.GRID_GAP, 2560)
+        self.assertLessEqual(y + 168 + widgets.GRID_GAP + widgets.DOCK_RESERVATION, 1440)
+        self.assertGreater(x, 2300)
+        self.assertEqual(broker.snap_position(x, y, 'small', output='DP-1'), (x, y))
+        # A disconnected drop target falls back to the primary display.
+        self.assertEqual(self._place(broker, 'HDMI-A-9').output, 'eDP-1')
+
+    def test_19_undocked_bay_parks_and_follows_its_monitor(self) -> None:
+        broker = self._bay_broker()
+        laptop, desk = self._place(broker, 'eDP-1', 24, 60), self._place(broker, 'DP-1', 2040, 1020)
+        broker.set_mock_outputs([self.LAPTOP])
+        self.assertTrue(desk.parked_display)
+        self.assertFalse(laptop.parked_display)
+        self.assertEqual((laptop.output, laptop.x, laptop.y), ('eDP-1', 24, 60))
+        self.assertEqual((desk.output, desk.display_id, desk.x, desk.y), ('DP-1', 'edid-desk', 2040, 1020))
+        row = next(w for w in broker.snapshot_for_ui()['widgets'] if w['widget_id'] == desk.widget_id)
+        self.assertEqual((row['parked'], row['visible'], row['display_label']), (True, False, ''))
+        wakeups = desk.wakeup_count
+        broker._on_minute_tick()
+        broker._refresh_all_visible(reason='fs_event')
+        broker._on_source_data_event(desk.widget_id)
+        broker.toggle_quick_peek()
+        broker._on_source_data_event(desk.widget_id)
+        broker.toggle_quick_peek()
+        self.assertEqual(desk.wakeup_count, wakeups)
+        self.assertEqual(broker._handle_client_op({'op': 'widget_move', 'widget_id': desk.widget_id, 'x': 24})['ok'], False)
+
+        # Another monitor in the old port does not take over the bay.
+        broker.set_mock_outputs([self.LAPTOP, {**self.DESK, 'display_id': 'edid-projector'}])
+        self.assertTrue(desk.parked_display)
+
+        # The same monitor in a different port does.
+        broker.set_mock_outputs([self.LAPTOP, {**self.DESK, 'name': 'DP-2'}])
+        self.assertFalse(desk.parked_display)
+        self.assertEqual((desk.output, desk.x, desk.y), ('DP-2', 2040, 1020))
+        self.assertEqual(desk.wakeup_count, wakeups + 1)
+
+        # Neighbors that no longer fit are pulled in without stacking.
+        second = self._place(broker, 'DP-2', 2232, 1020)
+        broker.set_mock_outputs([self.LAPTOP])
+        broker.set_mock_outputs([self.LAPTOP, {**self.DESK, 'name': 'DP-2', 'width': 1920, 'height': 1080}])
+        self.assertEqual((desk.x, desk.y), (1728, 804))
+        self.assertLessEqual(second.x + 168, 1920)
+        self.assertFalse(broker._collides(second.x, second.y, 'small', broker._occupied_rects('DP-2', exclude=second)))
+
+        # Losing every display at once is sleep, not an undock.
+        broker.set_mock_outputs([self.LAPTOP])
+        broker.output_provider = lambda: []
+        broker.refresh_outputs()
+        self.assertFalse(laptop.parked_display)
+
+    def test_20_only_parked_widgets_release_the_host_and_undo_keeps_the_bay(self) -> None:
+        broker = self._bay_broker()
+        desk = self._place(broker, 'DP-1', 2040, 1020)
+        self.assertTrue(broker._should_keep_host_alive())
+        broker.set_mock_outputs([self.LAPTOP])
+        self.assertFalse(broker._should_keep_host_alive())
+        broker.toggle_quick_peek()
+        self.assertEqual(broker.snapshot_for_ui()['studio_mode'], 'installed')
+        broker.remove_widget(desk.widget_id)
+        self.assertTrue(broker.undo_remove_widget()['ok'])
+        desk = broker._placed[desk.widget_id]
+        self.assertEqual((desk.parked_display, desk.display_id, desk.x, desk.y), (True, 'edid-desk', 2040, 1020))
+        broker.set_mock_outputs([self.LAPTOP, self.DESK])
+        self.assertEqual((desk.parked_display, desk.x, desk.y), (False, 2040, 1020))
+
+    def test_21_identical_monitors_keep_separate_bays(self) -> None:
+        left = {**self.DESK, 'display_id': 'edid-twin'}
+        right = {**left, 'name': 'DP-2'}
+        broker = self._bay_broker(self.LAPTOP, left, right)
+        self.assertEqual([o['label'] for o in broker.list_active_outputs()][1:],
+                         ['Desk Monitor (DP-1)', 'Desk Monitor (DP-2)'])
+        a, b = self._place(broker, 'DP-1', 24, 60), self._place(broker, 'DP-2', 24, 60)
+        broker.set_mock_outputs([self.LAPTOP, left])
+        self.assertEqual((a.parked_display, a.output, b.parked_display), (False, 'DP-1', True))
+        broker.set_mock_outputs([self.LAPTOP, {**left, 'name': 'DP-10'}, {**right, 'name': 'DP-9'}])
+        self.assertEqual((a.output, b.output), ('DP-9', 'DP-10'))
+
+    def test_22_occlusion_is_per_display(self) -> None:
+        window = {'id': 1, 'app_id': 'LumenEditor', 'output': 'eDP-1', 'maximized': True}
+        desktop = SimpleNamespace(switcher=SimpleNamespace(live_windows=[window]))
+        broker = self._bay_broker(desktop=desktop)
+        laptop, desk = self._place(broker, 'eDP-1', 24, 60), self._place(broker, 'DP-1', 24, 60)
+        broker.compute_occlusion()
+        self.assertEqual((laptop.occluded, desk.occluded), (True, False))
+        # Placement is relative to the usable area of the window's own display.
+        window.update(output='DP-1', maximized=False, placement=[1, 2560, 1332, 0, 0, 800, 600])
+        broker.compute_occlusion()
+        self.assertEqual((laptop.occluded, desk.occluded), (False, True))
+
+    def test_23_move_to_display_and_drop_on_display(self) -> None:
+        broker = self._bay_broker()
+        w = self._place(broker, 'eDP-1', 24, 60)
+        taken = self._place(broker, 'DP-1')
+        rpc = {'op': 'widget_set_output', 'widget_id': w.widget_id, 'output': 'DP-1'}
+        result = broker._handle_client_op(rpc)
+        self.assertEqual((result['ok'], w.output, w.display_id), (True, 'DP-1', 'edid-desk'))
+        self.assertNotEqual((w.x, w.y), (taken.x, taken.y))
+        self.assertFalse(broker._handle_client_op({**rpc, 'output': 'HDMI-A-9'})['ok'])
+        self.assertEqual(w.output, 'DP-1')
+        broker._handle_client_op({'op': 'widget_move', 'widget_id': w.widget_id, 'output': 'eDP-1', 'x': 9999, 'y': 60})
+        self.assertEqual((w.output, w.display_id, w.x, w.y), ('eDP-1', 'edid-laptop', 1248, 60))
+
+        # Bring Here adopts the display that shows the studio, or the primary one.
+        broker.set_mock_outputs([self.LAPTOP])
+        self.assertTrue(taken.parked_display)
+        self.assertTrue(broker._handle_client_op({**rpc, 'widget_id': taken.widget_id, 'output': ''})['ok'])
+        self.assertEqual((taken.parked_display, taken.display_id), (False, 'edid-laptop'))
+        broker.set_mock_outputs([self.LAPTOP, self.DESK])
+        self.assertEqual(taken.output, 'eDP-1')
+
+        folder = broker.home_dir / 'Projects'
+        folder.mkdir()
+        dropped = broker._handle_client_op({'op': 'drop_bind', 'paths': [str(folder)], 'output': 'DP-1'})
+        self.assertEqual((dropped['output'], dropped['display_id']), ('DP-1', 'edid-desk'))
+        pinned = broker._handle_client_op({'op': 'pin_object', 'kind': 'note', 'title': 'A', 'text': 'B', 'output': 'DP-1'})
+        self.assertEqual(pinned['output'], 'DP-1')
+        self.assertNotEqual((dropped['x'], dropped['y']), (pinned['x'], pinned['y']))
+
+    def test_24_registry_upgrade_and_headless_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            options = {'widgets_dir': root / 'widgets', 'runtime_dir': root / 'run', 'out_dir': root / 'out'}
+            broker = widgets.WidgetBroker(**options)
+            self.addCleanup(broker.shutdown)
+            self.assertEqual([(o['name'], o['width'], o['height']) for o in broker.list_active_outputs()], [('', 1440, 900)])
+            wids = [self._place(broker, '', 24, 60 + i * 192).widget_id for i in range(3)]
+            broker.shutdown()
+
+            # Records written before 0.12 have no display_id and usually an empty output.
+            path = root / 'widgets' / 'registry.json'
+            registry = json.loads(path.read_text(encoding='utf-8'))
+            for record, output in zip(registry['widgets'], ('', 'DP-1', 'DP-7')):
+                record.pop('display_id')
+                record['output'] = output
+            registry['widgets'][1]['x'] = 2040
+            path.write_text(json.dumps(registry), encoding='utf-8')
+            broker = widgets.WidgetBroker(**options)
+            self.addCleanup(broker.shutdown)
+            legacy, desk, gone = (broker._placed[wid] for wid in wids)
+            # Without a real inventory nothing parks, moves or changes identity.
+            self.assertEqual([(w.parked_display, w.display_id) for w in (legacy, desk, gone)], [(False, '')] * 3)
+            self.assertEqual(desk.x, 2040)
+            # Connector names alone bind bays but give no size to clamp against.
+            broker._handle_client_op({'op': 'hello', 'outputs': ['eDP-1', 'DP-1']})
+            self.assertEqual((legacy.output, legacy.display_id), ('eDP-1', 'connector:eDP-1'))
+            self.assertEqual((desk.x, gone.parked_display), (2040, True))
+            broker.set_mock_outputs([self.LAPTOP, self.DESK])
+            self.assertEqual((legacy.display_id, desk.display_id), ('edid-laptop', 'edid-desk'))
+            saved = {r['widget_id']: r for r in json.loads(path.read_text(encoding='utf-8'))['widgets']}
+            self.assertEqual((saved[wids[1]]['output'], saved[wids[1]]['display_id']), ('DP-1', 'edid-desk'))
+            self.assertEqual(saved[wids[2]]['output'], 'DP-7')
+            self.assertNotIn('parked_display', saved[wids[2]])
+            # A monitor whose EDID is briefly unreadable keeps its bay and identity.
+            broker.set_mock_outputs([self.LAPTOP, {**self.DESK, 'display_id': ''}])
+            self.assertEqual((desk.parked_display, desk.display_id), (False, 'edid-desk'))
+
+    @unittest.skipIf(widgets.GLib is None, 'GLib is required')
+    def test_25_live_inventory_comes_from_wlr_randr_and_is_cached(self) -> None:
+        import displays
+        mode = displays.DisplayMode(3840, 2160, 60, current=True)
+        heads = [
+            displays.DisplayOutput('DP-1', make='Dell', model='U2723QE', serial='7', modes=[mode], x=1440, scale_num=180),
+            displays.DisplayOutput('eDP-1', make='BOE', model='NE140', modes=[displays.DisplayMode(1440, 900, 60, current=True)]),
+            displays.DisplayOutput('HDMI-A-1', enabled=False, modes=[mode]),
+        ]
+        desktop = SimpleNamespace(views={})
+        with patch.object(displays.WlrRandrBackend, 'query', return_value=heads) as query, \
+                patch.object(widgets.WidgetBroker, '_watch_display_topology'):
+            broker, _root = self._widget_broker(desktop)
+            outputs = broker.list_active_outputs()
+            for _ in range(5):
+                broker.snapshot_for_ui()
+                broker._on_minute_tick()
+            broker._handle_client_op({'op': 'hello', 'outputs': ['DP-1', 'eDP-1']})
+            query.assert_called_once()
+            self.assertEqual([(o['name'], o['label'], o['width'], o['height'], o['primary']) for o in outputs],
+                             [('eDP-1', 'Built-in Display', 1440, 900, True), ('DP-1', 'U2723QE', 2560, 1440, False)])
+            self.assertEqual(outputs[1]['display_id'], displays.device_key(heads[0]))
+
+            heads.pop(0)
+            broker._handle_client_op({'op': 'outputs_changed', 'outputs': ['eDP-1']})
+            context = widgets.GLib.MainContext.default()
+            _wait_until(lambda: (context.iteration(False), len(broker.list_active_outputs()) == 1)[1], timeout=3, step=0.01)
+            self.assertEqual(query.call_count, 2)
+
 
 def _wait_until(predicate, timeout: float = 12.0, step: float = 0.1):
     deadline = time.monotonic() + timeout
