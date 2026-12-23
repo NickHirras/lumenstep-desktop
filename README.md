@@ -263,7 +263,7 @@ Type part of a phrase, choose a result with the arrow keys and press **Return**.
 
 For screenshots and photos, search for **image**, a format like **PNG**, or a pixel dimension. Choose **Copy Image**, then press **Ctrl+V** in an app that accepts pictures. To keep just text, turn off **Remember Images** in **System Settings → Clipboard**.
 
-History starts off. It keeps up to 20 different text and image copies in memory across screen locks and shell restarts without writing them to disk; signing out or turning history off empties the list (or turn on **Clear when screen locks** in **System Settings → Clipboard**). **Delete** removes one item. **Clear History** leaves the current clipboard available. Apps can mark sensitive copies as private, but unmarked passwords can appear. [What’s included and how to check it](docs/clipboard.md)
+History starts off. It keeps up to 20 different text and image copies. In personal logins, history carries over across logins and reboots by default. Turn off **System Settings → Clipboard → Keep history across logins** to keep it in memory only. Turning history off empties the list, and **Clear when screen locks** empties it whenever you lock. **Delete** removes one item. **Clear History** leaves the current clipboard available. Apps can mark sensitive copies as private, but unmarked passwords can appear. [What’s included and how to check it](docs/clipboard.md)
 
 ### More offline demo features
 

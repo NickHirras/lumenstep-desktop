@@ -40,7 +40,7 @@ GNUSTEP_CONFIG_FILE="$root/runtime.conf" "$root/opt/lumen/gpbs" --no-fork &
 PYTHONPATH="$root/desktop" python3 -B - <<'PY'
 import gi
 import subprocess
-from unittest.mock import patch
+from unittest.mock import call, patch
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 from shell import Desktop, OUT
@@ -90,6 +90,10 @@ def check():
                 subprocess.run(args, check=True)
                 time.sleep(.4)
             activate('full name', 'Return')  # Save the fixture name
+            # The initial profile read can still be the latest call on a slow runner.
+            deadline = time.monotonic() + 5
+            while call('name', 'Robin Hill') not in profile_service.mock_calls and time.monotonic() < deadline:
+                time.sleep(.1)
             profile_service.assert_called_with('name', 'Robin Hill')
             GLib.idle_add(desktop.settings.show, 0)
             time.sleep(.5)
