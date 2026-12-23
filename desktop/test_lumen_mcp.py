@@ -1090,6 +1090,177 @@ class LumenMCPUnitTests(unittest.TestCase):
         finally:
             lock_file.unlink(missing_ok=True)
 
+    def test_recorder_offline_store_tiers_and_lock_shield(self):
+        rec_dir = self.home / 'GNUstep/Library/LumenRecorder'
+        rec_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(rec_dir, 0o700)
+        index_path = rec_dir / 'index.json'
+
+        oversized_segments = [
+            {
+                'segment_id': f'seg-{i + 1}',
+                'start_seconds': float(i * 4),
+                'end_seconds': float(i * 4 + 3.5),
+                'speaker': 'You' if i % 2 == 0 else 'System',
+                'text': f'Architecture checkpoint {i + 1}: Wayland tiling, Vulkan Whisper & 0600 audio safety.',
+            }
+            for i in range(950)
+        ]
+
+        store_payload = {
+            'version': 1,
+            'recordings': [
+                {
+                    'recording_id': 'rec-meeting-dual-1',
+                    'title': 'Sprint Sync · Dual Channel Audio',
+                    'created_at': 1798010000.0,
+                    'created_iso': '2026-12-23T14:00:00Z',
+                    'duration_seconds': 42.5,
+                    'source': 'meeting',
+                    'transcription_status': 'completed',
+                    'segments': [
+                        {
+                            'segment_id': 'seg-1',
+                            'start_seconds': 0.0,
+                            'end_seconds': 6.0,
+                            'speaker': 'You',
+                            'text': 'Welcome to the Wayland recorder review.',
+                        },
+                        {
+                            'segment_id': 'seg-2',
+                            'start_seconds': 14.5,
+                            'end_seconds': 21.0,
+                            'speaker': 'System',
+                            'text': 'PipeWire monitor channel tagged deterministically without cloud diarization.',
+                        },
+                    ],
+                },
+                {
+                    'recording_id': 'rec-lecture-huge-2',
+                    'title': 'Systems Lecture · Full Transcript',
+                    'created_at': 1798000000.0,
+                    'created_iso': '2026-12-23T11:13:20Z',
+                    'duration_seconds': 3800.0,
+                    'source': 'microphone',
+                    'transcription_status': 'completed',
+                    'segments': oversized_segments,
+                },
+            ],
+        }
+        index_path.write_text(json.dumps(store_payload), encoding='utf-8')
+        os.chmod(index_path, 0o600)
+
+        self.ctrl.set_enabled(True)
+        approvals: list[tuple[str, str]] = []
+        recorded_outcomes: list[dict] = []
+        allow_writes = [False]
+
+        tok_safe = self.ctrl.register_session(
+            thread_id='t-recorder-safe',
+            mode_getter=lambda: 'safe',
+            permission_requester=lambda title, detail='', tool_name='': (
+                approvals.append((title, tool_name)) or allow_writes[0]
+            ),
+            outcome_recorder=lambda oc: recorded_outcomes.append(oc),
+        )
+
+        # 1. recorder_get_status & recorder_list_recordings offline
+        st = self.ctrl.execute_tool('recorder_get_status', {}, session_token=tok_safe)
+        self.assertFalse(st['running'])
+        self.assertEqual(st['recording_count'], 2)
+        self.assertEqual(st['latest_recording']['recording_id'], 'rec-meeting-dual-1')
+
+        listed = self.ctrl.execute_tool(
+            'recorder_list_recordings',
+            {'query': 'diarization', 'source': 'meeting'},
+            session_token=tok_safe,
+        )
+        self.assertEqual(listed['total_matches'], 1)
+        self.assertEqual(listed['recordings'][0]['recording_id'], 'rec-meeting-dual-1')
+        self.assertEqual(listed['recordings'][0]['speakers'], ['System', 'You'])
+
+        # 2. recorder_read_transcript formatting + 64 KiB cap + outcome chip
+        tx = self.ctrl.execute_tool(
+            'recorder_read_transcript',
+            {'recording_id': 'rec-meeting-dual-1'},
+            session_token=tok_safe,
+        )
+        self.assertFalse(tx['truncated'])
+        self.assertIn('[00:00] [You] Welcome to the Wayland recorder review.', tx['transcript'])
+        self.assertIn('[00:14] [System] PipeWire monitor channel tagged deterministically', tx['transcript'])
+        self.assertEqual(recorded_outcomes[-1]['label'], 'Open in Recorder')
+        self.assertEqual(recorded_outcomes[-1]['action'], 'open_recorder')
+        self.assertEqual(recorded_outcomes[-1]['recording_id'], 'rec-meeting-dual-1')
+
+        huge_tx = self.ctrl.execute_tool(
+            'recorder_read_transcript',
+            {'recording_id': 'rec-lecture-huge-2'},
+            session_token=tok_safe,
+        )
+        self.assertTrue(huge_tx['truncated'])
+        self.assertLessEqual(len(huge_tx['transcript'].encode('utf-8')), 65536)
+
+        # 3. recorder_open_recording (TIER_DRAFT) passes -SelectRecording & -SeekSeconds
+        desktop_mock = Mock()
+        self.ctrl.desktop = desktop_mock
+        recorded_outcomes.clear()
+        try:
+            opened = self.ctrl.execute_tool(
+                'recorder_open_recording',
+                {'query': 'Sprint Sync', 'seek_seconds': 14.5},
+                session_token=tok_safe,
+            )
+            self.assertTrue(opened['ok'])
+            desktop_mock.open.assert_called_once_with(
+                'Recorder',
+                args=['-SelectRecording', 'rec-meeting-dual-1', '-SeekSeconds', '14.50'],
+            )
+            self.assertEqual(recorded_outcomes[-1]['label'], 'Open in Recorder')
+            self.assertEqual(recorded_outcomes[-1]['seek_seconds'], 14.5)
+
+            # 4. recorder_start_recording requires Tier-3 inline user approval in Safe Mode!
+            desktop_mock.open.reset_mock()
+            with self.assertRaisesRegex(PermissionError, 'declined'):
+                self.ctrl.execute_tool('recorder_start_recording', {'source': 'meeting'}, session_token=tok_safe)
+            self.assertEqual(len(approvals), 1)
+            self.assertEqual(approvals[0][1], 'recorder_start_recording')
+            desktop_mock.open.assert_not_called()
+
+            # Once user approves Tier-3 prompt in Safe Mode, audio capture launches cleanly
+            allow_writes[0] = True
+            started = self.ctrl.execute_tool(
+                'recorder_start_recording',
+                {'source': 'microphone'},
+                session_token=tok_safe,
+            )
+            self.assertTrue(started['ok'])
+            self.assertEqual(len(approvals), 2)
+            desktop_mock.open.assert_called_once_with(
+                'Recorder',
+                args=['-CaptureSource', 'microphone', '-StartRecordingOnLaunch'],
+            )
+        finally:
+            self.ctrl.desktop = None
+
+        # External / headless token without interactive approval is rejected in Safe Mode for recorder_start_recording
+        self.ctrl.set_allow_external_clis(True)
+        with self.assertRaisesRegex(PermissionError, 'approval'):
+            self.ctrl.execute_tool('recorder_start_recording', {'source': 'meeting'}, session_token=None)
+
+        # 5. $LUMEN_RUN/locked immediately blocks ALL recorder_* tools even in full_access mode
+        tok_full = self.ctrl.register_session(thread_id='t-recorder-full', mode_getter=lambda: 'full_access')
+        lock_file = self.runtime / 'locked'
+        lock_file.write_text('1\n', encoding='utf-8')
+        try:
+            with self.assertRaisesRegex(PermissionError, 'locked'):
+                self.ctrl.execute_tool('recorder_get_status', {}, session_token=tok_full)
+            with self.assertRaisesRegex(PermissionError, 'locked'):
+                self.ctrl.execute_tool('recorder_read_transcript', {'recording_id': 'rec-meeting-dual-1'}, session_token=tok_full)
+            with self.assertRaisesRegex(PermissionError, 'locked'):
+                self.ctrl.execute_tool('recorder_start_recording', {'source': 'meeting'}, session_token=tok_full)
+        finally:
+            lock_file.unlink(missing_ok=True)
+
 
 def run_live_wayland_bridge_test() -> None:
     """Exercise live D-Bus `org.lumenstep.MCP` against a real `LumenEditor` Wayland client."""

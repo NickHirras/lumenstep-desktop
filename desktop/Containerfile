@@ -24,6 +24,7 @@ COPY pikopixel/afterglow.py /tmp/afterglow.py
 COPY store store
 COPY preview preview
 COPY reader reader
+COPY recorder recorder
 COPY music music
 COPY tv tv
 COPY camera camera

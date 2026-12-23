@@ -38,6 +38,7 @@ except Exception:  # pragma: no cover
         'LumenAssistant': 'org.lumenstep.assistant.desktop',
         'LumenPreview': 'org.lumenstep.preview.desktop',
         'LumenReader': 'org.lumenstep.reader.desktop',
+        'LumenRecorder': 'org.lumenstep.recorder.desktop',
         'LumenListen': 'org.lumenstep.music.desktop',
         'LumenWatch': 'org.lumenstep.tv.desktop',
         'LumenCamera': 'org.lumenstep.camera.desktop',
@@ -95,6 +96,10 @@ _APP_DESKTOP_MAP = {
     'lumenreader': 'org.lumenstep.reader.desktop',
     'org.lumenstep.reader': 'org.lumenstep.reader.desktop',
     'org.lumenstep.reader.desktop': 'org.lumenstep.reader.desktop',
+    'recorder': 'org.lumenstep.recorder.desktop',
+    'lumenrecorder': 'org.lumenstep.recorder.desktop',
+    'org.lumenstep.recorder': 'org.lumenstep.recorder.desktop',
+    'org.lumenstep.recorder.desktop': 'org.lumenstep.recorder.desktop',
     'watch': 'org.lumenstep.tv.desktop',
     'lumenwatch': 'org.lumenstep.tv.desktop',
     'tv': 'org.lumenstep.tv.desktop',
@@ -132,6 +137,7 @@ _APP_DESKTOP_MAP = {
 }
 _DESKTOP_TO_NAME = {
     'org.lumenstep.reader.desktop': 'Reader',
+    'org.lumenstep.recorder.desktop': 'Recorder',
     'org.lumenstep.tv.desktop': 'Watch',
     'org.lumenstep.music.desktop': 'Listen',
     'org.lumenstep.editor.desktop': 'Editor',
@@ -143,6 +149,7 @@ _DESKTOP_TO_NAME = {
 }
 _DESKTOP_TO_PROGRAM = {
     'org.lumenstep.reader.desktop': 'Reader',
+    'org.lumenstep.recorder.desktop': 'Recorder',
     'org.lumenstep.tv.desktop': 'Watch',
     'org.lumenstep.music.desktop': 'Listen',
     'org.lumenstep.editor.desktop': 'Editor',

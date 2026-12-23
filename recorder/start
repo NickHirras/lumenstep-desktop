@@ -1,0 +1,58 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Native Wayland launcher for Lumen Recorder with /opt -> build/recorder fallback.
+set -euo pipefail
+
+export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.recorder}"
+if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
+    if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
+fi
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+theme="${LUMEN_RECORDER_THEME:-}"
+if [[ -z "$theme" ]]; then
+    if [[ -d /work/build/Lumen.theme ]]; then
+        theme="/work/build/Lumen.theme"
+    elif [[ -d /theme/Lumen.theme ]]; then
+        theme="/theme/Lumen.theme"
+    else
+        theme="$repo_root/build/Lumen.theme"
+    fi
+fi
+
+if [[ -n "${LUMEN_RECORDER_APP:-}" ]]; then
+    app="$LUMEN_RECORDER_APP"
+elif [[ -x /opt/LumenRecorder.app/LumenRecorder ]]; then
+    app="/opt/LumenRecorder.app/LumenRecorder"
+elif [[ -x /work/build/recorder/LumenRecorder.app/LumenRecorder ]]; then
+    app="/work/build/recorder/LumenRecorder.app/LumenRecorder"
+else
+    app="$repo_root/build/recorder/LumenRecorder.app/LumenRecorder"
+fi
+
+if [[ ! -x "$app" ]]; then
+    echo "LumenRecorder binary not found at $app (run recorder/build.sh first)" >&2
+    exit 1
+fi
+
+backend=()
+has_backend=0
+for arg in "$@"; do
+    if [[ "$arg" == "-GSBackend" ]]; then
+        has_backend=1
+        break
+    fi
+done
+if [[ $has_backend -eq 0 && ( -n "${LUMEN_NATIVE:-}" || ( -n "${WAYLAND_DISPLAY:-}" && -z "${DISPLAY:-}" ) ) ]]; then
+    backend=(-GSBackend "${LUMEN_RECORDER_BACKEND:-libgnustep-wayland}")
+fi
+
+exec "$app" \
+    "${backend[@]}" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

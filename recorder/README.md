@@ -1,0 +1,34 @@
+# Lumen Recorder
+
+**Lumen Recorder** (`LumenRecorder.app` / `lumen-recorder` / `org.lumenstep.recorder`) is a native Objective-C GNUstep AppKit + LumenKit application for local voice memos, lectures, and dual-channel local meeting transcripts.
+
+## Features
+
+- **Capture Modes**:
+  - **Microphone** (`Ctrl+1`): Local default microphone capture into private `0600` audio files.
+  - **System Audio** (`Ctrl+2`): Captures the active PipeWire/PulseAudio output monitor (`@DEFAULT_MONITOR@`) without touching the microphone or lighting the mic privacy lease.
+  - **Meeting · Mic + System** (`Ctrl+3`): Captures microphone and system output monitor on separate channels/tracks and merges local Whisper segments deterministically into `[You]` and `[System]` speaker rows with zero cloud diarization.
+- **Click-to-Scrub Audio**: Click or press `Return` on any timestamped transcript row (`00:12 · [You] ...` / `00:19 · [System] ...`) to seek playback directly to that segment's `start_seconds`.
+- **Instant Search (`Ctrl+F`)**: `0 ms` filtering across recording titles and full transcript segments.
+- **1-Click Actions**:
+  - **Copy Transcript** (`Ctrl+Shift+C`)
+  - **Open in Editor** (`Ctrl+E`) — writes a `0600` Markdown draft under `~/.local/state/lumenstep/drafts/` and opens it in `LumenEditor`.
+  - **Export Markdown…** (`Ctrl+Shift+E`)
+  - **Summarize in Assistant…** (`Ctrl+Shift+A`) — stages an unsent transcript attachment and prompt over `$XDG_RUNTIME_DIR/lumen-assistant.sock` without auto-sending.
+- **Privacy & Purposeful Lifetime**:
+  - Stores recordings and `index.json` privately (`0700` directory, `0600` files) in `~/GNUstep/Library/LumenRecorder/` (overridable via `LUMEN_RECORDER_DATA_DIR`).
+  - Publishes an active microphone privacy lease (`$LUMEN_RUN/lumen-recorder-mic.json`) only while actively capturing Microphone or Meeting audio.
+  - Registers active recordings with `LMLifetime` (`$XDG_RUNTIME_DIR/lumen-activities.sock`) so closing the window mid-recording keeps capture controllable in **Live Activities**, while closing an idle window exits cleanly.
+- **Desktop MCP (`lumen-mcp`)**:
+  - Exports live `org.lumenstep.MCP` on `org.lumenstep.recorder` (`open_recording`, `seek`, `play_pause`, `start_recording`, `stop_recording`, `search_recordings`, `read_transcript`) and supports offline `index.json` store queries via `recorder_get_status`, `recorder_list_recordings`, `recorder_read_transcript`, `recorder_open_recording`, `recorder_start_recording` (`TIER_WRITE`), and `recorder_stop_recording`.
+
+## Try & Test
+
+```bash
+./lumen recorder
+./lumen recorder-test
+```
+
+CLI flags:
+- `-SelectRecording <id_or_query>` — open directly to a recording matching an ID, title, or transcript query.
+- `-SeekSeconds <float>` — jump playback position directly to `<float>` seconds.

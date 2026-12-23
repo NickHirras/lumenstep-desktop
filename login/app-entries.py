@@ -24,6 +24,7 @@ APPS = {
     'controls': ('Controls', 'Development', 'gallery;widgets', ''),
     'preview': ('Preview', 'Graphics;Viewer', 'images;photos;PDF', 'application/pdf;image/jpeg;image/png;image/tiff;image/webp'),
     'reader': ('Reader', 'Network;News', 'RSS;feeds;OPML', 'text/x-opml;text/x-opml+xml'),
+    'recorder': ('Recorder', 'AudioVideo;Audio;Recorder;Utility', 'voice;memos;audio;transcript;meeting;whisper;microphone;notes', ''),
     'music': ('Listen', 'AudioVideo;Audio;Player', 'music;podcasts;radio;songs;player;audiobooks;m4b', 'audio/x-wav;audio/wav;audio/flac;audio/ogg;audio/mp4;audio/mpeg;audio/x-m4b;audio/x-mpegurl;audio/x-scpls'),
     'tv': ('Watch', 'AudioVideo;Video;TV;Player', 'IPTV;television;channels;live;M3U;M3U8;XMLTV;EPG;DVR;streams', 'application/vnd.apple.mpegurl;application/x-mpegurl;video/mp2t'),
     'camera': ('Camera', 'Graphics;Photography', 'photos;import', ''),
@@ -47,6 +48,7 @@ WM_CLASSES = {
     'controls': 'Gallery',
     'preview': 'LumenPreview',
     'reader': 'LumenReader',
+    'recorder': 'LumenRecorder',
     'music': 'LumenListen',
     'tv': 'LumenWatch',
     'camera': 'LumenCamera',
@@ -123,7 +125,7 @@ else
     backend=libgnustep-cairo
     unset LUMEN_NATIVE
 fi
-export LUMEN_READER_BACKEND=$backend LUMEN_CAMERA_BACKEND=$backend
+export LUMEN_READER_BACKEND=$backend LUMEN_RECORDER_BACKEND=$backend LUMEN_CAMERA_BACKEND=$backend
 export LUMEN_MUSIC_BACKEND=$backend LUMEN_TV_BACKEND=$backend LUMEN_CHESS_BACKEND=$backend
 export LUMEN_INSTALLED=1 LUMEN_TRASH="${{XDG_DATA_HOME:-$HOME/.local/share}}/Trash/files"
 export GNUSTEP_CONFIG_FILE={root}/runtime.conf LUMEN_PERSONAL=1

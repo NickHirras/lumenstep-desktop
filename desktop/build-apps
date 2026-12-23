@@ -79,7 +79,7 @@ launch_task contacts task_contacts
 launch_task files task_files
 launch_task calendar task_calendar
 launch_task store task_store
-for app in preview reader music tv camera fonts activity calculator dictionary chess; do
+for app in preview reader recorder music tv camera fonts activity calculator dictionary chess; do
     launch_task "$app" task_standard_app "$app"
 done
 launch_task projectcenter task_projectcenter

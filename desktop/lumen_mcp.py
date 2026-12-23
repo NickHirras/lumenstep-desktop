@@ -618,6 +618,76 @@ TOOL_DEFINITIONS: list[dict] = [
             }
         ),
     },
+    # --- Recorder (Voice Memos & Dual-Channel Local Meeting Transcripts) ---
+    {
+        'name': 'recorder_get_status',
+        'tier': TIER_READ,
+        'description': 'Inspect Lumen Recorder state: whether running or actively recording, capture source (microphone/system/meeting), playback position, recording count, microphone privacy lease, and local Whisper backend status (works even when Recorder is closed).',
+        'inputSchema': _schema(),
+    },
+    {
+        'name': 'recorder_list_recordings',
+        'tier': TIER_READ,
+        'description': 'List or search voice memos and dual-channel meeting recordings in Lumen Recorder across titles and timestamped [You]/[System] transcripts (works offline when Recorder is closed).',
+        'inputSchema': _schema(
+            {
+                'query': {'type': 'string', 'description': 'Optional case-insensitive search query across titles and transcript segments.'},
+                'source': {
+                    'type': 'string',
+                    'enum': ['all', 'microphone', 'system', 'meeting'],
+                    'description': 'Optional capture source filter (default all).',
+                },
+                'max_results': {'type': 'integer', 'description': 'Maximum recordings to return (1..100, default 25).'},
+            }
+        ),
+    },
+    {
+        'name': 'recorder_read_transcript',
+        'tier': TIER_READ,
+        'description': 'Read timestamped [MM:SS] [Speaker] transcript segments (bounded to 64 KiB) and metadata of a Lumen Recorder recording by recording_id or search query (works offline when Recorder is closed).',
+        'inputSchema': _schema(
+            {
+                'recording_id': {'type': 'string', 'description': 'Exact recording_id from recorder_list_recordings or recorder_get_status.'},
+                'query': {'type': 'string', 'description': 'Case-insensitive recording title or transcript keyword query if recording_id is omitted.'},
+            }
+        ),
+    },
+    {
+        'name': 'recorder_open_recording',
+        'tier': TIER_DRAFT,
+        'description': 'Open Lumen Recorder directly to a recording by recording_id or query and optionally seek playback to seek_seconds.',
+        'inputSchema': _schema(
+            {
+                'recording_id': {'type': 'string', 'description': 'Exact recording_id from recorder_list_recordings.'},
+                'query': {'type': 'string', 'description': 'Case-insensitive title or transcript query if recording_id is omitted.'},
+                'seek_seconds': {'type': 'number', 'description': 'Optional playback timestamp in seconds to scrub directly to.'},
+            }
+        ),
+    },
+    {
+        'name': 'recorder_start_recording',
+        'tier': TIER_WRITE,
+        'description': 'Start local audio capture in Lumen Recorder (Microphone, System Audio, or Meeting · Mic + System). Requires inline user approval in Safe Mode.',
+        'inputSchema': _schema(
+            {
+                'source': {
+                    'type': 'string',
+                    'enum': ['microphone', 'system', 'meeting'],
+                    'description': 'Capture source (default meeting or current Recorder selection).',
+                },
+            }
+        ),
+    },
+    {
+        'name': 'recorder_stop_recording',
+        'tier': TIER_DRAFT,
+        'description': 'Stop an active audio recording in Lumen Recorder and trigger local on-device Whisper transcription.',
+        'inputSchema': _schema(
+            {
+                'title': {'type': 'string', 'description': 'Optional title for the saved recording.'},
+            }
+        ),
+    },
     # --- Calendar ---
     {
         'name': 'calendar_get_active_window',
@@ -1311,6 +1381,24 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
                 chip['query'] = title
             return [chip]
         return [{'label': 'Open in Reader', 'action': 'focus_app', 'app': 'Reader', 'icon': 'list'}]
+
+    if name in ('recorder_open_recording', 'recorder_read_transcript', 'recorder_start_recording', 'recorder_stop_recording'):
+        rec = result.get('recording') if isinstance(result.get('recording'), dict) else result
+        rid = str(result.get('recording_id') or rec.get('recording_id') or args.get('recording_id') or '').strip()
+        q = str(result.get('title') or rec.get('title') or args.get('query') or '').strip()
+        raw_seek = args.get('seek_seconds')
+        if name == 'recorder_start_recording':
+            return [{'label': 'Open in Recorder', 'action': 'focus_app', 'app': 'Recorder', 'icon': 'list'}]
+        if rid or q:
+            chip = {'label': 'Open in Recorder', 'action': 'open_recorder', 'app': 'Recorder', 'icon': 'list'}
+            if rid:
+                chip['recording_id'] = rid
+            if q:
+                chip['query'] = q
+            if isinstance(raw_seek, (int, float)) and not isinstance(raw_seek, bool) and float(raw_seek) >= 0.0:
+                chip['seek_seconds'] = round(float(raw_seek), 2)
+            return [chip]
+        return [{'label': 'Open in Recorder', 'action': 'focus_app', 'app': 'Recorder', 'icon': 'list'}]
 
     if name in ('watch_play_channel', 'watch_record_stream'):
         return [{'label': 'Show Watch', 'action': 'focus_app', 'app': 'Watch', 'icon': 'video'}]
@@ -3186,6 +3274,310 @@ def read_offline_reader_article(
     return out
 
 
+# ---------------------------------------------------------------------------
+# Offline Recorder Store (`~/GNUstep/Library/LumenRecorder/index.json`)
+# ---------------------------------------------------------------------------
+
+_RECORDER_SOURCE_LABELS: dict[str, str] = {
+    'microphone': 'Microphone',
+    'system': 'System Audio',
+    'meeting': 'Meeting · Mic + System',
+}
+
+
+def _normalize_recorder_source(raw: str) -> str:
+    low = (raw or '').strip().lower()
+    if low in ('system', 'system_audio', 'system audio', 'monitor'):
+        return 'system'
+    if low in ('meeting', 'dual', 'mic+system', 'mic_and_system') or low.startswith('meeting'):
+        return 'meeting'
+    return 'microphone'
+
+
+def _format_recorder_mmss(seconds: float) -> str:
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        seconds = 0.0
+    total = int(seconds + 1e-6)
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs > 0:
+        return f'{hrs}:{mins:02d}:{secs:02d}'
+    return f'{mins:02d}:{secs:02d}'
+
+
+def _recorder_data_dir(home: Path) -> Path:
+    explicit = (os.environ.get('LUMEN_RECORDER_DATA_DIR') or '').strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    return home / 'GNUstep/Library/LumenRecorder'
+
+
+def _load_offline_recorder_recordings(home: Path) -> list[dict]:
+    data_dir = _recorder_data_dir(home)
+    index_json = data_dir / 'index.json'
+    plist_fallback = data_dir / 'Library.plist'
+    root_obj = None
+
+    if index_json.is_file():
+        try:
+            root_obj = json.loads(index_json.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            root_obj = None
+    elif plist_fallback.is_file():
+        try:
+            root_obj = plistlib.loads(plist_fallback.read_bytes())
+        except Exception:
+            root_obj = None
+
+    if isinstance(root_obj, list):
+        raw_list = root_obj
+    elif isinstance(root_obj, dict):
+        raw_list = root_obj.get('recordings')
+    else:
+        raw_list = None
+    if not isinstance(raw_list, list):
+        return []
+
+    parsed: list[dict] = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        rid = str(item.get('recording_id') or '').strip()
+        if not rid:
+            continue
+        title = str(item.get('title') or 'Voice Note').strip() or 'Voice Note'
+        try:
+            created_at = float(item.get('created_at') or 0.0)
+        except (TypeError, ValueError):
+            created_at = 0.0
+        created_iso = str(item.get('created_iso') or '').strip()
+        if not created_iso and created_at > 0:
+            created_iso = datetime.fromtimestamp(created_at, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        try:
+            duration = max(0.0, float(item.get('duration_seconds') or 0.0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        src = _normalize_recorder_source(str(item.get('source') or 'microphone'))
+        src_label = _RECORDER_SOURCE_LABELS[src]
+        status = str(item.get('transcription_status') or 'completed').strip() or 'completed'
+
+        raw_segs = item.get('segments')
+        clean_segs: list[dict] = []
+        speakers_seen: set[str] = set()
+        if isinstance(raw_segs, list):
+            for idx, seg in enumerate(raw_segs):
+                if not isinstance(seg, dict):
+                    continue
+                txt = ' '.join(str(seg.get('text') or '').split())
+                if not txt:
+                    continue
+                spk = str(seg.get('speaker') or 'You').strip() or 'You'
+                speakers_seen.add(spk)
+                try:
+                    st_sec = max(0.0, float(seg.get('start_seconds') or 0.0))
+                except (TypeError, ValueError):
+                    st_sec = 0.0
+                try:
+                    en_sec = max(st_sec, float(seg.get('end_seconds') or (st_sec + 2.0)))
+                except (TypeError, ValueError):
+                    en_sec = st_sec + 2.0
+                ts = _format_recorder_mmss(st_sec)
+                clean_segs.append(
+                    {
+                        'segment_id': str(seg.get('segment_id') or f'seg-{idx + 1}'),
+                        'start_seconds': round(st_sec, 2),
+                        'end_seconds': round(en_sec, 2),
+                        'timestamp': ts,
+                        'speaker': spk,
+                        'text': txt,
+                        '_mcp_line': f'[{ts}] [{spk}] {txt}',
+                    }
+                )
+
+        excerpt = ''
+        if clean_segs:
+            excerpt, _ = _bound_utf8_text(clean_segs[0]['_mcp_line'], 180)
+
+        parsed.append(
+            {
+                'recording_id': rid,
+                'title': title,
+                'created_at': round(created_at, 2),
+                'created_iso': created_iso,
+                'duration_seconds': round(duration, 2),
+                'formatted_duration': _format_recorder_mmss(duration),
+                'source': src,
+                'source_label': src_label,
+                'transcription_status': status,
+                'segment_count': len(clean_segs),
+                'speakers': sorted(speakers_seen),
+                'excerpt': excerpt,
+                '_segments': clean_segs,
+            }
+        )
+
+    parsed.sort(key=lambda r: (-r['created_at'], r['recording_id']))
+    return parsed
+
+
+def _recorder_matches_query(rec: dict, query: str) -> bool:
+    tokens = [t for t in (query or '').strip().casefold().split() if t]
+    if not tokens:
+        return True
+    base_hay = '\n'.join((rec['recording_id'], rec['title'], rec['source_label'])).casefold()
+    seg_hay = '\n'.join(s['_mcp_line'] for s in rec.get('_segments', ())).casefold()
+    for tok in tokens:
+        if tok not in base_hay and tok not in seg_hay:
+            return False
+    return True
+
+
+def read_offline_recorder_status(home: Path, runtime_dir: Path | None = None) -> dict:
+    recs = _load_offline_recorder_recordings(home)
+    rt = runtime_dir or default_runtime_dir()
+    lease_path = rt / 'lumen-recorder-mic.json'
+    lease_active = False
+    if lease_path.is_file():
+        try:
+            lease_data = json.loads(lease_path.read_text(encoding='utf-8'))
+            pid = int(lease_data.get('pid') or 0) if isinstance(lease_data, dict) else 0
+            if pid > 0:
+                os.kill(pid, 0)
+                lease_active = True
+        except (OSError, ValueError):
+            lease_active = False
+    out = {
+        'ok': True,
+        'running': False,
+        'window_visible': False,
+        'is_recording': False,
+        'is_paused': False,
+        'is_playing': False,
+        'mic_privacy_lease_active': lease_active,
+        'recording_count': len(recs),
+        'data_directory': str(_recorder_data_dir(home)),
+    }
+    if recs:
+        first = {k: v for k, v in recs[0].items() if not k.startswith('_')}
+        out['latest_recording'] = first
+    return out
+
+
+def list_offline_recorder_recordings(
+    home: Path,
+    *,
+    query: str = '',
+    source: str = 'all',
+    max_results: int = 25,
+) -> dict:
+    recs = _load_offline_recorder_recordings(home)
+    src_raw = (source or 'all').strip().lower()
+    if src_raw not in ('', 'all', 'microphone', 'system', 'meeting'):
+        raise ValueError(f'Invalid Recorder source filter: {source}')
+    src_norm = '' if src_raw in ('', 'all') else _normalize_recorder_source(src_raw)
+    limit = max(1, min(100, int(max_results or 25)))
+
+    matched: list[dict] = []
+    total_matches = 0
+    for rec in recs:
+        if src_norm and rec['source'] != src_norm:
+            continue
+        if query and not _recorder_matches_query(rec, query):
+            continue
+        total_matches += 1
+        if len(matched) < limit:
+            matched.append({k: v for k, v in rec.items() if not k.startswith('_')})
+
+    return {
+        'ok': True,
+        'running': False,
+        'total_matches': total_matches,
+        'recordings': matched,
+    }
+
+
+def _resolve_offline_recorder_entry(
+    recs: list[dict],
+    *,
+    recording_id: str = '',
+    query: str = '',
+) -> dict | None:
+    rid = (recording_id or '').strip()
+    q = (query or '').strip()
+    if rid:
+        for rec in recs:
+            if rec['recording_id'] == rid:
+                return rec
+    needle = q or rid
+    if not needle:
+        return None
+    low = needle.casefold()
+    for rec in recs:
+        if rec['title'].casefold() == low:
+            return rec
+    for rec in recs:
+        if rec['title'].casefold().startswith(low):
+            return rec
+    for rec in recs:
+        if _recorder_matches_query(rec, needle):
+            return rec
+    return None
+
+
+def read_offline_recorder_transcript(
+    home: Path,
+    *,
+    recording_id: str = '',
+    query: str = '',
+    max_bytes: int = 65536,
+) -> dict | None:
+    rid = (recording_id or '').strip()
+    q = (query or '').strip()
+    if not rid and not q:
+        raise ValueError('Provide recording_id or query to recorder_read_transcript.')
+    recs = _load_offline_recorder_recordings(home)
+    chosen = _resolve_offline_recorder_entry(recs, recording_id=rid, query=q)
+    if chosen is None:
+        return None
+
+    cap = max(64, min(65536, int(max_bytes or 65536)))
+    lines: list[str] = []
+    out_segs: list[dict] = []
+    used_bytes = 0
+    truncated = False
+
+    for seg in chosen.get('_segments', ()):
+        line = seg['_mcp_line']
+        piece = line if not lines else ('\n' + line)
+        piece_bytes = len(piece.encode('utf-8'))
+        if used_bytes + piece_bytes > cap:
+            truncated = True
+            if not lines:
+                clipped, _ = _bound_utf8_text(line, cap)
+                lines.append(clipped)
+            break
+        lines.append(line)
+        used_bytes += piece_bytes
+        out_segs.append({k: v for k, v in seg.items() if not k.startswith('_')})
+
+    return {
+        'ok': True,
+        'running': False,
+        'recording_id': chosen['recording_id'],
+        'title': chosen['title'],
+        'created_at': chosen['created_at'],
+        'created_iso': chosen['created_iso'],
+        'duration_seconds': chosen['duration_seconds'],
+        'formatted_duration': chosen['formatted_duration'],
+        'source': chosen['source'],
+        'source_label': chosen['source_label'],
+        'transcription_status': chosen['transcription_status'],
+        'truncated': truncated,
+        'transcript': '\n'.join(lines),
+        'segments': out_segs,
+    }
+
+
 # ============================================================================
 # Shell-Side MCP Broker (`MCPController`)
 # ============================================================================
@@ -4075,6 +4467,111 @@ class MCPController:
                 out['title'] = q
             return out
 
+        # --- Recorder (Voice Memos & Dual-Channel Meeting Transcripts) ---
+        if name == 'recorder_get_status':
+            ctx = self._dbus_app_mcp_get_context('org.lumenstep.recorder')
+            if ctx is not None:
+                return ctx
+            return read_offline_recorder_status(self.home_dir, runtime_dir=self.runtime_dir)
+        if name == 'recorder_list_recordings':
+            res = self._dbus_app_mcp_perform('org.lumenstep.recorder', 'list_recordings', args)
+            if res is not None:
+                return res
+            return list_offline_recorder_recordings(
+                self.home_dir,
+                query=str(args.get('query') or ''),
+                source=str(args.get('source') or 'all'),
+                max_results=int(args.get('max_results') or 25),
+            )
+        if name == 'recorder_read_transcript':
+            rid = str(args.get('recording_id') or '').strip()
+            q = str(args.get('query') or '').strip()
+            if not rid and not q:
+                live_ctx = self._dbus_app_mcp_get_context('org.lumenstep.recorder')
+                if isinstance(live_ctx, dict) and isinstance(live_ctx.get('selected_recording'), dict):
+                    rid = str(live_ctx['selected_recording'].get('recording_id') or '').strip()
+            if not rid and not q:
+                raise ValueError('Provide recording_id or query to recorder_read_transcript.')
+            res = self._dbus_app_mcp_perform('org.lumenstep.recorder', 'read_transcript', {'recording_id': rid, 'query': q})
+            if res is not None:
+                if res.get('ok') is False:
+                    raise FileNotFoundError(str(res.get('error') or 'Recording not found in Recorder.'))
+                return res
+            offline_tx = read_offline_recorder_transcript(self.home_dir, recording_id=rid, query=q)
+            if offline_tx is None:
+                raise FileNotFoundError(f'Recording not found in LumenRecorder index: {rid or q}')
+            return offline_tx
+        if name == 'recorder_open_recording':
+            rid = str(args.get('recording_id') or '').strip()
+            q = str(args.get('query') or '').strip()
+            raw_seek = args.get('seek_seconds')
+            has_seek = isinstance(raw_seek, (int, float)) and not isinstance(raw_seek, bool)
+            seek_sec = max(0.0, float(raw_seek)) if has_seek else None
+            if not rid and not q and not has_seek:
+                raise ValueError('Provide recording_id, query, or seek_seconds to recorder_open_recording.')
+            perf_args: dict = {}
+            if rid:
+                perf_args['recording_id'] = rid
+            if q:
+                perf_args['query'] = q
+            if seek_sec is not None:
+                perf_args['seek_seconds'] = seek_sec
+            res = self._dbus_app_mcp_perform('org.lumenstep.recorder', 'open_recording', perf_args)
+            if res is not None:
+                return res
+            recs = _load_offline_recorder_recordings(self.home_dir)
+            matched = _resolve_offline_recorder_entry(recs, recording_id=rid, query=q) if (rid or q) else (recs[0] if recs else None)
+            selector = matched['recording_id'] if matched else (rid or q)
+            cli_args: list[str] = []
+            if selector:
+                cli_args.extend(['-SelectRecording', selector])
+            if seek_sec is not None:
+                cli_args.extend(['-SeekSeconds', f'{seek_sec:.2f}'])
+            self._launch_native_app('Recorder', cli_args, fallback_script='recorder/start')
+            out = {'ok': True}
+            if selector:
+                out['recording_id'] = selector
+            if seek_sec is not None:
+                out['position_seconds'] = round(seek_sec, 2)
+            if matched:
+                out['title'] = matched['title']
+                out['recording'] = {k: v for k, v in matched.items() if not k.startswith('_')}
+            elif q:
+                out['title'] = q
+            return out
+        if name == 'recorder_start_recording':
+            raw_src = str(args.get('source') or '').strip().lower()
+            if raw_src and raw_src not in ('microphone', 'system', 'meeting'):
+                raise ValueError(f'Invalid Recorder capture source: {raw_src}')
+            src = _normalize_recorder_source(raw_src) if raw_src else 'meeting'
+            perf_args = {'source': src} if raw_src else {}
+            res = self._dbus_app_mcp_perform('org.lumenstep.recorder', 'start_recording', perf_args)
+            if res is not None:
+                return res
+            ctx = self._ensure_recorder_running()
+            if ctx is not None:
+                res = self._dbus_app_mcp_perform('org.lumenstep.recorder', 'start_recording', perf_args)
+                if res is not None:
+                    return res
+            cli_args = ['-CaptureSource', src, '-StartRecordingOnLaunch']
+            launched = self._launch_native_app('Recorder', cli_args, fallback_script='recorder/start')
+            return {
+                'ok': bool(launched),
+                'is_recording': bool(launched),
+                'launched': bool(launched),
+                'source': src,
+                'source_label': _RECORDER_SOURCE_LABELS[src],
+            }
+        if name == 'recorder_stop_recording':
+            res = self._dbus_app_mcp_perform('org.lumenstep.recorder', 'stop_recording', args)
+            if res is not None:
+                return res
+            return {
+                'ok': False,
+                'is_recording': False,
+                'error': 'Lumen Recorder has no active recording session.',
+            }
+
         # --- Calendar ---
         if name == 'calendar_get_active_window':
             ctx = self._dbus_app_mcp_get_context('org.lumenstep.calendar')
@@ -4765,6 +5262,20 @@ class MCPController:
             while time.monotonic() < deadline:
                 time.sleep(0.12)
                 ctx = self._dbus_app_mcp_get_context('org.lumenstep.tv')
+                if ctx is not None:
+                    return ctx
+        return None
+
+    def _ensure_recorder_running(self, timeout: float = 3.0) -> dict | None:
+        ctx = self._dbus_app_mcp_get_context('org.lumenstep.recorder')
+        if ctx is not None:
+            return ctx
+        if self.desktop is not None and Gio is not None and os.environ.get('WAYLAND_DISPLAY'):
+            self._call_on_main(lambda: self.desktop and self.desktop.open('Recorder'))
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                time.sleep(0.10)
+                ctx = self._dbus_app_mcp_get_context('org.lumenstep.recorder')
                 if ctx is not None:
                     return ctx
         return None

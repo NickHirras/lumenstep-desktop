@@ -279,6 +279,12 @@ def starter_prompts_for_thread(
                 'Extract the text and key details into a new Editor note',
                 'Explain any errors, commands, or links in this capture',
             ]
+        if kind == 'transcript':
+            return [
+                'Summarize key takeaways and action items with [MM:SS] timestamps',
+                'Draft a structured meeting note in Editor',
+                'Draft a follow-up Mail summary from these action items',
+            ]
         return [
             'Summarize and explain this selection',
             'Rewrite this selection clearly in a new Editor draft',
@@ -2095,6 +2101,34 @@ class AssistantBroker:
             )
             return {'ok': True, 'action': action, 'article_id': sel}
 
+        if action == 'open_recorder':
+            rid = str(outcome.get('recording_id') or '').strip()
+            q = str(outcome.get('query') or outcome.get('title') or '').strip()
+            raw_seek = outcome.get('seek_seconds')
+            has_seek = isinstance(raw_seek, (int, float)) and not isinstance(raw_seek, bool)
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            if (rid or q or has_seek) and mcp is not None and hasattr(mcp, '_dbus_app_mcp_perform'):
+                perf_args: dict = {}
+                if rid:
+                    perf_args['recording_id'] = rid
+                if q:
+                    perf_args['query'] = q
+                if has_seek:
+                    perf_args['seek_seconds'] = float(raw_seek)
+                res = mcp._dbus_app_mcp_perform('org.lumenstep.recorder', 'open_recording', perf_args)
+                if isinstance(res, dict) and res.get('ok'):
+                    return {'ok': True, 'action': action, 'recording_id': rid or q}
+            sel = rid or q
+            cli_args: list[str] = []
+            if sel:
+                cli_args.extend(['-SelectRecording', sel])
+            if has_seek:
+                cli_args.extend(['-SeekSeconds', f'{max(0.0, float(raw_seek)):.2f}'])
+            self._run_on_desktop_main(
+                lambda: self.desktop and hasattr(self.desktop, 'open') and self.desktop.open('Recorder', args=(cli_args or None))
+            )
+            return {'ok': True, 'action': action, 'recording_id': sel}
+
         if action == 'focus_app':
             app_name = str(outcome.get('app') or '').strip()
             allowed_apps = {
@@ -2106,6 +2140,7 @@ class AssistantBroker:
                 'Preview': ('LumenPreview', 'org.lumenstep.preview'),
                 'Listen': ('LumenListen', 'org.lumenstep.music'),
                 'Reader': ('LumenReader', 'org.lumenstep.reader'),
+                'Recorder': ('LumenRecorder', 'org.lumenstep.recorder'),
                 'Watch': ('LumenWatch', 'org.lumenstep.tv'),
                 'Terminal': ('LumenTerminal', 'org.lumenstep.terminal'),
             }
@@ -2853,6 +2888,20 @@ class AssistantBroker:
             if mcp is not None:
                 mcp.set_enabled(True)
             self._broadcast_state()
+        elif op in ('stage_attachment', 'stage_transcript'):
+            att = msg.get('attachment') if isinstance(msg.get('attachment'), dict) else None
+            prompt = str(msg.get('prompt') or '').strip() or None
+            new_thr = bool(msg.get('new_thread', True))
+            # Never auto-send pre-staged attachments over the UI socket
+            if GLib is not None:
+                GLib.idle_add(
+                    lambda p=prompt, a=att, nt=new_thr: (
+                        self.show(prompt=p, attachment=a, auto_send=False, new_thread=nt),
+                        False,
+                    )[1]
+                )
+            else:
+                self.show(prompt=prompt, attachment=att, auto_send=False, new_thread=new_thr)
 
     def shutdown(self) -> None:
         self._stopped = True

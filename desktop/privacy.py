@@ -76,6 +76,8 @@ _BUILTIN_NAMES = {
     'org.lumenstep.captions': 'Live Captions',
     'live-captions': 'Live Captions',
     'org.lumenstep.dictation': 'Voice Dictation',
+    'lumenrecorder': 'Recorder',
+    'org.lumenstep.recorder': 'Recorder',
     'lumencamera': 'Camera',
     'org.lumenstep.camera': 'Camera',
     'obs': 'OBS Studio',
@@ -774,6 +776,47 @@ def probe_runtime_sharing_marker(
     )]
 
 
+def probe_runtime_mic_marker(
+    runtime_dir: str | Path | None,
+    *,
+    resolver: DesktopAppResolver,
+) -> list[PrivacyAccess]:
+    """Read optional $LUMEN_RUN/lumen-recorder-mic.json microphone lease file."""
+    if not runtime_dir:
+        return []
+    path = Path(runtime_dir) / 'lumen-recorder-mic.json'
+    if not path.is_file():
+        return []
+    try:
+        parsed = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    pid = _parse_int(parsed.get('pid'))
+    if pid is not None and pid > 0:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return []
+    app_id_hint = str(parsed.get('app_id') or 'org.lumenstep.recorder')
+    app_name_hint = str(parsed.get('app_name') or 'Recorder')
+    app_id, app_name, icon_name = resolver.resolve(
+        app_id=app_id_hint,
+        app_name=app_name_hint,
+        pid=pid,
+    )
+    return [PrivacyAccess(
+        capability=CAP_MIC,
+        app_id=app_id,
+        app_name=app_name,
+        icon_name=icon_name,
+        pid=pid,
+        stream_id=f'mic-lease:{path}',
+        controllable=False,
+    )]
+
+
 def probe_test_hook(
     runtime_dir: str | Path | None,
     *,
@@ -1195,6 +1238,10 @@ class SystemProbeBackend:
             capture_pids=capture_pids,
         ))
         accesses.extend(probe_runtime_sharing_marker(
+            self.runtime_dir,
+            resolver=self.resolver,
+        ))
+        accesses.extend(probe_runtime_mic_marker(
             self.runtime_dir,
             resolver=self.resolver,
         ))
