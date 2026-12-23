@@ -39,6 +39,7 @@ from continuity import ContinuityService
 from dictation import DictationController
 from lumen_mcp import MCPController
 from assistant_broker import AssistantBroker
+from console_server import ConsoleServer
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -531,6 +532,11 @@ class Desktop:
         self.settings.attach_continuity(self.continuity)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.file_manager = FileManagerBridge(self, PROGRAMS)
+        self.console = None
+        try:
+            self.console = ConsoleServer(self, PROGRAMS, GLib)
+        except (OSError, ValueError) as exc:
+            print(f'Lumen console unavailable: {exc}')
         self.activity_trigger = OUT / 'show-activity'
         self.activity_monitor = None
         if 'Activity Monitor' in PROGRAMS:
@@ -760,6 +766,8 @@ class Desktop:
         self.settings.on_continuity_pairing(req)
 
     def end_session(self):
+        if self.console:
+            self.console.shutdown()
         if getattr(self, 'clock_popover', None):
             self.clock_popover.hide()
         if getattr(self, 'workspaces', None):

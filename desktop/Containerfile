@@ -75,3 +75,5 @@ COPY login/xdg-terminal-exec /opt/lumen/xdg-terminal-exec
 COPY login/lumenstep-xdg-terminals.list /usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list
 COPY google/LumenReview.m google/build-review google/
 RUN bash desktop/build-shell-components
+COPY --chmod=0755 desktop/lumen /usr/bin/lumen
+COPY --chmod=0644 desktop/console_*.py /usr/lib/lumenstep/desktop/

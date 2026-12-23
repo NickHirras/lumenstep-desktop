@@ -137,7 +137,7 @@ class Store:
         self.organize = {}
         self.wake_timer = 0
         self.chime = True
-        self.dnd = False
+        self._dnd = False
         self.sharing_privacy = False
         self.next_cue = 0
         self.next_priority_cue = 0
@@ -174,8 +174,42 @@ class Store:
                  organize=self.organize.get(k, True))
             for k in sorted(self.names, key=lambda k: self.names[k].casefold())])
 
+    _dnd_timer = 0
+    dnd_until = 0.0
+
+    @property
+    def dnd(self):
+        return self._dnd or bool(self._dnd_timer)
+
+    @dnd.setter
+    def dnd(self, value):
+        if self._dnd_timer:
+            GLib.source_remove(self._dnd_timer)
+            self._dnd_timer = 0
+            self.dnd_until = 0.0
+        self._dnd = value
+
+    def quiet_for(self, seconds):
+        """A session-only timer. A later manual switch always takes precedence."""
+        if self._dnd:
+            raise ValueError('Do Not Disturb is already on indefinitely. Turn it off before setting a timer.')
+        if not 0 < seconds <= 86400:
+            raise ValueError('Choose a quiet period of up to 24 hours.')
+
+        def expire():
+            self._dnd_timer = 0
+            self.dnd_until = 0.0
+            self.changed()
+            return False
+
+        if self._dnd_timer:
+            GLib.source_remove(self._dnd_timer)
+        self.dnd_until = time.monotonic() + seconds
+        self._dnd_timer = GLib.timeout_add(seconds * 1000, expire)
+        self.changed()
+
     def set_preference(self, key, value):
-        data = dict(chime=self.chime, dnd=self.dnd, modes=self.modes.copy(),
+        data = dict(chime=self.chime, dnd=self._dnd, modes=self.modes.copy(),
                     topics=self.topics.copy(), organize=self.organize.copy())
         prefix, _, name = key.partition(':')
         if key in ('chime', 'dnd'):
@@ -200,7 +234,9 @@ class Store:
                     os.replace(f.name, self.profile)
                 finally:
                     Path(f.name).unlink(missing_ok=True)
-        self.chime, self.dnd, self.modes = data['chime'], data['dnd'], data['modes']
+        if key == 'dnd':
+            self.dnd = value
+        self.chime, self.modes = data['chime'], data['modes']
         self.topics, self.organize = data['topics'], data['organize']
         self.changed()
 

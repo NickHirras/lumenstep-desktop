@@ -227,6 +227,7 @@ class Notifications(Store):
         if self.desktop.layers:
             self.desktop.layers.panel.redraw()
         if self.history:
+            self.history.dnd.set_active(self.dnd)
             self.history.sync()
             self.history.sync_activities()
         if self.known != self.names.keys():

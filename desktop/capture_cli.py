@@ -17,7 +17,7 @@ REPLY_LIMIT = 65536
 INSPECT_JSON_MAX_BYTES = 60000
 
 
-def endpoint():
+def endpoint(service='capture'):
     runtime = Path(os.getenv('XDG_RUNTIME_DIR', ''))
     display = os.getenv('WAYLAND_DISPLAY')
     if not runtime.is_absolute() or not display:
@@ -26,7 +26,7 @@ def endpoint():
     if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o077:
         raise ValueError('A private, user-owned XDG_RUNTIME_DIR is required.')
     seat = hashlib.sha256(os.fsencode(runtime / display)).hexdigest()[:16]
-    return runtime / f'lumen-capture-{seat}.sock'
+    return runtime / f'lumen-{service}-{seat}.sock'
 
 
 def same_user(peer):
@@ -107,19 +107,14 @@ def target(request, outputs):
     return name or (outputs[0]['name'] if len(outputs) == 1 else None), None
 
 
-class CaptureServer:
-    """One foreground owner until completion. No shell state is persisted by IPC."""
+class SeatServer:
+    """Nonblocking, same-user packet transport shared by desktop command services."""
 
-    def __init__(self, capture, glib):
-        self.capture = capture
+    def __init__(self, glib, service):
         self.glib = glib
-        self.owner = self.previous = None
-        self.duration = self.timer = 0
-        self.color_reply = None
-        self.inspect_peer = None
         self.clients = {}
         self.waiters = set()
-        self.path = endpoint()
+        self.path = endpoint(service)
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         try:
             self._bind()
@@ -185,6 +180,34 @@ class CaptureServer:
         except OSError:
             pass
         self._close(peer)
+
+    def shutdown(self):
+        self.glib.source_remove(self.source)
+        for peer in list(self.clients):
+            self._close(peer)
+        self.listener.close()
+        try:
+            if self.path.lstat().st_ino == self.inode:
+                self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+class CaptureServer(SeatServer):
+    """One foreground owner until completion. No shell state is persisted by IPC."""
+
+    def __init__(self, capture, glib):
+        self.capture = capture
+        self.owner = self.previous = None
+        self.duration = self.timer = 0
+        self.color_reply = None
+        self.inspect_peer = None
+        super().__init__(glib, 'capture')
+
+    def shutdown(self):
+        if self.timer:
+            self.glib.source_remove(self.timer)
+        super().shutdown()
 
     def _receive(self, fd, condition, peer):
         try:
@@ -407,19 +430,6 @@ class CaptureServer:
                 self._reply(peer, path=c.last_saved, error=copy_error)
             else:
                 self._reply(peer, path=c.last_saved)
-
-    def shutdown(self):
-        self.glib.source_remove(self.source)
-        if self.timer:
-            self.glib.source_remove(self.timer)
-        for peer in list(self.clients):
-            self._close(peer)
-        self.listener.close()
-        try:
-            if self.path.lstat().st_ino == self.inode:
-                self.path.unlink()
-        except FileNotFoundError:
-            pass
 
 
 def run(request):

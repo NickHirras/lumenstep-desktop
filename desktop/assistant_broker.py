@@ -1094,6 +1094,7 @@ class AssistantBroker:
         prompt: str | None = None,
         attachment: dict | None = None,
         auto_send: bool = False,
+        new_thread: bool = False,
     ) -> bool:
         if self.lock_path.exists():
             return False
@@ -1107,7 +1108,7 @@ class AssistantBroker:
                     self.active_thread_id = t['id']
                     target_tid = t['id']
             if not target_tid:
-                if (prompt or attachment) and self.threads and self.threads[0]['messages']:
+                if new_thread or ((prompt or attachment) and self.threads and self.threads[0]['messages']):
                     created = self._create_thread_locked(attachment=attachment)
                     target_tid = created['id']
                 else:

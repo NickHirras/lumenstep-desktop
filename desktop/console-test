@@ -1,0 +1,58 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/out LUMEN_ASSISTANT_TEST=1
+    export PATH="/opt/lumen:$PATH" GDK_BACKEND=wayland LUMEN_OPEN=Editor
+    export LUMEN_TRASH="$HOME/.local/share/Trash/files"
+    mkdir -p "$LUMEN_TRASH" "$HOME/GNUstep/Library" "$HOME/.config"
+    cp /desktop/FieldNotes.md /tmp
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    python3 -Bu /desktop/shell.py >/out/shell.log 2>&1 &
+    python3 -B /desktop/test_console_session.py
+    touch /out/passed
+    exit
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+opts=(--rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000)
+if [[ -z ${LUMEN_TEST_IMAGE:-} ]]; then
+    if podman image exists "$image" && podman image exists localhost/lumen-desktop-base; then
+        python3 -B desktop/image_cache.py ensure "$image" desktop/Containerfile .
+    else
+        bash desktop/run build
+    fi
+fi
+if [[ ! -f build/Lumen.theme/Lumen ]]; then
+    podman run "${opts[@]}" -e HOME=/tmp -v "$PWD:/work" -w /work "$image" \
+        nice -n 15 make -s build/Lumen.theme/Lumen
+fi
+podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -v "$PWD/desktop:/desktop:ro" -w /desktop "$image" nice -n 15 bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        /usr/bin/lumen help dev
+        python3 -B -m unittest test_console_cli test_console_services test_console_scenes test_console_local \
+            test_notification_store test_notifications.Policy test_notifications.FullscreenHazardChimeTests test_capture_cli.Validation
+    '
+for ui in gtk appkit; do
+    out=$PWD/build/console/$ui
+    mkdir -p "$out"
+    rm -f "$out/passed"
+    podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e LUMEN_NATIVE=1 -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -e LUMEN_SHELL_UI="$ui" -e LUMEN_SESSION=1 -e LUMEN_REDUCED_MOTION=YES \
+        -v "$PWD/desktop:/desktop:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+        -v "$out:/out" "$image" nice -n 15 bash -ec '
+            mkdir -m700 "$XDG_RUNTIME_DIR"
+            python3 /desktop/decorations.py
+            cp -r /desktop/config /tmp/config
+            LD_LIBRARY_PATH=/opt/lumen timeout 75 dbus-run-session -- /opt/lumen/labwc-native \
+                -C /tmp/config -S "bash /desktop/console-test session" 2>/out/labwc.log
+        '
+    test -f "$out/passed" || { tail -n 30 "$out/"{shell,labwc}.log; exit 1; }
+done

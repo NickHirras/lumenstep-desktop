@@ -1,0 +1,521 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Keyboard-first terminal view. All effects go through the CLI command handlers."""
+import curses
+import os
+import shlex
+import subprocess
+import sys
+import textwrap
+import time
+import unicodedata
+
+from console_cli import HELP, INTERACTIVE, CHOICES, candidates, clean, execute, stream_topic
+import console_workflows as workflows
+
+LOGO = (
+    '   ▄    █',
+    '  ▄█▄   █  ▄  ▄  ▄▄▄▄▄  ▄▄▄  ▄▄▄',
+    '▀█████▀ █  █  █  █ █ █  █▄█  █ █',
+    '  ▀█▀   █▄ ▀▄▄▀  █   █  ▀▄▄  █ █',
+    '   ▀',
+)
+ERRORS = (OSError, RuntimeError, ValueError)
+PRIVATE = ('ask', 'notify', 'logs', 'assistant', 'files')
+
+
+def width(text):
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in 'WF' else 1
+               for c in text)
+
+
+def clip(text, limit):
+    cells = 0
+    for i, char in enumerate(text):
+        cells += width(char)
+        if cells > limit:
+            return text[:i]
+    return text
+
+
+def matches(options, fragment):
+    key = fragment.casefold()
+    ranked = []
+    for word in options:
+        if not word.isprintable():
+            continue
+        _, desc = options[word] if isinstance(options, dict) else ('', '')
+        name = word.casefold()
+        letters = iter(name)
+        if name.startswith(key):
+            score = 0
+        elif key in name or key in desc.casefold():
+            score = 1
+        elif all(char in letters for char in key):
+            score = 2
+        else:
+            continue
+        ranked.append((score, word, desc))
+    return [(word, desc) for _, word, desc in sorted(ranked, key=lambda item: item[0])]
+
+
+def parse(text):
+    raw = text.strip().removeprefix('/')
+    if raw.startswith('ask '):
+        return ['ask', raw[4:]]
+    return shlex.split(raw)
+
+
+def actions(data):
+    """Offer commands for the exact returned IDs. Completion never submits them."""
+    for w in data.get('windows', ()):
+        target = f"@{w['id']}"
+        yield f'/windows focus {target}', w['title']
+        yield f'/windows tile {target}', w['app']
+        yield f'/windows move {target}', w['app']
+    for app in data.get('apps', ()):
+        if isinstance(app, dict):
+            yield '/open ' + shlex.quote(app['id']), app['name']
+    for desk in data.get('workspaces', ()):
+        yield '/workspace switch ' + shlex.quote(desk['name']), f"Desk {desk['number']}"
+    for name in data.get('scenes', ()):
+        yield '/scene apply ' + shlex.quote(name), 'Review layout'
+    for job in data.get('jobs', ()):
+        if job['can_show']:
+            yield '/jobs show ' + job['id'], job['label']
+        if job['can_cancel']:
+            yield '/jobs cancel ' + job['id'], job['label']
+    for key, label in data.get('tasks', {}).items():
+        yield '/dev ' + key, label
+    for key, value in data.get('settings', {}).items():
+        yield '/settings set ' + key, f'Current value · {value}'
+    for t in data.get('threads', ()):
+        yield '/assistant open ' + t['id'], t['title']
+    for name in data.get('workflows', ()):
+        yield '/run ' + shlex.quote(name), 'Review workflow'
+
+
+class Console:
+    def __init__(self, screen):
+        self.screen = screen
+        self.rows = []
+        self.history = []
+        self.actions = []
+        self.record = ''
+        self.steps = []
+        self.live = None
+        self.pending = None
+        self.offset = 0
+        self.set_line('')
+        self.styles = {'title': curses.A_BOLD, 'muted': curses.A_DIM, 'accent': curses.A_BOLD,
+                       'error': curses.A_BOLD, 'chosen': curses.A_REVERSE, 'text': 0}
+        if curses.has_colors() and 'NO_COLOR' not in os.environ:
+            curses.use_default_colors()
+            for i, (key, color) in enumerate((('title', curses.COLOR_BLUE), ('accent', curses.COLOR_CYAN),
+                                             ('error', curses.COLOR_RED)), 1):
+                curses.init_pair(i, color, -1)
+                self.styles[key] |= curses.color_pair(i)
+        self.status()
+
+    def status(self):
+        try:
+            state = execute(['status'])
+            self.context = state['lines'][0]
+            if state['dnd']:
+                self.context += ' · Quiet'
+            self.session = 'Personal' if state['personal'] else 'Preview'
+        except ERRORS:
+            self.context = 'Local tools · /doctor'
+            self.session = 'Offline'
+
+    def set_line(self, text):
+        self.line = text
+        self.pos = len(text)
+        self.index = len(self.history)
+        self.selected = 0
+        self.navigated = False
+        self.browsing = False
+        self.cache = {}
+        self.dismissed = False
+
+    def suggest(self):
+        if self.dismissed or not self.line or self.pos != len(self.line):
+            return []
+        head, _, part = self.line.removeprefix('/').rpartition(' ')
+        try:
+            words = shlex.split(head)
+            if head not in self.cache:
+                self.cache[head] = candidates(words, interactive=True)
+            choices = matches(self.cache[head], part)
+            if part and any(w == part for w, _ in choices):
+                return []
+            return choices
+        except ERRORS:
+            return []
+
+    def append(self, lines, style='text'):
+        self.rows.extend((style, clean(part)) for line in lines
+                         for part in str(line).splitlines() or [''])
+        del self.rows[:-600]
+        self.offset = 0
+
+    def draw(self):
+        screen = self.screen
+        h, w = screen.getmaxyx()
+        screen.erase()
+        self.picks = {}
+        self.options = []
+
+        def put(y, x, value, style='text'):
+            if 0 <= y < h and x < w-1:
+                screen.addstr(y, x, clip(clean(value), w-x-1), self.styles[style])
+
+        if h < 7 or w < 24:
+            put(0, 0, 'Enlarge · Ctrl+D exits')
+            screen.refresh()
+            return
+        label = f'lumen   /   {self.context}'
+        put(0, 1, label, 'accent')
+        state = f'REC  {self.record} · {len(self.steps)}' if self.record else self.session
+        if width(label) + width(state) + 5 < w:
+            put(0, w-width(state)-2, state, 'error' if self.record else 'muted')
+        put(1, 1, '─' * (w-3), 'muted')
+        if not self.pending and not self.live:
+            self.options = self.actions if self.browsing else self.suggest()
+        count = min(6, len(self.options), max(0, h-9))
+        top = h-4-count
+        if not self.rows:
+            y = 3
+            if top >= 14 and w >= 40:
+                for i, line in enumerate(LOGO):
+                    put(y+i, 3, line[:7], 'accent')
+                    put(y+i, 10, line[7:], 'title')
+                y += 6
+            for cmd in ('windows', 'scene', 'jobs', 'doctor', 'ask', 'dev'):
+                if y >= top:
+                    break
+                put(y, 3, '/' + cmd, 'accent')
+                put(y, 16, HELP[cmd][1])
+                self.picks[y] = '/' + cmd
+                y += 1
+        else:
+            lines = []
+            for style, line in self.rows:
+                for part in textwrap.wrap(line, w-6, replace_whitespace=False) or ['']:
+                    lines.append((style, part))
+            space = top-2
+            self.offset = max(0, min(self.offset, len(lines)-space))
+            end = len(lines)-self.offset
+            for i, (style, line) in enumerate(lines[max(0, end-space):end]):
+                put(i+2, 2 if style == 'accent' else 4, line, style)
+
+        put(top, 1, '─' * (w-3), 'muted')
+        hint = ' / commands   Tab complete   ↑ history   PgUp scroll   Ctrl+D exit'
+        if not self.line and self.actions:
+            hint = ' Tab actions   / commands   ↑ history   PgUp scroll   Ctrl+D exit'
+        cursor = 4
+        if self.pending:
+            put(top+1, 2, ' y  ' + self.pending[0] + '     Esc  Cancel', 'accent')
+            cursor = 1
+            hint = ' Review the steps above. Press y to confirm.'
+        elif self.live:
+            put(top+1, 2, '●  Watching ' + self.live, 'accent')
+            cursor = 1
+            hint = ' Esc  Stop watching'
+        else:
+            put(top+1, 1, '❯', 'accent')
+            start = 0
+            before = self.line[:self.pos]
+            if width(before) > w-7:
+                start = self.pos - len(clip(before[::-1], w-8))
+            cursor += width(self.line[start:self.pos])
+            put(top+1, 4, self.line[start:] or 'Type / to explore commands', 'text' if self.line else 'muted')
+            if count:
+                self.selected %= len(self.options)
+                first = max(0, self.selected-count+1)
+                for i, (word, desc) in enumerate(self.options[first:first+count]):
+                    y = top+2+i
+                    style = 'chosen' if i+first == self.selected else 'text'
+                    col = 28 if self.browsing else 17
+                    put(y, 2, f' {word:<{col}} {desc} ', style)
+                    self.picks[y] = i+first
+                hint = f' ↑↓ choose   Tab complete   Esc dismiss     {self.selected+1}/{len(self.options)}'
+            elif self.line:
+                key = self.line.split(' ')[0].removeprefix('/')
+                if key in HELP or key in INTERACTIVE:
+                    usage, desc = (HELP | INTERACTIVE)[key]
+                    hint = f' /{key} {usage}   {desc}'
+        put(h-2, 1, '─' * (w-3), 'muted')
+        put(h-1, 1, hint, 'muted')
+        screen.move(top+1, min(w-2, cursor))
+        screen.refresh()
+
+    def complete(self, index):
+        prefix, space, _ = self.line.rpartition(' ')
+        word = self.options[index][0]
+        if self.browsing:
+            self.set_line(word + ' ')
+        else:
+            self.set_line((prefix+space if space else '/') + shlex.quote(word) + ' ')
+
+    def external(self, command, cwd=None):
+        curses.def_prog_mode()
+        redisplay = False
+        try:
+            paste(False)
+            curses.endwin()
+            code = subprocess.call(command, cwd=cwd)
+            redisplay = True
+            input('Press Return to return to lumen…')
+        finally:
+            curses.reset_prog_mode()
+            paste(True)
+            self.screen.clearok(True)
+            if not redisplay:
+                self.append(['Interrupted. Check the operation before retrying.'], 'error')
+        self.append([f'Process exited with status {code}'], 'error' if code else 'text')
+
+    def recording(self, args):
+        if len(args) != 1:
+            raise ValueError('Use /record NAME, /record stop or /record cancel.')
+        name = args[0]
+        if name in ('cancel', 'stop'):
+            if not self.record:
+                raise ValueError('No workflow is being recorded.')
+            if name == 'stop':
+                workflows.save(self.record, self.steps)
+                self.append([f'Saved {self.record}. Review it with /run {shlex.quote(self.record)}.'])
+            else:
+                self.append(['Recording discarded. Completed actions remain in effect.'])
+            self.record, self.steps = '', []
+        else:
+            if self.record or workflows.location(name).exists():
+                raise ValueError('Already recording or that name is taken.')
+            self.record = name
+            self.append(['Recording supported app, theme, audio, settings and workspace actions.',
+                         'Actions take effect now. Use /record stop to save or /record cancel to discard.'])
+
+    def perform(self, argv):
+        data = execute(argv, interactive=True)
+        if argv[0] == 'dev' and 'exec' in data:
+            label = 'Start APT upgrade' if data['task'] == 'upgrade-local' else 'Run checkout'
+            self.pending = (label, lambda: self.external(data['exec'], data['checkout']))
+        elif argv[0] == 'capture' and len(argv) > 1:
+            self.external(data['capture'])
+            return
+        elif argv[0] == 'run' and len(argv) == 2:
+            self.pending = ('Run workflow', lambda: self.append(workflows.apply(data['steps'], execute)['lines']))
+        self.append(data['lines'])
+        self.actions = [(command, label) for command, label in actions(data) if command.isprintable()]
+        if self.record and workflows.recordable(argv):
+            self.steps.append(argv)
+            self.append([f'✓ Recorded step {len(self.steps)}'], 'muted')
+
+    def submit(self):
+        raw = self.line.strip()
+        argv = parse(raw)
+        if not argv:
+            self.set_line('/')
+            return
+        verb, *args = argv
+        self.actions = []
+        self.set_line('')
+        if verb in ('exit', 'quit'):
+            if self.record:
+                raise ValueError('Save or cancel the recording first.')
+            return True
+        if verb == 'clear':
+            self.rows.clear()
+            return
+        self.append(['', '❯ ' + ('/' + verb if verb in PRIVATE else raw)], 'accent')
+        if verb == 'history':
+            query = ' '.join(args).casefold()
+            self.append([line for line in self.history if query in line.casefold()] or ['No matching commands.'])
+            return
+        if verb not in PRIVATE and (not self.history or self.history[-1] != raw):
+            self.history.append(raw)
+            del self.history[:-100]
+            self.index = len(self.history)
+        if verb == 'scene' and len(args) == 1 and args[0] not in CHOICES['scene']:
+            args.insert(0, 'apply')
+            argv = [verb, *args]
+        if verb == 'record':
+            self.recording(args)
+        elif topic := stream_topic(argv):
+            self.live = topic
+            self.anchor = len(self.rows)
+            self.refresh()
+        elif verb == 'scene' and len(args) == 2 and args[0] == 'apply':
+            data = execute([*argv, '--dry-run'])
+            self.append(data['lines'])
+            if data['changes']:
+                self.pending = ('Apply scene', lambda: self.perform([*argv, '--revision', data['revision']]))
+        elif (verb == 'scene' and args[:1] == ['remove']) or (verb == 'jobs' and args[:1] == ['cancel']):
+            self.pending = ('Remove scene' if verb == 'scene' else 'Cancel job', lambda: self.perform(argv))
+        elif self.record and workflows.recordable(argv) and len(self.steps) >= 32:
+            raise ValueError('Recording full. Use /record stop.')
+        else:
+            self.perform(argv)
+        if not self.live:
+            self.status()
+
+    def refresh(self):
+        self.next_tick = time.monotonic()+1
+        data = execute([self.live])
+        del self.rows[self.anchor:]
+        self.append(data['lines'])
+
+    def mouse(self):
+        _, _, y, _, event = curses.getmouse()
+        if event & curses.BUTTON4_PRESSED:
+            self.offset += 3
+        elif event & curses.BUTTON5_PRESSED:
+            self.offset -= 3
+        elif event & curses.BUTTON1_CLICKED and y in self.picks:
+            item = self.picks[y]
+            if isinstance(item, int):
+                self.complete(item)
+            else:
+                self.set_line(item + ' ')
+
+    def key(self, key):
+        if key == curses.KEY_MOUSE:
+            self.mouse()
+        elif key == curses.KEY_PPAGE:
+            self.offset += max(1, self.screen.getmaxyx()[0]-9)
+        elif key == curses.KEY_NPAGE:
+            self.offset -= max(1, self.screen.getmaxyx()[0]-9)
+        elif key in ('\x1b', '\x03'):
+            if self.pending:
+                self.append(['Canceled'], 'muted')
+            elif self.options and key == '\x1b':
+                self.dismissed = True
+                self.browsing = False
+                return
+            self.pending = self.live = None
+            self.set_line('')
+        elif self.pending:
+            if key == 'y':
+                _, action = self.pending
+                self.pending = None
+                action()
+                self.status()
+        elif self.live:
+            return
+        elif key == '\x04' and not self.line:
+            if self.record:
+                self.append(['Use /record stop to save or /record cancel to discard.'], 'error')
+            return not self.record
+        elif key in (curses.KEY_UP, curses.KEY_DOWN):
+            delta = 1 if key == curses.KEY_DOWN else -1
+            if self.options:
+                self.navigated = True
+                self.selected = (self.selected + delta) % len(self.options)
+            else:
+                self.index = min(len(self.history), max(0, self.index+delta))
+                self.line = self.history[self.index] if self.index < len(self.history) else ''
+                self.pos = len(self.line)
+                self.dismissed = True
+        elif key in ('\t', '\n', '\r', curses.KEY_ENTER):
+            if not self.line and key == '\t' and self.actions and not self.browsing:
+                self.browsing = True
+                self.selected = 0
+            elif self.options and (key == '\t' or self.navigated or ' ' not in self.line):
+                self.complete(self.selected)
+            elif key != '\t':
+                return self.submit()
+        elif key in (curses.KEY_LEFT, '\x02'):
+            self.pos = max(0, self.pos-1)
+        elif key in (curses.KEY_RIGHT, '\x06'):
+            self.pos = min(len(self.line), self.pos+1)
+        elif key in (curses.KEY_HOME, '\x01'):
+            self.pos = 0
+        elif key in (curses.KEY_END, '\x05'):
+            self.pos = len(self.line)
+        elif key == '\x0c':
+            self.actions = []
+            self.browsing = False
+            self.rows.clear()
+        else:
+            self.selected = 0
+            self.browsing = False
+            self.navigated = False
+            self.dismissed = False
+            if key in (curses.KEY_BACKSPACE, '\x7f', '\b') and self.pos:
+                self.line = self.line[:self.pos-1] + self.line[self.pos:]
+                self.pos -= 1
+            elif key == curses.KEY_DC:
+                self.line = self.line[:self.pos]+self.line[self.pos+1:]
+            elif key == '\x15':
+                self.set_line('')
+            elif isinstance(key, str) and key.isprintable() and len(self.line) < 4096:
+                self.line = self.line[:self.pos]+key+self.line[self.pos:]
+                self.pos += 1
+
+    def loop(self):
+        while True:
+            try:
+                self.draw()
+                self.screen.timeout(250 if self.live else -1)
+                try:
+                    key = self.screen.get_wch()
+                except curses.error:
+                    key = None
+                if key == '\x1b' and self.read_paste():
+                    continue
+                if key is not None and self.key(key):
+                    return 0
+                if self.live and not self.offset and time.monotonic() >= self.next_tick:
+                    self.refresh()
+            except KeyboardInterrupt:
+                self.key('\x03')
+            except ERRORS as exc:
+                self.live = None
+                self.append([str(exc)], 'error')
+
+    def read_paste(self):
+        # Bracketed paste is data. Never submit lines or confirm a pending action.
+        screen = self.screen
+        screen.timeout(35)
+        for expected in '[200~':
+            try:
+                if screen.get_wch() != expected:
+                    return False
+            except curses.error:
+                return False
+        screen.timeout(-1)
+        tail, chars = '', []
+        while True:
+            char = screen.get_wch()
+            if not isinstance(char, str):
+                continue
+            tail += char
+            if tail.endswith('\x1b[201~'):
+                break
+            if len(tail) > 6:
+                if len(chars) < 4096:
+                    chars.append(tail[0])
+                tail = tail[1:]
+        text = clean(''.join(chars) + tail[:-6])[:4096-len(self.line)]
+        if not self.live and not self.pending:
+            self.set_line(self.line[:self.pos]+text+self.line[self.pos:])
+        return True
+
+
+def paste(enabled):
+    sys.stdout.write('\033[?2004' + ('h' if enabled else 'l'))
+    sys.stdout.flush()
+
+
+def run():
+    def start(screen):
+        curses.set_escdelay(45)
+        curses.mousemask(curses.ALL_MOUSE_EVENTS)
+        paste(True)
+        try:
+            return Console(screen).loop()
+        finally:
+            paste(False)
+    try:
+        return curses.wrapper(start)
+    except curses.error as exc:
+        raise RuntimeError('Terminal unavailable. Try lumen help or lumen status.') from exc

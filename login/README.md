@@ -207,7 +207,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-accounts` | Online Accounts service, GOA and Evolution, mail protocols and rclone mounts |
 | `lumenstep-google` | Optional standalone Google SDK client for developers |
 | `lumenstep-compositor` | Private labwc and patched wlroots |
-| `lumenstep-shell` | Panel, application menus, dock, Assistant (`Super+A`), Desktop MCP (`lumen-mcp`), Actions (`Super+/`), Voice Dictation, wallpaper, decorations, screenshot/screencast applet and sample data |
+| `lumenstep-shell` | Panel, application menus, dock, [Lumen console](../docs/console.md) (`lumen`), Assistant (`Super+A`), Desktop MCP (`lumen-mcp`), Actions (`Super+/`), Voice Dictation, wallpaper, decorations, screenshot/screencast applet and sample data |
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Standalone first-party `LumenFiles`, `LumenCalendar`, `LumenContacts` and `LumenMail` (connected accounts and local stores/mboxes) |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
@@ -226,6 +226,8 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 The minimal session can start with no dock applications. Add application packages to extend it. The patched libraries live under `/usr/lib/lumenstep`. Only Preview requires unprivileged user namespaces.
 
 ### Local developer upgrades
+
+From the checkout root, `./lumen console` opens the [interactive console](../docs/console.md#developer-tools). Use `/dev local-packages` to build, `/dev local-install` to preview and `/dev upgrade-local` to explicitly start the upgrade. The commands below also work directly.
 
 To test work-in-progress changes directly on a Debian workstation already running LumenStep without bumping `login/version`, tagging or publishing a release, build locally suffixed packages and upgrade only your currently installed `lumenstep-*` set:
 

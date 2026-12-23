@@ -177,6 +177,10 @@ Open **All Apps → Watch** for [live IPTV channels, XMLTV program guides and DV
 
 Run `./lumen apps-test` to launch the additional apps with XWayland disabled, check their theme, backend and global menus, and build and run Tidewatch in ProjectCenter. Captures go under `build/desktop/`.
 
+### Lumen console
+
+Type `lumen` in Terminal and press **/** to browse desktop commands. Try `/windows`, `/scene save Writing`, `/watch jobs` or `/doctor audio`. From a shell use `lumen windows --json`. Local diagnostics also work on a TTY. From a checkout use `./lumen console` and `/dev` for developer tools. [Scenes, workflows, scripting and privacy](docs/console.md)
+
 ### Developer tools
 
 Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. Terminal sends pasted text with bracketed paste and blocks unsafe control sequences (enable **Edit → Confirm Multiline Paste** for an optional review prompt on line breaks). Closing the Terminal window or quitting keeps running shells alive and reopens your tabs and split panes automatically next time; closing an individual tab retires it to the background where **Ctrl+Shift+R** resumes it. **Sessions** also offers split panes, saved workspaces and remote shells over SSH. See the [Terminal guide](terminal/README.md).

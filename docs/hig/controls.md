@@ -229,6 +229,14 @@ Find, Replace and Go to Line share one disclosure below the document bars. Use `
 
 **Acceptance.** Open Find, switch to Replace mid-reveal, then press Escape. The field accepts typing immediately, the viewport follows one edge without a gap and focus returns to the text. Repeat with reduced motion. Open a second document, switch twice during motion and activate Close by keyboard. Only the selected document enters review. Cancel restores the previous focus and selection. At 320 units reach both hidden and visible tabs, the formatting menu, Find options and Replace by keyboard. With a screen reader, open the close sheet and confirm that underlying document controls leave the active accessibility tree until dismissal.
 
+## Terminal command interfaces
+
+Use the terminal’s own font and palette. Keep the prompt, active target and keyboard help visible. Filter commands locally, present live candidates by stable ID and fill the prompt on Tab or click. A completion, paste or incoming update must never run a command or approve a review. Escape backs out. Leave ordinary shell commands available as plain text and structured output without requiring cursor control, color or a mouse.
+
+Review a saved sequence with its exact steps and effects. Revalidate live targets at confirmation. On failure identify completed steps and stop before subsequent actions. Keep sensitive arguments out of recall and restore the terminal on exit.
+
+**Acceptance.** Use [Lumen](../console.md) in a compact terminal and in both shell renderers. Complete an app name with spaces, paste two lines, cancel a scene preview and change a target during a second preview. Verify that the paste stays in the prompt and neither preview moves the changed window. Review and apply a fresh preview, then undo it after a manual change. Check that exiting restores normal input and the previous screen.
+
 ## Live conversations and feeds
 
 **Follow the live end only while the reader is there.** A selection, scroll away or navigation to an older item suspends following. Anchor the first visible item by ID and offset during arrivals, loading older pages, image reflow and text resizing. On removal use the nearest surviving neighbor. Put **Jump to Latest** with the pending count in an existing toolbar slot. Activating it returns to the end and resumes following. Never scroll a selection away as content arrives.

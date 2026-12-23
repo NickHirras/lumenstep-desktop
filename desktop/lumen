@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+import sys
+from pathlib import Path
+
+directory = Path(__file__).resolve().parent
+sys.path.insert(0, str(directory if (directory/'console_cli.py').is_file() else '/usr/lib/lumenstep/desktop'))
+from console_cli import main
+
+sys.exit(main(sys.argv[1:]))

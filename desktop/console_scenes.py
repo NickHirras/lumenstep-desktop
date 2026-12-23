@@ -1,0 +1,471 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Desktop console window commands and named layouts of already-open apps.
+
+Use the compositor's private session snapshot for placement, never the switcher
+thumbnail or a saved window title. Only the live shell holds undo identities.
+"""
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+
+from gi.repository import GLib
+
+from appearance import VALID_MODES
+import session_restore as restore
+import tile_pairs as tiles
+
+
+def _name(raw):
+    name = raw.strip()
+    if not name or not name.isprintable() or len(name.encode()) > 32:
+        raise ValueError('Use a printable name of up to 32 UTF-8 bytes.')
+    return name
+
+
+def _one(items, noun):
+    if len(items) != 1:
+        if not items:
+            raise ValueError(f'No matching {noun}.')
+        raise ValueError(f'Multiple matching {noun}s. Use a number from the list.')
+    return items[0]
+
+
+def _desk(desktop, target):
+    desks = desktop.workspaces.workspaces
+    key = target.removeprefix('@').casefold()
+    if key.isdecimal():
+        return _one([w for w in desks if w['number'] == int(key)], 'workspace')
+    return _one([w for w in desks if w['name'].casefold() == key], 'workspace')
+
+
+def _sent(ok):
+    if not ok:
+        raise ValueError('Lost the compositor connection. Check the current layout before retrying.')
+
+
+def _count(n, noun):
+    return f'{n} {noun}' if n == 1 else f'{n} {noun}s'
+
+
+def _workspace(desktop, args):
+    ws = desktop.workspaces
+    desks = ws.workspaces
+    match args:
+        case [] | ['list']:
+            lines = [f'{"●" if w["active"] else " "}  {w["number"]}  {w["name"]}  ·  {_count(w["windows"], "window")}'
+                     for w in desks]
+            return dict(lines=lines, workspaces=desks, active=ws.active + 1)
+        case ['switch', key]:
+            target = _desk(desktop, key)
+            _sent(ws.switch(ws_id=target['id']))
+            line = f'Switching to {target["name"]}'
+        case ['create'] | ['create', _]:
+            if ws.count >= ws.max_count:
+                raise ValueError('Workspace limit reached.')
+            name = _name(args[1]) if len(args) > 1 else None
+            _sent(ws.create(name))
+            line = f'Creating {name or "a new workspace"}'
+        case ['rename', key, raw]:
+            target, name = _desk(desktop, key), _name(raw)
+            _sent(ws.rename(target['index'], name))
+            line = f'Renaming {target["name"]} to {name}'
+        case _:
+            raise ValueError('Use workspace list, switch DESK, create [NAME] or rename DESK NAME.')
+    return dict(lines=[line])
+
+
+def _eligible(win, windows):
+    if any(win.get(k) for k in ('transient', 'unresponsive', 'fullscreen', 'minimized',
+                                'pip', 'omnipresent', 'return_placement')):
+        return False
+    return (restore.valid_placement(win.get('placement'))
+            and not any(w.get('parent_id') == win['id'] and not w.get('minimized') for w in windows))
+
+
+def _layout(win):
+    return dict(app=win['app_id'], placement=win['placement'],
+                maximized=bool(win.get('maximized')), tile=win.get('tile'))
+
+
+def _same_layout(win, goal):
+    # Labels are local to each restore. Only the geometry is comparable.
+    return (win['app_id'] == goal['app'] and win['placement'] == goal['placement']
+            and bool(win.get('maximized')) == goal['maximized']
+            and (win.get('tile') or [])[1:] == (goal.get('tile') or [])[1:])
+
+
+def _describe(slot):
+    if slot['maximized']:
+        return 'maximized'
+    if slot['tile']:
+        _, layout, cell, *_ = slot['tile']
+        return tiles.LAYOUTS[layout][1][cell][-1]
+    return 'floating'
+
+
+def _place(desktop, plan, dest):
+    """Send moves and placements on one ordered socket. Free swapped cells first."""
+    commands, labels = [], {}
+    if dest != desktop.workspaces.active:
+        commands.append(f'switch_workspace {dest}')
+    for win, goal in plan:
+        if win.get('tile'):
+            args = [win['id'], *win['placement'], 0, 0]
+            commands.append('restore_view ' + ' '.join(map(str, args)))
+        if win['workspace'] != dest:
+            commands.append(f'move_view_workspace {win["id"]} {dest}')
+    for win, goal in plan:
+        args = [win['id'], *goal['placement'], int(goal['maximized']), 0]
+        if goal['tile']:
+            group, *geometry = goal['tile']
+            if group not in labels:
+                labels[group] = desktop.tile_pairs._next_restore_label()
+            args.extend([labels[group], *geometry])
+        commands.append('restore_view ' + ' '.join(map(str, args)))
+    for cmd in commands:
+        _sent(desktop.switcher.send_command(cmd))
+
+
+def _tile(desktop, windows, win, position):
+    if win['workspace'] != desktop.workspaces.active:
+        raise ValueError('Switch to the window’s workspace before tiling.')
+    target = dict(_layout(win), maximized=position == 'maximize', tile=None)
+    if position in ('restore', 'maximize'):
+        return [(win, target)]
+    cells = {'left': (tiles.LAYOUT_PAIR, 0), 'right': (tiles.LAYOUT_PAIR, 1),
+             'top': (tiles.LAYOUT_STACK, 0), 'bottom': (tiles.LAYOUT_STACK, 1)}
+    if position not in cells:
+        raise ValueError('Choose left, right, top, bottom, maximize or restore.')
+    layout, cell = cells[position]
+    target['tile'] = [1, layout, cell, *tiles.default_cuts(layout)]
+    plan = [(win, target)]
+    for other in windows:
+        if (other is win or other['workspace'] != win['workspace']
+                or other.get('output') != win.get('output') or not other.get('tile')):
+            continue
+        tile = other['tile']
+        if tile[1] != layout or tile[2] == cell or not _eligible(other, windows):
+            raise ValueError('That cell is occupied. Restore the other window first.')
+        # Join the existing divider at its current ratio using one fresh label.
+        target['tile'] = [*tile[:2], cell, *tile[3:]]
+        plan.append((other, _layout(other)))
+    return plan
+
+
+def _windows(desktop, args, windows):
+    def app(w):
+        return desktop.switcher.resolver.display_name(w['app_id'], '', w.get('instance', ''))
+
+    match args:
+        case [] | ['list']:
+            rows = [dict(id=w['id'], title=w.get('title', ''), app_id=w['app_id'], app=app(w),
+                         workspace=w['workspace'] + 1, focused=w['focused'], minimized=w['minimized'],
+                         placement='minimized' if w['minimized'] else _describe(_layout(w)) if 'placement' in w else 'floating')
+                    for w in windows]
+            lines = [f'@{w["id"]}  {w["app"]}  ·  {w["title"]}  ·  {w["workspace"]}  ·  {w["placement"]}'
+                     for w in rows]
+            return dict(lines=lines or ['No open windows.'], windows=rows)
+        case ['focus', _] | ['move' | 'tile', _, _]:
+            key = args[1].removeprefix('@').casefold()
+        case _:
+            raise ValueError('Use windows list, focus TARGET, move TARGET DESK or tile TARGET POSITION.')
+    if key.isdecimal():
+        matches = [w for w in windows if w['id'] == int(key)]
+    else:
+        matches = [w for w in windows if key and key in (w['app_id'].casefold(), app(w).casefold())]
+    win = _one(matches, 'window')
+    wid = win['id']
+    if args[0] == 'focus':
+        if not win['omnipresent'] and win['workspace'] != desktop.workspaces.active:
+            _sent(desktop.switcher.send_command(f'switch_workspace {win["workspace"]}'))
+        _sent(desktop.switcher.focus_view(wid))
+        return dict(lines=[f'Focusing {app(win)}'], id=wid)
+    if not _eligible(win, windows):
+        raise ValueError('This window cannot be moved in its current state.')
+    if args[0] == 'move':
+        dest = _desk(desktop, args[2])
+        if win['workspace'] != dest['index']:
+            _sent(desktop.workspaces.move_window(wid, index=dest['index'], follow=False))
+        return dict(lines=[f'{app(win)} → {dest["name"]}'], id=wid)
+    plan = _tile(desktop, windows, win, args[2])
+    _place(desktop, plan, win['workspace'])
+    return dict(lines=[f'{app(win)} → {args[2]}'], id=wid, _verify=plan)
+
+
+def _library():
+    directory = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config') / 'lumenstep'
+    path = directory / 'scenes.json'
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise ValueError('Expected a regular scene library owned by this user.')
+            raw = stream.read(restore.MAX_BYTES + 1)
+    except FileNotFoundError:
+        return path, {}
+    try:
+        data = json.loads(raw)
+        if len(raw) <= restore.MAX_BYTES and data['version'] == 1 and isinstance(data['scenes'], dict):
+            return path, data['scenes']
+    except (KeyError, TypeError, ValueError, RecursionError):
+        pass
+    raise ValueError('Cannot read the scene library. The original file is unchanged.')
+
+
+def _validate(scene):
+    # Stored data is untrusted. Never interpolate names or unchecked fields into IPC.
+    try:
+        if not (isinstance(scene['desk'], str) and scene['mode'] in VALID_MODES
+                and type(scene['dnd']) in (bool, type(None)) and isinstance(scene['windows'], list)):
+            raise ValueError
+        seen = set()
+        for slot in scene['windows']:
+            if (not isinstance(slot['app'], str) or slot['app'] in seen
+                    or not restore.valid_placement(slot['placement']) or type(slot['maximized']) is not bool):
+                raise ValueError
+            seen.add(slot['app'])
+            tile = slot['tile']
+            if tile is not None and not (restore.valid_tile(tile) and tile[1] < tiles.LAYOUT_FULL
+                                         and tile[2] < tiles.cell_count(tile[1])
+                                         and tiles.valid_cuts(tile[1], tile[3:])):
+                raise ValueError
+    except (TypeError, KeyError, ValueError):
+        raise ValueError('Invalid scene data. No changes made.') from None
+
+
+def _prefs(desktop):
+    return dict(mode=desktop.settings.appearance.state['mode'],
+                dnd=None if getattr(desktop.notifications, 'dnd_until', 0) else desktop.notifications.dnd)
+
+
+def _save(desktop, windows):
+    desks = desktop.workspaces
+    desk = desks.workspaces[desks.active]['name']
+    if sum(w['name'] == desk for w in desks.workspaces) != 1:
+        raise ValueError('Give this workspace a unique name before saving a scene.')
+    slots, skipped, groups = [], [], {}
+    counts = Counter(w['app_id'] for w in windows)
+    for w in windows:
+        if w['workspace'] != desks.active:
+            continue
+        app = w['app_id']
+        if (not app or app.casefold() in restore.EXCLUDED or counts[app] > 1
+                or not _eligible(w, windows)):
+            skipped.append(f'{app or "Window"} · ambiguous or unavailable')
+            continue
+        slot = _layout(w)
+        if slot['tile']:
+            group, *geometry = slot['tile']
+            slot['tile'] = [groups.setdefault(group, len(groups) + 1), *geometry]
+        slots.append(slot)
+    return dict(desk=desk, windows=slots, **_prefs(desktop)), skipped
+
+
+def _scene(desktop, args, windows):
+    path, library = _library()
+    if args in ([], ['list']):
+        scenes = sorted(library, key=str.casefold)
+        return dict(lines=scenes or ['No scenes. Use scene save NAME to save this desk.'], scenes=scenes)
+    preview = args[2:] == ['--dry-run']
+    revision = args[3] if len(args) == 4 and args[2] == '--revision' else None
+    if len(args) < 2 or args[0] not in ('save', 'apply', 'show', 'remove') or (
+            len(args) != 2 and not (args[0] == 'apply' and (preview or revision is not None))):
+        raise ValueError('Use scene list, save NAME, show NAME, apply NAME [--dry-run] or remove NAME.')
+    action, name = args[0], _name(args[1])
+    if action == 'save':
+        if name in library:
+            raise ValueError('Scene already exists. Choose another name or remove the old scene first.')
+        library[name], skipped = _save(desktop, windows)
+        _validate(library[name])
+        restore.save(dict(version=1, scenes=library), path)
+        count = len(library[name]['windows'])
+        return dict(lines=[f'Saved {name} · {_count(count, "window")}', *skipped], scene=library[name], skipped=skipped)
+    if name not in library:
+        raise ValueError('No such scene. Use scene list to see saved names.')
+    if action == 'remove':
+        del library[name]
+        restore.save(dict(version=1, scenes=library), path)
+        return dict(lines=[f'Removed {name}'])
+    scene = library[name]
+    _validate(scene)
+    if action == 'show':
+        lines = [f'{name} · {scene["desk"]} · {scene["mode"]}']
+        if scene['dnd'] is not None:
+            lines.append(f'Do Not Disturb · {"on" if scene["dnd"] else "off"}')
+        lines.extend(f'{s["app"]} · {_describe(s)}' for s in scene['windows'])
+        return dict(lines=lines, scene=scene)
+    return _apply(desktop, windows, scene, name, preview, revision)
+
+
+def _preferences(desktop, changes, skipped):
+    for key, (_, value) in list(changes.items()):
+        try:
+            if key == 'mode':
+                desktop.settings.appearance.set_mode(value)
+            else:
+                desktop.notifications.set_preference('dnd', value)
+        except (OSError, ValueError):
+            del changes[key]
+            skipped.append(f'Could not save {key}')
+    if changes and desktop.settings.channel:
+        desktop.settings.publish()
+
+
+def _apply(desktop, windows, scene, name, preview, revision):
+    ws = desktop.workspaces
+    desk = _one([w for w in ws.workspaces if w['name'] == scene['desk']], 'workspace')
+    current = _prefs(desktop)
+    prefs = {k: (v, scene[k]) for k, v in current.items()
+             if v is not None and scene[k] is not None and v != scene[k]}
+    plan, skipped, matched = [], [], {}
+    if current['dnd'] is None:
+        skipped.append('Keeping timed Do Not Disturb')
+    for slot in scene['windows']:
+        matches = [w for w in windows if w['app_id'] == slot['app']]
+        for win in matches:
+            matched[win['id']] = {key: win.get(key) for key in (
+                'app_id', 'workspace', 'placement', 'maximized', 'tile', 'minimized', 'fullscreen')}
+        if len(matches) != 1 or not _eligible(matches[0], windows):
+            skipped.append(f'{slot["app"]} · missing, ambiguous or unavailable')
+            continue
+        win = matches[0]
+        if win['workspace'] != desk['index']:
+            if win.get('tile'):
+                skipped.append(f'{slot["app"]} · tiled on another workspace')
+                continue
+        elif _same_layout(win, slot):
+            continue
+        plan.append((win, slot))
+    switch = ws.active_id != desk['id']
+    details = [f'Switch to {desk["name"]}'] if switch else []
+    details.extend(f'{w["app_id"].removeprefix("Lumen")} → {desk["name"]} · {_describe(s)}' for w, s in plan)
+    # A terminal may hold a preview open while windows close or settings change.
+    # Bind the review to the exact participants without retaining window titles.
+    review = [name, scene, current, desk['id'], ws.active_id, ws.last_switch['seq'],
+              [w['id'] for w in ws.workspaces], matched, skipped, prefs, details]
+    fingerprint = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
+    if revision is not None and revision != fingerprint:
+        raise ValueError('Scene or desktop changed. Preview the scene again.')
+    changed = bool(switch or prefs or plan)
+    if not preview and changed:
+        before = {w['id']: (ws.workspaces[w['workspace']]['id'], _layout(w), slot) for w, slot in plan}
+        desktop.console_undo = dict(name=name, prefs=prefs, before=before, active=ws.active_id,
+                                    desk=desk['id'], switch_seq=ws.last_switch['seq'] + int(switch))
+        _place(desktop, plan, desk['index'])
+        _preferences(desktop, prefs, skipped)
+    if 'mode' in prefs:
+        details.append(f'Appearance → {scene["mode"]}')
+    if 'dnd' in prefs:
+        details.append(f'Do Not Disturb → {"on" if scene["dnd"] else "off"}')
+    header = 'Preview' if preview else 'Applying' if changed else 'No changes'
+    result = dict(lines=[f'{header} · {name}', *details, *skipped], preview=preview,
+                  changes=details, skipped=skipped)
+    if preview:
+        result['revision'] = fingerprint
+    else:
+        result['_verify'] = plan
+    return result
+
+
+def _undo(desktop, windows):
+    saved = getattr(desktop, 'console_undo', None)
+    if not saved:
+        raise ValueError('No scene to undo in this session.')
+    ws = desktop.workspaces
+    indexes = {w['id']: w['index'] for w in ws.workspaces}
+    current = _prefs(desktop)
+    plan, moves, skipped, prefs = [], [], [], {}
+    for key, (old, expected) in saved['prefs'].items():
+        if current[key] == expected:
+            prefs[key] = expected, old
+        else:
+            skipped.append(f'Kept later change to {key}')
+    by_id = {w['id']: w for w in windows}
+    for wid, (source, old, expected) in saved['before'].items():
+        win = by_id.get(wid)
+        if (source not in indexes or win is None or not _eligible(win, windows)
+                or win['workspace'] != indexes.get(saved['desk']) or not _same_layout(win, expected)
+                or ws.active_id != saved['desk']):
+            skipped.append(f'{old["app"]} · changed or unavailable')
+            continue
+        plan.append((win, old))
+        if source != saved['desk']:
+            moves.append(f'move_view_workspace {wid} {indexes[source]}')
+    if (saved['active'] != saved['desk'] and ws.active_id == saved['desk']
+            and saved['active'] in indexes and ws.last_switch['seq'] == saved['switch_seq']):
+        moves.append(f'switch_workspace {indexes[saved["active"]]}')
+    _place(desktop, plan, ws.active)
+    for cmd in moves:
+        _sent(desktop.switcher.send_command(cmd))
+    _preferences(desktop, prefs, skipped)
+    desktop.console_undo = None
+    return dict(lines=[f'Undo {saved["name"]} · {_count(len(plan), "window")} · {_count(len(prefs), "setting")}', *skipped],
+                skipped=skipped, _verify=plan)
+
+
+def handle(desktop, argv, windows=None):
+    if desktop.capture.locked() or desktop.file_manager._session_modal_blocking():
+        raise ValueError('Unlock the desktop or finish the session dialog first.')
+    match argv:
+        case ['workspace', *args]:
+            return _workspace(desktop, args)
+        case ['windows', *args]:
+            return _windows(desktop, args, windows)
+        case ['scene', *args]:
+            return _scene(desktop, args, windows)
+        case ['undo']:
+            return _undo(desktop, windows)
+    raise ValueError('Use undo without arguments.')
+
+
+def dispatch(desktop, argv, done):
+    """Capture and verify through the GLib loop without blocking the shell."""
+    switcher = desktop.switcher
+
+    def run(windows):
+        if windows is None:
+            done(None, 'Cannot read the compositor window list.')
+            return
+        try:
+            result = handle(desktop, argv, windows)
+        except (OSError, ValueError, RuntimeError) as exc:
+            done(None, str(exc))
+            return
+        except Exception as exc:
+            done(None, f'Window command failed ({type(exc).__name__}).')
+            return
+        plan = result.pop('_verify', None)
+        if not plan:
+            done(result, None)
+            return
+
+        def verify(updated):
+            if updated is None or desktop.capture.locked():
+                done(None, 'Could not verify placement. Check the current layout.')
+                return
+            by_id = {w['id']: w for w in updated}
+            failed = [w['app_id'] for w, slot in plan
+                      if w['id'] not in by_id or not _same_layout(by_id[w['id']], slot)]
+            if failed:
+                message = 'Placement constrained or unavailable for ' + ', '.join(failed)
+                if argv[0] == 'windows':
+                    done(None, message)
+                    return
+                result['lines'].append(message)
+                result['skipped'].extend(failed)
+            done(result, None)
+
+        def settled():
+            switcher.snapshot_session(verify)
+            return False
+
+        GLib.timeout_add(tiles.VERIFY_DELAY_MS, settled)
+
+    if argv[0] == 'workspace' or (argv[0] == 'scene' and argv[1:2] not in (['save'], ['apply'])):
+        run([])
+    else:
+        switcher.snapshot_session(run)
