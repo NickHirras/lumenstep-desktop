@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the real picker, shell, app and seat in desktop/clipboard-test only."""
+import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
+import threading
 import unittest
 from unittest.mock import patch
 import sys
@@ -15,8 +18,8 @@ testenv.isolate()
 import test_notifications as harness
 
 
-@unittest.skipUnless(os.getenv('LUMEN_CLIPBOARD_TEST'), 'requires private headless seat')
-class Clipboard(unittest.TestCase):
+class Seat:
+    """Drive the picker with a keyboard, a pointer and accessibility names."""
     keys = harness.Session.keys
     click = harness.Session.click
     atspi = harness.Session.atspi
@@ -41,6 +44,27 @@ class Clipboard(unittest.TestCase):
     def read_image(self, mime='image/png'):
         return subprocess.check_output(['wl-paste', '-n', '-t', mime], timeout=5)
 
+    def clipboard_is(self, text):
+        result = subprocess.check_output(['wl-paste', '-n'], timeout=2)
+        self.assertTrue(result == text.encode(), 'Unexpected clipboard contents')
+
+    def start(self):
+        import shell
+        with patch.object(shell, 'choose_startup_app', return_value=None):
+            self.desktop = shell.Desktop()
+        h = self.desktop.clipboard
+        harness.wait(lambda: h.available)
+        return h
+
+    def hold_keyboard(self):
+        keyboard = subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '180000'])
+        self.addCleanup(keyboard.wait, 3)
+        self.addCleanup(keyboard.terminate)
+        harness.pump()
+
+
+@unittest.skipUnless(os.getenv('LUMEN_CLIPBOARD_TEST'), 'requires private headless seat')
+class Clipboard(Seat, unittest.TestCase):
     def exercise_images(self):
         self.desktop.clipboard.set_enabled(False)
         self.desktop.clipboard.set_enabled(True)
@@ -102,10 +126,6 @@ class Clipboard(unittest.TestCase):
         self.desktop.clipboard.set_enabled(True)
         harness.pump()
 
-    def clipboard_is(self, text):
-        result = subprocess.check_output(['wl-paste', '-n'], timeout=2)
-        self.assertTrue(result == text.encode(), 'Unexpected clipboard contents')
-
     def check_menu_shortcut(self):
         rows = self.desktop.layers.panel.active.rows()
         edit = next((r for r in rows if r.get('title') == 'Edit'), None)
@@ -115,19 +135,12 @@ class Clipboard(unittest.TestCase):
         self.assertEqual(history.get('shortcut'), 'Super+V')
 
     def test_session(self):
-        import shell
-        with patch.object(shell, 'choose_startup_app', return_value=None):
-            self.desktop = shell.Desktop()
-        h = self.desktop.clipboard
-        harness.wait(lambda: h.available)
+        h = self.start()
         self.assertFalse(h.enabled)
         self.assertIsNotNone(self.desktop.layers)
         menu = [label for label, action in self.desktop.build_system_menu() if action]
         history = next(i for i, label in enumerate(menu) if (label or '').startswith('Clipboard History'))
-        keyboard = subprocess.Popen(['wtype', '-k', 'Shift_L', '-s', '180000'])
-        self.addCleanup(keyboard.wait, 3)
-        self.addCleanup(keyboard.terminate)
-        harness.pump()
+        self.hold_keyboard()
         self.copy('before consent')
         self.assertFalse(h.indicator_visible())
         self.show()
@@ -429,6 +442,277 @@ class Clipboard(unittest.TestCase):
         harness.wait(lambda: not h.socket_path.exists())
         if self.desktop.layers:
             self.desktop.layers.stop()
+
+
+class AssistantSocket:
+    """Stand in for the broker: write a large state first, then read one request."""
+    def __init__(self, path):
+        self.messages = []
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(path))
+        self.server.listen(4)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            peer, _ = self.server.accept()
+            with peer:
+                peer.sendall(json.dumps({'op': 'state', 'threads': ['x'*1000]*600}).encode() + b'\n')
+                data = b''.join(iter(lambda: peer.recv(65536), b''))
+            self.messages += [json.loads(line) for line in data.splitlines()]
+
+
+@unittest.skipUnless(os.getenv('LUMEN_CLIPBOARD_TEST'), 'requires private headless seat')
+class SmartClipboard(Seat, unittest.TestCase):
+    """Secrets, text in images, pins, clean paste and unsent Assistant drafts."""
+    BODY = 'a1B2c3D4e5F6g7H8i9J0'
+
+    def ctrl(self, key, *extra):
+        mods = [m for name in ('ctrl', *extra) for m in ('-M', name)]
+        self.keys(*mods, '-k', key, *[m for name in (*extra, 'ctrl') for m in ('-m', name)])
+
+    def closed(self):
+        harness.wait(lambda: not self.selected())
+
+    def stored(self, text):
+        files = [f for f in self.store.rglob('*') if f.is_file()] if self.store.exists() else []
+        return any(text.encode() in f.read_bytes() for f in files)
+
+    def restart_seat(self):
+        h = self.desktop.clipboard
+        count = h.count
+        os.kill(h.daemon_pid, signal.SIGKILL)
+        harness.wait(lambda: not h.available)
+        h.start()
+        harness.wait(lambda: h.available and h.count == count)
+
+    def look(self, mode):
+        self.desktop.settings.appearance.set_mode(mode)
+        harness.pump(.5)
+
+    def test_smart_history(self):
+        assistant_path = Path('/tmp/assistant.sock')
+        os.environ['LUMEN_ASSISTANT_SOCKET'] = str(assistant_path)
+        self.store = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lumenstep/clipboard-history'
+        h = self.start()
+        h.personal = True  # The profile is still a disposable container home.
+        h.set_enabled(True)
+        self.hold_keyboard()
+
+        # A pin anchors the snippet. Return still acts on the newest copy.
+        snippet = 'Orchard Lane 14, side gate opens at 7'
+        self.copy(snippet)
+        self.copy('Sunday brunch')
+        self.show()
+        self.keys('-k', 'Down')
+        self.ctrl('p')
+        self.atspi('Unpin')
+        self.atspi('Pinned, 37 characters, ' + snippet)
+        self.keys('-k', 'Escape')
+        self.show()
+        self.keys('-k', 'Return')
+        self.closed()
+        self.clipboard_is('Sunday brunch')
+
+        # The image is usable at once. Its words turn up in the open picker.
+        poster = subprocess.check_output([
+            'convert', '-size', '900x420', 'xc:#f4f6fb', '-font', 'DejaVu-Sans', '-fill', '#1d2433',
+            '-pointsize', '34', '-annotate', '+48+90', 'Boarding pass', '-pointsize', '22',
+            '-annotate', '+48+160', 'Gate B42 boards 18:35', '-annotate', '+48+210', 'Seat 14C Portland', 'png:-'])
+        self.image(poster)
+        self.assertEqual(h.count, 3)
+        self.show()
+        self.atspi('3 items')
+        self.keys('gate b42')
+        self.atspi('1 item')
+        self.atspi('Copy Extracted Text')
+        self.shot('text-in-image')
+        self.ctrl('c', 'shift')
+        self.closed()
+        words = subprocess.check_output(['wl-paste', '-n'], timeout=2).decode()
+        self.assertEqual([line for line in words.splitlines() if line],
+                         ['Boarding pass', 'Gate B42 boards 18:35', 'Seat 14C Portland'])
+        self.assertTrue(self.stored('Gate B42 boards'))
+        self.show()
+        self.keys('gate b42 boards')
+        self.atspi('1 item')
+        self.keys('-k', 'Return')
+        self.closed()
+        self.assertTrue(self.read_image() == poster)
+
+        # Unmarked secrets: masked, never on disk, no pin, no Assistant.
+        secrets = {'ghp_': 'ghp_' + self.BODY*2, 'sk-': 'sk-' + self.BODY*2,
+                   'OPENSSH PRIVATE KEY ': '-----BEGIN OPENSSH PRIVATE KEY-----\n' + self.BODY*3 +
+                                           '\n-----END OPENSSH PRIVATE KEY-----'}
+        for label, value in secrets.items():
+            self.copy(value)
+            self.show()
+            tail = '' if ' ' in label else 'i9J0'
+            self.atspi(f'Secret · 5m · RAM only, {label}••••••••{tail}')
+            self.atspi('Reveal')
+            self.ctrl('p')
+            self.atspi('Secrets are never saved, so they can’t be pinned.')
+            self.ctrl('a', 'shift')
+            self.assertTrue(self.selected())
+            self.keys('-k', 'Escape')
+        self.assertEqual(h.count, 6)
+        self.show()
+        self.ctrl('r')
+        self.atspi('Hide')
+        self.shot('secret-revealed')
+        self.ctrl('r')
+        self.atspi('Reveal')
+        self.keys('ghp_')
+        self.atspi('1 item')
+        self.keys('-k', 'Return')
+        self.closed()
+        self.clipboard_is(secrets['ghp_'])
+        types = subprocess.check_output(['wl-paste', '--list-types'], timeout=2).decode().split()
+        self.assertIn('application/x-lumen-sensitive', types)
+        self.assertEqual(h.count, 6)
+        self.assertFalse(self.stored(self.BODY))
+        self.assertTrue(self.stored(snippet))
+
+        self.shoot_kinds(poster, secrets['sk-'])
+
+        # Clear when screen locks is off, and secrets still go.
+        self.assertFalse(h.clear_on_lock)
+        lock = Path(os.environ['XDG_RUNTIME_DIR'])/'locked'
+        lock.touch()
+        harness.wait(lambda: h.count == 4)
+        lock.unlink()
+        harness.pump()
+        self.show()
+        self.keys('secret')
+        self.atspi('0 items')
+        self.keys('-k', 'Escape')
+
+        # Pins outlast twenty newer copies, a crash and Clear History.
+        for index in range(21):
+            self.copy('sample %02d' % index)
+        self.restart_seat()
+        self.show()
+        self.atspi('20 items')
+        self.keys('orchard')
+        self.atspi('1 item')
+        self.atspi('Unpin')
+        self.keys('-k', 'Escape')
+        self.show()
+        self.click(555, 696)
+        self.shot('clear-unpinned')
+        self.keys('-k', 'Tab', '-k', 'space')
+        self.atspi('1 item')
+        self.click(555, 696)
+        self.keys('-k', 'Tab', '-k', 'space')
+        self.atspi('0 items')
+        self.keys('-k', 'Escape')
+        self.assertFalse(self.store.exists())
+
+        # Clean text goes into the original selection. The clipboard keeps the raw copy.
+        self.desktop.open('Editor')
+        harness.wait(lambda: self.selected('LumenEditor'))
+        harness.pump(.6)
+        for raw, expected, button in (
+                ('\n\x1b[1;31mred\x1b[0m alert\n\n', 'red alert', 'Paste Plain'),
+                ('{"seat":"14C","legs":[1,2.50]}',
+                 '{\n  "seat": "14C",\n  "legs": [\n    1,\n    2.50\n  ]\n}', 'Format JSON')):
+            self.copy(raw)
+            self.show()
+            self.atspi(button)
+            self.keys('-M', 'shift', '-k', 'Return', '-m', 'shift')
+            harness.wait(lambda: self.selected('LumenEditor'))
+            harness.pump(.4)
+            self.clipboard_is(raw)
+            self.ctrl('a')
+            self.ctrl('c')
+            self.clipboard_is(expected)
+            self.keys('-k', 'BackSpace')
+
+        # One unsent attachment on the private socket, once something listens there.
+        question = 'Ask about "this" \\ path\n\tline two – naïve'
+        self.copy(question)
+        self.show()
+        self.ctrl('a', 'shift')
+        self.atspi('Assistant isn’t running. Open it, then try again.')
+        self.keys('-k', 'Escape')
+        mock = AssistantSocket(assistant_path)
+        self.show()
+        self.ctrl('a', 'shift')
+        self.closed()
+        harness.wait(lambda: mock.messages)
+        message, = mock.messages
+        self.assertRegex(message['attachment'].pop('id'), '^att-[0-9a-f]{16}$')
+        self.assertEqual(message, {
+            'op': 'stage_attachment', 'prompt': None, 'new_thread': True, 'auto_send': False,
+            'attachment': {'kind': 'context', 'title': 'Clipboard Snippet', 'text': question}})
+        big = 'é\n'*(65536//3)
+        self.copy(big)
+        self.show()
+        self.click(876, 616)
+        self.closed()
+        harness.wait(lambda: len(mock.messages) == 2)
+        self.assertEqual(mock.messages[1]['attachment']['text'], big)
+        self.image(subprocess.check_output(['convert', 'png:-', 'jpeg:-'], input=poster), 'image/jpeg')
+        self.show()
+        self.keys('portland')
+        self.atspi('1 item')
+        self.ctrl('a', 'shift')
+        self.closed()
+        harness.wait(lambda: len(mock.messages) == 3)
+        attachment = mock.messages[2]['attachment']
+        self.assertEqual((attachment['kind'], attachment['format'], attachment['width'], attachment['height']),
+                         ('image', 'PNG', 900, 420))
+        self.assertIn('Gate B42', attachment['text'])
+        staged = Path(attachment['image_path'])
+        self.assertEqual((staged.stat().st_mode & 0o777, staged.parent.stat().st_mode & 0o777), (0o600, 0o700))
+        self.assertEqual(staged.stat().st_size, attachment['size_bytes'])
+        self.assertEqual(self.desktop.assistant._staged_path(attachment), staged)
+        # The session's own broker opens an unsent draft with the same request.
+        del h.env['LUMEN_ASSISTANT_SOCKET']
+        self.restart_seat()
+        self.show()
+        self.keys('portland')
+        self.atspi('1 item')
+        self.ctrl('a', 'shift')
+        self.closed()
+        broker = self.desktop.assistant
+        harness.wait(lambda: any(t['attachments'] for t in broker.threads))
+        thread = next(t for t in broker.threads if t['attachments'])
+        self.assertEqual((thread['attachments'][0]['kind'], thread['messages'], thread['running']), ('image', [], False))
+        harness.wait(lambda: any('ssistant' in w['app_id'] for w in self.desktop.switcher.live_windows), timeout=12)
+        harness.pump(1.2)
+        self.shot('assistant-draft')
+        logs = b''.join(f.read_bytes() for f in Path('/out').glob('*.log'))
+        for text in (self.BODY, snippet, 'Gate B42'):
+            self.assertNotIn(text.encode(), logs)
+        h.shutdown()
+        harness.wait(lambda: not h.socket_path.exists())
+        if self.desktop.layers:
+            self.desktop.layers.stop()
+
+    def shoot_kinds(self, poster, secret):
+        """A pinned snippet, a secret and a screenshot with text in one view, light and dark."""
+        self.copy('https://example.org/gallery')
+        self.image(poster)
+        self.copy(secret)
+        for mode in ('light', 'dark'):
+            self.look(mode)
+            self.show()
+            self.shot('kinds-' + mode)
+            self.keys('gate b42')
+            self.atspi('1 item')
+            self.shot('text-in-image-' + mode)
+            self.keys('-k', 'Escape')
+        for size in ('640x480', '360x640'):
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', size], check=True)
+            harness.pump(.5)
+            self.show()
+            self.keys('gate b42')
+            self.atspi('1 item')
+            self.shot('compact-' + size)
+            self.keys('-k', 'Escape')
+        subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1440x900'], check=True)
+        self.look('light')
 
 
 if __name__ == '__main__':

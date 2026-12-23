@@ -11,5 +11,5 @@ wayland-scanner client-header "$xml" "$tmp/control.h"
 wayland-scanner private-code "$xml" "$tmp/control.c"
 gcc -g -O2 -Wall -I"$tmp" desktop/clipboard-seat.c "$tmp/control.c" -o "$app/clipboard-seat" \
     $(pkg-config --cflags --libs wayland-client gio-2.0)
-gcc -O2 -Wall desktop/clipboard-preview.c -o "$app/clipboard-preview" $(pkg-config --cflags --libs libpng libjpeg)
+gcc -O2 -Wall desktop/clipboard-preview.c -o "$app/clipboard-preview" $(pkg-config --cflags --libs libpng libjpeg) -lm
 gcc $(gnustep-config --objc-flags) -std=gnu11 -o "$app/LumenClipboard" desktop/LumenClipboard.m $(gnustep-config --gui-libs)

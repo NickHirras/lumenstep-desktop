@@ -19,12 +19,33 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
     return n;
 }
 
+// Mirrors struct row and the row flags in clipboard-seat.c.
+struct row { uint64_t id, format, bytes; uint32_t flags, seconds, text, unused; };
+enum { ROW_PINNED = 1, ROW_SECRET = 2, ROW_SCANNING = 4, ROW_JSON = 8, ROW_SHOWS_SECRET = 16 };
+enum { RowText = 65536, RowWords = 4096 };
+
+@interface Clip : NSObject {
+@public
+    NSString *text;         // A secret arrives as a masked label.
+    NSString *revealed, *detail, *words, *flatWords;
+    NSImage *thumbnail;
+    uint32_t flags;
+    NSTimeInterval expires;
+}
+- (BOOL)matches:(NSString *)query;
+- (NSString *)excerptFor:(NSString *)query;
+- (NSString *)badge;
+- (void)setWords:(NSString *)value;
+@end
+
 @interface ClipList : LMRowList {
 @public
     NSMutableArray *keys;
-    NSMutableDictionary *texts, *thumbnails, *details;
+    NSMutableDictionary *clips;
+    NSString *query;
     NSUInteger current;
 }
+- (Clip *)currentClip;
 @end
 
 @interface Picker : NSView <NSTextFieldDelegate> {
@@ -35,6 +56,7 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
     NSString *beforeSearch;
     BOOL turningOff, hintError;
     LMBarButton *remove, *clear, *disable, *copyButton, *primary;
+    LMBarButton *pin, *plain, *ask;     // Pin becomes Reveal on a secret.
     char mode;
     uint64_t newest;
 }
@@ -44,6 +66,8 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
 - (void)commit:(id)sender;
 - (BOOL)key:(NSEvent *)event;
 - (void)refreshAppearance:(NSNotification *)note;
+- (void)refresh;
+- (void)explain:(char)result;
 @end
 
 @interface PickerWindow : LMUtilityWindow
@@ -53,6 +77,13 @@ static ssize_t exchange(char action, uint64_t key, void *reply, size_t size) {
     if ([event type]==NSKeyDown && ![LMReview activeIn:self] &&
         [(Picker *)[self contentView] key:event]) return;
     [super sendEvent:event];
+}
+// Edit → Copy would otherwise take Ctrl+Shift+C.
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ([event type]==NSKeyDown && ![LMReview activeIn:self] &&
+        [event modifierFlags]&(NSControlKeyMask|NSCommandKeyMask) &&
+        [(Picker *)[self contentView] key:event]) return YES;
+    return [super performKeyEquivalent:event];
 }
 @end
 
@@ -87,19 +118,65 @@ static NSArray *preview(NSString *s) {
     return lines;
 }
 
-@implementation ClipList
+@implementation Clip
 - (void)dealloc {
-    [keys release]; [texts release]; [thumbnails release]; [details release];
+    [text release]; [revealed release]; [detail release]; [words release]; [flatWords release];
+    [thumbnail release];
     [super dealloc];
 }
+- (void)setWords:(NSString *)value {
+    if (![value length]) return;
+    [words release]; [flatWords release];
+    words=[value copy];
+    flatWords=[[[words componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]
+        componentsJoinedByString:@" "] copy];
+}
+- (BOOL)matches:(NSString *)query {
+    NSString *s=text;
+    if (thumbnail) s=[NSString stringWithFormat:@"%@ %@ photo screenshot %@ %@",text,detail,
+        [text hasPrefix:@"JPEG"] ? @"jpg" : @"",flatWords ?: @""];
+    else if (flags&ROW_SECRET) s=[NSString stringWithFormat:@"Secret %@",text];
+    return [s rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound;
+}
+- (NSString *)excerptFor:(NSString *)query {
+    NSArray *lines=[words componentsSeparatedByString:@"\n"];
+    if ([query length]) for (NSString *line in lines) {
+        NSUInteger at=[line rangeOfString:query options:NSCaseInsensitiveSearch].location;
+        if (at==NSNotFound) continue;
+        if (at<=20) return line;
+        // Keep a late match in view.
+        return [@"…" stringByAppendingString:[line substringFromIndex:
+            [line rangeOfComposedCharacterSequenceAtIndex:at-12].location]];
+    }
+    return [lines count] ? [lines objectAtIndex:0] : nil;
+}
+- (NSString *)badge {
+    int minutes=MAX(1,(int)ceil((expires-[[NSProcessInfo processInfo] systemUptime])/60.0));
+    return [NSString stringWithFormat:@"Secret · %dm · RAM only",minutes];
+}
+@end
+
+@implementation ClipList
+- (void)dealloc {
+    [keys release]; [clips release]; [query release];
+    [super dealloc];
+}
+- (Clip *)currentClip { return current<[keys count] ? [clips objectForKey:[keys objectAtIndex:current]] : nil; }
 - (NSString *)accessibilityLabel { return @"Clipboard items"; }
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     if (i>=[keys count]) return nil;
-    NSString *s=[texts objectForKey:[keys objectAtIndex:i]];
-    NSString *detail=[details objectForKey:[keys objectAtIndex:i]];
-    if (detail) return [NSString stringWithFormat:@"%@, %@",s,detail];
+    Clip *clip=[clips objectForKey:[keys objectAtIndex:i]];
+    NSString *s=clip->text;
     unsigned color;
-    return [NSString stringWithFormat:@"%@, %@",summary(s,&color),[preview(s) componentsJoinedByString:@" "]];
+    if (clip->flags&ROW_SECRET) s=[NSString stringWithFormat:@"%@, %@",[clip badge],clip->revealed ?: s];
+    else if (!clip->thumbnail)
+        s=[NSString stringWithFormat:@"%@, %@",summary(s,&color),[preview(s) componentsJoinedByString:@" "]];
+    else {
+        s=[NSString stringWithFormat:@"%@, %@",s,clip->detail];
+        if (clip->words) s=[NSString stringWithFormat:@"%@, Text in image: %@",s,[clip excerptFor:query]];
+        else if (clip->flags&ROW_SHOWS_SECRET) s=[s stringByAppendingString:@", Shows a key or password"];
+    }
+    return clip->flags&ROW_PINNED ? [@"Pinned, " stringByAppendingString:s] : s;
 }
 - (NSRect)rectForRow:(NSUInteger)i {
     return NSMakeRect(0,i*LMSpace10,NSWidth([self bounds]),LMSpace10);
@@ -130,14 +207,32 @@ static NSArray *preview(NSString *s) {
         NSRect row=[self rectForRow:i];
         if (!NSIntersectsRect(row,dirty)) continue;
         [self drawSelectionForRow:i inRect:NSInsetRect(row,LMSpace1,1)];
-        NSString *s=[texts objectForKey:[keys objectAtIndex:i]];
-        NSString *key=[keys objectAtIndex:i];
-        NSImage *image=[thumbnails objectForKey:key];
+        Clip *clip=[clips objectForKey:[keys objectAtIndex:i]];
+        NSString *s=clip->revealed ?: clip->text;
+        NSImage *image=clip->thumbnail;
+        BOOL secret=(clip->flags&ROW_SECRET)!=0;
         NSArray *lines=image ? [NSArray arrayWithObject:s] : preview(s);
         unsigned color=0;
-        NSString *detail=image ? [details objectForKey:key] : summary(s,&color);
+        NSString *detail=image ? clip->detail : summary(s,&color);
+        if (clip->words) {
+            NSString *size=[[detail componentsSeparatedByString:@"   ·   "] objectAtIndex:0];
+            lines=[NSArray arrayWithObjects:[NSString stringWithFormat:@"%@   ·   %@",s,size],
+                [clip excerptFor:query],nil];
+            detail=@"Text in image";
+            if (NSWidth(row)<360) {     // Keep the words, not their caption.
+                detail=[lines lastObject];
+                lines=[NSArray arrayWithObject:[lines objectAtIndex:0]];
+            }
+        } else if (clip->flags&ROW_SHOWS_SECRET) {
+            lines=[NSArray arrayWithObjects:s,@"Shows a key or password",nil];
+        }
         CGFloat x=LMSpace4, y=NSMinY(row)+LMSpace3;
         CGFloat width=NSWidth(row)-2*x;
+        if (clip->flags&ROW_PINNED) {
+            LMDrawIcon(LMIconPin,NSMakeRect(NSMaxX(row)-x-LMSizeIcon,y+2,LMSizeIcon,LMSizeIcon),
+                LMRawColor(p.accentText),NO);
+            width-=LMSizeIcon+LMSpace2;
+        }
         if (image) {
             NSRect tile=NSMakeRect(x,NSMinY(row)+LMSpace2,LMSpace9+LMSpace6,LMSpace9);
             NSSize size=[image size];
@@ -154,7 +249,7 @@ static NSArray *preview(NSString *s) {
             NSBezierPath *tileEdge=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(tile,0.5,0.5)
                 xRadius:LMRadiusControl yRadius:LMRadiusControl];
             [LMRawColor(p.border) setStroke]; [tileEdge setLineWidth:LMStrokeRule]; [tileEdge stroke];
-            x=NSMaxX(tile)+LMSpace3; width=NSWidth(row)-x-LMSpace4;
+            width-=NSMaxX(tile)+LMSpace3-x; x=NSMaxX(tile)+LMSpace3;
         } else if ([detail isEqual:@"Color"]) {
             NSRect chip=NSMakeRect(x,y,LMSpace8,LMSpace8);
             NSBezierPath *shape=[NSBezierPath bezierPathWithRoundedRect:chip xRadius:LMRadiusControl yRadius:LMRadiusControl];
@@ -163,6 +258,24 @@ static NSArray *preview(NSString *s) {
             x+=LMSpace9; width-=LMSpace9;
         }
         LMDrawLabel([lines firstObject],NSMakeRect(x,y,width,LMTypeBodySize+6),LMFont(LMTypeBodySize,NO),LMRawColor(p.ink));
+        if (secret) {
+            // Color alone never marks a secret. The words are the badge.
+            NSFont *font=LMFont(LMTypeCaptionSize,NO);
+            NSString *badge=[clip badge];
+            CGFloat w=ceil([badge sizeWithAttributes:[NSDictionary dictionaryWithObject:font
+                forKey:NSFontAttributeName]].width);
+            NSRect pill=NSMakeRect(x,y+LMTypeBodyHeight,MIN(width,w+2*LMSpace2),LMTypeLabelHeight);
+            NSBezierPath *shape=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pill,0.5,0.5)
+                xRadius:LMRadiusControl yRadius:LMRadiusControl];
+            [LMRawColor(p.surfaceAltBg) setFill]; [shape fill];
+            [LMRawColor(p.border) setStroke]; [shape setLineWidth:LMStrokeRule]; [shape stroke];
+            LMDrawLabel(badge,NSMakeRect(x+LMSpace2,NSMinY(pill)+2,NSWidth(pill)-2*LMSpace2+2,LMTypeCaptionSize+6),
+                font,LMRawColor(p.ink));
+            CGFloat after=NSMaxX(pill)+LMSpace2;
+            if (clip->revealed && [lines count]>1) LMDrawLabel([lines lastObject],
+                NSMakeRect(after,NSMinY(pill),x+width-after,LMTypeLabelSize+6),LMFont(LMTypeLabelSize,NO),LMRawColor(p.muted));
+            continue;
+        }
         NSString *second=[lines count]>1 ? [NSString stringWithFormat:@"%@   ·   %@",detail,[lines lastObject]] : detail;
         LMDrawLabel(second,NSMakeRect(x,y+LMTypeBodyHeight,width,LMTypeLabelSize+6),LMFont(LMTypeLabelSize,NO),LMRawColor(p.muted));
     }
@@ -182,6 +295,7 @@ static NSArray *preview(NSString *s) {
 }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [list release]; [beforeSearch release];
     [super dealloc];
 }
@@ -218,7 +332,10 @@ static NSArray *preview(NSString *s) {
     [countLabel setFrame:NSMakeRect(colRight-countW,inset,countW,LMTypeLabelHeight)];
     [search setFrame:NSMakeRect(colX,LMSpace8,colW,LMSizeRow)];
     CGFloat scrollTop=LMSpace10+LMSpace6;
-    CGFloat hintY=h-124.0;
+    CGFloat extraRowY=h-128.0;
+    BOOL narrow=colW<400.0;
+    CGFloat hintH=narrow && h>=400.0 ? 2*LMTypeLabelHeight : LMTypeLabelHeight;   // Room to wrap
+    CGFloat hintY=extraRowY-LMSpace1-hintH;
     CGFloat actionRowY=h-88.0;
     CGFloat bottomRowY=h-48.0;
     CGFloat scrollH=MAX(72.0,(hintY-LMSpace3)-scrollTop);
@@ -233,9 +350,8 @@ static NSArray *preview(NSString *s) {
             [list setFrameSize:NSMakeSize(contentSize.width,contentH)];
         }
     }
-    [hint setFrame:NSMakeRect(colX,hintY,colW,LMSizeTouchTarget)];
-    BOOL image=list && [list->keys count]>0 &&
-        [list->thumbnails objectForKey:[list->keys objectAtIndex:list->current]]!=nil;
+    [hint setFrame:NSMakeRect(colX,hintY,colW,hintH)];
+    BOOL image=[list currentClip] && [list currentClip]->thumbnail;
     CGFloat primaryW=image ? 128.0 : 96.0;
     CGFloat removeW=80.0;
     CGFloat copyW=80.0;
@@ -264,6 +380,13 @@ static NSArray *preview(NSString *s) {
     if (copyButton) {
         [copyButton setFrame:NSMakeRect(colRight-primaryW-copyGap-copyW,actionRowY,copyW,LMSizeRow)];
     }
+    // Fixed edges, so nothing moves as the selection changes between kinds.
+    CGFloat pinW=narrow ? floor((colW-2*copyGap)*0.24) : 80.0;
+    CGFloat askW=narrow ? floor((colW-2*copyGap)*0.42) : 136.0;
+    CGFloat plainW=narrow ? colW-2*copyGap-pinW-askW : image ? 168.0 : 112.0;
+    [pin setFrame:NSMakeRect(colX,extraRowY,pinW,LMSizeRow)];
+    [ask setFrame:NSMakeRect(colRight-askW,extraRowY,askW,LMSizeRow)];
+    [plain setFrame:NSMakeRect(colRight-askW-copyGap-plainW,extraRowY,plainW,LMSizeRow)];
     [clear setFrame:NSMakeRect(colX,bottomRowY,clearW,LMSizeRow)];
     [disable setFrame:NSMakeRect(colRight-disableW,bottomRowY,disableW,LMSizeRow)];
     [self setNeedsDisplay:YES];
@@ -294,7 +417,7 @@ static NSArray *preview(NSString *s) {
         [search setBackgroundColor:LMRawColor(p.controlBg)];
         [search setNeedsDisplay:YES];
     }
-    LMBarButton *buttons[]={remove,clear,disable,copyButton,primary};
+    LMBarButton *buttons[]={remove,clear,disable,copyButton,primary,pin,plain,ask};
     for (size_t i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++) {
         if (buttons[i]) [buttons[i] configure:[buttons[i] title] label:[buttons[i] title] selected:NO palette:p];
     }
@@ -326,42 +449,53 @@ static NSArray *preview(NSString *s) {
     [self addSubview:b];
     return b;
 }
+- (void)retitle:(LMBarButton *)button as:(NSString *)title {
+    [button configure:title label:title selected:NO palette:LMPaletteCurrent()];
+}
 - (void)selected {
     LMPalette p=LMPaletteCurrent();
     NSUInteger count=[list->keys count];
     BOOL any=count>0;
     [countLabel setStringValue:[NSString stringWithFormat:@"%lu %@",(unsigned long)count,
         count==1 ? @"item" : @"items"]];
-    BOOL image=any && [list->thumbnails objectForKey:[list->keys objectAtIndex:list->current]];
-    NSString *title=image ? @"Copy Image" : mode=='P' ? @"Paste" : @"Copy";
-    [primary configure:title label:title selected:NO palette:p];
+    Clip *clip=[list currentClip];
+    BOOL image=clip && clip->thumbnail, secret=clip && clip->flags&ROW_SECRET;
+    [self retitle:primary as:image ? @"Copy Image" : mode=='P' ? @"Paste" : @"Copy"];
+    [self retitle:pin as:secret ? (clip->revealed ? @"Hide" : @"Reveal") :
+        clip && clip->flags&ROW_PINNED ? @"Unpin" : @"Pin"];
+    [self retitle:plain as:image ? (NSWidth([self bounds])<432 ? @"Copy Text" : @"Copy Extracted Text") :
+        clip && clip->flags&ROW_JSON ? @"Format JSON" : mode=='P' ? @"Paste Plain" : @"Copy Plain"];
     [copyButton setHidden:image];
+    [plain setHidden:image && !clip->words];
     [self layoutPicker];
-    [primary setNextKeyView:image ? remove : (copyButton ?: remove)];
+    [primary setNextKeyView:image ? pin : (copyButton ?: pin)];
+    [pin setNextKeyView:[plain isHidden] ? ask : plain];
     hintError=NO;
     [hint setTextColor:LMRawColor(p.muted)];
-    [hint setStringValue:image ? @"Copy, then paste in an app that accepts images." :
+    [hint setStringValue:secret ? @"Forgotten after 5 minutes or when the screen locks. Never saved." :
+        image ? @"Copy, then paste in an app that accepts images." :
         mode=='P' ? @"Paste once without changing the clipboard." : @"Paste in the app with its usual shortcut."];
     [remove setEnabled:any]; [primary setEnabled:any]; [copyButton setEnabled:any];
-    [clear setEnabled:[list->texts count]>0];
+    [pin setEnabled:any]; [plain setEnabled:any];
+    [ask setEnabled:any && !(clip->flags&(ROW_SECRET|ROW_SHOWS_SECRET))];
+    [clear setEnabled:[list->clips count]>0];
     [empty setHidden:any];
-    [empty setStringValue:[list->texts count] ? @"No matches. Try another word." :
+    [empty setStringValue:[list->clips count] ? @"No matches. Try another word." :
         @"Copy something, then press Super+V to find it here."];
+}
+static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
+    Clip *first=[(NSDictionary *)clips objectForKey:a], *second=[(NSDictionary *)clips objectForKey:b];
+    int order=(int)(second->flags&ROW_PINNED)-(int)(first->flags&ROW_PINNED);
+    return order ? (order<0 ? NSOrderedAscending : NSOrderedDescending) : [b compare:a];
 }
 - (void)filter:(NSUInteger)index {
     NSString *query=[search stringValue];
     if ([query length] && !beforeSearch && [list->keys count])
         beforeSearch=[[list->keys objectAtIndex:list->current] copy];
+    [list->query release]; list->query=[query copy];
     [list->keys removeAllObjects];
-    NSArray *ordered=[[list->texts allKeys] sortedArrayUsingSelector:@selector(compare:)];
-    for (NSString *key in [ordered reverseObjectEnumerator]) {
-        NSString *s=[list->texts objectForKey:key];
-        NSString *detail=[list->details objectForKey:key];
-        if (detail) s=[NSString stringWithFormat:@"%@ %@ photo screenshot %@",s,detail,
-            [s hasPrefix:@"JPEG"] ? @"jpg" : @""];
-        if (![query length] || [s rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)
-            [list->keys addObject:key];
-    }
+    for (NSString *key in [[list->clips allKeys] sortedArrayUsingFunction:pinnedThenNewest context:list->clips])
+        if (![query length] || [(Clip *)[list->clips objectForKey:key] matches:query]) [list->keys addObject:key];
     NSUInteger count=[list->keys count];
     if (![query length] && beforeSearch) {
         NSUInteger old=[list->keys indexOfObject:beforeSearch];
@@ -373,6 +507,48 @@ static NSArray *preview(NSString *s) {
     else [list selectRow:MIN(index,count-1)];
     [self selected];
 }
+// Rebuild the rows around the same selection.
+- (void)filterKeeping:(NSString *)key {
+    [key retain];
+    [self filter:list->current];
+    NSUInteger i=key ? [list->keys indexOfObject:key] : NSNotFound;
+    if (i!=NSNotFound && i!=list->current) [list selectRow:i];
+    [key release];
+}
+- (void)refreshAfter {
+    NSTimeInterval now=[[NSProcessInfo processInfo] systemUptime], delay=0;
+    for (Clip *clip in [list->clips allValues]) {
+        NSTimeInterval next=clip->flags&ROW_SCANNING ? 0.4 :
+            clip->flags&ROW_SECRET ? fmod(MAX(0,clip->expires-now),60)+0.05 : 0;
+        if (next>0 && (!delay || next<delay)) delay=next;
+    }
+    if (delay) [self performSelector:@selector(refresh) withObject:nil afterDelay:delay];
+}
+// Text appears in a screenshot while the picker is open, and secrets run out.
+- (void)refresh {
+    BOOL changed=NO;
+    NSTimeInterval now=[[NSProcessInfo processInfo] systemUptime];
+    NSString *selected=[list currentClip] ? [list->keys objectAtIndex:list->current] : nil;
+    for (NSString *key in [list->clips allKeys]) {
+        Clip *clip=[list->clips objectForKey:key];
+        if (clip->flags&ROW_SECRET && clip->expires<=now) {
+            [list->clips removeObjectForKey:key];
+            changed=YES;
+        } else if (clip->flags&ROW_SCANNING) {
+            char reply[RowWords+1];
+            ssize_t n=exchange('T',[key longLongValue],reply,sizeof(reply));
+            if (*reply=='W') continue;
+            clip->flags&=~ROW_SCANNING;
+            if (*reply=='H') clip->flags|=ROW_SHOWS_SECRET;
+            else if (*reply=='K') [clip setWords:[[[NSString alloc] initWithBytes:reply+1 length:n-1
+                encoding:NSUTF8StringEncoding] autorelease]];
+            changed=YES;
+        }
+    }
+    if (changed) [self filterKeeping:selected];
+    [list setNeedsDisplay:YES];
+    [self refreshAfter];
+}
 - (void)controlTextDidChange:(NSNotification *)note { [self filter:0]; }
 - (void)find:(id)sender {
     if (search) { [[self window] makeFirstResponder:search]; [search selectText:nil]; }
@@ -382,17 +558,80 @@ static NSArray *preview(NSString *s) {
 - (void)reviewed:(LMReview *)review {
     if ([review confirmed]) [self commit:turningOff ? disable : clear];
 }
+- (void)reveal {
+    Clip *clip=[list currentClip];
+    if (clip->revealed) { [clip->revealed release]; clip->revealed=nil; }
+    else {
+        char reply[RowText+1];
+        ssize_t n=exchange('R',[[list->keys objectAtIndex:list->current] longLongValue],reply,sizeof(reply));
+        if (*reply!='K') { [self explain:*reply]; return; }
+        clip->revealed=[[NSString alloc] initWithBytes:reply+1 length:n-1 encoding:NSUTF8StringEncoding];
+    }
+    [list setNeedsDisplay:YES];
+    LMAccessibilityCollectionDidChange(list);
+    [self selected];
+}
+- (void)togglePin:(id)sender {
+    Clip *clip=[list currentClip];
+    if (clip && clip->flags&ROW_SECRET) [self explain:'N'];
+    else if (clip) [self invoke:pin];
+}
+- (void)toggleReveal:(id)sender {
+    Clip *clip=[list currentClip];
+    if (clip && clip->flags&ROW_SECRET) [self reveal];
+}
+- (void)pastePlain:(id)sender { if ([plain isEnabled] && ![plain isHidden]) [self invoke:plain]; }
+- (void)copyExtractedText:(id)sender { if ([list currentClip]->words) [self invoke:plain]; }
+- (void)askAssistant:(id)sender { if ([ask isEnabled]) [self invoke:ask]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action=[item action];
+    Clip *clip=[list currentClip];
+    BOOL secret=clip && clip->flags&ROW_SECRET;
+    if (action==@selector(togglePin:)) {
+        [item setTitle:clip && clip->flags&ROW_PINNED ? @"Unpin" : @"Pin"];
+        return clip && !secret;
+    }
+    if (action==@selector(toggleReveal:)) {
+        [item setTitle:secret && clip->revealed ? @"Hide Secret" : @"Reveal Secret"];
+        return secret;
+    }
+    if (action==@selector(pastePlain:)) {
+        [item setTitle:plain ? [plain title] : @"Paste Plain"];
+        return [plain isEnabled] && ![plain isHidden];
+    }
+    if (action==@selector(askAssistant:)) return [ask isEnabled];
+    return list!=nil;
+}
+- (BOOL)onlyPins {
+    for (Clip *clip in [list->clips allValues]) if (!(clip->flags&ROW_PINNED)) return NO;
+    return YES;
+}
 - (void)invoke:(id)sender {
-    if (sender && (sender==clear || sender==disable) && [list->texts count]) {
+    if (sender && (sender==clear || sender==disable) && [list->clips count]) {
         turningOff=sender==disable;
+        BOOL pins=NO;
+        for (Clip *clip in [list->clips allValues]) if (clip->flags&ROW_PINNED) pins=YES;
         [LMReview presentIn:[self window] header:0
             title:turningOff ? @"Turn off Clipboard History?" : @"Clear Clipboard History?"
             explanation:turningOff ? @"This clears the list and stops remembering new copies. You can still paste what’s on the clipboard." :
-                @"This removes all items from the list, including those outside your search. You can still paste what’s on the clipboard."
+                !pins ? @"This removes all items from the list, including those outside your search. You can still paste what’s on the clipboard." :
+                [self onlyPins] ? @"Only pinned items are left. This removes them too. You can still paste what’s on the clipboard." :
+                @"This removes every item that isn’t pinned, including those outside your search. You can still paste what’s on the clipboard."
             confirm:turningOff ? @"Turn Off" : @"Clear History" target:self action:@selector(reviewed:)];
         return;
     }
     [self commit:sender];
+}
+- (void)explain:(char)result {
+    hintError=YES;
+    [hint setTextColor:LMRawColor(LMPaletteCurrent().critical)];
+    [hint setStringValue:
+        result=='!' ? @"Couldn’t save this setting. Check your home folder permissions." :
+        result=='N' ? @"Secrets are never saved, so they can’t be pinned." :
+        result=='F' ? @"No room for another pin. Unpin an item first." :
+        result=='U' ? @"Assistant isn’t running. Open it, then try again." :
+        result=='B' ? @"Nothing is left to paste without its formatting." :
+        @"That item is no longer available. Reopen history to refresh."];
 }
 - (void)commit:(id)sender {
     char action='?';
@@ -403,30 +642,30 @@ static NSArray *preview(NSString *s) {
     else if (sender && sender==disable) action='0';
     else if (sender && sender==clear) { action='A'; key=newest; }
     else {
-        if (![list->keys count]) return;
+        Clip *clip=[list currentClip];
+        if (!clip) return;
+        if (sender && sender==pin && clip->flags&ROW_SECRET) { [self reveal]; return; }
         selected=[list->keys objectAtIndex:list->current];
         key=[selected longLongValue];
-        action=sender && sender==remove ? 'D' :
-            ((sender && sender==copyButton) || [list->thumbnails objectForKey:selected]) ? 'C' : mode;
+        BOOL image=clip->thumbnail!=nil;
+        action=!sender ? (image ? 'C' : mode) : sender==remove ? 'D' : sender==pin ? 'B' : sender==ask ? 'G' :
+            sender==plain ? (image ? 'E' : mode=='P' ? 'N' : 'M') : sender==copyButton || image ? 'C' : mode;
     }
     char result=0;
     exchange(action,key,&result,1);
     if (result!='K') {
-        hintError=YES;
-        [hint setTextColor:LMRawColor(LMPaletteCurrent().critical)];
-        if (result=='!') {
-            if (list) { [self close]; return; }
-            [hint setStringValue:@"Couldn’t save this setting. Check your home folder permissions."];
-            return;
-        }
-        [hint setStringValue:@"That item is no longer available. Reopen history to refresh."];
+        if (result=='!' && list) { [self close]; return; }
+        [self explain:result];
         return;
     }
-    if (action=='D' || action=='A') {
-        for (NSMutableDictionary *map in [NSArray arrayWithObjects:list->texts,list->details,list->thumbnails,nil]) {
-            if (action=='D') [map removeObjectForKey:selected];
-            else [map removeAllObjects];
-        }
+    if (action=='B') {
+        ((Clip *)[list->clips objectForKey:selected])->flags^=ROW_PINNED;
+        [self filterKeeping:selected];
+    } else if (action=='D' || action=='A') {
+        BOOL all=[self onlyPins];
+        if (action=='D') [list->clips removeObjectForKey:selected];
+        else for (NSString *each in [list->clips allKeys])
+            if (all || !(((Clip *)[list->clips objectForKey:each])->flags&ROW_PINNED)) [list->clips removeObjectForKey:each];
         [self filter:list->current];
         [[self window] makeFirstResponder:search];
     } else [self close];
@@ -439,14 +678,25 @@ static NSArray *preview(NSString *s) {
     unichar c=[s characterAtIndex:0];
     if (c==27) { [self close]; return YES; }
     id focus=[[self window] firstResponder];
+    BOOL shift=([event modifierFlags]&NSShiftKeyMask)!=0;
+    if (list && shift && (c=='\r' || c==3) && ![focus isKindOfClass:[LMBarButton class]] &&
+        [list currentClip] && ![list currentClip]->thumbnail) {
+        if (![event isARepeat]) [self invoke:plain];
+        return YES;
+    }
     if (c=='\r' || c==3) {
         if ([focus isKindOfClass:[LMBarButton class]] || focus==list) return NO;
         if (![event isARepeat]) [self invoke:nil];
         return YES;
     }
     if (!list) return NO;
-    if (c=='f' && [event modifierFlags]&(NSCommandKeyMask|NSControlKeyMask)) {
-        [self find:nil]; return YES;
+    if ([event modifierFlags]&(NSCommandKeyMask|NSControlKeyMask) && ![LMReview activeIn:[self window]]) {
+        unichar letter=c<128 ? tolower(c) : c;
+        if (letter=='f') { [self find:nil]; return YES; }
+        if (letter=='p' && !shift) { if (![event isARepeat]) [self togglePin:nil]; return YES; }
+        if (letter=='r' && !shift) { if (![event isARepeat]) [self toggleReveal:nil]; return YES; }
+        if (letter=='c' && shift) { if (![event isARepeat]) [self copyExtractedText:nil]; return YES; }
+        if (letter=='a' && shift) { if (![event isARepeat]) [self askAssistant:nil]; return YES; }
     }
     if (c==NSDeleteFunctionKey && ![LMReview activeIn:[self window]]) {
         if (![event isARepeat]) [self invoke:remove];
@@ -465,9 +715,9 @@ static NSArray *preview(NSString *s) {
             frame:NSZeroRect heading:YES];
         NSString *kinds=state=='T' ? @"text copies" : @"text and image copies";
         NSString *offHint=persist
-            ? [NSString stringWithFormat:@"Remember up to 20 %@ across logins%@. Change this in Settings → Clipboard.\n\nCopies are saved privately in your account and can include passwords and other unmarked secrets.",
+            ? [NSString stringWithFormat:@"Remember up to 20 %@ across logins%@. Change this in Settings → Clipboard.\n\nCopies are saved privately in your account. Recognized keys and tokens never are, but other passwords can be.",
                 kinds, clearOnLock ? @", clearing on screen lock" : @""]
-            : [NSString stringWithFormat:@"Remember up to 20 %@ in memory %@. Change this in Settings → Clipboard.\n\nCopies can include passwords and other unmarked secrets.",
+            : [NSString stringWithFormat:@"Remember up to 20 %@ in memory %@. Change this in Settings → Clipboard.\n\nRecognized keys and tokens are forgotten after 5 minutes. Other passwords can stay in the list.",
                 kinds, clearOnLock ? @"until you lock or log out" : @"until you log out"];
         hint=[self label:mode=='0' ? offHint
             : @"This desktop can’t read the clipboard. You can still use Copy and Paste in your apps."
@@ -491,33 +741,36 @@ static NSArray *preview(NSString *s) {
     [scroll setVerticalLineScroll:LMSpace10];
     list=[[ClipList alloc] initWithFrame:NSZeroRect];
     [list setTracksHoveredRow:YES];
-    list->keys=[NSMutableArray new]; list->texts=[NSMutableDictionary new];
-    list->thumbnails=[NSMutableDictionary new]; list->details=[NSMutableDictionary new];
+    list->keys=[NSMutableArray new]; list->clips=[NSMutableDictionary new];
     [scroll setDocumentView:list]; [self addSubview:scroll];
     empty=[self label:@"" frame:NSZeroRect heading:NO];
     for (NSUInteger i=0;i<LMClipboardHistoryEntries;i++) {
-        struct { uint64_t id, format, bytes; unsigned char data[65536]; } packet;
+        struct { struct row row; unsigned char data[RowText+RowWords]; } packet;
         ssize_t n=exchange('L',i,&packet,sizeof(packet));
-        n-=offsetof(__typeof__(packet),data);
+        n-=offsetof(__typeof__(packet),data)+(n>=(ssize_t)sizeof(packet.row) ? packet.row.text : 0);
         if (n<=0) break;
-        NSString *key=[NSString stringWithFormat:@"%020llu",(unsigned long long)packet.id];
-        if (packet.format) {
+        NSString *key=[NSString stringWithFormat:@"%020llu",(unsigned long long)packet.row.id];
+        Clip *clip=[[Clip new] autorelease];
+        clip->flags=packet.row.flags;
+        clip->expires=[[NSProcessInfo processInfo] systemUptime]+packet.row.seconds;
+        if (packet.row.format) {
             uint32_t dimensions[2];
             if (n<=sizeof(dimensions)) continue;
             memcpy(dimensions,packet.data,sizeof(dimensions));
             NSData *data=[NSData dataWithBytes:packet.data+sizeof(dimensions) length:n-sizeof(dimensions)];
             NSImage *thumb=[[[NSImage alloc] initWithData:data] autorelease];
             if (!thumb || ![thumb isValid] || [thumb size].width<=0 || [thumb size].height<=0) continue;
-            NSString *size=packet.bytes>=1048576 ? [NSString stringWithFormat:@"%.1f MiB",packet.bytes/1048576.] :
-                [NSString stringWithFormat:@"%.0f KiB",ceil(packet.bytes/1024.)];
-            [list->texts setObject:packet.format==1 ? @"PNG image" : @"JPEG image" forKey:key];
-            [list->details setObject:[NSString stringWithFormat:@"%u × %u   ·   %@",dimensions[0],dimensions[1],size] forKey:key];
-            [list->thumbnails setObject:thumb forKey:key];
-        } else {
-            NSString *value=[[[NSString alloc] initWithBytes:packet.data length:n encoding:NSUTF8StringEncoding] autorelease];
-            if (value) [list->texts setObject:value forKey:key];
-        }
-        newest=MAX(newest,packet.id);
+            uint64_t bytes=packet.row.bytes;
+            NSString *size=bytes>=1048576 ? [NSString stringWithFormat:@"%.1f MiB",bytes/1048576.] :
+                [NSString stringWithFormat:@"%.0f KiB",ceil(bytes/1024.)];
+            clip->text=[packet.row.format==1 ? @"PNG image" : @"JPEG image" retain];
+            clip->detail=[[NSString alloc] initWithFormat:@"%u × %u   ·   %@",dimensions[0],dimensions[1],size];
+            clip->thumbnail=[thumb retain];
+            [clip setWords:[[[NSString alloc] initWithBytes:packet.data+n length:packet.row.text
+                encoding:NSUTF8StringEncoding] autorelease]];
+        } else clip->text=[[NSString alloc] initWithBytes:packet.data length:n encoding:NSUTF8StringEncoding];
+        if (clip->text) [list->clips setObject:clip forKey:key];
+        newest=MAX(newest,packet.row.id);
     }
     hint=[self label:@"" frame:NSZeroRect heading:NO];
     remove=[self button:@"Delete" x:0 y:0 width:80 main:NO destructive:YES];
@@ -525,13 +778,20 @@ static NSArray *preview(NSString *s) {
     primary=[self button:mode=='P' ? @"Paste" : @"Copy" x:0 y:0 width:96 main:YES destructive:NO];
     clear=[self button:@"Clear History" x:0 y:0 width:128 main:NO destructive:YES];
     disable=[self button:@"Turn Off" x:0 y:0 width:100 main:NO destructive:YES];
+    pin=[self button:@"Pin" x:0 y:0 width:80 main:NO destructive:NO];
+    plain=[self button:@"Paste Plain" x:0 y:0 width:112 main:NO destructive:NO];
+    ask=[self button:@"Ask Assistant…" x:0 y:0 width:136 main:NO destructive:NO];
     [self layoutPicker];
     [search setNextKeyView:list]; [list setNextKeyView:primary];
-    [primary setNextKeyView:copyButton ?: remove]; [copyButton setNextKeyView:remove];
+    [copyButton setNextKeyView:pin]; [plain setNextKeyView:ask]; [ask setNextKeyView:remove];
     [remove setNextKeyView:clear]; [clear setNextKeyView:disable]; [disable setNextKeyView:search];
-    [self filter:0];
+    // Pins sit above the list. Return still acts on the newest copy.
+    NSUInteger pins=0;
+    for (Clip *clip in [list->clips allValues]) pins+=clip->flags&ROW_PINNED;
+    [self filter:pins<[list->clips count] ? pins : 0];
     [[self window] makeFirstResponder:search];
     [self refreshAppearance:nil];
+    [self refreshAfter];
 }
 @end
 
@@ -548,7 +808,7 @@ static NSArray *preview(NSString *s) {
     CGFloat w=info[1] ?: NSWidth(screen), h=info[2] ?: NSHeight(screen);
     h-=LMSizePanel+LMSizeHeader+LMSizeDockSlot+2*LMSizeDockMargin;
     NSRect r=NSMakeRect(0,0,MIN(LMLayoutListMax,w-LMSpace4),
-        state=='0'||state=='T'||state=='X' ? 268 : MAX(286,MIN(540,h)));
+        state=='0'||state=='T'||state=='X' ? 268 : MAX(300,MIN(540,h)));
     PickerWindow *window=[[PickerWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask|NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [window setContentMinSize:r.size];
@@ -559,6 +819,11 @@ static NSArray *preview(NSString *s) {
     [window setContentView:picker]; [window setDelegate:picker];
     NSMenu *menu=LMUtilityMenu([[NSProcessInfo processInfo] processName],@"History",YES);
     [[menu addItemWithTitle:@"Search Clipboard" action:@selector(find:) keyEquivalent:@"f"] setTarget:picker];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [[menu addItemWithTitle:@"Pin" action:@selector(togglePin:) keyEquivalent:@"p"] setTarget:picker];
+    [[menu addItemWithTitle:@"Reveal Secret" action:@selector(toggleReveal:) keyEquivalent:@"r"] setTarget:picker];
+    [[menu addItemWithTitle:@"Paste Plain" action:@selector(pastePlain:) keyEquivalent:@""] setTarget:picker];
+    [[menu addItemWithTitle:@"Ask Assistant…" action:@selector(askAssistant:) keyEquivalent:@"A"] setTarget:picker];
     [[[NSApp mainMenu] itemAtIndex:0] setTitle:@"Clipboard History"];
     [window center]; [window makeKeyAndOrderFront:nil];
     [picker build:state clearOnLock:(info[3]&1)!=0 persist:(info[3]&2)!=0];

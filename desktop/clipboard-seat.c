@@ -25,7 +25,12 @@
 
 #define UTF8 "text/plain;charset=utf-8"
 #define OWN "application/x-lumen-history"
+#define SENSITIVE "application/x-lumen-sensitive"
 #define READABLE (G_IO_IN|G_IO_ERR|G_IO_HUP)
+
+// The picker mirrors these row flags.
+enum { ROW_PINNED = 1, ROW_SECRET = 2, ROW_SCANNING = 4, ROW_JSON = 8, ROW_SHOWS_SECRET = 16 };
+enum { PINS = 8, SECRET_SECONDS = 300, TEXT_IN_IMAGE_BYTES = 4096 };
 
 static struct wl_display *display;
 static struct wl_seat *seat;
@@ -47,6 +52,8 @@ static guint64 sequence, chosen, selection_id, published_id, next_blob_id;
 static gboolean setting_requested;
 static unsigned width, height;
 static GQueue entries, pending;
+static guint secret_seconds = SECRET_SECONDS;
+static gboolean chosen_plain;
 
 static int send_control(const void *buf, size_t len) {
     if (control_fd < 0) return -1;
@@ -62,20 +69,326 @@ static void notify_count(gboolean force) {
     if (len > 0) send_control(msg, (size_t)len);
 }
 
+// UNREAD images are queued for text recognition. FAILED ones wait for the next login.
+enum scan { UNREAD, SCANNING, SCANNED, FAILED, SHOWS_SECRET };
+
 struct entry {
     guint64 id;
     guint64 blob_id;
     GBytes *bytes;
     const char *image;
     GBytes *preview;
+    gboolean pinned;
+    char *masked;       // Set for a recognized secret, which never reaches the disk.
+    guint expiry;
+    gint64 expires;
+    char *text;         // Recognized in an image.
+    enum scan scan;
 };
+
+static void stop_scan(void);
 
 static void forget(void *item) {
     if (!item) return;
     struct entry *e = item;
-    g_bytes_unref(e->bytes);
+    if (e->scan == SCANNING) stop_scan();
+    if (e->expiry) g_source_remove(e->expiry);
+    if (e->masked) {
+        gsize n;
+        guint8 *data = g_bytes_unref_to_data(e->bytes, &n);
+        explicit_bzero(data, n);
+        g_free(data);
+    } else g_bytes_unref(e->bytes);
     g_clear_pointer(&e->preview, g_bytes_unref);
+    g_free(e->masked);
+    g_free(e->text);
     g_free(e);
+}
+
+// ---- Unmarked secrets ----
+// Recognize credentials by shape alone. No entropy scoring, no lookups and no
+// logging. A match returns the only description that may appear in a list.
+
+static gboolean word(char c) { return g_ascii_isalnum(c) || c == '_' || c == '-'; }
+#define HIDDEN "••••••••"
+
+struct shape { const char *prefix; guint length; };
+static const struct shape shapes[] = {
+    {"sk-", 20}, {"sk_live_", 16}, {"rk_live_", 16},
+    {"ghp_", 20}, {"gho_", 20}, {"ghu_", 20}, {"ghs_", 20}, {"ghr_", 20}, {"github_pat_", 20},
+    {"glpat-", 16}, {"AIza", 30}, {"AKIA", 16}, {"ASIA", 16},
+    {"xoxb-", 16}, {"xoxp-", 16}, {"xoxa-", 16}, {"xoxr-", 16}, {"xoxs-", 16},
+    {"AGE-SECRET-KEY-1", 40},
+};
+
+static char *secret_token(const char *s, const char *end) {
+    const char *stop = s;
+    while (stop < end && word(*stop)) ++stop;
+    for (guint i = 0; i < G_N_ELEMENTS(shapes); ++i) {
+        gsize n = strlen(shapes[i].prefix);
+        if ((gsize)(stop-s) < n + shapes[i].length || memcmp(s, shapes[i].prefix, n)) continue;
+        guint run = 0, longest = 0, digits = 0, lower = 0;
+        for (const char *p = s+n; p < stop; ++p) {
+            run = g_ascii_isalnum(*p) ? run+1 : 0;
+            longest = MAX(longest, run);
+            digits += g_ascii_isdigit(*p) != 0;
+            lower += g_ascii_islower(*p) != 0;
+        }
+        // Package names such as sk-learning-rate-schedulers are hyphenated words.
+        if (i == 0 && (longest < 12 || (!digits && longest < 20))) continue;
+        if (shapes[i].length == 16 && n == 4 && (stop-s != 20 || lower)) continue;  // AWS key IDs
+        return g_strdup_printf("%s" HIDDEN "%.4s", shapes[i].prefix, stop-4);
+    }
+    if (end-s < 3 || memcmp(s, "eyJ", 3)) return NULL;
+    // A signed JSON Web Token has three base64url parts.
+    const char *p = s;
+    for (int part = 0; part < 3; ++part) {
+        const char *start = p;
+        while (p < end && word(*p)) ++p;
+        if (p-start < 8) return NULL;
+        if (part < 2 && (p >= end || *p++ != '.')) return NULL;
+    }
+    return g_strdup_printf("eyJ" HIDDEN "%.4s", p-4);
+}
+
+static char *secret_pem(const char *s, const char *end) {
+    static const char begin[] = "-----BEGIN ", kind[] = "PRIVATE KEY";
+    if ((gsize)(end-s) < sizeof(begin) || memcmp(s, begin, sizeof(begin)-1)) return NULL;
+    const char *name = s + sizeof(begin)-1;
+    const char *limit = MIN(end, name+64);
+    const char *close = memmem(name, limit-name, "-----", 5);
+    if (!close || memchr(name, '\n', close-name) || !memmem(name, close-name, kind, sizeof(kind)-1)) return NULL;
+    // Quoting the header alone, as in a search command, is not a key.
+    limit = MIN(end, close+4096);
+    guint run = 0;
+    for (const char *p = close+5; p < limit; ++p) {
+        run = g_ascii_isalnum(*p) || *p == '+' || *p == '/' ? run+1 : 0;
+        if (run >= 16 || (limit-p >= 8 && !memcmp(p, "-----END", 8)))
+            return g_strdup_printf("%.*s " HIDDEN, (int)(close-name), name);
+    }
+    return NULL;
+}
+
+static char *secret_url(const char *s, const char *start, const char *end) {
+    const char *scheme = s, *at = NULL, *colon = NULL;
+    while (scheme > start && (g_ascii_isalnum(scheme[-1]) || strchr("+.-", scheme[-1]))) --scheme;
+    if (scheme == s) return NULL;
+    const char *user = s+3, *p = user;
+    for (; p < end && !g_ascii_isspace(*p) && !strchr("/?#\"'<>`", *p); ++p) {
+        if (*p == '@') at = p;
+        else if (*p == ':' && !colon) colon = p;
+    }
+    if (!at || !colon || colon >= at-1 || strchr("$<{*", colon[1])) return NULL;
+    return g_strdup_printf("%.*s://" HIDDEN "@%.*s", (int)MIN(16, s-scheme), scheme,
+                           (int)MIN(48, p-at-1), at+1);
+}
+
+static char *secret_header(const char *s, const char *end) {
+    if (end-s < 13 || g_ascii_strncasecmp(s, "authorization", 13)) return NULL;
+    const char *p = s+13;
+    while (p < end && *p && strchr("\"' \t:=", *p)) ++p;
+    if (end-p < 7 || g_ascii_strncasecmp(p, "bearer ", 7)) return NULL;
+    for (p += 7; p < end && *p == ' '; ++p) {}
+    const char *value = p;
+    gboolean mixed = FALSE;
+    for (; p < end && (word(*p) || strchr(".~+/=", *p)); ++p)
+        mixed |= g_ascii_isdigit(*p) || g_ascii_islower(*p);
+    return mixed && p-value >= 8 ? g_strdup("Authorization: Bearer " HIDDEN) : NULL;
+}
+
+// NAME=value where the name ends in a credential word. `s` starts the name.
+static char *secret_assignment(const char *s, const char *end, gboolean line_start) {
+    static const char *const words[] = {"PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN",
+        "API_KEY", "APIKEY", "API-KEY", "SECRET_KEY", "ACCESS_KEY", "PRIVATE_KEY"};
+    const char *name = s, *p = s;
+    gboolean shouting = TRUE, known = FALSE;
+    for (; p < end && (word(*p) || *p == '.'); ++p) if (g_ascii_islower(*p)) shouting = FALSE;
+    gsize n = p-name;
+    for (guint i = 0; i < G_N_ELEMENTS(words) && !known; ++i) {
+        gsize size = strlen(words[i]);
+        known = n >= size && !g_ascii_strncasecmp(p-size, words[i], size);
+    }
+    // Lowercase names are also code, so accept them only on a line of their own.
+    if (!known || (!shouting && !line_start)) return NULL;
+    gboolean spaced = FALSE;
+    for (; p < end && (*p == ' ' || *p == '\t'); ++p) spaced = TRUE;
+    if (p >= end || *p != '=') return NULL;
+    for (++p; p < end && (*p == ' ' || *p == '\t'); ++p) spaced = TRUE;
+    char quote = p < end && (*p == '"' || *p == '\'') ? *p++ : 0;
+    const char *value = p;
+    gboolean digit = FALSE, letter = FALSE, code = FALSE;
+    for (; p < end && *p != '\n' && *p != '\r' && (quote ? *p != quote : !g_ascii_isspace(*p)); ++p) {
+        digit |= g_ascii_isdigit(*p) != 0;
+        letter |= g_ascii_isalpha(*p) != 0;
+        code |= *p == '(' || *p == '[' || *p == '=';
+    }
+    gsize length = p-value;
+    if (length < 6 || strchr("$<{*=", *value)) return NULL;
+    if (spaced && (!line_start || length < 16 || !digit || !letter || (code && !quote))) return NULL;
+    if (!shouting && !quote) {
+        if (code || value[length-1] == ',' || value[length-1] == ';') return NULL;
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) ++p;
+        if (p < end && *p != '\n' && *p != '#') return NULL;
+    }
+    return g_strdup_printf("%.*s=" HIDDEN, (int)MIN(48, n), name);
+}
+
+static char *secret_label(const char *s, gsize n) {
+    const char *end = s+n;
+    gboolean line_start = TRUE;     // Only indentation, export or a list dash so far.
+    for (const char *p = s; p < end; ++p) {
+        char *label = NULL;
+        gboolean boundary = p == s || !word(p[-1]);
+        if (*p == '-') label = secret_pem(p, end);
+        else if (*p == ':' && end-p > 3 && p[1] == '/' && p[2] == '/') label = secret_url(p, s, end);
+        else if (boundary && word(*p)) {
+            label = secret_token(p, end);
+            if (!label) label = secret_header(p, end);
+            if (!label && (line_start || strchr(" \t;&?\"'", p[-1])))
+                label = secret_assignment(p, end, line_start);
+        }
+        if (label) {
+            // Labels cut names by bytes.
+            char *valid = g_utf8_make_valid(label, -1);
+            g_free(label);
+            return valid;
+        }
+        if (*p == '\n') line_start = TRUE;
+        else if (line_start && boundary && end-p > 7 && !memcmp(p, "export ", 7)) p += 6;
+        else if (!g_ascii_isspace(*p) && !(*p == '-' && end-p > 1 && p[1] == ' ')) line_start = FALSE;
+    }
+    return NULL;
+}
+
+// ---- Clean text for Paste Plain ----
+
+static const char *skip_blank(const char *p, const char *end) {
+    while (p < end && *p && strchr(" \t\r\n", *p)) ++p;
+    return p;
+}
+
+static void new_line(GString *out, guint depth) {
+    g_string_append_c(out, '\n');
+    for (guint i = 0; i < depth; ++i) g_string_append(out, "  ");
+}
+
+// Validate one JSON value and copy its tokens unchanged, so key order and
+// number precision survive. Returns the end of the value, or NULL.
+static const char *format_value(const char *p, const char *end, guint depth, GString *out) {
+    p = skip_blank(p, end);
+    if (p >= end || depth > 64 || out->len > LMClipboardHistoryEntryBytes) return NULL;
+    const char *start = p;
+    if (*p == '{' || *p == '[') {
+        const char open = *p, close = open == '{' ? '}' : ']';
+        g_string_append_c(out, open);
+        p = skip_blank(p+1, end);
+        if (p < end && *p == close) { g_string_append_c(out, close); return p+1; }
+        for (;;) {
+            new_line(out, depth+1);
+            if (open == '{') {
+                p = skip_blank(p, end);
+                if (p >= end || *p != '"' || !(p = format_value(p, end, depth+1, out))) return NULL;
+                p = skip_blank(p, end);
+                if (p >= end || *p++ != ':') return NULL;
+                g_string_append(out, ": ");
+            }
+            if (!(p = format_value(p, end, depth+1, out))) return NULL;
+            p = skip_blank(p, end);
+            if (p >= end) return NULL;
+            if (*p == ',') { g_string_append_c(out, ','); ++p; continue; }
+            if (*p != close) return NULL;
+            new_line(out, depth);
+            g_string_append_c(out, close);
+            return p+1;
+        }
+    }
+    if (*p == '"') {
+        for (++p; p < end && *p != '"'; ++p) {
+            if ((guchar)*p < 0x20) return NULL;
+            if (*p != '\\') continue;
+            if (++p >= end || !*p || !strchr("\"\\/bfnrtu", *p)) return NULL;
+            if (*p != 'u') continue;
+            for (int i = 0; i < 4; ++i) if (++p >= end || !g_ascii_isxdigit(*p)) return NULL;
+        }
+        if (p >= end) return NULL;
+        ++p;
+    } else if (*p == '-' || g_ascii_isdigit(*p)) {
+        if (*p == '-') ++p;
+        if (p >= end || !g_ascii_isdigit(*p)) return NULL;
+        if (*p == '0') ++p;
+        else while (p < end && g_ascii_isdigit(*p)) ++p;
+        if (p < end && *p == '.') {
+            const char *digits = ++p;
+            while (p < end && g_ascii_isdigit(*p)) ++p;
+            if (p == digits) return NULL;
+        }
+        if (p < end && (*p == 'e' || *p == 'E')) {
+            if (++p < end && (*p == '+' || *p == '-')) ++p;
+            const char *digits = p;
+            while (p < end && g_ascii_isdigit(*p)) ++p;
+            if (p == digits) return NULL;
+        }
+    } else {
+        static const char *const names[] = {"true", "false", "null"};
+        for (int i = 0; i < 3 && p == start; ++i) {
+            gsize n = strlen(names[i]);
+            if ((gsize)(end-p) >= n && !memcmp(p, names[i], n)) p += n;
+        }
+        if (p == start) return NULL;
+    }
+    g_string_append_len(out, start, p-start);
+    return p;
+}
+
+// Compact JSON only. A document someone already laid out keeps its layout.
+static GString *format_json(const char *s, gsize n) {
+    const char *end = s+n;
+    s = skip_blank(s, end);
+    if (s >= end || (*s != '{' && *s != '[') || memchr(s, '\n', end-s)) return NULL;
+    GString *out = g_string_new(NULL);
+    const char *p = format_value(s, end, 0, out);
+    if (p && skip_blank(p, end) == end && out->len <= LMClipboardHistoryEntryBytes) return out;
+    g_string_free(out, TRUE);
+    return NULL;
+}
+
+// Drop terminal escapes and control characters, then blank lines at either end.
+static GString *clean(const char *s, gsize n) {
+    GString *out = g_string_sized_new(n);
+    for (const char *p = s, *end = s+n; p < end; ++p) {
+        guchar c = *p;
+        if (c == 0x1b) {
+            if (++p >= end) break;
+            if (*p == '[') {        // CSI: parameters, then one final byte
+                do ++p; while (p < end && *p >= 0x20 && *p < 0x40);
+                if (p < end && (*p < 0x40 || *p > 0x7e)) --p;
+            } else if (strchr("]P^_X", *p)) {  // OSC and strings, up to BEL or ST
+                const char *q = p;
+                while (++q < end && *q != 7 && *q != 0x1b && *q != '\n') {}
+                if (q < end && *q == 0x1b && q+1 < end && q[1] == '\\') ++q;
+                else if (q >= end || *q != 7) --q;
+                p = q;
+            } else if (*p >= 0x20 && *p < 0x30) ++p;     // Character set
+        } else if (c == '\r') {
+            if (p+1 >= end || p[1] != '\n') g_string_append_c(out, '\n');
+        } else if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7f)) g_string_append_c(out, c);
+    }
+    gsize start = 0, stop = out->len;
+    while (stop && strchr(" \t\n", out->str[stop-1])) --stop;
+    for (gsize i = 0; i < stop && strchr(" \t\n", out->str[i]); ++i)
+        if (out->str[i] == '\n') start = i+1;
+    g_string_truncate(out, stop);
+    g_string_erase(out, 0, start);
+    return out;
+}
+
+static GBytes *plain(struct entry *e, gboolean *json) {
+    gsize n;
+    const char *s = g_bytes_get_data(e->bytes, &n);
+    GString *text = clean(s, n), *pretty = format_json(text->str, text->len);
+    if (json) *json = pretty != NULL;
+    if (pretty) { g_string_free(text, TRUE); text = pretty; }
+    return g_string_free_to_bytes(text);
 }
 
 static char *build_store_dir(void) {
@@ -194,9 +507,13 @@ static void wipe_store(void) {
     gc_store_dir(TRUE);
 }
 
+enum { SAVED_PINNED = 1, SAVED_SCANNED = 2, SAVED_SHOWS_SECRET = 4 };
+
 static void save_store(void) {
     if (!store_dir || !persist || !enabled) return;
-    if (!entries.length) {
+    guint saved_entries = 0;
+    for (GList *l = entries.head; l; l = l->next) saved_entries += !((struct entry *)l->data)->masked;
+    if (!saved_entries) {
         wipe_store();
         return;
     }
@@ -220,16 +537,25 @@ static void save_store(void) {
     }
     GByteArray *buf = g_byte_array_new();
     g_byte_array_append(buf, (const guint8 *)"LUMENCL1", 8);
-    guint32 count_le = GUINT32_TO_LE(entries.length);
+    guint32 count_le = GUINT32_TO_LE(saved_entries);
     g_byte_array_append(buf, (const guint8 *)&count_le, 4);
     for (GList *l = entries.head; l; l = l->next) {
         struct entry *e = l->data;
+        if (e->masked) continue;
         gsize orig_len = g_bytes_get_size(e->bytes);
         gsize data_len;
         const guint8 *data = g_bytes_get_data(e->image ? e->preview : e->bytes, &data_len);
+        // Recognized text trails the thumbnail, after the end of its PNG, and
+        // the flags use bytes that were zero. Either release reads the other's store.
+        gsize text_len = e->text ? strlen(e->text) : 0;
+        if (data_len + text_len > 65536) text_len = 0;
         guint8 rec[24] = {0};
         rec[0] = !e->image ? 0 : (!strcmp(e->image, "image/png") ? 1 : 2);
-        guint32 dlen_le = GUINT32_TO_LE((guint32)data_len);
+        rec[1] = (e->pinned ? SAVED_PINNED : 0) | (e->scan == SCANNED ? SAVED_SCANNED : 0) |
+                 (e->scan == SHOWS_SECRET ? SAVED_SHOWS_SECRET : 0);
+        guint16 tlen_le = GUINT16_TO_LE((guint16)text_len);
+        memcpy(rec + 2, &tlen_le, 2);
+        guint32 dlen_le = GUINT32_TO_LE((guint32)(data_len + text_len));
         guint64 bid_le = GUINT64_TO_LE(e->image ? e->blob_id : 0);
         guint64 olen_le = GUINT64_TO_LE((guint64)orig_len);
         memcpy(rec + 4, &dlen_le, 4);
@@ -237,6 +563,7 @@ static void save_store(void) {
         memcpy(rec + 16, &olen_le, 8);
         g_byte_array_append(buf, rec, sizeof(rec));
         g_byte_array_append(buf, data, data_len);
+        if (text_len) g_byte_array_append(buf, (const guint8 *)e->text, text_len);
     }
     char *index_path = g_build_filename(store_dir, "index.bin", NULL);
     gboolean saved = write_private_file(index_path, buf->data, buf->len);
@@ -249,6 +576,111 @@ static gboolean valid_image_bytes(const char *kind, const guint8 *buf, gsize len
     static const guint8 png_sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
     if (!strcmp(kind, "image/png")) return len >= sizeof(png_sig) && !memcmp(buf, png_sig, sizeof(png_sig));
     return len >= 2 && buf[0] == 0xff && buf[1] == 0xd8;
+}
+
+// ---- Text in images ----
+// One low-priority job at a time, after the image is already in the list.
+
+static GSubprocess *scanner;
+static guint64 scanning_blob;
+static guint scan_timeout;
+static void scan_next(void);
+
+static struct entry *scanning_entry(void) {
+    for (GList *l = entries.head; l; l = l->next) {
+        struct entry *e = l->data;
+        if (e->scan == SCANNING && e->blob_id == scanning_blob) return e;
+    }
+    return NULL;
+}
+
+static void stop_scan(void) {
+    if (scan_timeout) g_source_remove(scan_timeout);
+    scan_timeout = 0;
+    if (!scanner) return;
+    g_subprocess_force_exit(scanner);
+    g_clear_object(&scanner);
+}
+
+static void pause_scan(void) {
+    struct entry *e = scanner ? scanning_entry() : NULL;
+    if (e) e->scan = UNREAD;
+    stop_scan();
+}
+
+static gboolean scan_expired(gpointer unused) {
+    scan_timeout = 0;
+    if (scanner) g_subprocess_force_exit(scanner);     // recognized() reports the failure.
+    return G_SOURCE_REMOVE;
+}
+
+// Keep lines with words in them. Photos produce stray punctuation.
+static char *tidy(const char *s, gsize n) {
+    GString *out = g_string_new(NULL);
+    gboolean gap = FALSE;
+    char *valid = g_utf8_make_valid(s, n), *cursor = valid, *line;
+    while ((line = strsep(&cursor, "\n\f"))) {
+        guint letters = 0, marks = 0, streak = 0, longest = 0;
+        for (char *p = line; *p; p = g_utf8_next_char(p)) {
+            gunichar c = g_utf8_get_char(p);
+            if (c < 0x20 || c == 0x7f) { *p = ' '; c = ' '; }
+            streak = g_unichar_isalnum(c) ? streak+1 : 0;
+            longest = MAX(longest, streak);
+            if (streak) ++letters;
+            else if (c != ' ') ++marks;
+        }
+        g_strstrip(line);
+        if (longest < 2 || letters < marks) { gap = TRUE; continue; }
+        if (out->len) g_string_append(out, gap ? "\n\n" : "\n");
+        gap = FALSE;
+        g_string_append(out, line);
+    }
+    g_free(valid);
+    if (out->len > TEXT_IN_IMAGE_BYTES)
+        g_string_truncate(out, g_utf8_find_prev_char(out->str, out->str + TEXT_IN_IMAGE_BYTES + 1) - out->str);
+    return g_string_free_and_steal(out);
+}
+
+static void recognized(GObject *child, GAsyncResult *result, gpointer unused) {
+    GBytes *output = NULL;
+    gboolean ok = g_subprocess_communicate_finish(G_SUBPROCESS(child), result, &output, NULL, NULL)
+        && g_subprocess_get_successful(G_SUBPROCESS(child)) && output;
+    if ((GObject *)scanner == child) {
+        struct entry *e = scanning_entry();
+        g_clear_object(&scanner);
+        stop_scan();
+        if (e) {
+            e->scan = ok ? SCANNED : FAILED;
+            gsize n = 0;
+            const char *s = ok ? g_bytes_get_data(output, &n) : NULL;
+            char *text = n ? tidy(s, n) : NULL;
+            char *secret = text ? secret_label(text, strlen(text)) : NULL;
+            // A key in a screenshot must not become searchable or saved as text.
+            if (secret) e->scan = SHOWS_SECRET;
+            else if (text && *text) e->text = g_steal_pointer(&text);
+            g_free(secret);
+            g_free(text);
+            if (ok) save_store();
+        }
+        scan_next();
+    }
+    g_clear_pointer(&output, g_bytes_unref);
+}
+
+static void scan_next(void) {
+    if (scanner || locked || !enabled || !preview_path) return;
+    for (GList *l = entries.head; l; l = l->next) {
+        struct entry *e = l->data;
+        if (!e->image || e->scan != UNREAD) continue;
+        scanner = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL, preview_path, e->image, "text", NULL);
+        e->scan = scanner ? SCANNING : FAILED;
+        if (!scanner) continue;
+        scanning_blob = e->blob_id;
+        scan_timeout = g_timeout_add(4500, scan_expired, NULL);
+        g_subprocess_communicate_async(scanner, e->bytes, NULL, recognized, NULL);
+        return;
+    }
 }
 
 static void load_store(void) {
@@ -272,10 +704,14 @@ static void load_store(void) {
     }
     GPtrArray *loaded = g_ptr_array_new_with_free_func(forget);
     gsize pos = 12, image_total = 0;
+    guint pins = 0;
     gboolean dirty = FALSE;
     for (guint32 i = 0; i < count; ++i) {
         if (pos + 24 > size) { dirty = TRUE; break; }
-        guint8 kind = raw[pos];
+        guint8 kind = raw[pos], flags = raw[pos + 1];
+        guint16 tlen_le;
+        memcpy(&tlen_le, raw + pos + 2, 2);
+        gsize text_len = GUINT16_FROM_LE(tlen_le);
         guint32 dlen_le;
         guint64 bid_le, olen_le;
         memcpy(&dlen_le, raw + pos + 4, 4);
@@ -294,13 +730,23 @@ static void load_store(void) {
                 dirty = TRUE;
                 continue;
             }
+            // Scrub secrets that an earlier release saved.
+            char *masked = secret_label((const char *)payload, data_len);
+            if (masked) {
+                g_free(masked);
+                dirty = TRUE;
+                continue;
+            }
             struct entry *e = g_new0(struct entry, 1);
             e->bytes = g_bytes_new(payload, data_len);
+            e->pinned = (flags & SAVED_PINNED) && pins++ < PINS;
             g_ptr_array_add(loaded, e);
         } else if (kind == 1 || kind == 2) {
             const char *mime_kind = kind == 1 ? "image/png" : "image/jpeg";
             if (!images || !blob_id || !orig_len || orig_len > LMClipboardImageBytes ||
-                data_len <= 16 || data_len > 65536) {
+                data_len <= 16 || data_len > 65536 || text_len > TEXT_IN_IMAGE_BYTES ||
+                text_len + 16 >= data_len ||
+                !g_utf8_validate((const char *)payload + data_len - text_len, text_len, NULL)) {
                 dirty = TRUE;
                 continue;
             }
@@ -334,7 +780,11 @@ static void load_store(void) {
             e->blob_id = blob_id;
             e->image = mime_kind;
             e->bytes = g_bytes_new_take(blob, blob_len);
-            e->preview = g_bytes_new(payload, data_len);
+            e->preview = g_bytes_new(payload, data_len - text_len);
+            if (text_len) e->text = g_strndup((const char *)payload + data_len - text_len, text_len);
+            if (flags & SAVED_SHOWS_SECRET) e->scan = SHOWS_SECRET;
+            else if (flags & SAVED_SCANNED) e->scan = SCANNED;
+            e->pinned = (flags & SAVED_PINNED) && pins++ < PINS;
             g_ptr_array_add(loaded, e);
         } else {
             dirty = TRUE;
@@ -351,6 +801,58 @@ static void load_store(void) {
     g_ptr_array_free(loaded, TRUE);
     if (dirty) save_store();
     else gc_store_dir(FALSE);
+    scan_next();
+}
+
+static gboolean secret_expired(gpointer data) {
+    ((struct entry *)data)->expiry = 0;
+    g_queue_remove(&entries, data);
+    forget(data);
+    notify_count(FALSE);
+    return G_SOURCE_REMOVE;
+}
+
+static void keep_briefly(struct entry *e) {
+    if (e->expiry) g_source_remove(e->expiry);
+    e->expiry = g_timeout_add(secret_seconds * 1000, secret_expired, e);
+    e->expires = g_get_monotonic_time() + secret_seconds * G_USEC_PER_SEC;
+}
+
+static void forget_secrets(void) {
+    for (GList *l = entries.head, *next; l; l = next) {
+        next = l->next;
+        if (!((struct entry *)l->data)->masked) continue;
+        forget(l->data);
+        g_queue_delete_link(&entries, l);
+    }
+    notify_count(FALSE);
+}
+
+// Pins stay inside both limits, so they displace older copies and never grow the list.
+static void evict(void) {
+    gsize total = 0;
+    for (GList *l = entries.head; l; l = l->next) {
+        struct entry *e = l->data;
+        if (e->image && e->pinned) total += g_bytes_get_size(e->bytes);
+    }
+    // Evict old images before unrelated text if only the byte budget is full.
+    for (GList *l = entries.head, *next; l; l = next) {
+        next = l->next;
+        struct entry *old = l->data;
+        if (!old->image || old->pinned) continue;
+        total += g_bytes_get_size(old->bytes);
+        if (total > LMClipboardHistoryImageBytes) {
+            g_queue_delete_link(&entries, l);
+            forget(old);
+        }
+    }
+    for (GList *l = entries.tail, *next; l && entries.length > LMClipboardHistoryEntries; l = next) {
+        next = l->prev;
+        struct entry *old = l->data;
+        if (old->pinned) continue;
+        g_queue_delete_link(&entries, l);
+        forget(old);
+    }
 }
 
 static void remember(GBytes *bytes, guint64 id, const char *image, GBytes *preview) {
@@ -361,30 +863,45 @@ static void remember(GBytes *bytes, guint64 id, const char *image, GBytes *previ
         struct entry *e = l->data;
         if (image == e->image && g_bytes_equal(bytes, e->bytes)) {
             e->id = id;
+            if (e->masked) keep_briefly(e);
             g_queue_unlink(&entries, l);
             g_queue_push_head_link(&entries, l);
             save_store();
             return;
         }
     }
-    struct entry *e = g_new(struct entry, 1);
-    *e = (struct entry){ id, image ? ++next_blob_id : 0, g_bytes_ref(bytes), image, preview ? g_bytes_ref(preview) : NULL };
+    struct entry *e = g_new0(struct entry, 1);
+    e->id = id;
+    e->blob_id = image ? ++next_blob_id : 0;
+    e->bytes = g_bytes_ref(bytes);
+    e->image = image;
+    e->preview = preview ? g_bytes_ref(preview) : NULL;
+    if (!image && (e->masked = secret_label(s, n))) keep_briefly(e);
     g_queue_push_head(&entries, e);
-    // Evict old images before unrelated text if only the byte budget is full.
-    gsize total = 0;
-    for (GList *l = entries.head, *next; l; l = next) {
-        next = l->next;
-        struct entry *old = l->data;
-        if (!old->image) continue;
-        total += g_bytes_get_size(old->bytes);
-        if (total > LMClipboardHistoryImageBytes) {
-            forget(old);
-            g_queue_delete_link(&entries, l);
-        }
-    }
-    if (entries.length > LMClipboardHistoryEntries) forget(g_queue_pop_tail(&entries));
+    evict();
     notify_count(FALSE);
     save_store();
+    scan_next();
+}
+
+// A full set of pinned images still leaves room to remember the next one.
+static gboolean toggle_pin(struct entry *e) {
+    if (e->masked) return FALSE;
+    if (!e->pinned) {
+        guint pins = 0;
+        gsize total = e->image ? g_bytes_get_size(e->bytes) : 0;
+        for (GList *l = entries.head; l; l = l->next) {
+            struct entry *other = l->data;
+            if (!other->pinned) continue;
+            ++pins;
+            if (other->image) total += g_bytes_get_size(other->bytes);
+        }
+        if (pins >= PINS || (e->image && total > LMClipboardHistoryImageBytes - LMClipboardImageBytes))
+            return FALSE;
+    }
+    e->pinned = !e->pinned;
+    save_store();
+    return TRUE;
 }
 
 // Bound concurrent reads and commit in offer order, even with slow senders.
@@ -557,8 +1074,10 @@ static void selected(void *ctx, struct zwlr_data_control_device_v1 *dev,
 }
 
 static void dismiss(void);
+static void end_stage(void);
 static void cleanup_and_exit(int code) {
     dismiss();
+    end_stage();
     clear_memory();
     if (!persist) wipe_store();
     if (server_fd >= 0) close(server_fd);
@@ -609,7 +1128,7 @@ static gboolean write_ready(int fd, GIOCondition flags, gpointer data) {
 
 static void send_copy(void *ctx, struct zwlr_data_control_source_v1 *source,
                       const char *type, int fd) {
-    if (writers >= 8 || (!strcmp(type, OWN)) || fcntl(fd, F_SETFL, O_NONBLOCK)) {
+    if (writers >= 8 || !strcmp(type, OWN) || !strcmp(type, SENSITIVE) || fcntl(fd, F_SETFL, O_NONBLOCK)) {
         close(fd);
         return;
     }
@@ -626,22 +1145,202 @@ static void cancelled(void *ctx, struct zwlr_data_control_source_v1 *source) {
     zwlr_data_control_source_v1_destroy(source);
 }
 
-static void publish(struct entry *e) {
+static void publish(struct entry *e, GBytes *bytes, const char *image) {
     static const struct zwlr_data_control_source_v1_listener events = {send_copy, cancelled};
     struct zwlr_data_control_source_v1 *source = zwlr_data_control_manager_v1_create_data_source(manager);
-    zwlr_data_control_source_v1_add_listener(source, &events, g_bytes_ref(e->bytes));
-    if (e->image) zwlr_data_control_source_v1_offer(source, e->image);
+    zwlr_data_control_source_v1_add_listener(source, &events, g_bytes_ref(bytes));
+    published_id = e->id;
+    if (image) zwlr_data_control_source_v1_offer(source, image);
     else {
         zwlr_data_control_source_v1_offer(source, UTF8);
         zwlr_data_control_source_v1_offer(source, "text/plain");
     }
+    if (e->masked) zwlr_data_control_source_v1_offer(source, SENSITIVE);
     zwlr_data_control_source_v1_offer(source, OWN);
     zwlr_data_control_device_v1_set_selection(device, source);
     if (wl_display_flush(display) < 0) cleanup_and_exit(1);
 }
 
+// ---- Ask Assistant ----
+// Leave one unsent attachment with the session's Assistant broker over its
+// private socket. The broker writes its state before it reads, so keep
+// draining until it closes the connection.
+
+struct stage {
+    int fd;
+    guint in, out, timeout;
+    GString *line;
+    gsize offset;
+    char *folder, *path;
+    GSubprocess *converter;
+    gboolean sent;
+};
+static struct stage *stage;
+
+static void end_stage(void) {
+    struct stage *t = g_steal_pointer(&stage);
+    if (!t) return;
+    if (t->in) g_source_remove(t->in);
+    if (t->out) g_source_remove(t->out);
+    if (t->timeout) g_source_remove(t->timeout);
+    close(t->fd);
+    if (t->converter) {
+        g_subprocess_force_exit(t->converter);
+        g_object_unref(t->converter);
+    }
+    if (!t->sent && t->path) unlink(t->path);
+    if (!t->sent && t->folder) rmdir(t->folder);
+    if (t->line) g_string_free(t->line, TRUE);
+    g_free(t->folder);
+    g_free(t->path);
+    g_free(t);
+}
+
+static gboolean stage_expired(gpointer unused) {
+    stage->timeout = 0;
+    end_stage();
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean stage_read(int fd, GIOCondition flags, gpointer unused) {
+    char buffer[16384];
+    ssize_t n = read(fd, buffer, sizeof(buffer));
+    if (n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR))) return G_SOURCE_CONTINUE;
+    stage->in = 0;
+    end_stage();
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean stage_write(int fd, GIOCondition flags, gpointer unused) {
+    ssize_t n = send(fd, stage->line->str + stage->offset, stage->line->len - stage->offset, MSG_NOSIGNAL);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return G_SOURCE_CONTINUE;
+    if (n > 0 && (stage->offset += n) < stage->line->len) return G_SOURCE_CONTINUE;
+    stage->out = 0;
+    if (n <= 0) { end_stage(); return G_SOURCE_REMOVE; }
+    stage->sent = TRUE;
+    shutdown(fd, SHUT_WR);
+    return G_SOURCE_REMOVE;
+}
+
+static void append_json(GString *out, const char *s, gsize n) {
+    g_string_append_c(out, '"');
+    for (const char *end = s+n; s < end; ++s) {
+        if (*s == '"' || *s == '\\') g_string_append_c(out, '\\');
+        if ((guchar)*s < 0x20) g_string_append_printf(out, "\\u%04x", *s);
+        else g_string_append_c(out, *s);
+    }
+    g_string_append_c(out, '"');
+}
+
+static char *stage_token(void) {
+    return g_strdup_printf("%08x%08x", g_random_int(), g_random_int());
+}
+
+// `fields` is trusted JSON that ends before the text value.
+static void stage_send(const char *fields, const char *text, gsize n) {
+    stage->line = g_string_new("{\"op\":\"stage_attachment\",\"prompt\":null,\"new_thread\":true,"
+                               "\"auto_send\":false,\"attachment\":{");
+    g_string_append_printf(stage->line, "%s,\"text\":", fields);
+    append_json(stage->line, text, n);
+    g_string_append(stage->line, "}}\n");
+    stage->out = g_unix_fd_add(stage->fd, G_IO_OUT|G_IO_HUP|G_IO_ERR, stage_write, NULL);
+}
+
+// The broker removes discarded drafts from these folders only.
+static gboolean stage_image(GBytes *output, const char *token, uint32_t *size) {
+    gsize n;
+    const guint8 *data = g_bytes_get_data(output, &n);
+    if (n <= 8) return FALSE;
+    memcpy(size, data, 8);
+    const char *runtime = g_getenv("LUMEN_RUN") ?: g_get_user_runtime_dir();
+    char *root = g_getenv("LUMEN_PERSONAL")
+        ? g_build_filename(g_get_home_dir(), "LumenStep", "Assistant", NULL)
+        : g_build_filename(runtime, "lumen-assistant-preview", NULL);
+    char *name = g_strdup_printf("clipboard-%s", token), *file = g_strdup_printf("inspect-%s.png", token);
+    char *folder = g_build_filename(root, name, NULL);
+    // Assistant shares the folder with the conversation, so it holds nothing else.
+    gboolean ok = !g_mkdir_with_parents(root, 0700) && !mkdir(folder, 0700);
+    if (ok) {
+        stage->folder = g_strdup(folder);
+        stage->path = g_build_filename(folder, file, NULL);
+        int fd = open(stage->path, O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600);
+        gsize offset = 8;
+        ssize_t wrote;
+        while (fd >= 0 && offset < n && (wrote = write(fd, data+offset, n-offset)) > 0) offset += wrote;
+        ok = fd >= 0 && offset == n;
+        if (fd >= 0 && close(fd)) ok = FALSE;
+    }
+    g_free(root); g_free(name); g_free(file); g_free(folder);
+    return ok;
+}
+
+static void converted(GObject *child, GAsyncResult *result, gpointer text) {
+    GBytes *output = NULL;
+    gboolean ok = g_subprocess_communicate_finish(G_SUBPROCESS(child), result, &output, NULL, NULL)
+        && g_subprocess_get_successful(G_SUBPROCESS(child)) && output;
+    if (stage && (GObject *)stage->converter == child) {
+        g_clear_object(&stage->converter);
+        char *token = stage_token();
+        uint32_t size[2];
+        if (ok && stage_image(output, token, size)) {
+            GString *fields = g_string_new(NULL);
+            g_string_append_printf(fields, "\"id\":\"att-%s\",\"kind\":\"image\",\"format\":\"PNG\","
+                "\"title\":\"Clipboard Image (%u×%u)\",\"label\":\"Clipboard Image (%u×%u) · PNG\","
+                "\"width\":%u,\"height\":%u,\"size_bytes\":%" G_GSIZE_FORMAT ",\"image_path\":",
+                token, size[0], size[1], size[0], size[1], size[0], size[1], g_bytes_get_size(output)-8);
+            append_json(fields, stage->path, strlen(stage->path));
+            stage_send(fields->str, text ?: "", text ? strlen(text) : 0);
+            g_string_free(fields, TRUE);
+        } else end_stage();
+        g_free(token);
+    }
+    g_free(text);
+    g_clear_pointer(&output, g_bytes_unref);
+}
+
+static gboolean stage_entry(struct entry *e) {
+    const char *override = g_getenv("LUMEN_ASSISTANT_SOCKET"), *runtime = g_getenv("LUMEN_RUN");
+    char *path = override && *override ? g_strdup(override) :
+        g_build_filename(runtime ?: g_get_user_runtime_dir(), "lumen-assistant.sock", NULL);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    int fd = -1;
+    if (g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path)) < sizeof(addr.sun_path))
+        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+    g_free(path);
+    if (fd < 0) return FALSE;
+    if (connect(fd, (void *)&addr, sizeof(addr)) ||
+        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) || peer.uid != getuid()) {
+        close(fd);
+        return FALSE;
+    }
+    end_stage();
+    stage = g_new0(struct stage, 1);
+    stage->fd = fd;
+    stage->in = g_unix_fd_add(fd, READABLE, stage_read, NULL);
+    stage->timeout = g_timeout_add(9000, stage_expired, NULL);
+    if (e->image) {
+        // Assistant gets the pixels. Location and camera metadata stay behind.
+        stage->converter = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL, preview_path, e->image, "stage", NULL);
+        if (!stage->converter) { end_stage(); return FALSE; }
+        g_subprocess_communicate_async(stage->converter, e->bytes, NULL, converted, g_strdup(e->text));
+    } else {
+        gsize n;
+        const char *s = g_bytes_get_data(e->bytes, &n);
+        char *token = stage_token();
+        char *fields = g_strdup_printf("\"id\":\"att-%s\",\"kind\":\"context\",\"title\":\"Clipboard Snippet\"", token);
+        stage_send(fields, s, n);
+        g_free(fields);
+        g_free(token);
+    }
+    return TRUE;
+}
+
 static void drop_target(void) {
     chosen = 0;
+    chosen_plain = FALSE;
     if (target_watch) g_source_remove(target_watch);
     if (target_timeout) g_source_remove(target_timeout);
     if (destination >= 0) close(destination);
@@ -678,6 +1377,15 @@ static void reply(char code) {
     if (picker >= 0 && send(picker, &code, 1, MSG_DONTWAIT) != 1) dismiss();
 }
 
+// Mirrored by the picker. The thumbnail or text follows, then text in the image.
+struct row { uint64_t id, format, bytes; uint32_t flags, seconds, text, unused; };
+
+static void reply_text(char code, const void *s, gsize n) {
+    struct iovec vec[] = {{&code, 1}, {(void *)s, n}};
+    struct msghdr msg = {.msg_iov = vec, .msg_iovlen = 2};
+    if (picker >= 0 && sendmsg(picker, &msg, MSG_DONTWAIT) < 0) dismiss();
+}
+
 static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
     char cmd[32] = {0};
     if (recv(fd, cmd, sizeof(cmd)-1, 0) <= 0) {
@@ -702,21 +1410,35 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
         struct entry *e = g_queue_peek_nth(&entries, key);
         if (!e) reply('.');
         else {
+            // Only a masked label or the bounded preview (dimensions, thumbnail
+            // and recognized text) reaches the list.
             gsize n;
-            // Only the bounded preview (dimensions and thumbnail) reaches the UI.
             void *s = (void *)g_bytes_get_data(e->preview ?: e->bytes, &n);
-            uint64_t header[] = {e->id, !e->image ? 0 : !strcmp(e->image, "image/png") ? 1 : 2,
-                                 g_bytes_get_size(e->bytes)};
-            struct iovec vec[] = {{header, sizeof(header)}, {s, n}};
-            struct msghdr msg = {.msg_iov = vec, .msg_iovlen = 2};
+            if (e->masked) { s = e->masked; n = strlen(e->masked); }
+            gboolean json = FALSE;
+            if (!e->image) g_bytes_unref(plain(e, &json));
+            guint flags = (e->pinned ? ROW_PINNED : 0) | (e->masked ? ROW_SECRET : 0) | (json ? ROW_JSON : 0) |
+                (e->image && e->scan <= SCANNING ? ROW_SCANNING : 0) |
+                (e->scan == SHOWS_SECRET ? ROW_SHOWS_SECRET : 0);
+            gint64 left = e->masked ? MAX(1, (e->expires - g_get_monotonic_time() + 999999) / G_USEC_PER_SEC) : 0;
+            struct row header = {e->id, !e->image ? 0 : !strcmp(e->image, "image/png") ? 1 : 2,
+                                 g_bytes_get_size(e->bytes), flags, left, e->text ? strlen(e->text) : 0, 0};
+            struct iovec vec[] = {{&header, sizeof(header)}, {s, n}, {e->text, header.text}};
+            struct msghdr msg = {.msg_iov = vec, .msg_iovlen = 3};
             if (sendmsg(fd, &msg, MSG_DONTWAIT) < 0) dismiss();
         }
     } else if (*cmd == 'A') {
-        // Keep copies made while the picker was open out of the deletion.
+        // Keep copies made while the picker was open out of the deletion. Pins
+        // stay until nothing else is left to clear.
+        gboolean pins_only = TRUE;
+        for (GList *l = entries.head; l; l = l->next)
+            if (!((struct entry *)l->data)->pinned) pins_only = FALSE;
         for (GList *l = entries.head, *next; l; l = next) {
             next = l->next;
             struct entry *e = l->data;
-            if (e->id <= key) { forget(e); g_queue_delete_link(&entries, l); }
+            if (e->id > key || (e->pinned && !pins_only)) continue;
+            g_queue_delete_link(&entries, l);
+            forget(e);
         }
         notify_count(FALSE);
         save_store();
@@ -726,15 +1448,49 @@ static gboolean picker_request(int fd, GIOCondition flags, gpointer data) {
             struct entry *e = l->data;
             if (e->id != key) continue;
             if (*cmd == 'D') {
-                forget(e);
                 g_queue_delete_link(&entries, l);
+                forget(e);
                 notify_count(FALSE);
                 save_store();
             } else if (*cmd == 'C') {
-                published_id = e->id;
-                publish(e);
+                publish(e, e->bytes, e->image);
+            } else if (*cmd == 'E' && e->text) {
+                GBytes *text = g_bytes_new(e->text, strlen(e->text));
+                publish(e, text, NULL);
+                g_bytes_unref(text);
+            } else if (*cmd == 'T' && e->image) {
+                if (e->scan <= SCANNING) reply('W');
+                else if (e->scan == SHOWS_SECRET) reply('H');
+                else reply_text('K', e->text, e->text ? strlen(e->text) : 0);
+                return G_SOURCE_CONTINUE;
+            } else if (*cmd == 'R' && e->masked) {
+                gsize n;
+                const void *s = g_bytes_get_data(e->bytes, &n);
+                reply_text('K', s, n);
+                return G_SOURCE_CONTINUE;
+            } else if (*cmd == 'B') {
+                if (!toggle_pin(e)) { reply('F'); return G_SOURCE_CONTINUE; }
+            } else if (*cmd == 'G') {
+                // Never one click from a credential to a chat, whatever the picker shows.
+                if (e->masked || e->scan == SHOWS_SECRET) break;
+                if (!stage_entry(e)) { reply('U'); return G_SOURCE_CONTINUE; }
+            } else if ((*cmd == 'N' || *cmd == 'M') && !e->image) {
+                GBytes *text = plain(e, NULL);
+                gboolean empty = !g_bytes_get_size(text);
+                if (!empty && *cmd == 'M') publish(e, text, NULL);
+                g_bytes_unref(text);
+                if (empty) { reply('B'); return G_SOURCE_CONTINUE; }
+                if (*cmd == 'N') {
+                    if (destination < 0) break;
+                    chosen = key;
+                    chosen_plain = TRUE;
+                    reply('K');
+                    picker_watch = 0;
+                    return G_SOURCE_REMOVE;
+                }
             } else if (*cmd == 'P' && !e->image && destination >= 0) {
                 chosen = key;
+                chosen_plain = FALSE;
                 reply('K');
                 picker_watch = 0;
                 return G_SOURCE_REMOVE;
@@ -832,8 +1588,10 @@ static gboolean command(int fd, GIOCondition flags, gpointer data) {
                 struct entry *e = l->data;
                 if (!e->image && e->id == chosen) {
                     gsize n;
-                    const char *s = g_bytes_get_data(e->bytes, &n);
+                    GBytes *text = chosen_plain ? plain(e, NULL) : g_bytes_ref(e->bytes);
+                    const char *s = g_bytes_get_data(text, &n);
                     send(destination, s, n, MSG_DONTWAIT);
+                    g_bytes_unref(text);
                     break;
                 }
             }
@@ -873,7 +1631,7 @@ static gboolean command(int fd, GIOCondition flags, gpointer data) {
                 for (GList *l = entries.head, *next; l; l = next) {
                     next = l->next;
                     struct entry *e = l->data;
-                    if (e->image) { forget(e); g_queue_delete_link(&entries, l); }
+                    if (e->image) { g_queue_delete_link(&entries, l); forget(e); }
                 }
                 notify_count(FALSE);
                 save_store();
@@ -951,9 +1709,13 @@ static gboolean privacy(int fd, GIOCondition flags, gpointer data) {
         locked = TRUE;
         while (pending.head) complete(pending.head->data, FALSE);
         dismiss();
+        end_stage();
+        pause_scan();
         if (clear_on_lock) purge();
+        else forget_secrets();
         drain_seat();
         locked = g_file_test(lock_path, G_FILE_TEST_EXISTS);
+        scan_next();
     }
     return G_SOURCE_CONTINUE;
 }
@@ -964,6 +1726,9 @@ int main(int argc, char **argv) {
     char *dir = g_path_get_dirname(argv[0]);
     preview_path = g_build_filename(dir, "clipboard-preview", NULL);
     g_free(dir);
+    // Tests shorten the wait. Nothing can extend it.
+    const char *seconds = g_getenv("LUMEN_CLIPBOARD_SECRET_SECONDS");
+    if (seconds) secret_seconds = CLAMP(atoi(seconds), 1, SECRET_SECONDS);
     setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
     signal(SIGPIPE, SIG_IGN);
     g_unix_signal_add(SIGTERM, on_terminate, NULL);

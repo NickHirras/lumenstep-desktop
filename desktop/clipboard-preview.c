@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Disposable decoder. Only stdin and stdout carry data. No paths, display,
 // clipboard, other history, embedded profiles or metadata in the thumbnail.
+//   clipboard-preview TYPE         dimensions and a small PNG thumbnail
+//   clipboard-preview TYPE stage   dimensions and a plain PNG for Assistant
+//   clipboard-preview TYPE text    offline text recognition, as UTF-8
+#define _GNU_SOURCE
+#include <math.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #include <jpeglib.h>
@@ -57,11 +64,68 @@ static uint8_t *png(const uint8_t *data, size_t n, uint32_t *size) {
     return rgba;
 }
 
+// Area average in premultiplied color.
+static uint8_t *shrink(const uint8_t *rgba, unsigned w, unsigned h, unsigned tw, unsigned th) {
+    uint8_t *small = malloc((size_t)tw*th*4);
+    if (!small) return NULL;
+    for (unsigned y = 0; y < th; y++) for (unsigned x = 0; x < tw; x++) {
+        uint64_t sum[4] = {0};
+        unsigned count = 0;
+        for (unsigned v = (uint64_t)y*h/th; v < (uint64_t)(y+1)*h/th; v++)
+            for (unsigned u = (uint64_t)x*w/tw; u < (uint64_t)(x+1)*w/tw; u++) {
+                const uint8_t *p = rgba + 4*((size_t)v*w+u);
+                for (int i = 0; i < 3; i++) sum[i] += p[i]*p[3];
+                sum[3] += p[3];
+                count++;
+            }
+        uint8_t *dest = small + 4*((size_t)y*tw+x);
+        for (int i = 0; i < 3; i++) dest[i] = sum[3] ? sum[i]/sum[3] : 0;
+        dest[3] = sum[3]/count;
+    }
+    return small;
+}
+
+// Become Tesseract with nothing but gray pixels on stdin. The limits and the
+// alarm survive exec, and the image file itself never reaches its parsers.
+static int recognize(const uint8_t *rgba, unsigned w, unsigned h) {
+    enum { MARGIN = 16 };
+    const unsigned zoom = w <= 1200 && h <= 1200 ? 2 : 1;  // Interface text is small.
+    const unsigned pw = w*zoom + 2*MARGIN, ph = h*zoom + 2*MARGIN;
+    uint8_t *gray = malloc((size_t)w*h), *page = malloc((size_t)pw*ph);
+    if (!gray || !page) return 1;
+    for (size_t i = 0; i < (size_t)w*h; i++) {
+        const uint8_t *p = rgba + 4*i;
+        unsigned luma = (77*p[0] + 150*p[1] + 29*p[2]) >> 8;
+        gray[i] = (luma*p[3] + 255*(255-p[3])) / 255;
+    }
+    memset(page, gray[0], (size_t)pw*ph);
+    for (unsigned y = 0; y < h*zoom; y++) for (unsigned x = 0; x < w*zoom; x++) {
+        unsigned u = x/zoom, v = y/zoom;
+        unsigned right = u + (x%zoom && u+1 < w), below = v + (y%zoom && v+1 < h);
+        page[(size_t)(y+MARGIN)*pw + x+MARGIN] = (gray[(size_t)v*w+u] + gray[(size_t)v*w+right] +
+            gray[(size_t)below*w+u] + gray[(size_t)below*w+right] + 2) / 4;
+    }
+    int fd = memfd_create("page", MFD_CLOEXEC);
+    FILE *out = fd < 0 ? NULL : fdopen(fd, "wb");
+    if (!out || fprintf(out, "P5 %u %u 255\n", pw, ph) < 0 ||
+        fwrite(page, pw, ph, out) != ph || fflush(out) ||
+        lseek(fd, 0, SEEK_SET) || dup2(fd, STDIN_FILENO) < 0) return 1;
+    setenv("OMP_THREAD_LIMIT", "1", 1);
+    setenv("LC_ALL", "C.UTF-8", 1);
+    execlp("tesseract", "tesseract", "stdin", "stdout", "--oem", "1", "-l", "eng", "quiet", NULL);
+    return 1;
+}
+
 int main(int argc, char **argv) {
-    const rlim_t limit = 256*1024*1024;
-    if (argc != 2 || setrlimit(RLIMIT_AS, &(struct rlimit){limit, limit}) ||
-        setrlimit(RLIMIT_CPU, &(struct rlimit){2, 2})) return 1;
+    const char *task = argc == 3 ? argv[2] : "";
+    const int text = !strcmp(task, "text"), stage = !strcmp(task, "stage");
+    const rlim_t memory = (text ? 1024 : 256)*1024*1024, seconds = text || stage ? 4 : 2;
+    if (argc < 2 || argc > 3 || (argc == 3 && !text && !stage) ||
+        setrlimit(RLIMIT_AS, &(struct rlimit){memory, memory}) ||
+        setrlimit(RLIMIT_CPU, &(struct rlimit){seconds, seconds})) return 1;
+    signal(SIGALRM, SIG_DFL);
     alarm(4);
+    if (text) setpriority(PRIO_PROCESS, 0, 10);
     size_t capacity = LMClipboardImageBytes + 1;
     uint8_t *data = malloc(capacity);
     if (!data) return 1;
@@ -70,28 +134,27 @@ int main(int argc, char **argv) {
     uint32_t size[2];
     uint8_t *rgba = !strcmp(argv[1], "image/png") ? png(data, n, size) : jpeg(data, n, size);
     if (!rgba) return 1;
-    // Area average in premultiplied color, bounded to a 2x 72 by 48 preview.
+    free(data);
+    const char *fixture = text ? getenv("LUMEN_CLIPBOARD_OCR_FIXTURE") : NULL;
+    if (fixture) return fputs(fixture, stdout) < 0 || fflush(stdout);
+    // A 2x 72 by 48 thumbnail, a long edge an assistant can read, or a page
+    // small enough to recognize before the deadline.
     unsigned w = size[0], h = size[1];
+    const double pixels = 8e6, edge = w > h ? w : h;
     double scale = 1;
-    if (w > 144) scale = 144.0 / w;
-    if (scale*h > 96) scale = 96.0 / h;
-    unsigned tw = (unsigned)(scale*w+.5) ?: 1, th = (unsigned)(scale*h+.5) ?: 1;
-    uint8_t preview[144*96*4];
-    for (unsigned y = 0; y < th; y++) for (unsigned x = 0; x < tw; x++) {
-        uint64_t sum[4] = {0};
-        unsigned count = 0;
-        for (unsigned v = y*h/th; v < (y+1)*h/th; v++)
-            for (unsigned u = x*w/tw; u < (x+1)*w/tw; u++) {
-                uint8_t *p = rgba + 4*(v*w+u);
-                for (int i = 0; i < 3; i++) sum[i] += p[i]*p[3];
-                sum[3] += p[3];
-                count++;
-            }
-        uint8_t *dest = preview + 4*(y*tw+x);
-        for (int i = 0; i < 3; i++) dest[i] = sum[3] ? sum[i]/sum[3] : 0;
-        dest[3] = sum[3]/count;
+    if (stage && edge > 2048) scale = 2048 / edge;
+    if (text && (double)w*h > pixels) scale = sqrt(pixels / ((double)w*h));
+    if (!text && !stage) {
+        if (w > 144) scale = 144.0 / w;
+        if (scale*h > 96) scale = 96.0 / h;
     }
+    unsigned tw = (unsigned)(scale*w+.5) ?: 1, th = (unsigned)(scale*h+.5) ?: 1;
+    uint8_t *small = tw == w && th == h ? rgba : shrink(rgba, w, h, tw, th);
+    if (!small) return 1;
+    if (small != rgba) free(rgba);
+    if (text) return recognize(small, tw, th);
+    if (stage) { size[0] = tw; size[1] = th; }
     png_image out = {.version = PNG_IMAGE_VERSION, .width = tw, .height = th, .format = PNG_FORMAT_RGBA};
     return fwrite(size, sizeof(size), 1, stdout) != 1 ||
-        !png_image_write_to_stdio(&out, stdout, 0, preview, 0, NULL) || fflush(stdout);
+        !png_image_write_to_stdio(&out, stdout, 0, small, 0, NULL) || fflush(stdout);
 }

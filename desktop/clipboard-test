@@ -4,28 +4,63 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+# Name a test class to run it alone, as in `clipboard-test SmartClipboard`.
+tests=("$@")
+((${#tests[@]})) || tests=(Clipboard SmartClipboard)
 out=$PWD/build/clipboard
 mkdir -p "$out"
-run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gid=1000
-    --user 1000:1000 -e HOME=/home/lumen -v "$PWD/desktop:/desktop:ro" -v "$out:/out")
-"${run[@]}" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
+# Rebuild everything when the image changes, and otherwise only what is out of date.
+id=$(podman image inspect -f '{{.Id}}' "$image")
+[[ $(cat "$out/.image" 2>/dev/null) == "$id" ]] || rm -f "$out"/.built-*
+echo "$id" >"$out/.image"
+run=(podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000
+    --user 1000:1000 -e HOME=/home/lumen -v "$PWD/desktop:/desktop:ro")
+"${run[@]}" --cpus=2 -v "$out:/out" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" \
     -v "$PWD/editor:/work/editor:ro" -v "$PWD/wayland:/work/wayland:ro" \
     -v "$out:/work/build" "$image" nice -n 15 bash -ec '
-    cp -r /opt/LumenMenus.bundle /out/
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenMenus.bundle/LumenMenus \
-        desktop/LumenMenus.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
-    make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
-    bash desktop/build-shell /out/LumenShell.app
-    bash desktop/build-settings /out/LumenSettings.app
-    bash editor/build.sh
-    bash desktop/build-clipboard /out/LumenClipboard.app
-    xml=wayland/wlr-data-control-unstable-v1.xml
-    wayland-scanner client-header "$xml" /tmp/control.h
-    wayland-scanner private-code "$xml" /tmp/control.c
-    gcc -Wall -I/tmp desktop/clipboard-fixture.c /tmp/control.c -o /out/offer $(pkg-config --cflags --libs wayland-client gio-2.0)
-    /out/offer --limits'
-"${run[@]}" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 \
+    # make_step NAME COMMAND... runs a step unless its stamp is newer than every source.
+    make_step() {
+        local stamp=/out/.built-$1; shift
+        if [[ -e $stamp && -z $(find desktop kit theme editor wayland Makefile -type f \
+            \( -name "*.[cmh]" -o -name "*.inc" -o -name "*.py" -o -name "build*" -o -name Makefile -o -name "*.json" -o -name "*.xml" \) \
+            ! -name "test_*" "${skip[@]}" -newer "$stamp" -print -quit) ]]; then return; fi
+        touch "$stamp.new"
+        "$@"
+        mv "$stamp.new" "$stamp"
+    }
+    menus() {
+        rm -rf /out/LumenMenus.bundle
+        cp -r /opt/LumenMenus.bundle /out/
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /out/LumenMenus.bundle/LumenMenus \
+            desktop/LumenMenus.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+        make -s T=/out/Lumen.theme /out/Lumen.theme/Lumen
+        bash editor/build.sh
+    }
+    fixture() {
+        xml=wayland/wlr-data-control-unstable-v1.xml
+        wayland-scanner client-header "$xml" /tmp/control.h
+        wayland-scanner private-code "$xml" /tmp/control.c
+        gcc -g -Wall -fsanitize=address,undefined -I/tmp desktop/clipboard-fixture.c /tmp/control.c \
+            -o /out/offer $(pkg-config --cflags --libs wayland-client gio-2.0)
+    }
+    skip=()
+    make_step clipboard bash desktop/build-clipboard /out/LumenClipboard.app
+    make_step fixture fixture
+    /out/offer --limits
+    /out/offer --smart /out/LumenClipboard.app/clipboard-preview
+    # Nothing below includes these.
+    skip=(! -name "clipboard-*" ! -name LumenClipboard.m ! -name build-clipboard)
+    make_step menus menus & jobs=$!
+    make_step shell bash desktop/build-shell /out/LumenShell.app
+    wait $jobs
+    make_step settings bash desktop/build-settings /out/LumenSettings.app'
+session() {
+    local dir=$out/$1
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    cp "$out/offer" "$dir/"
+    "${run[@]}" --cpus="$cpus" -v "$dir:/out" -e LUMEN_SESSION=1 -e LUMEN_DESKTOP=1 -e "TEST=$1" \
 -v "$out/LumenMenus.bundle:/opt/LumenMenus.bundle:ro" -v "$out/Lumen.theme:/work/build/Lumen.theme:ro" \
 -v "$out/LumenShell.app:/opt/LumenShell.app:ro" \
 -v "$out/LumenClipboard.app:/opt/LumenClipboard.app:ro" -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" \
@@ -47,4 +82,18 @@ run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gi
     export LUMEN_WAYLAND_SEAT=seat0
     /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
     export PYTHONPATH=/desktop
-    python3 -u -B /desktop/test_clipboard.py -v'
+    python3 -u -B /desktop/test_clipboard.py -v "$TEST"'
+}
+# Each test has its own seat, home and output folder, and they share two cores.
+cpus=$(awk "BEGIN { print 2/${#tests[@]} }")
+pids=()
+for name in "${tests[@]}"; do
+    session "$name" >"$out/$name.txt" 2>&1 & pids+=($!)
+done
+status=0
+for i in "${!tests[@]}"; do
+    wait "${pids[i]}" || status=1
+    echo "== ${tests[i]}"
+    cat "$out/${tests[i]}.txt"
+done
+exit $status
