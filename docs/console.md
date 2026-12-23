@@ -1,10 +1,50 @@
 # Lumen in Terminal
 
-Open Terminal and type `lumen`. Press **/** to explore commands. Type part of a name or description, choose with ↑ and ↓, and press Tab to fill it in. A click also fills the prompt. After listing windows, jobs, settings, apps or developer tasks, press Tab at an empty prompt to choose an action for a result. Return runs the command. Use single or double quotes around names containing spaces. Press Escape to leave a list, cancel a review or stop watching. Page Up and Page Down scroll the transcript. Use Ctrl+D on an empty prompt or `/quit` to exit.
+Open Terminal and type `lumen`. Press **/** and type part of a command or its description. Try `/wndws` for `/windows`. Use ↑ and ↓ to choose, then Tab or click to fill the prompt. **→** accepts a dimmed suggestion at the end of a line. Return runs the completed command. For names containing spaces, use quotes or choose a completion.
 
-In a 256-color terminal the wordmark and prompt light up briefly on launch. The prompt also responds when commands return. Wide windows show a pixel landscape and two columns of clickable shortcuts. For a still display, turn on **Reduce motion** in System Settings or start with `LUMEN_REDUCED_MOTION=1 lumen`. Use `NO_COLOR=1 lumen` for monochrome output. Selection stays visible with either setting.
+* **@** opens a target picker. After a result, press Tab at the empty prompt for actions on the returned items. Choosing one fills the prompt for inspection.
+* **Shift+Return** inserts a line in LumenStep Terminal. Use **Ctrl+N** if your terminal sends ordinary Return for both keys. In chat or `/ask`, line breaks stay in the message. At the main prompt, separate lines of instructions become one editable plan. Run direct slash commands one at a time. Bracketed paste folds line breaks into spaces and never submits.
+* **Ctrl+R** searches eligible commands, newest first. Type to filter, move with ↑ and ↓, then use Return or Tab to recall a command. Escape restores the draft. In chat Ctrl+R refreshes the conversation.
+* **Escape** backs out of a list, review or live view. Page Up and Page Down scroll. Use Ctrl+D at the empty prompt or `/quit` to exit.
+
+In a 256-color terminal the sunrise, wordmark and prompt light up briefly on launch. Wider windows show the full landscape and two columns of clickable shortcuts. The desktop accent sets the gradient. The palette follows the terminal background when known, then the desktop appearance. LumenStep Terminal has a dark canvas in both modes. For a still display, turn on **Reduce motion** in System Settings or start with `LUMEN_REDUCED_MOTION=1 lumen`. Use `NO_COLOR=1 lumen` for monochrome output. Selection stays visible with either setting.
 
 From a checkout, run `./lumen console`. Its local tools work on a TTY or in another desktop. Live commands need the corresponding LumenStep shell running on this Wayland display. Try `./lumen desktop` for a disposable preview, open Terminal inside it and run `lumen`.
+
+## Live dashboards
+
+Type a command below without arguments. The view refreshes once a second while open. Press Escape to return to the prompt, Tab to browse available actions, or **/** to begin another command. A shell command such as `lumen windows --json` still returns a single snapshot. For a stream use `lumen watch windows`.
+
+| Command | What to look for |
+| --- | --- |
+| `/status` | CPU, memory, home disk, battery and network history over the last minute. Preview shows labeled sample metrics. |
+| `/windows` | Workspace counts, window placement and the focused window. Select with ↑ and ↓ or click a window. Return fills its focus command. |
+| `/audio` | Select an output or input. On the default device, ← and → change volume by five points and **m** toggles mute immediately. On another device, Return fills its selection command. |
+| `/jobs` | Live Activities and progress. Return fills a show command where available. Tab offers supported actions including cancel, which requires confirmation. |
+| `/network` | Current connection, Wi-Fi signal when reported by the driver, transfer rates and VPN status. Return fills the command for Network settings. |
+
+The views hide details while screen sharing is active. Only a personal login samples system counters. Rate measurements need two samples. A dash indicates missing data. The graphs use local counters, so they generate no network traffic.
+
+## Troubleshoot a problem
+
+Try **Why aren't my headphones working?** at the main prompt. Or type `/diagnose Why is Wi-Fi offline?`. Lumen checks the relevant local services and explains the evidence. For example, it can distinguish a muted output from a disconnected pair of headphones. Device names help it match headphones. If several match, choose the intended device yourself. Other topics include printing, storage, power and the desktop session.
+
+For a suggested fix, press Return to inspect the step, Return again for final review, then **y** to approve. Escape backs out. After an unchanged fix, Lumen checks the device again. **Verified** confirms the reported state, such as a Bluetooth connection. Test playback separately. For an unconfirmed result, follow the suggested watch command before retrying. Editing the fix turns it into an ordinary plan.
+
+From a shell, `lumen diagnose "Why aren't my headphones working?" --json` returns the explanation and any proposed step. It makes no changes. Local diagnosis sends nothing to Assistant.
+
+## Save and resume a session
+
+Every launch starts in private mode. To save a workspace for later, try these commands one at a time.
+
+1. Type `/session Studio`. Quote a name containing spaces.
+2. Use `/pin /status` or `/pin /run Focus` for a workflow you already saved.
+3. Open `/windows`, press Escape, then type `/bookmark`. The bookmark stores the query and a window count. Run it again for current titles and placements.
+4. Type `/session off` to return to a fresh private history. Use `/resume` for the most recently saved session or `/session Studio` for a specific one. Press Tab to browse pins, bookmarks and the last Assistant conversation, when available. Nothing runs or sends automatically.
+
+Use `/session list` to choose a name. `/pin list` and `/bookmark list` number your saved items. Review a removal with `/pin remove 1`, `/bookmark remove 1` or `/session forget Studio`. Forgetting a console session leaves workflows and Assistant conversations intact.
+
+A named session stores up to 100 eligible commands, 16 pins, 16 bookmarks and one Assistant thread ID. Bookmarks save aggregate counts when available. The console stores no transcript, message bodies, window titles or device identifiers in these files. A workflow pin includes its name. Files live under `$XDG_STATE_HOME/lumenstep/console-sessions` (normally `~/.local/state/lumenstep/console-sessions`) with owner-only access. Up to 32 names are available.
 
 ## Plan a desktop task
 
@@ -185,15 +225,15 @@ Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conv
 * Ctrl+G lets you choose a signed-in agent, model and available effort for an idle Safe Mode thread. Use the arrows and Return, then **y** to apply. Changing agents starts a new provider session and keeps local conversation history.
 * Ctrl+P reviews a pending Safe Mode permission request. Use **y** to allow once, **n** to deny or Escape to leave it pending. Open Assistant with Ctrl+O for requests with missing, incomplete, unprintable or lengthy details and for ongoing grants.
 * Ctrl+T expands or collapses summaries of the last three tools per message, up to 480 characters each. Headings, lists, quotes and fenced code receive text styling. Code is never executed by the renderer.
-* Recent replies and tool status appear in place while a turn is running. Page Up pauses following. Return to the bottom to resume. Ctrl+R refreshes an idle conversation. The terminal shows up to 12 recent messages within a size limit. Ctrl+O opens the full thread in Assistant for earlier messages, permissions and access changes.
+* Recent replies and tool status appear in place while a turn is running. Fenced code uses simple syntax coloring. Markdown tables turn into labeled records in narrow windows. Page Up pauses following. Return to the bottom to resume. Ctrl+R refreshes an idle conversation. The terminal shows up to 12 recent messages within a size limit. Ctrl+O opens the full thread in Assistant for earlier messages, permissions and access changes.
 * Ctrl+X offers to stop the current turn. Escape cancels a review, clears an unsent line or leaves an empty chat. Leaving keeps any running turn in Live Activities. Use Ctrl+D at an empty prompt to exit Lumen.
 * Terminal replies require Safe Mode. Finish any unsent native draft or attachments in Assistant first. If the thread, provider settings or folder grants change during review, check the updated conversation before sending again. Sent messages belong to the Assistant thread and its provider. Terminal chat keeps no separate message history.
 
 ## Assistant and privacy
 
-`/ask Why might an external display be silent?` opens a new, unsent draft in Assistant. Review the provider, folder grants and prompt there. From a shell, pipe a question to `lumen ask` to keep the text out of command arguments. `/assistant list`, `/assistant read ID` and `/assistant open ID` list threads, show the most recent six messages (up to 2,000 trailing characters each), and resume a thread in the app. Manage folder access, thread-wide grants and Full Access in Assistant.
+`/ask Why might an external display be silent?` opens a new, unsent draft in Assistant. Review the provider, folder grants and prompt there. From a shell, pipe a question to `lumen ask` to keep the text out of command arguments. `/assistant list`, `/assistant read ID` and `/assistant open ID` list threads, show the most recent six messages (up to 2,000 trailing characters each), and resume a thread in the app. Use `/assistant search TEXT` to search titles and user or Assistant messages locally. Results show thread metadata. Tab lets you choose a conversation to resume. Manage folder access, thread-wide grants and Full Access in Assistant.
 
-The console uses a private same-user socket scoped to the current display. It does not enable Desktop MCP. Other processes running as your user on that display can also issue commands. Locking blocks live desktop commands. Local diagnostics remain available. The console keeps at most 100 commands in memory and omits prompts, Assistant, notification text, log queries, connection commands, workflow insertions and file paths from recall. `/history TEXT` filters that list. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
+The console uses a private same-user socket scoped to the current display. It does not enable Desktop MCP. Other processes running as your user on that display can also issue commands. Locking blocks live desktop commands. Local diagnostics remain available. By default the console keeps up to 100 eligible commands in memory. Recall accepts a fixed set of command forms and omits prompts, Assistant searches, notification text, log queries, connection commands, workflow insertions and file paths. `/history TEXT` filters that list. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
 
 ## Developer tools
 
@@ -203,4 +243,4 @@ Run `./lumen console` at the source root, or use `LUMEN_SOURCE=/path/to/trusted/
 * `/dev local-packages` builds timestamped packages. `/dev local-install` prints the proposed upgrade. The separate `/dev upgrade-local` runs `./lumen local-install --apply` after confirmation and leaves APT in control of installation.
 * `lumen dev TASK --json` prints the plan without running it. For unattended builds, use the original `./lumen TASK` entry point.
 
-Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input, local and Assistant proposals, plan editing and undo, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. Screenshots go to `build/console/`.
+Run `./lumen console-test` to exercise the checkout’s client and shell in a disposable desktop. The test reuses the local desktop image or builds one when missing. It checks a PTY, both shell renderers, real Terminal input including Shift+Return, dashboards, session recall, local diagnosis and Bluetooth verification, local and Assistant proposals, plan editing and undo, multi-window scenes, undo, workflow editing, foreground triggers, live streams, recovery, lock rejection, simulated Bluetooth and VPN changes, Editor and shared chat with an offline test agent. Screenshots go to `build/console/`.

@@ -79,6 +79,7 @@ To paste a copied image into Claude Code, Antigravity or another program that re
 | Ctrl+Shift+Page Up / Page Down | Move tab left / right |
 | Alt+1…9 | Switch by position, with 9 selecting the last tab when there are more than nine |
 | Shift+Click | Move the active end to the clicked character |
+| Shift+Return | Insert a new line in the [Lumen console](../docs/console.md) in local persistent tabs. Applications that do not request extended keys receive ordinary Return. |
 | Ctrl+Shift+Left / Right | Extend an active local selection by word |
 | Shift+Left / Right | Extend or shrink an active selection by character |
 | Shift+Up / Down | Extend or shrink an active selection by row into scrollback |

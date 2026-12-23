@@ -12,6 +12,7 @@ import time
 
 from capture_cli import endpoint, same_user, packet, LIMIT, REPLY_LIMIT
 import console_automation as automation
+import console_diagnose
 import console_events
 import console_local
 import console_refs
@@ -36,11 +37,12 @@ HELP = {
     **COMMAND_HELP,
     'watch': ('TOPIC', 'Follow changes until Esc or Ctrl+C'),
     'events': ('[TOPIC]', 'Stream changed snapshots, one per line in JSON mode'),
-    'assistant': ('[list|read ID|open ID]', 'Resume or inspect an Assistant conversation'),
+    'assistant': ('[list|search TEXT|read ID|open ID]', 'Find or resume an Assistant conversation'),
     'chat': ('[new|ID]', 'Chat in a shared Assistant thread'),
     'ask': ('QUESTION', 'Prepare an unsent draft in Assistant'),
     'explain': ('TOPIC', 'Explain a diagnostic result on this device'),
     'doctor': ('[TOPIC]', 'Check the session, hardware and services'),
+    'diagnose': ('QUESTION', 'Check a problem and suggest a fix'),
     'packages': ('[FILTER]', 'Inspect installed LumenStep packages'),
     'logs': ('[list|NAME] [--lines N] [--find TEXT]', 'Inspect the latest session logs'),
     'recover': ('[report]', 'Inspect the session or prepare a shareable report'),
@@ -51,6 +53,10 @@ HELP = {
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
 INTERACTIVE = {
+    'session': ('[NAME|list|off|forget NAME]', 'Start or resume a named session'),
+    'resume': ('', 'Return to the most recently saved session'),
+    'pin': ('[/COMMAND|list|remove N]', 'Pin a command or workflow in this session'),
+    'bookmark': ('[list|remove N]', 'Save the last query and available counts'),
     'history': ('[SEARCH]', 'Find commands from this session'),
     'record': ('NAME|stop|cancel', 'Record desktop actions as a workflow'),
     'clear': ('', 'Clear the transcript'),
@@ -67,7 +73,7 @@ CHOICES = {
     'settings': ('get', 'set', 'open'), **console_services.DEVICE_CHOICES,
     'power': ('profile', 'brightness'),
     'displays': ('open',),
-    'jobs': ('show', 'cancel'), 'assistant': ('list', 'read', 'open'),
+    'jobs': ('show', 'cancel'), 'assistant': ('list', 'search', 'read', 'open'),
     'theme': ('light', 'dark', 'auto'), 'watch': WATCH, 'events': WATCH,
     'notifications': ('open',), 'help': tuple(HELP), 'logs': ('list',),
     'quiet': ('on', 'off', '30m', '1h', '2h'),
@@ -132,6 +138,19 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if not words:
         return {**HELP, **INTERACTIVE} if interactive else HELP
     cmd, *args = words
+    if interactive and cmd == 'session' and args in ([], ['forget']):
+        from console_sessions import Sessions
+        return ([] if args else ['list', 'off', 'forget']) + list(Sessions.names())
+    if interactive and cmd in ('pin', 'bookmark') and not args:
+        choices = ['list', 'remove']
+        if cmd == 'pin':
+            from console_sessions import safe_command
+            choices.extend('/' + verb for verb in HELP if safe_command([verb]))
+        return choices
+    if interactive and cmd == 'pin' and args in (['/run'], ['run']):
+        return workflows.names()
+    if interactive and cmd == 'undo' and not args:
+        return ('plan',)
     if cmd in console_services.DEVICE_CHOICES:
         return console_services.device_candidates(words, fetch)
     if cmd == 'trigger' and len(args) == 1 and args[0] in automation.TOPICS:
@@ -214,6 +233,9 @@ def usage(args):
         lines = [f'lumen {cmd} {syntax}'.rstrip(), purpose]
         if cmd in ('doctor', 'explain', 'watch', 'events', 'dev'):
             lines.append(' · '.join(CHOICES[cmd]))
+        if cmd == 'diagnose':
+            lines.extend(["Try “Why aren't my headphones working?”",
+                          'This report is read-only. Use /diagnose in Lumen to review a proposed fix.'])
         if cmd == 'plan':
             lines.extend(['Try “Switch to dark mode and silence notifications for one hour”.',
                           'Use --dry-run or --json for a local preview. A terminal opens the editor.',
@@ -268,6 +290,8 @@ def piped_text():
 
 def execute(argv, *, interactive=False):
     verb, *args = argv
+    if verb == 'diagnose':
+        return console_diagnose.diagnose(' '.join(args), execute)
     if not interactive and verb == 'scene' and len(args) == 1 and args[0] not in CHOICES['scene']:
         return execute(['scene', 'apply', args[0]], interactive=interactive)
     if verb == 'plan':

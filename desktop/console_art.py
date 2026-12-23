@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Terminal palette, half-cell artwork and short, input-independent light effects."""
+import colorsys
 import curses
 import json
 import math
@@ -20,8 +21,12 @@ OMEGA = _tokens['springs']['effectsDefault'][0]
 FRAME_MS = 33
 
 # Indexed inks leave the terminal's default background and ANSI palette intact.
-SPECTRUM = (121, 86, 80, 81, 117, 111, 147, 141, 177, 213, 218)
-LIGHT = (23, 29, 30, 24, 25, 26, 61, 55, 90, 126, 125)
+# Sample the xterm cube around the hue circle in 15° steps. Its darker
+# greens are sparse. Repeat those stops to keep text legible on light surfaces.
+SPECTRUM = (210, 209, 215, 221, 228, 191, 155, 119, 120, 84, 85, 86,
+            123, 81, 75, 69, 105, 141, 135, 171, 213, 206, 205, 204)
+LIGHT = (124, 88, 94, 94, 58, 58, 58, 22, 22, 22, 23, 23,
+         23, 24, 25, 26, 61, 55, 54, 91, 90, 89, 125, 161)
 LOGO = (
     '    ▄      ██',
     '   ▄█▄     ██  ▄▄   ▄▄  ▄▄▄▄▄▄▄▄▄   ▄▄▄▄▄   ▄▄▄▄▄▄',
@@ -30,29 +35,49 @@ LOGO = (
     '    ▀      ▀█▄  ▀███▀   ██  ██  ██  ▀████▀  ██   ██',
 )
 
-# Distant and near ridges, reflected sunset. Each pair of scanlines shares a
-# single terminal row. The blank sky is transparent to the user's theme.
+# The sky is transparent. Draw the sun behind the peaks, then the lake
+# reflection in front. Two scanlines share each terminal cell.
 RIDGES = (
-    '                                  yy',
-    '                                yyyyyy',
-    '                               yyyyyyyy',
-    '            s                 yyyyyyyyyy        s',
-    '           ssv                oooooooooo       ssv',
-    '     s    sssvv       s       ooooooooo      ssssvv',
-    '    ssv  ssssvvv    ssvv  s    ppppppp   s  sssvvvvv',
-    '  ssssvvsssvvvvvv sssvvvvssvv   ppppp  sssvsssvvvvvvv',
+    '', '', '',
+    '            n                                   n',
+    '           nns                                 nns',
+    '     n    ssnsv       s                      ssnsvv',
+    '    ssv  ssssvvv    ssvv  s              s  sssvvvvv',
+    '  ssssvvsssvvvvvv sssvvvvssvv          sssvsssvvvvvvv',
     'sssvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv',
     'vvvbbvvvvvvvvvvvvvvvbbbbvvvvvvvvvvvvvvvvvvvvvbbbbbbvv',
     'bbbbbbaaavvvvbbbbbbbbbbbbaaaaavvvvvvvvabbbbbbbbbbbbbb',
     'bbbbbbbbbaabbbbbbbbbbbbbbbbaaaaaavaaabbbbbbbbbbbbbbbb',
-    '   bbbbbbbbbbbbbbbbbbbbbbbbbbbaaabbbbbbbbbbbbbb',
-    '        bbbbbbbbbbb         ppppppp        bb',
-    '                              ppp       a',
-    '                           a     aa',
+    '   bbbbbbbbbbbbbbbbbbbbbbbbbbbaaoooabbbbbbbbbbb',
+    '        abbbbbaaaaa         pppppppppp     bb',
+    '                              oooyoo    a',
+    '                     a     a    pp aa',
+)
+MINI = (
+    '', '',
+    '    n',
+    '   ssv          s',
+    '  sssvv  s    ssvv',
+    'sssvvvvvssvvvvvvvvv',
+    'vvvbbvvvvaaaaavvvvv',
+    ' bbbbbbaaaaoooaabb',
+    '    aaa   ppppp',
+    '           oo',
 )
 PICTURE_WIDTH = max(map(len, RIDGES))
 WIDE_COLUMNS = max(map(len, LOGO)) + PICTURE_WIDTH + 10
-PIXELS = {'y': 229, 'o': 222, 'p': 216, 's': 147, 'v': 99, 'b': 61, 'a': 105, ' ': -1}
+
+
+def _hue(accent):
+    # A neutral or missing accent keeps the default Lumen spectrum.
+    if isinstance(accent, str):
+        try:
+            rgb = bytes.fromhex(accent.removeprefix('#'))
+            if len(rgb) == 3 and max(rgb) - min(rgb) > 12:
+                return round(colorsys.rgb_to_hsv(*rgb)[0] * 24) % 24
+        except ValueError:
+            pass
+    return 15
 
 
 def reduced_motion():
@@ -102,17 +127,35 @@ class Palette:
         except curses.error:
             return
         self.rich = curses.COLORS >= 256 and curses.COLOR_PAIRS >= 256
-        bg = os.getenv('COLORFGBG', '').split(';')[-1]
-        self.light = bg in ('7', '15', '231')
-        self.ramp = LIGHT if self.light else SPECTRUM
         if self.rich:
-            inks = ((24, 55, 124, 22, 94, 240, 250) if self.light else
-                    (81, 147, 210, 115, 222, 146, 60))
-            for role, fg in zip(('accent', 'title', 'error', 'good', 'warning', 'muted', 'rule'), inks):
-                self.styles[role] = self.pair(fg)
+            self.adapt(None, None)
         elif curses.COLORS >= 8 and curses.COLOR_PAIRS >= 6:
             for role, fg in zip(('accent', 'title', 'error', 'good', 'warning'), (6, 4, 1, 2, 3)):
                 self.styles[role] |= self.pair(fg)
+
+    def adapt(self, scheme, accent):
+        if not self.rich:
+            return
+        # An explicit terminal background takes priority over the desktop.
+        bg = os.getenv('COLORFGBG', '').split(';')[-1]
+        # LumenStep Terminal uses a dark canvas even on a light desktop.
+        native = (os.getenv('TERM_PROGRAM') == 'LumenStepTerminal'
+                  or os.getenv('TMUX', '').split(',')[0].endswith('/lumenstep-terminal'))
+        light = bg in ('7', '15', '231') if bg.isdecimal() else scheme == 'light' and not native
+        hue = _hue(accent)
+        if getattr(self, 'theme', None) == (light, hue):
+            return
+        self.theme = light, hue
+        self.light = light
+        wheel = LIGHT if light else SPECTRUM
+        self.ramp = [wheel[i % len(wheel)] for i in range(hue-5, hue+7)]
+        # Reuse pair IDs after a theme change. Curses may expose only 255.
+        self.pairs.clear()
+        inks = (124, 22, 94, 240, 250) if light else (210, 115, 222, 146, 60)
+        for role, fg in zip(('error', 'good', 'warning', 'muted', 'rule'), inks):
+            self.styles[role] = self.pair(fg)
+        self.styles['accent'] = self.pair(self.ramp[5])
+        self.styles['title'] = self.pair(self.ramp[8]) | curses.A_BOLD
 
     def pair(self, fg, bg=-1):
         if (fg, bg) not in self.pairs:
@@ -136,31 +179,64 @@ class Palette:
             return self.pair(17, (153, 153, 117, 117)[shine])
         return self.pair(231, (24, 24, 25, 25)[shine])
 
+    def rail(self, put, y, w, age, reviewing=False):
+        if reviewing:
+            put(y, 1, '─' * (w-3), 'warning')
+            return
+        for x in range(1, w-2):
+            f = (x-1) / (w-4)
+            shine = glow(age, f)
+            put(y, x, '━' if shine == 3 else '─', self.ink(f, shine))
+
     def banner(self, put, y, w, age, landscape):
-        wide = landscape and self.rich and w >= WIDE_COLUMNS
+        wide = landscape and w >= WIDE_COLUMNS
+        picture = self.rich and w >= max(map(len, LOGO)) + max(map(len, MINI)) + 10
         for row, line in enumerate(LOGO):
             for x, ch in enumerate(line):
                 if ch != ' ':
                     f = (x + row) / 55
-                    put(y+row, 4+x, ch, self.ink(f, glow(age, f * (.58 if wide else 1))))
-        if not wide:
+                    shine = glow(age, f * (.58 if picture else 1))
+                    # The leading edge catches the light before the solid fill.
+                    if shine == 3 and ch == '█':
+                        ch = '▓'
+                    put(y+row, 4+x, ch, self.ink(f, shine))
+        if not picture:
             return
-        left = w-PICTURE_WIDTH-4
-        for i in range(0, len(RIDGES), 2):
-            for x, (a, b) in enumerate(zip(RIDGES[i].ljust(PICTURE_WIDTH), RIDGES[i+1].ljust(PICTURE_WIDTH))):
-                if a == b == ' ':
+        ridges = RIDGES if wide else MINI
+        size = max(map(len, ridges))
+        left = w-size-4
+        top = y-1 if wide else y
+        center, radius = (34, 5) if wide else (11, 3)
+        # Ease the disk up from behind the mountains. A settled or reduced
+        # motion frame goes straight to the final position.
+        progress = 1 if age is None else min(1, max(0, age / SWEEP - .28) / .72)
+        sun_y = radius - 1 + round(radius * (1-progress)**2)
+        colors = dict(n=153, s=self.ramp[6], v=99, b=61, a=105, y=229, o=222, p=216)
+        if self.light:
+            colors.update(n=117, y=214, o=208, p=203)
+
+        def pixel(x, row):
+            key = ridges[row][x] if x < len(ridges[row]) else ' '
+            if key == ' ' and (x-center)**2 + (row-sun_y)**2 < (radius-.25)**2:
+                key = 'y' if row < sun_y else 'o' if row <= sun_y+1 else 'p'
+            if key in 'po' and row > radius*2 and glow(age, .65 + .3*x/size) > 1:
+                key = 'y'
+            return colors.get(key, -1)
+
+        for row in range(0, len(ridges), 2):
+            for x in range(size):
+                fg, bg = pixel(x, row), pixel(x, row+1)
+                if fg == bg == -1:
                     continue
-                if a == b:
-                    ch, fg, bg = ' ', -1, PIXELS[a]
-                elif a == ' ':
-                    ch, fg, bg = '▄', PIXELS[b], -1
+                if fg == -1:
+                    ch, fg, bg = '▄', bg, -1
+                elif fg == bg:
+                    ch, bg = '█', -1
                 else:
-                    ch, fg, bg = '▀', PIXELS[a], PIXELS[b]
-                if i >= 12 and fg == PIXELS['p'] and glow(age, .58 + .42*x/PICTURE_WIDTH) > 1:
-                    fg = PIXELS['y']
-                put(y-1+i//2, left+x, ch, self.pair(fg, bg))
-        for x, row, ch in ((1, 2, '·'), (6, 1, '+'), (16, 0, '·'), (21, 2, '·'),
-                           (25, 1, '+'), (41, 2, '·'), (45, 0, '+'), (51, 1, '·')):
-            f = x/PICTURE_WIDTH
+                    ch = '▀'
+                put(top+row//2, left+x, ch, self.pair(fg, bg))
+        stars = ((1, 2), (6, 1), (16, 0), (21, 2), (25, 1), (41, 2), (45, 0), (51, 1))
+        for x, row in (stars if wide else ((1, 0), (7, 1), (16, 0))):
+            f = x/size
             shine = glow(age, .58 + .42*f)
-            put(y-1+row, left+x, '+' if shine > 1 else ch, self.ink(f, shine))
+            put(top+row, left+x, '✦' if shine > 1 else '+' if x % 3 == 0 else '·', self.ink(f, shine))

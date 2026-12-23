@@ -1,0 +1,384 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Foreground desktop dashboards. Only refresh samples the system or polls the shell."""
+from collections import deque
+import curses
+from pathlib import Path
+import shutil
+import time
+
+
+ENTER = ('\n', '\r', curses.KEY_ENTER)
+METRICS = ('CPU', 'Memory', 'Disk', 'Battery', '↓ Down', '↑ Up')
+BLOCKS = '▁▂▃▄▅▆▇█'
+
+
+def _interface(path, device):
+    # Match the interface from the panel without interpolating it in a path.
+    for line in Path(path).read_text().splitlines():
+        name, sep, fields = line.rpartition(':')
+        if sep and name.strip() == device:
+            return fields.split()
+    return []
+
+
+def _percent(used, total):
+    return round(100 * used / total) if 0 <= used <= total and total else None
+
+
+def _rate(value):
+    for unit in ('B/s', 'KiB/s', 'MiB/s', 'GiB/s'):
+        if value < 1024 or unit == 'GiB/s':
+            return f'{value:.0f} {unit}' if value >= 10 or unit == 'B/s' else f'{value:.1f} {unit}'
+        value /= 1024
+
+
+def _placement(name):
+    """Two rows per display, using the same tile labels as the window list."""
+    if name == 'minimized':
+        return '      ', '  ──  '
+    if name == 'floating':
+        return ' ┌──┐ ', ' └──┘ '
+    size = 4 if 'wide' in name else 3
+    line = '█' * size
+    if 'left' in name:
+        line = line.ljust(6)
+    elif 'right' in name:
+        line = line.rjust(6)
+    elif 'middle' in name:
+        line = '  ██  '
+    else:
+        line = '██████'
+    return ('      ' if 'bottom' in name else line, '      ' if 'top' in name else line)
+
+
+class Samples:
+    """Short, in-memory history. A gap is distinct from zero utilization."""
+    def __init__(self):
+        self.series = {key: deque(maxlen=60) for key in METRICS}
+        self.cpu = self.traffic = self.signal = self.device = None
+
+    def preview(self):
+        if self.series['CPU']:
+            return
+        # Fixed example, labeled on screen. No procfs or disk access in preview.
+        cpu = [12, 15, 27, 31, 22, 16, 18, 42, 57, 30, 15, 21, 19, 15, 13, 20]
+        for i in range(48):
+            values = (cpu[i % 16], 36 + i // 9, 53, 82 - i // 24,
+                      24000 * cpu[(i + 4) % 16], 1500 * cpu[-i % 16])
+            for key, value in zip(METRICS, values):
+                self.series[key].append(value)
+
+    def system(self, battery):
+        cpu = memory = disk = current = None
+        try:
+            ticks = list(map(int, Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
+            total, idle = sum(ticks), ticks[3] + ticks[4]
+            current = total, idle
+            if self.cpu:
+                delta = total - self.cpu[0]
+                cpu = _percent(delta - (idle - self.cpu[1]), delta)
+        except (OSError, ValueError, IndexError):
+            pass
+        self.cpu = current
+        try:
+            info = {key: int(value.split()[0]) for key, value in
+                    (line.split(':', 1) for line in Path('/proc/meminfo').read_text().splitlines())}
+            memory = _percent(info['MemTotal'] - info['MemAvailable'], info['MemTotal'])
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
+        try:
+            usage = shutil.disk_usage(Path.home())
+            disk = _percent(usage.used, usage.total)
+        except OSError:
+            pass
+        for key, value in zip(METRICS, (cpu, memory, disk, battery)):
+            self.series[key].append(value)
+
+    def network(self, device, wireless):
+        if device != self.device:
+            self.device, self.traffic = device, None
+            for key in METRICS[-2:]:
+                self.series[key].clear()
+        down = up = self.signal = current = None
+        if device:
+            try:
+                counters = _interface('/proc/net/dev', device)
+                rx, tx, now = int(counters[0]), int(counters[8]), time.monotonic()
+                current = rx, tx, now
+                if self.traffic:
+                    old_rx, old_tx, start = self.traffic
+                    if rx >= old_rx and tx >= old_tx and now > start:
+                        down, up = (rx - old_rx) / (now - start), (tx - old_tx) / (now - start)
+            except (OSError, ValueError, IndexError):
+                pass
+            if wireless:
+                try:
+                    # Only display levels the driver actually reports in dBm.
+                    level = int(_interface('/proc/net/wireless', device)[2].rstrip('.'))
+                    if -128 <= level < 0:
+                        self.signal = level
+                except (OSError, ValueError, IndexError):
+                    pass
+        self.traffic = current
+        self.series['↓ Down'].append(down)
+        self.series['↑ Up'].append(up)
+
+
+class Dashboard:
+    def __init__(self, topic, fetch):
+        self.topic, self.fetch = topic, fetch
+        self.data = self.status = {}
+        self.samples = Samples()
+        self.items = []
+        self.index = self.scroll = 0
+        self.cells = {}
+        self.page = 1
+        self.note = ''
+
+    def refresh(self):
+        status = self.fetch(['status'])
+        if status.get('personal_login') != self.status.get('personal_login'):
+            self.samples = Samples()
+        self.status = status
+        if status.get('sharing'):
+            data = dict(lines=['Details hidden while sharing'], redacted=True)
+        elif self.topic == 'status':
+            data = status
+        else:
+            data = self.fetch([self.topic])
+        if data.get('redacted'):
+            self.samples = Samples()
+        elif self.topic == 'windows':
+            data = dict(data, workspaces=self.fetch(['workspace'])['workspaces'])
+        elif self.topic in ('status', 'network'):
+            if status.get('personal_login'):
+                if self.topic == 'status':
+                    self.samples.system(status.get('battery'))
+                self.samples.network(data.get('device'), data.get('deviceType') == 'wifi')
+            elif self.topic == 'status':
+                self.samples.preview()
+        self.data = data
+        previous = self.items[self.index]['id'] if self.items and self.index >= 0 else None
+        if self.topic == 'audio':
+            self.items = [dict(d, id=d['target'], kind=kind)
+                          for kind in ('outputs', 'inputs') for d in data.get(kind, ())]
+        elif self.topic == 'windows':
+            self.items = sorted(data.get('windows', ()), key=lambda w: w['workspace'])
+        else:
+            self.items = data.get('jobs', [])
+        if previous is not None:
+            self.index = next((i for i, row in enumerate(self.items) if row['id'] == previous), -1)
+        elif self.index == 0:
+            self.index = next((i for i, row in enumerate(self.items)
+                               if row.get('focused') or row.get('selected')), 0)
+        return data
+
+    def key(self, key):
+        if key == curses.KEY_MOUSE:
+            _, _, y, _, event = curses.getmouse()
+            if event & curses.BUTTON1_CLICKED and y in self.cells:
+                self.index = self.cells[y]
+                return
+            if not event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
+                return
+            key = curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN
+        if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE):
+            step = 1 if key in (curses.KEY_UP, curses.KEY_DOWN) else self.page
+            delta = step if key in (curses.KEY_DOWN, curses.KEY_NPAGE) else -step
+            if self.items:
+                self.index = min(len(self.items)-1, max(0, self.index + delta))
+            else:
+                self.scroll = max(0, self.scroll + delta)
+            return
+        if self.data.get('redacted'):
+            return
+        if self.topic == 'network' and key in ENTER:
+            return '/network open'
+        if not self.items or self.index < 0:
+            return
+        row = self.items[self.index]
+        if self.topic == 'windows' and key in ENTER:
+            return f"/windows focus @{row['id']}"
+        if self.topic == 'jobs' and row['can_show'] and key in ENTER:
+            return '/jobs show ' + row['id']
+        if self.topic != 'audio' or not row['available']:
+            return
+        cmd = ['audio', 'input'] if row['kind'] == 'inputs' else ['audio']
+        if not row['selected']:
+            if key in ENTER:
+                return '/' + ' '.join([*cmd, 'use', row['target']])
+            return
+        if key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            step = -5 if key == curses.KEY_LEFT else 5
+            level = max(0, min(row['max_volume'], row['volume'] + step))
+            if level == row['volume']:
+                return
+            cmd.extend(['volume', str(level)])
+        elif key == 'm':
+            cmd.append('unmute' if row['mute'] else 'mute')
+        else:
+            return
+        # The shell rechecks that this exact device is still the default.
+        self.fetch([*cmd, row['target']])
+        self.refresh()
+
+    def _controls(self, w):
+        if self.data.get('redacted'):
+            return ''
+        if self.topic == 'status':
+            return 'Disk · Home volume' if w < 54 else 'Disk · Home volume    Network · Bytes per second'
+        if self.topic == 'network':
+            return 'Enter  Fill settings' if w < 30 else 'Enter  Fill /network open'
+        if not self.items:
+            return ''
+        if self.index < 0:
+            return 'Target gone  ↑↓ Select'
+        row = self.items[self.index]
+        if self.topic == 'windows':
+            return '↑↓ Select  Enter Focus' if w < 34 else '↑↓ Select   Enter Fill focus'
+        if self.topic == 'jobs':
+            return '↑↓ Select' + ('  Enter Show' if row['can_show'] else '')
+        if not row['available']:
+            return '↑↓ Select  Unavailable'
+        if not row['selected']:
+            return '↑↓ Select  Enter Use' if w < 36 else '↑↓ Select   Enter Fill device choice'
+        toggle = 'Unmute' if row['mute'] else 'Mute'
+        return ('↑↓  ←→ ±5  m ' if w < 42 else '↑↓ Select   ←→ Volume ±5   m ') + toggle
+
+    def _graphs(self, w, roomy):
+        system = self.topic == 'status'
+        demo = system and not self.status.get('personal_login')
+        lines = self.data['lines']
+        summary = 'Sample metrics' if demo else lines[0]
+        rows = []
+        span = min(60, max(0, w-28))
+        for key in METRICS if system else METRICS[-2:]:
+            history = self.samples.series[key]
+            value = history[-1] if history else None
+            rate = key in METRICS[-2:]
+            label = '—' if value is None else _rate(value) if rate else f'{value}%'
+            visible = list(history)[-span:] if span else []
+            scale = max([1] + [x for x in visible if x is not None]) if rate else 100
+            spark = ''.join('·' if v is None else BLOCKS[round(min(v/scale, 1)*7)] for v in visible)
+            rows.append((f'{key:<8} {label:>10}', None, spark.rjust(span, '·')))
+            if roomy:
+                rows.append(('', None, ''))
+        if self.data.get('deviceType') == 'wifi':
+            level = self.samples.signal
+            signal = f'{level} dBm' if level is not None else 'Unavailable'
+            rows.append(('Signal    ' + signal, None, ''))
+        rows.extend((line, None, '') for line in lines[0 if demo else 1:])
+        return summary, rows
+
+    def _cards(self, w, roomy):
+        if self.topic == 'windows':
+            desks = self.data.get('workspaces', [])
+            summary = '   '.join(('● ' if d['active'] else '○ ') + d['name'] +
+                                 f" ({d['windows']})" for d in desks)
+        elif self.topic == 'audio':
+            summary = '● Default  ·  ○ Other'
+        else:
+            summary = '1 live activity' if len(self.items) == 1 else f'{len(self.items)} live activities'
+        rows = []
+        for i, row in enumerate(self.items):
+            if self.topic == 'windows':
+                mark = '●' if row['focused'] else '○'
+                label = f"{mark}  {row['app']}  ·  {row['title']}"
+                detail = f"@{row['id']}  ·  {row['placement']}"
+                if w >= 48:
+                    detail += f"  ·  Desk {row['workspace']}"
+                else:
+                    label = f"{row['workspace']} {label}"
+                meter = ''
+            elif self.topic == 'jobs':
+                label = f"{row['app']}  ·  {row['label']}"
+                detail = 'Canceling' if row['stopping'] else row['status']
+                percent = row['percent']
+                meter = '' if percent is None else self._bar(percent, 100, w)
+            else:
+                mark = '●' if row['selected'] else '○'
+                kind = 'Out' if row['kind'] == 'outputs' else 'In '
+                label = f"{mark}  {kind}  {row['label']}"
+                detail = 'Muted' if row['mute'] else 'Volume'
+                meter = self._bar(row['volume'], row['max_volume'], w)
+                if not row['available']:
+                    detail, meter = 'Unavailable', ''
+                if row['selected'] and self.data.get(row['kind'] + '_error'):
+                    detail, meter = self.data[row['kind'] + '_error'], ''
+            rows.append((label, i, ''))
+            rows.append((detail, i, meter))
+            if roomy:
+                rows.append(('', None, ''))
+        if not self.items:
+            rows.extend((line, None, '') for line in self.data.get('lines', ()))
+        return summary, rows
+
+    def draw(self, view, put, h, w, wrap, clip, width):
+        palette, data = view.palette, self.data
+        put(0, 2, 'lumen  /  ' + self.topic.capitalize(), 'title')
+        for i, letter in enumerate('lumen'):
+            put(0, 2+i, letter, palette.ink(i/4))
+        if w >= 34 and not data.get('redacted'):
+            if self.topic == 'status' and not self.status.get('personal_login'):
+                put(0, w-9, 'Preview', 'muted')
+            else:
+                put(0, w-9, '● Live', 'good')
+        put(1, 1, '─' * (w-3), 'rule')
+        space = h - 6
+        roomy = space >= 12
+        if data.get('redacted'):
+            summary = ''
+            rows = [(part, None, '') for part in wrap('Details hidden while sharing', w-6)]
+        elif self.topic in ('status', 'network'):
+            summary, rows = self._graphs(w, roomy)
+        else:
+            summary, rows = self._cards(w, roomy)
+
+        self.page = max(1, space // (3 if roomy else 2)) if self.items else space
+        selected = [j for j, (_, i, _) in enumerate(rows) if i == self.index]
+        if selected:
+            self.scroll = min(selected[0], max(self.scroll, selected[-1]+1-space))
+        self.scroll = max(0, min(self.scroll, len(rows)-space))
+        put(2, 2, clip(summary, w-(7 if len(rows) > space else 3)), 'accent')
+        if len(rows) > space:
+            put(2, w-4, ('↑' if self.scroll else ' ') + ('↓' if self.scroll+space < len(rows) else ' '), 'accent')
+        self.cells = {}
+        for j, (text, i, meter) in enumerate(rows[self.scroll:self.scroll+space], self.scroll):
+            y = j - self.scroll + 3
+            if i is not None:
+                self.cells[y] = i
+            detail = i is not None and j and rows[j-1][1] == i
+            x = 4 if detail else 2
+            tone = 'muted' if detail else 'text'
+            if i == self.index:
+                put(y, 1, '▌', palette.ink(i/max(1, len(self.items))))
+                if not detail:
+                    tone = palette.selection(0)
+                    put(y, 2, ' ' * (w-4), tone)
+            if self.topic == 'windows' and i is not None and w >= 48:
+                shape = _placement(self.items[i]['placement'])[int(bool(detail))]
+                put(y, 3, '│' + shape + '│', palette.ink(i/max(1, len(self.items))))
+                x += 11
+            put(y, x, clip(text, w-x-2-width(meter)), tone)
+            for n, char in enumerate(meter):
+                ink = 'rule' if char in '·─' else palette.ink(n/len(meter))
+                put(y, w-2-len(meter)+n, char, ink)
+
+        palette.rail(put, h-3, w, None)
+        put(h-2, 1, self.note or self._controls(w), 'warning' if self.note else 'accent')
+        actions = self.topic in ('status', 'network', 'audio') or self.items
+        hint = 'Tab Actions  ' if actions and not data.get('redacted') else ''
+        hint += 'Esc Back'
+        if len(rows) > space and w >= len(hint)+21:
+            hint += '   PgUp/PgDn Scroll'
+        elif len(rows) > space and not self.items:
+            hint = '↑↓ Scroll  Esc Back'
+        put(h-1, 1, hint, 'muted')
+        view.screen.move(h-2, 0)
+        view.screen.refresh()
+
+    @staticmethod
+    def _bar(level, limit, w):
+        span = min(40, w // 2 - 6)
+        filled = round(span * level / limit)
+        return '━' * filled + '─' * (span-filled) + f' {level:>3}%'

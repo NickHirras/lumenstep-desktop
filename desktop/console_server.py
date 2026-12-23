@@ -42,11 +42,20 @@ def assistant(broker, argv):
         broker.show()
         return dict(lines=['Opening Assistant'])
     threads = broker.ui_state_payload()['threads']
-    if args == ['list']:
+    searching = args[:1] == ['search']
+    if searching:
+        query = ' '.join(args[1:]).strip().casefold()
+        if not query:
+            raise ValueError('Use assistant search TEXT.')
+        # Return the same metadata as list. Ignore drafts, tool output and reasoning.
+        threads = [t for t in threads if query in t['title'].casefold() or any(
+            m.get('role') in ('user', 'assistant') and query in str(m.get('text') or '').casefold()
+            for m in t.get('messages', ()))]
+    if args == ['list'] or searching:
         rows = [{k: t.get(k) for k in ('id', 'title', 'provider', 'model', 'effort', 'running')}
                 for t in threads]
         return dict(threads=rows, lines=[f"{t['id']}   {t['title']} · {t['provider']}" for t in rows]
-                    or ['No conversations yet.'])
+                    or ['No matching conversations.' if searching else 'No conversations yet.'])
     if len(args) == 2 and args[0] in ('open', 'read'):
         thread = next((t for t in threads if t['id'] == args[1]), None)
         if thread:

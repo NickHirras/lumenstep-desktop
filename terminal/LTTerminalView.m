@@ -2015,6 +2015,13 @@ static BOOL persistentSessions;
 
     // Standard non-Ctrl control characters (Enter, Tab, Backspace, Escape)
     if (ch == '\r' || ch == '\n' || (ch == 0x03 && numpad)) {
+        if (shift && !alt && sessionID && ![sessionHost length]) {
+            // The local session server translates this back to plain Return
+            // unless the foreground application requested modified keys.
+            static const char shiftedReturn[] = "\033[27;2;13~";
+            [session writeBytes:shiftedReturn length:sizeof(shiftedReturn) - 1];
+            return;
+        }
         [session sendKey:VTERM_KEY_ENTER modifiers:(VTermModifier)(vmod & ~VTERM_MOD_SHIFT)];
         return;
     }

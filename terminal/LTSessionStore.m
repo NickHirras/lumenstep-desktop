@@ -90,8 +90,10 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
                              directory:(NSString *)cwd create:(BOOL)create {
     if (!validID(sid) || ([cwd length] && ![cwd isAbsolutePath])) return nil;
     if (!create) {
-        return command([NSArray arrayWithObjects:@"-N", @"-T", @"RGB", @"attach-session",
-            @"-d", @"-t", [@"=" stringByAppendingString:sid], nil], host, YES, nil);
+        NSMutableArray *args = [NSMutableArray arrayWithObjects:@"-N", @"-T", @"RGB", nil];
+        if (!host) [args addObjectsFromArray:[NSArray arrayWithObjects:@"set", @"-s", @"extended-keys", @"on", @";", nil]];
+        [args addObjectsFromArray:[NSArray arrayWithObjects:@"attach-session", @"-d", @"-t", [@"=" stringByAppendingString:sid], nil]];
+        return command(args, host, YES, nil);
     }
     // Set options before the first client opens its terminal. The outer PTY
     // must remain on the primary screen for native selection and scrollback.
@@ -125,6 +127,8 @@ static NSString *query(NSArray *args, NSString *host, NSString **error) {
         @";", @"set-hook", @"-g", @"client-detached",
             @"run-shell 'tmux -L lumenstep-terminal -N set-option -t #{q:session_id} @lumen-detached \"$(date +%s.%N)\"'",
         nil];
+    // Only clients that request modified keys will receive Shift+Return.
+    if (!host) [args addObjectsFromArray:[NSArray arrayWithObjects:@";", @"set", @"-s", @"extended-keys", @"on", nil]];
     // A new tmux server resolves the login shell itself. Refresh it on
     // subsequent launches if the local user has selected a different shell.
     const char *shell = getenv("SHELL");

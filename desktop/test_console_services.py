@@ -289,6 +289,30 @@ class ConsoleServices(unittest.TestCase):
             self.call(command, 'open')
             self.settings.show.assert_called_with(command)
 
+    @patch.dict(os.environ, {'LUMEN_PERSONAL': '1'}, clear=True)
+    def test_dashboard_status_limits_hardware_to_private_logins(self):
+        d = self.desktop
+        d.workspaces = NS(panel_model=lambda: dict(name='Studio', reducedMotion=False))
+        d.switcher = NS(live_windows=[])
+        d.activities = NS(items=lambda: [])
+        self.settings.appearance = NS(state=dict(accent='1766D8'), effective_scheme=lambda: 'light')
+        self.settings.data = dict(device='wifi0', deviceType='wifi')
+        preview = self.call('status')
+        self.assertFalse(preview['personal_login'])
+        self.assertEqual((preview['accent'], preview['appearance']), ('1766D8', 'light'))
+        self.assertNotIn('device', preview)
+        os.environ['LUMEN_LOGIN'] = '1'
+        self.settings.power_controls = NS(state=dict(present=True, capacity=76))
+        session = self.call('status')
+        self.assertTrue(session['personal_login'])
+        self.assertEqual((session['device'], session['battery']), ('wifi0', 76))
+        self.assertEqual(self.call('network')['deviceType'], 'wifi')
+        self.store.set_sharing_privacy(True)
+        shared = self.call('status')
+        self.assertTrue(shared['sharing'])
+        self.assertNotIn('device', shared)
+        self.assertNotIn('battery', shared)
+
     @patch('settings.PERSONAL', False)
     def test_preview_hides_host_power_data(self):
         self.assertFalse(self.call('power')['available'])

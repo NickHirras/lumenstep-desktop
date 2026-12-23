@@ -2,8 +2,10 @@
 """Foreground review, editing, progress and guarded reversal in Lumen."""
 from concurrent.futures import ThreadPoolExecutor
 import curses
+import time
 
 import console_plans as plans
+from console_art import glow
 
 ENTER = ('\n', '\r', curses.KEY_ENTER)
 ESC = ('\x1b', '\x03')
@@ -22,12 +24,13 @@ class Planner:
         self.note = ''
         self.outcomes = {}
         self.future = None
+        self.verify = None
         self.cancel = False
         self.cells = {}
 
     @property
     def running(self):
-        return self.phase in ('checking', 'running', 'reversing')
+        return self.phase in ('checking', 'running', 'verifying', 'reversing')
 
     @property
     def reversing(self):
@@ -42,6 +45,8 @@ class Planner:
         self.follow = True
 
     def _replace(self, rows, index):
+        if rows != [list(s.argv) for s in self.plan.steps]:
+            self.verify = None
         self.plan = plans.prepare(rows, self.fetch)
         self.select(index)
         self.note = ''
@@ -152,6 +157,11 @@ class Planner:
         else:
             self.future = self.pool.submit(plans.apply_step, self.plan, self.index, self.fetch)
 
+    def _readback(self):
+        # Give asynchronous device notifications time to reach the shell.
+        time.sleep(.4)
+        return self.verify()
+
     def tick(self, view):
         """Keep curses responsive. Never queue a later action until the current one returns."""
         if not self.future or not self.future.done():
@@ -159,7 +169,12 @@ class Planner:
         future, self.future = self.future, None
         try:
             data = future.result()
-            if self.phase == 'checking':
+            if self.phase == 'verifying':
+                _, lines = self.outcomes[self.index]
+                self.outcomes[self.index] = ('Verified' if data['verified'] else 'Unconfirmed',
+                                             [*lines, *data['lines']])
+                view.append(data['lines'], 'good' if data['verified'] else 'warning')
+            elif self.phase == 'checking':
                 self.phase = 'running'
                 if not self.cancel:
                     self._dispatch()
@@ -190,6 +205,10 @@ class Planner:
             self.select(self.index + 1)
             self._dispatch()
             return
+        if self.phase == 'running' and self.verify and not self.cancel:
+            self.phase = 'verifying'
+            self.future = self.pool.submit(self._readback)
+            return
         self.pool.shutdown()
         self.phase = 'undone' if self.reversing else 'done'
         self.follow = True
@@ -205,14 +224,16 @@ class Planner:
             return 'y  Run plan   Esc  Edit   PgUp/PgDn  Scroll'
         if self.phase == 'undo':
             return 'y  Undo these changes   Esc  Cancel'
+        if self.phase == 'verifying':
+            return 'Checking current device state…'
         if self.running:
             return 'Stopping after the current step…' if self.cancel else 'Esc  Stop remaining steps'
         return ('u  Review undo   ' if self.phase == 'done' and self.receipts else '') + 'Esc  Back   PgUp/PgDn  Scroll'
 
-    def draw(self, view, put, h, w, wrap, clip, width):
+    def draw(self, view, put, h, w, wrap, clip, width, age=None):
         title = {'draft': 'Edit plan', 'review': 'Review plan', 'checking': 'Checking targets',
                  'running': 'Running plan', 'undo': 'Review undo', 'reversing': 'Undoing changes',
-                 'done': 'Plan results', 'undone': 'Undo results'}[self.phase]
+                 'verifying': 'Checking device', 'done': 'Plan results', 'undone': 'Undo results'}[self.phase]
         put(0, 2, 'lumen   /   ' + title, 'title')
         for i, letter in enumerate('lumen'):
             put(0, 2+i, letter, view.palette.ink(i/4))
@@ -225,7 +246,9 @@ class Planner:
             put(2, 3, f'{count:2}/{self.size:<2}', 'accent')
             for i in range(span):
                 filled = i < span * count // self.size
-                put(2, 10+i, '━' if filled else '─', view.palette.ink(i/span) if filled else 'rule')
+                shine = glow(age, i/span)
+                ink = view.palette.ink(i/span, shine) if filled or shine else 'rule'
+                put(2, 10+i, '━' if filled else '─', ink)
         elif self.reversing:
             put(2, 3, 'Keep later changes. Apps and Bluetooth connections stay as they are.', 'warning')
         else:
@@ -249,6 +272,7 @@ class Planner:
                 status, detail = self.outcomes[i]
                 marker, tone = {'Failed': ('× ', 'error'), 'Partial': ('! ', 'warning'),
                                 'Unknown': ('? ', 'warning'),
+                                'Unconfirmed': ('? ', 'warning'),
                                 'Requested': ('↗ ', 'accent')}.get(status, ('✓ ', 'good'))
                 label = status + '  ' + label
             elif self.phase in ('done', 'undone'):
@@ -287,8 +311,7 @@ class Planner:
             put(2, w-6, ('↑' if self.scroll else ' ') + ('↓' if self.scroll+space < len(rows) else ' '), 'accent')
         if self.note:
             put(top, 2, self.note, 'warning')
-        for x in range(1, w-2):
-            put(top+1, x, '─', 'warning' if self.phase in ('review','undo') else view.palette.ink(x/(w-3)))
+        view.palette.rail(put, top+1, w, age, self.phase in ('review', 'undo'))
         cursor = 1
         if self.editing:
             put(top+2, 1, '❯', 'accent')

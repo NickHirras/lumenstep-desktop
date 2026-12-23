@@ -290,7 +290,7 @@ def _vpn_profiles(data):
 
 def _network(data):
     from status_controls import connection_detail
-    result = _fields(data, 'device', 'connection', 'ip', 'gateway', 'internet', 'manager', 'wireless')
+    result = _fields(data, 'device', 'deviceType', 'connection', 'ip', 'gateway', 'internet', 'manager', 'wireless')
     title = result['connection'] or result['device'] or ('No connection' if data else 'Checking connection')
     lines = [' · '.join(filter(None, (title, connection_detail(data))))]
     for label, key in [('Interface', 'device'), ('Gateway', 'gateway')]:
@@ -583,10 +583,20 @@ def _status(desktop):
     installed = bool(os.getenv('LUMEN_INSTALLED'))
     runtime = os.getenv('LUMEN_RUN')
     personal = 'LUMEN_PERSONAL' in os.environ
+    # Only a personal login may sample this machine. A nested desktop can
+    # see the host's procfs even when its HOME and session bus are private.
+    personal_login = personal and 'LUMEN_LOGIN' in os.environ
+    sharing = desktop.notifications.private()
+    metrics = {}
+    if personal_login and not sharing:
+        power = desktop.settings.power_controls.state
+        metrics = dict(device=desktop.settings.data.get('device'),
+                       battery=power.get('capacity') if power.get('present') else None)
     account_socket = bool(installed and personal and runtime and (Path(runtime) / 'library.sock').is_socket())
     return dict(lines=lines, workspace=workspace, window_count=windows, appearance=scheme,
+                accent=desktop.settings.appearance.state.get('accent'),
                 reduced_motion=panel['reducedMotion'], installed=installed, personal=personal,
-                account_socket=account_socket,
+                account_socket=account_socket, personal_login=personal_login, sharing=sharing, **metrics,
                 job_count=jobs, attention=attention, new=new, dnd=desktop.notifications.dnd)
 
 

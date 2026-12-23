@@ -5,14 +5,18 @@ import select
 import shlex
 import subprocess
 import sys
-import textwrap
 import time
-import unicodedata
 
 from console_cli import (HELP, INTERACTIVE, CHOICES, WORKFLOW_EDITS, candidates, clean,
                          execute, receive, rpc, stream_topic, subscribe)
 import console_automation as automation
+import console_composer as composer
+from console_composer import matches
+from console_dashboard import Dashboard
+import console_diagnose
 import console_events
+from console_rich import width, clip, wrap
+from console_sessions import Sessions, snapshot, safe_command
 import console_plans as plans
 from console_plan_view import Planner
 import console_refs
@@ -25,52 +29,8 @@ ERRORS = (OSError, RuntimeError, ValueError)
 PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
 
 
-def width(text):
-    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in 'WF' else 1
-               for c in text)
-
-
-def clip(text, limit):
-    cells = 0
-    for i, char in enumerate(text):
-        cells += width(char)
-        if cells > limit:
-            return text[:i]
-    return text
-
-
-def wrap(line, cells, preserve=False):
-    # textwrap counts characters. A wide path or name must keep its final
-    # cells, particularly in reviews where the exact argument matters.
-    cells = max(2, cells)
-    for part in textwrap.wrap(clean(line), cells, replace_whitespace=False, drop_whitespace=not preserve) or ['']:
-        while True:
-            visible = clip(part, cells)
-            yield visible
-            if len(visible) == len(part):
-                break
-            part = part[len(visible):]
-
-
-def matches(options, fragment):
-    key = fragment.casefold()
-    ranked = []
-    for word in options:
-        if not word.isprintable():
-            continue
-        _, desc = options[word] if isinstance(options, dict) else ('', '')
-        name = word.casefold()
-        letters = iter(name)
-        if name.startswith(key):
-            score = 0
-        elif key in name or key in desc.casefold():
-            score = 1
-        elif all(char in letters for char in key):
-            score = 2
-        else:
-            continue
-        ranked.append((score, word, desc))
-    return [(word, desc) for _, word, desc in sorted(ranked, key=lambda item: item[0])]
+DASHBOARDS = ('status', 'audio', 'windows', 'jobs', 'network')
+SESSION_COMMANDS = ('session', 'resume', 'pin', 'bookmark')
 
 
 def parse(text):
@@ -120,7 +80,10 @@ class Console:
     def __init__(self, screen):
         self.screen = screen
         self.rows = []
-        self.history = []
+        self.sessions = Sessions()
+        self.last = self.last_result = None
+        self.dashboard = self.search = self.diagnosis = None
+        self.ghost = ''
         self.options = []
         self.actions = []
         self.record = ''
@@ -139,9 +102,19 @@ class Console:
         self.status()
         self.sweep.trigger()
 
-    def status(self):
+    @property
+    def history(self):
+        return self.sessions.history
+
+    @property
+    def message(self):
+        return self.chat is not None or self.line.removeprefix('/').startswith('ask ')
+
+    def status(self, state=None):
         try:
-            state = execute(['status'])
+            if state is None:
+                state = execute(['status'])
+            self.palette.adapt(state.get('appearance'), state.get('accent'))
             # Installed Terminals can run outside the shell's private runtime directory.
             enabled = self.palette.rich and not state.get('reduced_motion', False)
             for effect in (self.sweep, self.focus):
@@ -158,6 +131,8 @@ class Console:
 
     def set_line(self, text):
         self.line = text
+        self.ghost = ''
+        self.search = None
         self.pos = len(text)
         self.index = len(self.history)
         self.selected = 0
@@ -167,11 +142,17 @@ class Console:
         self.dismissed = False
 
     def suggest(self):
+        if self.search is not None:
+            recent = dict.fromkeys(reversed(self.history), ('', 'Recall'))
+            return matches(recent, self.line)
         if self.dismissed or not self.line or self.pos != len(self.line):
             return []
-        head, _, part = self.line.removeprefix('/').rpartition(' ')
+        prefix, part = composer.split(self.line, self.message)
+        head = prefix.removeprefix('/').strip()
+        if not prefix:
+            part = part.removeprefix('/')
         try:
-            if self.chat or head == 'ask' or head.startswith('ask '):
+            if self.message:
                 if not part.startswith('@'):
                     return []
                 kind, sep, query = part.partition(':')
@@ -181,12 +162,18 @@ class Console:
                 if kind not in self.cache:
                     self.cache[kind] = console_refs.message(kind, rpc)
                 return matches(self.cache[kind], query)
+            if '\n' in self.line:
+                return []
             reference = part.startswith('@')
             if reference and not head:
                 return matches(console_refs.SHORTCUTS, part)
             key = head, reference
             if key not in self.cache:
-                self.cache[key] = candidates(shlex.split(head), interactive=True, reference=reference)
+                if head in ('pin remove', 'bookmark remove'):
+                    saved = self.sessions.pins if head == 'pin remove' else self.sessions.bookmarks
+                    self.cache[key] = {str(i): ('', label) for i, label in enumerate(saved, 1)}
+                else:
+                    self.cache[key] = candidates(shlex.split(head), interactive=True, reference=reference)
             choices = matches(self.cache[key], part.removeprefix('@'))
             if part and any(w == part for w, _ in choices):
                 return []
@@ -219,22 +206,33 @@ class Console:
                 attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        self.compact = h < (12 if self.planner else 7) or w < 24
+        self.compact = h < (12 if self.planner or self.dashboard else 7) or w < 24
         if self.compact:
             self.focus.start = None
-            put(0, 0, 'Enlarge · Esc to back out' if self.planner else 'Enlarge · Ctrl+D exits')
+            put(0, 0, 'Enlarge · Esc to back out' if self.planner or self.dashboard else 'Enlarge · Ctrl+D exits')
             screen.refresh()
             return
         if self.planner:
+            self.focus.start = None
+            if not self.planner.running and self.planner.phase not in ('done', 'undone'):
+                age = self.sweep.start = None
+            self.planner.draw(self, put, h, w, wrap, clip, width, age)
+            return
+        if self.dashboard:
             self.sweep.start = self.focus.start = None
-            self.planner.draw(self, put, h, w, wrap, clip, width)
+            self.dashboard.draw(self, put, h, w, wrap, clip, width)
             return
         context = 'Chat   /   ' + self.chat.state['title'] if self.chat else self.context
         label = f'lumen   /   {context}'
+        state = f'REC  {self.record} · {len(self.steps)}' if self.record else self.session
+        if self.sessions.name and not self.record:
+            state = 'Saving · ' + self.sessions.name
+        if self.record or self.sessions.name:
+            state = clip(state, w-11)
+            label = clip(label, max(5, w-width(state)-6))
         put(0, 2, label, 'muted')
         for x, letter in enumerate('lumen'):
             put(0, x+2, letter, palette.ink(x/4))
-        state = f'REC  {self.record} · {len(self.steps)}' if self.record else self.session
         if width(label) + width(state) + 5 < w:
             put(0, w-width(state)-4, '●', 'warning' if self.record else
                 'muted' if self.session == 'Offline' else 'good')
@@ -243,7 +241,10 @@ class Console:
         if not reviewing and not self.live:
             self.options = self.actions if self.browsing else self.suggest()
         count = min(6, len(self.options), max(0, h-9))
-        top = h-4-count
+        draft, cy, cx = composer.layout(self.line, self.pos, w-7, min(5, max(1, h-6-count)))
+        if reviewing or self.live:
+            draft, cy = [''], 0
+        top = h-3-count-len(draft)
         highlight = None
         if count:
             self.selected %= len(self.options)
@@ -261,35 +262,47 @@ class Console:
                 palette.banner(put, 4, w, age, landscape=top >= 18)
             columns = w >= WIDE_COLUMNS and top >= 18
             start = 12 if columns else 10 if banner else 3
-            for i, cmd in enumerate(('windows', 'scene', 'jobs', 'doctor', 'chat', 'dev')):
-                y = start + (2*(i % 3) if columns else i)
+            shortcuts = ('windows', 'doctor', 'scene', 'chat', 'jobs', 'dev',
+                         'status', 'diagnose', 'session', 'audio')
+            for i, cmd in enumerate(shortcuts):
+                y = start + (i - i%2 if columns else i)
                 if y >= top:
                     break
-                x = w-PICTURE_WIDTH-4 if columns and i >= 3 else 4
-                put(y, x, '/' + cmd, palette.ink(i / 5))
-                put(y, x+12, HELP[cmd][1])
+                x = w-PICTURE_WIDTH-4 if columns and i%2 else 4
+                put(y, x, '/' + cmd, palette.ink((i//2 + 5*(i%2))/9))
+                put(y, x+12, (HELP | INTERACTIVE)[cmd][1])
                 self.picks.setdefault(y, []).append((x, '/' + cmd))
         else:
             lines = []
-            for style, line in (self.chat.rows(motion=self.sweep.enabled) if self.chat else self.rows):
-                lines.extend((style, part) for part in wrap(line, w-6, bool(reviewing)))
+            source = self.chat.rows(motion=self.sweep.enabled, cells=w-6) if self.chat else self.rows
+            for style, line in source:
+                if isinstance(style, tuple):
+                    lines.append((style, line))
+                else:
+                    lines.extend((style, part) for part in wrap(line, w-6, bool(reviewing)))
             space = top-2
             self.offset = max(0, min(self.offset, len(lines)-space))
             end = len(lines)-self.offset
             for i, (style, line) in enumerate(lines[max(0, end-space):end]):
-                if style == 'accent' and line.startswith('❯ '):
+                if isinstance(style, tuple):
+                    x = 4
+                    for role, part in style:
+                        put(i+2, x, part, role)
+                        x += width(part)
+                elif style == 'accent' and line.startswith('❯ '):
                     put(i+2, 2, '❯', 'title')
                     put(i+2, 4, line[2:], 'accent')
                 else:
                     put(i+2, 4, line, style)
 
-        for x in range(1, w-2):
-            f = (x-1) / (w-4)
-            put(top, x, '─', 'warning' if reviewing else palette.ink(f, glow(age, f)))
-        hint = ' / commands   Tab complete   ↑ history   PgUp scroll   Ctrl+D exit'
+        palette.rail(put, top, w, age, reviewing)
+        hint = ' / commands   Ctrl+R history   Shift+Return new line   PgUp scroll   Ctrl+D exit'
         if not self.line and self.actions:
-            hint = ' Tab actions   / commands   ↑ history   PgUp scroll   Ctrl+D exit'
+            hint = f' Tab actions   {self.actions[0][0]}   ·   Ctrl+R history   Ctrl+D exit'
+        if self.diagnosis and not self.line:
+            hint = ' Return  Inspect proposed fix   Esc  Dismiss   PgUp  Scroll'
         cursor = 4
+        self.ghost = ''
         if reviewing:
             prompt = self.chat.review_prompt() if self.chat else ' y  ' + reviewing[0] + '     Esc  Cancel'
             put(top+1, 2, prompt, 'warning')
@@ -301,18 +314,19 @@ class Console:
             cursor = 1
             hint = ' Esc  Disarm workflow' if self.trigger else ' Esc  Stop watching'
         else:
-            put(top+1, 1, '❯', 'accent')
-            start = 0
-            before = self.line[:self.pos]
-            if width(before) > w-7:
-                start = self.pos - len(clip(before[::-1], w-8))
-            cursor += width(self.line[start:self.pos])
+            cursor += cx
             placeholder = 'Message Assistant · @ to reference' if self.chat else 'Describe a task · / commands · @ targets'
-            put(top+1, 4, self.line[start:] or placeholder, 'text' if self.line else 'muted')
+            if self.search is not None:
+                placeholder = 'Search command history'
+            elif count and self.line and not self.browsing:
+                full = composer.completion(self.line, highlight, self.message)
+                if full.startswith(self.line):
+                    self.ghost = full[len(self.line):]
+            composer.paint(put, top+1, draft, placeholder, self.ghost, self.search is not None)
             if count:
                 first = max(0, self.selected-count+1)
                 for i, (word, desc) in enumerate(self.options[first:first+count]):
-                    y = top+2+i
+                    y = top+len(draft)+1+i
                     col = max(30 if self.browsing else 18, width(word)+2)
                     if i+first == self.selected:
                         row = '› ' + word + ' ' * (col-width(word)) + desc
@@ -325,34 +339,36 @@ class Console:
                         put(y, 4+col, desc, 'muted')
                     self.picks[y] = i+first
                 hint = f' ↑↓ choose   Tab complete   Esc dismiss     {self.selected+1}/{len(self.options)}'
+                if self.ghost.strip():
+                    hint = ' → accept  ' + hint
             elif self.line:
                 key = self.line.split(' ')[0].removeprefix('/')
                 if key in HELP or key in INTERACTIVE:
                     usage, desc = (HELP | INTERACTIVE)[key]
                     hint = f' /{key} {usage}   {desc}'
+        if self.search is not None:
+            hint = (' ↑↓ select   Return recall   Esc back' if count else ' No matches   Esc back')
         if self.chat and not count:
             hint = self.chat.hint()
         put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
         if hint.startswith((' Return ', ' Ctrl+O ', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
-            for key in ('Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', '/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
+            for key in ('Return', 'Shift+Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', '/', 'Tab', '↑', 'PgUp', 'Ctrl+D', '↑↓', 'Esc'):
                 x = hint.find(' ' + key + ' ')
                 if x >= 0:
                     put(h-1, x+2, key, 'accent')
-        screen.move(top+1, min(w-2, cursor))
+        screen.move(top+1+cy, min(w-2, cursor))
         screen.refresh()
 
     def complete(self, index):
-        prefix, space, _ = self.line.rpartition(' ')
         word = self.options[index][0]
-        if self.browsing:
+        if self.search is not None:
+            self.set_line(word)
+        elif self.browsing:
             self.set_line(word + ' ')
-        elif self.chat or self.line.removeprefix('/').startswith('ask '):
-            self.set_line(prefix + space + word + ('' if word in console_refs.KINDS else ' '))
-        elif not space and word in console_refs.SHORTCUTS:
-            self.set_line(console_refs.SHORTCUTS[word][0])
         else:
-            self.set_line((prefix+space if space else '/') + shlex.quote(word) + ' ')
+            self.set_line(composer.completion(self.line, word, self.message))
+        self.sweep.trigger()
 
     def external(self, command, cwd=None):
         curses.def_prog_mode()
@@ -391,6 +407,64 @@ class Console:
             self.append(['Recording supported app, theme, audio, settings and workspace actions.',
                          'Actions take effect now. Use /record stop to save or /record cancel to discard.'])
 
+    def session_result(self, data, previous):
+        if previous != self.sessions.name:
+            self.rows.clear()
+            self.last = self.last_result = None
+            self.plan_undo = []
+        self.index = len(self.history)
+        self.append(data['lines'])
+        self.actions = data['actions']
+        if data.get('confirm'):
+            self.pending = (data['confirm'], lambda: self.session_result(data['apply'](), previous))
+
+    def result(self, argv, data):
+        self.last = argv if safe_command(argv) else None
+        self.last_result = snapshot(self.last, data)
+        self.append(data['lines'])
+        self.actions = [(command, label) for command, label in actions(data) if command.isprintable()]
+        if argv == ['status'] and not data.get('redacted'):
+            self.actions.extend([('/jobs', 'Live activities'), ('/network', 'Connection details'),
+                                 ('/audio', 'Sound controls'), ('/windows', 'Workspace layout')])
+        if argv == ['doctor']:
+            self.actions.extend(('/doctor ' + topic, 'Inspect service') for topic in CHOICES['doctor'])
+
+    def refresh_dashboard(self):
+        self.dashboard.refresh()
+        self.status(self.dashboard.status)
+        self.next_tick = time.monotonic() + 1
+
+    def dashboard_key(self, key):
+        panel = self.dashboard
+        command = None
+        if key not in ('\x1b', '\x03', '\x04', '\t', '/', '@', '\x12'):
+            command = panel.key(key)
+            if not command:
+                return
+        self.dashboard = None
+        if not panel.data.get('redacted'):
+            self.result([panel.topic], panel.data)
+        if key == '\x04':
+            return self.key(key)
+        if key == '\t' and self.actions:
+            self.browsing = True
+        elif key == '\x12':
+            self.key(key)
+        elif key in ('/', '@'):
+            self.set_line(key)
+        elif command:
+            self.set_line(command)
+
+    def investigate(self, question):
+        report = console_diagnose.diagnose(question, execute)
+        self.set_line('')
+        self.actions = []
+        self.append(['', '❯ Local diagnosis'], 'accent')
+        self.append(report['lines'])
+        if report['steps']:
+            self.diagnosis = report
+            self.append(['Return to inspect the suggested fix. Nothing has changed.'], 'muted')
+
     def perform(self, argv):
         data = execute(argv, interactive=True)
         if argv[0] == 'dev' and 'exec' in data:
@@ -401,8 +475,7 @@ class Console:
             return
         elif argv[0] == 'run' and len(argv) == 2:
             self.pending = ('Run workflow', lambda: self.append(workflows.apply(data['steps'], execute)['lines']))
-        self.append(data['lines'])
-        self.actions = [(command, label) for command, label in actions(data) if command.isprintable()]
+        self.result(argv, data)
         if self.record and workflows.recordable(argv):
             self.steps.append(argv)
             self.append([f'✓ Recorded step {len(self.steps)}'], 'muted')
@@ -417,9 +490,25 @@ class Console:
 
     def submit(self):
         raw = self.line.strip()
+        self.diagnosis = None
+        if '\n' in raw and not self.message:
+            # Only a reviewed plan may contain several operations.
+            rows = [line.strip() for line in raw.splitlines() if line.strip()]
+            if raw.startswith('/plan '):
+                rows[0] = rows[0][6:]
+            if any(row.startswith('/') for row in rows):
+                raise ValueError('Use one slash command at a time, or describe a plan in words.')
+            self.propose(plans.parse('; '.join(rows)))
+            return
+        first = raw.partition(' ')[0]
+        if first in ('diagnose', '/diagnose') and ' ' in raw:
+            self.investigate(raw.partition(' ')[2])
+            return
+        if not raw.startswith('/') and first not in HELP and first not in INTERACTIVE and console_diagnose.matches(raw):
+            self.investigate(raw)
+            return
         # Keep slash commands explicit. In particular, a sentence beginning
         # with "open" must not accidentally launch apps before a review.
-        first = raw.partition(' ')[0]
         if (raw and not raw.startswith('/') and first not in INTERACTIVE and first != 'exit'
                 and (first not in HELP or first == 'open' or raw.startswith(('quiet for ', 'quiet mode'))
                      or (first == 'run' and 'workflow' in raw.casefold().split()))):
@@ -430,6 +519,10 @@ class Console:
             self.set_line('/')
             return
         verb, *args = argv
+        if verb == 'diagnose':
+            self.set_line('/diagnose ')
+            self.append(["Try “Why aren't my headphones working?” or “Why is Wi-Fi offline?”"], 'muted')
+            return
         if verb == 'plan':
             if not args:
                 self.set_line('/plan ')
@@ -451,6 +544,7 @@ class Console:
             if len(args) > 1:
                 raise ValueError('Use /chat [new|ID].')
             self.chat = Chat(args[0] if args else '')
+            self.sessions.remember_thread(self.chat.id)
             self.offset = 0
             return
         if verb in ('exit', 'quit'):
@@ -461,17 +555,27 @@ class Console:
             self.rows.clear()
             self.sweep.trigger()
             return
-        private = (verb in PRIVATE or (verb == 'scene' and args[:1] == ['edit'] and 'document' in args)
+        if verb in SESSION_COMMANDS:
+            if self.record:
+                raise ValueError('Finish recording before managing sessions.')
+            previous = self.sessions.name
+            self.session_result(self.sessions.handle(argv, last=self.last, result=self.last_result), previous)
+            return
+        private = (verb in PRIVATE or verb == 'history' or (verb == 'scene' and args[:1] == ['edit'] and 'document' in args)
                    or (verb == 'workflow' and args[:1] == ['insert']))
         self.append(['', '❯ ' + ('/' + verb if private else raw)], 'accent')
         if verb == 'history':
             query = ' '.join(args).casefold()
             self.append([line for line in self.history if query in line.casefold()] or ['No matching commands.'])
             return
-        if not private and (not self.history or self.history[-1] != raw):
-            self.history.append(raw)
-            del self.history[:-100]
-            self.index = len(self.history)
+        self.last = self.last_result = None
+        if not private:
+            self.sessions.remember(argv)
+        self.index = len(self.history)
+        if verb in DASHBOARDS and not args and not self.record:
+            self.dashboard = Dashboard(verb, execute)
+            self.refresh_dashboard()
+            return
         if verb == 'scene' and len(args) == 1 and args[0] not in CHOICES['scene']:
             args.insert(0, 'apply')
             argv = [verb, *args]
@@ -523,6 +627,7 @@ class Console:
         self.refresh()
 
     def stop(self):
+        self.dashboard = None
         if self.stream:
             self.stream.close()
         if self.trigger:
@@ -565,6 +670,34 @@ class Console:
             return
         if self.planner:
             return self.planner.key(self, key)
+        if self.dashboard:
+            return self.dashboard_key(key)
+        if self.search is not None:
+            if key in ('\x1b', '\x03'):
+                line, pos = self.search
+                self.set_line(line)
+                self.pos = pos
+            elif key in ('\n', '\r', '\t', curses.KEY_ENTER):
+                if self.options:
+                    self.complete(self.selected)
+            elif key in (curses.KEY_DOWN, curses.KEY_UP, '\x12'):
+                if self.options:
+                    self.selected = (self.selected + (-1 if key == curses.KEY_UP else 1)) % len(self.options)
+            elif key == curses.KEY_MOUSE:
+                self.mouse()
+            elif key != '\x0e':
+                search = self.search
+                self.edit(key)
+                self.search = search
+            return
+        if self.diagnosis and key in ('\n', '\r', curses.KEY_ENTER) and not self.line:
+            report = self.diagnosis
+            self.propose(report['steps'], source='Local diagnosis')
+            self.planner.verify = lambda: console_diagnose.verify(report, execute)
+            self.diagnosis = None
+            return
+        if key not in (curses.KEY_PPAGE, curses.KEY_NPAGE, curses.KEY_RESIZE, curses.KEY_MOUSE):
+            self.diagnosis = None
         if key == curses.KEY_MOUSE:
             self.mouse()
         elif key == curses.KEY_PPAGE:
@@ -591,6 +724,10 @@ class Console:
                 self.status()
         elif self.live:
             return
+        elif key == '\x12':
+            original = self.line, self.pos
+            self.set_line('')
+            self.search = original
         elif key == '\x04' and not self.line:
             if self.record:
                 self.append(['Use /record stop to save or /record cancel to discard.'], 'error')
@@ -601,6 +738,9 @@ class Console:
                 self.navigated = True
                 self.selected = (self.selected + delta) % len(self.options)
             else:
+                if '\n' in self.line:
+                    self.pos = composer.vertical(self.line, self.pos, delta)
+                    return
                 self.index = min(len(self.history), max(0, self.index+delta))
                 self.line = self.history[self.index] if self.index < len(self.history) else ''
                 self.pos = len(self.line)
@@ -620,6 +760,9 @@ class Console:
         if key in (curses.KEY_LEFT, '\x02'):
             self.pos = max(0, self.pos-1)
         elif key in (curses.KEY_RIGHT, '\x06'):
+            if self.ghost and self.pos == len(self.line) and not self.planner:
+                self.complete(self.selected)
+                return
             self.pos = min(len(self.line), self.pos+1)
         elif key in (curses.KEY_HOME, '\x01'):
             self.pos = 0
@@ -643,6 +786,9 @@ class Console:
                 self.line = self.line[:self.pos]+self.line[self.pos+1:]
             elif key == '\x15':
                 self.set_line('')
+            elif key == '\x0e' and not self.planner and len(self.line) < 4096:
+                self.line = self.line[:self.pos] + '\n' + self.line[self.pos:]
+                self.pos += 1
             elif isinstance(key, str) and key.isprintable() and len(self.line) < 4096:
                 self.line = self.line[:self.pos]+key+self.line[self.pos:]
                 self.pos += 1
@@ -694,7 +840,10 @@ class Console:
             self.offset = 0
             chat.refresh()
         elif key in (curses.KEY_UP, curses.KEY_DOWN):
-            self.offset += 1 if key == curses.KEY_UP else -1
+            if '\n' in self.line:
+                self.pos = composer.vertical(self.line, self.pos, 1 if key == curses.KEY_DOWN else -1)
+            else:
+                self.offset += 1 if key == curses.KEY_UP else -1
         elif key in ('\n', '\r', curses.KEY_ENTER, '\x18'):
             self.offset = 0
             chat.preview(self.line, stop=key == '\x18')
@@ -704,6 +853,8 @@ class Console:
     def deadline(self):
         if self.planner:
             return None
+        if self.dashboard:
+            return self.next_tick
         if not self.offset:
             if self.live and not self.stream:
                 return self.next_tick
@@ -736,13 +887,18 @@ class Console:
                 if key is not None and self.key(key):
                     return 0
                 if self.planner:
+                    phase = self.planner.phase, self.planner.index
                     self.planner.tick(self)
+                    if phase != (self.planner.phase, self.planner.index):
+                        self.sweep.trigger()
                     continue
                 if self.stream and select.select([self.stream], [], [], 0)[0]:
                     self.refresh()
                 due = self.deadline()
                 if due is not None and time.monotonic() >= due:
-                    if self.chat:
+                    if self.dashboard:
+                        self.refresh_dashboard()
+                    elif self.chat:
                         self.chat.refresh()
                     else:
                         self.refresh()
@@ -760,14 +916,23 @@ class Console:
         # Bracketed paste is data. Never submit lines or confirm a pending action.
         screen = self.screen
         screen.timeout(35)
-        for expected in '[200~':
+        sequence = ''
+        shifted = ('[13;2u', '[27;2;13~')
+        while sequence != '[200~':
             try:
                 char = screen.get_wch()
-                if char != expected:
-                    if char == '\x1b':
-                        curses.unget_wch(char)
-                    return False
             except curses.error:
+                return False
+            if char == '\x1b':
+                curses.unget_wch(char)
+                return False
+            if not isinstance(char, str):
+                return False
+            sequence += char
+            if sequence in shifted:
+                self.key('\x0e')
+                return True
+            if not any(marker.startswith(sequence) for marker in ('[200~', *shifted)):
                 return False
         screen.timeout(-1)
         tail, chars = '', []
@@ -783,14 +948,18 @@ class Console:
                     chars.append(tail[0])
                 tail = tail[1:]
         text = clean(''.join(chars) + tail[:-6])[:4096-len(self.line)]
-        if self.planner and not self.planner.editing:
+        if self.dashboard or self.planner and not self.planner.editing:
             return True
         if not self.live and not self.pending and not (self.chat and self.chat.review):
+            search = self.search
             self.set_line(self.line[:self.pos]+text+self.line[self.pos:])
+            self.search = search
+            self.diagnosis = None
         return True
 
 
 def paste(enabled):
+    sys.stdout.write('\033[>4;1m' if enabled else '\033[>4;m')
     sys.stdout.write('\033[?2004' + ('h' if enabled else 'l'))
     sys.stdout.flush()
 

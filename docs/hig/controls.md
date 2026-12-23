@@ -234,6 +234,12 @@ Find, Replace and Go to Line share one disclosure below the document bars. Use `
 
 Use the terminal’s own font and palette. Keep the prompt, active target and keyboard help visible. Filter commands locally, present live candidates by stable ID and fill the prompt on Tab or click. A completion or paste must never run a command or approve a review. Keep references explicit. In chat insert only visible text, without attaching content or changing permissions. Escape backs out. Leave ordinary shell commands available as plain text and structured output without requiring cursor control, color or a mouse.
 
+Distinguish suggested text from typed text. Accept a suggestion explicitly. Keep multiline input editable and preserve the draft when canceling a history search. Start with private recall. Save history only for a named session and limit it to known command forms. Reopening a session never runs a command. A bookmark may preserve counts and the query needed to refresh them.
+
+Refresh live panels only while visible. Keep selection on the same item across updates. If it disappears, require a fresh selection before a change. Distinguish example charts, unavailable data and measured values. Present local troubleshooting evidence before offering a change. Confirm the step through plan review and report whether a fresh observation verified the result.
+
+**Acceptance.** Cancel recall from a multiline draft. Reopen a named session with a bookmark and verify that no command runs. Disconnect a simulated headset, review the suggested fix and confirm that the device stays disconnected until approval. Check both a verified connection and an unconfirmed request. Remove a selected audio device during refresh and confirm that mute leaves the replacement alone.
+
 Review a saved sequence with its exact steps and effects. Revalidate live targets at confirmation. On failure identify completed steps and stop before subsequent actions. Keep sensitive arguments out of recall and restore the terminal on exit.
 
 For a desktop plan, show the source, resolved targets, effects and undo availability. Keep missing and unsupported steps visible and block execution until the user edits or removes them. Separate editing, review and confirmation. Check the entire plan before starting and bind each action to its reviewed state. Show progress, requests awaiting a service, partial results and skipped steps. Escape stops remaining work. Review undo in reverse order and preserve later changes.

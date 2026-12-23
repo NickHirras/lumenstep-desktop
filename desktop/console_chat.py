@@ -1,41 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One shared Assistant conversation. This view never interprets messages as commands."""
 import curses
-import re
 import time
 
 from console_art import reduced_motion
 from console_cli import execute, rpc
+from console_rich import markdown
 
 
 def model_line(provider, model, effort):
     return ' · '.join(str(v) for v in (provider, model, effort) if v)
-
-
-def markdown(text):
-    """Block-level presentation only. Links, code and tool calls remain inert text."""
-    fence = ''
-    for line in text.splitlines():
-        stripped = line.lstrip()
-        if fence:
-            if stripped.rstrip() == fence:
-                fence = ''
-                yield 'muted', '  ╰─'
-            else:
-                yield 'accent', '  │ ' + line
-        elif match := re.match(r'(`{3,}|~{3,})(.*)', stripped):
-            fence = match[1]
-            yield 'muted', '  ╭─ ' + (match[2].strip() or 'Code')
-        elif match := re.match(r'#{1,6}\s+(.+)', stripped):
-            yield 'title', match[1]
-        elif stripped.startswith('> '):
-            yield 'muted', '  ▏ ' + stripped[2:]
-        elif re.match(r'[-*+]\s+', stripped):
-            yield 'text', '  • ' + stripped[2:]
-        elif len(stripped) > 4 and stripped.startswith('**') and stripped.endswith('**'):
-            yield 'title', stripped[2:-2]
-        else:
-            yield 'text', line
 
 
 class Chat:
@@ -169,7 +143,8 @@ class Chat:
         action = request[1]
         if action == 'send':
             yield 'warning', 'Send to this conversation'
-            yield 'text', request[-1]
+            for line in request[-1].split('\n'):
+                yield 'text', line
             yield 'muted', ''
             yield 'muted', 'The provider receives your message in the context of this thread.'
         elif action == 'stop':
@@ -199,7 +174,7 @@ class Chat:
             yield 'text', '│ ' + detail + ' │'
             yield 'muted', 'Applies to this request only. Esc leaves it pending.'
 
-    def rows(self, *, motion=False):
+    def rows(self, *, motion=False, cells=None):
         s = self.state
         title = model_line(s['name'], s['label'] or s['model'], s['effort'])
         mode = 'Safe Mode' if s['mode'] == 'safe' else 'Full Access'
@@ -233,7 +208,7 @@ class Chat:
                 if self.expanded and m['details'][i]:
                     for line in m['details'][i].splitlines():
                         yield 'muted', '    │ ' + line
-            yield from markdown(m['text'])
+            yield from markdown(m['text'], cells)
             if m['failed']:
                 yield 'error', 'Turn failed. Open Assistant with Ctrl+O for details.'
         if s['approval']:

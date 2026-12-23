@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from assistant_broker import AssistantBroker
 from console_tui import Console
 from console_cli import execute
+from console_rich import markdown, width
 
 
 class ConsoleChatTests(unittest.TestCase):
@@ -304,4 +305,75 @@ class ConsoleChatTests(unittest.TestCase):
             self.assertEqual(result, [decision == 'y'])
         self.assertEqual(view.line, draft)
         self.assertFalse(view.history)
+        command.assert_called_once_with(['status'])
+
+    def test_multiline_review_is_literal_and_keeps_empty_lines(self):
+        chat = self.chat()
+        draft = '# Header\n\n  /chat new\n```sh\n  echo "text"\n```'
+        chat.preview(draft)
+        rows = list(chat.rows(cells=18))
+        start = rows.index(('warning', 'Send to this conversation')) + 1
+        lines = draft.split('\n')
+        self.assertEqual(rows[start:start+len(lines)], [('text', line) for line in lines])
+        self.assertEqual(chat.review[1][-1], draft)
+        self.submit.assert_not_called()
+
+    def test_code_wrap_keeps_tokens_and_indent_on_streamed_replies(self):
+        source = '    if print("你好e\u0301 hello"): return 42  # done'
+        for cells in (18, 40, 90):
+            rows = list(markdown('~~~python\n' + source, cells))
+            self.assertEqual(rows[0], ('muted', '  ╭─ python'))
+            rendered = ''
+            roles = set()
+            for spans, line in rows[1:]:
+                self.assertLessEqual(width(line), cells)
+                self.assertEqual(''.join(s for _, s in spans), line)
+                roles.update(style for style, _ in spans)
+                rendered += line[4:]
+            self.assertEqual(rendered, source)
+            self.assertEqual(roles, {'title', 'text', 'accent', 'good', 'warning', 'muted'})
+        rows = list(markdown('```sh\n/notify\x1b]0;test\a\n```', 30))
+        self.assertNotIn("\x1b", rows[1][1])
+        self.assertEqual(rows[-1], ('muted', '  ╰─'))
+
+    def test_tables_adapt_to_terminal_cells(self):
+        reply = ('| Device | Charge | Status |\n|:---|---:|:---:|\n'
+                 '| Deck | 85% | Online |\n| 会议室 | 100% | A\\|B |\n\nDone')
+        for cells in (18, 28, 70):
+            rows = list(markdown(reply, cells))
+            self.assertTrue(all(width(line) <= cells for _, line in rows))
+            self.assertEqual(rows[-1], ('text', 'Done'))
+            self.assertTrue(any('A|B' in line for _, line in rows))
+            if cells == 18:
+                self.assertIn(('text', 'Charge  100%'), rows)
+            else:
+                self.assertIn(('text', '会议室 │   100% │  A|B'), rows)
+                self.assertIn(('rule', '───────┼────────┼───────'), rows)
+        fragment = '| Device | Charge |\n|:---|'
+        self.assertEqual(list(markdown(fragment, 30)), [('text', line) for line in fragment.splitlines()])
+
+    @patch('console_tui.execute', return_value=dict(lines=['Desk'], dnd=False, personal=True))
+    def test_render_code_and_table_at_different_sizes(self, command):
+        self.thread.update(messages=[dict(id='m', role='assistant', text=(
+            'Desk | Power | State\n---|---:|:---:\nStudy | 70% | Online\n'
+            '```python\nprint("星星星星星星星星星星")\n```'))])
+        screen = Mock()
+        view = Console(screen)
+        view.chat = self.chat()
+        for h, w in ((20, 24), (22, 54), (25, 80), (30, 120)):
+            screen.reset_mock()
+            screen.getmaxyx.return_value = (h, w)
+            view.draw()
+            parts = []
+            for call in screen.addstr.call_args_list:
+                y, x, part, style = call.args
+                self.assertTrue(0 <= y < h and 0 <= x < w-1)
+                self.assertLess(x+width(part), w)
+                parts.append(part)
+            self.assertEqual(''.join(parts).count('星'), 10)
+            self.assertIn('print', parts)
+            self.assertIn('70%', ''.join(parts))
+            self.assertEqual(any('┊' in s for s in parts), w == 24)
+            self.assertIsNone(view.deadline())
+            self.assertEqual(screen.move.call_args.args, (h-3, 4))
         command.assert_called_once_with(['status'])

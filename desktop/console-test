@@ -33,7 +33,9 @@ if [[ -z ${LUMEN_TEST_IMAGE:-} ]]; then
     if ! podman image exists "$image"; then
         bash desktop/run build
     fi
-    opts+=(-v "$PWD/desktop/lumen:/usr/bin/lumen:ro"
+    podman run "${opts[@]}" -e HOME=/tmp -v "$PWD:/work" -w /work "$image" nice -n 15 bash terminal/build.sh
+    opts+=(-v "$PWD/build/terminal/LumenTerminal.app:/opt/LumenTerminal.app:ro"
+           -v "$PWD/desktop/lumen:/usr/bin/lumen:ro"
            -v "$PWD/desktop:/usr/lib/lumenstep/desktop:ro"
            -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro")
 fi
@@ -46,6 +48,7 @@ podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
         mkdir -m700 "$XDG_RUNTIME_DIR"
         /usr/bin/lumen help dev
         python3 -B -m unittest test_console_cli test_console_intents test_console_plan_targets test_console_plan_guard test_console_plans \
+            test_console_art test_console_composer test_console_dashboard test_console_diagnose test_console_sessions \
             test_console_events test_console_chat test_console_services test_console_scenes test_console_local test_console_workflows \
             test_notification_store test_notifications.Policy test_notifications.FullscreenHazardChimeTests test_capture_cli.Validation
     '
@@ -64,7 +67,7 @@ for ui in gtk appkit; do
             mkdir -m700 "$XDG_RUNTIME_DIR"
             python3 /desktop/decorations.py
             cp -r /desktop/config /tmp/config
-            LD_LIBRARY_PATH=/opt/lumen timeout 180 dbus-run-session -- /opt/lumen/labwc-native \
+            LD_LIBRARY_PATH=/opt/lumen timeout 240 dbus-run-session -- /opt/lumen/labwc-native \
                 -C /tmp/config -S "bash /desktop/console-test session" 2>/out/labwc.log
         '
     test -f "$out/passed" || { tail -n 30 "$out/"{shell,labwc}.log; exit 1; }
