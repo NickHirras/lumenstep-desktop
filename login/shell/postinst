@@ -4,6 +4,10 @@ set -eu
 [ "$1" = configure ] || exit 0
 umask 022
 
+# The session runs with -B and a read-only module directory. Compile once
+# per install or upgrade, including when the greeting is already configured.
+py3compile -p lumenstep-shell /usr/lib/lumenstep/desktop
+
 # The SSH greeting replaces Debian's stock login message. Change it only once,
 # so an administrator can bring it back, and record each change for removal.
 # Overrides also apply to files from packages that are installed later.

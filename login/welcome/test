@@ -33,6 +33,8 @@ server() { apt-get install -y -qq openssh-server fwupd >/dev/null 2>&1; }
 umask 077
 if [[ $2 == after ]]; then server; stock >/tmp/stock; fi
 dpkg -i /tmp/small.deb >/dev/null
+cache=$(python3 -c 'import importlib.util; print(importlib.util.cache_from_source("/usr/lib/lumenstep/desktop/settings.py"))')
+test "$(stat -c '%a' "$cache")" = 644
 if [[ $2 == before ]]; then server; fi
 umask 022
 useradd -m -s /bin/bash alex
@@ -62,10 +64,13 @@ login true >/tmp/greeting
 absent LumenStep /tmp/greeting
 # Upgrades respect a message that the administrator restored or wrote.
 echo 'Property of Example' >/etc/motd
+rm "$cache"
 dpkg -i /tmp/small.deb >/dev/null
+test -s "$cache"
 login | grep -q 'Property of Example'
 : >/etc/motd
 dpkg --purge lumenstep-shell >/dev/null
+test ! -d "${cache%/*}"
 if [[ $2 == after ]]; then stock | diff /tmp/stock -; fi
 login >/tmp/greeting
 grep -q WARRANTY /tmp/greeting

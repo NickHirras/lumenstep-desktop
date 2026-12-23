@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+# Clean against the old package list before dpkg replaces or removes the sources.
+if command -v py3clean >/dev/null; then
+    py3clean -p lumenstep-shell /usr/lib/lumenstep/desktop
+fi
