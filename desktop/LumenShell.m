@@ -443,6 +443,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     WorkspaceControls *workspaces;
     PrivacyControls *privacy;
     DictationPillController *dictation;
+    CaptionsBarController *captions;
     NativeDialogs *dialogs;
     NSMutableDictionary *walls, *docks, *badges;
     NSDictionary *dockState;
@@ -535,6 +536,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     [workspaces syncOutputs:walls];
     [privacy syncOutputs:walls];
     [dictation syncOutputs:walls];
+    [captions syncOutputs:walls];
     [dialogs syncOutputs:walls];
 }
 - (void)outputsChanged:(NSNotification *)note {
@@ -717,6 +719,9 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     } else if ([kind isEqual:@"dictationPill"]) {
         if (!dictation) dictation = [DictationPillController new];
         [dictation receive:message];
+    } else if ([kind isEqual:@"captionsBar"]) {
+        if (!captions) captions = [CaptionsBarController new];
+        [captions receive:message];
     } else if ([kind isEqual:@"mediaControls"] || [kind isEqual:@"controlCapture"]) {
         if (![message objectForKey:@"peak"]) {
             [panel hideHints];

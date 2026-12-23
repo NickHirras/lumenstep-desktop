@@ -73,6 +73,9 @@ _BUILTIN_NAMES = {
     'lumencapture': 'Screenshot & Recording',
     'lumen-screencopy': 'Screenshot & Recording',
     'org.lumenstep.capture': 'Screenshot & Recording',
+    'org.lumenstep.captions': 'Live Captions',
+    'live-captions': 'Live Captions',
+    'org.lumenstep.dictation': 'Voice Dictation',
     'lumencamera': 'Camera',
     'org.lumenstep.camera': 'Camera',
     'obs': 'OBS Studio',
@@ -1405,6 +1408,8 @@ class PrivacyController:
         self._pa_proc = None
         self._pa_thread = None
         self._last_sharing = False
+        self._leases: dict[str, PrivacyAccess] = {}
+        self._leases_lock = threading.Lock()
 
         # GTK pill state keyed by MonitorView
         self._pills: dict[object, dict] = {}
@@ -1533,10 +1538,75 @@ class PrivacyController:
         else:
             done(fut)
 
+    def _current_leases(self) -> list[PrivacyAccess]:
+        with self._leases_lock:
+            return list(self._leases.values())
+
+    def _merge_leases(self, streams: list[PrivacyAccess]) -> list[PrivacyAccess]:
+        base = [item for item in (streams or ()) if not str(item.stream_id).startswith('lease:')]
+        base.extend(self._current_leases())
+        return base
+
+    def _sync_leases_now(self) -> dict:
+        prev = self.tracker.snapshot
+        suppress_cap = getattr(getattr(self.desktop, 'capture', None), 'state', 'idle') == 'recording'
+        merged = self._merge_leases(prev.get('active_streams') or [])
+        snap = self.tracker.update(
+            merged,
+            suppress_lumen_capture=suppress_cap,
+            mic_muted=bool(prev.get('mic_muted', False)),
+            mic_available=bool(prev.get('mic_available', False)),
+        )
+        self._schedule_expiry(snap.get('next_expiry_delay'))
+        self._sync_sharing_dnd(bool(snap['screen_sharing']))
+        self._on_state_updated(prev, snap)
+        return snap
+
+    def acquire_lease(
+        self,
+        lease_id: str,
+        *,
+        capability: str = CAP_MIC,
+        app_id: str = 'org.lumenstep.captions',
+        app_name: str = 'Live Captions',
+        icon_name: str = '',
+    ) -> PrivacyAccess:
+        """Register an in-process hardware capture lease (e.g. Live Captions microphone mode)."""
+        if capability not in CAP_ORDER:
+            raise ValueError(f'Unsupported privacy capability: {capability!r}')
+        key = str(lease_id or '').strip()
+        if not key:
+            raise ValueError('lease_id must be non-empty')
+        access = PrivacyAccess(
+            capability=capability,
+            app_id=_sanitize_label(app_id, 'application'),
+            app_name=_sanitize_label(app_name, 'Application'),
+            icon_name=_sanitize_label(icon_name, '', limit=128),
+            pid=os.getpid(),
+            stream_id=f'lease:{key}',
+            controllable=False,
+        )
+        with self._leases_lock:
+            self._leases[key] = access
+        self._sync_leases_now()
+        return access
+
+    def release_lease(self, lease_id: str) -> bool:
+        """Release an in-process hardware capture lease, starting the standard 5-second linger."""
+        key = str(lease_id or '').strip()
+        if not key:
+            return False
+        with self._leases_lock:
+            removed = self._leases.pop(key, None)
+        if removed is None:
+            return False
+        self._sync_leases_now()
+        return True
+
     def _apply_probe_result(self, result: dict) -> None:
         prev = self.tracker.snapshot
         snap = self.tracker.update(
-            result.get('accesses') or [],
+            self._merge_leases(result.get('accesses') or []),
             suppress_lumen_capture=bool(result.get('suppress_lumen_capture', False)),
             mic_muted=bool(result.get('mic_muted', False)),
             mic_available=bool(result.get('mic_available', False)),
@@ -1562,7 +1632,7 @@ class PrivacyController:
         prev = self.tracker.snapshot
         suppress_cap = getattr(getattr(self.desktop, 'capture', None), 'state', 'idle') == 'recording'
         snap = self.tracker.update(
-            prev.get('active_streams') or [],
+            self._merge_leases(prev.get('active_streams') or []),
             suppress_lumen_capture=suppress_cap,
             mic_muted=bool(prev.get('mic_muted', False)),
             mic_available=bool(prev.get('mic_available', False)),
@@ -1656,6 +1726,8 @@ class PrivacyController:
 
     def shutdown(self) -> None:
         self._stopped = True
+        with self._leases_lock:
+            self._leases.clear()
         self.hide()
         for attr in ('_poll_timer', '_expiry_timer', '_debounce_timer', '_reveal_timer', '_pop_timer'):
             tid = getattr(self, attr, 0)

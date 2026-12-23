@@ -259,6 +259,8 @@ class NativeLayers:
             self.desktop.privacy.dispatch_native(message)
         elif kind == 'dictationPill':
             self.desktop.dictation.dispatch_native(message)
+        elif kind == 'captionsBar':
+            self.desktop.captions.dispatch_native(message)
         elif kind == 'bluetoothControls':
             self.desktop.settings.bluetooth_controls.dispatch_native(message)
         elif kind == 'networkControls':
@@ -396,6 +398,9 @@ class NativeLayers:
         dict_ctrl = getattr(self.desktop, 'dictation', None)
         if dict_ctrl is not None and hasattr(dict_ctrl, 'on_native_reset'):
             dict_ctrl.on_native_reset()
+        cap_ctrl = getattr(self.desktop, 'captions', None)
+        if cap_ctrl is not None and hasattr(cap_ctrl, 'on_native_reset'):
+            cap_ctrl.on_native_reset()
         power_controls = getattr(getattr(self.desktop, 'settings', None), 'power_controls', None)
         if power_controls is not None:
             power_controls.output = None
@@ -457,6 +462,9 @@ class NativeLayers:
             dict_ctrl = getattr(self.desktop, 'dictation', None)
             if dict_ctrl is not None and hasattr(dict_ctrl, 'on_native_fallback'):
                 dict_ctrl.on_native_fallback()
+            cap_ctrl = getattr(self.desktop, 'captions', None)
+            if cap_ctrl is not None and hasattr(cap_ctrl, 'on_native_fallback'):
+                cap_ctrl.on_native_fallback()
             for view in self.desktop.views.values():
                 self.desktop.global_menu.attach(view.commands)
                 view.panel.show_all()

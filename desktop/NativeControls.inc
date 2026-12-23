@@ -359,6 +359,20 @@ static void mediaSymbol(int kind, NSPoint center, BOOL muted, CGFloat scale) {
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(-10,-7,14,14) xRadius:3 yRadius:3] fill];
         NSPoint points[] = {{6,-3},{11,-6},{11,6},{6,3}};
         [path appendBezierPathWithPoints:points count:4]; [path closePath]; [path fill];
+    } else if (kind == 4) {
+        NSBezierPath *badge = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(-9.5,-6.5,19,13)
+                                                              xRadius:3 yRadius:3];
+        [badge setLineWidth:1.75];
+        [badge stroke];
+        for (int c = 0; c < 2; c++) {
+            CGFloat cx = c == 0 ? -3.4 : 3.8;
+            NSBezierPath *arc = [NSBezierPath bezierPath];
+            [arc appendBezierPathWithArcWithCenter:NSMakePoint(cx, 0)
+                                            radius:2.6 startAngle:45 endAngle:315 clockwise:NO];
+            [arc setLineWidth:1.65];
+            [arc setLineCapStyle:NSRoundLineCapStyle];
+            [arc stroke];
+        }
     } else {
         for (int i=-1; i<=1; i++) {
             mediaStroke(NSMakePoint(-8,i*6),NSMakePoint(8,i*6));
@@ -383,7 +397,8 @@ enum {
     kMediaRowNowPlaying = 9,
     kMediaRowOutputTest = 10,
     kMediaRowInputAutoLevel = 11,
-    kMediaRowCount = 12,
+    kMediaRowCaptions = 12,
+    kMediaRowCount = 13,
     kMediaOptionTagBase = 100
 };
 
@@ -467,6 +482,45 @@ enum {
         }
         [fit drawAtPoint:NSMakePoint(startX + iconSide + gap, round(NSMidY(pill) - textSize.height * 0.5))
           withAttributes:attrs];
+        return;
+    }
+    if (!option && tag == kMediaRowCaptions) {
+        BOOL active = [self state] == NSOnState;
+        NSRect rowBox = NSInsetRect(b, 1, 2);
+        CGFloat rowR = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, MIN(1.25, press));
+        NSBezierPath *rowPath = [NSBezierPath bezierPathWithRoundedRect:rowBox xRadius:rowR yRadius:rowR];
+        [(enabled ? (active ? LMColorAccentSoft() : LMRawColor(p.controlBg))
+                  : LMRawColor(p.disabledButtonBg)) setFill];
+        [rowPath fill];
+        if (motion.wash.value > 0.0) {
+            [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] setFill];
+            [rowPath fill];
+        }
+        [LMRawColor(!enabled ? p.disabledButtonBorder : (active ? p.accentBorder : p.outline)) setStroke];
+        [rowPath setLineWidth:LMStrokeRule];
+        [rowPath stroke];
+        if (focused) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 1, 1)
+                                                                 xRadius:rowR yRadius:rowR];
+            [LMColorAccentText() setStroke];
+            [ring setLineWidth:LMStrokeFocus];
+            [ring stroke];
+        }
+        NSColor *fg = !enabled ? LMRawColor(p.disabledText) : (active ? LMColorAccentText() : LMColorInk());
+        NSColor *subFg = !enabled ? LMRawColor(p.disabledText) : (active ? LMColorAccentText() : LMColorMuted());
+        [fg set];
+        mediaSymbol(4, NSMakePoint(NSMinX(rowBox) + 18.0, NSMidY(rowBox)), NO, 0.86 * scale);
+        NSString *sub = [self alternateTitle] ?: (active ? @"On" : @"Off");
+        NSDictionary *subAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            LMFont(LMTypeCaptionSize, active), NSFontAttributeName, subFg, NSForegroundColorAttributeName, nil];
+        NSSize subSz = [sub sizeWithAttributes:subAttrs];
+        CGFloat subX = NSMaxX(rowBox) - LMSpace3 - ceil(subSz.width);
+        [sub drawAtPoint:NSMakePoint(subX, round(NSMidY(rowBox) - subSz.height * 0.5))
+          withAttributes:subAttrs];
+        CGFloat titleX = NSMinX(rowBox) + 34.0;
+        CGFloat titleW = MAX(40.0, subX - titleX - LMSpace2);
+        mediaText([self title] ?: @"Live Captions", NSMakeRect(titleX, NSMinY(rowBox), titleW, NSHeight(rowBox)),
+                  LMTypeActionSize, YES, fg);
         return;
     }
     CGFloat radius = [self controlRadius];
@@ -639,7 +693,7 @@ enum {
     LMSpring reveal[3];
     NSTimer *frame;
     NSRect card;
-    CGFloat lines[3], baseHeight;
+    CGFloat lines[4], baseHeight;
 }
 - (void)update:(NSDictionary *)message;
 - (id)initWithOwner:(NativeControls *)controller;
@@ -704,6 +758,8 @@ enum {
     [(NSButton *)rows[kMediaRowNowPlaying] setTitle:@"Now Playing"];
     [(NSButton *)rows[kMediaRowSettings] setTitle:@"Settings…"];
     [(NSButton *)rows[kMediaRowInputAutoLevel] setTitle:@"Auto-level"];
+    [(NSButton *)rows[kMediaRowCaptions] setTitle:@"Live Captions"];
+    [(NSButton *)rows[kMediaRowCaptions] setAlternateTitle:@"Off · Super+Shift+C"];
     [rows[kMediaRowOutputTest] setHidden:YES];
     [rows[kMediaRowInputTest] setHidden:YES];
     [rows[kMediaRowInputAutoLevel] setHidden:YES];
@@ -782,6 +838,10 @@ enum {
         lines[i] = y;
         y += gap;
     }
+    [rows[kMediaRowCaptions] setFrame:NSMakeRect(x,y,w,LMSizeRow)];
+    y += LMSizeRow+gap;
+    lines[3] = y;
+    y += gap;
     CGFloat footW = floor((w - LMSpace2) / 2.0);
     [rows[9] setFrame:NSMakeRect(x,y,footW,LMSizeRow)];
     [rows[7] setFrame:NSMakeRect(x+w-footW,y,footW,LMSizeRow)];
@@ -822,7 +882,7 @@ enum {
         NSRectFill(NSMakeRect(NSMaxX(box)-LMSpace1,NSMinY(box)+unit*first,3,unit*[self capacity]));
     }
     [LMColorBorder() set]; [body stroke];
-    for (int i=0; i<3; i++)
+    for (int i=0; i<4; i++)
         NSRectFill(NSMakeRect(NSMinX(card)+LMSpace4,lines[i],NSWidth(card)-2*LMSpace4,LMStrokeRule));
 }
 - (void)send:(NSString *)action section:(int)i device:(NSString *)device value:(NSNumber *)value {
@@ -932,6 +992,16 @@ enum {
         [level displayLevel:number(group,@"volume") muted:muted identity:enabled ? identity : nil];
         if (drag == level && ![level isEditingLevel]) drag = nil;
     }
+    NSDictionary *capInfo = [message objectForKey:@"captions"];
+    BOOL capOn = [capInfo isKindOfClass:[NSDictionary class]] && number(capInfo, @"enabled") != 0;
+    NSString *capSub = [capInfo isKindOfClass:[NSDictionary class]]
+        ? ([capInfo objectForKey:@"subtitle"] ?: (capOn ? @"On" : @"Off"))
+        : @"Off · Super+Shift+C";
+    NSButton *capBtn = (NSButton *)rows[kMediaRowCaptions];
+    [capBtn setState:capOn ? NSOnState : NSOffState];
+    [capBtn setAlternateTitle:capSub];
+    [capBtn setToolTip:[NSString stringWithFormat:@"Live Captions, %@", capSub]];
+    [capBtn setNeedsDisplay:YES];
     if (rebuild) {
         id target = [[self window] firstResponder];
         NSString *key = [target isKindOfClass:[MediaOption class]] ? ((MediaOption *)target)->device : nil;
@@ -945,6 +1015,11 @@ enum {
           sender==rows[kMediaRowInputAutoLevel]) && [sender isHidden])) return;
     int tag = [sender tag], i = tag/3;
     if (sender == rows[kMediaRowNowPlaying]) [owner close:@"playing"];
+    else if (sender == rows[kMediaRowCaptions]) {
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+            @"mediaControls", @"kind", @"toggleCaptions", @"action",
+            [NSNumber numberWithInt:serial], @"serial", nil]);
+    }
     else if (sender == rows[kMediaRowOutputTest]) {
         NSDictionary *sink = [self section:0];
         [self send:number(sink,@"testing") ? @"stopTest" : @"test" section:0
@@ -1050,7 +1125,7 @@ enum {
             int order[] = {
                 kMediaRowOutputMute, kMediaRowOutputLevel, kMediaRowOutputTest, kMediaRowOutputRoute,
                 kMediaRowInputMute, kMediaRowInputLevel, kMediaRowInputTest, kMediaRowInputAutoLevel, kMediaRowInputRoute,
-                kMediaRowWebcamRoute, kMediaRowNowPlaying, kMediaRowSettings
+                kMediaRowWebcamRoute, kMediaRowCaptions, kMediaRowNowPlaying, kMediaRowSettings
             };
             int count = picker<0 ? kMediaRowCount : (int)[options count];
             int index = -1;
@@ -1074,4 +1149,337 @@ enum {
     }
 }
 - (void)dealloc { [frame invalidate]; [sections release]; [super dealloc]; }
+@end
+
+// Floating On-Device Live Captions strip above the Dock (OVERLAY layer, radius 12).
+static NSBezierPath *captionsBox(NSRect r, CGFloat rad, NSColor *fill) {
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:rad yRadius:rad];
+    if (fill) { [fill setFill]; [p fill]; }
+    return p;
+}
+
+enum {
+    kCaptionBtnNone = -1,
+    kCaptionBtnSource = 0,
+    kCaptionBtnScale = 1,
+    kCaptionBtnCopy = 2,
+    kCaptionBtnEditor = 3,
+    kCaptionBtnClose = 4
+};
+
+@interface CaptionsBarView : NSView {
+    NSDictionary *state;
+    int serial;
+    int hoverBtn;
+    int pressedBtn;
+}
+- (void)update:(NSDictionary *)message;
+@end
+
+@implementation CaptionsBarView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    hoverBtn = pressedBtn = kCaptionBtnNone;
+    return self;
+}
+- (void)update:(NSDictionary *)message {
+    [state release];
+    state = [message retain];
+    serial = number(message, @"serial");
+    [self setNeedsDisplay:YES];
+}
+- (NSRect)stripFrame {
+    CGFloat bw = number(state, @"bodyWidth") ?: 640;
+    CGFloat bh = number(state, @"bodyHeight") ?: 98;
+    bw = MIN(bw, MAX(280.0, NSWidth([self bounds]) - 24.0));
+    return NSMakeRect(round((NSWidth([self bounds]) - bw) * 0.5), 8.0, bw, bh);
+}
+- (NSRect)rectForButton:(int)btn {
+    NSRect pf = [self stripFrame];
+    CGFloat btnY = NSMinY(pf) + 8.0, btnH = 26.0, gap = 6.0;
+    CGFloat closeW = 28.0, editorW = 58.0, copyW = 56.0, scaleW = 38.0;
+    BOOL isSystem = ![[state objectForKey:@"source"] isEqual:@"microphone"];
+    CGFloat sourceW = isSystem ? 104.0 : 62.0;
+    CGFloat closeX = NSMaxX(pf) - 10.0 - closeW;
+    CGFloat editorX = closeX - 10.0 - editorW;
+    CGFloat copyX = editorX - gap - copyW;
+    CGFloat scaleX = copyX - gap - scaleW;
+    CGFloat sourceX = scaleX - gap - sourceW;
+    switch (btn) {
+        case kCaptionBtnSource: return NSMakeRect(sourceX, btnY, sourceW, btnH);
+        case kCaptionBtnScale:  return NSMakeRect(scaleX, btnY, scaleW, btnH);
+        case kCaptionBtnCopy:   return NSMakeRect(copyX, btnY, copyW, btnH);
+        case kCaptionBtnEditor: return NSMakeRect(editorX, btnY, editorW, btnH);
+        case kCaptionBtnClose:  return NSMakeRect(closeX, btnY, closeW, btnH);
+        default: return NSZeroRect;
+    }
+}
+- (BOOL)buttonEnabled:(int)btn {
+    if (btn == kCaptionBtnCopy || btn == kCaptionBtnEditor)
+        return number(state, @"hasTranscript") != 0;
+    return btn >= kCaptionBtnSource && btn <= kCaptionBtnClose;
+}
+- (int)hitButton:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    for (int b = kCaptionBtnSource; b <= kCaptionBtnClose; b++) {
+        if ([self buttonEnabled:b] && NSPointInRect(p, [self rectForButton:b]))
+            return b;
+    }
+    return kCaptionBtnNone;
+}
+- (void)respond:(NSString *)action {
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+        @"captionsBar", @"kind",
+        [NSNumber numberWithInt:serial], @"serial",
+        action, @"action", nil]);
+}
+- (void)mouseMoved:(NSEvent *)event {
+    int nxt = [self hitButton:event];
+    if (nxt != hoverBtn) { hoverBtn = nxt; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hoverBtn != kCaptionBtnNone) { hoverBtn = kCaptionBtnNone; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseDown:(NSEvent *)event {
+    pressedBtn = [self hitButton:event];
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)event {
+    int target = [self hitButton:event];
+    int was = pressedBtn;
+    pressedBtn = kCaptionBtnNone;
+    [self setNeedsDisplay:YES];
+    if (target != kCaptionBtnNone && target == was) {
+        static NSString *const actions[] = { @"source", @"fontScale", @"copy", @"editor", @"close" };
+        [self respond:actions[target]];
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    if ([chars length] && [chars characterAtIndex:0] == 27)
+        [self respond:@"close"];
+}
+- (NSString *)accessibilityLabel {
+    return [state objectForKey:@"accessibleLabel"] ?: @"Live Captions";
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty, NSCompositeClear);
+    if (!state) return;
+    NSRect pf = [self stripFrame];
+    CGFloat radius = number(state, @"radius") ?: 12.0;
+    BOOL dark = number(state, @"dark") != 0;
+    BOOL reduced = number(state, @"reducedMotion") != 0;
+    NSString *mode = [state objectForKey:@"state"] ?: @"listening";
+    BOOL isWarn = [mode isEqual:@"muted"] || [mode isEqual:@"unavailable"];
+    BOOL isMic = [[state objectForKey:@"source"] isEqual:@"microphone"];
+
+    if (!reduced) {
+        for (int i = 6; i > 0; i--) {
+            NSRect sh = NSMakeRect(NSMinX(pf) - i * 0.85, NSMinY(pf) + i * 1.15,
+                                   NSWidth(pf) + i * 1.7, NSHeight(pf) + i * 0.9);
+            captionsBox(sh, radius + i * 0.65,
+                        [LMRawColor(0x08142a) colorWithAlphaComponent:(dark ? 0.046 : 0.026) * (7 - i) / 6.0]);
+        }
+    }
+
+    NSColor *surface = rgba([state objectForKey:@"surface"]);
+    NSColor *border = rgba([state objectForKey:@"border"]);
+    NSColor *ink = rgba([state objectForKey:@"ink"]);
+    NSColor *muted = rgba([state objectForKey:@"muted"]);
+    NSColor *accent = rgba([state objectForKey:@"accent"]);
+    NSColor *accentText = [state objectForKey:@"accentText"] ? rgba([state objectForKey:@"accentText"]) : accent;
+    NSColor *success = [state objectForKey:@"success"] ? rgba([state objectForKey:@"success"]) : LMRawColor(dark ? 0x73dead : 0x126944);
+    NSColor *warning = [state objectForKey:@"warning"] ? rgba([state objectForKey:@"warning"]) : LMRawColor(dark ? 0xffcb80 : 0x854600);
+    NSColor *stateCol = isWarn ? warning : (isMic ? success : accent);
+
+    NSBezierPath *body = captionsBox(NSInsetRect(pf, 0.5, 0.5), radius, surface);
+    [border setStroke];
+    [body setLineWidth:1.0];
+    [body stroke];
+
+    // 5-bar live level well
+    NSRect well = NSMakeRect(NSMinX(pf) + 12.0, NSMinY(pf) + 9.0, 34.0, 24.0);
+    captionsBox(well, 7.0, [stateCol colorWithAlphaComponent:dark ? 0.16 : 0.12]);
+    NSArray *levels = [state objectForKey:@"levels"];
+    CGFloat barW = 2.8, barGap = 2.7;
+    int barCount = 5;
+    CGFloat bx0 = NSMinX(well) + (NSWidth(well) - (barCount * barW + (barCount - 1) * barGap)) * 0.5;
+    for (int i = 0; i < barCount; i++) {
+        double amp = (levels && i < (int)[levels count]) ? [[levels objectAtIndex:i] doubleValue] : 0.16;
+        amp = MAX(0.16, MIN(1.0, amp));
+        CGFloat bh = MAX(3.5, amp * 15.0);
+        CGFloat by = NSMinY(well) + (NSHeight(well) - bh) * 0.5;
+        captionsBox(NSMakeRect(bx0 + i * (barW + barGap), by, barW, bh), barW * 0.5,
+                    [stateCol colorWithAlphaComponent:[mode isEqual:@"listening"] ? 0.94 : 0.58]);
+    }
+
+    NSString *family = [state objectForKey:@"font"] ?: @"Inter";
+    NSFont *titleFont = [NSFont fontWithName:family size:12.5] ?: LMFont(12.5, YES);
+    titleFont = [[NSFontManager sharedFontManager] convertFont:titleFont toHaveTrait:NSBoldFontMask];
+    NSFont *btnFont = [NSFont fontWithName:family size:11.5] ?: LMFont(11.5, YES);
+    btnFont = [[NSFontManager sharedFontManager] convertFont:btnFont toHaveTrait:NSBoldFontMask];
+    NSFont *closeFont = [NSFont fontWithName:family size:14.0] ?: LMFont(14.0, YES);
+    closeFont = [[NSFontManager sharedFontManager] convertFont:closeFont toHaveTrait:NSBoldFontMask];
+
+    CGFloat capPt = [[state objectForKey:@"captionFontSize"] doubleValue];
+    if (capPt < 10.0) capPt = 14.0;
+    NSFont *capFont = [NSFont fontWithName:family size:capPt] ?: LMFont(capPt, NO);
+
+    NSRect srcRect = [self rectForButton:kCaptionBtnSource];
+    CGFloat headerMidY = NSMinY(pf) + 21.0;
+    CGFloat titleMaxW = MAX(60.0, NSMinX(srcRect) - (NSMaxX(well) + 14.0));
+    NSDictionary *tAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        titleFont, NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+    NSString *fitTitle = LMFit([state objectForKey:@"title"] ?: @"Live Captions", titleMaxW, tAttrs);
+    NSSize tSz = [fitTitle sizeWithAttributes:tAttrs];
+    [fitTitle drawAtPoint:NSMakePoint(NSMaxX(well) + 10.0, round(headerMidY - tSz.height * 0.5))
+           withAttributes:tAttrs];
+
+    // Action buttons: Source, Aa, Copy, Editor, Close
+    NSString *labels[5] = {
+        [state objectForKey:@"sourceLabel"] ?: @"System Audio",
+        @"Aa",
+        [state objectForKey:@"copyLabel"] ?: @"Copy",
+        @"Editor",
+        @"\u00d7"
+    };
+    BOOL isLarge = [[state objectForKey:@"fontScale"] isEqual:@"large"];
+    BOOL copiedActive = number(state, @"copiedActive") != 0;
+    for (int b = kCaptionBtnSource; b <= kCaptionBtnClose; b++) {
+        NSRect br = [self rectForButton:b];
+        BOOL en = [self buttonEnabled:b];
+        BOOL toggled = (b == kCaptionBtnSource && isMic) ||
+                       (b == kCaptionBtnScale && isLarge) ||
+                       (b == kCaptionBtnCopy && copiedActive);
+        BOOL hov = en && (hoverBtn == b);
+        BOOL prs = en && (pressedBtn == b);
+        CGFloat brRad = (b == kCaptionBtnClose) ? NSHeight(br) * 0.5 : 8.0;
+        NSColor *bFill = nil;
+        NSColor *bStroke = nil;
+        if (b == kCaptionBtnClose && (hov || prs)) {
+            bFill = [LMRawColor(0xd12e47) colorWithAlphaComponent:prs ? 0.20 : 0.13];
+            bStroke = [LMRawColor(0xd12e47) colorWithAlphaComponent:0.45];
+        } else if (toggled) {
+            bFill = [accent colorWithAlphaComponent:prs ? 0.24 : (dark ? 0.19 : 0.13)];
+            bStroke = [accentText colorWithAlphaComponent:0.65];
+        } else {
+            CGFloat wash = !en ? 0.03 : (prs ? 0.16 : (hov ? 0.10 : (dark ? 0.07 : 0.045)));
+            bFill = [ink colorWithAlphaComponent:wash];
+            bStroke = [border colorWithAlphaComponent:en ? 0.72 : 0.35];
+        }
+        NSBezierPath *bp = captionsBox(br, brRad, bFill);
+        [bStroke setStroke];
+        [bp setLineWidth:1.0];
+        [bp stroke];
+
+        NSColor *fg = !en ? [muted colorWithAlphaComponent:0.46] : (toggled ? accentText : ink);
+        NSDictionary *bAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            (b == kCaptionBtnClose ? closeFont : btnFont), NSFontAttributeName,
+            fg, NSForegroundColorAttributeName, nil];
+        NSSize bSz = [labels[b] sizeWithAttributes:bAttrs];
+        [labels[b] drawAtPoint:NSMakePoint(round(NSMidX(br) - bSz.width * 0.5),
+                                           round(NSMidY(br) - bSz.height * 0.5))
+                withAttributes:bAttrs];
+    }
+
+    // Hairline rule
+    CGFloat divY = NSMinY(pf) + 40.5;
+    [[ink colorWithAlphaComponent:0.10] setFill];
+    NSRectFill(NSMakeRect(NSMinX(pf) + 12.0, divY, NSWidth(pf) - 24.0, 1.0));
+
+    // Up to 2 crisp wrapped lines of live captions
+    NSArray *lines = [state objectForKey:@"lines"];
+    CGFloat lineH = isLarge ? 25.0 : 21.0;
+    CGFloat textX = NSMinX(pf) + 14.0;
+    CGFloat textW = NSWidth(pf) - 28.0;
+    CGFloat firstMidY = divY + 15.0 + (isLarge ? 2.0 : 1.0);
+    if ([lines isKindOfClass:[NSArray class]] && [lines count] > 0) {
+        NSDictionary *cAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            capFont, NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
+        int limit = MIN(2, (int)[lines count]);
+        for (int i = 0; i < limit; i++) {
+            NSString *ln = [lines objectAtIndex:i];
+            if (![ln isKindOfClass:[NSString class]]) continue;
+            NSString *fitLn = LMFit(ln, textW, cAttrs);
+            NSSize lSz = LMMeasureTabularString(fitLn, cAttrs);
+            LMDrawTabularString(fitLn, NSMakePoint(textX, round(firstMidY + i * lineH - lSz.height * 0.5)), cAttrs);
+        }
+    } else {
+        NSString *ph = [state objectForKey:@"placeholder"] ?: @"Listening to system audio…";
+        NSColor *phCol = isWarn ? warning : muted;
+        NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            capFont, NSFontAttributeName, phCol, NSForegroundColorAttributeName, nil];
+        NSString *fitPh = LMFit(ph, textW, pAttrs);
+        NSSize pSz = [fitPh sizeWithAttributes:pAttrs];
+        [fitPh drawAtPoint:NSMakePoint(textX, round(firstMidY + lineH * 0.42 - pSz.height * 0.5))
+            withAttributes:pAttrs];
+    }
+}
+- (void)dealloc {
+    [state release];
+    [super dealloc];
+}
+@end
+
+@interface CaptionsBarController : NSObject {
+    LayerWindow *window;
+    int serial;
+    int bottomMargin;
+    NSSize configuredSize;
+}
+- (void)receive:(NSDictionary *)message;
+- (void)hide;
+- (void)syncOutputs:(NSDictionary *)walls;
+@end
+
+@implementation CaptionsBarController
+- (void)hide {
+    if (!window) return;
+    [window setKeyboardActive:NO];
+    [window close];
+    [window autorelease];
+    window = nil;
+}
+- (void)syncOutputs:(NSDictionary *)walls {
+    if (window && ![walls objectForKey:[window output]]) [self hide];
+}
+- (void)receive:(NSDictionary *)message {
+    if (!number(message, @"present")) {
+        [self hide];
+        return;
+    }
+    int nextSerial = number(message, @"serial");
+    NSString *output = [message objectForKey:@"output"];
+    NSArray *live = [GSCurrentServer() desktopOutputs];
+    if (![live count]) return;
+    if (!output || ![live containsObject:output]) output = [live firstObject];
+    NSSize size = NSMakeSize(MAX(320, number(message, @"width") ?: 664),
+                             MAX(90, number(message, @"height") ?: 118));
+    int margin = MAX(24, number(message, @"bottomMargin") ?: 92);
+    if (window && [output isEqual:[window output]] &&
+        NSEqualSizes(configuredSize, size) && bottomMargin == margin) {
+        serial = nextSerial;
+        [(CaptionsBarView *)[window contentView] update:message];
+        return;
+    }
+    [self hide];
+    serial = nextSerial;
+    configuredSize = size;
+    bottomMargin = margin;
+    CaptionsBarView *view = [[CaptionsBarView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+    [view update:message];
+    window = [[LayerWindow alloc] initOn:output view:view role:@"lumenstep-captions"
+        layer:Overlay anchors:BottomEdge zone:-1 bottom:margin];
+    if (window) {
+        [window setAcceptsMouseMovedEvents:YES];
+        [window setTop:-1 left:0 keyboardOnDemand:NO];
+    }
+    [view release];
+}
+- (void)dealloc {
+    [self hide];
+    [super dealloc];
+}
 @end

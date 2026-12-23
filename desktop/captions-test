@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Verification for System-Wide On-Device Live Captions (desktop/captions.py + GTK/AppKit shells):
+#   1. Runs desktop/test_captions.py and related shell/controls/privacy regression suites
+#   2. Verifies clean native compilation of LumenShell.app (with nice -n 15 and 2-CPU cap)
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out_dir=$PWD/build/captions
+rm -rf "$out_dir" && mkdir -p "$out_dir"
+
+py_bin=python3
+if ! "$py_bin" -c "import gi, cairo" >/dev/null 2>&1 && [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -c "import gi, cairo" >/dev/null 2>&1; then
+    py_bin=/usr/bin/python3
+fi
+
+echo "=== Suite 1: Live Captions & Shell Controls Unit Tests ==="
+if "$py_bin" -c "import gi, cairo" >/dev/null 2>&1; then
+    nice -n 15 env PYTHONPATH=desktop NO_AT_BRIDGE=1 \
+        "$py_bin" -B -m unittest \
+        desktop/test_captions.py \
+        desktop/test_native_layers.py \
+        desktop/test_native_controls.py \
+        desktop/test_status_controls.py \
+        desktop/test_privacy_pill.py \
+        desktop/test_media.py \
+        desktop/test_input_devices.py
+else
+    nice -n 15 podman run --rm --init --network=none --cpus=2 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=1 \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+        "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+            cd /desktop
+            nice -n 15 python3 -B -m unittest \
+                test_captions.py \
+                test_native_layers.py \
+                test_native_controls.py \
+                test_status_controls.py \
+                test_privacy_pill.py \
+                test_media.py \
+                test_input_devices.py
+        '
+fi
+
+echo "=== Suite 2: Native LumenShell.app Compilation Check ==="
+if [[ -f /.containerenv || -f /.dockerenv ]]; then
+    nice -n 15 bash desktop/build-shell "$out_dir/LumenShell.app"
+else
+    nice -n 15 podman run --rm --init --network=none --cpus=2 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -v "$PWD:/source:ro" -v "$out_dir:/out" \
+        "$image" bash -ec '
+            mkdir -m700 "$XDG_RUNTIME_DIR"
+            cd /tmp
+            cp -r /source/desktop /source/kit .
+            nice -n 15 bash desktop/build-shell /out/LumenShell.app
+        '
+fi
+
+test -x "$out_dir/LumenShell.app/LumenShell"
+echo "=== Live Captions checks passed ==="

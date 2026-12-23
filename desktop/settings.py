@@ -274,6 +274,7 @@ class Settings:
             on_test_output=self.test_output,
             on_settings=lambda: self.show(1),
             on_playing=lambda: self.desktop.media_keys.playing.show(),
+            on_captions=self.toggle_captions,
         )
         self.popover = self.media_popover.popover
         self._panel_keyboard = None
@@ -523,7 +524,16 @@ class Settings:
         self.pool.submit(run)
         return False
 
+    def toggle_captions(self):
+        captions = getattr(self.desktop, 'captions', None)
+        if getattr(captions, '_is_captions_controller', False) is True:
+            captions.toggle()
+            self.publish_media()
+
     def publish_media(self):
+        captions = getattr(self.desktop, 'captions', None)
+        if getattr(captions, '_is_captions_controller', False) is True:
+            self.data = dict(self.data, captions=captions.media_control_state())
         self.media_popover.update(self.data)
         layers = getattr(self.desktop, 'layers', None)
         if layers:
@@ -1003,6 +1013,13 @@ class Settings:
             if kind in data:
                 data[kind]['error'] = error
         self.data = data
+        captions = getattr(self.desktop, 'captions', None)
+        if getattr(captions, '_is_captions_controller', False) is True:
+            captions.notify_default_routes(
+                sink_id=str(sink_device.get('id') or ''),
+                source_id=str(device.get('id') or ''),
+                source_muted=bool(device.get('mute', False)),
+            )
         if not wifi.can_scan(data):
             self.networks = []
         menu = self.network_applet.menu if self.network_applet else None
@@ -1353,6 +1370,9 @@ class Settings:
         dictation = getattr(self.desktop, "dictation", None)
         if dictation is not None:
             dictation.sync_appearance()
+        captions = getattr(self.desktop, "captions", None)
+        if captions is not None:
+            captions.sync_appearance()
         bt = getattr(self, 'bluetooth_controls', None)
         if bt is not None:
             bt.sync_appearance()

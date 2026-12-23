@@ -1302,6 +1302,7 @@ class MediaPopover:
         on_cancel_auto_level=None,
         on_test_output=None,
         on_playing=None,
+        on_captions=None,
     ):
         self.anchor = anchor
         self.on_volume = on_volume
@@ -1310,6 +1311,8 @@ class MediaPopover:
         self.on_settings = on_settings
         self.on_auto_level = on_auto_level
         self.on_cancel_auto_level = on_cancel_auto_level
+        self.on_captions = on_captions
+        self.captions_enabled = False
         self.auto_leveling = False
         self.updating = False
         self.dragging = {}
@@ -1396,6 +1399,26 @@ class MediaPopover:
         )
         self.pickers['webcam'] = self.webcam_picker
         root.pack_start(self.webcam_picker.box, False, False, 0)
+
+        root.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
+
+        # Live Captions toggle row (Super+Shift+C)
+        self.captions_button = Gtk.ToggleButton()
+        self.captions_button.get_style_context().add_class('media-settings-btn')
+        self.captions_button.get_style_context().add_class('media-captions-btn')
+        cap_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        cap_icon = _symbolic_icon('media-view-subtitles')
+        self.captions_title_label = Gtk.Label(label='Live Captions', xalign=0)
+        self.captions_status_label = Gtk.Label(label='Off · Super+Shift+C', xalign=1)
+        self.captions_status_label.get_style_context().add_class('media-section-title')
+        cap_box.pack_start(cap_icon, False, False, 0)
+        cap_box.pack_start(self.captions_title_label, True, True, 0)
+        cap_box.pack_end(self.captions_status_label, False, False, 0)
+        self.captions_button.add(cap_box)
+        self.captions_button.set_tooltip_text('Toggle On-Device Live Captions (Super+Shift+C)')
+        self.captions_button.get_accessible().set_name('Live Captions, Off')
+        self.captions_button.connect('toggled', self._on_captions_toggled)
+        root.pack_start(self.captions_button, False, False, 0)
 
         root.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
 
@@ -1491,6 +1514,13 @@ class MediaPopover:
     def _settings(self, *_):
         self.popdown()
         self.on_settings()
+
+    def _on_captions_toggled(self, btn):
+        if self.updating:
+            return
+        self.captions_enabled = bool(btn.get_active())
+        if callable(self.on_captions):
+            self.on_captions()
 
     def _accordion(self, opened: _DevicePicker):
         for picker in self.pickers.values():
@@ -1697,5 +1727,12 @@ class MediaPopover:
                 self.signal.set_value(0)
                 self.last_peak = self.hold = self.peak = 0
             self.webcam_picker.update(cam_group, fallback_icon='camera-disabled')
+            cap_info = data.get('captions') if isinstance(data.get('captions'), dict) else {}
+            cap_on = bool(cap_info.get('enabled', False))
+            cap_sub = str(cap_info.get('subtitle') or ('On · System Audio' if cap_on else 'Off · Super+Shift+C'))
+            self.captions_enabled = cap_on
+            self.captions_button.set_active(cap_on)
+            self.captions_status_label.set_text(cap_sub)
+            self.captions_button.get_accessible().set_name(f'Live Captions, {cap_sub}')
         finally:
             self.updating = False

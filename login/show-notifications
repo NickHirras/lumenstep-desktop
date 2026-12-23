@@ -16,6 +16,13 @@ case ${1:-} in
     quick-insert) name=show-quick-insert ;;
     actions) name=show-actions ;;
     dictation) name=toggle-dictation ;;
+    captions)
+        if [ -n "${LUMEN_RUN:-}" ] && [ -d "$LUMEN_RUN" ]; then
+            touch "$LUMEN_RUN/toggle-captions"
+            [ -d "${out:-/out}" ] || exit 0
+        fi
+        name=toggle-captions
+        ;;
     focus-panel) name=focus-panel ;;
     *) exit 2 ;;
 esac

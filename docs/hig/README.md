@@ -293,7 +293,7 @@ Tap Super on release without a chord to toggle **All Apps** on the active output
 
 The shell hosts [StatusNotifierItem](https://specifications.freedesktop.org/status-notifier-item/latest/status-notifier-item.html) and AppIndicator via the session watcher in [tray.py](../../desktop/tray.py). Hide Passive, put Active in overflow, promote NeedsAttention to the panel with a static badge until cleared. System indicators keep fixed locations. Deduplicate by bus owner and object path, remove vanished owners and display a named fallback if artwork fails. Primary invokes Activate unless ItemIsMenu requests its menu. Secondary opens exported DBusMenu or ContextMenu. Middle invokes SecondaryActivate. Forward supported scroll. Give each item a keyboard name, Return and Shift+F10. Never require a tray to reopen an app. Legacy XEmbed needs an external bridge.
 
-[Media Controls](media-controls.md) covers the speaker, gain sliders, inline device choices and opt-in microphone test.
+[Media Controls](media-controls.md) covers the speaker, gain sliders, inline device choices, opt-in microphone test and offline [Live Captions](media-controls.md#live-captions) (`Super+Shift+C`).
 
 #### Desktop notifications
 
@@ -906,6 +906,7 @@ Use fictional data on private displays. Apply the [quality tiers](native-apps.md
 | Check light, dark, black/white custom seeds, reduced motion, high contrast, RTL and Orca | Contrast floors hold. No moving transitions in reduced motion. Every action is named, reachable, visibly focused and cancellable where applicable |
 | Shake the pointer back and forth (≥ 3 reversals in 450 ms), then repeat during a button drag, interactive window move, pointer lock and under Reduce Motion | Cursor magnifies smoothly to 2.5×–3.0× via `spatialFast` with exact proportional hotspot alignment and returns smoothly to 1.0× within ~600 ms after stopping. All suppressed states stay at 1.0× and never open an assistant or popup |
 | Trigger **On-Device Voice Dictation** while disabled, enable it in **System Settings → Input Devices → Dictation**, capture speech containing fillers, a self-correction and bullet cues, then test **Escape**, muted mic, focus loss, screen lock and Reduce Motion across GTK and AppKit shells | Disabled state opens no mic stream. Active capture lights the green **Hardware Privacy Pill**, shows the floating 7-bar waveform pill with tabular timer, delivers cleaned prose over stdin, stops the mic and unlinks the `0600` WAV immediately on every exit path, shows **Microphone muted** when muted, and renders stationary `0 ms` bars under Reduce Motion |
+| Toggle **[Live Captions](media-controls.md#live-captions)** via **Super+Shift+C** and Media Controls across GTK and AppKit shells, switch default output mid-session, switch to **Mic**, test **Aa**, **Copy**, **Editor**, screen lock and Reduce Motion | **System Audio** rebinds to the new output monitor without lighting the privacy pill; **Mic** lights **Live Captions · Microphone** with a 5-second linger on stop; rolling transcript caps at 200 in-memory lines, writing `0600` drafts only on **Editor**; lock stops capture and wipes `$XDG_RUNTIME_DIR/lumen-captions/` immediately |
 
 ### App walkthroughs
 

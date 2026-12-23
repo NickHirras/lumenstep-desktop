@@ -37,6 +37,7 @@ from activities import ActivitiesController
 import printers
 from continuity import ContinuityService
 from dictation import DictationController
+from captions import CaptionsController
 from lumen_mcp import MCPController
 from assistant_broker import AssistantBroker
 from widgets import WidgetBroker
@@ -530,6 +531,13 @@ class Desktop:
             personal=PERSONAL,
             on_change=lambda: self.settings.publish() if self.settings.channel else None,
         )
+        self.captions = CaptionsController(
+            self,
+            surface,
+            out_dir=OUT,
+            personal=PERSONAL,
+            on_change=lambda: self.settings.publish() if self.settings.channel else None,
+        )
         self.continuity = ContinuityService(
             desktop=self,
             personal=PERSONAL,
@@ -671,6 +679,8 @@ class Desktop:
                 self.privacy.hide()
             if getattr(self, 'dictation', None):
                 self.dictation.on_monitor_removed(monitor)
+            if getattr(self, 'captions', None):
+                self.captions.on_monitor_removed(monitor)
             if self.settings.bluetooth_controls.window and Layer.get_monitor(self.settings.bluetooth_controls.window) == monitor:
                 self.settings.bluetooth_controls.hide()
             if self.settings.network_controls.window and Layer.get_monitor(self.settings.network_controls.window) == monitor:
@@ -697,6 +707,8 @@ class Desktop:
             self.privacy.sync_appearance()
         if getattr(self, 'dictation', None):
             self.dictation.sync_appearance()
+        if getattr(self, 'captions', None):
+            self.captions.sync_appearance()
         if getattr(self, 'activities', None):
             self.activities.sync_appearance()
         if hasattr(self, 'launcher'):
@@ -786,6 +798,8 @@ class Desktop:
             self.privacy.shutdown()
         if getattr(self, 'dictation', None):
             self.dictation.shutdown()
+        if getattr(self, 'captions', None):
+            self.captions.shutdown()
         if getattr(self, 'assistant', None):
             self.assistant.shutdown()
         if getattr(self, 'widgets', None):
@@ -968,6 +982,8 @@ class Desktop:
         self.clipboard.sync_appearance()
         if getattr(self, 'dictation', None):
             self.dictation.check_health()
+        if getattr(self, 'captions', None):
+            self.captions.check_health()
         if getattr(self, 'assistant', None):
             locked_now = self.assistant.lock_path.exists()
             prev_locked = getattr(self, '_was_locked', False)
@@ -1091,6 +1107,8 @@ def main():
     try:
         Gtk.main()
     finally:
+        if getattr(desktop, 'captions', None):
+            desktop.captions.shutdown()
         if desktop.layers:
             desktop.layers.stop()
     if TEST:

@@ -101,6 +101,30 @@ def media_sections(data):
     return result
 
 
+def captions_state(desktop):
+    captions = getattr(desktop, 'captions', None)
+    if getattr(captions, '_is_captions_controller', False) is True:
+        return captions.media_control_state()
+    data = getattr(getattr(desktop, 'settings', None), 'data', None)
+    if isinstance(data, dict) and isinstance(data.get('captions'), dict):
+        raw = data['captions']
+        enabled = bool(raw.get('enabled'))
+        src = raw.get('source') if raw.get('source') in ('system', 'microphone') else 'system'
+        src_label = 'Mic' if src == 'microphone' else 'System Audio'
+        return {
+            'enabled': enabled,
+            'source': src,
+            'sourceLabel': src_label,
+            'subtitle': str(raw.get('subtitle') or (f'On · {src_label}' if enabled else 'Off · Super+Shift+C')),
+        }
+    return {
+        'enabled': False,
+        'source': 'system',
+        'sourceLabel': 'System Audio',
+        'subtitle': 'Off · Super+Shift+C',
+    }
+
+
 class NativePick:
     """One selection. Return only a known window or a bounded logical region."""
     def __init__(self, controls, mode, windows, outputs, done, *, allow_scroll=False, scroll=False):
@@ -216,10 +240,12 @@ class NativeControls:
             self._stop_media_tests()
             return
         sections = media_sections(self.desktop.settings.data)
-        if sections != self.sections:
-            self.sections = sections
+        captions = captions_state(self.desktop)
+        state = (sections, captions)
+        if state != self.sections:
+            self.sections = state
             self.layers.send('mediaControls', output=self.output, x=self.anchor,
-                             serial=self.serial, sections=sections)
+                             serial=self.serial, sections=sections, captions=captions)
 
     def dispatch(self, message):
         if message['kind'] == 'powerControls':
@@ -289,6 +315,16 @@ class NativeControls:
             return
         settings = self.desktop.settings
         action = message['action']
+        if action == 'toggleCaptions':
+            toggle_fn = getattr(settings, 'toggle_captions', None)
+            if callable(toggle_fn):
+                toggle_fn()
+            else:
+                captions = getattr(self.desktop, 'captions', None)
+                if getattr(captions, '_is_captions_controller', False) is True:
+                    captions.toggle()
+            self.tick()
+            return
         if action in ('dismiss', 'settings', 'playing'):
             self.output = None
             self._stop_media_tests()
