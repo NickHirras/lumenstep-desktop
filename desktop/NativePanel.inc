@@ -206,14 +206,20 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 }
 
 @interface PanelHint : NSView {
-    NSString *title;
+    NSAttributedString *label;
 }
 @end
 @implementation PanelHint
 - (id)initWithText:(NSString *)text maxWidth:(CGFloat)width {
-    CGFloat w = ceil([text sizeWithAttributes:shellFont(13,NO,[NSColor whiteColor])].width)+22;
-    self = [super initWithFrame:NSMakeRect(0,0,MIN(w,MIN(width,450)),30)];
-    title = [text copy];
+    NSAttributedString *content = [[[NSAttributedString alloc] initWithString:text
+        attributes:shellFont(13,NO,[NSColor whiteColor])] autorelease];
+    CGFloat available = MAX(1, MIN(width,450) - 2*LMSpace3);
+    CGFloat wrapWidth = MIN(available, ceil([content size].width) + 2);
+    NSRect layout = [content boundingRectWithSize:NSMakeSize(wrapWidth,CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin];
+    self = [super initWithFrame:NSMakeRect(0,0,wrapWidth + 2*LMSpace3,
+        MAX(30, ceil(NSHeight(layout)) + 2*LMSpace2))];
+    label = [content retain];
     return self;
 }
 - (void)drawRect:(NSRect)dirty {
@@ -224,9 +230,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [[[NSColor whiteColor] colorWithAlphaComponent:.20] setStroke];
     [pill setLineWidth:1.0];
     [pill stroke];
-    shellText(title, NSInsetRect([self bounds],10,0), shellFont(13,NO,[NSColor whiteColor]));
+    [label drawInRect:NSInsetRect([self bounds],LMSpace3,LMSpace2)];
 }
-- (void)dealloc { [title release]; [super dealloc]; }
+- (void)dealloc { [label release]; [super dealloc]; }
 @end
 
 // The layer handles pointer dispatch itself. Expose the same targets and

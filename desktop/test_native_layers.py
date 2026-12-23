@@ -449,6 +449,40 @@ class LayerTest(unittest.TestCase):
             offset = i - (len(layers.launcher.keys()) - 1) / 2
             point(f'{round((640 + offset * pitch)*1600/1280)} 944')
 
+        # Keep the hover target fixed regardless of clock, tray or hardware.
+        sound_hint = 'Output: 40% (USB Headset)\nInput: 100% (Camera microphone)\nWebcam: Integrated Camera'
+        send = layers.send
+
+        def fixed_panel(kind, data=b'', **fields):
+            if kind == 'panel':
+                fields.update(clock='12:00', shortClock='12:00', indicators=[
+                    dict(key='sound', width=80, title='Sound', hint=hint)])
+            send(kind, data, **fields)
+
+        with patch.object(layers, 'send', fixed_panel):
+            for name, hint, lines in (
+                ('sound', sound_hint, 3),
+                ('short', 'Sound muted', 1),
+                ('wrapped', 'Output: 40% (External monitor with integrated stereo speakers and microphone)', 2),
+            ):
+                fixed_panel('panel', **layers.panel.signature)
+                pump(.2)
+                point('1450 25')
+                point('1460 25')
+                pump(.7)
+                bar = capture('HEADLESS-2').crop((800, 0, 1280, 156))
+                bar.save(shell.OUT/f'panel-hint-{name}.png')
+                # Ignore isolated wallpaper stars. Each complete line must
+                # occupy a separate band of bright pixels with room to spare.
+                rows = [y for y in range(42, bar.height)
+                        if sum(min(bar.getpixel((x, y))) > 160 for x in range(bar.width)) > 6]
+                self.assertTrue(rows, name)
+                self.assertGreaterEqual(rows[0], 48, name)
+                self.assertEqual(1 + sum(b > a+1 for a, b in zip(rows, rows[1:])), lines, name)
+                point('800 500')
+        layers.panel.signature = None
+        layers.panel.refresh()
+
         before_order = desktop.dock_names.copy()
         subprocess.run(['wtype', '-k', 'Shift_L'], check=True)
         tile(0)
