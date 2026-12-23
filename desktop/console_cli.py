@@ -204,6 +204,12 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if custom is not None:
         return custom
     cmd, *args = words
+    match words:
+        case (['run', _] | ['scene', 'apply', _] | ['workflow', 'remove', _]
+              | ['workflow', 'delete', _, _] | ['workflow', 'move', _, _, _]):
+            return ('--dry-run',)
+        case ['trigger', topic, _] if topic in automation.TOPICS:
+            return ('--dry-run',)
     if cmd == 'board' and (not args or args == ['show']):
         import console_board
         return (*(() if args else CHOICES[cmd]), *console_board.names())
@@ -336,8 +342,6 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
         return [w['name'] for w in fetch(['workspace'])['workspaces']]
     if cmd == 'windows' and len(args) == 2 and args[0] == 'tile':
         return ('left', 'right', 'top', 'bottom', 'maximize', 'restore')
-    if cmd == 'scene' and len(args) == 2 and args[0] == 'apply':
-        return ('--dry-run',)
     return ()
 
 

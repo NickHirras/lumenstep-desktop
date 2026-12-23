@@ -257,7 +257,7 @@ class Console:
         self.panel = self.picker = self.project_root = self.browser = None
         self.remotes = None
         self.dashboard = self.search = self.diagnosis = None
-        self.ghost = ''
+        self.hide_suggestions = self.check_sharing = False
         self.options = []
         self.actions = []
         self.record = ''
@@ -281,7 +281,7 @@ class Console:
 
     @property
     def history(self):
-        return self.sessions.recent
+        return [] if self.hide_suggestions else self.sessions.recent
 
     @property
     def message(self):
@@ -300,6 +300,7 @@ class Console:
             self.context = 'Local tools · /doctor'
             self.session = 'Offline'
             state = {}
+        self.completion_privacy(state)
         if not self.rows and not self.dashboard:
             self.home_summary = []
             if state.get('sharing') is False:
@@ -311,6 +312,31 @@ class Console:
             effect.enabled = enabled
             if not enabled:
                 effect.start = None
+
+    def completion_privacy(self, state):
+        # Standalone local tools work offline. Once attached to a desktop,
+        # losing its privacy signal must never unhide personal suggestions.
+        self.check_sharing |= 'sharing' in state
+        self.check_at = time.monotonic() + 1
+        hidden = (self.check_sharing and state.get('sharing') is not False
+                  or state.get('locked') or state.get('redacted'))
+        if bool(hidden) != self.hide_suggestions:
+            self.cache.clear()
+            self.options = []
+            self.ghost = self.history_ghost = ''
+            self.selected = 0
+            self.navigated = False
+            if self.recall:
+                self.restore_draft()
+        self.hide_suggestions = bool(hidden)
+
+    def refresh_completion_privacy(self):
+        if self.check_sharing and time.monotonic() >= self.check_at:
+            try:
+                state = execute(['status'])
+            except ERRORS:
+                state = {}
+            self.completion_privacy(state)
 
     def open_chat(self, target):
         self.chat = Chat(target, self.prefs['preferred'])
@@ -366,7 +392,7 @@ class Console:
             self.edits = console_edit.PromptEdits()
         self.line = text
         self.corrections = []
-        self.ghost = ''
+        self.ghost = self.history_ghost = ''
         self.search = None
         self.pos = len(text)
         self.recall = None
@@ -395,7 +421,7 @@ class Console:
             # matches a suggestion. Enter submits exactly what is shown.
             self.dismissed = True
             self.navigated = False
-            self.ghost = ''
+            self.ghost = self.history_ghost = ''
 
     def restore_draft(self):
         line, pos = self.recall
@@ -424,6 +450,8 @@ class Console:
                 if not sep:
                     return matches(console_refs.KINDS, part)
                 kind += sep
+                if self.hide_suggestions:
+                    return []
                 if kind not in self.cache:
                     self.cache[kind] = console_refs.message(kind, rpc)
                 return matches(self.cache[kind], query)
@@ -432,14 +460,33 @@ class Console:
             reference = part.startswith('@')
             if reference and not head:
                 return matches(console_refs.SHORTCUTS, part)
+            words = shlex.split(head)
+            if self.hide_suggestions:
+                # Only public vocabulary. Even a local provider can expose
+                # personal names, directories, saved sessions or templates.
+                if not words:
+                    public = HELP | INTERACTIVE
+                elif len(words) == 1:
+                    public = CHOICES.get(words[0], ())
+                else:
+                    return []
+                return [] if part in public else matches(public, part)
+            paths = composer.path_choices(words, part, self.cache)
+            if paths is not None:
+                return paths
             key = head, reference
             if key not in self.cache:
-                if head in ('pin remove', 'bookmark remove'):
+                if head == 'record' and self.record:
+                    self.cache[key] = ('stop', 'cancel')
+                elif head in ('pin remove', 'bookmark remove'):
                     saved = self.sessions.pins if head == 'pin remove' else self.sessions.bookmarks
                     self.cache[key] = {str(i): ('', label) for i, label in enumerate(saved, 1)}
                 else:
-                    self.cache[key] = candidates(shlex.split(head), interactive=True, reference=reference)
-            choices = matches(self.cache[key], part.removeprefix('@'))
+                    self.cache[key] = candidates(words, interactive=True, reference=reference)
+                self.cache['frequency', key] = composer.frequencies(self.history, words)
+            # Keep the unfiltered / menu in its familiar catalog order.
+            frequency = self.cache['frequency', key] if words or part else None
+            choices = matches(self.cache[key], part.removeprefix('@'), frequency)
             if part and any(w == part for w, _ in choices):
                 return []
             return choices
@@ -460,6 +507,7 @@ class Console:
         screen.erase()
         self.picks = {}
         self.options = []
+        self.prompt_active = False
         palette = self.palette
         reviewing = self.chat.review if self.chat else self.pending
         if reviewing or self.live:
@@ -537,6 +585,7 @@ class Console:
         if self.chat and not reviewing and self.chat.state['running']:
             palette.stream(put, w, self.chat.next_tick, self.sweep.enabled and not self.offset)
         if not reviewing and not self.live:
+            self.prompt_active = not self.chat and not self.browsing
             self.options = self.actions if self.browsing else self.suggest()
         # A completion must be visible whenever Return or Tab can choose it.
         count = min(6, len(self.options), max(1, h-9))
@@ -639,7 +688,7 @@ class Console:
         if self.diagnosis and not self.line:
             hint = ' Return  Inspect proposed fix   Esc  Dismiss   PgUp  Scroll'
         cursor = 4
-        self.ghost = ''
+        self.ghost = self.history_ghost = ''
         if reviewing:
             prompt = self.chat.review_prompt() if self.chat else ' y  ' + reviewing[0] + '     Esc  Cancel'
             if self.chat and width(prompt) > w-4:
@@ -665,7 +714,11 @@ class Console:
                 placeholder = 'Type to filter actions'
             if self.search is not None:
                 placeholder = 'Search command history'
-            elif count and self.line and not self.browsing and not self.corrections:
+            elif (not self.message and not self.browsing and not self.dismissed
+                  and not self.navigated and self.pos == len(self.line)):
+                self.history_ghost = composer.history_suffix(self.history, self.line)
+                self.ghost = self.history_ghost
+            if not self.ghost and self.search is None and count and self.line and not self.browsing and not self.corrections:
                 full = composer.completion(self.line, highlight, self.message)
                 if full.startswith(self.line):
                     self.ghost = full[len(self.line):]
@@ -695,6 +748,8 @@ class Console:
                 if key in HELP or key in INTERACTIVE:
                     usage, desc = (HELP | INTERACTIVE)[key]
                     hint = f' /{key} {usage}   {desc}'
+                if self.history_ghost:
+                    hint = ' → accept   Esc dismiss   ' + hint
         hint, guide = self._footer(hint, w, count, reviewing)
         if guide:
             put(h-1, w-9, 'F1 Help', 'accent')
@@ -1543,7 +1598,7 @@ class Console:
         elif key in ('\x1b', '\x03'):
             if self.pending:
                 self.append(['Canceled'], 'muted')
-            elif self.options and key == '\x1b':
+            elif (self.options or self.history_ghost) and key == '\x1b':
                 self.corrections = []
                 self.dismissed = True
                 self.browsing = False
@@ -1608,7 +1663,11 @@ class Console:
             self.pos = max(0, self.pos-1)
         elif key in (curses.KEY_RIGHT, '\x06'):
             if self.ghost and self.pos == len(self.line) and not self.planner:
-                self.complete(self.selected)
+                if self.history_ghost:
+                    self.set_line(self.line + self.history_ghost, editing=True)
+                    self.dismissed = True
+                else:
+                    self.complete(self.selected)
                 return
             self.pos = min(len(self.line), self.pos+1)
         elif key in (curses.KEY_HOME, '\x01'):
@@ -1760,6 +1819,12 @@ class Console:
                     delay = max(1, round(1000 * (due - time.monotonic())))
                 if self.sweep.start is not None or self.focus.start is not None:
                     delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
+                # A sharing transition must also hide a stationary suggestion.
+                prompt = self.check_sharing and self.prompt_active
+                watching = prompt and not self.hide_suggestions and (self.history_ghost or self.options or self.recall)
+                if watching:
+                    check = max(1, round(1000 * (self.check_at - time.monotonic())))
+                    delay = check if delay < 0 else min(delay, check)
                 # Keep curses in charge of buffered input, mouse and resize events.
                 # No idle redraws or repeated desktop queries on a quiet stream.
                 self.screen.timeout(100 if self.stream and delay < 0 else delay)
@@ -1771,6 +1836,11 @@ class Console:
                         key = None
                         if not self.stream or delay >= 0 or select.select([self.stream], [], [], 0)[0]:
                             break
+                if watching or (prompt and key is not None):
+                    hidden = self.hide_suggestions
+                    self.refresh_completion_privacy()
+                    if hidden != self.hide_suggestions and key in ('\n', '\r', curses.KEY_ENTER, curses.KEY_MOUSE):
+                        continue  # Never submit through a just-dismissed list.
                 if key == '\x1b' and self.read_paste():
                     continue
                 if key is not None and self.key(key):

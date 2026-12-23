@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Local completion, recall and cursor layout. No dispatch from this module."""
+from collections import Counter
+from itertools import islice
+import os
 import re
 import shlex
 
 import console_refs
+import console_widgets
 from console_rich import width
 
 
-def matches(options, fragment):
+def matches(options, fragment, frequency=None):
     key = fragment.casefold()
     ranked = []
     for word in options:
@@ -24,12 +28,40 @@ def matches(options, fragment):
             score = 2
         else:
             continue
-        ranked.append((score, word, desc))
+        rank = (score, -frequency.get(word, 0) if frequency else 0)
+        ranked.append((rank, word, desc))
     return [(word, desc) for _, word, desc in sorted(ranked, key=lambda item: item[0])]
 
 
+def frequencies(history, words):
+    """Rank only offered choices, using the next word in the same command context."""
+    counts = Counter()
+    for line in history:
+        raw = line.removeprefix('/')
+        if not words:
+            counts[raw.partition(' ')[0]] += 1
+        elif raw.partition(' ')[0] == words[0]:
+            try:
+                argv = shlex.split(raw)
+            except ValueError:
+                continue
+            if len(argv) > len(words) and argv[:len(words)] == words:
+                counts[argv[len(words)]] += 1
+    return counts
+
+
+def history_suffix(history, line):
+    """Only an explicit, nonempty command prefix can reveal a prior draft."""
+    if not line.startswith('/') or len(line) < 2:
+        return ''
+    for entry in reversed(history):
+        if entry.startswith(line) and entry != line and entry.isprintable():
+            return entry[len(line):]
+    return ''
+
+
 def split(line, message=False):
-    """Return the original prefix and partially typed argument, including open quotes."""
+    """Return the original prefix and decoded argument, even inside open quotes."""
     if message:
         start = max(line.rfind(' '), line.rfind('\n')) + 1
         return line[:start], line[start:]
@@ -46,7 +78,55 @@ def split(line, message=False):
             quote = char
         elif char.isspace():
             start = i+1
-    return line[:start], line[start:].lstrip("'\"")
+    # Close an unfinished quote just for matching. After completing a quoted
+    # directory, subsequent text can be outside the quotes in the same word.
+    raw = line[start:]
+    if raw and not escape:
+        return line[:start], shlex.split(raw + quote)[0]
+    return line[:start], raw
+
+
+def path_choices(words, part, cache):
+    """Read one directory of names per prefix, never file contents or symlinks."""
+    if not part or part.startswith('@'):
+        return None
+    match words:
+        case ['files']:
+            extensions = ('',)
+        case ['project'] | ['health', 'export'] | ['recipe', 'export', _]:
+            extensions = ()
+        case ['scene', 'edit', _, 'document'] if '/' in part:
+            extensions = ('.txt', '.md')
+        case ['recipe', 'import']:
+            extensions = ('.lumenrecipe', '.lumenrecipe.json')
+        case ['widgets', mode] if mode in ('import', 'validate') and '/' in part:
+            extensions = (console_widgets.ARCHIVE,) if mode == 'import' else (console_widgets.ARCHIVE, '.json')
+        case _:
+            return None
+    if part == '~':
+        return [('~/', 'Home')]
+    if part.startswith('~') and not part.startswith('~/'):
+        return []
+    parent, slash, name = part.rpartition('/')
+    folder = parent + slash
+    key = (folder, extensions)
+    if cache.get('directory') != key:
+        rows = []
+        try:
+            with os.scandir(os.path.expanduser(folder or '.')) as entries:
+                for item in islice(entries, 4096):
+                    if item.name.startswith('.') or not item.name.isprintable():
+                        continue
+                    if item.is_dir(follow_symlinks=False):
+                        rows.append((item.name + '/', 'Folder'))
+                    elif item.name.lower().endswith(extensions) and item.is_file(follow_symlinks=False):
+                        rows.append((item.name, 'File'))
+        except OSError:
+            pass
+        cache['directory'] = key
+        cache['paths'] = sorted(rows, key=lambda row: (row[1] != 'Folder', row[0].casefold()))
+    return [(folder + word, label) for word, label in cache['paths']
+            if word.casefold().startswith(name.casefold()) and word != name]
 
 
 def completion(line, word, message):
@@ -57,6 +137,12 @@ def completion(line, word, message):
         return console_refs.SHORTCUTS[word][0]
     if prefix and re.fullmatch('[a-z][a-z0-9_]{0,31}=', word):
         return prefix + word
+    if prefix and word.endswith('/'):
+        # Leave the slash outside quotes so typing continues in this argument.
+        stem = word[:-1]
+        if stem == '~' or (stem.startswith('~/') and shlex.quote(stem[1:]) == stem[1:]):
+            return prefix + word
+        return prefix + shlex.quote(stem) + '/'
     return (prefix or '/') + shlex.quote(word) + ' '
 
 
