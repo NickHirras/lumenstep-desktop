@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Switch from Plymouth to the Lumen Greeter console
+# Switch while Plymouth can still release its VT. Debian's normal quit
+# service then restores the boot console off screen. greetd still waits
+# for plymouth-quit-wait and can switch to its own VT if this step fails.
+After=rc-local.service plymouth-start.service systemd-user-sessions.service
+Before=plymouth-quit.service greetd.service
+ConditionKernelCommandLine=quiet
+ConditionKernelCommandLine=splash
+ConditionKernelCommandLine=!nosplash
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionPathExists=/run/plymouth/pid
+ConditionPathExists=/usr/bin/plymouth
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/plymouth --has-active-vt
+ExecStart=/usr/bin/chvt 7
+TimeoutStartSec=2s

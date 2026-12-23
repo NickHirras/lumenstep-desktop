@@ -13,6 +13,26 @@ export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2
 dpkg-deb -x /src/build/packages/lumenstep-greeter_*.deb /tmp/greeter
 dpkg-deb -x /src/build/packages/lumenstep-theme_*.deb /tmp/greeter
 export ROOT=/tmp/greeter/usr/lib/lumenstep
+# The early VT switch must match the console greetd will claim. Keep it
+# optional and leave Debian's normal Plymouth quit path in charge.
+python3 -IB - "$ROOT" <<'PYTHON'
+import configparser
+from pathlib import Path
+import sys
+import tomllib
+
+root = Path(sys.argv[1])
+vt = tomllib.loads((root / 'greeter/greetd.toml').read_text())['terminal']['vt']
+units = root.parent / 'systemd/system'
+name = 'lumenstep-handoff.service'
+assert f'Wants={name}' in (units / 'greetd.service.d/lumenstep.conf').read_text().splitlines()
+service = configparser.ConfigParser(strict=False)
+service.read(units / name)
+assert service['Service']['ExecStart'] == f'/usr/bin/chvt {vt}'
+assert service['Service']['ExecCondition'] == '/usr/bin/plymouth --has-active-vt'
+assert {'plymouth-quit.service', 'greetd.service'} <= set(service['Unit']['Before'].split())
+assert 'plymouth-quit-wait.service' not in service['Unit']['After'].split()
+PYTHON
 LD_LIBRARY_PATH=/opt/lumen timeout 40 dbus-run-session -- /opt/lumen/labwc-native \
     -C "$ROOT/greeter" -S 'env -u LD_LIBRARY_PATH python3 -IB /src/login/greeter/mock.py'
 test -e "$HOME/passed"

@@ -68,7 +68,7 @@
 <p>The boot theme applies to the whole computer, even if you use several desktops. The minimal session and windowed demo leave your boot settings alone.</p></div>
 <div><p>Starting with 0.11, the full desktop requires <code>lumenstep-boot</code>. APT includes it on new installs and upgrades even if you skip recommended packages.</p>
 <p>The package keeps any GRUB theme you’ve chosen, selects LumenStep in Plymouth and rebuilds the startup files (initramfs). Let APT finish before restarting.</p>
-<p><strong>In development</strong> · On high-resolution displays, LumenStep can double the size of the GRUB menu text and loading messages automatically. Dusk stays on screen while GRUB loads Linux. You may still see diagnostic messages or a brief blank screen as the graphics driver and greeter take over.</p>
+<p><strong>In development</strong> · On high-resolution displays, LumenStep can double the size of the GRUB menu text and loading messages automatically. Dusk stays on screen while GRUB loads Linux. On a quiet boot, Lumen Greeter switches consoles before Plymouth closes so the startup messages stay off screen. You may still see early kernel diagnostics or a brief blank screen while Wayland starts.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/login/README.md#startup-and-shutdown">Boot settings and recovery ↗</a></div>
 </section>
 </main>
