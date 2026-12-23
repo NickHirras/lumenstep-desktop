@@ -37,3 +37,7 @@ kbd{font:inherit;font-size:.9em;background:white;border:1px solid #cad5e4;border
 @media(max-width:420px){nav strong{font-size:1.05rem}footer{gap:16px;flex-wrap:wrap}}
 .more{margin:16px 0 0}
 .intro{margin-left:0}
+.video-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:100%;aspect-ratio:16/9;border-radius:14px;background:radial-gradient(circle at 50% 24%,#1d3c7a,#101f43 72%);color:#f4f7ff;box-shadow:0 24px 62px #0a244d29;padding:28px;text-align:center;border:1px solid #2c4a86}
+.video-placeholder .play-badge{display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:50%;background:#2264d7;color:white;box-shadow:0 10px 28px #07122966}
+.video-placeholder strong{font-size:clamp(1.15rem,2.4vw,1.6rem);letter-spacing:-.03em}
+.video-placeholder span{color:#bfd1f2;font-size:.95rem;max-width:46ch}
