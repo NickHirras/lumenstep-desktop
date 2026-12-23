@@ -361,8 +361,12 @@ class NativePanel:
         act_open = bool(getattr(getattr(self.desktop, 'notifications', None), 'history', None))
         bt_ctrl = getattr(getattr(self.desktop, 'settings', None), 'bluetooth_controls', None)
         net_ctrl = getattr(getattr(self.desktop, 'settings', None), 'network_controls', None)
-        bt_open = bool(bt_ctrl is not None and bt_ctrl.native_output)
-        net_open = bool(net_ctrl is not None and net_ctrl.native_output)
+        open_outputs = {
+            'bluetooth': bt_ctrl and bt_ctrl.native_output,
+            'network': net_ctrl and net_ctrl.native_output,
+            'battery': self.desktop.settings.power_controls.output,
+            'sound': self.layers.controls.output,
+        }
         indicators = self.layers.controls.indicators()
         bt_button = getattr(getattr(self.desktop, 'settings', None), 'bluetooth', None)
         if bt_button is not None and bt_button.get_visible():
@@ -379,8 +383,7 @@ class NativePanel:
                      privacyOpen=priv_open,
                      activity=act_model,
                      activityOpen=act_open,
-                     bluetoothOpen=bt_open,
-                     networkOpen=net_open,
+                     openOutputs={key: output for key, output in open_outputs.items() if output},
                      indicators=indicators)
         from native_controls import artwork
         alerts = self.desktop.notifications

@@ -471,6 +471,9 @@ class Notifications(Store):
         if self.desktop.layers:
             self.desktop.layers.send('panelDismiss')
         self.history = History(self, monitor, focus_activities=focus_activities)
+        view = self.desktop.views.get(monitor)
+        if view is not None:
+            appearance.highlight_panel_anchor(self.history.window, view.bell)
         act = _activities_controller(self.desktop)
         if act is not None:
             act.sync_appearance()

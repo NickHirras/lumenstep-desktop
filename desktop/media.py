@@ -1316,14 +1316,13 @@ class MediaPopover:
         self.confirmed = {}
         self.muted_state: dict[str, bool] = {'sink': False, 'source': False}
 
-        self.popover = Gtk.Popover.new(anchor)
-        self.popover.set_position(Gtk.PositionType.BOTTOM)
-        self.popover.set_constrain_to(Gtk.PopoverConstraint.NONE)
+        from appearance import panel_popover
+        self.popover = panel_popover(anchor)
         self.popover.get_style_context().add_class('media-popover')
         self.popover.connect('closed', self._on_closed)
         self.popover.connect('key-press-event', self._on_key_press)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         root.set_size_request(320, -1)
         self.popover.add(root)
 

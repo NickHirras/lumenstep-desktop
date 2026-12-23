@@ -648,6 +648,30 @@ def compute_palette(
     }
 
 
+def highlight_panel_anchor(surface, anchor):
+    """Keep the invoking button lit until its card disappears."""
+    if anchor is None:
+        return
+    context = anchor.get_style_context()
+    context.add_class('panel-open')
+
+    def clear(widget):
+        context.remove_class('panel-open')
+        widget.disconnect(handler)
+
+    handler = surface.connect('unmap', clear)
+
+
+def panel_popover(anchor):
+    """Keep GTK's popup grab and positioning, painting the card inside the tail."""
+    popup = Gtk.Popover.new(anchor)
+    popup.set_position(Gtk.PositionType.BOTTOM)
+    popup.set_constrain_to(Gtk.PopoverConstraint.NONE)
+    popup.get_style_context().add_class('panel-popup')
+    popup.connect('map', lambda widget: highlight_panel_anchor(widget, widget.get_relative_to()))
+    return popup
+
+
 def build_shell_css(
     scheme: str,
     accent_hex: str = DEFAULT_ACCENT,
@@ -796,6 +820,7 @@ def build_shell_css(
     color: {c['panel_fg']};
     -gtk-icon-palette: success #73dead, warning #ffcb80, error #ff9ba9;
 }}
+#bar button.panel-open,
 #bar button:hover,
 #bar menubar > menuitem:hover {{
     background: {c['panel_hover']};
@@ -923,6 +948,18 @@ popover.background {{
     border-radius: 12px;
     font-family: {css_family};
     font-size: {size}px;
+}}
+popover.background.panel-popup {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+}}
+popover.panel-popup > box {{
+    background: {c['card_bg']};
+    border: 1px solid {c['card_border']};
+    border-radius: 14px;
+    padding: 12px;
 }}
 popover label {{
     color: {c['fg']};

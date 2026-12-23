@@ -400,6 +400,12 @@ Expose **Power mode** (`Saver`, `Balanced`, `Performance`) in the panel Power po
 
 **Acceptance.** Start a live PulseAudio microphone recording stream and verify the green Privacy Pill appears in both GTK and AppKit panels with an AT-SPI label naming the app and `Microphone`. Open the Privacy Popover, trigger **Mute Microphone** and confirm system input mute toggles immediately. Activate simultaneous Camera and controllable Screen sharing alongside the microphone stream: verify the multi-icon pill (`Microphone`, `Camera`, `Screen`), verify an incoming notification cue is automatically suppressed while sharing is active, trigger **Stop Sharing** and verify sharing privacy clears. Stop the remaining streams and verify the pill holds its tonal **Recently used** state for 5 seconds before disappearing cleanly, and verify **Reduce motion** settles instantaneously (`0 ms`).
 
+#### Panel quick controls
+
+Use a flat top edge and rounded corners for panel cards in both shells. Keep the invoking indicator highlighted while the card is open so its owner stays clear even when the card shifts away from a screen edge. Dismissal clears the highlight.
+
+**Acceptance.** Open Bluetooth, Network, Sound, Power, the clock and Notifications in turn. Move the pointer off the indicator and check that it stays highlighted. Check for a continuous top edge without a pointer in light and dark appearance. Dismiss with Escape or an outside click and reopen.
+
 #### Bluetooth and Network quick controls
 
 **Keep everyday connectivity one click away in calm Temporary-plane cards.** Both the **GTK** and **AppKit** shells host matching `320`-unit (`LMSizePopover`) Temporary-plane popovers anchored directly below the trailing status cluster (`12–16` radius, `1`-unit rule, floating shadow `0/12/32`, live Light/Dark/Tinted palette, `Escape` or outside click to dismiss, and mutual dismissal across all other panel popovers). Hover tooltips stay suppressed while an indicator's own popover is open.

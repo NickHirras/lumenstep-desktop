@@ -992,6 +992,8 @@ class CalendarPopover:
         self._monitor = monitor
         self._reset_to_today()
         self._build_gtk(monitor)
+        from appearance import highlight_panel_anchor
+        highlight_panel_anchor(self.window, _button)
 
     def _style_gtk(self):
         import gi

@@ -270,9 +270,8 @@ class PowerPopover:
         self.owner, self.anchor = owner, anchor
         self.panel = anchor.get_toplevel()
         self.mode = Layer.get_keyboard_mode(self.panel)
-        self.view = Gtk.Popover.new(anchor)
-        self.view.set_position(Gtk.PositionType.BOTTOM)
-        self.view.set_constrain_to(Gtk.PopoverConstraint.NONE)
+        from appearance import panel_popover
+        self.view = panel_popover(anchor)
         self.view.connect('closed', self.close)
         self.view.connect('key-press-event', self.key)
         self.detach = anchor.connect('destroy', self.close)
@@ -308,8 +307,7 @@ class PowerPopover:
             widget.set_size_request(-1, 32)
         self.button.set_size_request(-1, 32)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_border_width(12)
-        box.set_size_request(min(280, self.panel.get_allocated_width()-48), -1)
+        box.set_size_request(min(POPOVER_WIDTH, self.panel.get_allocated_width()-48), -1)
         for widget in (self.source, self.summary, Gtk.Separator(), self.mode_section, self.label, self.line, self.button):
             box.pack_start(widget, False, False, 0)
         self.view.add(box)
@@ -1000,6 +998,8 @@ class _ConnectivityPopoverBase:
             self.card.set_opacity(0.0)
             top_row.set_margin_top(34)
             self._pop_timer = GLib.timeout_add(16, self._tick_pop)
+        from appearance import highlight_panel_anchor
+        highlight_panel_anchor(win, anchor)
         win.show_all()
         if self._focusables:
             self._focusables[0].grab_focus()

@@ -268,6 +268,37 @@ class AppearancePaneGtkTests(unittest.TestCase):
                 color = context.get_color(Gtk.StateFlags.NORMAL)
                 self.assertEqual(_rgba_to_rgb255(color), palette['accent_fg' if hovered else 'menu_fg'])
 
+    def test_panel_card_and_anchor_follow_popup_lifetime(self):
+        window = Gtk.Window()
+        self._windows.append(window)
+        anchor = Gtk.Button(label='Sound')
+        window.add(anchor)
+        window.show_all()
+        _pump_gtk(0.1)
+        popup = appearance.panel_popover(anchor)
+        card = Gtk.Box()
+        card.add(Gtk.Label(label='Output'))
+        popup.add(card)
+        provider = Gtk.CssProvider()
+        screen = window.get_screen()
+        Gtk.StyleContext.add_provider_for_screen(screen, provider, 850)
+        try:
+            for scheme in ('light', 'dark'):
+                provider.load_from_data(appearance.build_shell_css(scheme).encode())
+                popup.show_all()
+                popup.popup()
+                _pump_gtk(0.3)
+                self.assertTrue(anchor.get_style_context().has_class('panel-open'))
+                self.assertEqual(_bg_rgba(popup).alpha, 0)
+                self.assertEqual(_rgba_to_rgb255(_bg_rgba(card)),
+                                 appearance.compute_palette(scheme)['card_bg'])
+                popup.popdown()
+                _pump_gtk(0.3)
+                self.assertFalse(anchor.get_style_context().has_class('panel-open'))
+        finally:
+            popup.destroy()
+            Gtk.StyleContext.remove_provider_for_screen(screen, provider)
+
     def test_css_parses_cleanly_across_all_combinations(self):
         screen = Gdk.Screen.get_default()
         self.assertIsNotNone(screen)

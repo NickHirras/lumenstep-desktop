@@ -357,6 +357,12 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [tip release];
     tip = nil;
 }
+- (BOOL)indicatorOpen:(NSString *)key {
+    if ([key isEqual:@"notifications"] || [key isEqual:@"activity"])
+        return number(state, @"activityOpen");
+    NSString *output = [(LayerWindow *)[self window] output];
+    return key && [output isEqual:[[state objectForKey:@"openOutputs"] objectForKey:key]];
+}
 - (void)showHint {
     if (![[self window] isVisible]) return;
     for (NSDictionary *hit in hits) {
@@ -364,9 +370,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         if (![[item objectForKey:@"key"] isEqual:selection]) continue;
         NSString *text = [item objectForKey:@"hint"] ?: [item objectForKey:@"title"];
         NSString *itemKey = [item objectForKey:@"key"];
-        if (([itemKey isEqual:@"bluetooth"] && number(state, @"bluetoothOpen")) ||
-            ([itemKey isEqual:@"network"] && number(state, @"networkOpen")) ||
-            ([itemKey isEqual:@"activity"] && number(state, @"activityOpen"))) return;
+        if ([self indicatorOpen:itemKey]) return;
         if (![text isKindOfClass:[NSString class]] || ![text length]) return;
         CGFloat width = [self bounds].size.width;
         PanelHint *hint = [[PanelHint alloc] initWithText:text maxWidth:width-8];
@@ -515,9 +519,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             start = end;
         if (popup) continue;
         NSString *key = [item objectForKey:@"key"];
-        BOOL itemOpen = ([key isEqual:@"bluetooth"] && number(state, @"bluetoothOpen")) ||
-                        ([key isEqual:@"network"] && number(state, @"networkOpen"));
-        if ([self highlight:item depth:0] || itemOpen) shellRound(NSInsetRect(rect,0,2),hover);
+        if ([self highlight:item depth:0] || [self indicatorOpen:key]) shellRound(NSInsetRect(rect,0,2),hover);
         NSString *data = [item objectForKey:@"image"];
         if (!data) continue;
         NSImage *icon = [icons objectForKey:data];
