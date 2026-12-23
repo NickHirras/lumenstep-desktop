@@ -914,6 +914,8 @@ def sanitize_external_mcp_servers(servers: list[dict] | tuple[dict, ...] | None)
 
 def build_claude_mcp_payload(req: TurnRequest) -> dict:
     """Build the `mcpServers` config map for Claude Code (`lumenstep` + enabled external servers)."""
+    if not req.mcp_command:
+        return {'mcpServers': {}}
     mcp_env = {}
     if req.mcp_session_token:
         mcp_env['LUMEN_MCP_SESSION_TOKEN'] = req.mcp_session_token
@@ -921,7 +923,7 @@ def build_claude_mcp_payload(req: TurnRequest) -> dict:
         mcp_env['LUMEN_MCP_SOCKET'] = req.mcp_socket_path
     servers_map: dict[str, dict] = {
         'lumenstep': {
-            'command': req.mcp_command or resolve_lumen_mcp_command(),
+            'command': req.mcp_command,
             'args': [],
             'env': mcp_env,
         }
@@ -936,6 +938,8 @@ def build_claude_mcp_payload(req: TurnRequest) -> dict:
 
 def build_acp_mcp_servers(req: TurnRequest) -> list[dict]:
     """Build `session/new`'s `mcpServers` list for Google Antigravity and Custom ACP agents."""
+    if not req.mcp_command:
+        return []
     mcp_env = []
     if req.mcp_session_token:
         mcp_env.append({'name': 'LUMEN_MCP_SESSION_TOKEN', 'value': req.mcp_session_token})
@@ -944,7 +948,7 @@ def build_acp_mcp_servers(req: TurnRequest) -> list[dict]:
     mcp_servers = [
         {
             'name': 'lumenstep',
-            'command': req.mcp_command or resolve_lumen_mcp_command(),
+            'command': req.mcp_command,
             'args': [],
             'env': mcp_env,
         }
@@ -1091,8 +1095,10 @@ def build_claude_command(
         cmd.extend(['--add-dir', str(folder)])
     if req.full_access:
         cmd.append('--dangerously-skip-permissions')
-    else:
+    elif req.mcp_command:
         cmd.extend(['--permission-prompt-tool', 'mcp__lumenstep__request_permission'])
+    else:
+        cmd.extend(['--strict-mcp-config', '--tools', ''])
     return cmd
 
 
@@ -1116,11 +1122,12 @@ def build_acp_command(
 
 
 def build_codex_command(binary: str, req: TurnRequest) -> list[str]:
-    mcp_cmd = req.mcp_command or resolve_lumen_mcp_command()
+    if not req.mcp_command:
+        return [binary, 'app-server', '-c', 'mcp_servers={}']
     cmd = [
         binary,
         'app-server',
-        '-c', f'mcp_servers.lumenstep.command={json.dumps(mcp_cmd)}',
+        '-c', f'mcp_servers.lumenstep.command={json.dumps(req.mcp_command)}',
     ]
     if req.mcp_session_token:
         cmd.extend([
@@ -1625,7 +1632,11 @@ def run_codex_turn(
         _rpc('initialize', {'clientInfo': {'name': 'LumenAssistant', 'version': '0.10.0'}}, timeout=15.0)
         _send({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
         approval = 'never' if req.full_access else 'on-request'
-        sandbox = 'danger-full-access' if req.full_access else 'workspace-write'
+        sandbox = (
+            'danger-full-access'
+            if req.full_access
+            else ('workspace-write' if req.mcp_command else 'read-only')
+        )
         if req.remote_session_id:
             t_res = _rpc('thread/resume', {'threadId': req.remote_session_id}, timeout=20.0)
         else:
@@ -1753,11 +1764,11 @@ def run_fixture_turn(
                 cb.on_text_delta(msg)
             return msg
 
-    # Optional real `lumen-mcp` stdio subprocess calls
+    # Optional real `lumen-mcp` stdio subprocess calls (disabled when `mcp_command == ''`)
     tool_outputs: list[str] = []
     mcp_calls = spec.get('mcp_calls')
-    if isinstance(mcp_calls, list) and mcp_calls:
-        mcp_bin = req.mcp_command or resolve_lumen_mcp_command()
+    if isinstance(mcp_calls, list) and mcp_calls and req.mcp_command:
+        mcp_bin = req.mcp_command
         mcp_proc = subprocess.Popen(
             [mcp_bin],
             stdin=subprocess.PIPE,

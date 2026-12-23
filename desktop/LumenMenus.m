@@ -706,6 +706,7 @@ static void registerQuickInsert(void) {
     NSRange range;
     uint64_t revision;
     NSString *originalText;
+    NSString *originalFullText;
     BOOL editable;
     BOOL isDocumentView;
     BOOL consumed;
@@ -721,12 +722,14 @@ static void registerQuickInsert(void) {
 }
 - (void)dealloc {
     [self closeChannel];
-    [window release]; [view release]; [identity release]; [originalText release];
+    [window release]; [view release]; [identity release];
+    [originalText release]; [originalFullText release];
     [super dealloc];
 }
 @end
 
 static NSMutableArray *activeActionSelections = nil;
+static uint64_t nextActionSelectionRevision = 0;
 
 static void sendJSONOnFD(int fd, NSDictionary *dict) {
     if (fd < 0 || !dict) return;
@@ -1010,10 +1013,54 @@ static BOOL matchRegex(NSString *text, NSString *pattern) {
     return [re firstMatchInString:text options:0 range:NSMakeRange(0, [text length])] != nil;
 }
 
+static BOOL looksLikeDelimitedTable(NSString *raw) {
+    NSArray *rawLines = [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    NSMutableArray *nonEmpty = [NSMutableArray array];
+    for (NSString *ln in rawLines) {
+        NSString *t = [ln stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([t length]) [nonEmpty addObject:t];
+        if ([nonEmpty count] > 200) break;
+    }
+    if ([nonEmpty count] < 2) return NO;
+
+    BOOL allPipes = YES, allTabs = YES, allCommas = YES, allMultiSpace = YES;
+    NSUInteger firstCommas = NSNotFound;
+    BOOL sameCommaCount = YES;
+    BOOL allLookLikeProseSentences = YES;
+    for (NSString *ln in nonEmpty) {
+        if ([ln rangeOfString:@"|"].location == NSNotFound) allPipes = NO;
+        if ([ln rangeOfString:@"\t"].location == NSNotFound) allTabs = NO;
+        if ([ln rangeOfString:@","].location == NSNotFound) {
+            allCommas = NO;
+        } else {
+            NSArray *parts = [ln componentsSeparatedByString:@","];
+            NSUInteger cCount = [parts count] - 1;
+            if (firstCommas == NSNotFound) firstCommas = cCount;
+            else if (firstCommas != cCount) sameCommaCount = NO;
+            NSString *first = [[parts objectAtIndex:0] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            NSString *last = [[parts lastObject] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            BOOL endsPunct = [last hasSuffix:@"."] || [last hasSuffix:@"!"] || [last hasSuffix:@"?"];
+            if (!(cCount == 1 && endsPunct &&
+                  [first rangeOfString:@" "].location != NSNotFound &&
+                  [last rangeOfString:@" "].location != NSNotFound)) {
+                allLookLikeProseSentences = NO;
+            }
+        }
+        if (!matchRegex(ln, @"\\S[ ]{2,}\\S")) allMultiSpace = NO;
+    }
+    if (allPipes || allTabs || allMultiSpace) return YES;
+    if (allCommas && sameCommaCount && firstCommas >= 1 && (firstCommas >= 2 || !allLookLikeProseSentences)) return YES;
+    return NO;
+}
+
 static NSArray *classifySelectionTypes(NSString *raw) {
     NSMutableArray *types = [NSMutableArray arrayWithObject:@"text"];
     NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (![trimmed length]) return types;
+
+    if (looksLikeDelimitedTable(raw)) {
+        [types addObject:@"delimited_table"];
+    }
 
     // Email address
     if ([trimmed length] <= 254 &&
@@ -1090,10 +1137,6 @@ static BOOL revalidateActionSelection(LMActionSelection *sel, BOOL requireEditab
         if (outReason) *outReason = @"A review dialog is open in the original window.";
         return NO;
     }
-    if (textRevision != sel->revision) {
-        if (outReason) *outReason = @"The source text changed before the result could be applied. Your edits were kept.";
-        return NO;
-    }
     if ([sel->view window] != sel->window) {
         if (outReason) *outReason = @"The original text view was detached.";
         return NO;
@@ -1130,7 +1173,8 @@ static BOOL revalidateActionSelection(LMActionSelection *sel, BOOL requireEditab
         return NO;
     }
     NSString *full = [tv string] ?: @"";
-    if (NSMaxRange(sel->range) > [full length] ||
+    if ((sel->originalFullText && ![full isEqualToString:sel->originalFullText]) ||
+        NSMaxRange(sel->range) > [full length] ||
         ![[full substringWithRange:sel->range] isEqualToString:sel->originalText]) {
         if (outReason) *outReason = @"The source text changed before the result could be applied. Your edits were kept.";
         return NO;
@@ -1147,19 +1191,7 @@ static void invalidateTrackedSelections(BOOL forceAll, NSWindow *closingWindow) 
     for (LMActionSelection *sel in [[activeActionSelections copy] autorelease]) {
         if (sel->consumed || sel->invalidated) continue;
         BOOL stale = forceAll || (closingWindow && sel->window == closingWindow) ||
-                     (textRevision != sel->revision);
-        if (!stale && sel->view && [sel->view window] == sel->window) {
-            if (!sel->isDocumentView) {
-                NSTextView *tv = sel->view;
-                if (!NSEqualRanges(sel->range, [tv selectedRange])) stale = YES;
-                else {
-                    NSString *full = [tv string] ?: @"";
-                    if (NSMaxRange(sel->range) > [full length] ||
-                        ![[full substringWithRange:sel->range] isEqualToString:sel->originalText])
-                        stale = YES;
-                }
-            }
-        }
+                     !revalidateActionSelection(sel, NO, NULL);
         if (stale) {
             sel->invalidated = YES;
             if (sel->fd >= 0) {
@@ -1213,7 +1245,8 @@ static gboolean handleActionSelectionRequest(int fd, GIOCondition flags, gpointe
         return G_SOURCE_CONTINUE;
     }
 
-    if ([op isEqualToString:@"replace"]) {
+    if ([op isEqualToString:@"replace"] || [op isEqualToString:@"insert_below"]) {
+        BOOL insertBelow = [op isEqualToString:@"insert_below"];
         id revObj = [req objectForKey:@"revision"];
         uint64_t reqRev = [revObj isKindOfClass:[NSNumber class]] ? [revObj unsignedLongLongValue] : UINT64_MAX;
         NSString *replacement = [req objectForKey:@"text"];
@@ -1238,10 +1271,19 @@ static gboolean handleActionSelectionRequest(int fd, GIOCondition flags, gpointe
             goto finish;
         }
         NSTextView *tv = sel->view;
-        [tv breakUndoCoalescing];
-        [tv insertText:replacement];
-        [tv breakUndoCoalescing];
         sel->consumed = YES;
+        if (insertBelow) {
+            NSRange afterRange = NSMakeRange(NSMaxRange(sel->range), 0);
+            [tv setSelectedRange:afterRange];
+            NSString *appended = [NSString stringWithFormat:@"\n\n%@", replacement];
+            [tv breakUndoCoalescing];
+            [tv insertText:appended];
+            [tv breakUndoCoalescing];
+        } else {
+            [tv breakUndoCoalescing];
+            [tv insertText:replacement];
+            [tv breakUndoCoalescing];
+        }
         sendJSONOnFD(fd, [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"]);
         goto finish;
     }
@@ -1286,6 +1328,7 @@ static gboolean captureActions(int listener, GIOCondition flags, gpointer unused
     }
 
     BOOL isDoc = NO;
+    BOOL isCaret = NO;
     BOOL editable = NO;
     NSRange range = NSMakeRange(0, 0);
     NSString *selected = nil;
@@ -1304,19 +1347,27 @@ static gboolean captureActions(int listener, GIOCondition flags, gpointer unused
                     identity = [tv lumenInsertionIdentity];
                     if (!identity) selected = nil;
                 }
-                NSLayoutManager *layout = [tv layoutManager];
-                NSTextContainer *container = [tv textContainer];
-                if (selected && layout && container) {
-                    NSUInteger caret = MIN(range.location, [full length]);
-                    NSRect r = [layout insertionPointRectForCharacterIndex:caret inTextContainer:container];
-                    NSPoint origin = [tv textContainerOrigin];
-                    r = NSOffsetRect(r, origin.x, origin.y);
-                    NSRect wr = [tv convertRect:r toView:nil];
-                    anchor[0] = (int)lround(NSMinX(wr));
-                    anchor[1] = (int)lround(NSMinY(wr));
-                    anchor[2] = (int)lround(NSWidth(wr));
-                    anchor[3] = (int)lround(NSHeight(wr));
+            } else if (range.length == 0 && range.location <= [full length] && acceptsHistory(tv)) {
+                isCaret = YES;
+                selected = @"";
+                editable = YES;
+                if ([tv respondsToSelector:@selector(lumenInsertionIdentity)]) {
+                    identity = [tv lumenInsertionIdentity];
+                    if (!identity) { selected = nil; isCaret = NO; }
                 }
+            }
+            NSLayoutManager *layout = [tv layoutManager];
+            NSTextContainer *container = [tv textContainer];
+            if (selected != nil && layout && container) {
+                NSUInteger caret = MIN(range.location, [full length]);
+                NSRect r = [layout insertionPointRectForCharacterIndex:caret inTextContainer:container];
+                NSPoint origin = [tv textContainerOrigin];
+                r = NSOffsetRect(r, origin.x, origin.y);
+                NSRect wr = [tv convertRect:r toView:nil];
+                anchor[0] = (int)lround(NSMinX(wr));
+                anchor[1] = (int)lround(NSMinY(wr));
+                anchor[2] = (int)lround(NSWidth(wr));
+                anchor[3] = (int)lround(NSHeight(wr));
             }
         }
     } else if (responder && [responder respondsToSelector:@selector(lumenSelectableDocument)] &&
@@ -1330,7 +1381,7 @@ static gboolean captureActions(int listener, GIOCondition flags, gpointer unused
     }
 
     const char *utf8 = selected ? [selected UTF8String] : NULL;
-    if (!selected || ![selected length] || !utf8 || strlen(utf8) > 32768) {
+    if (!selected || (!isCaret && ![selected length]) || !utf8 || strlen(utf8) > 32768) {
         sendJSONOnFD(fd, [NSDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithBool:NO], @"protected",
             [NSArray array], @"types",
@@ -1347,13 +1398,16 @@ static gboolean captureActions(int listener, GIOCondition flags, gpointer unused
     sel->delegate = [responder respondsToSelector:@selector(delegate)] ? [responder delegate] : nil;
     sel->identity = [identity retain];
     sel->range = range;
-    sel->revision = textRevision;
+    sel->revision = ++nextActionSelectionRevision;
     sel->originalText = [selected copy];
+    if (!isDoc && [responder isKindOfClass:[NSTextView class]]) {
+        sel->originalFullText = [([(NSTextView *)responder string] ?: @"") copy];
+    }
     sel->editable = editable;
     sel->isDocumentView = isDoc;
     [activeActionSelections addObject:sel];
 
-    NSArray *types = classifySelectionTypes(selected);
+    NSArray *types = isCaret ? [NSArray arrayWithObject:@"caret"] : classifySelectionTypes(selected);
     NSDictionary *meta = [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithBool:NO], @"protected",
         types, @"types",
@@ -1361,7 +1415,7 @@ static gboolean captureActions(int listener, GIOCondition flags, gpointer unused
         [NSNumber numberWithBool:editable], @"editable",
         [NSNumber numberWithUnsignedLongLong:sel->revision], @"revision",
         [NSNumber numberWithUnsignedInteger:[selected length]], @"char_count",
-        [NSNumber numberWithUnsignedInteger:countLines(selected)], @"line_count",
+        [NSNumber numberWithUnsignedInteger:(isCaret ? 0 : countLines(selected))], @"line_count",
         [NSArray arrayWithObjects:
             [NSNumber numberWithInt:anchor[0]],
             [NSNumber numberWithInt:anchor[1]],
@@ -2098,19 +2152,26 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 }
 - (void)willTerminate:(NSNotification *)notice {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(registerApplication) object:nil];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushSelectionInvalidations) object:nil];
     [self unregisterApplication];
+}
+- (void)flushSelectionInvalidations {
+    invalidateTrackedSelections(NO, nil);
 }
 - (void)focusChanged:(NSNotification *)notice { keyboardFocus=[[notice object] integerValue]; }
 - (void)changedSelection:(NSNotification *)notice {
     textRevision++;
-    invalidateTrackedSelections(NO, nil);
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushSelectionInvalidations) object:nil];
+    [self performSelector:@selector(flushSelectionInvalidations) withObject:nil afterDelay:0.0
+                  inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode, NSEventTrackingRunLoopMode, NSModalPanelRunLoopMode, nil]];
 }
 - (void)edited:(NSNotification *)notice {
     editRevision++;
-    if ([[notice name] isEqual:NSWindowWillCloseNotification]) {
+    NSString *name = [notice name];
+    if ([name isEqual:NSWindowWillCloseNotification]) {
         textRevision++;
         invalidateTrackedSelections(NO, [notice object]);
-    } else if ([[notice name] isEqual:NSWindowDidBecomeKeyNotification]) {
+    } else if ([name isEqual:NSWindowDidBecomeKeyNotification]) {
         NSWindow *w = [notice object];
         if (activeActionSelections) {
             for (LMActionSelection *sel in [[activeActionSelections copy] autorelease]) {
@@ -2122,13 +2183,30 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
                 }
             }
         }
+    } else if ([name isEqual:@"LumenSessionRevisionChanged"]) {
+        textRevision++;
+        invalidateTrackedSelections(YES, nil);
     } else {
         textRevision++;
+        id obj = [notice object];
+        if (activeActionSelections && obj) {
+            for (LMActionSelection *sel in [[activeActionSelections copy] autorelease]) {
+                if (!sel->consumed && !sel->invalidated && (obj == sel->view || obj == sel->delegate)) {
+                    sel->invalidated = YES;
+                    if (sel->fd >= 0) {
+                        sendJSONOnFD(sel->fd, [NSDictionary dictionaryWithObject:@"invalidated" forKey:@"event"]);
+                    }
+                }
+            }
+        }
         invalidateTrackedSelections(NO, nil);
     }
 }
 - (void)pump:(NSTimer *)timer {
     installQuickInsertContextMenus();
+    if (activeActionSelections && [activeActionSelections count]) {
+        invalidateTrackedSelections(NO, nil);
+    }
     // Dispatch GDBus callbacks on the AppKit thread without starving user input.
     for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
     NSWindow *window=[NSApp keyWindow];

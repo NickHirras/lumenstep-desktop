@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 out=$PWD/build/actions
 mkdir -p "$out"
-run=(podman run --rm --init --network=none --cpus=3 --userns=keep-id:uid=1000,gid=1000
+cpus=${LUMEN_ACTIONS_CPUS:-2}
+run=(podman run --rm --init --network=none --cpus="$cpus" --userns=keep-id:uid=1000,gid=1000
     --user 1000:1000 -e HOME=/home/lumen -v "$PWD/desktop:/desktop:ro" -v "$out:/out")
 "${run[@]}" -v "$PWD/desktop:/work/desktop:ro" -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/theme:/work/theme:ro" -v "$PWD/Makefile:/work/Makefile:ro" \

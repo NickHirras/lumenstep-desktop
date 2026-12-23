@@ -4,6 +4,8 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenSegments.inc"
+#import "../kit/LumenProgress.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenMenu.h"
@@ -452,7 +454,100 @@ enum {
     ActionItemRowH = 44
 };
 
+typedef enum {
+    AITransformHidden = 0,
+    AITransformReview = 1,
+    AITransformStreaming = 2,
+    AITransformDone = 3,
+    AITransformError = 4
+} AITransformPhase;
+
+static NSUInteger countWordsInText(NSString *text) {
+    if (![text length]) return 0;
+    NSArray *parts = [text componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSUInteger count = 0;
+    for (NSString *w in parts) {
+        if ([w length] > 0) count++;
+    }
+    return count;
+}
+
+static NSUInteger countLinesInText(NSString *text) {
+    NSUInteger len = [text length];
+    if (!len) return 0;
+    NSUInteger lines = 0;
+    for (NSUInteger i = 0; i < len; lines++) {
+        i = NSMaxRange([text lineRangeForRange:NSMakeRange(i, 0)]);
+    }
+    return lines;
+}
+
+static NSString *formatSelectionDiffBadge(NSString *sourceText, NSString *resultText, BOOL isCaret) {
+    NSUInteger resWords = countWordsInText(resultText);
+    if (isCaret || ![sourceText length]) {
+        return [NSString stringWithFormat:@"Proposed Text · +%lu %@",
+                (unsigned long)resWords, (resWords == 1 ? @"word" : @"words")];
+    }
+    NSUInteger srcWords = countWordsInText(sourceText);
+    if (srcWords == 0) {
+        return [NSString stringWithFormat:@"0 → %lu %@",
+                (unsigned long)resWords, (resWords == 1 ? @"word" : @"words")];
+    }
+    long pct = lround(((double)resWords - (double)srcWords) * 100.0 / (double)srcWords);
+    NSString *pctPart = nil;
+    if (pct < 0) pctPart = [NSString stringWithFormat:@"−%ld%%", -pct];
+    else if (pct > 0) pctPart = [NSString stringWithFormat:@"+%ld%%", pct];
+    else pctPart = @"0%";
+    return [NSString stringWithFormat:@"%lu → %lu words · %@",
+            (unsigned long)srcWords, (unsigned long)resWords, pctPart];
+}
+
+static BOOL copyTextViaWaylandClipboard(NSString *text) {
+    if (!text) return NO;
+    int pipefd[2];
+    if (pipe2(pipefd, O_CLOEXEC) != 0) return NO;
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(pipefd[0], STDIN_FILENO);
+        int dn = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (dn >= 0) { dup2(dn, STDOUT_FILENO); dup2(dn, STDERR_FILENO); }
+        char *const argv[] = {"/usr/bin/wl-copy", "--type", "text/plain;charset=utf-8", NULL};
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    close(pipefd[0]);
+    if (pid <= 0) {
+        close(pipefd[1]);
+        return NO;
+    }
+    const char *u8 = [text UTF8String] ?: "";
+    size_t rem = strlen(u8), off = 0;
+    while (off < rem) {
+        ssize_t w = write(pipefd[1], u8 + off, rem - off);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+    close(pipefd[1]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
 @class ActionsView;
+
+@interface AIPreviewTextView : NSTextView
+@end
+
+@implementation AIPreviewTextView
+- (NSString *)accessibilityLabel {
+    NSString *s = [self string];
+    return [s length] ? s : @"Proposed text preview";
+}
+- (id)accessibilityValue {
+    return [self string] ?: @"";
+}
+@end
 
 @interface ActionsList : LMRowList {
 @public
@@ -490,6 +585,37 @@ enum {
     uint64_t pendingGeneratedRev;
     BOOL pendingGeneratedCanReplace;
     NSTimer *pollTimer;
+
+    // Inline "Help Me Write" Transform Review & Diff Card
+    AITransformPhase aiPhase;
+    NSDictionary *aiActionItem;
+    NSString *aiSourceText;
+    NSMutableString *aiResultText;
+    NSString *aiErrorText;
+    NSString *aiRequestId;
+    NSString *aiSentInstruction;
+    uint64_t aiRevision;
+    BOOL aiEditable;
+    BOOL aiIsCaret;
+    BOOL aiIsOnline;
+    BOOL aiSourceChanged;
+    NSUInteger aiReqCounter;
+
+    NSTextField *aiTitleLabel;
+    NSTextField *aiProviderLabel;
+    LMBarField *aiInstructionField;
+    LMLoadingIndicator *aiLoading;
+    NSTextField *aiDiffBadgeLabel;
+    LMSegments *aiViewModeSegments;
+    LMScrollView *aiPreviewScroll;
+    NSTextView *aiPreviewText;
+    LMBarButton *aiGenerateBtn;
+    LMBarButton *aiReplaceBtn;
+    LMBarButton *aiInsertBelowBtn;
+    LMBarButton *aiCopyBtn;
+    LMBarButton *aiOpenEditorBtn;
+    LMBarButton *aiOpenAssistantBtn;
+    LMBarButton *aiCancelBtn;
 }
 - (void)buildUI;
 - (void)layoutUI;
@@ -501,6 +627,17 @@ enum {
 - (void)transferReviewed:(LMReview *)sheet;
 - (void)generatedReviewed:(LMReview *)sheet;
 - (void)previewClosed:(LMReview *)sheet;
+- (void)enterAITransformCard:(NSDictionary *)item sourceText:(NSString *)srcText revision:(uint64_t)rev;
+- (void)updateAITransformUI;
+- (void)refreshAIPreviewContent;
+- (void)aiStartGeneration:(id)sender;
+- (void)aiCommitReplace:(id)sender;
+- (void)aiCommitInsertBelow:(id)sender;
+- (void)aiCopyResult:(id)sender;
+- (void)aiOpenInEditor:(id)sender;
+- (void)aiOpenInAssistant:(id)sender;
+- (void)aiCancelCard:(id)sender;
+- (void)aiSegmentChanged:(id)sender;
 @end
 
 @implementation ActionsList
@@ -692,6 +829,12 @@ enum {
     [highlightedId release];
     [pendingOnlineAction release]; [pendingOnlineText release];
     [pendingGeneratedText release];
+    [aiActionItem release];
+    [aiSourceText release];
+    [aiResultText release];
+    [aiErrorText release];
+    [aiRequestId release];
+    [aiSentInstruction release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
@@ -699,8 +842,9 @@ enum {
     LMPalette p = LMPaletteCurrent();
     [LMRawColor(p.windowBg) setFill];
     NSRectFill([self bounds]);
-    if (scroll) {
-        NSRect card = NSInsetRect([scroll frame], -LMStrokeRule * 0.5, -LMStrokeRule * 0.5);
+    NSView *framedScroll = (aiPhase != AITransformHidden) ? (NSView *)aiPreviewScroll : (NSView *)scroll;
+    if (framedScroll && ![framedScroll isHidden]) {
+        NSRect card = NSInsetRect([framedScroll frame], -LMStrokeRule * 0.5, -LMStrokeRule * 0.5);
         NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:card
             xRadius:LMRadiusControl yRadius:LMRadiusControl];
         [LMRawColor(p.controlBg) setFill];
@@ -715,6 +859,92 @@ enum {
     CGFloat pad = LMSpace3;
     CGFloat topY = headerH + pad;
     CGFloat colW = MAX(200.0, w - 2 * pad);
+
+    if (aiPhase != AITransformHidden) {
+        CGFloat y = topY;
+        [aiTitleLabel setFrame:NSMakeRect(pad, y, colW, 18)];
+        y += 19;
+        [aiProviderLabel setFrame:NSMakeRect(pad, y, colW, 16)];
+        y += 20;
+        [aiInstructionField setFrame:NSMakeRect(pad, y, colW, LMSizeTarget)];
+        y += LMSizeTarget + 6;
+
+        if (aiPhase == AITransformStreaming) {
+            [aiLoading setFrame:NSMakeRect(pad, y, 18, 18)];
+            [aiDiffBadgeLabel setFrame:NSMakeRect(pad + 24, y, MAX(80.0, colW - 24), 18)];
+        } else {
+            [aiDiffBadgeLabel setFrame:NSMakeRect(pad, y, colW, 18)];
+        }
+        y += 22;
+
+        BOOL showSegs = (aiPhase == AITransformDone && !aiIsCaret && [aiSourceText length] > 0 && [aiResultText length] > 0);
+        [aiViewModeSegments setHidden:!showSegs];
+        if (showSegs) {
+            [aiViewModeSegments setFrame:NSMakeRect(pad, y, colW, LMSizeTarget)];
+            y += LMSizeTarget + 6;
+        }
+
+        BOOL twoFooterRows = (aiPhase == AITransformDone);
+        CGFloat footerTotalH = twoFooterRows ? (2 * LMSizeTarget + 6 + pad) : (LMSizeTarget + pad);
+        CGFloat previewH = MAX(64.0, h - footerTotalH - y - 6);
+        [aiPreviewScroll setFrame:NSMakeRect(pad, y, colW, previewH)];
+        NSSize pcs = [aiPreviewScroll contentSize];
+        [aiPreviewText setMinSize:NSMakeSize(pcs.width, pcs.height)];
+        [aiPreviewText setMaxSize:NSMakeSize(pcs.width, 100000.0)];
+        [[aiPreviewText textContainer] setContainerSize:NSMakeSize(MAX(80.0, pcs.width - 8.0), 100000.0)];
+        [aiPreviewText setFrame:NSMakeRect(0, 0, pcs.width, MAX(pcs.height, NSHeight([aiPreviewText frame])))];
+        [aiPreviewText sizeToFit];
+
+        CGFloat row1Y = h - footerTotalH;
+        CGFloat row2Y = row1Y + LMSizeTarget + 6;
+
+        if (aiPhase == AITransformReview || aiPhase == AITransformError) {
+            CGFloat cancelW = 92.0;
+            CGFloat genW = MAX(100.0, colW - cancelW - 8.0);
+            [aiCancelBtn setFrame:NSMakeRect(pad, row1Y, cancelW, LMSizeTarget)];
+            [aiGenerateBtn setFrame:NSMakeRect(pad + cancelW + 8.0, row1Y, genW, LMSizeTarget)];
+        } else if (aiPhase == AITransformStreaming) {
+            [aiCancelBtn setFrame:NSMakeRect(pad, row1Y, colW, LMSizeTarget)];
+        } else if (aiPhase == AITransformDone) {
+            if (aiEditable && !aiSourceChanged) {
+                if (!aiIsCaret) {
+                    CGFloat repW = floor((colW - 8.0) * 0.54);
+                    CGFloat insW = colW - repW - 8.0;
+                    [aiReplaceBtn setFrame:NSMakeRect(pad, row1Y, repW, LMSizeTarget)];
+                    [aiInsertBelowBtn setFrame:NSMakeRect(pad + repW + 8.0, row1Y, insW, LMSizeTarget)];
+
+                    CGFloat copyW = 74.0;
+                    CGFloat canW = 64.0;
+                    CGFloat asstW = MAX(100.0, colW - copyW - canW - 12.0);
+                    [aiCopyBtn setFrame:NSMakeRect(pad, row2Y, copyW, LMSizeTarget)];
+                    [aiOpenAssistantBtn setFrame:NSMakeRect(pad + copyW + 6.0, row2Y, asstW, LMSizeTarget)];
+                    [aiCancelBtn setFrame:NSMakeRect(pad + copyW + 6.0 + asstW + 6.0, row2Y, canW, LMSizeTarget)];
+                } else {
+                    CGFloat repW = floor((colW - 8.0) * 0.61);
+                    CGFloat copyW = colW - repW - 8.0;
+                    [aiReplaceBtn setFrame:NSMakeRect(pad, row1Y, repW, LMSizeTarget)];
+                    [aiCopyBtn setFrame:NSMakeRect(pad + repW + 8.0, row1Y, copyW, LMSizeTarget)];
+
+                    CGFloat canW = 72.0;
+                    CGFloat asstW = MAX(100.0, colW - canW - 8.0);
+                    [aiOpenAssistantBtn setFrame:NSMakeRect(pad, row2Y, asstW, LMSizeTarget)];
+                    [aiCancelBtn setFrame:NSMakeRect(pad + asstW + 8.0, row2Y, canW, LMSizeTarget)];
+                }
+            } else {
+                CGFloat halfW = floor((colW - 8.0) * 0.5);
+                [aiCopyBtn setFrame:NSMakeRect(pad, row1Y, halfW, LMSizeTarget)];
+                [aiOpenEditorBtn setFrame:NSMakeRect(pad + halfW + 8.0, row1Y, colW - halfW - 8.0, LMSizeTarget)];
+
+                CGFloat canW = 72.0;
+                CGFloat asstW = MAX(100.0, colW - canW - 8.0);
+                [aiOpenAssistantBtn setFrame:NSMakeRect(pad, row2Y, asstW, LMSizeTarget)];
+                [aiCancelBtn setFrame:NSMakeRect(pad + asstW + 8.0, row2Y, canW, LMSizeTarget)];
+            }
+        }
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
     [search setFrame:NSMakeRect(pad, topY, colW, 34)];
     CGFloat footerH = 28;
     CGFloat listY = topY + 42;
@@ -752,6 +982,22 @@ enum {
     BOOL isProtected = [[gSelectionMeta objectForKey:@"protected"] boolValue];
     [footerLabel setTextColor:LMRawColor(isProtected ? p.warning : p.muted)];
     [list setNeedsDisplay:YES];
+
+    if (aiTitleLabel) {
+        [aiTitleLabel setTextColor:LMRawColor(p.ink)];
+        [aiProviderLabel setTextColor:LMRawColor(aiIsOnline ? p.warning : p.muted)];
+        [aiInstructionField setDrawsBackground:YES];
+        [aiInstructionField setTextColor:LMRawColor(p.ink)];
+        [aiInstructionField setBackgroundColor:LMRawColor(p.controlBg)];
+        LMSyncTextFieldEditor(aiInstructionField);
+        [aiInstructionField setNeedsDisplay:YES];
+        [aiPreviewText setBackgroundColor:LMRawColor(p.controlBg)];
+        [aiPreviewText setTextColor:LMRawColor(p.ink)];
+        if (aiPhase != AITransformHidden) {
+            [self updateAITransformUI];
+            [self refreshAIPreviewContent];
+        }
+    }
     [self setNeedsDisplay:YES];
 }
 - (void)updateFooter {
@@ -768,6 +1014,8 @@ enum {
         msg = @"Selected error · On this device";
     } else if ([types containsObject:@"word"]) {
         msg = @"Selected word · On this device";
+    } else if ([types containsObject:@"caret"] && [gSelectionActions count] > 0) {
+        msg = @"Insertion point · Escape to cancel";
     } else if ([types containsObject:@"text"] && [[gSelectionMeta objectForKey:@"count"] intValue] > 0) {
         msg = @"Selected text · On this device";
     }
@@ -796,7 +1044,9 @@ enum {
     else [scroll scrollPoint:NSZeroPoint];
 }
 - (void)controlTextDidChange:(NSNotification *)note {
-    [self rebuildListPreservingId:nil];
+    if ([note object] == search && aiPhase == AITransformHidden) {
+        [self rebuildListPreservingId:nil];
+    }
 }
 - (void)clearSearch:(id)sender {
     [search setStringValue:@""];
@@ -805,9 +1055,413 @@ enum {
 }
 - (void)exitCleanly {
     committing = YES;
+    if (aiPhase == AITransformStreaming) {
+        sendBrokerJSON([NSDictionary dictionaryWithObject:@"ai_transform_cancel" forKey:@"op"]);
+    }
     if (gSourceFD >= 0) { close(gSourceFD); gSourceFD = -1; }
     [[self window] orderOut:nil];
     _exit(0);
+}
+- (void)checkAISourceValidity {
+    if (aiPhase == AITransformHidden || aiSourceChanged) return;
+    drainSourceEvents();
+    if (gSourceInvalidated || gSourceFD < 0) {
+        aiSourceChanged = YES;
+        if (aiPhase == AITransformDone) {
+            [self updateAITransformUI];
+        }
+    }
+}
+- (void)refreshAIPreviewContent {
+    if (!aiPreviewText) return;
+    LMPalette p = LMPaletteCurrent();
+    NSTextStorage *ts = [aiPreviewText textStorage];
+    NSDictionary *bodyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeBodySize, NO), NSFontAttributeName,
+        LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
+    NSDictionary *mutedAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        LMFont(LMTypeCaptionSize, NO), NSFontAttributeName,
+        LMRawColor(p.muted), NSForegroundColorAttributeName, nil];
+
+    if (aiPhase == AITransformReview) {
+        NSString *dest = [aiActionItem objectForKey:@"destination"] ?: ([aiActionItem objectForKey:@"provider"] ?: @"Assistant");
+        if (aiIsCaret) {
+            NSString *hint = aiIsOnline
+                ? [NSString stringWithFormat:@"Destination: %@\n\nNothing leaves this device until you choose Generate. Describe what to write above and press Return.", dest]
+                : @"Describe what to draft at the cursor above and press Return (Generate).";
+            NSAttributedString *as = [[[NSAttributedString alloc] initWithString:hint attributes:mutedAttrs] autorelease];
+            [ts setAttributedString:as];
+        } else {
+            NSString *header = [NSString stringWithFormat:@"Destination: %@\nExact selected text to send:\n\n", dest];
+            NSMutableAttributedString *mas = [[[NSMutableAttributedString alloc] initWithString:header attributes:mutedAttrs] autorelease];
+            NSAttributedString *src = [[[NSAttributedString alloc] initWithString:(aiSourceText ?: @"") attributes:bodyAttrs] autorelease];
+            [mas appendAttributedString:src];
+            [ts setAttributedString:mas];
+        }
+    } else if (aiPhase == AITransformError) {
+        NSString *errBody = [NSString stringWithFormat:@"%@\n\nYour selection was kept unchanged.",
+                             ([aiErrorText length] ? aiErrorText : @"The provider could not complete the request.")];
+        NSAttributedString *as = [[[NSAttributedString alloc] initWithString:errBody attributes:bodyAttrs] autorelease];
+        [ts setAttributedString:as];
+    } else if (aiPhase == AITransformStreaming) {
+        NSString *cur = [aiResultText length] ? (NSString *)aiResultText : @"";
+        NSAttributedString *as = [[[NSAttributedString alloc] initWithString:cur attributes:bodyAttrs] autorelease];
+        [ts setAttributedString:as];
+    } else if (aiPhase == AITransformDone) {
+        NSInteger mode = [aiViewModeSegments isHidden] ? 0 : [aiViewModeSegments selectedIndex];
+        if (mode == 2 && [aiSourceText length]) {
+            NSAttributedString *as = [[[NSAttributedString alloc] initWithString:aiSourceText attributes:bodyAttrs] autorelease];
+            [ts setAttributedString:as];
+        } else if (mode == 1 && [aiSourceText length]) {
+            NSDictionary *delAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFont(LMTypeBodySize, NO), NSFontAttributeName,
+                LMRawColor(p.muted), NSForegroundColorAttributeName,
+                [NSNumber numberWithInt:NSUnderlineStyleSingle], NSStrikethroughStyleAttributeName, nil];
+            NSDictionary *addAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                LMFontWeight(LMTypeBodySize, LMTypeMediumWeight), NSFontAttributeName,
+                LMRawColor(p.accentText), NSForegroundColorAttributeName, nil];
+            NSMutableAttributedString *mas = [[[NSMutableAttributedString alloc] init] autorelease];
+            NSArray *srcLines = [aiSourceText componentsSeparatedByString:@"\n"];
+            NSArray *resLines = [((NSString *)aiResultText ?: @"") componentsSeparatedByString:@"\n"];
+            NSUInteger maxL = MAX([srcLines count], [resLines count]);
+            for (NSUInteger i = 0; i < maxL; i++) {
+                NSString *sl = (i < [srcLines count]) ? [srcLines objectAtIndex:i] : nil;
+                NSString *rl = (i < [resLines count]) ? [resLines objectAtIndex:i] : nil;
+                if (sl && rl && [sl isEqualToString:rl]) {
+                    NSString *same = [NSString stringWithFormat:@"  %@%@", sl, (i + 1 < maxL ? @"\n" : @"")];
+                    [mas appendAttributedString:[[[NSAttributedString alloc] initWithString:same attributes:bodyAttrs] autorelease]];
+                } else {
+                    if (sl != nil && ([sl length] > 0 || rl == nil)) {
+                        NSString *rem = [NSString stringWithFormat:@"− %@\n", sl];
+                        [mas appendAttributedString:[[[NSAttributedString alloc] initWithString:rem attributes:delAttrs] autorelease]];
+                    }
+                    if (rl != nil && ([rl length] > 0 || sl == nil)) {
+                        NSString *add = [NSString stringWithFormat:@"+ %@%@", rl, (i + 1 < maxL ? @"\n" : @"")];
+                        [mas appendAttributedString:[[[NSAttributedString alloc] initWithString:add attributes:addAttrs] autorelease]];
+                    }
+                }
+            }
+            [ts setAttributedString:mas];
+        } else {
+            NSAttributedString *as = [[[NSAttributedString alloc] initWithString:((NSString *)aiResultText ?: @"") attributes:bodyAttrs] autorelease];
+            [ts setAttributedString:as];
+        }
+    }
+    [aiPreviewText sizeToFit];
+    [aiPreviewText setNeedsDisplay:YES];
+}
+- (void)updateAITransformUI {
+    LMPalette p = LMPaletteCurrent();
+    BOOL inCard = (aiPhase != AITransformHidden);
+    [search setHidden:inCard];
+    [scroll setHidden:inCard || ([list->rows count] == 0)];
+    [emptyLabel setHidden:inCard || ([list->rows count] > 0)];
+    if (inCard) [clearButton setHidden:YES];
+    [footerLabel setHidden:inCard];
+
+    [aiTitleLabel setHidden:!inCard];
+    [aiProviderLabel setHidden:!inCard];
+    [aiInstructionField setHidden:!inCard];
+    [aiDiffBadgeLabel setHidden:!inCard];
+    [aiPreviewScroll setHidden:!inCard];
+
+    if (!inCard) {
+        [aiLoading setActive:NO];
+        [aiLoading setHidden:YES];
+        [aiViewModeSegments setHidden:YES];
+        [aiGenerateBtn setHidden:YES];
+        [aiReplaceBtn setHidden:YES];
+        [aiInsertBelowBtn setHidden:YES];
+        [aiCopyBtn setHidden:YES];
+        [aiOpenEditorBtn setHidden:YES];
+        [aiOpenAssistantBtn setHidden:YES];
+        [aiCancelBtn setHidden:YES];
+        [self layoutUI];
+        return;
+    }
+
+    NSString *cleanTitle = [([aiActionItem objectForKey:@"label"] ?: @"Transform")
+        stringByReplacingOccurrencesOfString:@"…" withString:@""];
+    [aiTitleLabel setStringValue:cleanTitle];
+    [aiProviderLabel setStringValue:([aiActionItem objectForKey:@"provider"] ?: @"Assistant")];
+    [aiProviderLabel setTextColor:LMRawColor(aiIsOnline ? p.warning : p.muted)];
+    [aiInstructionField setEditable:(aiPhase != AITransformStreaming)];
+
+    if (aiPhase == AITransformStreaming) {
+        [aiLoading setHidden:NO];
+        [aiLoading setActive:YES];
+        [aiLoading setWorking:YES];
+        NSUInteger curWords = countWordsInText(aiResultText);
+        NSString *prog = curWords > 0
+            ? [NSString stringWithFormat:@"Generating… (%lu %@)", (unsigned long)curWords, (curWords == 1 ? @"word" : @"words")]
+            : @"Generating proposed text…";
+        [aiDiffBadgeLabel setStringValue:prog];
+        [aiDiffBadgeLabel setTextColor:LMRawColor(p.muted)];
+    } else {
+        [aiLoading setWorking:NO];
+        [aiLoading setActive:NO];
+        [aiLoading setHidden:YES];
+        if (aiPhase == AITransformReview) {
+            if (aiIsCaret) {
+                [aiDiffBadgeLabel setStringValue:(aiIsOnline ? @"Review prompt before sending online" : @"Draft new text at cursor")];
+            } else {
+                NSUInteger sw = countWordsInText(aiSourceText);
+                NSUInteger sc = [aiSourceText length];
+                NSUInteger sl = countLinesInText(aiSourceText);
+                [aiDiffBadgeLabel setStringValue:[NSString stringWithFormat:@"Scope: %lu %@ · %lu chars · %lu %@",
+                    (unsigned long)sw, (sw == 1 ? @"word" : @"words"),
+                    (unsigned long)sc,
+                    (unsigned long)sl, (sl == 1 ? @"line" : @"lines")]];
+            }
+            [aiDiffBadgeLabel setTextColor:LMRawColor(aiIsOnline ? p.warning : p.muted)];
+        } else if (aiPhase == AITransformError) {
+            [aiDiffBadgeLabel setStringValue:@"Couldn’t complete transform"];
+            [aiDiffBadgeLabel setTextColor:LMRawColor(p.warning)];
+        } else if (aiPhase == AITransformDone) {
+            if (aiSourceChanged) {
+                [aiDiffBadgeLabel setStringValue:@"Document changed while generating"];
+                [aiDiffBadgeLabel setTextColor:LMRawColor(p.warning)];
+            } else {
+                [aiDiffBadgeLabel setStringValue:formatSelectionDiffBadge(aiSourceText, aiResultText, aiIsCaret)];
+                [aiDiffBadgeLabel setTextColor:LMRawColor(p.accentText)];
+            }
+        }
+    }
+
+    NSString *genTitle = (aiPhase == AITransformError) ? @"Retry" : @"Generate";
+    [aiGenerateBtn setPrimary:YES];
+    [aiGenerateBtn configure:genTitle label:genTitle selected:NO palette:p];
+
+    NSString *repName = aiIsCaret ? @"Insert at Caret" : @"Replace Selection";
+    [aiReplaceBtn setPrimary:YES];
+    [aiReplaceBtn configure:repName label:repName selected:NO palette:p];
+
+    [aiInsertBelowBtn setTonal:YES];
+    [aiInsertBelowBtn configure:@"Insert Below" label:@"Insert Below" selected:NO palette:p];
+
+    BOOL copyIsPrimary = (!aiEditable || aiSourceChanged);
+    [aiCopyBtn setPrimary:copyIsPrimary];
+    [aiCopyBtn setTonal:(!copyIsPrimary && aiIsCaret)];
+    [aiCopyBtn setOutlined:(!copyIsPrimary && !aiIsCaret)];
+    NSString *copyVis = (!copyIsPrimary && !aiIsCaret) ? @"Copy" : @"Copy Result";
+    [aiCopyBtn configure:@"Copy Result" label:copyVis selected:NO palette:p];
+
+    [aiOpenEditorBtn setTonal:YES];
+    [aiOpenEditorBtn configure:@"Open in Editor" label:@"Open in Editor" selected:NO palette:p];
+
+    [aiOpenAssistantBtn setOutlined:YES];
+    [aiOpenAssistantBtn configure:@"Open in Assistant…" label:@"Open in Assistant…" selected:NO palette:p];
+
+    [aiCancelBtn setOutlined:YES];
+    [aiCancelBtn configure:@"Cancel" label:@"Cancel" selected:NO palette:p];
+
+    BOOL showGen = (aiPhase == AITransformReview || aiPhase == AITransformError);
+    BOOL showDone = (aiPhase == AITransformDone);
+    BOOL canApply = (showDone && aiEditable && !aiSourceChanged);
+
+    [aiGenerateBtn setHidden:!showGen];
+    [aiReplaceBtn setHidden:!canApply];
+    [aiInsertBelowBtn setHidden:!(canApply && !aiIsCaret)];
+    [aiCopyBtn setHidden:!showDone];
+    [aiOpenEditorBtn setHidden:!(showDone && (!aiEditable || aiSourceChanged))];
+    [aiOpenAssistantBtn setHidden:!showDone];
+    [aiCancelBtn setHidden:NO];
+
+    [self layoutUI];
+}
+- (void)enterAITransformCard:(NSDictionary *)item sourceText:(NSString *)srcText revision:(uint64_t)rev {
+    [aiActionItem release];
+    aiActionItem = [item retain];
+    [aiSourceText release];
+    aiSourceText = [(srcText ?: @"") copy];
+    if (!aiResultText) aiResultText = [NSMutableString new];
+    [aiResultText setString:@""];
+    [aiErrorText release]; aiErrorText = nil;
+    [aiSentInstruction release]; aiSentInstruction = nil;
+
+    aiRevision = rev;
+    NSString *cid = [item objectForKey:@"id"] ?: @"";
+    aiIsCaret = [cid isEqualToString:@"org.lumenstep.ai:draft-caret"];
+    aiEditable = [[gSelectionMeta objectForKey:@"editable"] boolValue];
+    aiIsOnline = [[item objectForKey:@"location"] isEqualToString:@"online"];
+    aiSourceChanged = NO;
+    [aiViewModeSegments setSelectedIndex:0];
+    [aiInstructionField setStringValue:@""];
+
+    NSString *placeholder = @"Optional instruction (e.g. shorter)…";
+    if (aiIsCaret) {
+        placeholder = @"Describe what to write at the cursor…";
+    } else if ([cid isEqualToString:@"org.lumenstep.ai:translate"]) {
+        placeholder = @"Target language (default: English)…";
+    }
+    [[aiInstructionField cell] setPlaceholderString:placeholder];
+    [aiInstructionField setToolTip:placeholder];
+
+    waitingForResult = YES;
+    sendBrokerJSON([NSDictionary dictionaryWithObject:@"ai_enter_card" forKey:@"op"]);
+
+    // Always gate Online transfers before anything leaves the device, and wait for prompt input on Draft at Caret.
+    if (aiIsOnline || aiIsCaret) {
+        aiPhase = AITransformReview;
+        [self updateAITransformUI];
+        [self refreshAIPreviewContent];
+        [[self window] makeFirstResponder:aiInstructionField];
+    } else {
+        aiPhase = AITransformReview;
+        [self updateAITransformUI];
+        [self aiStartGeneration:nil];
+    }
+}
+- (void)aiStartGeneration:(id)sender {
+    if (!aiActionItem) return;
+    NSString *inst = [[aiInstructionField stringValue] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    if (aiIsCaret && ![inst length]) {
+        LMPalette p = LMPaletteCurrent();
+        [aiDiffBadgeLabel setStringValue:@"Enter what to draft above first"];
+        [aiDiffBadgeLabel setTextColor:LMRawColor(p.warning)];
+        [[self window] makeFirstResponder:aiInstructionField];
+        return;
+    }
+    [self checkAISourceValidity];
+    [aiResultText setString:@""];
+    [aiErrorText release]; aiErrorText = nil;
+    [aiSentInstruction release];
+    aiSentInstruction = [inst copy];
+    aiReqCounter++;
+    [aiRequestId release];
+    aiRequestId = [[NSString stringWithFormat:@"xf-%d-%lu", (int)getpid(), (unsigned long)aiReqCounter] retain];
+    aiPhase = AITransformStreaming;
+    [aiViewModeSegments setSelectedIndex:0];
+    [self updateAITransformUI];
+    [self refreshAIPreviewContent];
+    [[self window] makeFirstResponder:aiCancelBtn];
+
+    sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+        @"ai_transform_start", @"op",
+        [aiActionItem objectForKey:@"id"] ?: @"", @"action_id",
+        aiSourceText ?: @"", @"text",
+        inst, @"instruction",
+        [NSNumber numberWithUnsignedLongLong:aiRevision], @"revision",
+        [NSNumber numberWithBool:YES], @"confirmed_transfer",
+        aiRequestId, @"request_id", nil]);
+}
+- (void)aiApplyEditOperation:(NSString *)editOp {
+    NSString *genText = [[aiResultText copy] autorelease];
+    if (![genText length]) return;
+
+    drainSourceEvents();
+    NSDictionary *peek = (!gSourceInvalidated && gSourceFD >= 0)
+        ? sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 250)
+        : nil;
+    BOOL validBeforeCommit = (peek && [[peek objectForKey:@"ok"] boolValue] &&
+                              [[peek objectForKey:@"revision"] unsignedLongLongValue] == aiRevision);
+    if (!validBeforeCommit) {
+        aiSourceChanged = YES;
+        NSString *reason = @"Document changed while generating";
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"apply_done", @"op",
+            [NSNumber numberWithBool:NO], @"ok",
+            reason, @"reason",
+            genText, @"preserved_result", nil]);
+        [self updateAITransformUI];
+        [[self window] makeFirstResponder:aiCopyBtn];
+        return;
+    }
+
+    committing = YES;
+    [[self window] orderOut:nil];
+    sendBrokerJSON([NSDictionary dictionaryWithObject:@"commit_edit" forKey:@"op"]);
+    NSDictionary *commitReply = readBrokerOp(@"commit_ok", 1200);
+    if (!commitReply || ![[commitReply objectForKey:@"ok"] boolValue]) {
+        committing = NO;
+        aiSourceChanged = YES;
+        NSString *reason = @"Document changed while generating";
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"apply_done", @"op",
+            [NSNumber numberWithBool:NO], @"ok",
+            reason, @"reason",
+            genText, @"preserved_result", nil]);
+        [[self window] makeKeyAndOrderFront:nil];
+        [self updateAITransformUI];
+        [[self window] makeFirstResponder:aiCopyBtn];
+        return;
+    }
+
+    NSDictionary *repReply = sourceExchange([NSDictionary dictionaryWithObjectsAndKeys:
+        editOp, @"op",
+        [NSNumber numberWithUnsignedLongLong:aiRevision], @"revision",
+        genText, @"text", nil], 350);
+    if ([[repReply objectForKey:@"ok"] boolValue]) {
+        sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+            @"apply_done", @"op", [NSNumber numberWithBool:YES], @"ok", nil]);
+        [self exitCleanly];
+        return;
+    }
+
+    committing = NO;
+    aiSourceChanged = YES;
+    NSString *reason = @"Document changed while generating";
+    sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+        @"apply_done", @"op",
+        [NSNumber numberWithBool:NO], @"ok",
+        reason, @"reason",
+        genText, @"preserved_result", nil]);
+    [[self window] makeKeyAndOrderFront:nil];
+    [self updateAITransformUI];
+    [[self window] makeFirstResponder:aiCopyBtn];
+}
+- (void)aiCommitReplace:(id)sender {
+    if (aiPhase != AITransformDone || !aiEditable || aiSourceChanged) return;
+    [self aiApplyEditOperation:@"replace"];
+}
+- (void)aiCommitInsertBelow:(id)sender {
+    if (aiPhase != AITransformDone || !aiEditable || aiIsCaret || aiSourceChanged) return;
+    [self aiApplyEditOperation:@"insert_below"];
+}
+- (void)aiCopyResult:(id)sender {
+    if (aiPhase != AITransformDone || ![aiResultText length]) return;
+    copyTextViaWaylandClipboard(aiResultText);
+    sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+        @"apply_done", @"op", [NSNumber numberWithBool:YES], @"ok", nil]);
+    [self exitCleanly];
+}
+- (void)aiOpenInEditor:(id)sender {
+    if (aiPhase != AITransformDone || ![aiResultText length]) return;
+    committing = YES;
+    [[self window] orderOut:nil];
+    sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+        @"ai_open_editor", @"op",
+        [[aiResultText copy] autorelease], @"text", nil]);
+    readBrokerOp(@"done", 800);
+    [self exitCleanly];
+}
+- (void)aiOpenInAssistant:(id)sender {
+    if (aiPhase != AITransformDone) return;
+    committing = YES;
+    [[self window] orderOut:nil];
+    NSString *inst = [[aiInstructionField stringValue] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
+        @"ai_open_assistant", @"op",
+        ([aiActionItem objectForKey:@"id"] ?: @""), @"action_id",
+        ([aiActionItem objectForKey:@"label"] ?: @"Selection Transform"), @"action_label",
+        (aiSourceText ?: @""), @"source_text",
+        ([[aiResultText copy] autorelease] ?: @""), @"result_text",
+        inst, @"instruction", nil]);
+    readBrokerOp(@"done", 800);
+    [self exitCleanly];
+}
+- (void)aiCancelCard:(id)sender {
+    if (aiPhase == AITransformStreaming) {
+        sendBrokerJSON([NSDictionary dictionaryWithObject:@"ai_transform_cancel" forKey:@"op"]);
+        aiPhase = AITransformHidden;
+    }
+    sendBrokerJSON([NSDictionary dictionaryWithObject:@"dismiss_clean" forKey:@"op"]);
+    [self exitCleanly];
+}
+- (void)aiSegmentChanged:(id)sender {
+    [self refreshAIPreviewContent];
 }
 - (void)handleIncomingMessage:(NSDictionary *)msg {
     NSString *op = [msg objectForKey:@"op"];
@@ -828,8 +1482,59 @@ enum {
         if ([desk isKindOfClass:[NSArray class]]) {
             [gDesktopActions release]; gDesktopActions = [desk mutableCopy];
         }
-        if (!showingReview && !waitingForResult && !committing) {
+        if (!showingReview && !waitingForResult && !committing && aiPhase == AITransformHidden) {
             [self rebuildListPreservingId:highlightedId];
+        }
+        return;
+    }
+    if ([op isEqualToString:@"ai_transform_delta"]) {
+        NSString *rid = [msg objectForKey:@"request_id"];
+        if (aiPhase == AITransformStreaming && aiRequestId && [rid isKindOfClass:[NSString class]] && [rid isEqualToString:aiRequestId]) {
+            NSString *delta = [msg objectForKey:@"delta"];
+            if ([delta isKindOfClass:[NSString class]] && [delta length]) {
+                [aiResultText appendString:delta];
+                [self updateAITransformUI];
+                [self refreshAIPreviewContent];
+            }
+        }
+        return;
+    }
+    if ([op isEqualToString:@"ai_transform_done"]) {
+        NSString *rid = [msg objectForKey:@"request_id"];
+        if (aiRequestId && [rid isKindOfClass:[NSString class]] && ![rid isEqualToString:aiRequestId]) {
+            return;
+        }
+        BOOL ok = [[msg objectForKey:@"ok"] boolValue];
+        if (!ok) {
+            [aiErrorText release];
+            aiErrorText = [([msg objectForKey:@"error"] ?: @"The provider could not complete the request.") copy];
+            aiPhase = AITransformError;
+            [self updateAITransformUI];
+            [self refreshAIPreviewContent];
+            [[self window] makeFirstResponder:aiGenerateBtn];
+            return;
+        }
+        NSString *finalText = [msg objectForKey:@"text"];
+        if ([finalText isKindOfClass:[NSString class]]) {
+            [aiResultText setString:finalText];
+        }
+        drainSourceEvents();
+        if (!gSourceInvalidated && gSourceFD >= 0) {
+            NSDictionary *peek = sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 200);
+            if (!peek || ![[peek objectForKey:@"ok"] boolValue] ||
+                [[peek objectForKey:@"revision"] unsignedLongLongValue] != aiRevision) {
+                aiSourceChanged = YES;
+            }
+        } else {
+            aiSourceChanged = YES;
+        }
+        aiPhase = AITransformDone;
+        [self updateAITransformUI];
+        [self refreshAIPreviewContent];
+        if (aiEditable && !aiSourceChanged) {
+            [[self window] makeFirstResponder:aiReplaceBtn];
+        } else {
+            [[self window] makeFirstResponder:aiCopyBtn];
         }
         return;
     }
@@ -918,6 +1623,9 @@ enum {
         return;
     }
     drainSourceEvents();
+    if (aiPhase != AITransformHidden) {
+        [self checkAISourceValidity];
+    }
     BOOL eof = NO;
     NSArray *msgs = drainBrokerMessages(&eof);
     for (NSDictionary *msg in msgs) [self handleIncomingMessage:msg];
@@ -954,34 +1662,7 @@ enum {
         return;
     }
     if (!canRep) {
-        int pipefd[2];
-        if (pipe2(pipefd, O_CLOEXEC) == 0) {
-            pid_t pid = fork();
-            if (pid == 0) {
-                dup2(pipefd[0], STDIN_FILENO);
-                int dn = open("/dev/null", O_WRONLY | O_CLOEXEC);
-                if (dn >= 0) { dup2(dn, STDOUT_FILENO); dup2(dn, STDERR_FILENO); }
-                char *const argv[] = {"/usr/bin/wl-copy", "--type", "text/plain;charset=utf-8", NULL};
-                execv(argv[0], argv);
-                _exit(127);
-            }
-            close(pipefd[0]);
-            if (pid > 0) {
-                const char *u8 = [genText UTF8String];
-                size_t rem = strlen(u8), off = 0;
-                while (off < rem) {
-                    ssize_t w = write(pipefd[1], u8 + off, rem - off);
-                    if (w < 0 && errno == EINTR) continue;
-                    if (w <= 0) break;
-                    off += (size_t)w;
-                }
-                close(pipefd[1]);
-                int st = 0;
-                waitpid(pid, &st, 0);
-            } else {
-                close(pipefd[1]);
-            }
-        }
+        copyTextViaWaylandClipboard(genText);
         sendBrokerJSON([NSDictionary dictionaryWithObjectsAndKeys:
             @"apply_done", @"op", [NSNumber numberWithBool:YES], @"ok", nil]);
         [self exitCleanly];
@@ -1101,9 +1782,24 @@ enum {
     }
 
     // Selection service actions
+    BOOL isInlineAI = [[item objectForKey:@"inline_ai"] boolValue] || [cid hasPrefix:@"org.lumenstep.ai:"];
     BOOL requiresReview = [[item objectForKey:@"requires_review"] boolValue];
     BOOL isFormat = [cid hasPrefix:@"org.lumenstep.format:"];
     BOOL isExplain = [cid isEqualToString:@"org.lumenstep.docs:explain-error"];
+
+    if (isInlineAI) {
+        NSDictionary *peek = sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 300);
+        if (![[peek objectForKey:@"ok"] boolValue]) {
+            [self showReadOnlyPreviewTitle:@"Selection Unavailable"
+                                      body:[peek objectForKey:@"reason"] ?: @"The selection changed."
+                               exitOnClose:NO];
+            return;
+        }
+        NSString *selText = [peek objectForKey:@"text"] ?: @"";
+        uint64_t rev = [[peek objectForKey:@"revision"] unsignedLongLongValue];
+        [self enterAITransformCard:item sourceText:selText revision:rev];
+        return;
+    }
 
     if (requiresReview) {
         NSDictionary *peek = sourceExchange([NSDictionary dictionaryWithObject:@"peek" forKey:@"op"], 300);
@@ -1233,6 +1929,41 @@ enum {
     NSString *chars = [event charactersIgnoringModifiers];
     if ([chars length] != 1) return NO;
     unichar c = [chars characterAtIndex:0];
+
+    if (aiPhase != AITransformHidden) {
+        if (c == 27) {
+            [self aiCancelCard:nil];
+            return YES;
+        }
+        if (c == '\r' || c == 3) {
+            if ([event isARepeat]) return YES;
+            if ([fr isKindOfClass:[LMBarButton class]] && [(LMBarButton *)fr isEnabled] && ![(LMBarButton *)fr isHidden]) {
+                return NO;
+            }
+            if (aiPhase == AITransformReview || aiPhase == AITransformError) {
+                [self aiStartGeneration:nil];
+                return YES;
+            }
+            if (aiPhase == AITransformDone) {
+                NSString *curInst = [[aiInstructionField stringValue] stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+                if (fr == [aiInstructionField currentEditor] &&
+                    ![curInst isEqualToString:(aiSentInstruction ?: @"")]) {
+                    [self aiStartGeneration:nil];
+                    return YES;
+                }
+                if (aiEditable && !aiSourceChanged) {
+                    [self aiCommitReplace:nil];
+                } else {
+                    [self aiCopyResult:nil];
+                }
+                return YES;
+            }
+            return YES;
+        }
+        return NO;
+    }
+
     if (c == 27) {
         [self exitCleanly];
         return YES;
@@ -1265,7 +1996,7 @@ enum {
     return NO;
 }
 - (void)windowDidResignKey:(NSNotification *)note {
-    if (committing || waitingForResult || waitingForPreview || showingReview) return;
+    if (committing || waitingForResult || waitingForPreview || showingReview || aiPhase != AITransformHidden) return;
     if ([NSDate timeIntervalSinceReferenceDate] - launchedAt < 0.25) return;
     [self exitCleanly];
 }
@@ -1316,6 +2047,120 @@ enum {
     [footerLabel setTextColor:LMRawColor(p.muted)];
     [self addSubview:footerLabel];
 
+    // Inline Transform Review & Diff Card controls (initially hidden)
+    aiTitleLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiTitleLabel setEditable:NO]; [aiTitleLabel setSelectable:NO];
+    [aiTitleLabel setBezeled:NO]; [aiTitleLabel setDrawsBackground:NO];
+    [aiTitleLabel setFont:LMFontWeight(LMTypeLabelSize, LMTypeSemiBoldWeight)];
+    [aiTitleLabel setTextColor:LMRawColor(p.ink)];
+    [aiTitleLabel setHidden:YES];
+    [self addSubview:aiTitleLabel];
+
+    aiProviderLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiProviderLabel setEditable:NO]; [aiProviderLabel setSelectable:NO];
+    [aiProviderLabel setBezeled:NO]; [aiProviderLabel setDrawsBackground:NO];
+    [aiProviderLabel setFont:LMFontWeight(LMTypeCaptionSize, LMTypeRegularWeight)];
+    [aiProviderLabel setTextColor:LMRawColor(p.muted)];
+    [aiProviderLabel setHidden:YES];
+    [self addSubview:aiProviderLabel];
+
+    aiInstructionField = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiInstructionField setFont:LMFont(LMTypeLabelSize, NO)];
+    [[aiInstructionField cell] setPlaceholderString:@"Optional instruction…"];
+    [aiInstructionField setToolTip:@"Custom instruction"];
+    [aiInstructionField setDelegate:self];
+    [aiInstructionField setHidden:YES];
+    [self addSubview:aiInstructionField];
+
+    aiLoading = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, 18, 18)] autorelease];
+    [aiLoading setLabel:@"Generating proposed text"];
+    [aiLoading setActive:NO];
+    [aiLoading setHidden:YES];
+    [self addSubview:aiLoading];
+
+    aiDiffBadgeLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiDiffBadgeLabel setEditable:NO]; [aiDiffBadgeLabel setSelectable:NO];
+    [aiDiffBadgeLabel setBezeled:NO]; [aiDiffBadgeLabel setDrawsBackground:NO];
+    [aiDiffBadgeLabel setFont:LMFontWeight(LMTypeCaptionSize, LMTypeSemiBoldWeight)];
+    [aiDiffBadgeLabel setTextColor:LMRawColor(p.accentText)];
+    [aiDiffBadgeLabel setHidden:YES];
+    [self addSubview:aiDiffBadgeLabel];
+
+    aiViewModeSegments = [[[LMSegments alloc] initWithFrame:NSZeroRect
+        labels:[NSArray arrayWithObjects:@"Proposed", @"Compare", @"Original", nil]
+        target:self action:@selector(aiSegmentChanged:)] autorelease];
+    [aiViewModeSegments setSegmentFont:LMFontWeight(LMTypeCaptionSize, LMTypeMediumWeight)];
+    [aiViewModeSegments setHidden:YES];
+    [self addSubview:aiViewModeSegments];
+
+    aiPreviewScroll = [[[LMScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiPreviewScroll setBorderType:NSNoBorder];
+    [aiPreviewScroll setHasVerticalScroller:YES];
+    [aiPreviewScroll setDrawsBackground:NO];
+    aiPreviewText = [[[AIPreviewTextView alloc] initWithFrame:NSMakeRect(0, 0, 260, 120)] autorelease];
+    [aiPreviewText setEditable:NO];
+    [aiPreviewText setSelectable:YES];
+    [aiPreviewText setRichText:YES];
+    [aiPreviewText setDrawsBackground:YES];
+    [aiPreviewText setBackgroundColor:LMRawColor(p.controlBg)];
+    [aiPreviewText setTextColor:LMRawColor(p.ink)];
+    [aiPreviewText setTextContainerInset:NSMakeSize(6.0, 6.0)];
+    [aiPreviewText setHorizontallyResizable:NO];
+    [aiPreviewText setVerticallyResizable:YES];
+    [[aiPreviewText textContainer] setWidthTracksTextView:YES];
+    [aiPreviewScroll setDocumentView:aiPreviewText];
+    [aiPreviewScroll setHidden:YES];
+    [self addSubview:aiPreviewScroll];
+
+    aiGenerateBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiGenerateBtn setPrimary:YES];
+    [aiGenerateBtn configure:@"Generate" label:@"Generate" selected:NO palette:p];
+    [aiGenerateBtn setTarget:self]; [aiGenerateBtn setAction:@selector(aiStartGeneration:)];
+    [aiGenerateBtn setHidden:YES];
+    [self addSubview:aiGenerateBtn];
+
+    aiReplaceBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiReplaceBtn setPrimary:YES];
+    [aiReplaceBtn configure:@"Replace Selection" label:@"Replace Selection" selected:NO palette:p];
+    [aiReplaceBtn setTarget:self]; [aiReplaceBtn setAction:@selector(aiCommitReplace:)];
+    [aiReplaceBtn setHidden:YES];
+    [self addSubview:aiReplaceBtn];
+
+    aiInsertBelowBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiInsertBelowBtn setTonal:YES];
+    [aiInsertBelowBtn configure:@"Insert Below" label:@"Insert Below" selected:NO palette:p];
+    [aiInsertBelowBtn setTarget:self]; [aiInsertBelowBtn setAction:@selector(aiCommitInsertBelow:)];
+    [aiInsertBelowBtn setHidden:YES];
+    [self addSubview:aiInsertBelowBtn];
+
+    aiCopyBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiCopyBtn setOutlined:YES];
+    [aiCopyBtn configure:@"Copy Result" label:@"Copy Result" selected:NO palette:p];
+    [aiCopyBtn setTarget:self]; [aiCopyBtn setAction:@selector(aiCopyResult:)];
+    [aiCopyBtn setHidden:YES];
+    [self addSubview:aiCopyBtn];
+
+    aiOpenEditorBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiOpenEditorBtn setTonal:YES];
+    [aiOpenEditorBtn configure:@"Open in Editor" label:@"Open in Editor" selected:NO palette:p];
+    [aiOpenEditorBtn setTarget:self]; [aiOpenEditorBtn setAction:@selector(aiOpenInEditor:)];
+    [aiOpenEditorBtn setHidden:YES];
+    [self addSubview:aiOpenEditorBtn];
+
+    aiOpenAssistantBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiOpenAssistantBtn setOutlined:YES];
+    [aiOpenAssistantBtn configure:@"Open in Assistant…" label:@"Open in Assistant…" selected:NO palette:p];
+    [aiOpenAssistantBtn setTarget:self]; [aiOpenAssistantBtn setAction:@selector(aiOpenInAssistant:)];
+    [aiOpenAssistantBtn setHidden:YES];
+    [self addSubview:aiOpenAssistantBtn];
+
+    aiCancelBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [aiCancelBtn setOutlined:YES];
+    [aiCancelBtn configure:@"Cancel" label:@"Cancel" selected:NO palette:p];
+    [aiCancelBtn setTarget:self]; [aiCancelBtn setAction:@selector(aiCancelCard:)];
+    [aiCancelBtn setHidden:YES];
+    [self addSubview:aiCancelBtn];
+
     [self updateFooter];
     [self rebuildListPreservingId:nil];
     [[self window] makeFirstResponder:search];
@@ -1335,7 +2180,7 @@ enum {
     CGFloat maxW = gOutW ? (CGFloat)gOutW - 24.0 : NSWidth(screen) - 24.0;
     CGFloat maxH = gOutH ? (CGFloat)gOutH - 96.0 : NSHeight(screen) - 96.0;
     CGFloat w = MAX(280.0, MIN(320.0, maxW));
-    CGFloat h = MAX(320.0, MIN(420.0, maxH));
+    CGFloat h = MAX(320.0, MIN(444.0, maxH));
     NSRect r = NSMakeRect(0, 0, w, h);
     ActionsWindow *window = [[ActionsWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
@@ -1398,6 +2243,16 @@ static int runRankCLI(const char *queryCStr) {
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "--rank") == 0) {
         return runRankCLI(argv[2]);
+    }
+    if (argc >= 4 && strcmp(argv[1], "--diff-badge") == 0) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        NSString *src = [NSString stringWithUTF8String:argv[2]];
+        NSString *res = [NSString stringWithUTF8String:argv[3]];
+        BOOL caret = (argc >= 5 && strcmp(argv[4], "--caret") == 0);
+        NSString *badge = formatSelectionDiffBadge(src, res, caret);
+        printf("%s\n", [badge UTF8String]);
+        [pool drain];
+        return 0;
     }
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     signal(SIGPIPE, SIG_IGN);
