@@ -1324,6 +1324,22 @@ def _hex_from_rgb(rgb: tuple[int, int, int]) -> str:
     return '#{:02x}{:02x}{:02x}'.format(*(max(0, min(255, int(c))) for c in rgb))
 
 
+def popup_contains_press(background, card, event):
+    """Translate a bubbled press from its GDK child window into the overlay."""
+    window = event.window
+    x, y = event.x, event.y
+    while window != background.get_window():
+        if window is None:
+            return False
+        x, y = window.coords_to_parent(x, y)
+        window = window.get_parent()
+    origin = card.translate_coordinates(background, 0, 0)
+    if origin is None:
+        return False
+    left, top = origin
+    return left <= x < left + card.get_allocated_width() and top <= y < top + card.get_allocated_height()
+
+
 def _stack_css_for_palette(palette: dict) -> bytes:
     menu_bg = _hex_from_rgb(palette.get('menu_bg', (250, 251, 255)))
     border = _hex_from_rgb(palette.get('menu_border', (199, 203, 216)))
@@ -1337,23 +1353,18 @@ def _stack_css_for_palette(palette: dict) -> bytes:
     sel_bg = 'rgba(130,165,255,0.22)' if dark else 'rgba(66,99,235,0.14)'
     shadow = '0 12px 32px rgba(0,0,0,0.44)' if dark else '0 12px 32px rgba(15,23,42,0.18)'
     return f"""
-#dock-menu row.dock-menu-sep {{
-    min-height: 9px;
-    padding: 4px 10px;
-    background: transparent;
+#dock-menu .dock-menu-hdr {{
+    margin: 0 10px;
 }}
-#dock-menu row.dock-menu-sep:hover {{
-    background: transparent;
+#dock-menu .dock-menu-hdr separator {{
+    min-height: 1px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: {border};
 }}
-#dock-menu row.dock-menu-hdr {{
+#dock-menu .dock-menu-hdr label {{
     min-height: 22px;
-    padding: 4px 10px 0 10px;
-    background: transparent;
-}}
-#dock-menu row.dock-menu-hdr:hover {{
-    background: transparent;
-}}
-#dock-menu row.dock-menu-hdr label {{
     font-size: 11px;
     font-weight: 600;
     color: {muted};
@@ -1878,12 +1889,11 @@ class DockStackPopover:
             if rect.height > 0:
                 adj.clamp_page(rect.y, rect.y + rect.height)
 
-    def _on_outside(self, _widget, event):
+    def _on_outside(self, background, event):
         for widget in (self.card, self.ql_card):
             if not widget.get_visible():
                 continue
-            r = widget.get_allocation()
-            if r.x <= event.x < r.x + r.width and r.y <= event.y < r.y + r.height:
+            if popup_contains_press(background, widget, event):
                 return False
         self.close()
         return True

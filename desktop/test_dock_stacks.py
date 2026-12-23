@@ -224,6 +224,27 @@ def _atomic_write_json(path: Path, data):
     os.replace(tmp, path)
 
 
+def _check_gtk_menu(menu, ids):
+    rows = menu.rows
+    assert [row.identity for row in rows] == ids
+    headers = [row.get_header() for row in rows if row.get_header()]
+    assert any(isinstance(child, Gtk.Separator) and child.get_allocated_height() == 1
+               for header in headers for child in header)
+    assert any(isinstance(child, Gtk.Label) for header in headers for child in header)
+
+    # A bubbled list press is relative to its own window, far from the card's
+    # position in the overlay. It must reach release before GTK activates it.
+    event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+    event.window = rows.get_window()
+    event.x = event.y = 10
+    event.button = 1
+    assert not menu.get_child().emit('button-press-event', event)
+
+    for identity in ids[1:]:
+        rows.emit('move-cursor', Gtk.MovementStep.DISPLAY_LINES, 1)
+        assert rows.get_selected_row().identity == identity
+
+
 def _run_shell_integration(shell_ui: str):
     import shell
     from dock_stacks import open_folder_in_files
@@ -520,6 +541,7 @@ def _run_shell_integration(shell_ui: str):
             desktop.launcher.popup(view, app_key, context=True)
             pump(0.45)
             capture(f'{shell_ui}-app-menu-light.png')
+            _check_gtk_menu(desktop.launcher.menu, ids)
             desktop.toggle_scheme()
             pump(0.45)
             desktop.launcher.popup(view, app_key, context=True)

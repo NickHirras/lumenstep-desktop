@@ -37,6 +37,7 @@ from dock_stacks import (
     render_folder_stack_icon,
     scan_folder_stack,
     stack_css_for_palette,
+    popup_contains_press,
     transfer_files_to_folder,
 )
 
@@ -987,9 +988,8 @@ class Launcher:
                     if key in view.buttons:
                         self.name_button(view.buttons[key].get_parent(), key)
 
-    def dismiss(self, _, event):
-        rect = self.box.get_allocation()
-        if not (rect.x <= event.x < rect.x + rect.width and rect.y <= event.y < rect.y + rect.height):
+    def dismiss(self, background, event):
+        if not popup_contains_press(background, self.box, event):
             self.window.hide()
 
     def filters(self):
@@ -1555,56 +1555,10 @@ class Launcher:
                 return 'stack'
             return 'app'
 
-        prev_group = None
         first_selectable = None
         restore_row = None
-        height_px = 18
+        headings = {'handoff': 'Continuity', 'recent': 'Recent Files', 'tile': 'Tile Window'}
         for identity, title, action in choices:
-            grp = _group_of(identity)
-            if prev_group is not None and grp != prev_group:
-                sep_row = Gtk.ListBoxRow()
-                sep_row.set_selectable(False)
-                sep_row.set_activatable(False)
-                sep_row.set_can_focus(False)
-                sep_row.get_style_context().add_class('dock-menu-sep')
-                sep_row.identity = None
-                sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
-                sep_row.add(sep)
-                rows.add(sep_row)
-                height_px += 11
-            if grp == 'handoff' and prev_group != 'handoff':
-                hdr = Gtk.ListBoxRow()
-                hdr.set_selectable(False)
-                hdr.set_activatable(False)
-                hdr.set_can_focus(False)
-                hdr.get_style_context().add_class('dock-menu-hdr')
-                hdr.identity = None
-                hdr_lbl = Gtk.Label(label='Continuity', xalign=0)
-                hdr.add(hdr_lbl)
-                rows.add(hdr)
-                height_px += 24
-            if grp == 'recent' and prev_group != 'recent':
-                hdr = Gtk.ListBoxRow()
-                hdr.set_selectable(False)
-                hdr.set_activatable(False)
-                hdr.set_can_focus(False)
-                hdr.get_style_context().add_class('dock-menu-hdr')
-                hdr.identity = None
-                hdr_lbl = Gtk.Label(label='Recent Files', xalign=0)
-                hdr.add(hdr_lbl)
-                rows.add(hdr)
-                height_px += 24
-            if grp == 'tile' and prev_group != 'tile':
-                hdr = Gtk.ListBoxRow()
-                hdr.set_selectable(False)
-                hdr.set_activatable(False)
-                hdr.set_can_focus(False)
-                hdr.get_style_context().add_class('dock-menu-hdr')
-                hdr.identity = None
-                hdr_lbl = Gtk.Label(label='Tile Window', xalign=0)
-                hdr.add(hdr_lbl)
-                rows.add(hdr)
-                height_px += 24
             item = Gtk.ListBoxRow()
             item.identity = identity
             item.action = action
@@ -1644,14 +1598,29 @@ class Launcher:
                 item.add(label)
             item.get_accessible().set_name(title)
             rows.add(item)
-            height_px += 35
             if first_selectable is None:
                 first_selectable = item
             if selected_id and identity == selected_id:
                 restore_row = item
-            prev_group = grp
 
-        menu.card.set_size_request(menu.width, min(menu.limit, height_px))
+        def update_header(item, previous):
+            grp = _group_of(item.identity)
+            prev_group = _group_of(previous.identity) if previous else None
+            # GTK moves its cursor by row index, even across non-selectable rows.
+            if grp != prev_group and (prev_group or grp in headings):
+                header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                header.get_style_context().add_class('dock-menu-hdr')
+                if prev_group:
+                    header.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL,
+                                             margin_top=4, margin_bottom=4))
+                if grp in headings:
+                    header.add(Gtk.Label(label=headings[grp], xalign=0))
+                header.show_all()
+                item.set_header(header)
+            else:
+                item.set_header(None)
+
+        rows.set_header_func(update_header)
         menu.show_all()
         target_row = restore_row or first_selectable
         if target_row is not None:
@@ -1679,6 +1648,9 @@ class Launcher:
                                       margin_bottom=bottom, margin_start=max(12, min(
                                           center-menu.width//2, bounds.width-menu.width-12)))
         menu.card.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        menu.card.set_size_request(menu.width, -1)
+        menu.card.set_max_content_height(menu.limit)
+        menu.card.set_propagate_natural_height(True)
         menu.card.set_name('dock-menu')
         menu.rows = Gtk.ListBox()
         menu.rows.set_activate_on_single_click(True)
@@ -1687,9 +1659,8 @@ class Launcher:
         background.add(menu.card)
         menu.add(background)
 
-        def outside(_, event):
-            rect = menu.card.get_allocation()
-            if not (rect.x <= event.x < rect.x+rect.width and rect.y <= event.y < rect.y+rect.height):
+        def outside(background, event):
+            if not popup_contains_press(background, menu.card, event):
                 return self.close_menu()
             return False
 
