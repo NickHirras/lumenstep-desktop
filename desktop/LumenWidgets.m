@@ -10,6 +10,7 @@
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenScroll.inc"
 #import <GNUstepGUI/GSDisplayServer.h>
+#import <GNUstepGUI/GSTheme.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -199,15 +200,35 @@ static void wDrawCustomSymbol(NSString *sym, NSRect r, NSColor *color, BOOL rtl)
 // ============================================================================
 
 // Mirrors WidgetBroker.snap_position in widgets.py: a 24-unit grid anchored at the left
-// gap and below the panel reservation. The broker clamps again on widget_move, so this
-// keeps the drag ghost and the released card on the same cell.
-static NSPoint wSnapGridCoord(int rawX, int rawY) {
+// gap and below the panel reservation, ending at the last whole cell above the dock on
+// this display. The drag ghost and the released card therefore land on the same cell.
+static NSPoint wSnapGridCoord(int rawX, int rawY, NSSize card, NSDictionary *display) {
     const double gap = LMSizeWidgetGap;
     const double minX = gap;
     const double minY = LMSizePanel + gap;
     double sx = minX + round((fmax(minX, rawX) - minX) / gap) * gap;
     double sy = minY + round((fmax(minY, rawY) - minY) / gap) * gap;
+    if (display) {
+        const double dock = 72; // DOCK_RESERVATION in widgets.py
+        double spanX = fmax(0, wDouble(display, @"width") - card.width - gap - minX);
+        double spanY = fmax(0, wDouble(display, @"height") - dock - card.height - gap - minY);
+        sx = fmin(sx, minX + floor(spanX / gap) * gap);
+        sy = fmin(sy, minY + floor(spanY / gap) * gap);
+    }
     return NSMakePoint(sx, sy);
+}
+
+static NSDictionary *wDisplayNamed(NSDictionary *state, NSString *name) {
+    for (NSDictionary *display in wArr(state, @"outputs"))
+        if ([wStr(display, @"name") isEqualToString:name]) return display;
+    return nil;
+}
+
+// Connectors that can hold a layer surface right now. Empty while every display is off.
+static NSArray *wLiveOutputs(void) {
+    GSDisplayServer *server = GSCurrentServer();
+    if (![server respondsToSelector:@selector(desktopOutputs)]) return [NSArray array];
+    return [server desktopOutputs] ?: [NSArray array];
 }
 
 // File-name stem for an exported `.lumenwidget`: path separators and control characters
@@ -247,7 +268,8 @@ static NSString *wSafeFileStem(NSString *name) {
     NSWindow *snapGhostWindow;   // BOTTOM, click-through, shown only while a card is dragged
     NSSize snapGhostSize;
     NSString *snapGhostOutput;
-    NSWindow *wallpaperDropWindow; // TOP, mapped only while an eligible drag is in flight
+    NSMutableDictionary *wallpaperDropWindows; // output -> TOP window, only while an eligible drag is in flight
+    NSArray *reportedOutputs;    // connectors the broker last heard about
     BOOL quitDeferred;
 }
 - (void)applyBrokerState:(NSDictionary *)state;
@@ -256,7 +278,8 @@ static NSString *wSafeFileStem(NSString *name) {
 - (void)updateSnapGhostOutput:(NSString *)output size:(NSSize)size x:(int)x y:(int)y;
 - (void)hideSnapGhost;
 - (void)updateWallpaperDrop:(NSDictionary *)state;
-- (void)commitWallpaperDrop:(NSArray *)paths;
+- (void)commitWallpaperDrop:(NSArray *)paths forOutput:(NSString *)output;
+- (void)reportOutputs;
 @end
 
 @implementation WidgetBrokerClient
@@ -488,9 +511,77 @@ static NSImage *wCachedImage(NSString *path) {
     unsigned layerRole;
     int posX, posY;
     BOOL keyboardEnabled;
+    BOOL surfaceClosed; // The compositor closed it, usually because its display left.
 }
 - (id)initForWidget:(NSDictionary *)model layer:(unsigned)layer peek:(BOOL)peek;
 - (void)updatePositionX:(int)x y:(int)y keyboard:(BOOL)kb;
+@end
+
+// Menus are drawn inside a window by the theme, and a card is smaller than its own menu.
+// This transparent OVERLAY surface spans the card's display while the menu is open, so the
+// menu has room and a click anywhere else dismisses it.
+@interface WidgetMenuWindow : WidgetSurfaceWindow
++ (void)openMenu:(NSMenu *)menu forCard:(NSView *)card display:(NSDictionary *)display output:(NSString *)output
+              at:(NSPoint)point fromKeyboard:(BOOL)keyboard;
+@end
+
+@interface GSTheme (LumenDocumentMenu)
+- (void)lumenOpenDocumentMenu:(NSMenu *)menu from:(NSView *)source;
+@end
+
+// Holds focus for the menu window, and marks the menu's origin. The theme reports dismissal through lumenMenuSetOpen:.
+@interface WidgetMenuAnchorView : NSView {
+@public
+    NSView *card; // Retained: menu items target it and a state update may drop its window.
+}
+@end
+@implementation WidgetMenuAnchorView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)dealloc { [card release]; [super dealloc]; }
+- (void)lumenMenuSetOpen:(BOOL)open {
+    if (open) return;
+    // Unmap now: the chosen command may run a modal panel. Free it after this event.
+    NSWindow *window = [self window];
+    [window orderOut:nil];
+    [window performSelector:@selector(close) withObject:nil afterDelay:0
+                    inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, nil]];
+}
+@end
+
+@implementation WidgetMenuWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
++ (void)openMenu:(NSMenu *)menu forCard:(NSView *)card display:(NSDictionary *)display output:(NSString *)output
+              at:(NSPoint)point fromKeyboard:(BOOL)keyboard {
+    GSTheme *theme = [GSTheme theme];
+    if (![menu numberOfItems] || !display || ![theme respondsToSelector:@selector(lumenOpenDocumentMenu:from:)]) return;
+    NSRect rect = NSMakeRect(0, 0, wDouble(display, @"width"), wDouble(display, @"height"));
+    WidgetMenuWindow *window = [[self alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
+                                                         backing:NSBackingStoreBuffered defer:NO];
+    [window setReleasedWhenClosed:YES];
+    [window setOpaque:NO];
+    [window setBackgroundColor:[NSColor clearColor]];
+    WidgetMenuAnchorView *root = [[[WidgetMenuAnchorView alloc] initWithFrame:rect] autorelease];
+    [window setContentView:root];
+    // The theme opens the menu four units below the source view.
+    WidgetMenuAnchorView *anchor = [[[WidgetMenuAnchorView alloc] initWithFrame:
+        NSMakeRect(point.x, point.y - 5, 1, 1)] autorelease];
+    anchor->card = [card retain];
+    [root addSubview:anchor];
+    GSDisplayServer *server = GSCurrentServer();
+    if (![server setDesktopLayer:LMWLayerOverlay forWindow:[window windowNumber] output:output
+                       namespace:@"lumenstep-widget-menu" anchors:LMWAnchorTopLeft size:rect.size
+                            zone:-1 bottom:0 clickThrough:NO]) {
+        [window close];
+        return;
+    }
+    [window orderFront:nil];
+    [server desktopKeyboard:1 forWindow:[window windowNumber] top:0 left:0];
+    // The theme preselects the first command when the anchor has focus, and dismisses the menu
+    // if focus moves. Settle it now, before the surface becomes key and AppKit picks a view.
+    [window makeFirstResponder:keyboard ? anchor : root];
+    [theme lumenOpenDocumentMenu:menu from:anchor];
+}
 @end
 
 @interface WidgetApertureOverlayView : NSView {
@@ -838,6 +929,14 @@ static NSImage *wCachedImage(NSString *path) {
         nil]];
 }
 
+- (void)moveToDisplay:(NSMenuItem *)item {
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_set_output", @"op",
+        wStr(widgetModel, @"widget_id"), @"widget_id",
+        [item representedObject] ?: @"", @"output",
+        nil]];
+}
+
 - (void)setMomentFromMenu:(NSMenuItem *)item {
     NSString *m = [item representedObject];
     if (![m length]) return;
@@ -937,6 +1036,24 @@ static NSImage *wCachedImage(NSString *path) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
+    NSArray *displays = wArr([WidgetBrokerClient shared]->delegate->latestState, @"outputs");
+    if ([displays count] >= 2) {
+        NSString *current = wStr(widgetModel, @"output");
+        for (NSDictionary *display in displays) {
+            NSString *name = wStr(display, @"name");
+            BOOL here = [name isEqualToString:current];
+            NSString *title = [NSString stringWithFormat:(here ? @"Display: %@" : @"Move to %@"), wStr(display, @"label")];
+            NSMenuItem *di = [[[NSMenuItem alloc] initWithTitle:title
+                                                         action:@selector(moveToDisplay:)
+                                                  keyEquivalent:@""] autorelease];
+            [di setTarget:self];
+            [di setRepresentedObject:name];
+            [di setState:here ? NSOnState : NSOffState];
+            [menu addItem:di];
+        }
+        [menu addItem:[NSMenuItem separatorItem]];
+    }
+
     NSMenuItem *allSc = [[[NSMenuItem alloc] initWithTitle:@"Show in All Scenes"
                                                     action:@selector(showInAllScenes:)
                                              keyEquivalent:@""] autorelease];
@@ -982,9 +1099,17 @@ static NSImage *wCachedImage(NSString *path) {
     return [self buildContextMenu];
 }
 
+- (void)openContextMenuAt:(NSPoint)point fromKeyboard:(BOOL)keyboard {
+    if (![[self window] isKindOfClass:[WidgetLayerWindow class]]) return;
+    WidgetLayerWindow *lw = (WidgetLayerWindow *)[self window];
+    WidgetAppController *app = (WidgetAppController *)[NSApp delegate];
+    [WidgetMenuWindow openMenu:[self buildContextMenu] forCard:self
+                       display:wDisplayNamed(app->latestState, lw->outputName) output:lw->outputName
+                            at:NSMakePoint(lw->posX + point.x, lw->posY + point.y) fromKeyboard:keyboard];
+}
+
 - (void)rightMouseDown:(NSEvent *)event {
-    NSMenu *m = [self buildContextMenu];
-    if (m) [NSMenu popUpContextMenu:m withEvent:event forView:self];
+    [self openContextMenuAt:[self convertPoint:[event locationInWindow] fromView:nil] fromKeyboard:NO];
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -994,6 +1119,11 @@ static NSImage *wCachedImage(NSString *path) {
             [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"peek_close" forKey:@"op"]];
             return;
         }
+    }
+    unichar key = [chars length] ? [chars characterAtIndex:0] : 0;
+    if (key == NSMenuFunctionKey || (key == NSF10FunctionKey && ([event modifierFlags] & NSShiftKeyMask))) {
+        [self openContextMenuAt:NSMakePoint(LMSpace4, LMSpace4) fromKeyboard:YES];
+        return;
     }
     if ([chars isEqualToString:@"i"] || [chars isEqualToString:@"I"]) {
         [self flipCard:nil];
@@ -1035,11 +1165,9 @@ static NSImage *wCachedImage(NSString *path) {
     int nx = MAX(8, (int)round(dragInitialOrigin.x + dx));
     int ny = MAX(LMSizePanel + 8, (int)round(dragInitialOrigin.y + dy));
     [lw updatePositionX:nx y:ny keyboard:lw->keyboardEnabled];
-    NSPoint snap = wSnapGridCoord(nx, ny);
-    [(WidgetAppController *)[NSApp delegate] updateSnapGhostOutput:lw->outputName
-                                                              size:[lw frame].size
-                                                                 x:(int)snap.x
-                                                                 y:(int)snap.y];
+    WidgetAppController *app = (WidgetAppController *)[NSApp delegate];
+    NSPoint snap = wSnapGridCoord(nx, ny, [lw frame].size, wDisplayNamed(app->latestState, lw->outputName));
+    [app updateSnapGhostOutput:lw->outputName size:[lw frame].size x:(int)snap.x y:(int)snap.y];
     dragInitialOrigin = NSMakePoint(nx, ny);
     dragStartScreen = curScreen;
 }
@@ -1051,14 +1179,17 @@ static NSImage *wCachedImage(NSString *path) {
         [self setNeedsDisplay:YES];
         [apertureOverlay setNeedsDisplay:YES];
         // Release onto the ghost's grid cell: hide the ghost, snap the card and persist the snapped cell.
-        NSPoint snap = wSnapGridCoord(lw->posX, lw->posY);
-        [(WidgetAppController *)[NSApp delegate] hideSnapGhost];
+        WidgetAppController *app = (WidgetAppController *)[NSApp delegate];
+        NSPoint snap = wSnapGridCoord(lw->posX, lw->posY, [lw frame].size,
+                                      wDisplayNamed(app->latestState, lw->outputName));
+        [app hideSnapGhost];
         [lw updatePositionX:(int)snap.x y:(int)snap.y keyboard:lw->keyboardEnabled];
         [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
             @"widget_move", @"op",
             wStr(widgetModel, @"widget_id"), @"widget_id",
             [NSNumber numberWithInt:(int)snap.x], @"x",
             [NSNumber numberWithInt:(int)snap.y], @"y",
+            lw->outputName, @"output",
             nil]];
     }
 }
@@ -1410,12 +1541,14 @@ static NSImage *wCachedImage(NSString *path) {
 @implementation WidgetLayerWindow
 - (id)initForWidget:(NSDictionary *)model layer:(unsigned)layer peek:(BOOL)peek {
     GSDisplayServer *server = GSCurrentServer();
-    if (![server respondsToSelector:@selector(desktopOutputs)]) return nil;
-    NSArray *outputs = [server desktopOutputs];
-    if (!outputs || ![outputs count]) return nil;
-
-    NSString *reqOut = wStr(model, @"output");
-    NSString *chosenOut = ([reqOut length] && [outputs containsObject:reqOut]) ? reqOut : [outputs objectAtIndex:0];
+    NSArray *outputs = wLiveOutputs();
+    // A bay never spills onto another display while the broker catches up with an undock.
+    NSString *chosenOut = wStr(model, @"output");
+    if (![chosenOut length] && [outputs count]) chosenOut = [outputs objectAtIndex:0];
+    if (![outputs containsObject:chosenOut]) {
+        [self release];
+        return nil;
+    }
     CGFloat w = MAX(120, wDouble(model, @"width"));
     CGFloat h = MAX(80, wDouble(model, @"height"));
     NSRect rect = NSMakeRect(0, 0, w, h);
@@ -1465,6 +1598,11 @@ static NSImage *wCachedImage(NSString *path) {
     posY = y;
     keyboardEnabled = kb;
     [GSCurrentServer() desktopKeyboard:(kb ? 2 : 0) forWindow:[self windowNumber] top:posY left:posX];
+}
+
+- (void)layerClosed {
+    surfaceClosed = YES;
+    [super layerClosed];
 }
 
 - (BOOL)canBecomeKeyWindow { return keyboardEnabled || wBool(((WidgetCardView *)[self contentView])->widgetModel, @"flipped"); }
@@ -1533,6 +1671,7 @@ static NSImage *wCachedImage(NSString *path) {
 @interface WallpaperDropZoneView : NSView {
 @public
     WidgetAppController *controller;
+    NSString *outputName;
     NSArray *dragPaths; // Broker's copy, for drags whose pasteboard arrives empty.
     BOOL hovering;
 }
@@ -1540,7 +1679,7 @@ static NSImage *wCachedImage(NSString *path) {
 @implementation WallpaperDropZoneView
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return NO; }
-- (void)dealloc { [dragPaths release]; [super dealloc]; }
+- (void)dealloc { [outputName release]; [dragPaths release]; [super dealloc]; }
 - (NSString *)accessibilityRole { return NSAccessibilityButtonRole; }
 - (NSString *)accessibilityLabel { return @"Drop to Keep on Desktop"; }
 - (void)setHovering:(BOOL)value {
@@ -1561,12 +1700,12 @@ static NSImage *wCachedImage(NSString *path) {
     NSArray *paths = [files isKindOfClass:[NSArray class]] && [files count] ? files : dragPaths;
     [self setHovering:NO];
     if (![paths count]) return NO;
-    [controller commitWallpaperDrop:paths];
+    [controller commitWallpaperDrop:paths forOutput:outputName];
     return YES;
 }
 - (void)mouseUp:(NSEvent *)event {
     (void)event;
-    if ([dragPaths count]) [controller commitWallpaperDrop:dragPaths];
+    if ([dragPaths count]) [controller commitWallpaperDrop:dragPaths forOutput:outputName];
 }
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
@@ -1852,6 +1991,15 @@ static NSImage *wCachedImage(NSString *path) {
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
         @"widget_remove", @"op",
         [sender command] ?: @"", @"widget_id",
+        nil]];
+}
+
+// An empty output asks the broker for the display that is showing this window.
+- (void)bringPlacedWidgetHere:(LMBarButton *)sender {
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"widget_set_output", @"op",
+        [sender command] ?: @"", @"widget_id",
+        @"", @"output",
         nil]];
 }
 
@@ -2172,7 +2320,9 @@ static NSImage *wCachedImage(NSString *path) {
                 row->radius = 12.0;
 
                 NSString *wid = wStr(wm, @"widget_id");
-                NSTextField *nm = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 12, rw - 300, 22)] autorelease];
+                BOOL parked = wBool(wm, @"parked");
+                CGFloat textW = rw - (parked ? 330 : 300);
+                NSTextField *nm = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 12, textW, 22)] autorelease];
                 [nm setEditable:NO]; [nm setBezeled:NO]; [nm setDrawsBackground:NO];
                 [nm setFont:LMFontWeight(15, 600)];
                 [nm setTextColor:LMRawColor(pal.ink)];
@@ -2180,22 +2330,33 @@ static NSImage *wCachedImage(NSString *path) {
                 [row addSubview:nm];
 
                 NSDictionary *prov = wSub(wm, @"provenance");
-                NSTextField *pr = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 38, rw - 300, 20)] autorelease];
+                NSTextField *pr = [[[NSTextField alloc] initWithFrame:NSMakeRect(16, 38, textW, 20)] autorelease];
                 [pr setEditable:NO]; [pr setBezeled:NO]; [pr setDrawsBackground:NO];
                 [pr setFont:LMFontWeight(12, 400)];
                 [pr setTextColor:LMRawColor(pal.muted)];
-                [pr setStringValue:[NSString stringWithFormat:@"%@  %@", wStr(prov, @"reads"), wStr(prov, @"network")]];
+                NSString *display = wStr(wm, @"display_label");
+                NSString *detail = [NSString stringWithFormat:@"%@  %@", wStr(prov, @"reads"), wStr(prov, @"network")];
+                if (parked) detail = @"Parked · Display disconnected";
+                else if ([display length]) detail = [NSString stringWithFormat:@"%@ · %@", display, detail];
+                [pr setStringValue:detail];
                 [row addSubview:pr];
 
-                LMBarButton *flBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rw - 278, 22, 72, 32)] autorelease];
-                [flBtn configure:wid label:@"Flip" selected:wBool(wm, @"flipped") palette:pal];
+                // A parked card has no visible face to flip, so its slot offers the way back.
+                LMBarButton *flBtn = [[[LMBarButton alloc] initWithFrame:
+                    (parked ? NSMakeRect(rw - 306, 22, 100, 32) : NSMakeRect(rw - 278, 22, 72, 32))] autorelease];
+                [flBtn configure:wid label:(parked ? @"Bring Here" : @"Flip")
+                        selected:(!parked && wBool(wm, @"flipped")) palette:pal];
+                // LMBarButton reads its command, here a widget id, to screen readers without a tooltip.
+                NSString *name = wStr(wm, @"name");
+                [flBtn setToolTip:[NSString stringWithFormat:(parked ? @"Bring %@ Here" : @"Flip %@"), name]];
                 [flBtn setTonal:YES];
                 [flBtn setTarget:self];
-                [flBtn setAction:@selector(flipPlacedWidget:)];
+                [flBtn setAction:(parked ? @selector(bringPlacedWidgetHere:) : @selector(flipPlacedWidget:))];
                 [row addSubview:flBtn];
 
                 LMBarButton *edBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rw - 198, 22, 82, 32)] autorelease];
                 [edBtn configure:wid label:@"Edit…" selected:NO palette:pal];
+                [edBtn setToolTip:[NSString stringWithFormat:@"Edit %@", name]];
                 [edBtn setOutlined:YES];
                 [edBtn setTarget:self];
                 [edBtn setAction:@selector(editPlacedWidget:)];
@@ -2203,6 +2364,7 @@ static NSImage *wCachedImage(NSString *path) {
 
                 LMBarButton *rmBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rw - 108, 22, 86, 32)] autorelease];
                 [rmBtn configure:wid label:@"Remove" selected:NO palette:pal];
+                [rmBtn setToolTip:[NSString stringWithFormat:@"Remove %@", name]];
                 [rmBtn setDestructive:YES];
                 [rmBtn setOutlined:YES];
                 [rmBtn setTarget:self];
@@ -2234,6 +2396,7 @@ static NSImage *wCachedImage(NSString *path) {
 - (id)init {
     if ((self = [super init])) {
         surfaceWindows = [NSMutableDictionary new];
+        wallpaperDropWindows = [NSMutableDictionary new];
         selectedCategory = [@"all" retain];
         searchQuery = [@"" retain];
     }
@@ -2264,7 +2427,9 @@ static NSImage *wCachedImage(NSString *path) {
     [[widgetMenu addItemWithTitle:@"Toggle Quick Peek" action:@selector(menuTogglePeek:) keyEquivalent:@"p"] setTarget:self];
 
     [WidgetBrokerClient shared]->delegate = self;
-    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"hello" forKey:@"op"]];
+    reportedOutputs = [wLiveOutputs() copy];
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"hello", @"op", reportedOutputs, @"outputs", nil]];
     socketTimer = [[NSTimer scheduledTimerWithTimeInterval:0.06
                                                     target:self
                                                   selector:@selector(tickSocket:)
@@ -2278,7 +2443,19 @@ static NSImage *wCachedImage(NSString *path) {
 }
 
 - (void)tickSocket:(NSTimer *)t {
+    [self reportOutputs];
     [[WidgetBrokerClient shared] pollIncoming];
+}
+
+// The reply is a fresh state, which also rebuilds surfaces lost to a brief disconnect.
+- (void)reportOutputs {
+    NSArray *live = wLiveOutputs();
+    if ([live isEqualToArray:reportedOutputs]) return;
+    [reportedOutputs release];
+    reportedOutputs = [live copy];
+    if (![live count]) return; // Every display is asleep. Report them when they wake.
+    [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"outputs_changed", @"op", live, @"outputs", nil]];
 }
 
 - (void)appearanceChanged:(NSNotification *)n {
@@ -2287,7 +2464,7 @@ static NSImage *wCachedImage(NSString *path) {
 
 - (void)quitForIdle {
     // A drag keeps the host alive; applyBrokerState: finishes the exit if nothing was dropped.
-    if ([wallpaperDropWindow isVisible]) {
+    if ([wallpaperDropWindows count]) {
         quitDeferred = YES;
         return;
     }
@@ -2371,52 +2548,64 @@ static NSImage *wCachedImage(NSString *path) {
     snapGhostOutput = nil;
 }
 
-- (void)updateWallpaperDrop:(NSDictionary *)state {
-    if (!wBool(state, @"wallpaper_drop_active") || wBool(state, @"locked")) {
-        [wallpaperDropWindow orderOut:nil];
-        [wallpaperDropWindow close];
-        [wallpaperDropWindow release];
-        wallpaperDropWindow = nil;
-        return;
+- (NSWindow *)newWallpaperDropWindowOnOutput:(NSString *)output {
+    GSDisplayServer *server = GSCurrentServer();
+    NSRect rect = NSMakeRect(0, 0, 360, 64);
+    NSWindow *zone = [[WidgetSurfaceWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
+                                                   backing:NSBackingStoreBuffered defer:NO];
+    [zone setReleasedWhenClosed:NO];
+    [zone setOpaque:NO];
+    [zone setBackgroundColor:[NSColor clearColor]];
+    WallpaperDropZoneView *view = [[[WallpaperDropZoneView alloc] initWithFrame:rect] autorelease];
+    view->controller = self;
+    view->outputName = [output copy];
+    [view registerForDraggedTypes:[NSArray arrayWithObjects:NSFilenamesPboardType, NSStringPboardType, nil]];
+    [zone setContentView:view];
+    if (![server setDesktopLayer:LMWLayerTop
+                       forWindow:[zone windowNumber]
+                          output:output
+                       namespace:@"lumenstep-widget-drop"
+                         anchors:1 /* TOP centered */
+                            size:rect.size
+                            zone:-1
+                          bottom:0
+                    clickThrough:NO]) {
+        [zone close];
+        [zone release];
+        return nil;
     }
-    if (!wallpaperDropWindow) {
-        GSDisplayServer *server = GSCurrentServer();
-        if (![server respondsToSelector:@selector(desktopOutputs)]) return;
-        NSArray *outputs = [server desktopOutputs];
-        if (![outputs count]) return;
-        NSRect rect = NSMakeRect(0, 0, 360, 64);
-        NSWindow *zone = [[WidgetSurfaceWindow alloc] initWithContentRect:rect styleMask:NSBorderlessWindowMask
-                                                       backing:NSBackingStoreBuffered defer:NO];
-        [zone setReleasedWhenClosed:NO];
-        [zone setOpaque:NO];
-        [zone setBackgroundColor:[NSColor clearColor]];
-        WallpaperDropZoneView *view = [[[WallpaperDropZoneView alloc] initWithFrame:rect] autorelease];
-        view->controller = self;
-        [view registerForDraggedTypes:[NSArray arrayWithObjects:NSFilenamesPboardType, NSStringPboardType, nil]];
-        [zone setContentView:view];
-        if (![server setDesktopLayer:LMWLayerTop
-                           forWindow:[zone windowNumber]
-                              output:[outputs objectAtIndex:0]
-                           namespace:@"lumenstep-widget-drop"
-                             anchors:1 /* TOP centered */
-                                size:rect.size
-                                zone:-1
-                              bottom:0
-                        clickThrough:NO]) {
-            [zone release];
-            return;
-        }
-        [zone orderFront:nil];
-        [server desktopKeyboard:0 forWindow:[zone windowNumber] top:(LMSizePanel + 14) left:0];
-        wallpaperDropWindow = zone;
-    }
-    WallpaperDropZoneView *view = (WallpaperDropZoneView *)[wallpaperDropWindow contentView];
-    [view->dragPaths autorelease];
-    view->dragPaths = [wArr(state, @"wallpaper_drop_paths") copy];
-    [view setNeedsDisplay:YES];
+    [zone orderFront:nil];
+    [server desktopKeyboard:0 forWindow:[zone windowNumber] top:(LMSizePanel + 14) left:0];
+    return zone;
 }
 
-- (void)commitWallpaperDrop:(NSArray *)paths {
+// One target per display while a drag is in flight, so a drop pins where the pointer is.
+- (void)updateWallpaperDrop:(NSDictionary *)state {
+    BOOL active = wBool(state, @"wallpaper_drop_active") && !wBool(state, @"locked");
+    NSArray *outputs = active ? wLiveOutputs() : [NSArray array];
+    for (NSString *output in [wallpaperDropWindows allKeys]) {
+        NSWindow *zone = [wallpaperDropWindows objectForKey:output];
+        if ([outputs containsObject:output] && [zone isVisible]) continue;
+        [zone orderOut:nil];
+        [zone close];
+        [[zone retain] autorelease];
+        [wallpaperDropWindows removeObjectForKey:output];
+    }
+    for (NSString *output in outputs) {
+        NSWindow *zone = [wallpaperDropWindows objectForKey:output];
+        if (!zone) {
+            zone = [[self newWallpaperDropWindowOnOutput:output] autorelease];
+            if (!zone) continue;
+            [wallpaperDropWindows setObject:zone forKey:output];
+        }
+        WallpaperDropZoneView *view = (WallpaperDropZoneView *)[zone contentView];
+        [view->dragPaths autorelease];
+        view->dragPaths = [wArr(state, @"wallpaper_drop_paths") copy];
+        [view setNeedsDisplay:YES];
+    }
+}
+
+- (void)commitWallpaperDrop:(NSArray *)paths forOutput:(NSString *)output {
     NSString *first = [paths objectAtIndex:0];
     if ([[[first pathExtension] lowercaseString] isEqualToString:@"lumenwidget"]) {
         [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
@@ -2429,6 +2618,7 @@ static NSImage *wCachedImage(NSString *path) {
             @"drop_bind", @"op",
             paths, @"paths",
             [NSNumber numberWithBool:YES], @"place",
+            output ?: @"", @"output",
             nil]];
     }
     [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
@@ -2546,8 +2736,11 @@ static NSImage *wCachedImage(NSString *path) {
 
     NSArray *widgets = wArr(state, @"widgets");
     NSMutableSet *keepIDs = [NSMutableSet set];
+    NSUInteger placedCount = 0;
 
     for (NSDictionary *wm in widgets) {
+        if (wBool(wm, @"parked")) continue; // Its display is away; the bay waits in the broker.
+        placedCount++;
         if (!wBool(wm, @"visible")) continue;
         // When occluded and NOT in Quick Peek, freeze painting/updates completely!
         NSString *wid = wStr(wm, @"widget_id");
@@ -2561,7 +2754,10 @@ static NSImage *wCachedImage(NSString *path) {
         int ny = (int)wInt(wm, @"y");
 
         BOOL sizeMismatch = existing && (fabs(NSWidth([existing frame]) - w) > 1.0 || fabs(NSHeight([existing frame]) - h) > 1.0);
-        if (existing && (layerChanged || sizeMismatch || existing->layerRole != desiredLayer)) {
+        NSString *output = wStr(wm, @"output");
+        BOOL displayChanged = existing && (existing->surfaceClosed ||
+            ([output length] && ![output isEqualToString:existing->outputName]));
+        if (existing && (layerChanged || sizeMismatch || displayChanged || existing->layerRole != desiredLayer)) {
             [existing retain];
             [surfaceWindows removeObjectForKey:wid];
             [existing updatePositionX:existing->posX y:existing->posY keyboard:NO];
@@ -2630,9 +2826,9 @@ static NSImage *wCachedImage(NSString *path) {
     }
 
     [self updateWallpaperDrop:state];
-    if (quitDeferred && !wallpaperDropWindow) {
+    if (quitDeferred && ![wallpaperDropWindows count]) {
         quitDeferred = NO;
-        if (![widgets count] && !wantStudio && !peek) [self quitForIdle];
+        if (!placedCount && !wantStudio && !peek) [self quitForIdle];
     }
 }
 @end

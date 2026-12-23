@@ -94,6 +94,12 @@ GRID_GAP = 24
 PANEL_RESERVATION = 36
 DOCK_RESERVATION = 72
 CARD_PADDING = 14
+DEFAULT_OUTPUT_SIZE = (1440, 900)
+# Display ids without EDID identity. `primary` follows the first display and
+# `connector:NAME` follows a port. Any other id names one physical monitor.
+PRIMARY_DISPLAY_ID = 'primary'
+CONNECTOR_ID_PREFIX = 'connector:'
+OUTPUT_SETTLE_MS = 300
 MIN_TARGET = 32
 MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
 MPRIS_PATH = '/org/mpris/MediaPlayer2'
@@ -2949,12 +2955,22 @@ def _refine_existing_bundle_locally(
 # Placed Widget Instance & Session Broker (`WidgetBroker`)
 # ============================================================================
 
+def _is_monitor_id(display_id: str) -> bool:
+    return bool(display_id) and display_id != PRIMARY_DISPLAY_ID and not display_id.startswith(CONNECTOR_ID_PREFIX)
+
+
+def _connector_order(name: str) -> list[tuple[int, int, str]]:
+    # Natural order, so DP-2 sorts before DP-10.
+    return [(0, int(part), '') if part.isdigit() else (1, 0, part) for part in re.findall(r'\d+|\D+', name)]
+
+
 @dataclass
 class PlacedWidget:
     widget_id: str
     bundle: dict[str, Any]
     size: str = 'small'
-    output: str = ''
+    output: str = ''      # last known connector, such as `HDMI-A-1`
+    display_id: str = ''  # monitor identity that follows the display between ports
     x: int = 24
     y: int = 60
     workspace: int = -1  # -1 = all workspaces
@@ -2974,12 +2990,34 @@ class PlacedWidget:
     completed: bool = False
     retired: bool = False
     wakeup_count: int = 0
+    parked_display: bool = False  # its display is disconnected; derived, never stored
+
+    @classmethod
+    def from_record(cls, entry: dict[str, Any], bundle: dict[str, Any], source_py: str | None = None) -> PlacedWidget:
+        return cls(
+            widget_id=str(entry.get('widget_id') or '').strip(),
+            bundle=bundle,
+            size=entry.get('size') if entry.get('size') in SIZE_DIMENSIONS else (bundle.get('sizes') or ['small'])[0],
+            output=str(entry.get('output') or ''),
+            display_id=str(entry.get('display_id') or ''),
+            x=int(entry.get('x', 24)),
+            y=int(entry.get('y', 60)),
+            workspace=int(entry.get('workspace', -1)),
+            scene=str(entry.get('scene') or ''),
+            moment=str(entry.get('moment') or bundle.get('moment') or 'always'),
+            settings=dict(entry.get('settings') or {}),
+            state=dict(entry.get('state') or {}),
+            source_py=source_py,
+            completed=bool(entry.get('completed', False)),
+            retired=bool(entry.get('retired', False)),
+        )
 
     def to_record(self) -> dict[str, Any]:
         return {
             'widget_id': self.widget_id,
             'size': self.size,
             'output': self.output,
+            'display_id': self.display_id,
             'x': self.x,
             'y': self.y,
             'workspace': self.workspace,
@@ -3065,7 +3103,18 @@ class WidgetBroker:
         self._debounce_timers: dict[str, float] = {}
         self._surface_commit_serial: int = 0
 
+        # Output inventory, refreshed only at startup and on display changes.
+        self.output_provider: Callable[[], list[dict[str, Any]]] | None = None
+        self._outputs: list[dict[str, Any]] = []
+        self._outputs_known = False  # False: headless placeholder, never park or move against it
+        self._outputs_sized = False  # False: connector names only, sizes are guesses
+        self._outputs_serial = 0
+        self._outputs_timer_id = 0
+        self._host_outputs: list[str] = []
+        self._display_signals: list[tuple[Any, int]] = []
+
         self._load_persisted()
+        self._apply_outputs(self._outputs_serial, self._query_display_heads())
         self._start_socket_server()
         self._arm_triggers()
         if self.desktop is not None and not self._attach_continuity_updates() and GLib is not None:
@@ -3106,6 +3155,8 @@ class WidgetBroker:
         return bool(w.bundle.get('private', False))
 
     def _matches_context(self, w: PlacedWidget) -> bool:
+        if w.parked_display:
+            return False
         # Workspace check
         if w.workspace >= 0 and self.desktop is not None and getattr(self.desktop, 'workspaces', None):
             if int(self.desktop.workspaces.active) != w.workspace:
@@ -3125,9 +3176,272 @@ class WidgetBroker:
         return True
 
     def _output_count(self) -> int:
-        if self.desktop is not None and getattr(self.desktop, 'views', None) is not None:
-            return max(1, len(self.desktop.views))
-        return int(os.environ.get('LUMEN_WIDGET_TEST_OUTPUTS', '1'))
+        return max(len(self._outputs), len(getattr(self.desktop, 'views', None) or ()))
+
+    # ------------------------------------------------------------------
+    # Display Inventory & Per-Display Widget Bays
+    # ------------------------------------------------------------------
+
+    def list_active_outputs(self) -> list[dict[str, Any]]:
+        """Connected displays in order, primary first. Served from cache."""
+        with self._lock:
+            return [dict(out) for out in self._outputs]
+
+    def set_mock_outputs(self, outputs: list[dict[str, Any]] | None) -> None:
+        """Replace the live display query for tests. `None` restores it."""
+        self.output_provider = None if outputs is None else (lambda: outputs)
+        self._outputs_known = False
+        self.refresh_outputs()
+
+    def _query_display_heads(self) -> list[Any] | None:
+        """Ask the compositor for its displays. Touches no shell state, so it may run on a worker."""
+        if self.output_provider is not None or getattr(self.desktop, 'views', None) is None:
+            return None  # Mocked or headless: never reach for a live compositor.
+        try:
+            import displays
+            return [head for head in displays.WlrRandrBackend(timeout=2.0).query() if head.enabled]
+        except Exception:  # no wlr-randr, no compositor or unreadable output
+            return None
+
+    def refresh_outputs(self) -> None:
+        with self._lock:
+            self._outputs_serial += 1
+            serial = self._outputs_serial
+        if self.output_provider is not None or getattr(self.desktop, 'views', None) is None or GLib is None:
+            if self._apply_outputs(serial, self._query_display_heads()):
+                self.publish_state()
+            return
+
+        def finish(heads: list[Any] | None) -> bool:
+            if self._apply_outputs(serial, heads):
+                self.publish_state()
+            return False
+
+        threading.Thread(target=lambda: GLib.idle_add(finish, self._query_display_heads()),
+                         name='lumen-widgets-outputs', daemon=True).start()
+
+    def _on_display_topology_changed(self, *_args: Any) -> None:
+        # One dock or mode change arrives as a burst of signals.
+        if self._outputs_timer_id:
+            GLib.source_remove(self._outputs_timer_id)
+        self._outputs_timer_id = GLib.timeout_add(OUTPUT_SETTLE_MS, self._on_display_topology_settled)
+
+    def _on_display_topology_settled(self) -> bool:
+        self._outputs_timer_id = 0
+        self.refresh_outputs()
+        return False
+
+    def _watch_display_topology(self) -> None:
+        if getattr(self.desktop, 'views', None) is None:
+            return
+        try:
+            import gi
+            gi.require_version('Gdk', '3.0')
+            from gi.repository import Gdk
+        except (ImportError, ValueError):
+            return
+        for source, signals in (
+            (Gdk.Display.get_default(), ('monitor-added', 'monitor-removed')),
+            (Gdk.Screen.get_default(), ('monitors-changed', 'size-changed')),
+        ):
+            if source is not None:
+                for name in signals:
+                    self._display_signals.append((source, source.connect(name, self._on_display_topology_changed)))
+
+    def _build_outputs(self, heads: list[Any] | None) -> tuple[list[dict[str, Any]], bool, bool]:
+        """Return `(outputs, known, sized)` from the best source available."""
+        raw: list[dict[str, Any]] = []
+        sized = True
+        if self.output_provider is not None:
+            raw = [dict(out) for out in self.output_provider()]
+        elif heads:
+            import displays
+            for head in heads:
+                width, height = head.logical_size()
+                internal = displays.is_internal_connector(head.name)
+                raw.append({
+                    'name': head.name,
+                    'display_id': (displays.device_key(head) if head.device_identity()[0] != 'connector' else ''),
+                    'label': 'Built-in Display' if internal else head.short_label(),
+                    'width': width, 'height': height, 'x': head.x, 'y': head.y, 'internal': internal,
+                })
+            raw.sort(key=lambda out: (not out['internal'], out['x'], out['y'], _connector_order(out['name'])))
+        elif self._host_outputs:
+            locate = getattr(self.desktop, 'monitor_for_output', None)
+            for name in self._host_outputs:
+                monitor = locate(name) if locate is not None else None
+                if monitor is None:
+                    sized = False
+                    raw.append({'name': name})
+                else:
+                    geom = monitor.get_geometry()
+                    raw.append({'name': name, 'width': geom.width, 'height': geom.height, 'x': geom.x, 'y': geom.y})
+
+        outputs: dict[str, dict[str, Any]] = {}
+        labels = [str(out.get('label') or '') for out in raw]
+        for out in sorted(raw, key=lambda item: not item.get('primary')):
+            name = str(out.get('name') or '')
+            if not name or name in outputs:
+                continue
+            label = str(out.get('label') or name)
+            outputs[name] = {
+                'name': name,
+                'display_id': str(out.get('display_id') or CONNECTOR_ID_PREFIX + name),
+                'label': f'{label} ({name})' if labels.count(label) > 1 else label,
+                'width': int(out.get('width') or DEFAULT_OUTPUT_SIZE[0]),
+                'height': int(out.get('height') or DEFAULT_OUTPUT_SIZE[1]),
+                'x': int(out.get('x') or 0),
+                'y': int(out.get('y') or 0),
+                'primary': not outputs,
+            }
+        if outputs:
+            return list(outputs.values()), True, sized
+
+        width, height = DEFAULT_OUTPUT_SIZE
+        for monitor in getattr(self.desktop, 'views', None) or ():
+            geom = monitor.get_geometry()
+            width, height = geom.width, geom.height
+            break
+        return [{'name': '', 'display_id': PRIMARY_DISPLAY_ID, 'label': 'Desktop', 'width': width, 'height': height,
+                 'x': 0, 'y': 0, 'primary': True}], False, False
+
+    def _apply_outputs(self, serial: int, heads: list[Any] | None) -> bool:
+        """Adopt a display inventory and rebind widget bays. Returns True if anything changed."""
+        with self._lock:
+            if self._stopping or serial != self._outputs_serial:
+                return False
+            outputs, known, sized = self._build_outputs(heads)
+            if self._outputs_known and not known:
+                return False  # Every display is asleep or the query failed. Keep the last answer.
+            changed = outputs != self._outputs
+            self._outputs, self._outputs_known, self._outputs_sized = outputs, known, sized
+            parked_before = {w.widget_id for w in self._placed.values() if w.parked_display}
+            if self._bind_widget_bays():
+                self._save_registry()
+                changed = True
+            parked = {w.widget_id for w in self._placed.values() if w.parked_display}
+        if changed or parked != parked_before:
+            self.compute_occlusion()
+            if self._quick_peek:  # Peek clears occlusion without a refresh.
+                for wid in parked_before - parked:
+                    self._refresh_widget(self._placed[wid], reason='revealed')
+            self._schedule_next_minute_tick()
+        if parked != parked_before:
+            if self._server_sock is not None:  # Startup spawns the host once its socket is listening.
+                self._ensure_host_process()
+            changed = True
+        return changed
+
+    def _live_output(self, name: str, display_id: str = '') -> dict[str, Any] | None:
+        """The connected display for a saved bay, or None while it is disconnected."""
+        if _is_monitor_id(display_id):
+            same = [out for out in self._outputs if out['display_id'] == display_id]
+            if same:
+                return next((out for out in same if out['name'] == name), same[0])
+        elif not name and display_id.startswith(CONNECTOR_ID_PREFIX):
+            name = display_id[len(CONNECTOR_ID_PREFIX):]
+        if not name:
+            return None if _is_monitor_id(display_id) else self._outputs[0]
+        out = next((out for out in self._outputs if out['name'] == name), None)
+        # A different known monitor in the same port is not this bay's display.
+        if out is not None and _is_monitor_id(display_id) and _is_monitor_id(out['display_id']):
+            return None
+        return out
+
+    def _assign_output(self, w: PlacedWidget, out: dict[str, Any]) -> None:
+        w.parked_display = False
+        if not self._outputs_known:
+            return
+        w.output = out['name']
+        # Keep a monitor identity while the port cannot report one.
+        if _is_monitor_id(out['display_id']) or not _is_monitor_id(w.display_id):
+            w.display_id = out['display_id']
+
+    def _bind_widget_bays(self) -> bool:
+        """Bind each widget to its connected display and park the rest. Returns True if records changed."""
+        if not self._outputs_known:
+            return False
+        placed = [w for w in self._placed.values() if not w.retired]
+        before = [(w.output, w.display_id, w.x, w.y) for w in placed]
+
+        # Identical monitors can share one identity. Keep every bay whose connector
+        # is still live, then pair moved bays with free connectors in port order.
+        twins: dict[tuple[str, str], dict[str, Any] | None] = {}
+        for did in {w.display_id for w in placed if _is_monitor_id(w.display_id)}:
+            free = {out['name']: out for out in self._outputs if out['display_id'] == did}
+            if not free:
+                continue
+            bays = {w.output for w in placed if w.display_id == did and w.output}
+            for name in bays & free.keys():
+                twins[did, name] = free.pop(name)
+            moved = sorted((name for name in bays if (did, name) not in twins), key=_connector_order)
+            targets = sorted(free.values(), key=lambda out: _connector_order(out['name']))
+            for i, name in enumerate(moved):
+                twins[did, name] = targets[i] if i < len(targets) else None
+
+        for w in placed:
+            key = (w.display_id, w.output)
+            out = twins[key] if key in twins else self._live_output(w.output, w.display_id)
+            if out is None:
+                w.parked_display = True
+            else:
+                self._assign_output(w, out)
+        if self._outputs_sized:
+            self._fit_widgets(placed)
+        return before != [(w.output, w.display_id, w.x, w.y) for w in placed]
+
+    def _fit_widgets(self, placed: list[PlacedWidget]) -> None:
+        """Pull widgets inside a display that is now smaller, without stacking them."""
+        for w in placed:
+            if w.parked_display:
+                continue
+            min_x, min_y, max_x, max_y = self._grid_bounds(w.size, w.output)
+            if min_x <= w.x <= max_x and min_y <= w.y <= max_y:
+                continue
+            w.x, w.y = self.snap_position(w.x, w.y, w.size, output=w.output)
+            others = self._occupied_rects(w.output, exclude=w)
+            if self._collides(w.x, w.y, w.size, others):
+                w.x, w.y = self._free_grid_position(w.size, w.output, others) or (w.x, w.y)
+
+    def _note_host_outputs(self, names: Any) -> None:
+        """Take the live connector list reported by LumenWidgets."""
+        if isinstance(names, list):
+            names = [name for name in names[:32] if isinstance(name, str) and name]
+            if names:
+                self._host_outputs = list(dict.fromkeys(names))
+        if set(self._host_outputs) != {out['name'] for out in self._outputs}:
+            self.refresh_outputs()
+
+    def _studio_output(self) -> str:
+        """The connector showing the Widgets studio, or the primary display."""
+        switcher = getattr(self.desktop, 'switcher', None)
+        for win in getattr(switcher, 'live_windows', ()) or ():
+            if win.get('app_id') == 'LumenWidgets' and any(out['name'] == win.get('output') for out in self._outputs):
+                return str(win['output'])
+        return self._outputs[0]['name']
+
+    def set_widget_output(self, widget_id: str, output: str = '') -> dict[str, Any]:
+        """Move a widget to the next free cell on another display, or bring a parked one back."""
+        if self.is_locked():
+            return {'ok': False, 'error': 'Session is locked.'}
+        with self._lock:
+            w = self._placed.get(widget_id)
+            if w is None or w.retired:
+                return {'ok': False, 'error': f'Widget {widget_id!r} not found.'}
+            target = output or self._studio_output()
+            out = next((out for out in self._outputs if out['name'] == target), None)
+            if out is None:
+                return {'ok': False, 'error': f'Display {target!r} is not connected.'}
+            if w.parked_display or w.output != out['name']:
+                w.x, w.y = self._next_grid_position(w.size, out['name'])
+                w.display_id = ''  # An explicit move adopts the new display's identity.
+                self._assign_output(w, out)
+                self._save_registry()
+        self.compute_occlusion()
+        self._schedule_next_minute_tick()
+        self._ensure_host_process()
+        self.publish_state()
+        return {'ok': True, 'widget_id': widget_id, 'output': w.output, 'display_id': w.display_id, 'x': w.x, 'y': w.y}
 
     def _has_paired_continuity_peer(self) -> bool:
         if os.environ.get('LUMEN_WIDGET_TEST_CONTINUITY_PAIRED') == '1':
@@ -3144,8 +3458,8 @@ class WidgetBroker:
                 return False
             if self._quick_peek:
                 for w in self._placed.values():
-                    if w.occluded:
-                        w.occluded = False
+                    if w.occluded != w.parked_display:
+                        w.occluded = w.parked_display
                         changed = True
                 return changed
 
@@ -3168,7 +3482,8 @@ class WidgetBroker:
                             continue
                         if (win.get('app_id') or '') == 'LumenWidgets':
                             continue
-                        if w.output and win.get('output') and win.get('output') != w.output:
+                        win_output = str(win.get('output') or '')
+                        if win_output != w.output and (len(self._outputs) > 1 or (win_output and w.output)):
                             continue
                         if win.get('maximized') or win.get('fullscreen'):
                             new_occ = True
@@ -3196,7 +3511,7 @@ class WidgetBroker:
 
     def _should_keep_host_alive(self) -> bool:
         with self._lock:
-            has_active = any(not w.retired for w in self._placed.values())
+            has_active = any(not w.retired and not w.parked_display for w in self._placed.values())
             return bool(self._studio_open or self._quick_peek or has_active or self._wallpaper_drop_active)
 
     def _ensure_host_process(self) -> None:
@@ -3294,22 +3609,7 @@ class WidgetBroker:
             val = validate_widget_bundle(bundle, source_code=src_code)
             if not val['valid']:
                 continue
-            pw = PlacedWidget(
-                widget_id=wid,
-                bundle=bundle,
-                size=entry.get('size') if entry.get('size') in SIZE_DIMENSIONS else (bundle.get('sizes') or ['small'])[0],
-                output=str(entry.get('output') or ''),
-                x=int(entry.get('x', 24)),
-                y=int(entry.get('y', 60)),
-                workspace=int(entry.get('workspace', -1)),
-                scene=str(entry.get('scene') or ''),
-                moment=str(entry.get('moment') or bundle.get('moment') or 'always'),
-                settings=dict(entry.get('settings') or {}),
-                state=dict(entry.get('state') or {}),
-                source_py=src_code,
-                completed=bool(entry.get('completed', False)),
-                retired=bool(entry.get('retired', False)),
-            )
+            pw = PlacedWidget.from_record(entry, bundle, src_code)
             self._placed[wid] = pw
             self._watch_bundle_dir(wid, bdir)
 
@@ -3317,7 +3617,6 @@ class WidgetBroker:
         if not self.personal:
             return
         with self._lock:
-            records = [w.to_record() for w in self._placed.values() if not w.retired]
             for w in self._placed.values():
                 if w.retired:
                     continue
@@ -3333,6 +3632,14 @@ class WidgetBroker:
                 )
                 if w.source_py is not None:
                     _atomic_write_private(bdir / 'source.py', w.source_py.encode('utf-8'))
+            self._save_registry()
+
+    def _save_registry(self) -> None:
+        """Write placements only, so a move or dock event does not wake the bundle monitors."""
+        if not self.personal:
+            return
+        with self._lock:
+            records = [w.to_record() for w in self._placed.values() if not w.retired]
             _atomic_write_private(
                 self._registry_path(),
                 json.dumps({'version': 1, 'widgets': records}, indent=2, ensure_ascii=False).encode('utf-8'),
@@ -3442,6 +3749,7 @@ class WidgetBroker:
         if self.desktop is None or GLib is None:
             return
         self._schedule_next_minute_tick()
+        self._watch_display_topology()
         # Event-driven compositor window listener (zero idle polling!)
         switcher = getattr(self.desktop, 'switcher', None)
         if switcher is not None and hasattr(switcher, 'add_windows_listener'):
@@ -3671,6 +3979,8 @@ class WidgetBroker:
         if not self._widgets_shown() and reason not in ('install', 'action', 'retry'):
             return
         if w.occluded and reason not in ('install', 'action', 'hot_reload', 'revealed'):
+            return
+        if w.parked_display and reason not in ('install', 'action'):
             return
         w.wakeup_count += 1
         src_cfg = w.bundle.get('source') or {'type': 'none'}
@@ -4277,49 +4587,49 @@ class WidgetBroker:
     # CRUD, Placement, Drop-to-Bind, Bi-Directional Drops & Actions
     # ------------------------------------------------------------------
 
-    def _next_grid_position(self, size_name: str, output: str = '') -> tuple[int, int]:
+    def _grid_bounds(self, size_name: str, output: str = '') -> tuple[int, int, int, int]:
+        """First and last grid cells for a card on one display, in that display's own coordinates."""
+        out = next((out for out in self._outputs if out['name'] == output), self._outputs[0])
         cw, ch = SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
-        out_w, out_h = 1440, 900
-        if self.desktop is not None and getattr(self.desktop, 'views', None):
-            for mon in self.desktop.views:
-                geom = mon.get_geometry()
-                out_w, out_h = geom.width, geom.height
-                break
-        min_x = GRID_GAP
-        min_y = PANEL_RESERVATION + GRID_GAP
-        max_x = max(min_x, out_w - cw - GRID_GAP)
-        max_y = max(min_y, out_h - DOCK_RESERVATION - ch - GRID_GAP)
-        stride = SIZE_DIMENSIONS['small'][0] + GRID_GAP  # 192 units!
+        min_x, min_y = GRID_GAP, PANEL_RESERVATION + GRID_GAP
+        cols = max(0, out['width'] - cw - GRID_GAP - min_x) // GRID_GAP
+        rows = max(0, out['height'] - DOCK_RESERVATION - ch - GRID_GAP - min_y) // GRID_GAP
+        return min_x, min_y, min_x + cols * GRID_GAP, min_y + rows * GRID_GAP
 
-        occupied = [
-            (w.x, w.y, *SIZE_DIMENSIONS.get(w.size, (168, 168)))
+    def _occupied_rects(self, output: str = '', exclude: PlacedWidget | None = None) -> list[tuple[int, int, int, int]]:
+        name = output or self._outputs[0]['name']
+        return [
+            (w.x, w.y, *SIZE_DIMENSIONS.get(w.size, SIZE_DIMENSIONS['small']))
             for w in self._placed.values()
-            if not w.retired and (not output or not w.output or w.output == output)
+            if w is not exclude and not w.retired and not w.parked_display
+            and (w.output == name or not self._outputs_known)
         ]
-        # Prefer clean trailing-column desktop placement (leaving leading icons/windows clear) or top-left grid!
-        xs = list(range(min_x, max_x + 1, stride)) or [min_x]
-        ys = list(range(min_y, max_y + 1, stride)) or [min_y]
-        for gx in reversed(xs):
-            for gy in ys:
-                if not any(
-                    min(gx + cw, ox + ow) - max(gx, ox) > 4 and min(gy + ch, oy + oh) - max(gy, oy) > 4
-                    for ox, oy, ow, oh in occupied
-                ):
-                    return (gx, gy)
-        return (min_x, min_y)
 
-    def snap_position(self, x: int, y: int, size_name: str) -> tuple[int, int]:
+    @staticmethod
+    def _collides(x: int, y: int, size_name: str, occupied: list[tuple[int, int, int, int]]) -> bool:
         cw, ch = SIZE_DIMENSIONS.get(size_name, SIZE_DIMENSIONS['small'])
-        out_w, out_h = 1440, 900
-        if self.desktop is not None and getattr(self.desktop, 'views', None):
-            for mon in self.desktop.views:
-                geom = mon.get_geometry()
-                out_w, out_h = geom.width, geom.height
-                break
-        min_x = GRID_GAP
-        min_y = PANEL_RESERVATION + GRID_GAP
-        max_x = max(min_x, out_w - cw - GRID_GAP)
-        max_y = max(min_y, out_h - DOCK_RESERVATION - ch - GRID_GAP)
+        return any(
+            min(x + cw, ox + ow) - max(x, ox) > 4 and min(y + ch, oy + oh) - max(y, oy) > 4
+            for ox, oy, ow, oh in occupied
+        )
+
+    def _free_grid_position(self, size_name: str, output: str,
+                            occupied: list[tuple[int, int, int, int]]) -> tuple[int, int] | None:
+        min_x, min_y, max_x, max_y = self._grid_bounds(size_name, output)
+        stride = SIZE_DIMENSIONS['small'][0] + GRID_GAP  # 192 units
+        # Prefer the trailing column, leaving leading icons and windows clear.
+        for gx in reversed(range(min_x, max_x + 1, stride)):
+            for gy in range(min_y, max_y + 1, stride):
+                if not self._collides(gx, gy, size_name, occupied):
+                    return (gx, gy)
+        return None
+
+    def _next_grid_position(self, size_name: str, output: str = '') -> tuple[int, int]:
+        return (self._free_grid_position(size_name, output, self._occupied_rects(output))
+                or self._grid_bounds(size_name, output)[:2])
+
+    def snap_position(self, x: int, y: int, size_name: str, output: str = '') -> tuple[int, int]:
+        min_x, min_y, max_x, max_y = self._grid_bounds(size_name, output)
         snapped_x = min_x + int(round((x - min_x) / GRID_GAP)) * GRID_GAP
         snapped_y = min_y + int(round((y - min_y) / GRID_GAP)) * GRID_GAP
         return (max(min_x, min(max_x, snapped_x)), max(min_y, min(max_y, snapped_y)))
@@ -4334,8 +4644,12 @@ class WidgetBroker:
         x: int | None = None,
         y: int | None = None,
         output: str = '',
+        display_id: str = '',
         settings: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Place or update a widget. An unknown `output` falls back to the primary display, but a
+        `display_id` whose monitor is disconnected keeps the widget parked in that bay.
+        """
         if self.is_locked():
             return {'ok': False, 'error': 'Session is locked.'}
         val = validate_widget_bundle(bundle, source_code=source_py)
@@ -4347,15 +4661,26 @@ class WidgetBroker:
             allowed_sizes = bundle.get('sizes') or ['small']
             pref = size or bundle.get('preferred_size') or allowed_sizes[0]
             chosen_size = pref if pref in allowed_sizes else allowed_sizes[0]
-            gx, gy = (self.snap_position(x, y, chosen_size) if (x is not None and y is not None)
-                      else self._next_grid_position(chosen_size, output))
-
             existing = self._placed.get(wid)
+            saved_bay = bool(display_id)
+            if existing is not None and not output and not display_id:
+                output, display_id, saved_bay = existing.output, existing.display_id, True
+            home = self._live_output(output, display_id)
+            parked = home is None and self._outputs_known and saved_bay
+            home = home or self._outputs[0]
+            if parked:
+                gx, gy = (24 if x is None else x), (60 if y is None else y)
+            elif x is not None and y is not None:
+                gx, gy = self.snap_position(x, y, chosen_size, home['name'])
+            else:
+                gx, gy = self._next_grid_position(chosen_size, home['name'])
+
             pw = PlacedWidget(
                 widget_id=wid,
                 bundle=json.loads(json.dumps(bundle)),
                 size=chosen_size,
-                output=output or (existing.output if existing else ''),
+                output=output,
+                display_id=display_id,
                 x=gx if existing is None or x is not None else existing.x,
                 y=gy if existing is None or y is not None else existing.y,
                 scene=str(bundle.get('scene') or (existing.scene if existing else '')),
@@ -4363,7 +4688,10 @@ class WidgetBroker:
                 settings=dict(settings if settings is not None else (existing.settings if existing else {})),
                 state=dict(existing.state if existing else {}),
                 source_py=source_py,
+                parked_display=parked,
             )
+            if not parked:
+                self._assign_output(pw, home)
             if str((bundle.get('source') or {}).get('type') or '') == 'bookmark.work' and not pw.state.get('snapshot'):
                 pw.state['snapshot'] = self._capture_live_workspace_snapshot()
 
@@ -4378,7 +4706,8 @@ class WidgetBroker:
         self._schedule_next_minute_tick()
         self._ensure_host_process()
         self.publish_state()
-        return {'ok': True, 'widget_id': wid, 'size': chosen_size, 'x': pw.x, 'y': pw.y, 'validation': val}
+        return {'ok': True, 'widget_id': wid, 'size': chosen_size, 'x': pw.x, 'y': pw.y,
+                'output': pw.output, 'display_id': pw.display_id, 'validation': val}
 
     def remove_widget(self, widget_id: str) -> dict[str, Any]:
         if self.is_locked():
@@ -4417,10 +4746,11 @@ class WidgetBroker:
                 x=pw.x,
                 y=pw.y,
                 output=pw.output,
+                display_id=pw.display_id,
                 settings=pw.settings,
             )
 
-    def bind_dropped_object(self, raw_path: str, *, place_immediately: bool = True) -> dict[str, Any]:
+    def bind_dropped_object(self, raw_path: str, *, place_immediately: bool = True, output: str = '') -> dict[str, Any]:
         """Tear-Off / Drop-to-Bind: turn a folder, .ics, .vcf, or note into a live widget."""
         if self.is_locked():
             return {'ok': False, 'error': 'Session is locked.'}
@@ -4513,15 +4843,16 @@ class WidgetBroker:
             }
 
         if place_immediately:
-            return self.install_widget(bnd, size='wide')
+            return self.install_widget(bnd, size='wide', output=output)
         self.load_into_studio_draft(bnd, None, note=f'Bound to {p.name}')
         return {'ok': True, 'draft': bnd}
 
     def pin_structured_object(self, msg: dict[str, Any]) -> dict[str, Any]:
         """Pin a snapshot of an object supplied by a native app."""
         kind = msg.get('kind')
+        output = str(msg.get('output') or '')
         if kind == 'folder' or 'path' in msg:
-            return self.bind_dropped_object(str(msg.get('path') or ''), place_immediately=True)
+            return self.bind_dropped_object(str(msg.get('path') or ''), place_immediately=True, output=output)
 
         bundle: dict[str, Any] = {
             'widget': 1, 'private': True, 'sizes': ['small', 'wide'],
@@ -4574,7 +4905,7 @@ class WidgetBroker:
         for key in ('title', 'name'):
             if key in defaults and not settings[key].strip():
                 settings[key] = defaults[key]
-        return self.install_widget(bundle, size='wide', settings=settings)
+        return self.install_widget(bundle, size='wide', output=output, settings=settings)
 
     def _perform_mpris_action(self, action: str) -> str | None:
         path = self.runtime_dir / MEDIA_FIXTURE
@@ -5222,11 +5553,11 @@ class WidgetBroker:
         if self.is_locked():
             return
         with self._lock:
-            active = [w for w in self._placed.values() if not w.retired]
+            active = [w for w in self._placed.values() if not w.retired and not w.parked_display]
             if not active:
                 self._quick_peek = False
                 self._studio_open = True
-                self._studio_mode = 'browse'
+                self._studio_mode = 'installed' if any(w.parked_display for w in self._placed.values()) else 'browse'
                 self._ensure_host_process()
                 self.publish_state(raise_studio=True)
                 return
@@ -5350,6 +5681,7 @@ class WidgetBroker:
                 tint = bool(getattr(app, 'tinted', getattr(app, 'tint', False)))
 
             widgets_payload = []
+            labels = {out['name']: out['label'] for out in self._outputs}
             for w in self._placed.values():
                 if w.retired:
                     continue
@@ -5379,6 +5711,9 @@ class WidgetBroker:
                     'x': w.x,
                     'y': w.y,
                     'output': w.output,
+                    'display_id': w.display_id,
+                    'display_label': '' if w.parked_display else labels.get(w.output, ''),
+                    'parked': w.parked_display,
                     'visible': visible_now,
                     'occluded': w.occluded,
                     'flipped': w.flipped,
@@ -5450,6 +5785,7 @@ class WidgetBroker:
                     }
                     for item in builtin_catalog()
                 ],
+                'outputs': self.list_active_outputs(),
                 'widgets': widgets_payload,
                 'draft': draft_payload,
                 'can_undo_remove': len(self._removed_undo) > 0,
@@ -5536,10 +5872,11 @@ class WidgetBroker:
 
     def _handle_client_op(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         op = str(msg.get('op') or '')
-        if self.is_locked() and op != 'hello':
+        if self.is_locked() and op not in ('hello', 'outputs_changed'):
             return None
 
-        if op == 'hello':
+        if op in ('hello', 'outputs_changed'):
+            self._note_host_outputs(msg.get('outputs'))
             self.publish_state()
         elif op == 'widget_export':
             return self.export_widget_bundle(str(msg.get('widget_id') or ''), str(msg.get('dest_path') or ''))
@@ -5637,13 +5974,19 @@ class WidgetBroker:
             wid = str(msg.get('widget_id') or '')
             with self._lock:
                 w = self._placed.get(wid)
+                out = next((out for out in self._outputs if out['name'] == msg.get('output')), None)
+                if w is not None and w.parked_display and out is None:
+                    return {'ok': False, 'error': 'That widget\'s display is disconnected.'}
                 if w is not None:
-                    w.x, w.y = self.snap_position(int(msg.get('x', w.x)), int(msg.get('y', w.y)), w.size)
-                    if msg.get('output'):
-                        w.output = str(msg['output'])
-                    self._save_persisted()
+                    if out is not None and (w.parked_display or out['name'] != w.output):
+                        w.display_id = ''
+                        self._assign_output(w, out)
+                    w.x, w.y = self.snap_position(int(msg.get('x', w.x)), int(msg.get('y', w.y)), w.size, w.output)
+                    self._save_registry()
             self.compute_occlusion()
             self.publish_state()
+        elif op == 'widget_set_output':
+            return self.set_widget_output(str(msg.get('widget_id') or ''), str(msg.get('output') or ''))
         elif op == 'widget_resize':
             wid = str(msg.get('widget_id') or '')
             sz = str(msg.get('size') or '')
@@ -5653,7 +5996,8 @@ class WidgetBroker:
                     if sz not in (w.bundle.get('sizes') or []):
                         w.bundle.setdefault('sizes', []).append(sz)
                     w.size = sz
-                    w.x, w.y = self.snap_position(w.x, w.y, sz)
+                    if not w.parked_display:
+                        w.x, w.y = self.snap_position(w.x, w.y, sz, w.output)
                     self._save_persisted()
             self.compute_occlusion()
             self.publish_state()
@@ -5702,6 +6046,7 @@ class WidgetBroker:
                         json.loads(json.dumps(w.bundle)),
                         source_py=w.source_py,
                         size=w.size,
+                        output='' if w.parked_display else w.output,
                         settings=dict(w.settings),
                     )
         elif op == 'widget_remove':
@@ -5730,7 +6075,8 @@ class WidgetBroker:
             drag_until = self._wallpaper_drop_until
             try:
                 if isinstance(raw_path, str) and raw_path:
-                    return self.bind_dropped_object(raw_path, place_immediately=bool(msg.get('place', True)))
+                    return self.bind_dropped_object(raw_path, place_immediately=bool(msg.get('place', True)),
+                                                    output=str(msg.get('output') or ''))
             finally:
                 with self._lock:
                     if drag_until and self._wallpaper_drop_until == drag_until:
@@ -5816,7 +6162,13 @@ class WidgetBroker:
         if self.desktop is not None and getattr(self.desktop, 'switcher', None) is not None:
             if hasattr(self.desktop.switcher, 'remove_windows_listener'):
                 self.desktop.switcher.remove_windows_listener(self._on_compositor_windows_changed)
+        for source, handler in self._display_signals:
+            source.disconnect(handler)
+        self._display_signals.clear()
         if GLib is not None:
+            if self._outputs_timer_id:
+                GLib.source_remove(self._outputs_timer_id)
+                self._outputs_timer_id = 0
             if self._continuity_attach_id:
                 GLib.source_remove(self._continuity_attach_id)
                 self._continuity_attach_id = 0
