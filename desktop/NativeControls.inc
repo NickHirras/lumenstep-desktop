@@ -1338,13 +1338,10 @@ enum {
            withAttributes:tAttrs];
 
     // Action buttons: Source, Aa, Copy, Editor, Close
-    NSString *labels[5] = {
-        [state objectForKey:@"sourceLabel"] ?: @"System Audio",
-        @"Aa",
-        [state objectForKey:@"copyLabel"] ?: @"Copy",
-        @"Editor",
-        @"\u00d7"
-    };
+    // GCC 14 on arm64 crashes parsing Objective-C messages at the start of a C initializer.
+    NSString *sourceLabel = [state objectForKey:@"sourceLabel"] ?: @"System Audio";
+    NSString *copyLabel = [state objectForKey:@"copyLabel"] ?: @"Copy";
+    NSString *labels[5] = { sourceLabel, @"Aa", copyLabel, @"Editor", @"\u00d7" };
     BOOL isLarge = [[state objectForKey:@"fontScale"] isEqual:@"large"];
     BOOL copiedActive = number(state, @"copiedActive") != 0;
     for (int b = kCaptionBtnSource; b <= kCaptionBtnClose; b++) {
