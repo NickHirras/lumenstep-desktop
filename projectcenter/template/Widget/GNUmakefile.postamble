@@ -1,0 +1,8 @@
+# Add project-specific make rules here. ProjectCenter does not change this file.
+
+# Every build checks the widget and writes build/PROJECTNAME.lumenwidget.
+after-all::
+	@python3 -B widget_check.py PROJECTNAME
+
+after-clean::
+	@rm -rf build

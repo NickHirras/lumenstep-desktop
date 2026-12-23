@@ -231,13 +231,16 @@ NSWindow *LPCPanelWindow(NSView *view, NSString *title) {
 
 // New project --------------------------------------------------------------
 
-static NSString *const types[]={@"LumenKit Application", @"Visual Application", @"Reader Application", @"Application",
+static NSString *const types[]={@"LumenKit Application", @"Visual Application", @"Reader Application", @"Widget Application",
+    @"Application",
     @"Tool", @"Library", @"Framework", @"Bundle"};
-static NSString *const titles[]={@"LumenKit form", @"Visual app with Interface Builder", @"Collection with reader", @"GNUstep application",
+static NSString *const titles[]={@"LumenKit form", @"Visual app with Interface Builder", @"Collection with reader", @"Desktop widget",
+    @"GNUstep application",
     @"Command-line tool", @"Library", @"Framework", @"Bundle"};
 static NSString *const details[]={@"Build a reading time calculator with two fields and a shared form.",
     @"Design a window in Interface Builder. The Greet button already calls AppController.",
     @"Browse a field guide with a list and a reader that adapt to the window.",
+    @"Write widget.json and source.py. Build checks the layout, Run previews it.",
     @"Start from the standard GNUstep application template.",
     @"Run a program in the terminal.", @"Share code through public headers.",
     @"Package a library with its resources.", @"Add a plug-in to an application."};
@@ -262,7 +265,8 @@ static BOOL writeStarter(NSString *path, NSString *name, NSString *templateName)
     if (![files createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:NULL]) return NO;
     for (NSString *item in [files subpathsAtPath:source]) {
         NSString *from=[source stringByAppendingPathComponent:item];
-        if ([item hasPrefix:@"AppController."] || ([templateName isEqual:@"Visual"] && [item isEqual:@"main.m"]))
+        if ([item hasPrefix:@"AppController."] || ([templateName isEqual:@"Visual"] && [item isEqual:@"main.m"]) ||
+            ([templateName isEqual:@"Widget"] && [item isEqual:@"GNUmakefile.postamble"]))
             from=[variant stringByAppendingPathComponent:item];
         NSString *to=[path stringByAppendingPathComponent:
             [item stringByReplacingOccurrencesOfString:@"PROJECTNAME" withString:name]];
@@ -277,16 +281,26 @@ static BOOL writeStarter(NSString *path, NSString *name, NSString *templateName)
         text=[text stringByReplacingOccurrencesOfString:@"CREATIONDATE" withString:[[NSCalendarDate date] description]];
         if (![text writeToFile:to atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return NO;
     }
-    if (![templateName isEqual:@"Visual"]) return YES;
+    BOOL widget=[templateName isEqual:@"Widget"];
+    if (!widget && ![templateName isEqual:@"Visual"]) return YES;
     NSString *pc=[path stringByAppendingPathComponent:[name stringByAppendingString:@".pcproj/PC.project"]];
     NSString *info=[path stringByAppendingPathComponent:[name stringByAppendingString:@"Info.plist"]];
     NSMutableDictionary *manifest=[NSMutableDictionary dictionaryWithContentsOfFile:pc];
+    NSString *resources=[path stringByAppendingPathComponent:@"Resources"];
+    if (widget) {
+        NSArray *supporting=[[manifest objectForKey:PCSupportingFiles] arrayByAddingObject:@"widget_check.py"];
+        [manifest setObject:supporting forKey:PCSupportingFiles];
+        [manifest setObject:[NSArray arrayWithObjects:@"widget.json",@"source.py",nil] forKey:PCOtherResources];
+        return [manifest writeToFile:pc atomically:YES] &&
+            [files copyItemAtPath:[variant stringByAppendingPathComponent:@"Resources"] toPath:resources error:NULL] &&
+            [files copyItemAtPath:[variant stringByAppendingPathComponent:@"widget_check.py"]
+                toPath:[path stringByAppendingPathComponent:@"widget_check.py"] error:NULL];
+    }
     NSMutableDictionary *plist=[NSMutableDictionary dictionaryWithContentsOfFile:info];
     [manifest setObject:@"GORM" forKey:@"APP_TYPE"];
     [manifest setObject:@"MainMenu.gorm" forKey:PCMainInterfaceFile];
     [manifest setObject:[NSArray arrayWithObject:@"MainMenu.gorm"] forKey:PCInterfaces];
     [plist setObject:@"MainMenu.gorm" forKey:@"NSMainNibFile"];
-    NSString *resources=[path stringByAppendingPathComponent:@"Resources"];
     return [manifest writeToFile:pc atomically:YES] && [plist writeToFile:info atomically:YES] &&
         [files copyItemAtPath:[variant stringByAppendingPathComponent:@"Resources"] toPath:resources error:NULL] &&
         LPCWriteInterface([resources stringByAppendingPathComponent:@"MainMenu.gorm"], name);
@@ -335,7 +349,7 @@ static BOOL validFolder(NSString *folder) {
     PCProjectManager *manager=LPCManager();
     PCProject *project=nil;
     NSString *starter=[type isEqual:types[0]] ? @"Application" : [type isEqual:types[1]] ? @"Visual" :
-        [type isEqual:types[2]] ? @"Reader" : nil;
+        [type isEqual:types[2]] ? @"Reader" : [type isEqual:types[3]] ? @"Widget" : nil;
     if (starter) {
         if (!writeStarter(path,name,starter)) {
             if (error) *error=@"Couldn’t write the template. Check the folder and try a new name.";
@@ -425,6 +439,9 @@ static BOOL validFolder(NSString *folder) {
         NSString *path=[[created projectPath] stringByAppendingPathComponent:@"Resources/MainMenu.gorm"];
         [space openFile:path category:nil];
         if (LPCCanOpenGorm(path)) [space design:self];
+    } else if ([types[index] isEqual:types[3]]) {
+        [[LPCWorkspace workspaceForProject:created]
+            openPath:[[created projectPath] stringByAppendingPathComponent:@"Resources/widget.json"] line:1 column:1];
     }
 }
 @end

@@ -1,0 +1,36 @@
+{
+  "widget": 1,
+  "name": "Tide & Daylight",
+  "description": "A modelled tide and daylight card. Not for navigation.",
+  "sizes": ["small", "wide", "large"],
+  "source": {"type": "python", "file": "source.py"},
+  "grants": {},
+  "settings": {
+    "station": {"type": "text", "label": "Place", "default": "Home harbor"},
+    "high_water": {"type": "text", "label": "A recent high tide (HH:MM)", "default": "06:20"},
+    "range_m": {"type": "number", "label": "Tidal range (m)", "default": 2.4},
+    "latitude": {"type": "number", "label": "Latitude", "default": 42}
+  },
+  "sample": {
+    "station": "Home harbor",
+    "height": "1.8",
+    "trend": "Rising tide",
+    "next_tide": "High water in 2 h 10 m",
+    "daylight_pct": 62,
+    "daylight": "9 h 5 m sun",
+    "history": [0.4, 1.1, 1.9, 2.3, 2.0, 1.2, 0.5]
+  },
+  "empty": "Set a high tide on the back",
+  "view": {
+    "type": "column",
+    "gap": 6,
+    "children": [
+      {"type": "text", "text": "$station", "role": "action", "tone": "ink", "icon": "drop", "keep": 1},
+      {"type": "number", "value": "$height", "unit": "m", "role": "title", "tone": "accent", "keep": 1},
+      {"type": "text", "text": "$trend", "role": "caption", "tone": "secondary", "keep": 1},
+      {"type": "text", "text": "$next_tide", "role": "caption", "tone": "secondary", "keep": 2},
+      {"type": "progress", "value": "$daylight_pct", "max": 100, "label": "$daylight", "style": "linear", "tone": "warning", "keep": 3},
+      {"type": "sparkline", "values": "$history", "label": "Tide, past 12 hours", "current": "$height", "unit": "m", "tone": "accent", "keep": 4}
+    ]
+  }
+}

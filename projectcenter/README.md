@@ -19,7 +19,7 @@ edits and highlights files, and runs `make`, the product and `gdb`.
 | Editor | Scrollable horizontal file tabs (`LMTabScrollView` + **All Tabs** overflow pill), line numbers, issue markers, find and replace, symbol menu, comment toggle |
 | Toolbar | Run, Stop, Build, status with issue counts, search, lower panel, project settings |
 | Lower panel | Issues, build log, program output, project search. Choose a row to open its line |
-| New Project | LumenKit form, collection with reader, visual app with Interface Builder, GNUstep application, tool, library, framework or bundle |
+| New Project | LumenKit form, collection with reader, desktop widget, visual app with Interface Builder, GNUstep application, tool, library, framework or bundle |
 
 | Shortcut | Action | Shortcut | Action |
 | --- | --- | --- | --- |
@@ -47,11 +47,13 @@ Prefer code for the layout? **New project… → LumenKit form** builds a readin
 
 **New project… → Collection with reader** builds a local shorebird guide. Choose Sanderling with two Down presses. Press Return or Ctrl+R in the guide to read it. Narrow the window, change appearance, then choose Back to Shorebirds or press Escape. The [controller](template/Reader/AppController.m) declares the articles and connects the menu to [LMReader](../kit/LumenReader.h). LumenKit handles the list, selection, compact navigation and reading width.
 
+**New project… → Desktop widget** opens `Resources/widget.json`, a tide and daylight card, with its data in `Resources/source.py`. **Ctrl+B** checks syntax, schema, data isolation, contrast and 12 layout cells with the desktop's [validator](../desktop/widgets.py). Problems appear in Issues. Choose one to open its line. A passing build writes `build/contact-sheet.png` and `build/NAME.lumenwidget`, a shareable bundle without local paths or approvals. **Ctrl+R** opens a preview of the contact sheet and sends the bundle to **Create My Widget** when Desktop Widgets is running. Use **Send to Desktop Widgets** to send it again or **Export .lumenwidget…** to save a copy. Without the desktop's validator, the build checks only syntax and structure and says so. The preview shows the sample values. It does not run `source.py`.
+
 **Tidewatch** on the welcome window copies `sample/Tidewatch` to
 `~/Documents/Projects` and opens it. Tidewatch is a small LumenKit application
 that plots a day of tide levels. It also builds with `make` alone.
 
-Install [Interface Builder](../gorm/README.md) for visual editing. The form, reader and Tidewatch need only ProjectCenter and the developer headers.
+Install [Interface Builder](../gorm/README.md) for visual editing. The form, reader, widget and Tidewatch need only ProjectCenter and the developer headers.
 
 ## Closing a project
 
@@ -88,9 +90,9 @@ Follow the [Debian installation guide](../login/README.md) and install the optio
 
 1. Build and stage ProjectCenter 0.7.0 from `projectcenter/Containerfile.build` and `projectcenter/compile` (with `make`, `gobjc`, `gnustep-make`, and `libgnustep-gui-dev`). `gdb` and Interface Builder are optional.
 2. In the build image run `bash kit/install-headers /usr/include/LumenStep`.
-   The plug-in and all three templates use the public include directory.
+   The plug-in and the templates use the public include directory.
 3. Run `OUT=/opt projectcenter/build.sh`. It writes
-   `/opt/ProjectCenterLumen.bundle`, with the sample and all three project templates inside.
+   `/opt/ProjectCenterLumen.bundle`, with the sample and all four project templates inside.
 4. Start with `projectcenter/start [project folder]`. `LUMEN_THEME`,
    `LUMEN_PROJECTCENTER`, and `LUMEN_PROJECTCENTER_BUNDLE` override the theme, binary, and bundle paths.
 5. Add this rule to the labwc configuration. Without it, windows get a second title bar.
