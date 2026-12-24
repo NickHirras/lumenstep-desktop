@@ -132,7 +132,7 @@ After installation, **System Settings → Desktop & Dock → Time zone** asks th
 
 **Windows and the clock.** Windows keeps the computer's own clock in local time and Linux keeps it in UTC, so two systems on one computer show times hours apart after each restart unless one gives way. Like Debian's installer, LumenStep gives way: when a Windows that will still be there after the install is found on any built-in drive, the installed system is told the clock holds local time (`LOCAL` in `/etc/adjtime`). The clock itself is rewritten as local time only when the live session's time came from the network. Otherwise it is left exactly as Windows set it.
 
-Before a public release, ask KDE whether the lookup service may be used by another project, or put our own behind `LUMEN_INSTALLER_ZONE_SERVICE`. Their page states no terms.
+The lookup service is the one Calamares is configured with as it ships in Debian (`geoip:` in its `locale.conf`), and LumenStep's installer is a front end to that Calamares, so it is used as it is. KDE's page for it states no terms. `LUMEN_INSTALLER_ZONE_SERVICE` names another service if that ever has to change.
 
 ### Safety rules and where they are enforced
 
@@ -240,5 +240,5 @@ Only image files below `build/` are ever attached to a machine. `iso/vm.py` refu
 - **A welcome at first sign-in.** The next milestone. The installer asks only what it needs to install. What makes the computer someone's own belongs after the first sign-in, where every step can be skipped and done later from System Settings: a picture, online accounts, the assistant and, in time, a fingerprint. It is also the place for setting a computer up for someone else, who would then make the account themselves at first start, and for an offer to send a report of the hardware and what worked on it, shown in full before anything leaves the computer and never sent unasked.
 - **Encryption**, including TPM-backed unlocking.
 - **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one.
-- **Installer releases between desktop releases.** A newer installer reaches USB drives when a release puts it in the archive. There is no separate, faster channel.
+- **Installer releases between desktop releases.** Left out for now by choice: a newer installer reaches USB drives with each published release, and there is no separate, faster channel.
 - **arm64**, legacy BIOS, and building the ISO in CI.
