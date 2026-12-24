@@ -47,6 +47,10 @@ from shell import Desktop, OUT
 import os
 import threading
 import time
+# The panel lays its status items out leftward from the clock, so where they
+# are follows the width of today's date and time. Hold the clock still: the
+# pointer places below are for this text.
+patch('clock_format.format_panel_clock', return_value=('Wed  Dec 23     12:00', '12:00')).start()
 desktop = Desktop()
 os.environ['LUMEN_SESSION_TEST'] = '1'
 profile_service = patch('user_profile.change', return_value=dict(login='guest', name='Robin Hill',
@@ -128,7 +132,7 @@ def check():
             # The packaged AppKit panel hosts a fullscreen layer for media.
             # Exercise real pointer and keyboard input against its live device list.
             controls = desktop.layers.controls
-            click(1333, 18)
+            click(1351, 18)  # the middle of the sound item
             wait_until(lambda: controls.output == 'HEADLESS-1')
             time.sleep(.4)
             subprocess.run(['grim', str(OUT / 'media-popover.png')], check=True)
