@@ -41,7 +41,8 @@ bash login/archive-package docs/lumenstep-archive.gpg "https://lumenstep.org/apt
 live=localhost/lumen-iso-live
 tools=localhost/lumen-iso-tools
 podman build -q --build-arg SNAPSHOT="$snapshot" -t "$tools" -f iso/Containerfile.tools "$context" >/dev/null
-podman build --build-arg SNAPSHOT="$snapshot" -t "$live" -f iso/Containerfile.live "$context"
+podman build --build-arg SNAPSHOT="$snapshot" --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+    -t "$live" -f iso/Containerfile.live "$context"
 
 # The live system's own tools are the ones that will look at a real drive, so
 # they must pass the installer's safety checks before an ISO is made of them.

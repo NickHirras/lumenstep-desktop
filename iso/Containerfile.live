@@ -74,7 +74,9 @@ RUN cd /tmp/lumenstep && apt-get -y install ./*.deb && rm -rf /tmp/lumenstep
 RUN test "$(dpkg-query -W -f '${Version}' calamares)" = "$(cat /usr/lib/lumenstep/installer/calamares-version)"
 
 # The startup image is generated last, once every package that contributes to
-# it is configured.
+# it is configured. Told the date of the archive snapshot, initramfs-tools and
+# fontconfig leave the time of this build out of it.
+ARG SOURCE_DATE_EPOCH
 RUN systemctl enable greetd.service NetworkManager.service && \
     systemctl set-default graphical.target && \
     update-initramfs -u -k all

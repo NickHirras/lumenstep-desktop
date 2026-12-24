@@ -48,6 +48,16 @@ for saved in /etc/NetworkManager/system-connections/*.nmconnection; do
     install -Dm600 "$saved" "$root/etc/NetworkManager/system-connections/${saved##*/}"
 done
 
+# Debian's self-signed certificate, made here for this computer alone and
+# under its own name. The USB drive carries none: every computer installed
+# from it would hold the same private key. Nothing in LumenStep uses it, so
+# a failure is noted and the installation goes on.
+if [[ -x $root/usr/sbin/make-ssl-cert ]]; then
+    unshare --uts /bin/bash -c 'hostname "$(<"$1/etc/hostname")" &&
+        exec chroot "$1" make-ssl-cert generate-default-snakeoil --force-overwrite' _ "$root" ||
+        echo "finish: no self-signed certificate was made" >&2
+fi
+
 # Saved copies, starting with the system exactly as installed. This comes
 # last, so that the first copy is the finished system.
 if [[ -x $root/usr/lib/lumenstep/restore/setup ]]; then

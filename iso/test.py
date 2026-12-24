@@ -50,6 +50,8 @@ swapon --noheadings | grep -q .
 id -nG maya | tr ' ' '\n' | grep -qx sudo
 [ "$(passwd -S root | cut -d' ' -f2)" = L ]
 [ "$(hostname)" = maya-computer ]
+openssl x509 -noout -subject -in /etc/ssl/certs/ssl-cert-snakeoil.pem | grep -q 'CN *= *maya-computer'
+[ "$(stat -c '%a %U:%G' /etc/ssl/private/ssl-cert-snakeoil.key)" = '640 root:ssl-cert' ]
 [ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/America/Chicago ]
 /usr/lib/lumenstep/restore/restore ready
 grep -q "Restore LumenStep" /boot/grub/grub.cfg
@@ -172,12 +174,15 @@ def live(run):
         echo "failed units: $(systemctl --failed --no-legend | wc -l)"
         pgrep -u live -x labwc-native >/dev/null && echo compositor running
         pgrep -u live -f desktop/shell.py >/dev/null && echo shell running
+        ls /etc/ssl/private/*.key 2>/dev/null | sed 's/^/made with the image: /'
         findmnt -n -o SOURCE,FSTYPE /run/live/medium''')
     for line in state.splitlines():
         run.note(line)
     assert 'SecureBoot enabled' in state and 'boot=live' in state, state
     assert 'swap in use: 0' in state and 'compositor running' in state and 'shell running' in state, state
     assert 'failed units: 0' in state, run.guest('systemctl --failed --no-legend')
+    # No private key that every copy of the ISO would share.
+    assert 'made with the image' not in state, state
     # Keep Exploring closes the installer and leaves the desktop.
     assert run.page() == 'welcome'
     machine.key('shift', 'tab')

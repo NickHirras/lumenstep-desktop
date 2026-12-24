@@ -26,6 +26,15 @@ rm -rf var/cache/man var/cache/fontconfig var/cache/ldconfig/aux-cache var/lib/s
 rm -f var/cache/debconf/*-old var/lib/dpkg/*-old
 find var/log -type f -delete
 mkdir -p var/lib/apt/lists/partial var/cache/apt/archives/partial
+# Debian notes the day each account was made, and keeps backups of these files.
+awk -F: -v OFS=: -v day="$((SOURCE_DATE_EPOCH / 86400))" '$3 ~ /^[0-9]+$/ { $3 = day } { print }' etc/shadow >"$work/shadow"
+cat "$work/shadow" >etc/shadow
+rm -f "$work/shadow" etc/passwd- etc/group- etc/shadow- etc/gshadow- etc/subuid- etc/subgid-
+# Debian's self-signed certificate was made as this image was built: it differs
+# from build to build, and every computer installed from the image would hold
+# the same private key. The installer makes each one its own (engine/finish).
+rm -f etc/ssl/private/ssl-cert-snakeoil.key etc/ssl/certs/ssl-cert-snakeoil.pem
+find etc/ssl/certs -lname ssl-cert-snakeoil.pem -delete
 : >etc/machine-id
 rm -f var/lib/dbus/machine-id
 ln -s /etc/machine-id var/lib/dbus/machine-id

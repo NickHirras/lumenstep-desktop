@@ -20,8 +20,16 @@ The build is one command and its inputs are pinned:
 
 - Debian packages come from `snapshot.debian.org` at the date in `iso/snapshot`, and the base image is named by digest in `iso/Containerfile.live`.
 - LumenStep packages are built from the checkout by the usual package build, with `LUMEN_INSTALLER=1` adding `lumenstep-installer`.
-- File times and the ISO's identifiers come from the snapshot date. `squashfs` and `xorriso` run with fixed orders and times.
+- File times and the ISO's identifiers come from the snapshot date. `squashfs` and `xorriso` run with fixed orders and times. The startup image is made with that date too, and the day each system account was created is set to it.
+- Nothing made at random during the build is kept. Debian's self-signed certificate (`ssl-cert`) is removed from the image, and the installer makes each installed computer its own.
 - `build/iso/<name>.iso.buildinfo` records the commit, the snapshot date and the hash of every LumenStep package that went in.
+
+The same checkout, packages and snapshot give the same ISO, byte for byte, also when the live system is rebuilt from nothing. To check that after changing the build, make the ISO twice without Podman's layer cache and compare the two `.sha256` files:
+
+```bash
+./lumen iso && cp build/iso/*.sha256 build/first.sha256
+LUMEN_ISO_PACKAGES=keep BUILDAH_LAYERS=false ./lumen iso && cmp build/iso/*.sha256 build/first.sha256
+```
 
 The ISO is amd64 and UEFI only. It is not built in CI and is not part of a release yet.
 
