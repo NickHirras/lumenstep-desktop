@@ -216,7 +216,7 @@ mkdir -p "$dest/usr/share/icons/hicolor/scalable/apps"
 PYTHONPATH=login python3 -B -c "from app_icons import svg; open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.assistant.svg', 'w').write(svg('assistant')); open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.widgets.svg', 'w').write(svg('widgets'))"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"
 cp desktop/native_*.py desktop/{launcher,catalog,dock_stacks,recent_history,tile_pairs,clipboard,actions_broker,clock_calendar,clock_format,file_manager,notifications,mail_alerts,notification_ui,online_accounts,continuity,dictation,captions,focus_session,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,reference_mcp,vm_mcp,recall,assistant_playbooks,assistant_mentions,assistant_drivers,assistant_broker,widgets,widget_producers,widget_weather,widget_author,widget_secrets,my_place,lumen_widget}.py "$root/desktop/"
-cp -r desktop/{config,applications,input_devices.py,user_profile.py,system_info.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,app_logs.py,backgrounds.py,power.py,status_controls.py,wifi.py,bluetooth.py,printers.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,privacy.py,activities.py,unresponsive.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,sample-package} "$root/desktop/"
+cp -r desktop/{config,applications,input_devices.py,user_profile.py,system_info.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,app_logs.py,backgrounds.py,power.py,status_controls.py,wifi.py,bluetooth.py,printers.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,privacy.py,activities.py,unresponsive.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,places.tsv,sample-package} "$root/desktop/"
 install -m644 desktop/decorations.py desktop/capture.py desktop/demo_mode.py desktop/capture_cli.py desktop/shutter.wav desktop/speaker-voices.oga desktop/media_keys.py desktop/now_playing.py "$root/desktop/"
 install -m644 desktop/shutter.copyright desktop/speaker-voices.copyright "$doc/"
 install -Dm644 /opt/lumen/whisper.cpp-LICENSE "$doc/whisper.cpp.copyright"
@@ -380,6 +380,10 @@ if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     install -Dm755 installer/start "$root/work/installer/start"
     install -m755 installer/app/network installer/app/update installer/engine/engine installer/engine/finish \
         "$root/installer/"
+    # The towns the time zone page searches. The desktop has the same table,
+    # but an installer that updates itself may land on a desktop from before
+    # it existed, so this package carries what its own pages need.
+    install -m644 desktop/places.tsv "$root/installer/places.tsv"
     # The engine: Debian's Calamares, run out of sight with this configuration
     # and one module of ours that answers for the pages nobody sees.
     cp -r installer/engine/calamares "$root/installer/"

@@ -10,6 +10,7 @@ root=$1
 [[ -x $root/usr/sbin/grub-install && -d $root/boot/efi/EFI/debian ]]
 mode=$(</run/lumenstep-installer/mode)
 zone=$(</run/lumenstep-installer/timezone)
+clock=$(</run/lumenstep-installer/clock)
 inside() { chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive "$@"; }
 
 # Other systems on this computer stay reachable from the startup menu. Each
@@ -37,6 +38,23 @@ inside update-grub
 [[ -f $root/usr/share/zoneinfo/$zone && $zone != *..* ]]
 ln -sfn "/usr/share/zoneinfo/$zone" "$root/etc/localtime"
 echo "$zone" >"$root/etc/timezone"
+
+# The computer's own clock, which keeps time while it is off. LumenStep reads
+# it as UTC. Windows reads it as local time, so on a computer that keeps
+# Windows the new system is told to read it the Windows way, or each would
+# show the other's time hours out. See adjtime(5).
+if [[ $clock == local ]]; then
+    printf '0.0 0 0\n0\nLOCAL\n' >"$root/etc/adjtime"
+    # Calamares has just set that clock to UTC from this session's time. Where
+    # the network set this session's time, put the clock back to local time in
+    # the chosen zone. Otherwise this session's time came from that clock in
+    # the first place, read as if it were UTC, and writing it back changed
+    # nothing: it is still what Windows left there.
+    if [[ -e /run/systemd/timesync/synchronized ]] && command -v hwclock >/dev/null; then
+        TZ=$zone hwclock --systohc --localtime --adjfile="$root/etc/adjtime" ||
+            echo "finish: the computer's clock was left in UTC" >&2
+    fi
+fi
 
 # A Wi-Fi network joined during setup comes along, so the new system starts
 # out connected. Only networks saved for every account are carried: one kept

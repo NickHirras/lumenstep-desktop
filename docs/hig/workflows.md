@@ -2,7 +2,7 @@
 
 Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file copy, a long render and a queued invitation. Keep [controls](controls.md) consistent across apps. Apply [sheets and feedback](README.md#3-dialogs-and-feedback) at the smallest scope that can handle the decision.
 
-[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Device continuity](#continue-on-another-device)
+[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Time zone](#time-zone) · [Device continuity](#continue-on-another-device)
 
 Follow [Protect the work](safety.md) for Undo, Trash, version history and offline changes. A notification can offer a shortcut to recovery. The owning app keeps the recovery command available.
 
@@ -140,7 +140,7 @@ Use a setup flow when someone who may never have seen LumenStep has to answer a 
 
 * Arrive with a default most people can accept by pressing Return. Skip a page that has nothing to ask: no network page when the computer is online, no language page while there is one language.
 * Write for someone who has never installed an operating system. Name a drive by its maker, its size and what is on it. Keep storage and startup terms out of the main flow. They belong in the saved details.
-* Offer choices as an option list: one Tab stop, arrows select, and a mark that shows the choice without relying on color. A long title or detail wraps. A choice that is unavailable stays visible, disabled, with its reason as the detail. A long list gets a search field. Typing highlights the best match and Return chooses it before the page can continue.
+* Offer choices as an option list: one Tab stop, arrows select, and a mark that shows the choice without relying on color. A long title or detail wraps. A choice that is unavailable stays visible, disabled, with its reason as the detail. A long list gets a search field. Typing highlights the best match and Return chooses it before the page can continue. A set too large to read, such as every town, shows a few likely answers before anything is typed and a bounded number of matches after, best first. It never opens on an alphabetical list.
 * Validate on Continue, next to the field or list, and clear the message as soon as the answer changes. Keep what was typed when going back.
 
 **Nothing irreversible before the consequence page.** Every earlier page only collects answers. The last page before the change names the target, says exactly what will be lost and what will be left alone, and repeats the answers that matter. Forward and back keep their places. The act is the trailing button, labeled with what it does, such as **Erase and Install**. The way back is the leading button. After the change starts, show honest progress, say what must stay connected and what the person may do meanwhile, and disable actions that could interrupt it.
@@ -173,6 +173,23 @@ Use LumenKit's [setup flow](../../kit/README.md#build-a-setup-flow) for native i
 **Acceptance.** In Install LumenStep with a sample drive list, complete the flow with the keyboard alone. Go back from the confirmation, change the drive and return: every earlier answer is kept and the confirmation names the new drive. Press Return and Escape on the confirmation: neither starts the install. Repeat at 360 × 640, in dark appearance and with reduced motion: nothing truncates, the symbol and actions stay in place and no page animates under reduced motion. Offer no usable drive, then a failing backend: each stops with a reason, a next step and Save Details…, and the saved file contains no password. With a newer installer on offer, choose **Not Now**, then start again and press Return: the first carries on and is not asked again, the second opens the flow again on the next page with the keyboard that was chosen. With no network, an archive that never answers and an update that fails, no page is added and no answer is lost.
 
 **Rejected** — A single long form shows every question at once and makes the destructive step look like one more field. A wizard that writes as it goes cannot be abandoned safely.
+
+## Time zone
+
+**Ask what time it is, not where someone is.** A time zone exists to make the clock right. Nobody knows theirs as `America/Chicago`, and a list of the world's zones or cities makes the person find themselves in it. Keep the zone and nothing more exact.
+
+* When the computer is online, estimate the zone and ask one question that can be answered at a glance: **Is this the right time?** with the time there in display type and the zone's everyday name under it. **Continue** accepts and one secondary action, **Change Time Zone**, leads to the search. Say in one sentence that the estimate came from the internet connection and that only the time zone is kept. Show the time only when the clock itself has been set from the network. Otherwise ask **Is this your time zone?** and show the name alone, because a wrong clock makes a right zone look wrong.
+* Never wait on the estimate. Ask for it in the background as soon as the computer is online, give up quietly, and use the search when there is none.
+* Name a zone as people say it: "Central Time", from the system's locale data, with a familiar town beside it ("Same time as Chicago"). Use the name that holds all year: "Central Time", not "Central Daylight Time". The identifier is stored and never shown.
+* The search opens on the time zones of one country, the estimate's or the keyboard layout's, at most seven, from east to west. When that country keeps one time it is already chosen. Typing finds a zone by its name or any town, towns of the same country first, and each town row carries its state or country and its zone's name. Under the list, say the chosen zone and the time there now, so the choice can be checked against a watch.
+* A town that is not listed is not an error: say to check the spelling or try a larger town nearby that keeps the same time.
+* Send the lookup nothing that identifies the person or the computer, follow no redirect, and accept only an answer that names a zone this system has.
+
+Use LumenKit's [LumenPlaces](../../kit/README.md) for the table of towns, the names and the search order, and an `LMOptionPicker` with a source for the list.
+
+**Acceptance.** In Install LumenStep with a stand-in lookup that answers `America/Chicago` and a set clock, the page shows the time in Chicago and "Central Time", and Return accepts it. Choose Change Time Zone: seven United States zones are listed from Eastern to Hawaii. Type "pensa": Pensacola is offered with "Florida · Central Time", Return chooses it, and the line under the list gives Central Time and the time there. Clear the search: the choice stays on top. Type a town that does not exist: the list says how to go on and the choice is kept. Repeat with the lookup failing, with a clock that is not set, with a German keyboard offline (Central European Time arrives chosen), at 360 × 640, in dark appearance and with reduced motion. No page shows a zone identifier, an offset from UTC or a truncated row.
+
+**Rejected** — A world map asks for pointer precision and says nothing to a screen reader. A list of every zone or city makes the person search for themselves. An estimate applied without asking is wrong often enough, behind a VPN or a mobile connection, to need the one glance.
 
 ## Continue on another device
 

@@ -72,9 +72,10 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
     LMScrollView *scroll;
     LMOptionList *list;
     NSArray *all;
-    NSString *chosen;
-    id target;
-    SEL changed;
+    NSString *chosen, *hint, *missing;
+    LMOption *picked;
+    id target, source;
+    SEL changed, asked;
     BOOL searchable;
 }
 - (id)initWithFrame:(NSRect)frame name:(NSString *)name searchable:(BOOL)flag compact:(BOOL)compact;
@@ -82,6 +83,16 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 - (NSTextField *)searchField;
 - (void)setPlaceholder:(NSString *)prompt empty:(NSString *)none;
 - (void)setOptions:(NSArray *)options selected:(NSString *)key;
+// For a set too large to list, such as every town. The source answers each
+// search with the options to show, best first, through a method of the form
+// - (NSArray *)optionsFor:(NSString *)typed. It decides what to suggest
+// before anything is typed and how many matches are worth listing. hint is
+// shown in the list's place while nothing is typed and nothing is suggested.
+- (void)setSource:(id)provider options:(SEL)optionsForSearch hint:(NSString *)text;
+// Ask the source again, after something its answers go by has changed.
+- (void)reload;
+// Choose an option from outside, whether or not the list shows it now.
+- (void)choose:(LMOption *)option;
 - (void)setTarget:(id)receiver changed:(SEL)change;
 - (NSString *)selectedKey;
 - (LMOption *)selectedOption;

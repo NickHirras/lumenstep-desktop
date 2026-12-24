@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LIModel.h"
+#import "../../kit/LumenPlaces.inc"
 
 static NSString *LIResources;
 static NSDictionary *LITable, *LIEnglish;
+static BOOL LIDisc;
 
 static NSString *LIResourceDirectory(void) {
     return LIResources ?: [[NSBundle mainBundle] resourcePath];
@@ -31,9 +33,33 @@ void LIUseLanguage(NSString *name) {
     LITable = [name isEqual:@"English"] ? nil : [LIStrings(name) retain];
 }
 
+void LISetDisc(BOOL disc) { LIDisc = disc; }
+
+BOOL LIStartedFromDisc(NSString *mounts) {
+    for (NSString *line in [mounts componentsSeparatedByString:@"\n"]) {
+        NSArray *fields = [line componentsSeparatedByString:@" "];
+        // Where live-boot attaches what it started from.
+        if ([fields count] > 1 && [[fields objectAtIndex:1] isEqual:@"/run/live/medium"])
+            return [[fields objectAtIndex:0] hasPrefix:@"/dev/sr"];
+    }
+    return NO;
+}
+
 NSString *LIText(NSString *key) {
     if (!LIEnglish) LIEnglish = [LIStrings(@"English") ?: [NSDictionary dictionary] retain];
+    if (LIDisc) {
+        // A translation's own words come before English ones about a disc.
+        NSString *disc = [key stringByAppendingString:@".disc"];
+        NSString *found = [LITable objectForKey:disc] ?: [LITable objectForKey:key] ?: [LIEnglish objectForKey:disc];
+        if (found) return found;
+    }
     return [LITable objectForKey:key] ?: [LIEnglish objectForKey:key] ?: key;
+}
+
+NSString *LISentence(NSString *text) {
+    if (![text length]) return text;
+    NSRange first = [text rangeOfComposedCharacterSequenceAtIndex:0];
+    return [[[text substringWithRange:first] uppercaseString] stringByAppendingString:[text substringFromIndex:NSMaxRange(first)]];
 }
 
 NSString *LIFormat(NSString *key, ...) {
@@ -374,44 +400,11 @@ void LIKeyboardParts(NSString *key, NSString **layout, NSString **variant) {
     *variant = colon.location == NSNotFound ? @"" : [key substringFromIndex:NSMaxRange(colon)];
 }
 
-NSArray *LIPlaces(NSString *zones, NSString *countries) {
-    NSMutableDictionary *names = [NSMutableDictionary dictionary];
-    for (NSString *line in [countries componentsSeparatedByString:@"\n"]) {
-        if ([line hasPrefix:@"#"]) continue;
-        NSArray *fields = [line componentsSeparatedByString:@"\t"];
-        if ([fields count] >= 2) [names setObject:[fields objectAtIndex:1] forKey:[fields objectAtIndex:0]];
-    }
-    NSMutableArray *found = [NSMutableArray array];
-    for (NSString *line in [zones componentsSeparatedByString:@"\n"]) {
-        if ([line hasPrefix:@"#"]) continue;
-        NSArray *fields = [line componentsSeparatedByString:@"\t"];
-        if ([fields count] < 3) continue;
-        NSString *zone = LITrim([fields objectAtIndex:2]);
-        NSString *code = [fields objectAtIndex:0];
-        NSString *country = [names objectForKey:code] ?: @"";
-        NSString *city = [[[zone componentsSeparatedByString:@"/"] lastObject]
-            stringByReplacingOccurrencesOfString:@"_" withString:@" "];
-        NSString *comment = [fields count] > 3 ? [fields objectAtIndex:3] : @"";
-        if (![zone length] || ![city length]) continue;
-        LIChoice *place = LIMakeChoice(zone, city, country,
-            [NSString stringWithFormat:@"%@ %@", comment, [zone stringByReplacingOccurrencesOfString:@"_" withString:@" "]]);
-        place->group = [code copy];
-        [found addObject:place];
-    }
-    [found sortUsingSelector:@selector(compareForList:)];
-    return found;
-}
-
-NSString *LIPlaceForKeyboard(NSArray *places, NSString *keyboard) {
+NSString *LICountryForKeyboard(LMPlaces *places, NSString *keyboard) {
     NSString *layout, *variant;
     LIKeyboardParts(keyboard ?: @"", &layout, &variant);
-    NSString *code = [layout uppercaseString], *only = nil;
-    for (LIChoice *place in places) {
-        if (![place->group isEqual:code]) continue;
-        if (only) return nil;
-        only = place->key;
-    }
-    return only;
+    NSString *code = [layout uppercaseString];
+    return [places knowsCountry:code] ? code : nil;
 }
 
 @implementation LIAnswers
@@ -460,9 +453,9 @@ NSString *LIPlaceForKeyboard(NSArray *places, NSString *keyboard) {
     id second = [subject count] > 1 ? [subject objectAtIndex:1] : @"";
     id third = [subject count] > 2 ? [subject objectAtIndex:2] : @"";
     stop->identifier = [identifier copy];
-    stop->title = [[NSString alloc] initWithFormat:LIText([identifier stringByAppendingString:@".title"]), first];
-    stop->message = [[NSString alloc] initWithFormat:format, first, second, third];
-    stop->next = [[NSString alloc] initWithFormat:LIText([identifier stringByAppendingString:@".next"]), first];
+    stop->title = [LISentence([NSString stringWithFormat:LIText([identifier stringByAppendingString:@".title"]), first]) copy];
+    stop->message = [LISentence([NSString stringWithFormat:format, first, second, third]) copy];
+    stop->next = [LISentence([NSString stringWithFormat:LIText([identifier stringByAppendingString:@".next"]), first]) copy];
     stop->primary = [primary copy];
     stop->retriesProbe = probe;
     return stop;
@@ -487,8 +480,12 @@ NSString *LIPlaceForKeyboard(NSArray *places, NSString *keyboard) {
               subject:[NSArray arrayWithObjects:LISize(bytes), LISize(largest->size), largest->name, nil]
               primary:LIText(@"action.checkAgain") probe:YES];
 }
+// A drive with no maker's name is "the drive you chose" inside a sentence.
+static NSString *LIDriveInWords(LIDrive *drive) {
+    return drive && ![drive->name isEqual:LIText(@"drive.unnamed")] ? drive->name : LIText(@"drive.chosen");
+}
 + (LIStop *)stopForInstallFailure:(NSString *)code drive:(LIDrive *)drive state:(NSString *)state {
-    NSArray *subject = [NSArray arrayWithObject:drive ? drive->name : LIText(@"drive.unnamed")];
+    NSArray *subject = [NSArray arrayWithObject:LIDriveInWords(drive)];
     BOOL untouched = [state isEqual:@"untouched"];
     if (untouched && [code isEqual:@"drive-changed"])
         return [self stop:@"stop.changed" subject:subject primary:LIText(@"stop.changed.choose") probe:YES];
@@ -513,7 +510,7 @@ NSString *LIPlaceForKeyboard(NSArray *places, NSString *keyboard) {
     }
     if ([state isEqual:@"changed"])
         return [self stop:@"stop.failedBeside"
-                  subject:[NSArray arrayWithObjects:share->system, drive ? drive->name : LIText(@"drive.unnamed"), nil]
+                  subject:[NSArray arrayWithObjects:share->system, LIDriveInWords(drive), nil]
                   primary:LIText(@"action.tryAgain") probe:YES];
     return [self stopForInstallFailure:code drive:drive state:state];
 }

@@ -182,9 +182,96 @@ def live_desktop(run, size='64G', network='isolated', disk=None, model=DRIVE, di
     return machine
 
 
+# Stands in for the service that estimates a time zone. No test asks the real one.
+ZONE_SERVICE = 'http://127.0.0.1:8765/'
+ZONE_STAND_IN = r'''set -e
+cat >/run/lumentest-zone.py <<'END'
+import http.server
+class Answer(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"time_zone":"America/Chicago"}'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        with open('/run/lumentest-zone.asked', 'a') as asked:
+            asked.write(f'{self.path} {" ".join(sorted(self.headers.keys()))}\n')
+http.server.HTTPServer(('127.0.0.1', 8765), Answer).serve_forever()
+END
+systemd-run --quiet --collect --unit=lumentest-zone python3 /run/lumentest-zone.py'''
+# The installer as the live session started it, kept so that a test can start
+# it again with a setting of its own.
+KEEP_INSTALLER = '''set -e
+pid=$(pgrep -u live -x LumenInstaller)
+cat /proc/$pid/environ >/run/lumentest-installer.env
+cat /proc/$pid/cmdline >/run/lumentest-installer.cmd
+chmod 644 /run/lumentest-installer.env /run/lumentest-installer.cmd'''
+
+
+def open_installer_with(run, **settings):
+    """Start the installer again the way the live session did, with settings
+    of the test's own in its environment. KEEP_INSTALLER ran while it was open."""
+    run.guest(f'''pkill -u live -x LumenInstaller; sleep 1.5
+        rm -f /run/user/1000/lumenstep-installer.page
+        systemd-run --quiet --collect --uid=live --gid=live -p PAMName= python3 -c "
+import os
+parts = lambda name: open('/run/lumentest-installer.' + name).read().split(chr(0))[:-1]
+env = dict(part.split('=', 1) for part in parts('env') if '=' in part)
+env.update({settings!r})
+os.chdir('/home/live')
+os.execve(parts('cmd')[0], parts('cmd'), env)"''')
+    run.wait_for('test -s /run/user/1000/lumenstep-installer.page', 60, 'the installer again')
+    time.sleep(3)
+
+
+def estimated_zone(run):
+    """Online, the time zone is an estimate to confirm with one glance, and
+    the time is shown only once the clock is known to be right."""
+    machine = run.machine
+    run.guest(ZONE_STAND_IN)
+    run.wait_for(f'python3 -c "import urllib.request; urllib.request.urlopen(\'{ZONE_SERVICE}\', timeout=2)"',
+                 30, 'the stand-in for the lookup')
+    run.guest('rm -f /run/lumentest-zone.asked')
+    open_installer_with(run, LUMEN_INSTALLER_ZONE_SERVICE=ZONE_SERVICE)
+    answer(run, shots=False, offline=False, account_only=True)
+    synced = run.guest('test -e /run/systemd/timesync/synchronized && echo yes || echo no')
+    assert synced == 'no', 'a machine with no way out set its clock from the network'
+    run.go('place.guess')
+    run.shot('time-zone-estimate')
+    asked = run.guest('cat /run/lumentest-zone.asked')
+    run.note(f'the lookup was asked: {asked}')
+    # One request, and nothing in it but what any request carries.
+    assert len(asked.splitlines()) == 1, asked
+    assert set(asked.split()[1:]) <= {'Accept', 'Accept-Encoding', 'Connection', 'Host', 'User-Agent'}, asked
+    # Once the clock is known to be right, the question is the time itself.
+    run.guest('mkdir -p /run/systemd/timesync && touch /run/systemd/timesync/synchronized')
+    run.go('password', 'esc')
+    run.go('place.guess')
+    run.shot('time-zone-estimate-time')
+    # The estimate can be wrong. A town settles it, and the estimate is still
+    # there on the way back.
+    run.go('place', 'shift+tab', 'spc')
+    machine.type('pensa')
+    time.sleep(0.6)
+    machine.key('ret')
+    time.sleep(0.6)
+    run.shot('time-zone-town')
+    run.go('drive')
+    run.go('place', 'esc')
+    run.go('place.guess', 'esc')
+    run.guest('rm -f /run/systemd/timesync/synchronized; systemctl stop lumentest-zone')
+    # Keep Exploring is offered again on the welcome, where the scenario goes on.
+    run.go('password', 'esc')
+    run.go('name', 'esc')
+    run.go('keyboard', 'esc')
+    run.go('welcome', 'esc')
+
+
 def live(run):
     machine = live_desktop(run)
     run.shot('live-desktop')
+    run.guest(KEEP_INSTALLER)
     state = run.guest('''
         mokutil --sb-state; grep -ow boot=live /proc/cmdline
         echo "swap in use: $(swapon --noheadings | wc -l)"
@@ -200,6 +287,7 @@ def live(run):
     assert 'failed units: 0' in state, run.guest('systemctl --failed --no-legend')
     # No private key that every copy of the ISO would share.
     assert 'made with the image' not in state, state
+    estimated_zone(run)
     # Keep Exploring closes the installer and leaves the desktop.
     assert run.page() == 'welcome'
     machine.key('shift', 'tab')
@@ -215,9 +303,10 @@ def live(run):
     run.untouched('while the live desktop ran')
 
 
-def answer(run, shots=True, offline=True, confirm=True):
+def answer(run, shots=True, offline=True, confirm=True, account_only=False):
     """The installer's questions, by keyboard, from the welcome to the
-    confirmation, or to the drive when what follows depends on what it holds."""
+    confirmation, or to the drive when what follows depends on what it holds,
+    or only as far as the password."""
     machine = run.machine
     keep = run.shot if shots else (lambda name: None)
     assert run.page() == 'welcome', run.page()
@@ -242,6 +331,8 @@ def answer(run, shots=True, offline=True, confirm=True):
     machine.key('tab')
     machine.type(PASSWORD)
     keep('password')
+    if account_only:
+        return
     run.go('place')
     if offline:
         # Without a network there is no guess. Continuing without one asks for it.
@@ -298,10 +389,9 @@ def install(run, size='64G', model=DRIVE, disc=False):
     machine.key('spc')
     wait_installed(run)
     assert sum(machine.writes()) > 1000, 'the drive was hardly written to'
-    # Restart Now. The USB drive is taken out while the computer is off.
-    machine.events.clear()
+    # Shut Down turns the computer off, which is when the USB drive comes out.
     machine.key('ret')
-    machine.wait_event('RESET', 120)
+    machine.wait_off(120)
     run.stop()
     first_start(run, os.path.join(run.dir, 'drive.qcow2'), model)
     if disc:
@@ -315,9 +405,7 @@ def install(run, size='64G', model=DRIVE, disc=False):
     run.guest(INSTALLED)
     # Kept for the scenarios that start from an installed system.
     run.guest('systemctl poweroff', check=False)
-    deadline = time.monotonic() + 90
-    while run.machine.process.poll() is None and time.monotonic() < deadline:
-        time.sleep(0.5)
+    run.machine.wait_off(90)
     run.stop()
     for name, kept in (('drive.qcow2', 'installed.qcow2'), ('firmware.fd', 'installed.fd')):
         shutil.copyfile(os.path.join(run.dir, name), os.path.join(OUT, kept))
@@ -684,9 +772,8 @@ def install_beside(run, disk, model, system):
     run.shot('confirm-beside-focused')
     machine.key('spc')
     wait_installed(run)
-    machine.events.clear()
     machine.key('ret')
-    machine.wait_event('RESET', 120)
+    machine.wait_off(120)
     run.stop()
     # The USB drive is out. The startup menu waits, then starts LumenStep.
     machine = run.start(disks=[(disk, model)], network='none')
@@ -707,6 +794,11 @@ def install_beside(run, disk, model, system):
         run.note(line)
     started = run.guest('ls /boot/efi/EFI | paste -sd" "')
     run.note(f'startup programs on the shared volume: {started}')
+    # Windows keeps the computer's clock in local time, so beside Windows
+    # LumenStep reads it that way too. Beside anything else it stays UTC.
+    clock = run.guest('grep -sx LOCAL /etc/adjtime || echo UTC')
+    run.note(f"the computer's own clock is read as: {clock}")
+    assert clock == ('LOCAL' if system == 'Windows' else 'UTC'), clock
     return names
 
 
@@ -784,11 +876,11 @@ def beside_windows(run):
     # Windows may check its drive the first time, as the last page said.
     path = os.path.join(run.dir, 'shots', 'menu-wait.png')
     machine.wait_text('LUMENTEST WINDOWS STARTED', path, 900, pale=True)
+    # Its next line says whether Secure Boot is on. It can take a while to
+    # appear, so wait for the line itself and not for a number of seconds.
+    machine.wait_text('SECURE BOOT True', path, 120, pale=True)
     os.unlink(path)
-    time.sleep(8)
-    seen = ' '.join(machine.pale_text().split())
     run.shot('windows-started')
-    assert 'SECURE BOOT True' in seen, seen
     run.note('Windows started from the menu with Secure Boot on')
 
 
@@ -1010,9 +1102,8 @@ def update(run):
     machine.key('spc')
     wait_installed(run)
     assert sum(machine.writes()) > 1000, 'the drive was hardly written to'
-    machine.events.clear()
     machine.key('ret')
-    machine.wait_event('RESET', 120)
+    machine.wait_off(120)
     run.stop()
     # The system on the drive is the USB drive's, installed by the newer installer.
     first_start(run, os.path.join(run.dir, 'drive.qcow2'))

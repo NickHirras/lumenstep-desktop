@@ -135,8 +135,19 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
 - (CGFloat)lmTitleHeight:(LMOption *)option room:(CGFloat)room {
     return MAX(LMTypeBodyHeight, LMSetupTextHeight(option->title, LMFont(LMTypeBodySize, YES), room));
 }
+// A compact row holds its title and note side by side. Where both do not fit,
+// the note goes under the title, so neither is cut.
+- (BOOL)lmStacks:(LMOption *)option width:(CGFloat)width {
+    if (!compact || ![option->note length]) return NO;
+    return ceil([LMFont(LMTypeBodySize, NO) widthOfString:option->title ?: @""]) + LMSpace3
+        + ceil([LMFont(LMTypeLabelSize, NO) widthOfString:option->note]) + LMSpace1
+        > [self lmTextRoom:option width:width];
+}
 - (CGFloat)lmRowHeight:(LMOption *)option width:(CGFloat)width {
-    if (compact) return LMSizeOptionRowCompact;
+    if (compact) {
+        return [self lmStacks:option width:width]
+            ? LMSpace2 + LMTypeBodyHeight + LMTypeLabelHeight + LMSpace2 : LMSizeOptionRowCompact;
+    }
     CGFloat room = [self lmTextRoom:option width:width];
     CGFloat text = [self lmTitleHeight:option room:room];
     if ([option->detail length]) text += LMSetupTextHeight(option->detail, LMFont(LMTypeLabelSize, NO), room);
@@ -266,10 +277,17 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
         if (compact) {
             if (selected) LMDrawIcon(LMIconCheck, mark, LMRawColor(p.accentText), rtl);
             CGFloat room = NSWidth(row) - start - trail - LMSpace3;
+            NSFont *noteFont = LMFont(LMTypeLabelSize, NO);
+            if ([self lmStacks:option width:NSWidth(row)]) {
+                LMDrawLabel(option->title, LMLogicalRect(row, NSMakeRect(start, NSMinY(row) + LMSpace2,
+                    room, LMTypeBodyHeight), rtl), LMFont(LMTypeBodySize, NO), LMRawColor(ink));
+                LMDrawLabel(option->note, LMLogicalRect(row, NSMakeRect(start, NSMinY(row) + LMSpace2 + LMTypeBodyHeight,
+                    room, LMTypeLabelHeight), rtl), noteFont, LMRawColor(p.muted));
+                continue;
+            }
             CGFloat noteWidth = 0;
             if ([option->note length]) {
-                NSFont *noteFont = LMFont(LMTypeLabelSize, NO);
-                noteWidth = MIN(ceil([noteFont widthOfString:option->note]) + LMSpace1, floor(room * 0.5));
+                noteWidth = ceil([noteFont widthOfString:option->note]) + LMSpace1;
                 NSRect noteRect = LMLogicalRect(row, NSMakeRect(NSMaxX(row) - trail - LMSpace3 - noteWidth,
                     NSMidY(row) - LMTypeLabelHeight / 2.0, noteWidth, LMTypeLabelHeight), rtl);
                 LMDrawLabel(option->note, noteRect, noteFont, LMRawColor(p.muted));
@@ -371,7 +389,7 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
 }
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [all release]; [chosen release];
+    [all release]; [chosen release]; [picked release]; [hint release]; [missing release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
@@ -380,7 +398,8 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
 - (NSString *)selectedKey { return chosen; }
 - (LMOption *)selectedOption {
     for (LMOption *option in all) if ([option->key isEqual:chosen]) return option;
-    return nil;
+    // A source lists what was asked for last, which may not hold the choice.
+    return chosen && [picked->key isEqual:chosen] ? picked : nil;
 }
 - (CGFloat)restingHeightForWidth:(CGFloat)width {
     return searchable ? CGFLOAT_MAX : [list heightForWidth:width];
@@ -397,6 +416,7 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
 - (void)setPlaceholder:(NSString *)text empty:(NSString *)none {
     [prompt setStringValue:text ?: @""];
     [search setToolTip:text];
+    [missing autorelease]; missing = [none copy];
     [empty setStringValue:none ?: @""];
 }
 // Bring a row into view with rows around it, not at the edge.
@@ -429,11 +449,16 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
     [self lmReveal:[list rectForKey:chosen]];
 }
 - (void)lmFilter {
-    NSString *query = LMSetupFold([[search stringValue] stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]]);
+    NSString *typed = [[search stringValue] stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *query = LMSetupFold(typed);
     NSArray *words = [query length] ? [query componentsSeparatedByString:@" "] : nil;
     NSMutableArray *found = [NSMutableArray array];
-    for (LMOption *option in all) {
+    if (source) {
+        [found addObjectsFromArray:[source performSelector:asked withObject:typed] ?: [NSArray array]];
+        [all autorelease]; all = [found copy];
+    }
+    for (LMOption *option in source ? nil : all) {
         BOOL match = YES;
         if (words) {
             NSString *hay = LMSetupFold([NSString stringWithFormat:@"%@ %@ %@ %@", option->title ?: @"",
@@ -447,7 +472,10 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
     [list setOptions:found selected:chosen];
     [self lmArrange];
     [prompt setHidden:[[search stringValue] length] > 0];
-    [empty setHidden:[found count] > 0];
+    // With nothing typed there is nothing to have missed, only a way to begin.
+    NSString *none = words || !source ? missing : hint;
+    [empty setStringValue:none ?: @""];
+    [empty setHidden:[found count] > 0 || ![none length]];
     NSRect row = [list rectForKey:chosen];
     if (words && [found count]) {
         // Offer the best match without choosing it. Return accepts.
@@ -464,9 +492,23 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
     [chosen autorelease]; chosen = [key copy];
     [self lmFilter];
 }
+- (void)setSource:(id)provider options:(SEL)optionsForSearch hint:(NSString *)text {
+    source = provider;
+    asked = optionsForSearch;
+    [hint autorelease]; hint = [text copy];
+    [self lmFilter];
+}
+- (void)reload { [self lmFilter]; }
+- (void)choose:(LMOption *)option {
+    [picked autorelease]; picked = [option retain];
+    [chosen autorelease]; chosen = [option->key copy];
+    [self lmFilter];
+}
 - (void)lmChose:(LMOptionList *)sender {
     [chosen autorelease];
     chosen = [[sender selectedKey] copy];
+    [picked autorelease];
+    picked = [[sender selectedOption] retain];
     if (changed) [target performSelector:changed withObject:self];
 }
 - (void)controlTextDidChange:(NSNotification *)note { [self lmFilter]; }

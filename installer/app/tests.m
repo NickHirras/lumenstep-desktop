@@ -76,7 +76,7 @@ static void TestDrives(void) {
     SAME(drive->systems, [NSArray arrayWithObject:@"Windows 11"]);
     SAME(Plain(drive->contents), @"Has Windows 11 and about 212 GB of files.");
     SAME([drive eraseStatement],
-        @"Everything on this drive will be permanently erased: Windows 11, apps, photos and documents.");
+        @"Everything on this drive will be permanently erased, including Windows 11 and all apps, photos and documents.");
     SAME([drive identity], ([NSDictionary dictionaryWithObjectsAndKeys:@"/dev/nvme0n1", @"path",
         [NSNumber numberWithUnsignedLongLong:500107862016ULL], @"size", @"Samsung SSD 980 PRO 500GB", @"model", nil]));
 
@@ -89,7 +89,7 @@ static void TestDrives(void) {
 
     drive = Only(Drive(@"/dev/sdb", @"SanDisk", @"Ultra", 64000000000ULL, @"usb", nil, nil));
     SAME(drive->name, @"SanDisk Ultra");
-    SAME(drive->contents, @"This drive is empty. Connected by USB.");
+    SAME(drive->contents, @"This drive looks empty. Connected by USB.");
     SAME([drive eraseStatement], @"This drive looks empty. Anything that is on it will be permanently erased.");
 
     drive = Only(Drive(@"/dev/sdc", @"", @"", 64000000000ULL, @"internal",
@@ -99,18 +99,18 @@ static void TestDrives(void) {
 
     drive = Only(Drive(@"/dev/sdd", @"ATA", @"Samsung SSD 990 EVO 1TB", 1000204886016ULL, @"internal", nil,
         [NSArray arrayWithObject:Volume(@"luks", -1, NO, YES)]));
-    SAME(drive->contents, @"This drive is locked with a password, so LumenStep can't tell what's on it.");
-    CHECK([[drive eraseStatement] rangeOfString:@"check that it's the right one"].location != NSNotFound);
+    SAME(drive->contents, @"This drive is locked, so LumenStep can't see what's on it.");
+    CHECK([[drive eraseStatement] rangeOfString:@"make sure this is the right drive"].location != NSNotFound);
 
     drive = Only(Drive(@"/dev/sde", @"ATA", @"KINGSTON SNV2S1000G", 1000204886016ULL, @"internal", nil,
         [NSArray arrayWithObject:Volume(@"unknown", -1, NO, NO)]));
     SAME(drive->contents, @"LumenStep can't tell what's on this drive.");
-    CHECK([[drive eraseStatement] rangeOfString:@"can't tell what's on it"].location != NSNotFound);
+    CHECK([[drive eraseStatement] rangeOfString:@"can't see what's on it"].location != NSNotFound);
 
     drive = Only(Drive(@"/dev/sdf", @"SanDisk", @"SanDisk Ultra", 16000000000ULL, @"usb", nil, nil));
     CHECK(drive->tooSmall);
     SAME(drive->name, @"SanDisk Ultra");
-    SAME(Plain(drive->contents), @"Too small. LumenStep needs 20 GB.");
+    SAME(Plain(drive->contents), @"Too small. LumenStep needs at least 20 GB.");
 
     // The drive a virtual machine app creates when nobody changes its size.
     drive = Only(Drive(@"/dev/vda", @"0x1af4", @"vda", 20ULL << 30, @"internal", nil, nil));
@@ -156,7 +156,7 @@ static void TestStops(void) {
         Drive(@"/dev/sdf", @"SanDisk", @"Ultra", 16000000000ULL, @"usb", nil, nil)])];
     stop = [LIStop stopForDrives:small required:required];
     Complete(stop, @"stop.small");
-    SAME(Plain(stop->message), @"LumenStep needs 20 GB. The largest drive here is 16 GB (SanDisk Ultra).");
+    SAME(Plain(stop->message), @"LumenStep needs a drive of at least 20 GB. The largest one here is 16 GB (SanDisk Ultra). Nothing was changed.");
 
     NSArray *fine = [LIDrive drivesFromProbe:Probe([NSArray arrayWithObject:
         Drive(@"/dev/sda", @"", @"Disk", 64000000000ULL, @"internal", nil, nil)])];
@@ -182,11 +182,17 @@ static void TestStops(void) {
     CHECK([stop->message hasPrefix:@"Disk isn't the same"]);
     stop = [LIStop stopForInstallFailure:@"bad-request" drive:drive state:@"untouched"];
     Complete(stop, @"stop.before");
-    CHECK([stop->message rangeOfString:@"Nothing on your drive was changed"].location != NSNotFound);
+    CHECK([stop->message rangeOfString:@"Nothing on Disk was changed"].location != NSNotFound);
+    // A drive with no name of its own is still named in a sentence.
+    stop = [LIStop stopForInstallFailure:@"bad-request" drive:nil state:@"untouched"];
+    CHECK([stop->message rangeOfString:@"Nothing on the drive you chose was changed"].location != NSNotFound);
+    stop = [LIStop stopForInstallFailure:@"drive-changed" drive:nil state:@"untouched"];
+    CHECK([stop->message hasPrefix:@"The drive you chose isn't the same"]);
     stop = [LIStop stopForInstallFailure:@"install-failed" drive:drive state:@"changed"];
     Complete(stop, @"stop.failed");
-    // Once the drive is erased, the page must not claim otherwise.
-    CHECK([stop->message rangeOfString:@"already been erased"].location != NSNotFound);
+    // Once erasing has begun, the page must not claim otherwise, and must
+    // not claim it finished either: the engine only knows that it started.
+    CHECK([stop->message rangeOfString:@"had already started erasing that drive"].location != NSNotFound);
     CHECK([stop->message rangeOfString:@"Nothing"].location == NSNotFound);
     Complete([LIStop stopForInstallFailure:@"engine" drive:nil state:@"changed"], @"stop.failed");
     // "Nothing was changed" is a promise. Only the engine's own word earns it:
@@ -199,7 +205,7 @@ static void TestStops(void) {
             stop = [LIStop stopForInstallFailure:code drive:drive state:state];
             Complete(stop, @"stop.unknown");
             CHECK([stop->message rangeOfString:@"Nothing"].location == NSNotFound);
-            CHECK([stop->message rangeOfString:@"may already have been changed"].location != NSNotFound);
+            CHECK([stop->message rangeOfString:@"may have been changed"].location != NSNotFound);
         }
         Complete([LIStop stopForInstallFailure:code drive:drive state:nil], @"stop.unknown");
     }
@@ -256,25 +262,167 @@ static void TestChoices(void) {
     LIKeyboardParts(@"de", &layout, &variant);
     SAME(layout, @"de"); SAME(variant, @"");
 
-    NSString *countries = @"# comment\nFR\tFrance\nDE\tGermany\nUS\tUnited States\n";
-    NSString *zones = @"# comment\nFR\t+4852+00220\tEurope/Paris\nDE\t+5230+01322\tEurope/Berlin\tmost of Germany\n"
-        @"DE\t+4742+00841\tEurope/Busingen\tBusingen\nUS\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\n"
-        @"US\t+415100-0873900\tAmerica/Chicago\tCentral (most areas)\n";
-    NSArray *places = LIPlaces(zones, countries);
-    CHECK([places count] == 5);
-    LIChoice *first = [places objectAtIndex:0];
-    SAME(first->title, @"Berlin"); SAME(first->note, @"Germany"); SAME(first->key, @"Europe/Berlin");
-    LIChoice *york = nil;
-    for (LIChoice *place in places) if ([place->key isEqual:@"America/New_York"]) york = place;
-    SAME(york->title, @"New York");
-    CHECK([york->terms rangeOfString:@"Eastern"].location != NSNotFound);
-    // A guess is only offered where one country keeps one time.
-    SAME(LIPlaceForKeyboard(places, @"fr"), @"Europe/Paris");
-    SAME(LIPlaceForKeyboard(places, @"fr:azerty"), @"Europe/Paris");
-    CHECK(LIPlaceForKeyboard(places, @"us") == nil);
-    CHECK(LIPlaceForKeyboard(places, @"de") == nil);
-    CHECK(LIPlaceForKeyboard(places, @"xx") == nil);
-    CHECK(LIPlaceForKeyboard(places, nil) == nil);
+    // The keyboard says which country's time zones to offer, when the table knows it.
+    NSString *table = @"# a comment\nParis\t\tFrance\tFR\tEurope/Paris\nChicago\tIllinois\tUnited States\tUS\tAmerica/Chicago\n";
+    LMPlaces *places = [[[LMPlaces alloc] initWithTable:table locale:@"en_US"] autorelease];
+    SAME(LICountryForKeyboard(places, @"fr"), @"FR");
+    SAME(LICountryForKeyboard(places, @"fr:azerty"), @"FR");
+    SAME(LICountryForKeyboard(places, @"us"), @"US");
+    CHECK(LICountryForKeyboard(places, @"latam") == nil);
+    CHECK(LICountryForKeyboard(places, @"xx") == nil);
+    CHECK(LICountryForKeyboard(places, nil) == nil);
+}
+
+// Words that tell someone to handle what LumenStep started from name a USB
+// drive or a disc, whichever it was.
+static void TestMedium(void) {
+    NSString *usb = @"sysfs /sys sysfs rw 0 0\n/dev/sdb1 /run/live/medium iso9660 ro,noatime 0 0\n"
+        @"/dev/loop0 /run/live/rootfs/filesystem.squashfs squashfs ro 0 0\n";
+    NSString *disc = @"/dev/sr0 /run/live/medium iso9660 ro,noatime 0 0\n/dev/sdb1 /media/live/stick vfat rw 0 0\n";
+    CHECK(!LIStartedFromDisc(usb));
+    CHECK(LIStartedFromDisc(disc));
+    CHECK(!LIStartedFromDisc(@""));
+    CHECK(!LIStartedFromDisc(@"/dev/sr0 /media/live/disc iso9660 ro 0 0\n"));
+    SAME(LIText(@"done.message"), @"Shut down, then remove the USB drive. The next time you turn this computer on, it starts LumenStep.");
+    LISetDisc(YES);
+    SAME(LIText(@"done.message"), @"Shut down, then remove the disc. The next time you turn this computer on, it starts LumenStep.");
+    CHECK([[LIStop stopForProbeFailure:@"engine"]->next rangeOfString:@"restart from the disc"].location != NSNotFound);
+    // Words that never mention it are the same either way.
+    SAME(LIText(@"done.title"), @"LumenStep is installed");
+    LISetDisc(NO);
+    CHECK([[LIStop stopForProbeFailure:@"engine"]->next rangeOfString:@"restart from the USB drive"].location != NSNotFound);
+    SAME(LISentence(@"another system is here"), @"Another system is here");
+    SAME(LISentence(@""), @"");
+}
+
+// The town table, and what a search of it offers. Zone names come from this
+// system's own data, in English here.
+static void TestPlaces(void) {
+    NSString *table = @"# town\tstate\tcountry\tcode\tzone\n"
+        @"Chicago\tIllinois\tUnited States\tUS\tAmerica/Chicago\n"
+        @"Destin\tFlorida\tUnited States\tUS\tAmerica/Chicago\n"
+        @"Knox\t\tUnited States\tUS\tAmerica/Indiana/Knox\n"
+        @"Miami\tFlorida\tUnited States\tUS\tAmerica/New_York\n"
+        @"Munich\tBavaria\tGermany\tDE\tEurope/Berlin\n"
+        @"Busingen\t\tGermany\tDE\tEurope/Busingen\n"
+        @"New York\tNew York\tUnited States\tUS\tAmerica/New_York\n"
+        @"Paris\t\tFrance\tFR\tEurope/Paris\n"
+        @"Paris\tTexas\tUnited States\tUS\tAmerica/Chicago\n"
+        @"Pensacola\tFlorida\tUnited States\tUS\tAmerica/Chicago\n"
+        @"São Paulo\tSão Paulo\tBrazil\tBR\tAmerica/Sao_Paulo\n"
+        @"Zürich\t\tSwitzerland\tCH\tEurope/Zurich\n"
+        @"Nowhere\t\tNoland\tXX\tMars/Olympus_Mons\n"
+        @"Escape\t\tNoland\tXX\t../../etc/passwd\n"
+        @"too\tfew\tfields\n";
+    LMPlaces *places = [[[LMPlaces alloc] initWithTable:table locale:@"en_US"] autorelease];
+    // A line that does not parse, or names no zone of this system, is left out.
+    CHECK([places count] == 12);
+    CHECK([places knowsCountry:@"US"] && ![places knowsCountry:@"XX"] && ![places knowsCountry:nil]);
+    SAME([places countryOfZone:@"America/Chicago"], @"US");
+    CHECK([places countryOfZone:@"Asia/Tokyo"] == nil);
+
+    SAME(LMZoneName(@"America/Chicago", @"en_US"), @"Central Time");
+    SAME(LMZoneName(@"America/Chicago", @"C"), @"Central Time");
+    SAME(LMZoneName(@"America/Chicago", nil), @"Central Time");
+    SAME(LMZoneName(@"Europe/Berlin", @"en_US"), @"Central European Time");
+    CHECK(LMZoneName(@"Mars/Olympus_Mons", @"en_US") == nil);
+    CHECK(LMZoneName(@"../../etc/passwd", @"en_US") == nil);
+    CHECK(LMZoneName(@"/etc/passwd", @"en_US") == nil);
+    CHECK(LMZoneName(@"", @"en_US") == nil && LMZoneName(nil, @"en_US") == nil);
+    SAME(LMZoneTown(@"America/New_York"), @"New York");
+    SAME(LMZoneTown(@"America/Indiana/Knox"), @"Knox");
+    // Noon in winter in Greenwich is six in the morning in Chicago.
+    NSDate *noon = [NSDate dateWithTimeIntervalSince1970:1767268800];   // 2026-01-01 12:00 UTC
+    SAME(Plain([LMZoneClock(@"America/Chicago", noon, @"en_US") stringByReplacingOccurrencesOfString:@"\u202f" withString:@" "]),
+         @"6:00 AM");
+    CHECK(LMZoneClock(@"Mars/Olympus_Mons", noon, @"en_US") == nil);
+    SAME(LMPlaceFold(@"Zürich São"), @"zurich sao");
+    SAME(LMPlaceZone(@"America/Chicago\tPensacola\tFlorida, United States"), @"America/Chicago");
+    SAME(LMPlaceZone(@"America/Chicago"), @"America/Chicago");
+
+    // A country's zones, from east to west, each name once. Knox keeps
+    // Central Time too, so it adds nothing to choose.
+    NSArray *zones = [places zonesInCountry:@"US"];
+    SAME(zones, ([NSArray arrayWithObjects:@"America/New_York", @"America/Chicago", nil]));
+    SAME([places zonesInCountry:@"DE"], [NSArray arrayWithObject:@"Europe/Berlin"]);
+    CHECK([[places zonesInCountry:@"XX"] count] == 0 && [[places zonesInCountry:nil] count] == 0);
+
+    // Nothing typed: the country's zones, under their own names.
+    NSArray *found = [places choicesFor:@"" near:@"US" limit:40];
+    CHECK([found count] == 2);
+    LMPlaceChoice *first = [found count] ? [found objectAtIndex:0] : nil;
+    CHECK(first->wholeZone);
+    SAME(first->key, @"America/New_York"); SAME(first->zoneName, @"Eastern Time");
+    SAME(first->town, @"New York"); SAME(first->country, @"United States"); SAME(first->code, @"US");
+    CHECK(first->region == nil);
+    CHECK([[places choicesFor:@"   " near:@"US" limit:40] count] == 2);
+    CHECK([[places choicesFor:@"" near:nil limit:40] count] == 0);
+    CHECK([[places choicesFor:nil near:@"ZZ" limit:40] count] == 0);
+
+    // A town gives its state, its country and the zone it keeps.
+    found = [places choicesFor:@"pensa" near:@"US" limit:40];
+    CHECK([found count] == 1);
+    LMPlaceChoice *town = [found count] ? [found objectAtIndex:0] : nil;
+    CHECK(!town->wholeZone);
+    SAME(town->town, @"Pensacola"); SAME(town->region, @"Florida"); SAME(town->country, @"United States");
+    SAME(town->code, @"US");
+    SAME(town->zone, @"America/Chicago"); SAME(town->zoneName, @"Central Time");
+    SAME(LMPlaceZone(town->key), @"America/Chicago");
+    // Florida keeps two times. The town decides, not the state.
+    found = [places choicesFor:@"miami" near:@"US" limit:40];
+    SAME(((LMPlaceChoice *)[found objectAtIndex:0])->zoneName, @"Eastern Time");
+    // Accents and case are not needed, in either direction.
+    CHECK([[places choicesFor:@"zurich" near:nil limit:40] count] == 1);
+    CHECK([[places choicesFor:@"SAO PAULO" near:nil limit:40] count] == 1);
+    CHECK([[places choicesFor:@"São" near:nil limit:40] count] == 1);
+    // Every word must match, in the town, its state or its country.
+    found = [places choicesFor:@"paris tex" near:nil limit:40];
+    CHECK([found count] == 1);
+    SAME(((LMPlaceChoice *)[found objectAtIndex:0])->region, @"Texas");
+    // The same name in two countries: the one in question comes first.
+    found = [places choicesFor:@"paris" near:@"FR" limit:40];
+    SAME(((LMPlaceChoice *)[found objectAtIndex:0])->country, @"France");
+    CHECK(((LMPlaceChoice *)[found objectAtIndex:0])->region == nil);
+    found = [places choicesFor:@"paris" near:@"US" limit:40];
+    SAME(((LMPlaceChoice *)[found objectAtIndex:0])->region, @"Texas");
+    CHECK([found count] == 2);
+    // A country or a state lists its towns: the way in when a town is missing.
+    found = [places choicesFor:@"florida" near:@"US" limit:40];
+    CHECK([found count] == 3);
+    found = [places choicesFor:@"germany" near:@"US" limit:40];
+    CHECK([found count] == 2);
+    // A zone can be asked for by its name or its town, ahead of the towns.
+    found = [places choicesFor:@"central" near:@"US" limit:40];
+    CHECK([found count] == 1 && ((LMPlaceChoice *)[found objectAtIndex:0])->wholeZone);
+    found = [places choicesFor:@"new york" near:@"US" limit:40];
+    CHECK([found count] == 2 && ((LMPlaceChoice *)[found objectAtIndex:0])->wholeZone);
+    SAME(((LMPlaceChoice *)[found objectAtIndex:1])->town, @"New York");
+    // Never more than was asked for, and nothing for no match.
+    CHECK([[places choicesFor:@"united states" near:@"US" limit:3] count] == 3);
+    CHECK([[places choicesFor:@"atlantis" near:@"US" limit:40] count] == 0);
+    LMPlaceChoice *whole = [places choiceForZone:@"Europe/Zurich"];
+    SAME(whole->country, @"Switzerland"); SAME(whole->town, @"Zurich");
+    CHECK([places choiceForZone:@"Mars/Olympus_Mons"] == nil);
+
+    // The table the desktop ships: every town has a zone this system can
+    // name, and the town this was built for is found with the right time.
+    NSString *shipped = [NSString stringWithContentsOfFile:@"desktop/places.tsv" encoding:NSUTF8StringEncoding error:NULL];
+    LMPlaces *all = [[[LMPlaces alloc] initWithTable:shipped locale:@"en_US"] autorelease];
+    NSUInteger lines = 0;
+    for (NSString *line in [shipped componentsSeparatedByString:@"\n"]) if ([line length] && ![line hasPrefix:@"#"]) lines++;
+    CHECK(lines > 4000 && [all count] == lines);
+    found = [all choicesFor:@"pensacola" near:@"US" limit:40];
+    CHECK([found count] == 1);
+    SAME(((LMPlaceChoice *)[found lastObject])->zoneName, @"Central Time");
+    SAME(((LMPlaceChoice *)[found lastObject])->region, @"Florida");
+    // The zones most of the country keeps, as a map shows them, and no long tail.
+    found = [all choicesFor:@"" near:@"US" limit:40];
+    NSMutableArray *offered = [NSMutableArray array];
+    for (LMPlaceChoice *choice in found) [offered addObject:choice->town];
+    SAME(offered, ([NSArray arrayWithObjects:@"New York", @"Chicago", @"Denver", @"Phoenix", @"Los Angeles",
+        @"Anchorage", @"Honolulu", nil]));
+    CHECK([[all choicesFor:@"a" near:@"US" limit:40] count] == 40);
+    SAME([all countryOfZone:@"Europe/London"], @"GB");
 }
 
 static LIAnswers *Answers(void) {
@@ -504,7 +652,7 @@ static void TestSharing(void) {
         Part(@"/dev/sda2", @"ext4", GB, GB / 3, nil), inside, nil]);
     SAME(Plain(drive->contents), @"Has Linux and about 310 GB of files.");
     SAME([drive eraseStatement],
-        @"Everything on this drive will be permanently erased: Linux, apps, photos and documents.");
+        @"Everything on this drive will be permanently erased, including Linux and all apps, photos and documents.");
     stop = Refused(drive, @"stop.layout");
     CHECK([stop->message rangeOfString:@"while keeping Linux"].location != NSNotFound);
     stop = Refused(Laid(@"gpt", nil, [NSArray arrayWithObjects:
@@ -675,6 +823,8 @@ int main(int argc, char **argv) {
     TestStops();
     TestAccount();
     TestChoices();
+    TestMedium();
+    TestPlaces();
     TestRequest();
     TestSharing();
     TestDetails();

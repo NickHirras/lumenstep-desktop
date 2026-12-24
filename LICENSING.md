@@ -16,6 +16,8 @@ The shell package includes a privately built Vulkan-enabled `whisper-cli` binary
 
 The [screenshot shutter](desktop/shutter.wav) is adapted from horsthorstensen’s recording in the freedesktop sound theme under CC BY-SA 3.0. See the [attribution and edits](desktop/shutter.copyright). The [speaker channel voiceover prompts](desktop/speaker-voices.oga) are synthesized with the open-weights Kokoro-82M v1.0 model under Apache-2.0. See the [attribution notice](desktop/speaker-voices.copyright).
 
+The [table of towns and their time zones](desktop/places.tsv) is written by [places.py](desktop/places.py) from the `Locations.xml` of Debian's [libgweather](https://sources.debian.org/src/libgweather4/) (GPL-2.0-or-later, the GNOME Project) and from tzdata's zone table, which is in the public domain. The table is GPL-2.0-or-later and says so in its first lines. [LumenPlaces](kit/LumenPlaces.h) reads it as data and stays LGPL-2.1-or-later.
+
 ## What we build
 
 The repository contains a shell, theme, first-party AppKit applications, build scripts, patches and sample data. We use Debian's packaged GNUstep core libraries (`gnustep-base`, `gnustep-gui`), build our own native applications (`LumenFiles`, `LumenCalendar`, `LumenContacts`, `LumenMail`, `LumenEditor`, `LumenTerminal`, `LumenStore`, and utilities) directly from Objective-C sources, build private copies of ProjectCenter 0.7.0 and Interface Builder (Gorm 1.5.0), and compile an owned GNUstep Wayland backend (`wayland/src/`) and pasteboard server for the native session.

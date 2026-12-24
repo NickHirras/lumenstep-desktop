@@ -26,15 +26,17 @@ class Installer:
         self.set(drives=drives, network=network, install=install, **settings)
         with open(f'{self.state}/details.log', 'w') as log:
             log.write('Sample engine log\nuser password hash [hidden]\n')
-        restart = f'{self.state}/restart'
-        with open(restart, 'w') as script:
-            script.write(f'#!/bin/sh\necho "$@" >{self.state}/restarted\n')
-        os.chmod(restart, 0o755)
+        power = f'{self.state}/power'
+        with open(power, 'w') as script:
+            script.write(f'#!/bin/sh\necho "$@" >{self.state}/powered\n')
+        os.chmod(power, 0o755)
         env = dict(os.environ, LUMEN_INSTALLER_ENGINE=f'{FAKES}/fake-engine',
                    LUMEN_INSTALLER_NETWORK=f'{FAKES}/fake-network', LI_FAKE_STATE=self.state,
                    LUMEN_INSTALLER_UPDATE=f'{FAKES}/fake-update',
-                   LUMEN_INSTALLER_RESTART=restart, LUMEN_INSTALLER_DETAILS=f'{self.state}/details.log',
-                   LUMEN_INSTALLER_SAVE_TO=self.saved)
+                   LUMEN_INSTALLER_SHUTDOWN=power, LUMEN_INSTALLER_DETAILS=f'{self.state}/details.log',
+                   LUMEN_INSTALLER_SAVE_TO=self.saved,
+                   # Whether the network has set the clock, and what LumenStep started from.
+                   LUMEN_INSTALLER_SYNCED=f'{self.state}/synced', LUMEN_INSTALLER_MOUNTS=f'{self.state}/mounts')
         try:
             os.unlink(f'{RUNTIME}/lumenstep-installer.page')
         except OSError:
@@ -230,14 +232,15 @@ def whole_drive():
     app.key('ctrl+a')
     app.type(PASSWORD)
     app.shot('13-password')
+    # Offline, the keyboard is the only hint. Germany keeps one time, so that
+    # is the answer until another is chosen.
     app.go('place')
-    app.shot('14-place-empty')
-    app.key('Return')
-    assert app.page() == 'place'
-    app.shot('15-place-missing')
+    app.shot('14-place-suggested')
+    # A town anywhere is a search away. Return takes the offer, not the page.
     app.type('chic')
     app.shot('16-place-search')
     app.key('Return')
+    assert app.page() == 'place'
     app.shot('17-place')
     app.go('drive')
     app.shot('18-drive')
@@ -288,9 +291,10 @@ def whole_drive():
     assert request['keyboard'] == {'layout': 'de', 'variant': ''}, request['keyboard']
     app.key('Return')
     time.sleep(.8)
-    assert os.path.exists(f'{app.state}/restarted'), 'Restart Now did not restart'
-    # Quietly: a broadcast would flash on the screen as the desktop closes.
-    assert open(f'{app.state}/restarted').read().split() == ['reboot', '--no-wall']
+    assert os.path.exists(f'{app.state}/powered'), 'Shut Down did not shut down'
+    # Off, so the USB drive can come out. Quietly: a broadcast would flash on
+    # the screen as the desktop closes.
+    assert open(f'{app.state}/powered').read().split() == ['poweroff', '--no-wall']
     app.close()
 
 
@@ -471,7 +475,13 @@ def variants():
     app.type(PASSWORD)
     app.key('Tab')
     app.type(PASSWORD)
+    # The keyboard's country keeps several times, so its zones are offered
+    # and none is chosen. Continuing without one says what is missing.
     app.go('place')
+    app.shot('84a-compact-place-zones')
+    app.key('Return')
+    assert app.page() == 'place'
+    app.shot('84b-compact-place-missing')
     app.type('chic')
     app.key('Return')
     app.shot('84-compact-place')
@@ -684,6 +694,163 @@ def beside():
     app.go('share')
     app.key('Down')
     app.shot('150-reduced-share', settle=.1)
+    app.close()
+    del os.environ['LUMEN_REDUCED_MOTION']
+
+
+DISC = '/dev/sr0 /run/live/medium iso9660 ro,noatime 0 0'
+
+
+def time_zone():
+    """Online, the time zone is an estimate to confirm. A town settles it otherwise."""
+    appearance('light')
+    app = Installer(network='online', zone='America/Chicago', synced='yes', mounts=DISC)
+    app.go('keyboard')
+    app.go('name')
+    app.type('Maya Lin')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    # The clock is the question: anyone can check a time against their phone.
+    app.go('place.guess')
+    app.shot('200-zone-guess')
+    app.go('drive')
+    app.go('place.guess', 'Escape')
+    # The estimate is wrong, say on a work network elsewhere: name a town.
+    app.go('place', 'shift+Tab', 'space')
+    app.shot('201-zone-search')
+    app.type('pensa')
+    app.shot('202-zone-search-typed')
+    app.key('Return')
+    assert app.page() == 'place'
+    app.shot('203-zone-town')
+    # Clearing the search keeps the town in sight above the country's zones.
+    app.key('ctrl+a', 'BackSpace')
+    app.shot('204-zone-town-kept')
+    app.type('atlantis')
+    app.shot('205-zone-no-match')
+    app.key('ctrl+a')
+    app.type('miami')
+    app.key('Return')
+    app.go('drive')
+    # Back from the search is back to the estimate, which is the answer again.
+    app.go('place', 'Escape')
+    app.go('place.guess', 'Escape')
+    app.go('drive')
+    app.replace()
+    app.reach_erase()
+    app.set(pace=0.3)
+    app.go('installing', 'space')
+    time.sleep(1.2)
+    # Started from a disc, so the words name a disc.
+    app.shot('206-installing-disc')
+    app.wait('done', 30)
+    app.shot('207-done-disc')
+    assert app.request()['timezone'] == 'America/Chicago', app.request()['timezone']
+    app.close()
+
+    # A town chosen by hand is what is installed.
+    app = Installer(network='online', zone='America/Chicago', synced='yes')
+    app.go('keyboard')
+    app.go('name')
+    app.type('Maya Lin')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    app.go('place.guess')
+    app.go('place', 'shift+Tab', 'space')
+    app.type('miami')
+    app.key('Return')
+    app.go('drive')
+    # The choice stands on the way back, and going on again.
+    app.go('place', 'Escape')
+    app.shot('208-zone-town-returned')
+    app.go('drive')
+    app.replace()
+    app.reach_erase()
+    app.set(pace=0.2)
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    assert app.request()['timezone'] == 'America/New_York', app.request()['timezone']
+    app.close()
+
+    # Before the network has set the clock, a time would prove nothing. The
+    # zone is named and no time is shown.
+    app = Installer(network='online', zone='Europe/Berlin')
+    app.go('keyboard')
+    app.go('name')
+    app.type('Maya Lin')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    app.go('place.guess')
+    app.shot('209-zone-guess-no-clock')
+    app.close()
+
+    # An answer that names no zone of this system is no estimate.
+    app = Installer(network='online', zone='Mars/Olympus_Mons', synced='yes')
+    app.go('keyboard')
+    app.go('name')
+    app.type('Maya Lin')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    app.go('place')
+    app.close()
+
+    # A cable plugged in on the Wi-Fi page is an answer too.
+    app = Installer(network='wifi', zone='America/Chicago', synced='yes')
+    app.go('keyboard')
+    app.go('internet')
+    time.sleep(1.2)
+    app.shot('210-internet-before-cable')
+    app.set(network='cable')
+    time.sleep(6)
+    app.shot('211-internet-cable')
+    app.go('name')
+    app.type('Maya Lin')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    app.go('place.guess')
+    app.close()
+
+    for mode, size, prefix in (('dark', (960, 640), '212-dark'), ('light', (360, 640), '214-compact')):
+        appearance(mode)
+        app = Installer(network='online', zone='America/Chicago', synced='yes', size=size)
+        app.go('keyboard')
+        app.go('name')
+        app.type('Maya Lin')
+        app.go('password')
+        app.type(PASSWORD)
+        app.key('Tab')
+        app.type(PASSWORD)
+        app.go('place.guess')
+        app.shot(f'{prefix}-zone-guess')
+        app.go('place', 'shift+Tab', 'space')
+        app.type('pensa')
+        app.key('Return')
+        app.shot(f'{prefix}-zone-town')
+        app.go('drive')
+        app.close()
+    appearance('light')
+
+    os.environ['LUMEN_REDUCED_MOTION'] = '1'
+    app = Installer(network='online', zone='America/Chicago', synced='yes')
+    app.go('keyboard')
+    app.go('name')
+    app.type('Maya Lin')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    app.go('place.guess')
+    app.shot('216-reduced-zone-guess', settle=0)
     app.close()
     del os.environ['LUMEN_REDUCED_MOTION']
 
@@ -912,7 +1079,7 @@ def update():
 
 def main():
     scenarios = dict(whole_drive=whole_drive, wifi=wifi, stops=stops, variants=variants, beside=beside,
-                     language=language, update=update)
+                     time_zone=time_zone, language=language, update=update)
     for name, scenario in scenarios.items():
         if ONLY and name not in ONLY:
             continue

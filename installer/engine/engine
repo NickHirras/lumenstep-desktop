@@ -232,6 +232,24 @@ def volumes():
     return dict((line.split() + [''])[:2] for line in listing.stdout.splitlines() if line.strip())
 
 
+def windows_stays(request):
+    """Whether Windows will still be on this computer afterwards: beside
+    LumenStep on the drive they share, or on a drive that is left alone. None
+    of this changes anything. A volume that cannot be read is not Windows."""
+    listing = look(['lsblk', '-rno', 'PATH,PKNAME,FSTYPE'])
+    if listing is None or listing.returncode:
+        return False
+    drive = request.get('drive')
+    erased = drive.get('path') if request.get('mode') == 'erase' and isinstance(drive, dict) else None
+    for line in listing.stdout.splitlines():
+        fields = line.split(' ')
+        if len(fields) != 3 or fields[2] != 'ntfs' or '/dev/' + fields[1] == erased:
+            continue
+        if 'windows' in (windows_names(fields[0]) or ()):
+            return True
+    return False
+
+
 def refuse_unsafe(request):
     """The last look before another system's volume is resized. The app only
     asks after a check that found it safe, but that system may have run since."""
@@ -309,8 +327,13 @@ def main():
     if action == 'install' and mode == 'beside':
         refuse_unsafe(request)
     if action == 'install':
+        # Windows keeps the computer's own clock in local time and LumenStep
+        # alone would keep it in UTC. Where Windows stays, LumenStep keeps it
+        # the way Windows does, as Debian's installer does, so that neither
+        # shows the other's time hours out.
+        clock = 'local' if windows_stays(request) else 'utc'
         # What the finishing script needs to know. Nothing secret.
-        for name, value in (('mode', mode), ('timezone', str(request.get('timezone', '')))):
+        for name, value in (('mode', mode), ('timezone', str(request.get('timezone', ''))), ('clock', clock)):
             with open(f'{STATE}/{name}', 'w') as file:
                 file.write(value + '\n')
 

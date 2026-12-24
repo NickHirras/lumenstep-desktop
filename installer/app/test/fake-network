@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A stand-in for the installer's network helper in app tests.
 
-$LI_FAKE_STATE/network holds: online | wifi | none. Joining "Harbor House"
-with the password "correct horse" works, and so does the open network.
+$LI_FAKE_STATE/network holds: online | cable | wifi | none. "cable" is Wi-Fi in
+reach and a network cable plugged in. Joining "Harbor House" with the password
+"correct horse" works, and so does the open network. $LI_FAKE_STATE/zone
+holds the time zone the connection points to, when there is one to estimate.
 """
 import json
 import os
@@ -44,10 +46,18 @@ def say(**report):
 action = sys.argv[1]
 state = setting('none')
 if action == 'status':
-    say(event='status', online=state == 'online', wifi=state == 'wifi', connection='', kind='')
+    say(event='status', online=state in ('online', 'cable'), wifi=state in ('wifi', 'cable'), connection='',
+        kind='ethernet' if state == 'cable' else '')
 elif action == 'scan':
     time.sleep(delay(0.5))
-    say(event='networks', networks=NETWORKS if state == 'wifi' else [])
+    say(event='networks', networks=NETWORKS if state in ('wifi', 'cable') else [])
+elif action == 'zone':
+    try:
+        with open(f'{STATE}/zone') as file:
+            say(event='zone', zone=file.read().strip())
+    except OSError:
+        say(event='failed', code='unavailable')
+        sys.exit(1)
 elif action == 'join':
     request = json.load(sys.stdin)
     with open(f'{STATE}/join.json', 'w') as file:

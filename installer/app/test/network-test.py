@@ -12,6 +12,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 HELPER, DESKTOP = sys.argv[1:3]
@@ -103,9 +106,9 @@ class Stand:
         path = self.folder / 'calls'
         return path.read_text() if path.exists() else ''
 
-    def run(self, action, request=None):
+    def run(self, action, request=None, **more):
         env = dict(os.environ, PATH=f'{self.folder}:{os.environ["PATH"]}', FAKE_NM=str(self.folder),
-                   LUMEN_INSTALLER_DESKTOP=DESKTOP)
+                   LUMEN_INSTALLER_DESKTOP=DESKTOP, **more)
         result = subprocess.run([HELPER, action], input=None if request is None else json.dumps(request),
                                 text=True, capture_output=True, timeout=60, env=env)
         reports = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
@@ -171,6 +174,76 @@ for request in (dict(), dict(ssid=''), dict(ssid='-w'), dict(ssid=7), dict(ssid=
     check(result.returncode == 1 and reports == [dict(event='failed', code='bad-request')],
           f'a bad request {request} was not refused: {reports}')
     check('connect' not in stand.calls(), f'a bad request {request} reached NetworkManager')
+
+
+
+# The time zone estimate, against a stand-in for the service on this computer.
+class Service(BaseHTTPRequestHandler):
+    answer = (200, b'{"time_zone":"America/Chicago"}', 0)
+    seen = []
+
+    def do_GET(self):
+        status, body, wait = Service.answer
+        Service.seen.append((self.path, dict(self.headers)))
+        time.sleep(wait)
+        self.send_response(status)
+        if status in (301, 302):
+            self.send_header('Location', f'http://127.0.0.1:{self.server.server_port}/elsewhere')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+    def log_message(self, *_):
+        pass
+
+
+server = HTTPServer(('127.0.0.1', 0), Service)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+service = f'http://127.0.0.1:{server.server_port}/v1/zone'
+stand = scenario()
+
+
+def estimate(status=200, body=b'', wait=0, address=service):
+    Service.answer = (status, body, wait)
+    del Service.seen[:]
+    started = time.monotonic()
+    result, reports = stand.run('zone', LUMEN_INSTALLER_ZONE_SERVICE=address)
+    return result, reports, time.monotonic() - started
+
+
+result, reports, _ = estimate(body=b'{"time_zone":"America/Chicago"}')
+check(result.returncode == 0 and reports == [dict(event='zone', zone='America/Chicago')],
+      f'a zone the service names: {reports} {result.stderr}')
+path, headers = Service.seen[0] if Service.seen else ('', {})
+sent = {name.lower(): value for name, value in headers.items()}
+check(path == '/v1/zone' and set(sent) <= {'host', 'user-agent', 'accept', 'accept-encoding', 'connection'},
+      f'the request must say nothing about this computer: {path} {sent}')
+check(sent.get('user-agent') == 'LumenStep installer', f'the request names only the installer: {sent}')
+for body in (b'{"time_zone":"Mars/Olympus_Mons"}', b'{"time_zone":"../../etc/passwd"}', b'{"time_zone":"/etc/passwd"}',
+             b'{"time_zone":""}', b'{"time_zone":7}', b'{"city":"Pensacola"}'):
+    result, reports, _ = estimate(body=body)
+    check(result.returncode == 1 and reports == [dict(event='failed', code='unknown')],
+          f'{body} is not a zone of this system: {reports}')
+for body in (b'not an answer', b'[1, 2]', b'\xff\xfe'):
+    result, reports, _ = estimate(body=body)
+    check(result.returncode == 1 and reports == [dict(event='failed', code='unavailable')],
+          f'{body} is no answer: {reports}')
+result, reports, _ = estimate(status=500, body=b'{"time_zone":"America/Chicago"}')
+check(reports == [dict(event='failed', code='unavailable')], f'a service in trouble: {reports}')
+result, reports, _ = estimate(status=302, body=b'')
+check(reports == [dict(event='failed', code='unavailable')] and len(Service.seen) == 1,
+      f'the request must not follow the service elsewhere: {reports} {Service.seen}')
+result, reports, took = estimate(body=b'{"time_zone":"America/Chicago"}', wait=7)
+check(reports == [dict(event='failed', code='unavailable')] and took < 6,
+      f'a slow service must not hold the installer up: {reports} after {took:.1f} s')
+for address in ('http://example.org/zone', 'ftp://127.0.0.1/zone', 'file:///etc/hostname'):
+    result, reports, took = estimate(address=address)
+    check(reports == [dict(event='failed', code='unavailable')] and took < 2,
+          f'{address} must not be asked: {reports}')
+server.shutdown()
 
 if failures:
     sys.exit(f'{len(failures)} installer network checks failed')

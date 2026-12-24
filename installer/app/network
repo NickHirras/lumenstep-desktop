@@ -6,15 +6,26 @@
   network scan     Nearby Wi-Fi networks, the connected one and the strongest first.
   network join     Join one. The request arrives on stdin as JSON, so a
                    password never appears in a command line, a log or an error.
+  network zone     The time zone this connection appears to be in, as an
+                   estimate for the person to confirm.
 
 A joined network is saved for every account, which lets the installer carry it
 to the new system. NetworkManager does the work through the shell's own Wi-Fi
 code. Nothing here reads or changes a drive.
+
+The zone comes from one request to the service Calamares itself asks, KDE's
+geoip.kde.org. The request carries nothing about this computer or the person:
+the service answers from the address the request arrives from, with the name
+of a time zone and nothing else. Nothing is kept here but that name, and only
+if it is one of this system's own zones. No answer in a few seconds means no
+estimate, and the installer asks for a town instead.
 """
 import json
 import os
+import re
 import subprocess
 import sys
+import urllib.request
 
 sys.path.insert(0, os.environ.get('LUMEN_INSTALLER_DESKTOP', '/usr/lib/lumenstep/desktop'))
 import gi  # noqa: E402
@@ -104,7 +115,38 @@ def join():
     say(event='joined')
 
 
-ACTIONS = dict(status=status, scan=scan, join=join)
+ZONE_SERVICE = 'https://geoip.kde.org/v1/calamares'
+ZONE_SECONDS = 4
+ZONE_NAME = re.compile(r'[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}')
+
+
+def zone():
+    # Tests name a stand-in on this computer. Anything else must be HTTPS.
+    service = os.environ.get('LUMEN_INSTALLER_ZONE_SERVICE', ZONE_SERVICE)
+    if not service.startswith(('https://', 'http://127.0.0.1:')):
+        fail('unavailable')
+    try:
+        request = urllib.request.Request(service, headers={'User-Agent': 'LumenStep installer',
+                                                           'Accept': 'application/json'})
+        # No proxy from the environment, no redirect to somewhere else.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+        with opener.open(request, timeout=ZONE_SECONDS) as answer:
+            name = json.loads(answer.read(4096).decode('utf-8')).get('time_zone')
+    except (OSError, ValueError, AttributeError):
+        fail('unavailable')
+    # The name becomes a path under the zone folder, so it must be one of ours.
+    if not isinstance(name, str) or not ZONE_NAME.fullmatch(name) \
+            or not os.path.isfile(os.path.join('/usr/share/zoneinfo', name)):
+        fail('unknown')
+    say(event='zone', zone=name)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+ACTIONS = dict(status=status, scan=scan, join=join, zone=zone)
 if len(sys.argv) != 2 or sys.argv[1] not in ACTIONS:
-    sys.exit('usage: network status|scan|join')
+    sys.exit('usage: network status|scan|join|zone')
 ACTIONS[sys.argv[1]]()

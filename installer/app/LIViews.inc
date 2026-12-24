@@ -88,6 +88,36 @@
 }
 @end
 
+// The time the new system's clock would show, large enough to check against a
+// phone or a wall clock at a glance, with the name of its time zone. Where the
+// computer's own clock cannot be trusted yet, the zone stands alone.
+@interface LIClock : LMSetupPane {
+    NSTextField *time, *zone;
+}
+- (void)setTime:(NSString *)clock zone:(NSString *)name;
+@end
+@implementation LIClock
+- (id)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    time = [self label:@"" font:LMFont(LMTypeDisplaySize, YES) role:LMSetupRoleInk];
+    zone = [self label:@"" font:LMFont(LMTypeHeadingSize, YES) role:LMSetupRoleInk];
+    return self;
+}
+- (void)setTime:(NSString *)clock zone:(NSString *)name {
+    if ([[time stringValue] isEqual:clock ?: @""] && [[zone stringValue] isEqual:name ?: @""]) return;
+    [time setStringValue:clock ?: @""];
+    [time setHidden:![clock length]];
+    [zone setStringValue:name ?: @""];
+    [zone setFont:LMFont([clock length] ? LMTypeHeadingSize : LMTypeTitleSize, YES)];
+    [self arrange];
+}
+- (void)arrange {
+    CGFloat width = NSWidth([self bounds]), y = 0;
+    if (![time isHidden]) y = [self place:time x:0 y:y width:width minimum:LMTypeDisplayHeight] + LMSpace1;
+    [self place:zone x:0 y:y width:width minimum:[time isHidden] ? LMTypeTitleHeight : LMTypeHeadingHeight];
+}
+@end
+
 // The chosen drive, as a row in the list and as the subject of the
 // confirmation. One view draws both, so it can travel from one to the other.
 @interface LIDriveCard : NSView <LMSetupCarried> {
@@ -260,7 +290,7 @@ static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch
     share = [value retain];
     theirs = [self label:share->system font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
     ours = [self label:LIText(@"app.product") font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
-    usage = [self label:LIFormat(@"share.inUse", share->system, LISize(share->used))
+    usage = [self label:LISentence(LIFormat(@"share.inUse", share->system, LISize(share->used)))
                    font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     double part = share->size ? (double)share->keep / (double)share->size : 1;
     divide = (LMSpring){.value = part, .destination = part};

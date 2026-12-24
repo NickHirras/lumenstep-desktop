@@ -204,6 +204,49 @@ class CloserLook(unittest.TestCase):
         self.assertEqual(self.refusal(None, {path: 'ext4'}), 'cannot-share')
         self.assertEqual(self.refusal(self.image(4), {}), 'cannot-share')
 
+    # The computer's clock, where Windows stays
+
+    def stays(self, request, listing):
+        """windows_stays with the computer's volumes listed as given: a line
+        of path, parent drive and kind for each."""
+        real = engine.look
+
+        def look(command, *rest):
+            if command[0] != 'lsblk':
+                return real(command, *rest)
+            if listing is None:
+                return None
+            return subprocess.CompletedProcess(command, 0, ''.join(' '.join(line) + '\n' for line in listing), '')
+        with mock.patch.object(engine, 'look', look):
+            return engine.windows_stays(request)
+
+    def test_windows_beside_lumenstep_keeps_the_clock_its_way(self):
+        path = self.windows(['Windows', 'Users'])
+        listing = [('/dev/sda', '', ''), (path, 'sda', 'ntfs'), ('/dev/sda1', 'sda', 'vfat')]
+        request = {'mode': 'beside', 'drive': {'path': '/dev/sda'}, 'beside': {'volume': path}}
+        self.assertTrue(self.stays(request, listing))
+
+    def test_windows_on_the_drive_being_erased_does_not_stay(self):
+        path = self.windows(['Windows'])
+        listing = [('/dev/sda', '', ''), (path, 'sda', 'ntfs')]
+        self.assertFalse(self.stays({'mode': 'erase', 'drive': {'path': '/dev/sda'}}, listing))
+
+    def test_windows_on_another_drive_stays(self):
+        path = self.windows(['Windows'])
+        listing = [('/dev/sda', '', ''), ('/dev/sda1', 'sda', 'ext4'), ('/dev/sdb', '', ''), (path, 'sdb', 'ntfs')]
+        self.assertTrue(self.stays({'mode': 'erase', 'drive': {'path': '/dev/sda'}}, listing))
+
+    def test_a_volume_of_files_is_not_windows(self):
+        path = self.windows(['Photos'])
+        listing = [(path, 'sdb', 'ntfs'), (self.linux(), 'sdb', 'ext4')]
+        self.assertFalse(self.stays({'mode': 'erase', 'drive': {'path': '/dev/sda'}}, listing))
+
+    def test_what_cannot_be_listed_or_read_is_not_windows(self):
+        request = {'mode': 'erase', 'drive': {'path': '/dev/sda'}}
+        self.assertFalse(self.stays(request, None))
+        self.assertFalse(self.stays(request, [(self.image(4), 'sdb', 'ntfs')]))
+        self.assertFalse(self.stays({'mode': 'erase'}, []))
+
     def test_the_closer_look_goes_by_what_the_volume_is(self):
         path = self.windows(['Windows'])
         self.assertTrue(engine.closer({'kind': 'ntfs', 'path': path})['windows'])

@@ -75,17 +75,17 @@ The engine's reports are `probe`, `started`, `progress`, `failed` and `done`. A 
 | Welcome | Install, or keep exploring | Install |
 | Language | Shown when the app has more than one translation. English only today. | |
 | Keyboard | Layout, with a field to try it | The live session's layout |
-| Internet | A Wi-Fi network. Skipped when already online. With no network it says so and goes on. | |
+| Internet | A Wi-Fi network, or a network cable: the page notices one being plugged in and offers **Continue**. Skipped when already online. With no network it says so and goes on. | |
 | A newer installer | Shown only when the computer is online and LumenStep's archive holds a newer installer that fits this USB drive: update it now, or not now. | Update Installer |
 | Name | Full name. The sign-in name is proposed and can be changed. | |
 | Password | Twice | |
-| Where are you? | Sets the clock | Guessed when online |
+| Time zone | Online, one page asks whether the estimated time zone is right, and shows the time there when the clock has been set from the network. Offline, or after **Change Time Zone**, a search page lists the country's time zones and finds any town. See [Time zone](#time-zone). | The estimate. Offline, the keyboard's country when it keeps one time |
 | Drive | Which drive, described by brand, size and what is on it | The only usable drive |
 | Keep what's there? | Shown when the drive holds another system: keep it and install beside it, or replace it | Keep it |
 | Share the drive | How the space the other system isn't using is divided: evenly, more for LumenStep, or more for the other system. Skipped when there is room for only one of them. | Evenly |
 | Confirm | Names the drive and exactly what will be erased. **Erase and Install** is the page's one red button and answers a second after the page appears. When the drive is shared, the page says how much the other system shrinks and that nothing is erased, and **Make Room and Install** is accent, not red. | **Go Back**, which holds focus, Return and Escape |
 | Installing | Nothing to decide. The desktop stays usable. | |
-| Done | Restart now, or later | Restart Now |
+| Done | Shut down now, or later. The computer turns off instead of restarting, so the USB drive comes out while nothing runs from it, and the next start is the installed system. | Shut Down |
 
 Every way the flow can stop has its own page with what happened, what to do next and **Save Details…**. The saved report holds the engine's log and what the engine found, with serial numbers and password hashes removed.
 
@@ -114,6 +114,23 @@ installer/app/update apply              as root, after Update Installer: install
 A USB drive made before this existed (the 0.11.0-1 ISO) has no updater and cannot gain one. The first ISO built from a release that carries this is the first that can update.
 
 What a release must do for this to reach people is in [recovery.md](recovery.md#release-procedure).
+
+### Wording for a disc
+
+The pages say "USB drive" because that is what most people start from. Started from a disc, which is how a virtual machine app attaches the ISO, they say "disc". The app looks once, at launch, at what `live-boot` mounted at `/run/live/medium`: a device named `/dev/sr…` is a disc. A string that names the USB drive has a twin whose key ends in `.disc`, and `LIText` picks it. `copy-lint.py` fails when a string names the USB drive without a twin, or when a twin still says "USB".
+
+### Time zone
+
+The clock needs a time zone, and nothing more exact than that is kept. People do not know theirs by a name such as `America/Chicago`, so no page shows one.
+
+- **Online**, the app asks a lookup service once for the time zone the connection appears to be in (`installer/app/network zone`). The service is `geoip.kde.org/v1/calamares`, the one Calamares itself uses, and it answers with a zone name alone. The request carries no address, name or identifier of ours, no proxy is used and no redirect is followed. The answer is used only when it names a zone this system has. The page then asks **Is this the right time?** with the time in that zone in large type, or **Is this your time zone?** with the zone's name when the clock has not been set from the network (`/run/systemd/timesync/synchronized`), because a wrong clock would make a right zone look wrong. One slow or failed lookup is tried once more and then given up: the flow never waits on it.
+- **Offline, or after Change Time Zone**, a search page lists the time zones of one country, at most seven, from east to west and under their everyday names ("Central Time", with "Same time as Chicago" beside it). The country is the estimate's, or the keyboard layout's. When that country keeps one time, it is chosen already. Typing finds a time zone by name or any town, nearby ones first: "pensa" finds Pensacola, with "Florida · Central Time" beside it. The line under the list says the zone and the time there now.
+
+The towns are Debian's own list, the one GNOME uses: `desktop/places.py` writes `desktop/places.tsv` (4,570 towns, every zone reachable) from `libgweather-4-common` and tzdata, and `python3 desktop/places.py --check` says when it is out of date. `lumenstep-shell` installs it for the desktop, and `lumenstep-installer` carries its own copy, because an installer that [updated itself](#updating-the-installer) may be newer than the desktop on the USB drive. [LumenPlaces](../kit/LumenPlaces.h) reads it and names zones through ICU, in the language chosen.
+
+**Windows and the clock.** Windows keeps the computer's own clock in local time and Linux keeps it in UTC, so two systems on one computer show times hours apart after each restart unless one gives way. Like Debian's installer, LumenStep gives way: when a Windows that will still be there after the install is found on any built-in drive, the installed system is told the clock holds local time (`LOCAL` in `/etc/adjtime`). The clock itself is rewritten as local time only when the live session's time came from the network. Otherwise it is left exactly as Windows set it.
+
+Before a public release, ask KDE whether the lookup service may be used by another project, or put our own behind `LUMEN_INSTALLER_ZONE_SERVICE`. Their page states no terms.
 
 ### Safety rules and where they are enforced
 
@@ -189,7 +206,7 @@ Saved copies are turned on as the last step of the installation, with the snappe
 | Scenario | What it proves |
 | --- | --- |
 | `live` | The ISO starts a working desktop under Secure Boot, with the installer open and no swap in use. No write reaches the internal drive. |
-| `install` | With no network: every page by keyboard, zero writes before the confirmation, installation, restart without the USB drive, sign-in, and the installed system's layout, accounts, time zone, Secure Boot state and first saved copy. |
+| `install` | With no network: every page by keyboard, zero writes before the confirmation, installation, Shut Down, a start without the USB drive, sign-in, and the installed system's layout, accounts, time zone, Secure Boot state and first saved copy. |
 | `virtual` | The same installation in the machine a virtual machine app sets up by default: a 20 GiB virtio drive, the ISO as a disc and Secure Boot off. There is swap although the drive has no room to hibernate, and replacing every file of the system while keeping a copy still leaves 6 GB free. |
 | `restore` | APT removes an app, saving a copy before and after on its own, and the change is undone from the desktop with an administrator's password. Then the desktop is broken so it cannot start. A copy of the broken desktop, chosen from the startup menu, asks in plain text and is left alone. The copy from before is restored from the startup menu. After each restore the system starts and is checked again. |
 | `small` | A drive too small to install on stops the flow with a next step, a saved report and zero writes. |
@@ -213,11 +230,13 @@ Saved copies are turned on as the last step of the installation, with the snappe
 
 Only image files below `build/` are ever attached to a machine. `iso/vm.py` refuses any other path, and anything that is not a regular file, before QEMU starts.
 
-`./lumen installer-test` covers what a VM cannot do cheaply: every page in light, dark, compact and Reduce Motion, Wi-Fi with a wrong and a right password, a second language, the offer of a newer installer with every way it can end, and each stop page, against stand-in helpers, after the model, copy and engine checks. Its first part, `installer/app/unit-test`, also runs the real update helper with the real APT and dpkg in a container of its own with no network, against an archive made there: what is offered, what is refused, how long a silent archive is waited for, and the update itself. CI runs that part on every amd64 build. `restore/app/ui-test` does the same for Restore LumenStep.
+`./lumen installer-test` covers what a VM cannot do cheaply: every page in light, dark, compact and Reduce Motion, Wi-Fi with a wrong and a right password, a cable plugged in part way, the time zone pages with and without an estimate and a set clock, the wording for a disc, a second language, the offer of a newer installer with every way it can end, and each stop page, against stand-in helpers, after the model, copy and engine checks. Its first part, `installer/app/unit-test`, also runs the real update helper with the real APT and dpkg in a container of its own with no network, against an archive made there: what is offered, what is refused, how long a silent archive is waited for, and the update itself. CI runs that part on every amd64 build. `restore/app/ui-test` does the same for Restore LumenStep.
 
 ## Not done yet
 
 - **Sharing with more.** A drive is shared with one other system, Windows on NTFS or Linux on ext4. Two systems already on a drive, Linux on Btrfs or XFS, a drive with a BIOS-era layout and another Debian-family system that starts under Debian's name all stop the flow. After a shared installation fails part way, trying again makes room again instead of reusing the room already made.
+- **A welcome at first sign-in.** The next milestone. The installer asks only what it needs to install. What makes the computer someone's own belongs after the first sign-in, where every step can be skipped and done later from System Settings: a picture, online accounts, the assistant and, in time, a fingerprint. It is also the place for setting a computer up for someone else, who would then make the account themselves at first start, and for an offer to send a report of the hardware and what worked on it, shown in full before anything leaves the computer and never sent unasked.
+- **Changing the time zone later.** System Settings has no time zone page yet. It can reuse LumenPlaces and the same table, and needs a way to make that one privileged change.
 - **Encryption**, including TPM-backed unlocking.
 - **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one.
 - **Installer releases between desktop releases.** A newer installer reaches USB drives when a release puts it in the archive. There is no separate, faster channel.

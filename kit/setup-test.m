@@ -39,6 +39,14 @@ static void runHelper(Listener *listener, NSString *script, NSData *input) {
 }
 - (void)setupFlowDidSettle:(LMSetupFlow *)flow { settled++; }
 - (void)changed:(id)sender { changes++; }
+// A set too large to list: one suggestion until something is typed.
+- (NSArray *)townsFor:(NSString *)typed {
+    if (![typed length]) return [NSArray arrayWithObject:[LMOption optionWithKey:@"zone" title:@"Central Time" detail:nil]];
+    // The words arrive trimmed, as typed. Folding them is the source's to do.
+    if (![[typed lowercaseString] hasPrefix:@"pen"]) return [NSArray array];
+    return [NSArray arrayWithObjects:[LMOption optionWithKey:@"pensacola" title:@"Pensacola" detail:nil],
+        [LMOption optionWithKey:@"penticton" title:@"Penticton" detail:nil], nil];
+}
 @end
 
 static NSEvent *key(unichar c) {
@@ -128,6 +136,40 @@ int main(void) {
     [[picker searchField] setStringValue:@""];
     [(id)picker controlTextDidChange:nil];
     NSCAssert([[[picker list] options] count] == 3 && [[[picker list] selectedKey] isEqual:@"other"], @"choice restored");
+
+    // A source answers each search itself, and the choice outlives its row.
+    LMOptionPicker *towns = [[LMOptionPicker alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)
+        name:@"Towns" searchable:YES compact:YES];
+    [towns setSource:owner options:@selector(townsFor:) hint:@"Type a town."];
+    NSCAssert([[[towns list] options] count] == 1 && ![towns selectedKey], @"suggestions before anything is typed, none chosen");
+    [[towns searchField] setStringValue:@" Pen "];
+    [(id)towns controlTextDidChange:nil];
+    NSCAssert([[[towns list] options] count] == 2 && [[towns list] candidate] == 0 && ![towns selectedKey],
+        @"the source's matches, best offered");
+    NSCAssert([towns lumenSetupConsumeReturn] && [[towns selectedKey] isEqual:@"pensacola"], @"Return chose the offer");
+    [[towns searchField] setStringValue:@""];
+    [(id)towns controlTextDidChange:nil];
+    NSCAssert([[[towns list] options] count] == 1 && [[towns selectedOption]->title isEqual:@"Pensacola"],
+        @"the choice is kept when the list no longer shows it");
+    [[towns searchField] setStringValue:@"qqq"];
+    [(id)towns controlTextDidChange:nil];
+    NSCAssert(![[[towns list] options] count] && [[towns selectedKey] isEqual:@"pensacola"], @"no match keeps the choice");
+    [towns choose:[LMOption optionWithKey:@"zone" title:@"Central Time" detail:nil]];
+    NSCAssert([[towns selectedOption]->title isEqual:@"Central Time"], @"chosen from outside");
+    [towns release];
+
+    // A compact row keeps its note beside the title, or under it when both
+    // would not fit. Neither is ever cut.
+    LMOptionList *zones = [[LMOptionList alloc] initWithFrame:NSMakeRect(0, 0, 420, 100)];
+    [zones setCompact:YES];
+    LMOption *eastern = [LMOption optionWithKey:@"east" title:@"Eastern Time" detail:nil];
+    eastern->note = @"Same time as New York";
+    [zones setOptions:[NSArray arrayWithObjects:eastern, [LMOption optionWithKey:@"plain" title:@"Plain" detail:nil], nil]
+        selected:nil];
+    NSCAssert([zones heightForWidth:420] == 2 * LMSizeOptionRowCompact, @"side by side when there is room");
+    NSCAssert([zones heightForWidth:260] == LMSizeOptionRowCompact + LMSpace2 * 2 + LMTypeBodyHeight + LMTypeLabelHeight,
+        @"the note goes under the title when there is not");
+    [zones release];
 
     // Pages keep their actions in place. Return is always the safe action.
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 600)

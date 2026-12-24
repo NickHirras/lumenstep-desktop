@@ -306,6 +306,14 @@ class Machine:
             time.sleep(0.25)
         self.events.remove(name)
 
+    def wait_off(self, seconds):
+        """Wait until the machine has turned itself off."""
+        deadline = time.monotonic() + seconds
+        while self.process.poll() is None:
+            if time.monotonic() > deadline:
+                raise Failure(f"still on after {seconds} seconds")
+            time.sleep(0.25)
+
     # What a person does
 
     def key(self, *names, hold=60):

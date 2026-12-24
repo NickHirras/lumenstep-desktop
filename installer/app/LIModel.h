@@ -3,11 +3,22 @@
 // drives the engine reported, the account being created and the request sent
 // back to the engine. Everything here can be tested without a display.
 #import <Foundation/Foundation.h>
+#import "../../kit/LumenPlaces.h"
 
 // Copy comes from Localizable.strings so it can be translated in one place.
 // A missing translation falls back to English, then to the key.
 NSString *LIText(NSString *key);
 NSString *LIFormat(NSString *key, ...);
+// The same words with a capital first letter, for a sentence that opens with
+// a name the app filled in, such as "another system".
+NSString *LISentence(NSString *text);
+// LumenStep starts from a USB drive or from a disc, which a virtual machine
+// also presents. Where the words tell someone to handle it, a key may have a
+// second entry ending in ".disc", and LIText gives that one after a disc start.
+void LISetDisc(BOOL disc);
+// Whether the live system started from a disc, going by the system's list of
+// what is attached where (/proc/mounts).
+BOOL LIStartedFromDisc(NSString *mounts);
 // Where the .lproj folders are. Defaults to the app's resources.
 void LISetResources(NSString *directory);
 // The languages the app holds copy for, English first. Keys are .lproj names,
@@ -78,10 +89,8 @@ BOOL LIPasswordIsValid(NSString *password);
 // Keyboard layouts from xkeyboard-config's list. Keys are "layout" or "layout:variant".
 NSArray *LIKeyboards(NSString *list);
 void LIKeyboardParts(NSString *key, NSString **layout, NSString **variant);
-// Places from tzdata's zone and country tables. Keys are time zone names.
-NSArray *LIPlaces(NSString *zones, NSString *countries);
-// The place a keyboard implies, when its country keeps one time everywhere.
-NSString *LIPlaceForKeyboard(NSArray *places, NSString *keyboard);
+// The country a keyboard is named after, when the places know it: "US" for "us".
+NSString *LICountryForKeyboard(LMPlaces *places, NSString *keyboard);
 
 @interface LIChoice : NSObject {
 @public
@@ -91,7 +100,7 @@ NSString *LIPlaceForKeyboard(NSArray *places, NSString *keyboard);
 
 @interface LIAnswers : NSObject {
 @public
-    NSString *language, *keyboard, *place, *name, *login, *computer, *password;
+    NSString *language, *keyboard, *place, *name, *login, *computer, *password;   // place: a time zone name
     LIDrive *drive;
     LIShare *share;   // nil when LumenStep takes the whole drive.
 }
