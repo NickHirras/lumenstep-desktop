@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 
+import console_cli
 import console_refs
 import console_widgets
 from console_rich import width
@@ -48,6 +49,19 @@ def frequencies(history, words):
             if len(argv) > len(words) and argv[:len(words)] == words:
                 counts[argv[len(words)]] += 1
     return counts
+
+
+def argument_choices(words, part, history):
+    """Offer public argument vocabulary without querying personal providers."""
+    if len(words) == 1:
+        choices = console_cli.CHOICES.get(words[0], ())
+    elif (words in (['settings', 'get'], ['settings', 'set'], ['bg', 'doctor'],
+                    ['audio', 'volume'], ['audio', 'input', 'volume'], ['network', 'wifi'])
+          or len(words) == 3 and words[:2] == ['settings', 'set']):
+        choices = console_cli.candidates(words)
+    else:
+        return []
+    return matches(choices, part, frequencies(history, words))
 
 
 def history_suffix(history, line):
