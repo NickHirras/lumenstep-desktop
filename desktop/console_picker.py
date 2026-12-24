@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Local command and path pickers. Never open file contents."""
 import curses
-from console_lists import Collection, Item, action_command
 from itertools import islice
 import os
 from pathlib import Path
@@ -11,7 +10,10 @@ from console_art import glow
 from console_attachments import dropped_path
 from console_cli import candidates
 from console_composer import matches
+from console_lists import Collection, Item, action_command
+from console_quicklook import breadcrumbs, safe_path
 from console_rich import clip, resize_split, width, wrap
+from console_storage import file_parent
 
 _EXAMPLES = {
     'find': '/find Editor', 'transcript': '/transcript storage',
@@ -39,7 +41,9 @@ class Picker:
         self.cells = {}
         self.page = 1
         if files:
-            self.load(view.project_root or Path.home())
+            self.parents = []
+            root = Path(view.project_root or Path.home())
+            self.load(root if safe_path(root) else Path.home())
         else:
             self.catalog = candidates([], interactive=True)
             self.filter()
@@ -47,29 +51,34 @@ class Picker:
     def close(self):
         pass
 
-    def load(self, folder, select=None):
+    def load(self, folder, select=None, query=''):
         self.folder = folder
         self.catalog = {}
         self.note = ''
-        self.query = ''
+        self.query = query
         try:
-            with os.scandir(folder) as entries:
-                for entry in islice(entries, 4096):
-                    if entry.name.startswith('.') or not entry.name.isprintable() or entry.is_symlink():
-                        continue
-                    if entry.is_dir(follow_symlinks=False):
-                        self.catalog[entry.name] = ('', 'Folder')
-                    elif (entry.is_file(follow_symlinks=False)
-                          and (not self.attachment or dropped_path(entry.path))):
-                        self.catalog[entry.name] = ('', 'File')
-                if next(entries, None):
-                    self.note = 'Large folder · only the first 4096 entries shown'
-        except OSError:
+            if not safe_path(folder):
+                raise ValueError
+            # Pin the directory chain even if a folder became a link since selection.
+            with file_parent(folder / 'entry') as (parent, _):
+                with os.scandir(f'/proc/self/fd/{parent}') as entries:
+                    for entry in islice(entries, 4096):
+                        path = folder / entry.name
+                        if entry.is_symlink() or not safe_path(path):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            self.catalog[entry.name] = ('', 'Folder')
+                        elif (entry.is_file(follow_symlinks=False)
+                              and (not self.attachment or dropped_path(str(path)))):
+                            self.catalog[entry.name] = ('', 'File')
+                    if next(entries, None):
+                        self.note = 'Large folder · only the first 4096 entries shown'
+        except (OSError, ValueError):
             self.note = 'Cannot read folder · Left to go up'
         self.catalog = dict(sorted(self.catalog.items(), key=lambda pair: (pair[1][1] != 'Folder', pair[0].casefold())))
         self.filter()
-        if select in self.catalog:
-            self.index = list(self.catalog).index(select)
+        if select:
+            self.index = next((i for i, (word, _) in enumerate(self.items) if word == select), 0)
 
     def filter(self):
         self.items = matches(self.catalog, self.query if self.files else self.query.lstrip('/'))
@@ -86,6 +95,7 @@ class Picker:
             return 'draft', '/' + self.items[self.index][0] + ' '
         path = self.folder if here else self.folder / self.items[self.index][0]
         if not here and self.items[self.index][1] == 'Folder':
+            self.parents.append(self.query)
             self.load(path)
             return
         if self.attachment:
@@ -104,7 +114,9 @@ class Picker:
         def actions(i):
             word, kind = self.items[i]
             if self.files:
-                return [('Open folder' if kind == 'Folder' else 'Fill path', '\n')]
+                if kind == 'Folder':
+                    return [('Open folder', '\n')]
+                return [('Fill path', '\n'), ('Quick Look', ' ')]
             options = [('Open', '\n')] if self.can_open and action_command('/' + word) else []
             options.append(('Fill prompt', '\t'))
             if word in _EXAMPLES:
@@ -137,7 +149,9 @@ class Picker:
         elif not self.files and key == curses.KEY_LEFT:
             return 'back'
         elif self.files and key == curses.KEY_LEFT:
-            self.load(self.folder.parent, self.folder.name)
+            self.load(self.folder.parent, self.folder.name, self.parents.pop() if self.parents else '')
+        elif self.files and key == ' ' and self.items and self.items[self.index][1] == 'File':
+            return 'quicklook', str(self.folder / self.items[self.index][0])
         elif self.files and not self.attachment and key == '\x0f':
             return self.choose(here=True)
         elif self.items and key in ('\r', '\n', '\t', curses.KEY_ENTER, curses.KEY_RIGHT):
@@ -164,7 +178,7 @@ class Picker:
             'text' if prompt else 'muted')
         start = 4
         if self.files:
-            put(3, 2, str(self.folder), 'muted')
+            put(3, 2, breadcrumbs(self.folder, w-4), 'muted')
             start += 1
         split = w >= 72 and h >= 14
         self.edge = max(24, min(w-32, w//2 + self.adjust)) if split else w-1
@@ -188,8 +202,9 @@ class Picker:
                 put(y, self.edge, '│', 'rule')
             word, desc = self.items[self.index]
             if self.files:
-                lines = [(desc, 'accent'), (word, 'title'), ('', 'text'),
-                         ('Return opens this folder.' if desc == 'Folder' else 'Return fills the path.', 'muted')]
+                hint = ('Return opens this folder.' if desc == 'Folder' else
+                        'Space opens Quick Look. Return fills the path.')
+                lines = [(desc, 'accent'), (word, 'title'), ('', 'text'), (hint, 'muted')]
             else:
                 lines = [('/' + word + ' ' + self.catalog[word][0], 'accent'), ('', 'text'),
                          (desc, 'text'), ('', 'text')]
@@ -207,7 +222,8 @@ class Picker:
             put(h-3, 2, self.items[self.index][1], 'muted')
         detail = 'Ctrl+B/F Resize' if split else ''
         if self.files:
-            detail = '← Up   ' + ('' if self.attachment else 'Ctrl+O Use folder   ') + detail
+            preview = 'Space Quick Look   ' if self.items and self.items[self.index][1] == 'File' else ''
+            detail = preview + '← Up   ' + ('' if self.attachment else 'Ctrl+O Use folder   ') + detail
         put(h-2, 2, self.note or detail, 'warning' if self.note else 'muted')
         put(h-1, 2, '↑↓  Enter  Esc' if w < 40 else '↑↓ Move   Enter Choose   → Actions   Esc Back', 'accent')
         view.screen.move(2, 4+width(prompt))

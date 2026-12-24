@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """User-selected local context. Review text or an explicitly selected image."""
+from contextlib import contextmanager
 import hashlib
 from io import BytesIO
 import json
@@ -13,10 +14,16 @@ from urllib.parse import unquote, urlsplit
 
 from capture_cli import LIMIT
 
-_TEXT = {'.txt', '.md', '.markdown', '.rst', '.csv', '.tsv', '.json', '.log'}
+SOURCE_SUFFIXES = frozenset('''
+    .py .pyi .c .h .m .mm .cc .cpp .hpp .cs .java .go .rs .swift .kt .rb .php .lua
+    .sh .bash .zsh .js .mjs .jsx .ts .tsx .css .html .xml .sql .json .yaml .yml .toml
+    .diff .patch
+'''.split())
+_TEXT = SOURCE_SUFFIXES | {'.txt', '.md', '.markdown', '.rst', '.csv', '.tsv', '.log'}
 _IMAGES = {'.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG'}
 _TITLES = {'ocr': 'Image text (local OCR)', 'text': 'UTF-8 document'}
 _TEXT_LIMIT = 8192
+_PREVIEW_LIMIT = 128 * 1024
 _CHANGED = 'Attachment changed. Remove it and review the file again.'
 _UNAVAILABLE = 'Choose a readable regular file without links.'
 _INVALID = 'Choose a UTF-8 text document or a PNG or JPEG image.'
@@ -44,45 +51,76 @@ def dropped_path(text):
     return None
 
 
-def _read(path):
-    """Pin each component and check the file type before opening for data."""
-    from lumen_mcp import is_protected_credential_path
+_PRIVATE_NAME = re.compile(
+    r'credential|password|passwd|secret|oauth|cookie|(?:^|[._-])(?:token|auth|api[_-]?key)(?:[._-]|$)'
+    r'|^id_(?:rsa|ecdsa|ed25519|dsa)|^(?:keyrings|shadow|gshadow|lumenstep-(?:assistant|mcp)\.json)$'
+    r'|\.(?:key|pem|p12|pfx|kdbx|env|jks|gpg)$', re.I)
 
+
+def safe_path(path):
+    """Cheap name check for listings. The reader separately pins and validates the file."""
+    from terminal_mcp import redact_terminal_scrollback
+
+    path = Path(path)
+    if path.anchor != '/' or not str(path).isprintable():
+        return False
+    if len(path.parts) > 1 and path.parts[1] in ('dev', 'proc', 'sys', 'run'):
+        return False
+    if any(part.startswith('.') or _PRIVATE_NAME.search(part) for part in path.parts):
+        return False
+    return redact_terminal_scrollback(str(path)) == str(path)
+
+
+@contextmanager
+def _pinned(path):
+    """Check each component without ever opening a pipe, device or link for data."""
+    from console_storage import file_parent
+    from terminal_mcp import is_credential_path
+
+    try:
+        if not safe_path(path) or is_credential_path(path, Path.home()):
+            raise ValueError('Choose a visible file outside private or credential folders.')
+        with file_parent(path) as (folder, _):
+            fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=folder)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError(_UNAVAILABLE)
+                yield fd, info
+            finally:
+                os.close(fd)
+    except (OSError, RuntimeError):
+        raise ValueError(_UNAVAILABLE) from None
+
+
+def _identity(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def check_identity(path, identity):
+    with _pinned(path) as (_, info):
+        if _identity(info) != identity:
+            raise ValueError('File changed. Preview it again.')
+
+
+def _read(path, *, preview=False):
     ext = path.suffix.lower()
     if ext in _IMAGES:
         from capture import INSPECT_MAX_IMAGE_BYTES
         limit = INSPECT_MAX_IMAGE_BYTES
     elif ext in _TEXT:
-        limit = _TEXT_LIMIT
+        limit = _PREVIEW_LIMIT if preview else _TEXT_LIMIT
     else:
         raise ValueError(_INVALID)
-    if (not path.is_absolute() or '..' in path.parts or not str(path).isprintable()
-            or any(part.startswith('.') for part in path.parts)):
-        raise ValueError('Choose a visible document or image outside private folders.')
-    try:
-        if (is_protected_credential_path(path) or path.name.lower() in (
-                'auth.json', 'credentials.json', 'lumenstep-mcp.json', 'lumenstep-assistant.json')):
-            raise ValueError('Cannot attach a protected file in Safe Mode.')
-        fd = os.open('/', os.O_PATH | os.O_DIRECTORY)
-        try:
-            for part in path.parts[1:]:
-                child = os.open(part, os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
-                os.close(fd)
-                fd = child
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError(_UNAVAILABLE)
-            if not 0 < info.st_size <= limit:
-                raise ValueError('Choose a nonempty document up to 8 KiB or an image up to 16 MiB.')
-            with open(f'/proc/self/fd/{fd}', 'rb') as source:
-                raw = source.read(limit + 1)
-            if len(raw) != info.st_size or info.st_ctime_ns != os.fstat(fd).st_ctime_ns:
-                raise ValueError(_CHANGED)
-            return raw, (info.st_dev, info.st_ino, info.st_ctime_ns)
-        finally:
-            os.close(fd)
-    except (OSError, RuntimeError):
-        raise ValueError(_UNAVAILABLE) from None
+    with _pinned(path) as (fd, info):
+        if not 0 < info.st_size <= limit:
+            size = (_PREVIEW_LIMIT if preview else _TEXT_LIMIT) // 1024
+            raise ValueError(f'Choose a nonempty document up to {size} KiB or an image up to 16 MiB.')
+        with open(f'/proc/self/fd/{fd}', 'rb') as source:
+            raw = source.read(limit + 1)
+        if len(raw) != info.st_size or info.st_ctime_ns != os.fstat(fd).st_ctime_ns:
+            raise ValueError('File changed. Review it again.')
+        return raw, _identity(info)
 
 
 def _validate_image(image):
@@ -136,6 +174,29 @@ def _ocr(raw, ext):
     return text
 
 
+def _document(raw):
+    from terminal_mcp import redact_terminal_scrollback
+
+    try:
+        text = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+    except UnicodeDecodeError:
+        raise ValueError(_INVALID) from None
+    if not all(c.isprintable() or c in '\n\t' for c in text):
+        raise ValueError('Choose text without hidden or control characters.')
+    if redact_terminal_scrollback(text) != text:
+        raise ValueError('This file may contain credentials. Choose another file.')
+    return text.expandtabs(4)
+
+
+def preview(path):
+    """Return local display data only. Sending still requires a fresh attachment review."""
+    raw, identity = _read(path, preview=True)
+    ext = path.suffix.lower()
+    if ext in _IMAGES:
+        return _image(raw, ext), identity
+    return dict(kind='text', text=_document(raw), size=len(raw)), identity
+
+
 def _validate(text):
     if not isinstance(text, str) or not text.strip() or not all(c.isprintable() or c == '\n' for c in text):
         raise ValueError('Choose readable text without hidden or control characters.')
@@ -170,10 +231,7 @@ def review(path, *, image=False):
         text = _ocr(raw, ext)
     else:
         kind = 'text'
-        try:
-            text = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n').expandtabs(4)
-        except UnicodeDecodeError:
-            raise ValueError(_INVALID) from None
+        text = _document(raw)
     _validate(text)
     item = dict(name=path.name, path=str(path), size=len(raw), kind=kind, title=_TITLES[kind], text=text)
     item['token'] = _token(raw, identity, item)
