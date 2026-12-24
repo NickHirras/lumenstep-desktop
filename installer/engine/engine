@@ -155,12 +155,22 @@ def windows_volume(path):
     names = windows_names(path)
     if names is None:
         return {'unread': True}
+    sleeping = 'hiberfil.sys' in names and asleep(path)
     # ntfsresize refuses, without --force, a volume Windows has marked for checking.
-    check = look(['ntfsresize', '--info', '--no-progress-bar', path], 120)
+    checks = [['ntfsresize', '--info', '--no-progress-bar', path]]
+    # It does not read Windows' journal, though, and Calamares resizes with
+    # --force, which throws the journal away. A Windows that was cut off while
+    # idle leaves no mark for checking, only a journal it never closed. So ask
+    # ntfs-3g whether it would agree to write: its probe opens the volume as it
+    # would to change it, reads the journal, and writes nothing. A sleeping
+    # Windows is refused by the same probe and has its own answer already.
+    if not sleeping:
+        checks.append(['ntfs-3g.probe', '--readwrite', path])
+    answers = [look(check, 120) for check in checks]
     return {
         'windows': 'windows' in names,
-        'asleep': 'hiberfil.sys' in names and asleep(path),
-        'unclean': check is None or check.returncode != 0,
+        'asleep': sleeping,
+        'unclean': any(answer is None or answer.returncode != 0 for answer in answers),
     }
 
 

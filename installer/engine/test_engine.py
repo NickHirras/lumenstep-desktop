@@ -25,7 +25,7 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 engine = importlib.util.module_from_spec(spec)
 loader.exec_module(engine)
 
-TOOLS = ('mkntfs', 'ntfscp', 'ntfscat', 'ntfsls', 'ntfsresize', 'ntfsfix', 'mke2fs', 'dumpe2fs', 'debugfs',
+TOOLS = ('mkntfs', 'ntfscp', 'ntfscat', 'ntfsls', 'ntfsresize', 'ntfs-3g.probe', 'ntfsfix', 'mke2fs', 'dumpe2fs', 'debugfs',
          'mkswap', 'blkid')
 MISSING = [tool for tool in TOOLS if not shutil.which(tool)]
 if MISSING and os.environ.get('LUMEN_ENGINE_TOOLS') == 'required':
@@ -129,6 +129,30 @@ class CloserLook(unittest.TestCase):
         facts = self.unchanged(path, engine.windows_volume)
         self.assertTrue(facts['unclean'])
         self.assertFalse(facts['asleep'])
+
+    def test_a_journal_windows_never_closed_is_unclean(self):
+        # A Windows cut off while idle: nothing is marked for checking, so
+        # ntfsresize has no objection. Only ntfs-3g's probe reads the journal.
+        refusing = os.path.join(self.scratch.name, 'refusing')
+        os.mkdir(refusing)
+        tool = Path(refusing, 'ntfs-3g.probe')
+        tool.write_text('#!/bin/sh\necho "$@" > "$0.asked"\nexit 14\n')
+        tool.chmod(0o755)
+        path = self.windows(['Windows'])
+        tools = dict(engine.TOOLS, PATH=refusing + ':' + engine.TOOLS['PATH'])
+        with mock.patch.object(engine, 'TOOLS', tools):
+            facts = self.unchanged(path, engine.windows_volume)
+        self.assertEqual(facts, {'windows': True, 'asleep': False, 'unclean': True})
+        self.assertEqual(Path(refusing, 'ntfs-3g.probe.asked').read_text().split(), ['--readwrite', path])
+
+    def test_a_journal_that_cannot_be_asked_about_is_unclean(self):
+        without = os.path.join(self.scratch.name, 'without')
+        os.mkdir(without)
+        for tool in ('ntfsls', 'ntfscat', 'ntfsresize'):
+            os.symlink(shutil.which(tool), os.path.join(without, tool))
+        path = self.windows(['Windows'])
+        with mock.patch.object(engine, 'TOOLS', dict(engine.TOOLS, PATH=without)):
+            self.assertTrue(self.unchanged(path, engine.windows_volume)['unclean'])
 
     def test_something_that_is_not_a_windows_volume_is_unread(self):
         path = self.image(4)

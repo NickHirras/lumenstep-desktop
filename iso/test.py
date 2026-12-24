@@ -963,7 +963,9 @@ def beside_stops(run):
     windows_does(run, disk, 'powercfg /h on\npowercfg /a\nshutdown /s /hybrid /t 20', 'windows-fast-startup')
     stops_here(run, disk, media.WINDOWS_DRIVE, 'stop.asleepWindows', 'stop-fast-startup')
 
-    # Switched off in the middle of running, as when the power is cut.
+    # Switched off in the middle of running, as when the power is cut. Windows
+    # may be busy or idle at that moment. Busy, it has marked the volume for
+    # checking. Idle, the only sign is a journal it never closed.
     disk = fresh('unclean')
     machine = run.start(disks=[(disk, media.WINDOWS_DRIVE)], memory=6144, network='none')
     path = os.path.join(run.dir, 'shots', 'menu-wait.png')
