@@ -8,8 +8,13 @@ A person dragging Android over Documents in **Favorites** is choosing where Andr
 
 * Insert folders in drag order. Reposition existing shortcuts without duplicating them. A file or mixed selection is ineligible as a group. Keep files, the current view and transfer history intact.
 * Allow reorder by dragging a shortcut, using its context menu or opening it and pressing Ctrl+Shift+Up or Ctrl+Shift+Down. Escape cancels a reorder. Announce the committed result and preserve the open folder.
-* To transfer content, drop on a folder in the main view, a tab, a breadcrumb or a separate **Locations** row. Outline that destination and show **Move to Documents** or **Copy to Documents** before release. For the keyboard path use Cut or Copy, open the destination and Paste.
+* To transfer content, drop on a folder in the main view, a tab, a breadcrumb or a separate **Locations** row. Outline that destination and show **Move to Documents** or **Copy to Documents** before release. Without a drag, use Cut or Copy and then **Paste Into Folder** from the destination's context menu in the sidebar or the list, or open the destination and Paste.
+* A drag that rests on the middle of a shortcut, or anywhere on a Locations row, [opens it](README.md#drag-and-drop) after `time.springOpen`. That is navigation, never a transfer.
 * A source badge can show the item type and count. The destination owns the operation. Revalidate the destination, action and eligibility on release. Cancel if the preview no longer applies.
+
+## A sidebar entry takes folder commands
+
+A person who has copied files should not have to open a place just to paste into it. The context menu of a Favorite or Location offers **Open**, **Open in New Tab**, **Open Beside**, **Copy**, **Paste Into Folder** and **Copy Path**, the same commands a folder has in the list, followed by the entry's own shortcut, Dock and eject commands. Paste Into Folder is disabled when the clipboard holds no files or the place cannot be written. Trash offers **Empty Trash…** with the usual review. Recents offers only the Open commands. The view stays where it is.
 
 ## Recents
 
@@ -43,6 +48,11 @@ Draw names in ink with a persistent selection mark. Keep keyboard focus and inse
 4. Hold the pointer still over Documents in the main view. Press Ctrl and check that **Move to Documents** changes to **Copy to Documents**. Release Ctrl and check that Move returns. Press Ctrl again and drop. Verify both copies. Ctrl over Favorites must still create only a shortcut.
 
 5. With a sample volume listed, open it from its row and check the row stays selected in a subfolder. Press its eject button while the volume is busy. The view returns to Home, the row stays and the status names the volume and the remedy. Eject again and check the progress message, the confirmation and that the row leaves every window. Repeat with Ctrl+E from inside a second volume. Press the button, drag away and release. Nothing happens.
+
+6. Copy files, then open the context menu of a Favorite other than the open folder and choose **Paste Into Folder**. The files arrive there and the view stays put. With nothing copied the command is disabled. Choose **Copy** on the same entry and paste it into another folder.
+7. Drag a file from the list and rest it on a Favorite, then on a folder in the list. Each opens after a moment, and dropping on the empty area moves the file there. Drag a folder across Favorites without resting: the insertion line follows and nothing opens.
+
+Run `bash files/run-verify workflow` for cases 6 and 7.
 
 Run `bash files/volume-ui-test` for the volume walkthrough with a stand-in release command, in both appearances with `LUMEN_TEST_APPEARANCE=dark`.
 

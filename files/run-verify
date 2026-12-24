@@ -28,6 +28,9 @@ run_native() {
     -e LUMEN_NATIVE=1 --security-opt mask=/usr/bin/Xwayland
     -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION_TEST=1
   )
+  # These drags pause over a folder for a capture, longer than the rest that
+  # springs it open. Only the workflow check exercises that, at the real delay.
+  if [[ $script != files/verify-workflow.sh ]]; then args+=(-e LUMEN_FILES_SPRING_MS=60000); fi
   if [[ -d $PWD/build/Gallery.app ]]; then
     args+=(-v "$PWD/build/Gallery.app:/work/build/Gallery.app:ro")
   fi

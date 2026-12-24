@@ -47,6 +47,22 @@ int main(void)
     assert(!symlink(remote,[link fileSystemRepresentation]));
     assert(!droppedPath([link stringByAppendingString:@"/"]));
     assert(!plainPath(droppedPath([folder stringByAppendingString:@"/../"])));
+    // A name in use is known before any work. Two files of one size and
+    // time count as the same item, and anything else does not.
+    FilesTransfer *early = [FilesTransfer from:path to:dest operation:FilesCopy];
+    assert(![early expectsCollision] && ![early matchesTarget]);
+    assert(![early execute] && early->subBytes && early->subTotal == [data length]);
+    assert([[early measure] hasSuffix:[@" of " stringByAppendingString:formatByteSize([data length])]]);
+    NSString *done = [@"Copied to “" stringByAppendingString:[[other lastPathComponent] stringByAppendingString:@"”"]];
+    assert([[early phrase:2] isEqual:done]);
+    early = [FilesTransfer from:path to:dest operation:FilesCopy];
+    assert([early expectsCollision] && [early matchesTarget]);
+    assert([[@"a longer item" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:dest atomically:NO]);
+    assert([early expectsCollision] && ![early matchesTarget]);
+    assert(![[FilesTransfer from:path to:nil operation:FilesTrash] expectsCollision]);
+    assert(![[FilesTransfer from:path to:path operation:FilesCopy] expectsCollision]);
+    assert(![[FilesTransfer from:folder to:other operation:FilesCopy] matchesTarget]);
+    assert([fm removeItemAtPath:dest error:NULL]);
     FilesTransfer *move = [InterruptedTransfer from:path to:dest operation:FilesMove];
     setenv("STOP_AFTER_COPY","1",1);
     assert([move execute] && move->committed && [fm contentsEqualAtPath:path andPath:dest]);

@@ -473,12 +473,20 @@ static void LMAnnounce(NSView *view, NSString *text) {
             : confirmButton ? LMButtonRoleSecondary : LMButtonRolePrimary;
         [button setNeedsDisplay:YES];
     }
+    if (alternativeButton) ((LMReviewButton *)alternativeButton)->role = LMButtonRoleSecondary;
+    [alternativeButton setNeedsDisplay:YES];
 }
 
 - (void)refreshColors:(NSNotification *)note {
     BOOL dark = LMIsDark();
     [heading setTextColor:LMRawColor(dark ? LMPaletteDarkInk : LMPaletteLightInk)];
     [explanation setTextColor:LMRawColor(dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary)];
+    if (optionButton) {
+        NSDictionary *ink = [NSDictionary dictionaryWithObjectsAndKeys:[optionButton font], NSFontAttributeName,
+            LMRawColor(dark ? LMPaletteDarkInk : LMPaletteLightInk), NSForegroundColorAttributeName, nil];
+        [optionButton setAttributedTitle:[[[NSAttributedString alloc] initWithString:[optionButton title]
+            attributes:ink] autorelease]];
+    }
     [self assignRoles];
     [self setNeedsDisplay:YES];
     [panel setNeedsDisplay:YES];
@@ -488,49 +496,77 @@ static void LMAnnounce(NSView *view, NSString *text) {
     CGFloat y = LMPlaceLabel(heading, 0, 0, width, LMTypeHeadingHeight * textScale, nil);
     if ([[explanation stringValue] length])
         y = LMPlaceLabel(explanation, 0, y + LMSpace2, width, LMTypeBodyHeight * textScale, nil);
+    if (optionButton) {
+        // The whole label is the target, wrapped beside the mark.
+        CGFloat h = MAX(touch ? LMSizeTouchTarget : LMSizeTarget,
+            LMTextHeight([optionButton title], [optionButton font], MAX(1, width - LMSizeTarget)) + LMSpace2);
+        [optionButton setFrame:NSMakeRect(0, y + LMSpace3, width, h)];
+        y += LMSpace3 + h;
+    }
     return y;
 }
 
 // Cancel and the filled button share the trailing edge, the filled one outermost.
-// A verb beside a safe alternative takes the leading edge. Too narrow, they
-// stack full width in the same reading order.
+// A verb beside a safe alternative takes the leading edge, and so does a plain
+// alternative, which moves to a row of its own above when the row is full.
+// Too narrow even then, they all stack full width in the same reading order.
 - (CGFloat)arrangeActionsAt:(NSPoint)origin width:(CGFloat)width {
     CGFloat minimum = touch ? LMSizeTouchTarget : LMSizeTarget;
     NSButton *filled = saveButton ?: confirmButton ?: cancelButton;
-    NSButton *leading = saveButton ? confirmButton : nil;
-    NSArray *order = [NSArray arrayWithObjects:leading ?: cancelButton,
-        leading ? cancelButton : filled != cancelButton ? filled : nil, leading ? filled : nil, nil];
-    CGFloat total = -LMSpace2, widths[3];
-    for (NSUInteger i = 0; i < [order count]; i++) {
-        widths[i] = MAX(minimum, ceil([[[order objectAtIndex:i] cell] cellSize].width) + 2 * LMSpace3);
-        total += widths[i] + LMSpace2;
-    }
+    NSMutableArray *leading = [NSMutableArray arrayWithObjects:saveButton ? confirmButton : nil, nil];
+    NSArray *trailing = filled == cancelButton ? [NSArray arrayWithObject:cancelButton]
+        : [NSArray arrayWithObjects:cancelButton, filled, nil];
     CGFloat control = MAX(minimum, ceil(LMTypeActionHeight * textScale) + LMSpace3);
-    if ([order count] == 1) {
-        CGFloat w = MIN(width, widths[0]);
+    if ([trailing count] == 1 && !alternativeButton) {
+        CGFloat w = MIN(width, MAX(minimum, ceil([[cancelButton cell] cellSize].width) + 2 * LMSpace3));
         control = MAX(minimum, LMTextHeight([cancelButton title], [cancelButton font], MAX(1, w - 2 * LMSpace3)) + LMSpace3);
         [cancelButton setFrame:NSMakeRect(rtl ? origin.x : origin.x + width - w, origin.y, w, control)];
         return control;
     }
+    NSMutableArray *order = [NSMutableArray arrayWithArray:leading];
+    if (alternativeButton) [order addObject:alternativeButton];
+    [order addObjectsFromArray:trailing];
+    CGFloat total = -LMSpace2, widths[4], extra = 0;
+    for (NSUInteger i = 0; i < [order count]; i++) {
+        widths[i] = MAX(minimum, ceil([[[order objectAtIndex:i] cell] cellSize].width) + 2 * LMSpace3);
+        total += widths[i] + LMSpace2;
+        if ([order objectAtIndex:i] == alternativeButton) extra = widths[i];
+    }
+    CGFloat y = origin.y;
+    if (alternativeButton && total <= width) [leading addObject:alternativeButton];
+    else if (alternativeButton && total - extra - LMSpace2 <= width && extra <= width) {
+        [alternativeButton setFrame:NSMakeRect(rtl ? origin.x + width - extra : origin.x, y, extra, control)];
+        y += control + LMSpace2;
+        total -= extra + LMSpace2;
+    }
     if (total > width) {
         for (NSButton *button in order)
             control = MAX(control, LMTextHeight([button title], [button font], MAX(1, width - 2 * LMSpace3)) + LMSpace3);
-        CGFloat y = origin.y;
         for (NSButton *button in order) {
             [button setFrame:NSMakeRect(origin.x, y, width, control)];
             y += control + LMSpace2;
         }
         return y - LMSpace2 - origin.y;
     }
-    // Lay the trailing group out from the outer edge inward.
+    // Lay the trailing group out from the outer edge inward, the leading one
+    // from the other edge.
     CGFloat edge = rtl ? origin.x : origin.x + width;
-    for (NSUInteger i = [order count]; i-- > (leading ? 1 : 0);) {
-        CGFloat w = widths[i];
-        [[order objectAtIndex:i] setFrame:NSMakeRect(rtl ? edge : edge - w, origin.y, w, control)];
+    for (NSButton *button in [trailing reverseObjectEnumerator]) {
+        CGFloat w = widths[[order indexOfObjectIdenticalTo:button]];
+        [button setFrame:NSMakeRect(rtl ? edge : edge - w, y, w, control)];
         edge += rtl ? w + LMSpace2 : -(w + LMSpace2);
     }
-    if (leading) [leading setFrame:NSMakeRect(rtl ? origin.x + width - widths[0] : origin.x, origin.y, widths[0], control)];
-    return control;
+    edge = rtl ? origin.x + width : origin.x;
+    for (NSButton *button in leading) {
+        CGFloat w = widths[[order indexOfObjectIdenticalTo:button]];
+        [button setFrame:NSMakeRect(rtl ? edge - w : edge, y, w, control)];
+        edge += rtl ? -(w + LMSpace2) : w + LMSpace2;
+    }
+    return y + control - origin.y;
+}
+
+- (BOOL)ownsAction:(id)view {
+    return view && (view == cancelButton || view == confirmButton || view == saveButton || view == alternativeButton);
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
@@ -552,8 +588,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([cancelButton superview] != container) {
         if (saveButton) [container addSubview:saveButton];
         if (confirmButton) [container addSubview:confirmButton];
+        if (alternativeButton) [container addSubview:alternativeButton];
         [container addSubview:cancelButton];
-        if (focus == cancelButton || focus == confirmButton || (saveButton && focus == saveButton)) [[self window] makeFirstResponder:focus];
+        if ([self ownsAction:focus]) [[self window] makeFirstResponder:focus];
     }
     CGFloat content = [self measureBody:inner];
     CGFloat visible = compact ? available : MIN(content, available);
@@ -572,8 +609,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [page setFrameSize:NSMakeSize(column, MAX(content, visible))];
     [panel setFrame:NSMakeRect(floor((NSWidth(bounds) - width) / 2),
         MIN(0, round((travel.value - 1.0) * LMSpace5)), width, height)];
-    if (compact && (focus == cancelButton || focus == confirmButton || (saveButton && focus == saveButton)))
-        [page scrollRectToVisible:[(NSView *)focus frame]];
+    if (compact && [self ownsAction:focus]) [page scrollRectToVisible:[(NSView *)focus frame]];
     [self setNeedsDisplay:YES];
 }
 
@@ -589,6 +625,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [cancelButton setFont:LMFont(LMTypeActionSize * textScale, YES)];
     [confirmButton setFont:LMFont(LMTypeActionSize * textScale, YES)];
     [saveButton setFont:[confirmButton font]];
+    [alternativeButton setFont:[cancelButton font]];
+    [optionButton setFont:LMFont(LMTypeBodySize * textScale, NO)];
     [self refreshColors:nil];
     [self resizeSubviewsWithOldSize:NSZeroSize];
 }
@@ -754,6 +792,23 @@ static void LMAnnounce(NSView *view, NSString *text) {
     constructive = flag;
     [self refreshColors:nil];
 }
+- (void)offerAlternative:(NSString *)title {
+    if (dismissed || !confirmButton || alternativeButton || ![title length]) return;
+    alternativeButton = [self button:title action:@selector(selectAlternative:)];
+    if ([alternativeButton superview] != [cancelButton superview]) [[cancelButton superview] addSubview:alternativeButton];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+- (void)offerOption:(NSString *)title {
+    if (dismissed || optionButton || ![title length]) return;
+    optionButton = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [optionButton setButtonType:NSSwitchButton];
+    [optionButton setTitle:title];
+    [[optionButton cell] setWraps:YES];
+    [[body documentView] addSubview:optionButton];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+- (BOOL)choseAlternative { return choseAlternative; }
+- (BOOL)optionChecked { return [optionButton state] == NSOnState; }
 - (void)setHighlightView:(NSView *)view {
     if (highlightView == view) return;
     [highlightView release];
@@ -826,7 +881,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([key isEqual:@"\t"] || [key isEqual:@"\031"]) {
         NSWindow *owner = [self window];
         BOOL reverse = ([event modifierFlags] & NSShiftKeyMask) || [key isEqual:@"\031"];
-        NSArray *actions = [NSArray arrayWithObjects:cancelButton, saveButton ?: confirmButton, saveButton ? confirmButton : nil, nil];
+        NSMutableArray *actions = [NSMutableArray arrayWithObjects:cancelButton, saveButton ?: confirmButton, saveButton ? confirmButton : nil, nil];
+        if (alternativeButton) [actions addObject:alternativeButton];
+        if (optionButton) [actions addObject:optionButton];
         NSUInteger i = [actions indexOfObjectIdenticalTo:[owner firstResponder]];
         if (i == NSNotFound) i = 0;
         NSButton *next = [actions objectAtIndex:(i + (reverse ? [actions count]-1 : 1)) % [actions count]];
@@ -886,6 +943,11 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)selectSave:(id)sender {
     if (dismissed) return;
     choseSave = YES;
+    [self finish:NO closing:NO];
+}
+- (void)selectAlternative:(id)sender {
+    if (dismissed) return;
+    choseAlternative = YES;
     [self finish:NO closing:NO];
 }
 - (void)ownerClosed:(NSNotification *)note { [self finish:NO closing:YES]; }

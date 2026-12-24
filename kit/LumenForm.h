@@ -60,14 +60,14 @@
     NSView *panel, *previous, *highlightView;
     LMScrollView *body;
     NSTextField *heading, *explanation;
-    NSButton *cancelButton, *confirmButton, *saveButton;
+    NSButton *cancelButton, *confirmButton, *saveButton, *alternativeButton, *optionButton;
     NSButtonCell *previousDefault;
     NSString *previousKey;
     NSRange selection;
     id target;
     SEL action;
     CGFloat textScale;
-    BOOL touch, rtl, confirmed, dismissed, choseSave, safeDefault, constructive;
+    BOOL touch, rtl, confirmed, dismissed, choseSave, choseAlternative, safeDefault, constructive;
     NSImage *departure;
     LMSpring travel, scrim;
     CGFloat departFrom;
@@ -94,6 +94,14 @@
 // The verb loses nothing, such as Open or Skip. Paint it as the accent primary,
 // or in ink beside a safe alternative. Cancel stays the default.
 - (void)setConstructive:(BOOL)flag;
+// One more way to answer that loses nothing, such as Review Each or Back. A
+// plain button at the leading edge. Check choseAlternative first.
+- (void)offerAlternative:(NSString *)title;
+- (BOOL)choseAlternative;
+// An unchecked checkbox under the explanation that widens the answer, such as
+// applying it to the later items of a batch. Read it from the action.
+- (void)offerOption:(NSString *)title;
+- (BOOL)optionChecked;
 // Spotlight a target subview (such as one split pane) while dimming siblings.
 - (void)setHighlightView:(NSView *)view;
 - (NSView *)highlightView;

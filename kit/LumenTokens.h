@@ -179,6 +179,7 @@ enum {
     LMTimeTileHold = 500,
     LMTimeTileTop = 180,
     LMTimeTileSeam = 250,
+    LMTimeSpringOpen = 700,
     LMTimeSubmenuHover = 100,
     LMTimeSubmenuGrace = 300,
     LMTimeMenuPrefix = 750,

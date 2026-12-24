@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 - (void)showActivity:(id)sender { [[FilesActivity shared] show:self]; }
 
+// The shell and the dock return to the job: to its question while it waits
+// for one in this window, otherwise to its progress.
+- (void)returnToTransfer:(id)sender
+{
+    NSWindow *window = [self window];
+    if (![FilesActivity shared]->awaitingChoice || ![LMReview activeIn:window]) { [self showActivity:sender]; return; }
+    if ([window isMiniaturized]) [window deminiaturize:self];
+    [NSApp activateIgnoringOtherApps:YES];
+    [window makeKeyAndOrderFront:self];
+}
+
 - (void)cancelTransfer:(id)sender
 {
     FilesActivity *job = [FilesActivity shared];
@@ -76,50 +87,241 @@
     if (failed) [job show:self];
 }
 
+// Give an item the answer to its name conflict. Keep Both holds only while
+// the destination is as the review showed it.
+- (void)apply:(FilesChoice)choice to:(FilesTransfer *)item
+{
+    FilesActivity *job = [FilesActivity shared];
+    [job->pending removeObjectIdenticalTo:item];
+    if (choice == FilesChoiceSkip) {
+        item->skipped = YES;
+        [item->reason release]; item->reason = [@"That name is already in use" copy];
+    } else if (![item->reviewedStamp isEqual:fileStamp(item->target,NO)] || fileStamp(item->alternative,YES)) {
+        [item->reason release]; item->reason = [@"Destination changed. Retry to review again." copy];
+    } else {
+        [item->target release]; item->target = [item->alternative copy];
+        [job->pending insertObject:item atIndex:0];
+    }
+}
+
+- (void)endDecision
+{
+    FilesActivity *job = [FilesActivity shared];
+    job->awaitingChoice = NO;
+    job->decision = FilesDecisionNone;
+    job->decisionWindow = nil;
+    [job->conflicts removeAllObjects];
+    [job->answers removeAllObjects];
+}
+
 - (void)resolveCollision:(LMReview *)sheet
 {
     FilesActivity *job = [FilesActivity shared];
-    FilesTransfer *item = job->running;
-    if (!item || job->owner != self) return;
-    job->awaitingChoice = NO;
-    if ([sheet choseSave]) {
-        if (![job->reviewedStamp isEqual:fileStamp(item->target,NO)] ||
-            fileStamp(job->alternative,YES)) {
-            item->reason = [@"Destination changed. Retry to review again." copy];
+    if (!job->awaitingChoice || job->owner != self || job->relocating) return;
+    FilesChoice choice = [sheet choseSave] ? job->sheetSafe : [sheet confirmed] ? job->sheetVerb : FilesChoiceNone;
+    BOOL canceled = !choice && ![sheet choseAlternative];
+    if (job->decision == FilesDecisionRunning) {
+        FilesTransfer *item = job->running;
+        [self endDecision];
+        if (!item) return;
+        if (canceled) { item->skipped = YES; job->stopping = YES; }
+        else {
+            [self apply:choice to:item];
+            if ([sheet optionChecked]) job->standingChoice = choice;
+        }
+        job->running = nil;
+        [self runNextTransfer];
+        return;
+    }
+    if (canceled) {
+        [self endDecision];
+        job->stopping = YES;
+        [self runNextTransfer];
+        return;
+    }
+    if (job->decision == FilesDecisionBatch) {
+        if ([sheet choseAlternative]) {     // Review Each
+            if ([self presentCollisionStep]) return;
         } else {
-            [item->target release]; item->target = [job->alternative copy];
-            [job->pending insertObject:item atIndex:0];
+            for (FilesTransfer *item in [[job->conflicts copy] autorelease]) [self apply:choice to:item];
         }
     } else {
-        item->skipped = YES;
-        if (![sheet confirmed]) job->stopping = YES;
+        if ([sheet choseAlternative]) [job->answers removeLastObject];     // Back
+        else [job->answers addObject:[NSNumber numberWithInt:choice]];
+        if ([job->answers count] < [job->conflicts count] && [self presentCollisionStep]) return;
+        // Nothing changes until the last question has its answer.
+        for (NSUInteger i = [job->answers count]; i-- > 0;)
+            [self apply:[[job->answers objectAtIndex:i] intValue] to:[job->conflicts objectAtIndex:i]];
     }
-    job->running = nil;
+    [self endDecision];
     [self runNextTransfer];
+}
+
+// Ask where the user is: in this window, or in File Activity when that is the
+// window in front. One sheet, and the next step of a review stays put.
+- (LMReview *)presentCollision:(NSString *)title message:(NSString *)message
+    keepBothFirst:(BOOL)keepBoth labels:(NSArray *)labels kind:(FilesDecision)kind
+{
+    FilesActivity *job = [FilesActivity shared];
+    NSWindow *own = [self window], *window = job->decisionWindow;
+    BOOL usable = [own isVisible] || [own isMiniaturized];
+    if (!window) window = [job->panel isVisible] && ([job->panel isKeyWindow] || !usable) ? job->panel : own;
+    if (window == own && !usable) return nil;
+    // The answer that loses least is the filled default. Neither replaces a file.
+    LMReview *sheet = [LMReview presentIn:window header:window == own ? [self reviewHeaderHeight] : 0
+        title:title explanation:message confirm:[labels objectAtIndex:keepBoth ? 1 : 0]
+        target:self action:@selector(resolveCollision:)];
+    if (!sheet) return nil;
+    job->awaitingChoice = YES;
+    job->decision = kind;
+    job->decisionWindow = window;
+    job->sheetSafe = keepBoth ? FilesChoiceKeepBoth : FilesChoiceSkip;
+    job->sheetVerb = keepBoth ? FilesChoiceSkip : FilesChoiceKeepBoth;
+    [sheet offerSafeDefault:[labels objectAtIndex:keepBoth ? 0 : 1]];
+    [sheet setConstructive:YES];
+    if (window == own && [NSApp isActive]) {
+        if ([own isMiniaturized]) [own deminiaturize:self];
+        [own makeKeyAndOrderFront:self];
+    }
+    [[window contentView] setNeedsDisplay:YES];
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesConflict: %@",title);
+    return sheet;
+}
+
+- (BOOL)presentDecision
+{
+    FilesActivity *job = [FilesActivity shared];
+    if (job->decision == FilesDecisionBatch) return [self presentCollisionBatch];
+    if (job->decision == FilesDecisionStep) return [self presentCollisionStep];
+    return job->running && [self presentCollisionFor:job->running kind:FilesDecisionRunning];
+}
+
+// Take the open question to another window without answering it.
+- (void)moveDecisionTo:(NSWindow *)window
+{
+    FilesActivity *job = [FilesActivity shared];
+    NSWindow *from = job->decisionWindow;
+    if (!job->awaitingChoice || job->owner != self || !window || from == window || ![window isVisible]) return;
+    job->relocating = YES;
+    [LMReview cancelActiveIn:from];
+    job->relocating = NO;
+    job->decisionWindow = window;
+    if ([self presentDecision]) return;
+    job->decisionWindow = from;
+    if ([self presentDecision]) return;
+    // No window can ask any more. Stop rather than guess.
+    [self endDecision];
+    job->stopping = YES;
+    if (job->running) { job->running->skipped = YES; job->running = nil; }
+    [self runNextTransfer];
+}
+
+- (void)freezeCollision:(FilesTransfer *)item
+{
+    [item->reviewedStamp release]; item->reviewedStamp = [fileStamp(item->target,NO) copy];
+    [item->alternative release];
+    item->alternative = [uniqueDestinationPath([item->target stringByDeletingLastPathComponent],
+        [item->target lastPathComponent]) copy];
+}
+
+// One conflict: the item the worker stopped at, the only one found before
+// the job started, or the next of several reviewed one at a time.
+- (BOOL)presentCollisionFor:(FilesTransfer *)item kind:(FilesDecision)kind
+{
+    FilesActivity *job = [FilesActivity shared];
+    [self freezeCollision:item];
+    BOOL same = [item matchesTarget];
+    BOOL before = kind == FilesDecisionStep;
+    NSUInteger step = [job->answers count], steps = [job->conflicts count];
+    NSMutableString *message = [NSMutableString string];
+    if (before && steps > 1) [message appendFormat:@"Item %lu of %lu\n\n",(unsigned long)step + 1,(unsigned long)steps];
+    [message appendFormat:@"Incoming\n%@\n\nAlready here\n%@\n\n",[item incomingDescription],describeFile(item->target)];
+    NSString *other = [item->alternative lastPathComponent];
+    if (same) [message appendFormat:@"Both have the same size and date. Skip leaves the item already here as it is. Keep Both adds a second copy named “%@”.",other];
+    else [message appendFormat:@"Keep Both uses “%@”. Skip leaves this item in place.",other];
+    [message appendString:before ? @" Cancel leaves everything as it is." : @" Cancel stops the remaining items."];
+    LMReview *sheet = [self presentCollision:@"That name is already in use" message:message keepBothFirst:!same
+        labels:[NSArray arrayWithObjects:@"Keep Both",@"Skip",nil] kind:kind];
+    if (!sheet) return NO;
+    if (before && step) [sheet offerAlternative:@"Back"];
+    if (!before) [sheet offerOption:@"Do the same for other name conflicts in this job"];
+    [job update];
+    return YES;
+}
+
+- (BOOL)presentCollisionStep
+{
+    FilesActivity *job = [FilesActivity shared];
+    job->decision = FilesDecisionStep;
+    return [self presentCollisionFor:[job->conflicts objectAtIndex:[job->answers count]] kind:FilesDecisionStep];
+}
+
+// Find every name already in use before anything is copied, and ask once.
+- (BOOL)reviewExpectedCollisions
+{
+    FilesActivity *job = [FilesActivity shared];
+    [self endDecision];
+    job->standingChoice = FilesChoiceNone;
+    for (FilesTransfer *item in job->pending)
+        if ([item expectsCollision]) [job->conflicts addObject:item];
+    if (![job->conflicts count]) return NO;
+    if ([job->conflicts count] == 1 ? [self presentCollisionStep] : [self presentCollisionBatch]) return YES;
+    [self endDecision];
+    return NO;
+}
+
+- (BOOL)presentCollisionBatch
+{
+    FilesActivity *job = [FilesActivity shared];
+    NSUInteger count = [job->conflicts count], total = [job->pending count];
+    NSUInteger same = 0, shown = 0;
+    NSString *folder = nil;
+    BOOL oneFolder = YES;
+    NSMutableString *names = [NSMutableString string];
+    for (FilesTransfer *item in job->conflicts) {
+        [self freezeCollision:item];
+        BOOL match = [item matchesTarget];
+        if (match) same++;
+        NSString *parent = [item->target stringByDeletingLastPathComponent];
+        if (folder && ![folder isEqual:parent]) oneFolder = NO;
+        folder = parent;
+        if (shown++ < 6) [names appendFormat:@"%@%@\n",[item->target lastPathComponent],match ? @"   ·   same size and date" : @""];
+    }
+    if (count > 6) [names appendFormat:@"and %lu more\n",(unsigned long)count - 6];
+    BOOL allSame = same == count;
+    NSString *title = count == total ? [NSString stringWithFormat:@"%lu names are already in use",(unsigned long)count]
+        : [NSString stringWithFormat:@"%lu of %lu names are already in use",(unsigned long)count,(unsigned long)total];
+    NSMutableString *message = [NSMutableString string];
+    if (oneFolder) [message appendFormat:@"Already in “%@”\n",[self favoriteName:folder]];
+    else [message appendString:@"Already in their destinations\n"];
+    [message appendFormat:@"%@\n",names];
+    if (allSame) [message appendString:@"Each has the same size and date as the item already here. "];
+    [message appendString:@"Keep Both adds each one under a new name. "];
+    if (count == total) [message appendString:@"Skip These leaves them all out. "];
+    else [message appendFormat:@"Skip These leaves them out and continues with the other %lu. ",(unsigned long)(total - count)];
+    [message appendString:@"Review Each asks about them one at a time. Nothing is replaced."];
+    LMReview *sheet = [self presentCollision:title message:message keepBothFirst:!allSame
+        labels:[NSArray arrayWithObjects:@"Keep Both",@"Skip These",nil] kind:FilesDecisionBatch];
+    if (!sheet) return NO;
+    [sheet offerAlternative:@"Review Each"];
+    [job update];
+    return YES;
 }
 
 - (void)transferFinished:(NSString *)failure
 {
     FilesActivity *job = [FilesActivity shared];
     FilesTransfer *item = job->running;
-    if (item->collision && !job->stopping && [[self window] isVisible]) {
-        [job->reviewedStamp release]; job->reviewedStamp = [fileStamp(item->target,NO) copy];
-        [job->alternative release];
-        job->alternative = [uniqueDestinationPath([item->target stringByDeletingLastPathComponent],
-            [item->target lastPathComponent]) copy];
-        NSString *message = [NSString stringWithFormat:@"Incoming\n%@\n\nAlready here\n%@\n\nKeep Both uses “%@”. Skip leaves this item in place. Cancel stops the remaining items.",
-            [item incomingDescription],describeFile(item->target),[job->alternative lastPathComponent]];
-        LMReview *sheet = [LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:@"That name is already in use"
-            explanation:message confirm:@"Skip" target:self action:@selector(resolveCollision:)];
-        if (sheet) {
-            job->awaitingChoice = YES;
-            [job update];
-            [sheet offerSafeDefault:@"Keep Both"];
-            // Skip leaves both files as they are.
-            [sheet setConstructive:YES];
-            [[[self window] contentView] setNeedsDisplay:YES];
+    if (item->collision && !job->stopping) {
+        // An earlier answer can cover every later conflict of the job.
+        if (job->standingChoice) {
+            [self freezeCollision:item];
+            [self apply:job->standingChoice to:item];
+            job->running = nil;
+            [self runNextTransfer];
             return;
         }
+        if ([self presentCollisionFor:item kind:FilesDecisionRunning]) return;
     }
     if ([failure length]) {
         item->reason = [failure copy];
@@ -149,10 +351,8 @@
 - (void)showTransferProgress:(LMActivity *)activity
 {
     FilesActivity *job = [FilesActivity shared];
-    if (activity == job->registration) {
-        [self showStatus:job->summary];
-        if (![LMReview activeIn:[self window]]) [job show:self];
-    }
+    // Progress stays in this window's path bar. Activity opens on request.
+    if (activity == job->registration) [self showStatus:job->summary];
 }
 
 - (void)startBatch:(NSArray *)itemsToRun name:(NSString *)name history:(NSInteger)direction
@@ -184,9 +384,9 @@
     [job->created release]; job->created = [NSMutableArray new];
     job->stopping = NO;
     [self retain]; [job->owner release]; job->owner = self;
-    job->registration = [LMActivity begin:name owner:self show:@selector(showActivity:) stop:@selector(cancelTransfer:)];
+    job->registration = [LMActivity begin:name owner:self show:@selector(returnToTransfer:) stop:@selector(cancelTransfer:)];
     [self performSelector:@selector(showTransferProgress:) withObject:job->registration afterDelay:LMTimeActivityDelay/1000.];
-    [self runNextTransfer];
+    if (![self reviewExpectedCollisions]) [self runNextTransfer];
 }
 
 - (void)retryFailed:(id)sender

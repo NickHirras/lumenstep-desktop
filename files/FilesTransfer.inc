@@ -90,6 +90,16 @@ static NSString *describeFile(NSString *path)
         [date stringFromDate:[a fileModificationDate]] ?: @"Unknown modification time"];
 }
 
+// Two regular files of one size, changed in the same moment. A second copy
+// would add nothing. FAT keeps two-second times.
+static BOOL filesLookIdentical(NSString *a, NSString *b)
+{
+    struct stat x, y;
+    if (lstat([a fileSystemRepresentation],&x) || lstat([b fileSystemRepresentation],&y)) return NO;
+    if (!S_ISREG(x.st_mode) || !S_ISREG(y.st_mode) || x.st_size != y.st_size) return NO;
+    return labs((long)(x.st_mtim.tv_sec - y.st_mtim.tv_sec)) <= 2;
+}
+
 typedef enum {
     FilesCopy,
     FilesMove,
@@ -109,6 +119,8 @@ typedef enum {
 @public
     FilesOperation operation, originalOperation;
     NSString *source, *target, *revision, *destinationID, *committed, *reason;
+    // What a name conflict review showed: the item in the way and the free name.
+    NSString *reviewedStamp, *alternative;
     BOOL skipped, complete, collision, cloud, protectedSource, uncertain;
     NSArray *archiveSources;
     NSDictionary *archiveSourceStamps;
@@ -119,6 +131,7 @@ typedef enum {
     volatile int archiveCancelFlag;
     volatile unsigned long long subCompleted;
     volatile unsigned long long subTotal;
+    volatile BOOL subBytes;
     NSTimeInterval lastProgressNotify;
     GCancellable *cancel;
 }
@@ -128,8 +141,13 @@ typedef enum {
                          entry:(NSString *)innerPath
                             to:(NSString *)destination
                 explicitTarget:(BOOL)isExplicit;
+- (void)progressed;
 - (NSString *)displayLabel;
 - (NSString *)incomingDescription;
+- (NSString *)phrase:(int)tense;
+- (NSString *)measure;
+- (BOOL)expectsCollision;
+- (BOOL)matchesTarget;
 - (NSString *)execute;
 - (FilesTransfer *)inverse;
 - (BOOL)canRetry;
@@ -150,15 +168,23 @@ static void lmFilesTransferArchiveProgress(unsigned long long completedEntries,
     if (totalBytes > 0) {
         item->subCompleted = completedBytes;
         item->subTotal = totalBytes;
+        item->subBytes = YES;
     } else if (totalEntries > 0) {
         item->subCompleted = completedEntries;
         item->subTotal = totalEntries;
+        item->subBytes = NO;
     }
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - item->lastProgressNotify >= 0.06) {
-        item->lastProgressNotify = now;
-        [item performSelectorOnMainThread:@selector(notifyArchiveProgress) withObject:nil waitUntilDone:NO];
-    }
+    [item progressed];
+}
+
+static void filesCopyProgress(goffset current, goffset total, gpointer data)
+{
+    FilesTransfer *item = (FilesTransfer *)data;
+    if (total <= 0) return;
+    item->subCompleted = (unsigned long long)current;
+    item->subTotal = (unsigned long long)total;
+    item->subBytes = YES;
+    [item progressed];
 }
 
 @implementation FilesTransfer
@@ -223,6 +249,14 @@ static void lmFilesTransferArchiveProgress(unsigned long long completedEntries,
     item->cancel = g_cancellable_new();
     return item;
 }
+// From the worker. The window hears at most about sixteen times a second.
+- (void)progressed
+{
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - lastProgressNotify < 0.06) return;
+    lastProgressNotify = now;
+    [self performSelectorOnMainThread:@selector(notifyArchiveProgress) withObject:nil waitUntilDone:NO];
+}
 - (void)notifyArchiveProgress
 {
     Class actCls = NSClassFromString(@"FilesActivity");
@@ -259,10 +293,46 @@ static void lmFilesTransferArchiveProgress(unsigned long long completedEntries,
     }
     return describeFile(source);
 }
+// The work as a phrase: 0 still to do, 1 under way, 2 done.
+- (NSString *)phrase:(int)tense
+{
+    static NSString *const verbs[][3] = {
+        { @"Copy to", @"Copying to", @"Copied to" }, { @"Move to", @"Moving to", @"Moved to" },
+        { @"Move to Trash", @"Moving to Trash", @"Moved to Trash" },
+        { @"Restore to", @"Restoring to", @"Restored to" },
+        { @"Delete permanently", @"Deleting", @"Deleted" },
+        { @"Compress into", @"Compressing into", @"Compressed into" },
+        { @"Extract to", @"Extracting to", @"Extracted to" } };
+    NSString *verb = verbs[operation][tense];
+    if (operation == FilesTrash || operation == FilesDelete || ![target length]) return verb;
+    NSString *folder = [target stringByDeletingLastPathComponent];
+    return [NSString stringWithFormat:@"%@ “%@”",verb,[folder isEqual:@"/"] ? @"File System" : [folder lastPathComponent]];
+}
+// How far the running item is, when the worker can tell.
+- (NSString *)measure
+{
+    unsigned long long done = subCompleted, total = subTotal;
+    if (!total) return nil;
+    if (subBytes) return [NSString stringWithFormat:@"%@ of %@",formatByteSize(MIN(done,total)),formatByteSize(total)];
+    return [NSString stringWithFormat:@"%llu of %llu items",MIN(done,total),total];
+}
+// Whether the destination name is taken before any work starts.
+- (BOOL)expectsCollision
+{
+    if (committed || ![target length] || [target isEqual:source]) return NO;
+    if (operation == FilesTrash || operation == FilesDelete) return NO;
+    if (operation == FilesExtract && ![archiveEntryPath length] && !explicitTargetPath) return NO;
+    return fileStamp(target,YES) != nil;
+}
+- (BOOL)matchesTarget
+{
+    return (operation == FilesCopy || operation == FilesMove || operation == FilesRestore) &&
+        filesLookIdentical(source,target);
+}
 - (void)dealloc
 {
     [source release]; [target release]; [revision release]; [destinationID release];
-    [committed release]; [reason release];
+    [committed release]; [reason release]; [reviewedStamp release]; [alternative release];
     [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release];
     g_object_unref(cancel);
     [super dealloc];
@@ -340,7 +410,7 @@ static void lmFilesTransferArchiveProgress(unsigned long long completedEntries,
         GFile *input = g_file_new_for_path([source fileSystemRepresentation]);
         GFile *output = g_file_new_for_path([stage fileSystemRepresentation]);
         GError *error = NULL;
-        if (!g_file_copy(input,output,G_FILE_COPY_NOFOLLOW_SYMLINKS,cancel,NULL,NULL,&error))
+        if (!g_file_copy(input,output,G_FILE_COPY_NOFOLLOW_SYMLINKS,cancel,filesCopyProgress,self,&error))
             failure = error ? [NSString stringWithUTF8String:error->message] : @"Cannot copy this file.";
         g_clear_error(&error);
         g_object_unref(input); g_object_unref(output);

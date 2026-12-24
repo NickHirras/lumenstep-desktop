@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #include <signal.h>
 #import "../kit/LumenSelection.inc"
+#import "../kit/LumenRowList.inc"
 #import "../kit/LumenAccessibleCollection.h"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenTabStrip.inc"
@@ -1055,6 +1056,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 
     LMProgress *directoryProgress;
     LMProgress *transferProgress;
+    NSRect transferStatusRect;
     LMBarButton *footerCancelButton;
 
     NSScroller *sidebarScroller;
@@ -1092,6 +1094,14 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSString *favoriteDropHeading; // Short action label when the full hint does not fit.
     BOOL dropMove;
     NSRect dropTargetRect;
+    // The folder or tab a paused drag would open, and the timer that opens it.
+    NSString *hoverFolder, *springKey;
+    NSUInteger hoverTab;
+    NSTimer *springTimer;
+    // Where the drag rested, and what it carries, for the preview after opening.
+    NSPoint springPoint;
+    NSArray *springPaths;
+    BOOL springHeld;
 
     NSString *statusMessage;
     NSTimer *statusTimer;
@@ -1169,6 +1179,13 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)trashSelected:(id)sender;
 - (void)restoreSelectedFromTrash:(id)sender;
 - (void)emptyTrash:(id)sender;
+- (void)reviewDeletion:(NSArray *)nodes;
+- (void)stagePaths:(NSArray *)staged cut:(BOOL)isCut;
+- (void)cancelSpring;
+- (NSDragOperation)previewDropAt:(NSPoint)p paths:(NSArray *)paths sender:(id<NSDraggingInfo>)sender;
+- (BOOL)presentCollisionStep;
+- (BOOL)presentCollisionBatch;
+- (BOOL)presentCollisionFor:(FilesTransfer *)item kind:(FilesDecision)kind;
 - (void)deleteSelectedPermanently:(id)sender;
 - (void)toggleHiddenFiles:(id)sender;
 - (void)toggleRestoreTabs:(id)sender;
@@ -2411,6 +2428,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [mediaArtist release];
     [dragCandidatePath release];
     [dropTargetPath release]; [dropHint release]; [favoriteDropHeading release];
+    [hoverFolder release]; [springKey release]; [springPaths release];
     [renamingPath release];
     [reviewedDeletion release]; [renameStamp release];
     [contextTargetPath release];
@@ -4992,7 +5010,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         rightText = hint;
         rightHex = p.ink;
     } else if (hasLiveJob) {
-        rightText = job->stopping ? @"Canceling…" : (job->origin ?: @"Transferring…");
+        rightText = job->stopping ? @"Canceling…" : job->awaitingChoice ? @"Needs a decision" : (job->origin ?: @"Transferring…");
         rightHex = p.accentText;
     } else if ([statusMessage length]) {
         rightText = statusMessage;
@@ -5030,6 +5048,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSRect textBox = LMLogicalRect(footerBand,
         NSMakeRect(NSMaxX(footerBand) - trailControlsW - rightW, y + 7, rightW, 18), rtl);
     LMDrawLabel(rightText, textBox, LMFont(11, boldStatus), LMRawColor(rightHex));
+    // The job's name and bar open File Activity.
+    transferStatusRect = hasLiveJob && !hint ? NSUnionRect(textBox, [transferProgress frame]) : NSZeroRect;
 }
 
 - (void)drawRect:(NSRect)dirty
@@ -5232,6 +5252,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 12, h - Footer + 2, 26, Footer - 4), rtl);
         if (NSPointInRect(p, rootIconRect)) {
             [self navigate:([self inRecents] ? FilesRecents : documentsRoot()) record:YES];
+            return;
+        }
+        if ([FilesActivity shared]->registration && NSPointInRect(p, transferStatusRect)) {
+            [self showActivity:self];
             return;
         }
         NSArray *segs = [self breadcrumbSegmentsForWidth:w height:h];
@@ -5443,9 +5467,28 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSString *path = [self sidebarPathAt:p];
         if (path) {
             contextTargetPath = [path copy];
+            [self addContextItemTo:entries title:@"Open" shortcut:@"" action:@selector(openContextPath:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Open Beside" shortcut:@"" action:@selector(openContextBeside:) enabled:YES checked:NO destructive:NO];
-            if (![path isEqual:FilesRecents]) [self addContextItemTo:entries title:@"Copy Path" shortcut:@"" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+            // A sidebar entry takes the same folder commands as a folder in
+            // the list, without first opening it.
+            if (isTrashDirectory(path)) {
+                [self addContextSeparatorTo:entries];
+                [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyContextTrash:)
+                    enabled:[[self sortedSubnodesOfPath:path] count] > 0 checked:NO destructive:NO];
+            } else if (![path isEqual:FilesRecents]) {
+                NSString *real = [path stringByResolvingSymlinksInPath];
+                BOOL folder = NO;
+                BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:real isDirectory:&folder] && folder;
+                [self addContextSeparatorTo:entries];
+                [self addContextItemTo:entries title:@"Copy" shortcut:@"" action:@selector(copyContextItem:) enabled:exists checked:NO destructive:NO];
+                [self addContextItemTo:entries title:@"Paste Into Folder" shortcut:@"" action:@selector(pasteIntoContextDir:)
+                    enabled:exists && [self hasClipboardFiles] && isInsideRoot(real) &&
+                        [[NSFileManager defaultManager] isWritableFileAtPath:real]
+                    checked:NO destructive:NO];
+                [self addContextItemTo:entries title:@"Copy Path" shortcut:@"" action:@selector(copyContextPath:) enabled:YES checked:NO destructive:NO];
+                [self addContextSeparatorTo:entries];
+            }
             NSString *dockP = [self dockPinnableFolderPath:path];
             if (dockP) {
                 BOOL dockPinned = lumenIsFolderPinnedToDock(dockP);
@@ -5828,8 +5871,68 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     [dropTargetPath release]; dropTargetPath = nil;
     [dropHint release]; dropHint = nil;
     [favoriteDropHeading release]; favoriteDropHeading = nil;
+    [hoverFolder release]; hoverFolder = nil;
+    hoverTab = NSNotFound;
     dropTargetRect = NSZeroRect;
     dropMove = NO;
+}
+
+- (void)hover:(NSString *)folder
+{
+    [hoverFolder autorelease]; hoverFolder = [folder copy];
+}
+
+- (void)cancelSpring
+{
+    [springTimer invalidate]; springTimer = nil;
+    [springKey release]; springKey = nil;
+    [springPaths release]; springPaths = nil;
+}
+
+// A drag that rests on a folder, a sidebar entry, a path segment or another
+// tab opens it, so the drop can go somewhere that was not on screen.
+- (void)armSpring:(NSArray *)paths
+{
+    NSString *key = nil;
+    if (hoverTab != NSNotFound && hoverTab != activeTabIndex) key = [NSString stringWithFormat:@"tab:%lu",(unsigned long)hoverTab];
+    else if (hoverFolder && ![hoverFolder isEqual:FilesRecents] && !isTrashDirectory(hoverFolder) &&
+             ![[hoverFolder stringByResolvingSymlinksInPath] isEqual:[[self currentPath] stringByResolvingSymlinksInPath]]) {
+        key = hoverFolder;
+        // Never open the folder being carried.
+        for (NSString *source in paths) if (isDescendantOrSame([key stringByResolvingSymlinksInPath],source)) key = nil;
+    }
+    if (key ? [key isEqual:springKey] : !springKey) return;
+    [self cancelSpring];
+    if (!key) return;
+    springKey = [key copy];
+    springPaths = [paths copy];
+    // Scripted drags hold still for a capture; those sessions may lengthen the rest.
+    const char *rest = getenv("LUMEN_FILES_TEST") ? getenv("LUMEN_FILES_SPRING_MS") : NULL;
+    springTimer = [NSTimer timerWithTimeInterval:(rest ? atof(rest) : LMTimeSpringOpen)/1000. target:self
+        selector:@selector(springOpen:) userInfo:nil repeats:NO];
+    for (NSString *mode in [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSEventTrackingRunLoopMode, NSModalPanelRunLoopMode, nil])
+        [[NSRunLoop currentRunLoop] addTimer:springTimer forMode:mode];
+}
+
+- (void)springOpen:(NSTimer *)timer
+{
+    (void)timer;
+    springTimer = nil;
+    NSString *key = [[springKey retain] autorelease];
+    [springKey release]; springKey = nil;
+    NSArray *paths = [[springPaths retain] autorelease];
+    [springPaths release]; springPaths = nil;
+    if (!key || [LMReview activeIn:[self window]]) return;
+    if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesSpring: %@",key);
+    if ([key hasPrefix:@"tab:"]) {
+        NSUInteger index = (NSUInteger)[[key substringFromIndex:4] integerValue];
+        if (index < [tabs count]) [self selectTabAtIndex:index];
+    } else [self navigate:key record:YES];
+    // The pointer has not moved, but what lies under it has. Until it
+    // moves, a drop goes into the folder that just opened, never into
+    // whichever of its rows happened to appear there.
+    springHeld = YES;
+    [self previewDropAt:springPoint paths:paths sender:nil];
 }
 
 - (void)draggedImage:(NSImage *)img endedAt:(NSPoint)point operation:(NSDragOperation)op
@@ -5837,6 +5940,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     (void)img; (void)point; (void)op;
     [activeDragPaths release]; activeDragPaths = nil;
     [dragRevisions release]; dragRevisions = nil;
+    springHeld = NO;
+    [self cancelSpring];
     [self clearDrop];
     [self setNeedsDisplay:YES];
 }
@@ -5908,9 +6013,16 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 favoriteDropHeading = [@"Folders only" copy];
                 dropHint = [@"Only folders can be added to Favorites" copy];
             }
+            // The edges of a row place a favorite. Its middle opens it.
+            for (NSUInteger i = 0; i < [favoritePaths count]; i++) {
+                NSRect row = [self sideRow:i favorite:YES];
+                if (NSPointInRect(p, NSInsetRect(row, 0, dropTargetKind == DropTargetPinFavorite ? NSHeight(row) / 4 : 0)))
+                    [self hover:[favoritePaths objectAtIndex:i]];
+            }
             return;
         }
         NSString *dest = [self sidebarPathAt:p];
+        [self hover:dest];
         if (dest && [self canDropPaths:paths intoDirectory:dest]) {
             dropTargetKind = DropTargetFolder;
             dropTargetPath = [dest copy];
@@ -5925,6 +6037,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             if (!NSIsEmptyRect(r) && NSPointInRect(p, r)) {
                 FilesTab *t = [tabs objectAtIndex:i];
                 if ([t->currentPath isEqual:FilesRecents]) return;
+                hoverTab = i;
                 NSString *dest = [t->currentPath stringByResolvingSymlinksInPath];
                 if ([self canDropPaths:paths intoDirectory:dest]) {
                     dropTargetKind = DropTargetFolder;
@@ -5958,6 +6071,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             NSRect r = [[seg objectForKey:@"rect"] rectValue];
             if (NSPointInRect(p, r)) {
                 NSString *dest = [[seg objectForKey:@"path"] stringByResolvingSymlinksInPath];
+                [self hover:dest];
                 if ([self canDropPaths:paths intoDirectory:dest]) {
                     dropTargetKind = DropTargetFolder;
                     dropTargetPath = [dest copy];
@@ -5988,6 +6102,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                     FSNode *node = [colNodes objectAtIndex:(NSUInteger)rowIdx];
                     if ([node isDirectory]) {
                         NSString *dest = [[node path] stringByResolvingSymlinksInPath];
+                        [self hover:dest];
                         if ([self canDropPaths:paths intoDirectory:dest]) {
                             dropTargetKind = DropTargetFolder;
                             dropTargetPath = [dest copy];
@@ -6007,13 +6122,15 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
         // List / Grid view
         CGFloat itemTop = top + (vm == ViewGrid ? 1 : 34);
-        if (p.y >= itemTop) {
+        if (springHeld && hypot(p.x - springPoint.x, p.y - springPoint.y) > LMDragThreshold) springHeld = NO;
+        if (p.y >= itemTop && !springHeld) {
             for (NSUInteger i = 0; i < [items count]; i++) {
                 NSRect r = [self itemRect:i];
                 if (NSPointInRect(p, r)) {
                     FSNode *node = [items objectAtIndex:i];
                     if ([node isDirectory]) {
                         NSString *dest = [[node path] stringByResolvingSymlinksInPath];
+                        [self hover:dest];
                         if ([self canDropPaths:paths intoDirectory:dest]) {
                             dropTargetKind = DropTargetFolder;
                             dropTargetPath = [dest copy];
@@ -6059,7 +6176,12 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 - (NSDragOperation)updateDropForInfo:(id<NSDraggingInfo>)sender
 {
     NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
-    NSArray *paths = [self pathsFromDragInfo:sender];
+    return [self previewDropAt:p paths:[self pathsFromDragInfo:sender] sender:sender];
+}
+
+- (NSDragOperation)previewDropAt:(NSPoint)p paths:(NSArray *)paths sender:(id<NSDraggingInfo>)sender
+{
+    springPoint = p;
     [self resolveDropAtPoint:p paths:paths];
     if (dropTargetKind == DropTargetFolder) {
         dropMove = [self shouldMoveDrop:paths sender:sender];
@@ -6070,6 +6192,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSString *fmt = allVirtualArchive ? @"Extract to %@" : (dropMove ? @"Move to %@" : @"Copy to %@");
         dropHint = [[NSString alloc] initWithFormat:fmt, [self favoriteName:dropTargetPath]];
     }
+    [self armSpring:paths];
     [self setNeedsDisplay:YES];
     return (dropTargetKind != DropTargetNone) ? NSDragOperationCopy : NSDragOperationNone;
 }
@@ -6087,6 +6210,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 - (void)draggingExited:(id<NSDraggingInfo>)sender
 {
     (void)sender;
+    springHeld = NO;
+    [self cancelSpring];
     [self clearDrop];
     [self setNeedsDisplay:YES];
 }
@@ -6095,6 +6220,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 {
     // Revalidate at release. A changed layout or destination must never
     // promote a shortcut preview into a file operation.
+    [self cancelSpring];
     FilesDropTargetKind preview = dropTargetKind;
     NSString *dest = [dropTargetPath autorelease]; dropTargetPath = nil;
     BOOL move = dropMove;
@@ -6106,6 +6232,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     if (valid && preview == DropTargetFolder)
         valid = [dest isEqual:dropTargetPath] && move == [self shouldMoveDrop:paths sender:sender];
     else if (valid) valid = slot == insertion;
+    springHeld = NO;
     [self clearDrop];
     [self setNeedsDisplay:YES];
     if (!valid) return NO;
@@ -7315,7 +7442,11 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         [self showStatus:isCut ? @"Cannot cut protected items" : @"Nothing to copy"];
         return;
     }
+    [self stagePaths:staged cut:isCut];
+}
 
+- (void)stagePaths:(NSArray *)staged cut:(BOOL)isCut
+{
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb declareTypes:[NSArray arrayWithObjects:NSFilenamesPboardType, NSStringPboardType, nil] owner:self];
     if (![pb setPropertyList:staged forType:NSFilenamesPboardType]) {
@@ -7381,6 +7512,26 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     (void)sender;
     if (contextTargetPath) [self pasteIntoDirectory:contextTargetPath];
+}
+
+- (void)copyContextItem:(id)sender
+{
+    (void)sender;
+    if (contextTargetPath)
+        [self stagePaths:[NSArray arrayWithObject:[contextTargetPath stringByResolvingSymlinksInPath]] cut:NO];
+}
+
+- (void)openContextPath:(id)sender
+{
+    (void)sender;
+    if (contextTargetPath) [self navigate:contextTargetPath record:YES];
+}
+
+- (void)emptyContextTrash:(id)sender
+{
+    (void)sender;
+    if (contextTargetPath && isTrashDirectory(contextTargetPath))
+        [self reviewDeletion:[self sortedSubnodesOfPath:contextTargetPath]];
 }
 
 - (void)duplicateSelected:(id)sender
@@ -7849,6 +8000,11 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         return [printSheet performKeyEquivalent:event];
     }
     LMReview *review = [LMReview activeIn:[self window]];
+    // File Activity is another window. A sheet here never locks it away.
+    if (review && primary && shifted && [[chars lowercaseString] isEqual:@"a"]) {
+        [self showActivity:self];
+        return YES;
+    }
     if (review) return [review performKeyEquivalent:event];
     if ([chars length] == 1 && [chars characterAtIndex:0] == NSF6FunctionKey) {
         return [self cycleFocusRegionBackward:shifted];

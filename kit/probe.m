@@ -650,6 +650,47 @@ static void reviewGeometry(void) {
         assert([sheet choseSave] == !escape && ![sheet confirmed]);
         assert(![LMReview activeIn:owner] && ![sheet performKeyEquivalent:event]);
     }
+    // A fourth answer that loses nothing follows the verb, and an option
+    // under the explanation joins the key loop last.
+    sheet = [LMReview presentIn:owner header:0 title:@"3 of 9 names are already in use" explanation:@"Nothing is replaced."
+        confirm:@"Skip These" target:contact action:@selector(reviewEnded:)];
+    [sheet offerSafeDefault:@"Keep Both"];
+    [sheet setConstructive:YES];
+    [sheet offerAlternative:@"Review Each"];
+    [sheet offerOption:@"Do the same for the others"];
+    [sheet setTextScale:1 touch:NO rightToLeft:NO];
+    NSButton *keep = (NSButton *)[owner firstResponder];
+    NSButton *skip = nil, *each = nil, *stop = nil, *option = nil;
+    for (NSButton *button in [[keep superview] subviews]) {
+        if (![button isKindOfClass:[NSButton class]]) continue;
+        if ([[button title] isEqual:@"Skip These"]) skip = button;
+        if ([[button title] isEqual:@"Review Each"]) each = button;
+        if ([[button title] isEqual:@"Cancel"]) stop = button;
+    }
+    assert([[keep title] isEqual:@"Keep Both"] && skip && each && stop && ![sheet optionChecked]);
+    assert([(id)each lmButtonRole] == LMButtonRoleSecondary && [(id)keep lmButtonRole] == LMButtonRolePrimary);
+    // In a narrow window the four stack in reading order, the default last.
+    assert(NSWidth([each frame]) == NSWidth([keep frame]) && NSMinY([skip frame]) < NSMinY([each frame]));
+    assert(NSMinY([each frame]) < NSMinY([stop frame]) && NSMinY([stop frame]) < NSMinY([keep frame]));
+    for (NSString *step in [NSArray arrayWithObjects:@"Skip These",@"Review Each",@"Do the same for the others",nil]) {
+        NSEvent *tab = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:[owner windowNumber] context:nil characters:@"\t"
+            charactersIgnoringModifiers:@"\t" isARepeat:NO keyCode:0];
+        assert([sheet performKeyEquivalent:tab]);
+        assert([[(NSButton *)[owner firstResponder] title] isEqual:step]);
+    }
+    option = (NSButton *)[owner firstResponder];
+    [option setState:NSOnState];
+    assert([sheet optionChecked] && NSMaxY([option frame]) <= NSHeight([[option superview] frame]));
+    // With room, the answers share a row: the extra one beside the verb at
+    // the leading edge, or on a row of its own above when four do not fit.
+    [owner setContentSize:NSMakeSize(680,410)];
+    assert(NSMinY([skip frame]) == NSMinY([keep frame]) && NSMinY([stop frame]) == NSMinY([keep frame]));
+    assert(NSMaxX([skip frame]) < NSMinX([stop frame]) && NSMaxX([stop frame]) < NSMinX([keep frame]));
+    assert(NSMinY([each frame]) == NSMinY([skip frame]) ? NSMinX([each frame]) > NSMaxX([skip frame]) && NSMaxX([each frame]) < NSMinX([stop frame])
+        : NSMinY([each frame]) < NSMinY([skip frame]) && NSMinX([each frame]) == NSMinX([skip frame]));
+    [each sendAction:[each action] to:[each target]];
+    assert([sheet choseAlternative] && ![sheet choseSave] && ![sheet confirmed] && ![LMReview activeIn:owner]);
     sheet = [LMReview presentIn:owner header:0 title:@"Update preview" explanation:text
         confirm:nil target:contact action:@selector(reviewEnded:)];
     [sheet offerSafeDefault:@"Apply"];
@@ -664,7 +705,7 @@ static void reviewGeometry(void) {
         explanation:nil target:contact action:@selector(reviewEnded:)];
     assert([[sheet accessibilityLabel] isEqual:@"Close without saving?"]);
     assert([LMReview cancelActiveIn:owner] && ![LMReview cancelActiveIn:owner]);
-    assert(![LMReview activeIn:owner] && contact->cancellations == 6);
+    assert(![LMReview activeIn:owner] && contact->cancellations == 7);
     sheet = [LMReview presentIn:owner header:0 title:@"Close?" explanation:text
         confirm:@"Discard" target:contact action:@selector(reviewEnded:)];
     NSView *spotPane = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 120)] autorelease];
@@ -673,7 +714,7 @@ static void reviewGeometry(void) {
     assert([sheet highlightView] == spotPane);
     [owner display];
     [owner close];
-    assert(![sheet superview] && ![sheet highlightView] && contact->cancellations == 7);
+    assert(![sheet superview] && ![sheet highlightView] && contact->cancellations == 8);
     [owner release];
     [contact release];
 }

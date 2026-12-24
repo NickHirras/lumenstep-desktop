@@ -1110,6 +1110,7 @@
     [self teardownDirectoryWatches];
     [self persistState];
     [statusTimer invalidate]; statusTimer = nil;
+    [self cancelSpring];
     [driveTimer invalidate]; driveTimer = nil;
     [continuityTimer invalidate]; continuityTimer = nil;
     [previewWindow close];

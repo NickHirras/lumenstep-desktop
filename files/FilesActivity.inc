@@ -13,6 +13,36 @@ static NSDictionary *dragRevisions;
 
 #define FilesActivityDidUpdateNotification @"FilesActivityDidUpdateNotification"
 
+// What a name conflict review answered, and which kind of review asked.
+typedef enum { FilesChoiceNone, FilesChoiceKeepBoth, FilesChoiceSkip } FilesChoice;
+typedef enum {
+    FilesDecisionNone,
+    FilesDecisionBatch,     // several known conflicts, before any work
+    FilesDecisionStep,      // one known conflict, before any work
+    FilesDecisionRunning    // a conflict the worker met
+} FilesDecision;
+typedef enum {
+    FilesItemDecision, FilesItemFailed, FilesItemUnknown, FilesItemWorking,
+    FilesItemCanceling, FilesItemWaiting, FilesItemDone, FilesItemSkipped
+} FilesItemState;
+
+@class FilesActivity;
+
+@interface NSObject (FilesDecisionHost)
+- (void)moveDecisionTo:(NSWindow *)window;
+@end
+
+// A sheet in this window hears its keys first, as in any window that hosts one.
+@interface FilesActivityPanel : NSWindow
+@end
+@implementation FilesActivityPanel
+- (void)sendEvent:(NSEvent *)event
+{
+    if ([event type] == NSKeyDown && [[LMReview activeIn:self] performKeyEquivalent:event]) return;
+    [super sendEvent:event];
+}
+@end
+
 @interface FilesActivitySurface : NSView
 @end
 
@@ -31,6 +61,30 @@ static NSDictionary *dragRevisions;
 }
 @end
 
+// One line of the Activity list: an item, a group that opens, or an earlier job.
+@interface FilesActivityRow : NSObject {
+@public
+    NSString *key, *title;
+    FilesTransfer *item;
+    BOOL group, open;
+}
+@end
+@implementation FilesActivityRow
+- (NSString *)key { return key; }
+- (void)dealloc { [key release]; [title release]; [item release]; [super dealloc]; }
+@end
+
+@interface FilesActivityList : LMRowList {
+@public
+    FilesActivity *job;
+    NSArray *rows;
+    NSString *selectedKey;
+    CGFloat *tops;
+}
+- (void)setRows:(NSArray *)next;
+- (CGFloat)contentHeight;
+@end
+
 @interface FilesActivity : NSObject {
 @public
     NSArray *batch;
@@ -41,23 +95,198 @@ static NSDictionary *dragRevisions;
     NSString *origin, *summary;
     NSInteger historyDirection;
     BOOL stopping, awaitingChoice;
+    // The open review: its kind, what each button means, the known conflicts
+    // and the answers given so far when they are reviewed one at a time.
+    FilesDecision decision;
+    FilesChoice sheetSafe, sheetVerb, standingChoice;
+    NSMutableArray *conflicts, *answers;
+    // The window that holds the question: the one the user was in, or this
+    // list once they ask for the question here.
+    NSWindow *decisionWindow;
+    BOOL relocating;
     NSWindow *panel;
     FilesActivitySurface *surface;
     LMScrollView *scroll;
-    NSTextView *log;
-    LMBarButton *retry, *stop;
+    FilesActivityList *list;
+    NSMutableSet *openGroups;
+    LMBarButton *retry, *stop, *review;
     LMProgress *progress;
     NSTextField *heading, *counts;
     NSMutableArray *recent;
     NSMutableArray *inverses;
     NSMutableArray *created;
-    NSString *reviewedStamp, *alternative;
 }
 + (FilesActivity *)shared;
 - (void)show:(id)sender;
 - (void)update;
 - (void)refreshAppearance;
 - (BOOL)canRetry;
+- (FilesItemState)stateOf:(FilesTransfer *)item;
+- (void)toggleGroup:(NSString *)key;
+- (void)reviewDecision:(id)sender;
+@end
+
+@implementation FilesActivityList
+- (void)dealloc { [rows release]; [selectedKey release]; free(tops); [super dealloc]; }
+- (NSString *)accessibilityLabel { return @"File activity"; }
+- (CGFloat)heightOf:(FilesActivityRow *)row
+{
+    if (!row->item) return LMSizeRow;
+    CGFloat h = 2 * LMSpace2 + LMTypeBodyHeight + LMTypeLabelHeight;
+    // The selected item also names both ends in full.
+    if ([row->key isEqual:selectedKey])
+        h += LMSpace1 + ([row->item->target length] ? 2 : 1) * LMTypeLabelHeight;
+    return h;
+}
+- (void)measure
+{
+    free(tops);
+    tops = calloc([rows count] + 1, sizeof(CGFloat));
+    for (NSUInteger i = 0; i < [rows count]; i++)
+        tops[i + 1] = tops[i] + [self heightOf:[rows objectAtIndex:i]];
+}
+- (CGFloat)contentHeight { return tops ? tops[[rows count]] + LMSpace1 : 0; }
+- (void)fit
+{
+    NSSize clip = [[self superview] bounds].size;
+    [self setFrameSize:NSMakeSize(clip.width, MAX(clip.height, [self contentHeight]))];
+}
+- (void)setRows:(NSArray *)next
+{
+    [rows autorelease]; rows = [next copy];
+    NSArray *keys = [rows valueForKey:@"key"];
+    if (selectedKey && ![keys containsObject:selectedKey]) { [selectedKey release]; selectedKey = nil; }
+    [self measure];
+    [self fit];
+    [self publishRows:keys selected:selectedKey];
+}
+- (NSRect)rectForRow:(NSUInteger)i
+{
+    if (i >= [rows count]) return NSZeroRect;
+    return NSMakeRect(0, LMSpace1 + tops[i], NSWidth([self bounds]), tops[i + 1] - tops[i]);
+}
+- (BOOL)selectRow:(NSUInteger)i
+{
+    if (i >= [rows count]) return NO;
+    FilesActivityRow *row = [rows objectAtIndex:i];
+    [selectedKey autorelease]; selectedKey = [row->key copy];
+    [self measure];
+    [self fit];
+    [self publishRows:[rows valueForKey:@"key"] selected:selectedKey];
+    [self scrollRectToVisible:[self rectForRow:i]];
+    return YES;
+}
+// A group opens or closes. An item waiting for an answer goes to its question.
+- (BOOL)activateRow:(NSUInteger)i
+{
+    if (![self selectRow:i]) return NO;
+    FilesActivityRow *row = [rows objectAtIndex:i];
+    if (row->group) [job toggleGroup:row->key];
+    else if (row->item && [job stateOf:row->item] == FilesItemDecision) [job reviewDecision:self];
+    return YES;
+}
+- (void)mouseDown:(NSEvent *)event
+{
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    [[self window] makeFirstResponder:self];
+    for (NSUInteger i = 0; i < [rows count]; i++) {
+        if (!NSPointInRect(p, [self rectForRow:i])) continue;
+        FilesActivityRow *row = [rows objectAtIndex:i];
+        if (row->group || [event clickCount] == 2) [self activateRow:i];
+        else [self selectRow:i];
+        return;
+    }
+}
+- (NSString *)stateLabel:(FilesTransfer *)item color:(unsigned *)hex
+{
+    LMPalette p = LMPaletteCurrent();
+    *hex = p.mutedStrong;
+    switch ([job stateOf:item]) {
+        case FilesItemDecision: *hex = p.warning; return @"Needs a decision";
+        case FilesItemFailed: *hex = p.critical; return @"Failed";
+        case FilesItemUnknown: *hex = p.critical; return @"Unknown";
+        case FilesItemWorking: *hex = p.accentText; return @"Working";
+        case FilesItemCanceling: return @"Canceling";
+        case FilesItemWaiting: return @"Waiting";
+        case FilesItemDone: return @"Done";
+        case FilesItemSkipped: return @"Skipped";
+    }
+    return @"";
+}
+- (NSString *)detailFor:(FilesTransfer *)item
+{
+    switch ([job stateOf:item]) {
+        case FilesItemDecision: return @"That name is already in use";
+        case FilesItemFailed: case FilesItemUnknown: return item->reason ?: @"Check both locations.";
+        case FilesItemWorking: case FilesItemCanceling: {
+            NSString *measure = [item measure];
+            return measure ? [NSString stringWithFormat:@"%@   ·   %@",[item phrase:1],measure] : [item phrase:1];
+        }
+        case FilesItemWaiting: return [item phrase:0];
+        case FilesItemDone: return [item phrase:2];
+        case FilesItemSkipped: return item->reason ?: @"Canceled";
+    }
+    return @"";
+}
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i
+{
+    if (i >= [rows count]) return nil;
+    FilesActivityRow *row = [rows objectAtIndex:i];
+    if (row->group) return [NSString stringWithFormat:@"%@, %@",row->title,row->open ? @"expanded" : @"collapsed"];
+    if (!row->item) return row->title;
+    unsigned hex;
+    NSString *label = [NSString stringWithFormat:@"%@, %@, %@",[row->item displayLabel],
+        [self stateLabel:row->item color:&hex],[self detailFor:row->item]];
+    if (![row->key isEqual:selectedKey]) return label;
+    label = [label stringByAppendingFormat:@", from %@",row->item->source];
+    return [row->item->target length] ? [label stringByAppendingFormat:@", to %@",row->item->target] : label;
+}
+- (void)drawRect:(NSRect)dirty
+{
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    NSRect bounds = [self bounds];
+    NSFont *body = LMFont(LMTypeBodySize, NO), *label = LMFont(LMTypeLabelSize, NO);
+    for (NSUInteger i = 0; i < [rows count]; i++) {
+        NSRect r = [self rectForRow:i];
+        if (!NSIntersectsRect(r, dirty)) continue;
+        FilesActivityRow *row = [rows objectAtIndex:i];
+        [self drawSelectionForRow:i inRect:NSInsetRect(r, LMSpace1, 1)];
+        CGFloat x = LMSpace4, w = NSWidth(r) - 2 * LMSpace4;
+        if (!row->item) {
+            CGFloat textX = x;
+            if (row->group) {
+                LMDrawIcon(row->open ? LMIconChevronDown : LMIconChevron,
+                    LMLogicalRect(bounds, NSMakeRect(x - 2, NSMinY(r) + (LMSizeRow - 16) / 2, 16, 16), rtl),
+                    LMRawColor(p.mutedStrong), rtl);
+                textX += 16 + LMSpace2;
+            }
+            LMDrawLabel(row->title, LMLogicalRect(bounds, NSMakeRect(textX, NSMinY(r) + (LMSizeRow - LMTypeLabelHeight) / 2,
+                w - (textX - x), LMTypeLabelHeight), rtl), label, LMRawColor(p.mutedStrong));
+            continue;
+        }
+        unsigned hex;
+        NSString *state = [self stateLabel:row->item color:&hex];
+        NSDictionary *stateAttrs = [NSDictionary dictionaryWithObject:label forKey:NSFontAttributeName];
+        CGFloat stateW = MIN(w / 2, ceil([state sizeWithAttributes:stateAttrs].width) + 2);
+        CGFloat y = NSMinY(r) + LMSpace2;
+        LMDrawLabel(state, LMLogicalRect(bounds, NSMakeRect(x + w - stateW, y + 2, stateW, LMTypeLabelHeight), rtl),
+            label, LMRawColor(hex));
+        LMDrawLabel([row->item displayLabel], LMLogicalRect(bounds, NSMakeRect(x, y, w - stateW - LMSpace3, LMTypeBodyHeight), rtl),
+            body, LMRawColor(p.ink));
+        y += LMTypeBodyHeight;
+        LMDrawLabel([self detailFor:row->item], LMLogicalRect(bounds, NSMakeRect(x, y, w, LMTypeLabelHeight), rtl),
+            label, LMRawColor(p.mutedStrong));
+        if (![row->key isEqual:selectedKey]) continue;
+        y += LMTypeLabelHeight + LMSpace1;
+        LMDrawLabel([@"From  " stringByAppendingString:row->item->source],
+            LMLogicalRect(bounds, NSMakeRect(x, y, w, LMTypeLabelHeight), rtl), label, LMRawColor(p.mutedStrong));
+        if ([row->item->target length])
+            LMDrawLabel([@"To  " stringByAppendingString:row->item->target],
+                LMLogicalRect(bounds, NSMakeRect(x, y + LMTypeLabelHeight, w, LMTypeLabelHeight), rtl),
+                label, LMRawColor(p.mutedStrong));
+    }
+}
 @end
 
 @implementation FilesActivity
@@ -67,6 +296,9 @@ static NSDictionary *dragRevisions;
     if (!shared) {
         shared = [self new];
         shared->recent = [NSMutableArray new];
+        shared->conflicts = [NSMutableArray new];
+        shared->answers = [NSMutableArray new];
+        shared->openGroups = [NSMutableSet new];
         undoBatches = [NSMutableArray new];
         redoBatches = [NSMutableArray new];
         clipboardPaths = [NSMutableArray new];
@@ -82,6 +314,17 @@ static NSDictionary *dragRevisions;
     if (registration) return NO;
     for (FilesTransfer *item in batch) if ([item canRetry]) return YES;
     return NO;
+}
+- (FilesItemState)stateOf:(FilesTransfer *)item
+{
+    if (awaitingChoice && (item == running || [conflicts indexOfObjectIdenticalTo:item] != NSNotFound))
+        return FilesItemDecision;
+    if (item == running) return stopping ? FilesItemCanceling : FilesItemWorking;
+    if (item->complete) return FilesItemDone;
+    if (item->uncertain) return FilesItemUnknown;
+    if (item->skipped) return FilesItemSkipped;
+    if (item->reason) return FilesItemFailed;
+    return FilesItemWaiting;
 }
 - (void)layoutPanel
 {
@@ -101,19 +344,21 @@ static NSDictionary *dragRevisions;
     CGFloat footerTop = h - 56;
     CGFloat scrollH = MAX(72, footerTop - LMSpace3 - scrollTop);
     [scroll setFrame:LMLogicalRect(b, NSMakeRect(inset, scrollTop, innerW, scrollH), rtl)];
-    NSSize clipSize = [[scroll contentView] bounds].size;
-    if (NSWidth([log frame]) != clipSize.width) {
-        [log setFrameSize:NSMakeSize(clipSize.width, MAX(clipSize.height, NSHeight([log frame])))];
-    }
+    [list fit];
 
+    // One primary action at the trailing edge: answer the question while the
+    // job waits, retry once it has ended with failures.
     CGFloat btnY = h - 44;
+    BOOL showReview = registration && awaitingChoice && !stopping && decisionWindow != panel;
     BOOL showRetry = !registration && [self canRetry];
     BOOL showStop = registration != nil;
     CGFloat rx = w - inset - 140;
     [retry setFrame:LMLogicalRect(b, NSMakeRect(rx, btnY, 140, LMSizeTarget), rtl)];
-    CGFloat sx = showRetry ? (rx - LMSpace2 - 112) : (w - inset - 112);
+    [review setFrame:[retry frame]];
+    CGFloat sx = (showRetry || showReview) ? (rx - LMSpace2 - 112) : (w - inset - 112);
     [stop setFrame:LMLogicalRect(b, NSMakeRect(sx, btnY, 112, LMSizeTarget), rtl)];
     [retry setHidden:!showRetry];
+    [review setHidden:!showReview];
     [stop setHidden:!showStop];
 }
 - (void)refreshAppearance
@@ -128,19 +373,12 @@ static NSDictionary *dragRevisions;
     [scroll setDrawsBackground:YES];
     [scroll setBackgroundColor:LMRawColor(p.canvas)];
     [[scroll contentView] setBackgroundColor:LMRawColor(p.canvas)];
-    [log setDrawsBackground:YES];
-    [log setBackgroundColor:LMRawColor(p.canvas)];
-    [log setTextColor:LMRawColor(p.ink)];
-    [log setInsertionPointColor:LMRawColor(p.ink)];
-    NSTextStorage *ts = [log textStorage];
-    if (ts && [ts length] > 0) {
-        [ts addAttribute:NSForegroundColorAttributeName value:LMRawColor(p.ink) range:NSMakeRange(0, [ts length])];
-    }
     [retry configure:@"Retry Failed" label:@"Retry Failed" selected:NO palette:p];
+    [review configure:@"Answer the name conflict here" label:@"Review…" selected:NO palette:p];
     [stop configure:@"Cancel" label:@"Cancel" selected:NO palette:p];
     [self layoutPanel];
     [progress setNeedsDisplay:YES];
-    [log setNeedsDisplay:YES];
+    [list setNeedsDisplay:YES];
     [scroll setNeedsDisplay:YES];
     [surface setNeedsDisplay:YES];
 }
@@ -157,37 +395,72 @@ static NSDictionary *dragRevisions;
         [surface setNeedsDisplay:YES];
     }
 }
+- (void)toggleGroup:(NSString *)key
+{
+    if ([openGroups containsObject:key]) [openGroups removeObject:key];
+    else [openGroups addObject:key];
+    [self update];
+}
+- (FilesActivityRow *)rowFor:(FilesTransfer *)item
+{
+    FilesActivityRow *row = [[FilesActivityRow new] autorelease];
+    row->item = [item retain];
+    row->key = [[NSString alloc] initWithFormat:@"item:%p",item];
+    return row;
+}
+// Up to three items show as they are. More fold into one line that opens.
+- (void)addGroup:(NSString *)name items:(NSArray *)members to:(NSMutableArray *)rows
+{
+    NSUInteger count = [members count];
+    if (!count) return;
+    BOOL notes = [[members objectAtIndex:0] isKindOfClass:[NSString class]];
+    NSString *key = [@"group:" stringByAppendingString:name];
+    BOOL open = [openGroups containsObject:key];
+    if (count > 3 || notes) {
+        FilesActivityRow *row = [[FilesActivityRow new] autorelease];
+        row->key = [key copy];
+        row->title = notes ? [name copy] : [[NSString alloc] initWithFormat:@"%lu %@",(unsigned long)count,name];
+        row->group = YES;
+        row->open = open;
+        [rows addObject:row];
+        if (!open) return;
+    }
+    NSUInteger n = 0;
+    for (id member in members) {
+        if (!notes) { [rows addObject:[self rowFor:member]]; continue; }
+        FilesActivityRow *row = [[FilesActivityRow new] autorelease];
+        row->key = [[NSString alloc] initWithFormat:@"note:%lu",(unsigned long)n++];
+        row->title = [member copy];
+        [rows addObject:row];
+    }
+}
 - (void)update
 {
     NSUInteger done = 0, failed = 0, skipped = 0, unknown = 0;
     // The worker owns the running item's mutable fields. Read them only
     // once its completion has been delivered to the main thread.
-    NSMutableString *attention = log ? [NSMutableString string] : nil;
-    NSMutableString *active = log ? [NSMutableString string] : nil;
-    NSMutableString *finished = log ? [NSMutableString string] : nil;
+    NSMutableArray *attention = [NSMutableArray array], *working = [NSMutableArray array];
+    NSMutableArray *waiting = [NSMutableArray array], *finished = [NSMutableArray array], *left = [NSMutableArray array];
     for (FilesTransfer *item in batch) {
-        NSString *state = @"Pending";
-        NSMutableString *group = active;
-        if (item == running) state = stopping ? @"Canceling" : awaitingChoice ? @"Waiting for a decision" : @"Working";
-        else if (item->complete) { done++; state = @"Completed"; group = finished; }
-        else if (item->uncertain) { unknown++; state = @"Unknown"; group = attention; }
-        else if (item->skipped) { skipped++; state = @"Skipped"; group = finished; }
-        else if (item->reason) { failed++; state = @"Failed"; group = attention; }
-        if (!log) continue;
-        [group appendFormat:@"%@   ·   %@\n", state, [item displayLabel]];
-        if (item != running && item->reason) [group appendFormat:@"%@\n",item->reason];
-        [group appendString:item->source];
-        if (item != running && item->target) [group appendFormat:@"  →  %@",item->target];
-        [group appendString:@"\n\n"];
+        switch ([self stateOf:item]) {
+            case FilesItemDecision: [attention insertObject:item atIndex:0]; break;
+            case FilesItemFailed: failed++; [attention addObject:item]; break;
+            case FilesItemUnknown: unknown++; [attention addObject:item]; break;
+            case FilesItemWorking: case FilesItemCanceling: [working addObject:item]; break;
+            case FilesItemWaiting: [waiting addObject:item]; break;
+            case FilesItemDone: done++; [finished addObject:item]; break;
+            case FilesItemSkipped: skipped++; [left addObject:item]; break;
+        }
     }
-    NSUInteger left = [batch count] - done - failed - skipped - unknown;
+    NSUInteger remaining = [batch count] - done - failed - skipped - unknown;
     NSString *totals = [NSString stringWithFormat:@"%lu complete, %lu failed, %lu skipped, %lu pending",
-        (unsigned long)done,(unsigned long)failed,(unsigned long)skipped,(unsigned long)left];
+        (unsigned long)done,(unsigned long)failed,(unsigned long)skipped,(unsigned long)remaining];
     if (unknown) totals = [totals stringByAppendingFormat:@", %lu unknown",(unsigned long)unknown];
     [summary release];
     summary = [[NSString alloc] initWithFormat:@"%@   ·   %@",origin ?: @"Files",totals];
+    [registration setStatusText:awaitingChoice && !stopping ? @"Needs a decision" : nil];
     [[NSNotificationCenter defaultCenter] postNotificationName:FilesActivityDidUpdateNotification object:self];
-    if (!log) return;
+    if (!list) return;
     LMPalette p = LMPaletteCurrent();
     [retry setEnabled:[self canRetry]];
     [stop setEnabled:registration && !stopping];
@@ -197,8 +470,8 @@ static NSDictionary *dragRevisions;
         (failed || unknown) ? @"Needs attention" : skipped ? @"Finished with skipped items" : @"Completed";
     [heading setStringValue:title];
     [counts setStringValue:!batch ? @"File transfers and their results will appear here." : summary];
-    // The batch measures successful items. No byte estimate is available for
-    // the running transfer, and a skip or failure earns no completed units.
+    // The batch measures successful items, and the running one adds its own
+    // share. A skip or failure earns no completed units.
     [progress setWavy:YES];
     NSUInteger progTotal = [batch count] * 1000;
     NSUInteger progDone = done * 1000;
@@ -209,7 +482,7 @@ static NSDictionary *dragRevisions;
         progDone += (NSUInteger)llround(frac * 1000.0);
     }
     [progress setCompleted:progDone total:progTotal label:origin ?: @"File transfer"];
-    if (registration && left) {
+    if (registration && remaining) {
         BOOL activelyWorking = (running != nil) && !stopping && !awaitingChoice;
         if (![panel isVisible] && done == 0 && activelyWorking) {
             [progress setWorkingDelayed:YES];
@@ -220,11 +493,16 @@ static NSDictionary *dragRevisions;
     } else {
         [progress setWorkingDelayed:NO];
     }
-    [attention appendString:active];
-    [attention appendString:finished];
-    if ([recent count]) [attention appendFormat:@"Earlier\n%@",[recent componentsJoinedByString:@"\n"]];
-    [log setString:attention];
-    [log setTextColor:LMRawColor(p.ink)];
+    // What needs the user comes first, then the work under way. The rest
+    // folds away.
+    NSMutableArray *rows = [NSMutableArray array];
+    for (FilesTransfer *item in attention) [rows addObject:[self rowFor:item]];
+    for (FilesTransfer *item in working) [rows addObject:[self rowFor:item]];
+    [self addGroup:@"waiting" items:waiting to:rows];
+    [self addGroup:@"completed" items:finished to:rows];
+    [self addGroup:@"skipped" items:left to:rows];
+    [self addGroup:@"Earlier" items:recent to:rows];
+    [list setRows:rows];
     [self layoutPanel];
     [surface setNeedsDisplay:YES];
 }
@@ -246,14 +524,27 @@ static NSDictionary *dragRevisions;
     [[(NSView *)owner window] makeKeyAndOrderFront:self];
     [NSApp sendAction:@selector(retryFailed:) to:owner from:self];
 }
+// The question comes to this window. One window of an app cannot raise another
+// on every platform, so the user never has to go and find it.
+- (void)reviewDecision:(id)sender
+{
+    if (registration && awaitingChoice && owner) [(id)owner moveDecisionTo:panel];
+}
+// Closing Activity only closes the view. A question it holds returns to its source.
+- (BOOL)windowShouldClose:(id)sender
+{
+    if (awaitingChoice && decisionWindow == panel && owner) [(id)owner moveDecisionTo:[(NSView *)owner window]];
+    return YES;
+}
 - (void)stop:(id)sender { [registration stop:self]; }
 - (void)show:(id)sender
 {
     if (!panel) {
-        panel = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 630, 392)
+        panel = [[FilesActivityPanel alloc] initWithContentRect:NSMakeRect(0, 0, 560, 440)
             styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask|NSResizableWindowMask
             backing:NSBackingStoreBuffered defer:NO];
         [panel setReleasedWhenClosed:NO];
+        [panel setDelegate:(id)self];
         [panel setContentMinSize:NSMakeSize(320, 310)];
         [panel setTitle:@"File Activity"];
         surface = [[[FilesActivitySurface alloc] initWithFrame:[[panel contentView] bounds]] autorelease];
@@ -265,24 +556,22 @@ static NSDictionary *dragRevisions;
         counts = LMFormLabel(surface, @"");
         [counts setFont:LMFont(LMTypeLabelSize, NO)];
 
-        progress = [[[LMProgress alloc] initWithFrame:NSMakeRect(16, 88, 598, LMSizeProgressHeight)] autorelease];
+        progress = [[[LMProgress alloc] initWithFrame:NSMakeRect(16, 88, 528, LMSizeProgressHeight)] autorelease];
         [progress setWavy:YES];
         [surface addSubview:progress];
 
-        scroll = [[[LMScrollView alloc] initWithFrame:NSMakeRect(16, 110, 598, 224)] autorelease];
+        scroll = [[[LMScrollView alloc] initWithFrame:NSMakeRect(16, 110, 528, 224)] autorelease];
         [scroll setHasVerticalScroller:YES];
         [scroll setBorderType:NSLineBorder];
-        log = [[[NSTextView alloc] initWithFrame:[[scroll contentView] bounds]] autorelease];
-        [log setEditable:NO];
-        [log setSelectable:YES];
-        [log setFont:LMFont(LMTypeLabelSize, NO)];
-        [log setAutoresizingMask:NSViewWidthSizable];
-        [log setTextContainerInset:NSMakeSize(LMSpace3, LMSpace3)];
-        [scroll setDocumentView:log];
+        list = [[[FilesActivityList alloc] initWithFrame:[[scroll contentView] bounds]] autorelease];
+        list->job = self;
+        [list setTracksHoveredRow:YES];
+        [scroll setDocumentView:list];
         [surface addSubview:scroll];
 
         stop = [self barButton:@"Cancel" icon:LMIconStop primary:NO action:@selector(stop:)];
         retry = [self barButton:@"Retry Failed" icon:LMIconRefresh primary:YES action:@selector(retry:)];
+        review = [self barButton:@"Review…" icon:LMIconWarning primary:YES action:@selector(reviewDecision:)];
 
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(panelDidResize:)
             name:NSWindowDidResizeNotification object:panel];

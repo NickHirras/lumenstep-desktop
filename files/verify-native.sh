@@ -452,7 +452,12 @@ sleep .35
 test -f '/tmp/Studio/Sketches/Afterglow.png'
 wtype -M ctrl -k v -m ctrl
 sleep .35
-wtype -k Return  # Keep Both at the collision review
+# The copy has the same size and date as the item already here, so Return
+# would skip it. Keep Both is the other answer.
+grep -Fq 'FilesConflict: That name is already in use' /out/Files.log
+wtype -k Tab
+sleep .2
+wtype -k space
 sleep .5
 test -f '/tmp/Studio/Sketches/Afterglow copy.png'
 wtype -M ctrl -M shift -k d -m shift -m ctrl
