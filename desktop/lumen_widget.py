@@ -23,6 +23,8 @@ files, Wayland display, D-Bus bus or lumen-mcp socket. Declared `https://` hosts
 fetched by the outside broker and read with `ctx.http_text(url)` or
 `ctx.http_json(url)`. `ctx.format_time(value)` writes a wall time on the user's
 12-hour or 24-hour clock; `ctx.time_format` and `ctx.use_24h` report the choice.
+`ctx.place` is the owner's town when the widget is granted `"place": true`. A key the
+owner entered for the widget's data source never enters the sandbox.
 """
 from __future__ import annotations
 
@@ -66,6 +68,10 @@ class WidgetContext:
         self.now_iso: str = str(payload.get('now_iso') or '')
         raw_time_format = payload.get('time_format')
         self.time_format: str = raw_time_format if raw_time_format in ('12h', '24h') else '24h'
+        raw_place = payload.get('place')
+        # The owner's town, for a widget granted `"place": true`: name, region, country, country_code,
+        # latitude, longitude and timezone. None when it was not granted or no place is set.
+        self.place = MappingProxyType(dict(raw_place)) if isinstance(raw_place, dict) else None
 
     @property
     def use_24h(self) -> bool:

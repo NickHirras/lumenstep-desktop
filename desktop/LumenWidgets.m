@@ -607,6 +607,38 @@ static NSImage *wCachedImage(NSString *path) {
 }
 @end
 
+// A key for the widget's data source. What is typed is hidden, sent once to the broker for the
+// keyring and never shown again: the field comes back empty and says the key is saved.
+@interface WidgetSecretField : NSSecureTextField {
+@public
+    NSString *widgetID;
+    NSString *settingKey;
+    BOOL isDraft;
+}
+@end
+@implementation WidgetSecretField
+- (void)dealloc {
+    [widgetID release];
+    [settingKey release];
+    [super dealloc];
+}
+// A secure field draws only its dots, so the hint is drawn here while the field is empty and idle.
+- (void)drawRect:(NSRect)rect {
+    [super drawRect:rect];
+    NSString *hint = [[self cell] placeholderString];
+    if (![hint length] || [[self stringValue] length] || [self currentEditor]) return;
+    NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    [style setLineBreakMode:NSLineBreakByTruncatingTail];
+    // The cell keeps a fixed-pitch font for its dots. The hint reads like the other fields on the card.
+    NSFont *font = LMFontWeight([[self font] pointSize], 400);
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
+        LMRawColor(LMPaletteCurrent().muted), NSForegroundColorAttributeName, style, NSParagraphStyleAttributeName, nil];
+    NSRect inside = [[self cell] titleRectForBounds:[self bounds]];
+    CGFloat lineH = ceil([hint sizeWithAttributes:attrs].height);
+    [hint drawInRect:NSMakeRect(NSMinX(inside), floor(NSMidY(inside) - lineH / 2), NSWidth(inside), lineH) withAttributes:attrs];
+}
+@end
+
 @class WidgetApertureOverlayView;
 
 @interface WidgetCardView : NSView {
@@ -945,7 +977,8 @@ static NSImage *wCachedImage(NSString *path) {
         && isPreviewDraft == draft && isQuickPeek == peek && formPaletteKey == paletteKey
         && NSEqualSizes(formSize, [self bounds].size)
         && [wSub(model, @"settings_schema") isEqual:wSub(widgetModel, @"settings_schema")]
-        && [wSub(model, @"settings_values") isEqual:wSub(widgetModel, @"settings_values")];
+        && [wSub(model, @"settings_values") isEqual:wSub(widgetModel, @"settings_values")]
+        && [wSub(model, @"settings_hints") isEqual:wSub(widgetModel, @"settings_hints")];
     [widgetModel autorelease];
     widgetModel = [model retain];
     formPaletteKey = paletteKey;
@@ -978,17 +1011,28 @@ static NSImage *wCachedImage(NSString *path) {
 
         NSDictionary *schema = wSub(model, @"settings_schema");
         NSDictionary *vals = wSub(model, @"settings_values");
+        NSDictionary *hints = wSub(model, @"settings_hints");
         CGFloat fy = 90;
         if (h < 200) fy = 74;
-        NSArray *keys = [[schema allKeys] sortedArrayUsingSelector:@selector(compare:)];
+        // A key comes first, so the field a card asks for is there at every size. A draft has no Edit
+        // button under the form and uses that room for another row.
+        BOOL editRow = !draft && h >= 168;
+        NSMutableArray *keys = [NSMutableArray array];
+        for (NSString *skey in [[schema allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+            BOOL secret = [wStr(wSub(schema, skey), @"type") isEqualToString:@"secret"];
+            NSUInteger at = 0;
+            while (secret && at < [keys count]
+                   && [wStr(wSub(schema, [keys objectAtIndex:at]), @"type") isEqualToString:@"secret"]) at++;
+            [keys insertObject:skey atIndex:(secret ? at : [keys count])];
+        }
         for (NSString *skey in keys) {
-            if (fy + 30 > h - 46) break;
+            if (fy + 30 > h - (editRow ? 46 : 12)) break;
             NSDictionary *spec = wSub(schema, skey);
             NSString *lbl = wStr(spec, @"label");
             if (![lbl length]) lbl = skey;
             CGFloat lw = MIN(108, floor((w - 28) * 0.42));
             NSTextField *cap = [[[NSTextField alloc] initWithFrame:NSMakeRect(14, fy + 5, lw, 18)] autorelease];
-            [cap setEditable:NO];
+            [cap setEditable:NO]; [cap setSelectable:NO];
             [cap setBezeled:NO];
             [cap setDrawsBackground:NO];
             [cap setFont:LMFontWeight(12, 500)];
@@ -996,20 +1040,35 @@ static NSImage *wCachedImage(NSString *path) {
             [cap setStringValue:lbl];
             [self addSubview:cap];
 
-            WidgetSettingField *fld = [[[WidgetSettingField alloc] initWithFrame:NSMakeRect(14 + lw + 6, fy, w - 28 - lw - 6, 26)] autorelease];
-            fld->widgetID = [wid copy];
-            fld->settingKey = [skey copy];
-            fld->isDraft = draft;
+            NSRect fieldFrame = NSMakeRect(14 + lw + 6, fy, w - 28 - lw - 6, 26);
+            NSString *hint = wStr(hints, skey);
+            NSTextField *fld = nil;
+            if ([wStr(spec, @"type") isEqualToString:@"secret"]) {
+                WidgetSecretField *secret = [[[WidgetSecretField alloc] initWithFrame:fieldFrame] autorelease];
+                secret->widgetID = [wid copy];
+                secret->settingKey = [skey copy];
+                secret->isDraft = draft;
+                if (wBool(vals, skey)) hint = @"Saved. Type to replace";
+                fld = secret;
+            } else {
+                WidgetSettingField *plain = [[[WidgetSettingField alloc] initWithFrame:fieldFrame] autorelease];
+                plain->widgetID = [wid copy];
+                plain->settingKey = [skey copy];
+                plain->isDraft = draft;
+                id curVal = [vals objectForKey:skey];
+                [plain setStringValue:curVal ? [curVal description] : @""];
+                fld = plain;
+            }
             [fld setFont:LMFontWeight(12.5, 400)];
-            id curVal = [vals objectForKey:skey];
-            [fld setStringValue:curVal ? [curVal description] : @""];
+            if ([hint length]) [[fld cell] setPlaceholderString:hint];
+            [fld setToolTip:lbl];
             [fld setTarget:self];
             [fld setAction:@selector(commitSettingField:)];
             [self addSubview:fld];
             fy += 30;
         }
 
-        if (!draft && h >= 168) {
+        if (editRow) {
             LMBarButton *editBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(14, h - 38, MIN(148, w - 28), 28)] autorelease];
             [editBtn configure:@"Edit in Create My Widget" label:@"Edit in Studio…" selected:NO palette:pal];
             [editBtn setOutlined:YES];
@@ -1105,20 +1164,31 @@ static NSImage *wCachedImage(NSString *path) {
 }
 
 - (void)commitSettingField:(id)sender {
-    if (![sender isKindOfClass:[WidgetSettingField class]]) return;
-    WidgetSettingField *f = (WidgetSettingField *)sender;
-    NSString *val = [f stringValue] ?: @"";
-    if (f->isDraft) {
+    NSString *wid = nil, *key = nil;
+    BOOL draft = NO;
+    if ([sender isKindOfClass:[WidgetSecretField class]]) {
+        WidgetSecretField *f = (WidgetSecretField *)sender;
+        if (![[f stringValue] length]) return;      // an empty field keeps the saved key
+        wid = f->widgetID; key = f->settingKey; draft = f->isDraft;
+    } else if ([sender isKindOfClass:[WidgetSettingField class]]) {
+        WidgetSettingField *f = (WidgetSettingField *)sender;
+        wid = f->widgetID; key = f->settingKey; draft = f->isDraft;
+    } else {
+        return;
+    }
+    NSString *val = [[[sender stringValue] copy] autorelease] ?: @"";
+    if ([sender isKindOfClass:[WidgetSecretField class]]) [sender setStringValue:@""];   // it is not kept on screen
+    if (draft) {
         [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
             @"draft_setting", @"op",
-            f->settingKey ?: @"", @"key",
+            key ?: @"", @"key",
             val, @"value",
             nil]];
     } else {
         [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
             @"widget_setting", @"op",
-            f->widgetID ?: @"", @"widget_id",
-            f->settingKey ?: @"", @"key",
+            wid ?: @"", @"widget_id",
+            key ?: @"", @"key",
             val, @"value",
             nil]];
     }
@@ -2139,6 +2209,7 @@ static CGFloat wWrappedHeight(NSString *text, NSFont *font, CGFloat width) {
 static NSTextField *wLabel(NSString *text, CGFloat size, int weight, NSColor *color) {
     NSTextField *label = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [label setEditable:NO];
+    [label setSelectable:NO];       // a caption is not a stop for Tab
     [label setBezeled:NO];
     [label setDrawsBackground:NO];
     [label setFont:LMFontWeight(size, weight)];
@@ -2261,6 +2332,7 @@ static const CGFloat ChatPad = 12.0;
 }
 - (id)initWithFrame:(NSRect)frame controller:(WidgetAppController *)ctrl;
 - (void)applyState:(NSDictionary *)state;
+- (void)linkKeyViewsThen:(NSView *)onward;
 - (void)focusPrompt;
 - (void)undoDraft:(id)sender;
 - (void)redoDraft:(id)sender;
@@ -2282,9 +2354,10 @@ static const CGFloat ChatPad = 12.0;
         controller = ctrl;
         LMPalette pal = LMPaletteCurrent();
 
+        // Its scroller is set with the conversation. Hiding it automatically lets AppKit add a horizontal one
+        // while the window narrows, and the two then take turns until the stack runs out.
         chatScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
-        [chatScroll setHasVerticalScroller:YES];
-        [chatScroll setAutohidesScrollers:YES];
+        [chatScroll setBorderType:NSNoBorder];
         [chatScroll setDrawsBackground:NO];
         [self addSubview:chatScroll];
 
@@ -2395,6 +2468,20 @@ static const CGFloat ChatPad = 12.0;
     [[self window] makeFirstResponder:promptField];
 }
 
+// Tab follows reading order: the request and its buttons, then the draft from its sizes down to Add to
+// Desktop, then `onward`. The window's own loop arrives at the line under the conversation.
+- (void)linkKeyViewsThen:(NSView *)onward {
+    NSMutableArray *stops = [NSMutableArray arrayWithObjects:statusLabel, promptField, sendBtn, startOverBtn, stopBtn, nil];
+    [stops addObjectsFromArray:[sizeSegments subviews]];
+    [stops addObject:flipBtn];
+    for (NSView *view in [cardView subviews])
+        if ([view isKindOfClass:[NSControl class]]) [stops addObject:view];
+    [stops addObjectsFromArray:[NSArray arrayWithObjects:undoBtn, redoBtn, codeBtn, commitBtn, nil]];
+    if (onward) [stops addObject:onward];
+    for (NSUInteger i = 0; i + 1 < [stops count]; i++)
+        [[stops objectAtIndex:i] setNextKeyView:[stops objectAtIndex:i + 1]];
+}
+
 // An idea fills the request and waits. Nothing is sent until the owner chooses Create.
 - (void)useIdea:(LMBarButton *)sender {
     [promptField setStringValue:[sender command] ?: @""];
@@ -2452,8 +2539,10 @@ static const CGFloat ChatPad = 12.0;
     NSArray *messages = wArr(draft, @"messages");
     NSArray *ideas = wArr(draft, @"ideas");
     NSArray *facts = wArr(draft, @"facts");
+    CGFloat clipH = NSHeight([chatScroll frame]);
     NSArray *key = [NSArray arrayWithObjects:messages, ideas, facts, wStr(draft, @"name"),
-                    [NSNumber numberWithDouble:width], [NSNumber numberWithUnsignedInt:pal.windowBg ^ pal.accentSoft], nil];
+                    [NSNumber numberWithDouble:width], [NSNumber numberWithDouble:clipH],
+                    [NSNumber numberWithUnsignedInt:pal.windowBg ^ pal.accentSoft], nil];
     if ([key isEqual:chatKey]) return;
     [chatKey release];
     chatKey = [key retain];
@@ -2509,8 +2598,8 @@ static const CGFloat ChatPad = 12.0;
         [doc addSubview:about];
         y += NSHeight([about frame]) + 8;
     }
-    CGFloat clipH = [chatScroll contentSize].height;
     [doc setFrameSize:NSMakeSize(width, MAX(y, clipH))];
+    [chatScroll setHasVerticalScroller:(y > clipH)];
     [chatScroll setDocumentView:doc];
     [[chatScroll contentView] scrollToPoint:NSMakePoint(0, MAX(0, y - clipH))];
     [chatScroll reflectScrolledClipView:[chatScroll contentView]];
@@ -2735,7 +2824,7 @@ static const CGFloat ChatPad = 12.0;
         [self addSubview:headerCreateBtn];
 
         placementLabel = [[NSTextField alloc] initWithFrame:NSZeroRect];
-        [placementLabel setEditable:NO]; [placementLabel setBezeled:NO]; [placementLabel setDrawsBackground:NO];
+        [placementLabel setEditable:NO]; [placementLabel setSelectable:NO]; [placementLabel setBezeled:NO]; [placementLabel setDrawsBackground:NO];
         [placementLabel setFont:LMFontWeight(13, 400)];
         [placementLabel setStringValue:@"Place on"];
         [self addSubview:placementLabel];
@@ -2957,6 +3046,7 @@ static const CGFloat ChatPad = 12.0;
         bodyKey = nil;
         [createPane setFrame:NSMakeRect(24, bodyY, NSWidth(b) - 48, bodyH)];
         [createPane applyState:state];
+        [createPane linkKeyViewsThen:[modeSegments buttonAtIndex:0]];
         if (entered) [createPane focusPrompt];
         [self setNeedsDisplay:YES];
         return;
@@ -3053,21 +3143,21 @@ static const CGFloat ChatPad = 12.0;
             CGFloat copyW = MAX(120, custX - 18 - 12);
 
             NSTextField *tLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 12, copyW, 22)] autorelease];
-            [tLbl setEditable:NO]; [tLbl setBezeled:NO]; [tLbl setDrawsBackground:NO];
+            [tLbl setEditable:NO]; [tLbl setSelectable:NO]; [tLbl setBezeled:NO]; [tLbl setDrawsBackground:NO];
             [tLbl setFont:LMFontWeight(15, 600)];
             [tLbl setTextColor:LMRawColor(pal.ink)];
             [tLbl setStringValue:wStr(item, @"name")];
             [box addSubview:tLbl];
 
             NSTextField *dLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 36, copyW, 20)] autorelease];
-            [dLbl setEditable:NO]; [dLbl setBezeled:NO]; [dLbl setDrawsBackground:NO];
+            [dLbl setEditable:NO]; [dLbl setSelectable:NO]; [dLbl setBezeled:NO]; [dLbl setDrawsBackground:NO];
             [dLbl setFont:LMFontWeight(13, 400)];
             [dLbl setTextColor:LMRawColor(pal.muted)];
             [dLbl setStringValue:wStr(item, @"description")];
             [box addSubview:dLbl];
 
             NSTextField *pLbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(18, 62, boxW - 36, 34)] autorelease];
-            [pLbl setEditable:NO]; [pLbl setBezeled:NO]; [pLbl setDrawsBackground:NO];
+            [pLbl setEditable:NO]; [pLbl setSelectable:NO]; [pLbl setBezeled:NO]; [pLbl setDrawsBackground:NO];
             [pLbl setFont:LMFontWeight(12, 500)];
             [pLbl setTextColor:LMRawColor(pal.accentText)];
             [pLbl setStringValue:[NSString stringWithFormat:@"Prompt: “%@”", wStr(item, @"prompt_card")]];
@@ -3128,7 +3218,7 @@ static const CGFloat ChatPad = 12.0;
         FlippedContainerView *listDoc = [[[FlippedContainerView alloc] initWithFrame:NSMakeRect(0, 0, listClipW, docH)] autorelease];
         if (![placed count]) {
             NSTextField *empty = [[[NSTextField alloc] initWithFrame:NSMakeRect(12, 24, rowW - 24, 24)] autorelease];
-            [empty setEditable:NO]; [empty setBezeled:NO]; [empty setDrawsBackground:NO];
+            [empty setEditable:NO]; [empty setSelectable:NO]; [empty setBezeled:NO]; [empty setDrawsBackground:NO];
             [empty setFont:LMFontWeight(14, 500)];
             [empty setTextColor:LMRawColor(pal.muted)];
             [empty setStringValue:@"No widgets placed on your desktop yet. Browse templates or click + Create."];
@@ -3168,7 +3258,7 @@ static const CGFloat ChatPad = 12.0;
                 }
                 CGFloat textW = MAX(120, leadBtnX - 20 - 12);
                 NSTextField *nm = [[[NSTextField alloc] initWithFrame:NSMakeRect(20, 12, textW, 22)] autorelease];
-                [nm setEditable:NO]; [nm setBezeled:NO]; [nm setDrawsBackground:NO];
+                [nm setEditable:NO]; [nm setSelectable:NO]; [nm setBezeled:NO]; [nm setDrawsBackground:NO];
                 [nm setFont:LMFontWeight(15, 600)];
                 [nm setTextColor:LMRawColor(pal.ink)];
                 [nm setStringValue:[NSString stringWithFormat:@"%@  (%@)", name, wStr(wm, @"size")]];
@@ -3176,7 +3266,7 @@ static const CGFloat ChatPad = 12.0;
 
                 NSDictionary *prov = wSub(wm, @"provenance");
                 NSTextField *pr = [[[NSTextField alloc] initWithFrame:NSMakeRect(20, 38, textW, 20)] autorelease];
-                [pr setEditable:NO]; [pr setBezeled:NO]; [pr setDrawsBackground:NO];
+                [pr setEditable:NO]; [pr setSelectable:NO]; [pr setBezeled:NO]; [pr setDrawsBackground:NO];
                 [pr setFont:LMFontWeight(12, 400)];
                 [pr setTextColor:LMRawColor(pal.muted)];
                 NSString *display = wStr(wm, @"display_label");
@@ -3656,6 +3746,8 @@ static const CGFloat ChatPad = 12.0;
 - (void)applyBrokerState:(NSDictionary *)state {
     [latestState autorelease];
     latestState = [state retain];
+    // This news comes over a socket, not as an input event, so tell assistive tools the screen changed.
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMAccessibilityCollectionChangedNotification object:nil];
 
     BOOL peek = wBool(state, @"quick_peek");
     unsigned desiredLayer = peek ? LMWLayerOverlay : LMWLayerBottom;

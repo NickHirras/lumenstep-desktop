@@ -22,7 +22,7 @@ HOSTS = (GEOCODING_HOST, FORECAST_HOST)
 REFRESH_SECONDS = 1800
 FORECAST_DAYS = 6
 UNITS = ('auto', 'fahrenheit', 'celsius')
-EMPTY = 'Right-click and choose Flip to set a place.'
+EMPTY = 'Right-click and choose Flip to set a place.'   # or My place, set once in System Settings
 # Countries whose forecasts are read in Fahrenheit.
 FAHRENHEIT_COUNTRIES = frozenset({'US', 'BS', 'BZ', 'KY', 'PW', 'FM', 'MH', 'LR'})
 
@@ -144,6 +144,16 @@ def units_from_prompt(text: str) -> str | None:
     if re.search(r'\b(?:fahrenheit|imperial)\b|°\s*f\b', low):
         return 'fahrenheit'
     return None
+
+
+_HERE = re.compile(
+    r"\b(?:my (?:location|area|city|town|place|home|neighbou?rhood)|here|where i (?:am|live)|(?:my )?current location|"
+    r'local(?:ly)?|near ?me|nearby|outside|at home)\b', re.IGNORECASE)
+
+
+def means_here(text: str) -> bool:
+    """Whether a request asks for wherever the owner is: "my area", "here", "local weather"."""
+    return _HERE.search(text or '') is not None
 
 
 def _clean_place(raw: str) -> str:
@@ -319,19 +329,25 @@ def build_data(place: dict[str, Any], forecast: dict[str, Any], units: str) -> d
     return data
 
 
-def resolve(settings: dict[str, Any], state: dict[str, Any],
-            fetch: Callable[[str], str]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+def resolve(settings: dict[str, Any], state: dict[str, Any], fetch: Callable[[str], str],
+            home: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Look up the place once, then read its forecast. `fetch` is the broker's allowlisted GET.
 
-    Returns the widget data and the state to keep. No place set returns no data, so the card
+    With no place set on the widget it shows `home`, the owner's My place, which needs no lookup.
+    Returns the widget data and the state to keep. No place at all returns no data, so the card
     shows its empty message. Network failures propagate so the broker can keep the last reading.
     """
     query = ' '.join(str(settings.get('location') or '').split())
-    if not query:
-        return None, {key: value for key, value in state.items() if key != 'place'}
     units = effective_units(settings.get('units'))
     place = state.get('place') if isinstance(state.get('place'), dict) else None
-    if not place or place.get('query') != query.lower():
+    if not query:
+        state = {key: value for key, value in state.items() if key != 'place'}
+        if not home:
+            return None, state
+        place = {'name': str(home.get('name') or ''), 'admin1': str(home.get('region') or ''),
+                 'country': str(home.get('country') or ''),
+                 'latitude': float(home['latitude']), 'longitude': float(home['longitude'])}
+    elif not place or place.get('query') != query.lower():
         name, hints = split_place(query)
         try:
             answer = json.loads(fetch(geocoding_url(name)))
@@ -354,7 +370,7 @@ def resolve(settings: dict[str, Any], state: dict[str, Any],
         raise ValueError('The forecast returned an unreadable answer.') from exc
     if not isinstance(forecast, dict):
         raise ValueError('The forecast returned an unreadable answer.')
-    return build_data(place, forecast, units), {**state, 'place': place}
+    return build_data(place, forecast, units), {**state, 'place': place} if query else state
 
 
 def sample(location: str = '') -> dict[str, Any]:

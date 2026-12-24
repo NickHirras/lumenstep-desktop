@@ -4636,6 +4636,7 @@ class MCPController:
                 or wgrants.get('local_sources')
                 or wgrants.get('hosts')
                 or wgrants.get('paths')
+                or wgrants.get('place')
                 or wsrc.get('hosts')
                 or wsrc.get('type') in ('calendar.next', 'files.folder', 'contact.card', 'bookmark.work', 'continuity.peer',
                                          'reader.feed', 'recorder.memo', 'mail.thread')

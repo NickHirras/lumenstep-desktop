@@ -44,6 +44,7 @@ if [[ ${1:-} == session ]]; then
     else
         # The assistant and the services a widget reads are canned here. The two-display session has neither.
         export LUMEN_ASSISTANT_TEST=1 LUMEN_WIDGET_HTTP_TEST="$XDG_RUNTIME_DIR/lumen-widget-http-test.json"
+        export LUMEN_WIDGET_SECRETS_TEST="$XDG_RUNTIME_DIR/lumen-widget-secrets-test.json"
         wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
         python3 -Bu /desktop/test_widgets.py wayland "$suite" /shots | tee "$out/widgets.log"
     fi
@@ -59,6 +60,22 @@ rm -rf "$root_out" && mkdir -p "$root_out"
 echo "=== Suite 1: 12-Cell Validator, Taint Security, bwrap Sandbox & MCP Unit Tests ==="
 PYTHONPATH=desktop /usr/bin/python3 -B desktop/test_widgets.py unit "$root_out"
 PYTHONPATH=desktop /usr/bin/python3 -B -m unittest desktop/test_lumen_mcp.py desktop/test_toolkit.py
+
+# The keyring a widget's key is kept in is a real Secret Service here, made for this run and thrown away
+# with its container. The image comes from google/build-test.
+keyring_image=${LUMEN_KEYRING_TEST_IMAGE:-localhost/lumen-goa-test}
+if podman image exists "$keyring_image"; then
+    echo "=== Suite 1b: Widget keys in a disposable keyring ==="
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/tmp/home -e XDG_RUNTIME_DIR=/tmp/runtime -e LUMEN_WIDGET_KEYRING_TEST=1 \
+        -v "$PWD/desktop:/desktop:ro" "$keyring_image" bash -ec '
+            mkdir -p -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+            dbus-run-session -- bash -ec "
+                printf disposable | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+                python3 -B /desktop/test_widget_keyring.py"'
+else
+    echo "=== Suite 1b skipped: $keyring_image is not built (bash google/build-test), so the keyring was not exercised ==="
+fi
 
 if [[ ! -d build/Lumen.theme ]]; then
     podman run --rm --init --network=none --cpus=4 \
@@ -135,7 +152,9 @@ podman run --rm --init --network=none --cpus=3 \
         mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
         python3 /desktop/decorations.py
         cp -r /desktop/config /tmp/config
-        LD_LIBRARY_PATH=/opt/lumen timeout 240 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+        # F10 shrinks the focused window to the smallest size the studio allows; F9 restores it.
+        sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"760\" height=\"520\"/></keybind><keybind key=\"F9\"><action name=\"ResizeTo\" width=\"920\" height=\"640\"/></keybind>" /tmp/config/rc.xml
+        LD_LIBRARY_PATH=/opt/lumen timeout 320 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
             -S "bash /desktop/widgets-test session '"$suite"'" 2>/out/labwc.log
     '
 test -f "$out/passed" || { tail -60 "$out/labwc.log"; exit 1; }

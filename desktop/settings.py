@@ -13,6 +13,7 @@ import media
 import power
 import wifi
 import clock_format
+import my_place
 import bluetooth
 import printers
 import recent_history
@@ -108,7 +109,7 @@ def setting_page(key):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
-    if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'widgets'):
+    if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'widgets', 'place'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', *POWER_CHOICES):
@@ -246,6 +247,7 @@ class Settings:
         self.network_busy = False
         self.note = ''
         self.note_page = 0
+        self.place_busy = False
         self.undo, self.redo = [], []
         self.appearance = ShellAppearance(None, None, PERSONAL)
         self.displays = Outputs(None, None, SEAT and PERSONAL)
@@ -1501,7 +1503,7 @@ class Settings:
                     demo=sorted(self.desktop.capture.demo.selected),
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
-                    **self.widget_state())
+                    **self.widget_state(), **self.place_state())
         if page is not None:
             data['page'] = page
         if tab is not None:
@@ -1529,6 +1531,63 @@ class Settings:
             enabled = bool(saved.get('desktop_enabled', True))
             count = len(saved.get('placed') or ())
         return {'widgetsEnabled': enabled, 'widgetsCount': count}
+
+    def place_state(self):
+        return {'placeLabel': my_place.label(my_place.read_place()), 'placeBusy': self.place_busy}
+
+    def _place_changed(self):
+        """Widgets that use My place read again, in this process or in the standalone host."""
+        broker = self.widget_host()
+        if broker is not None:
+            broker.on_place_changed()
+        else:
+            send_widget_op({'op': 'place_changed'})
+
+    def place_action(self, action, value):
+        """Set My place from a typed town, or forget it. The lookup runs off the main loop."""
+        if action == 'clear':
+            try:
+                my_place.write_place(None, personal=PERSONAL)
+                self.note = 'My place was removed.'
+                self._place_changed()
+            except OSError:
+                self.note = 'Could not remove My place. Try again.'
+        elif action == 'set' and not self.place_busy:
+            typed = ' '.join(str(value or '').split())[:80]
+            if not typed:
+                self.note = 'Type a town or city, such as “Lisbon” or “Springfield, IL”.'
+            else:
+                self.place_busy = True
+                threading.Thread(target=self._find_place, args=(typed,), daemon=True).start()
+        self.publish()
+
+    def _find_place(self, typed):
+        try:
+            import widgets      # its fetcher keeps the request on the one approved host
+            fetcher = widgets.WidgetHttpFetcher()
+            found = my_place.lookup(typed, lambda url: fetcher.fetch(url, [my_place.LOOKUP_HOST]))
+            error = ''
+        except my_place.PlaceError as exc:
+            found, error = None, str(exc)
+        except Exception:       # offline, or an answer that could not be read
+            found, error = None, 'Could not look that up. Check your connection and try again.'
+        GLib.idle_add(self._found_place, found, error)
+
+    def _found_place(self, found, error):
+        self.place_busy = False
+        if found is not None:
+            try:
+                found = my_place.write_place(found, personal=PERSONAL)
+                self.note = f'My place is {my_place.label(found)}.'
+                self._place_changed()
+            except OSError:
+                self.note = 'Could not save My place. Try again.'
+        else:
+            self.note = error
+        self.note_page, self.last = PAGES['desktop'], None
+        if self.channel is not None:
+            self.publish()
+        return False
 
     def widgets_action(self, action, value):
         broker = self.widget_host()
@@ -2005,6 +2064,8 @@ class Settings:
                 return self.gallery_previews(channel, value)
             if key.startswith('gallery.'):
                 return self.gallery_action(channel, key[8:], value)
+            if key.startswith('place.'):
+                return self.place_action(key[6:], value)
             before = self.values_for_edit(key, value)
             if key in ('undo', 'redo'):
                 self.reverse_edit(key == 'redo')

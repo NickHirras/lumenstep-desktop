@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,8 +29,10 @@ testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([],
 
 import clock_format
 import lumen_mcp
+import my_place
 import widget_author
 import widget_producers
+import widget_secrets
 import widget_weather
 import widgets
 
@@ -43,6 +46,8 @@ class WidgetArchitectureUnitTests(unittest.TestCase):
         os.environ['LUMEN_WIDGETS_NO_SPAWN'] = '1'
         os.environ['LUMEN_WIDGETS_SYNC_PROVIDERS'] = '1'
         self.enterContext(patch.object(clock_format, '_session_mode', '24h'))
+        # My place lives in memory here. No test reads or writes the place of whoever runs it.
+        self.enterContext(patch.object(my_place, '_session_place', None))
 
     def tearDown(self) -> None:
         for key, prev in (
@@ -2668,7 +2673,8 @@ def load(ctx):
         guide = widget_author.guide(catalog, sorted(widgets.ALLOWED_SYMBOLS), widgets.TIME_FORMAT_HINT)
         for word in (*sorted(widgets.PRIMITIVE_TYPES - {'dropTarget', 'image', 'switch'}), *widgets.TEXT_ROLES,
                      *widgets.TONE_ROLES, 'weather.forecast', '{state.key}', 'refresh_seconds', '"cannot"',
-                     'Never invent', *catalog):
+                     'Never invent', '"place": true', *(f'{{place.{name}}}' for name in my_place.FIELDS), 'ctx.place',
+                     '"type": "secret"', '{secret.api_key}', 'Never ask for a password', *catalog):
             self.assertIn(word, guide, word)
         self.assertLess(len(guide), 60_000)
         request = widget_author.build_request('Tide times', guide)
@@ -2680,6 +2686,353 @@ def load(ctx):
         for reply in ('', 'no json here', '{"bundle": "text"}', '{"bundle": {}, "source_py": "' + 'x' * 50_000 + '"}'):
             with self.assertRaises(widget_author.AuthorError, msg=reply[:40]):
                 widget_author.parse_reply(reply)
+
+    # ---- My place and keys ---------------------------------------------------
+
+    def _home(self, place: dict | None = None) -> None:
+        """Set My place for the rest of a test, in memory."""
+        self.enterContext(patch.object(my_place, '_session_place', dict(place or _HOME)))
+
+    def test_60_my_place_is_set_once_and_shown_by_weather(self) -> None:
+        # Kept privately as a town, to about a kilometre. A damaged file means no place.
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td)
+            self.assertIsNone(my_place.read_place(config))
+            found = my_place.lookup('Springfield, IL', lambda url: json.dumps(_SPRINGFIELDS))
+            self.assertEqual((found['name'], found['region'], found['latitude']), ('Springfield', 'Illinois', 39.8))
+            saved = my_place.write_place({**found, 'latitude': 39.78173, 'longitude': -89.65015,
+                                          'street': '1 Main St'}, config_home=config)
+            self.assertEqual(saved, my_place.read_place(config))
+            self.assertEqual((saved['latitude'], saved['longitude']), (39.78, -89.65))
+            self.assertEqual(sorted(saved), sorted(my_place.FIELDS))
+            path = config / my_place.PREFERENCE_FILE
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(my_place.label(saved), 'Springfield, Illinois, United States')
+            path.write_text('{"name": "x"', encoding='utf-8')
+            self.assertIsNone(my_place.read_place(config))
+            my_place.write_place(None, config_home=config)
+            self.assertFalse(path.exists())
+        with self.assertRaises(my_place.PlaceError):
+            my_place.lookup('Nowhere', lambda url: '{}')
+        with self.assertRaises(my_place.PlaceError):
+            my_place.lookup('  ', lambda url: self.fail('there is nothing to look up'))
+        for words, here in (('local weather', True), ('the weather where I live', True), ('weather near me', True),
+                            ('Weather for Lisbon', False), ('There is a sphere', False)):
+            self.assertEqual(widget_weather.means_here(words), here, words)
+
+        calls: list[str] = []
+        self.enterContext(patch.object(widgets.WidgetHttpFetcher, 'fetch', self._weather_service(calls)))
+        broker, _root = self._widget_broker()
+
+        # With no place set, a request for "here" is told where to set one, and nothing is fetched.
+        made = broker.generate_studio_draft('Local weather please')
+        self.assertIn('Which place should it show?', made['summary'])
+        self.assertIn('set My place in System Settings → Desktop & Dock', made['summary'])
+        self.assertNotIn('My place', broker.generate_studio_draft('A weather widget')['summary'])
+        self.assertEqual(self._draft(broker)['settings_hints'], {'location': 'Town or city'})
+        self.assertEqual(calls, [])
+        broker.reset_studio_draft()
+
+        # With one, the same request is live at once and needs no lookup: only the forecast host is read.
+        self._home()
+        made = broker.generate_studio_draft('A weather widget')
+        self.assertIn('Springfield, your place in System Settings', made['summary'])
+        _wait_until(lambda: self._draft(broker)['live'], timeout=10, step=0.02)
+        draft = self._draft(broker)
+        self.assertEqual([urlparse(url).hostname for url in calls], [widget_weather.FORECAST_HOST])
+        self.assertIn('latitude=39.8', calls[0])
+        self.assertIn('Springfield', json.dumps(draft['tree']))
+        self.assertIn('Shows My place, Springfield, because no other place is set.', draft['facts'])
+        self.assertEqual(draft['settings_hints'], {'location': 'My place · Springfield'})
+
+        # A named town wins, and "my location" returns to My place.
+        self.assertEqual(broker.generate_studio_draft('Chicago', refine=True)['summary'], 'Now showing Chicago.')
+        self.assertNotIn('Shows My place', ' '.join(self._draft(broker)['facts']))
+        back = broker.generate_studio_draft('Use my location', refine=True)
+        self.assertEqual(back['summary'], 'Now showing Springfield, your place in System Settings.')
+        self.assertEqual(back['bundle']['settings']['location']['default'], '')
+
+        w = broker._placed[broker._handle_client_op({'op': 'draft_commit'})['widget_id']]
+        self.assertEqual(w.last_good_data['location'], 'Springfield')
+        self.assertNotIn('place', w.state)
+
+        # Changing My place in Settings reads again. Removing it leaves the empty message, not old weather.
+        calls.clear()
+        with patch.object(my_place, '_session_place', dict(_HOME, name='Dubuque', region='Iowa', latitude=42.5)):
+            broker.on_place_changed()
+            self.assertEqual(w.last_good_data['location'], 'Dubuque')
+            self.assertIn('latitude=42.5', calls[-1])
+        with patch.object(my_place, '_session_place', None):
+            broker._handle_client_op({'op': 'place_changed'})
+            self.assertIsNone(w.last_good_data)
+            face = next(r for r in broker.snapshot_for_ui()['widgets'] if r['widget_id'] == w.widget_id)
+            self.assertIn(widget_weather.EMPTY, json.dumps(face['tree']))
+
+    def test_61_a_scripted_widget_gets_my_place_only_when_granted(self) -> None:
+        address = 'https://air.example/v1/now?lat={place.latitude}&lon={place.longitude}'
+        source = (
+            f'URL = "{address}"\n'
+            'def load(ctx):\n'
+            '    if ctx.place is None or not ctx.fetched(URL):\n'
+            '        return None\n'
+            '    return {"town": ctx.place["name"], "aqi": str(ctx.http_json(URL)["aqi"])}\n'
+        )
+        bundle = {
+            'widget': 1, 'name': 'Air Here', 'description': 'Air quality where you are.', 'sizes': ['small'],
+            'source': {'type': 'python', 'file': 'source.py', 'urls': [address]},
+            'grants': {'hosts': ['air.example'], 'place': True},
+            'sample': {'town': 'Lisbon', 'aqi': '42'}, 'empty': 'No reading',
+            'view': {'type': 'column', 'gap': 4, 'children': [
+                {'type': 'text', 'text': '$town', 'role': 'medium', 'tone': 'secondary', 'keep': 1},
+                {'type': 'number', 'value': '$aqi', 'role': 'display', 'keep': 1}]},
+        }
+
+        def problems(changed: dict) -> str:
+            return json.dumps(widgets.validate_widget_bundle(changed, source_code=source)['errors'])
+
+        self.assertEqual(problems(bundle), '[]')
+        self.assertIn('without asking for it', problems(dict(bundle, grants={'hosts': ['air.example']})))
+        self.assertIn('must be true or false', problems(dict(bundle, grants={'hosts': ['air.example'], 'place': 'yes'})))
+        for bad in ('https://air.example/v1?street={place.street}', 'https://{place.name}/v1'):
+            self.assertNotEqual(problems(dict(bundle, source={**bundle['source'], 'urls': [bad]})), '[]', bad)
+
+        calls: list[str] = []
+
+        def fetch(_fetcher, url, hosts):
+            calls.append(url)
+            return json.dumps({'aqi': 17})
+
+        self.enterContext(patch.object(widgets.WidgetHttpFetcher, 'fetch', fetch))
+        broker, _root = self._widget_broker()
+        w = broker._placed[broker.install_widget(bundle, source_py=source)['widget_id']]
+
+        # No place set: nothing is sent, and the card says where to set one.
+        self.assertEqual((calls, w.last_good_data), ([], None))
+        self.assertEqual(w.notice, 'Set My place in System Settings → Desktop & Dock to use this widget.')
+        self._home()
+        broker.on_place_changed()
+        self.assertEqual(calls, ['https://air.example/v1/now?lat=39.8&lon=-89.65'])
+        self.assertEqual((w.last_good_data, w.notice), ({'town': 'Springfield', 'aqi': '17'}, ''))
+        self.assertEqual(broker.provenance_summary(w.bundle, w)['network'],
+                         'Contacts HTTPS: air.example, sending My place.')
+
+        broker.load_into_studio_draft(bundle, source, trusted=True)
+        self.assertIn('Sends My place, Springfield, to air.example. It is a town, to about a kilometre, never an address.',
+                      self._draft(broker)['facts'])
+
+        # A widget that was not granted the place gets none, whatever its script asks for.
+        nosy = 'def load(ctx):\n    return {"town": str(ctx.place), "aqi": "0"}\n'
+        plain = dict(bundle, source={'type': 'python', 'file': 'source.py'}, grants={})
+        other = broker._placed[broker.install_widget(plain, source_py=nosy)['widget_id']]
+        self.assertEqual(other.last_good_data['town'], 'None')
+
+    def test_62_a_key_goes_to_its_own_host_and_nowhere_else(self) -> None:
+        address = 'https://api.sky.example/v2/now?q={settings.city}&appid={secret.api_key}'
+        source = (
+            f'URL = "{address}"\n'
+            'def load(ctx):\n'
+            '    if not ctx.fetched(URL):\n'
+            '        return None\n'
+            '    return {"state": {"seen": sorted(ctx.settings)}, "data": {"temp": str(ctx.http_json(URL)["temp"])}}\n'
+        )
+        bundle = {
+            'widget': 1, 'name': 'Sky Temp', 'description': 'The temperature, from a service that needs a key.',
+            'sizes': ['small'],
+            'source': {'type': 'python', 'file': 'source.py', 'urls': [address],
+                       'headers': {'api.sky.example': {'X-Client': 'lumen', 'Authorization': 'Bearer {secret.api_key}'}}},
+            'grants': {'hosts': ['api.sky.example', 'cdn.sky.example']},
+            'settings': {'city': {'type': 'text', 'label': 'City', 'default': 'Lisbon'},
+                         'api_key': {'type': 'secret', 'label': 'API key', 'host': 'api.sky.example',
+                                     'help': 'Free key from sky.example'}},
+            'sample': {'temp': '21'}, 'empty': 'No reading',
+            'view': {'type': 'number', 'value': '$temp', 'role': 'display', 'keep': 1},
+        }
+
+        def problems(**changed) -> str:
+            trial = json.loads(json.dumps(bundle))
+            for path, value in changed.items():
+                node = trial
+                *parents, leaf = path.split('__')
+                for name in parents:
+                    node = node[name]
+                node[leaf] = value
+            return json.dumps(widgets.validate_widget_bundle(trial, source_code=source)['errors'])
+
+        self.assertEqual(problems(), '[]')
+        self.assertIn('never written into a widget', problems(settings__api_key__default='abc'))
+        self.assertIn('exactly one host', problems(settings__api_key__host='elsewhere.example'))
+        self.assertIn('only be sent to its own host',
+                      problems(source__urls=['https://cdn.sky.example/x?k={secret.api_key}']))
+        self.assertIn('only be sent to its own host',
+                      problems(source__headers={'cdn.sky.example': {'X-Key': '{secret.api_key}'}}))
+        self.assertIn('names no key setting', problems(source__urls=['https://api.sky.example/x?k={secret.other}']))
+        self.assertIn('not in declared grants.hosts', problems(source__headers={'evil.example': {'X-Key': 'a'}}))
+        for name in ('Cookie', 'Host', 'User-Agent', 'Bad Name'):
+            self.assertIn('may not set', problems(source__headers={'api.sky.example': {name: 'a'}}), name)
+        self.assertIn('one short line', problems(source__headers={'api.sky.example': {'X-Key': 'a\r\nHost: b'}}))
+
+        seen: list[tuple[str, dict, bool]] = []
+
+        def fetch(_fetcher, url, hosts, headers=None, pinned=False):
+            seen.append((url, dict(headers or {}), pinned))
+            if 'wrong' in url:
+                raise HTTPError(url, 401, 'Unauthorized', {}, None)
+            return json.dumps({'temp': 19})
+
+        handed: list[str] = []
+        run = widgets.run_python_provider
+
+        def watched(script, payload, **options):
+            handed.append(json.dumps([payload, options.get('http_cache')]))
+            return run(script, payload, **options)
+
+        self.enterContext(patch.object(widgets.WidgetHttpFetcher, 'fetch', fetch))
+        self.enterContext(patch.object(widgets, 'run_python_provider', watched))
+        broker, root = self._widget_broker()
+        self.assertIsInstance(broker.secrets, widget_secrets.MemoryStore, 'a test never opens a real keyring')
+        wid = broker.install_widget(bundle, source_py=source)['widget_id']
+        w = broker._placed[wid]
+
+        def row(widget_id: str = wid) -> dict:
+            return next(r for r in broker.snapshot_for_ui()['widgets'] if r['widget_id'] == widget_id)
+
+        # A value passed as an ordinary setting under the key's name is not used and never reaches the registry.
+        stray = broker.install_widget(bundle, source_py=source, settings={'city': 'Porto', 'api_key': 'str4y-value'})
+        self.assertEqual(broker._placed[stray['widget_id']].to_record()['settings'], {'city': 'Porto'})
+        broker.remove_widget(stray['widget_id'])
+
+        # Before the key is entered nothing is sent, and the card asks for it.
+        self.assertEqual(seen, [])
+        self.assertEqual(w.notice, 'Flip this card and add your API key.')
+        self.assertEqual(row()['settings_values'], {'city': 'Lisbon', 'api_key': False})
+        self.assertEqual(row()['settings_hints'], {'api_key': 'Free key from sky.example'})
+        self.assertEqual(row()['provenance']['network'],
+                         'Contacts HTTPS: api.sky.example, cdn.sky.example, sending your API key.')
+
+        # Entered, it fills the address and the header for its host, on a request that may not leave that host.
+        broker._handle_client_op({'op': 'widget_setting', 'widget_id': wid, 'key': 'api_key', 'value': ' s3cr3t/key '})
+        self.assertEqual(seen, [('https://api.sky.example/v2/now?q=Lisbon&appid=s3cr3t%2Fkey',
+                                 {'X-Client': 'lumen', 'Authorization': 'Bearer s3cr3t/key'}, True)])
+        self.assertEqual((w.last_good_data, w.notice), ({'temp': '19'}, ''))
+        self.assertEqual(w.state, {'seen': ['city']}, 'the script is given no key among its settings')
+        self.assertEqual(row()['settings_values'], {'city': 'Lisbon', 'api_key': True})
+
+        # The key is in the keyring only: not in the sandbox, the snapshot, the registry or an export.
+        broker.export_widget_bundle(wid, root / 'sky.lumenwidget')
+        written = ''.join(path.read_text(encoding='utf-8', errors='replace')
+                          for path in root.rglob('*') if path.is_file())
+        self.assertIn('Sky Temp', written)
+        for text in (*handed, json.dumps(broker.snapshot_for_ui()), written, json.dumps(w.to_record())):
+            self.assertNotIn('s3cr3t', text)
+        self.assertTrue(handed)
+
+        # An empty field keeps the key. A refused key is reported without repeating it or the address.
+        broker._handle_client_op({'op': 'widget_setting', 'widget_id': wid, 'key': 'api_key', 'value': ''})
+        self.assertEqual(broker.secrets.get(wid, 'api_key', 'api.sky.example'), 's3cr3t/key')
+        broker._handle_client_op({'op': 'widget_setting', 'widget_id': wid, 'key': 'api_key', 'value': 'wrong-key'})
+        self.assertEqual(w.last_error,
+                         'api.sky.example did not accept the key (HTTP 401). Check it on the back of the card.')
+        self.assertEqual(w.last_good_data, {'temp': '19'})
+        broker._handle_client_op({'op': 'widget_setting', 'widget_id': wid, 'key': 'api_key', 'value': 'line\none'})
+        self.assertIn('one line', w.last_error)
+        broker._handle_client_op({'op': 'widget_setting', 'widget_id': wid, 'key': 'api_key', 'value': 's3cr3t/key'})
+        self.assertEqual(w.last_error, '')
+
+        # A widget whose files now name another host for the key gets no key.
+        moved = json.loads(json.dumps(bundle))
+        moved['settings']['api_key']['host'] = 'cdn.sky.example'
+        self.assertEqual(broker._source_inputs(moved, wid).secrets, {'api_key': ''})
+        self.assertEqual(broker._source_inputs(bundle, wid).secrets, {'api_key': 's3cr3t/key'})
+
+        # A copy reads the same service with the same key. Removing a widget removes its key; Undo restores it.
+        broker._handle_client_op({'op': 'widget_duplicate', 'widget_id': wid})
+        copy_id = next(other for other in broker._placed if other != wid)
+        self.assertTrue(row(copy_id)['settings_values']['api_key'])
+        broker.remove_widget(wid)
+        self.assertEqual(broker.secrets.get(wid, 'api_key', 'api.sky.example'), '')
+        self.assertTrue(broker.undo_remove_widget()['ok'])
+        self.assertEqual(broker.secrets.get(wid, 'api_key', 'api.sky.example'), 's3cr3t/key')
+        self.assertEqual(broker._placed[wid].last_good_data, {'temp': '19'})
+
+        # In Create the key is typed on Settings, tried against its host, and reaches the keyring when added.
+        seen.clear()
+        broker.load_into_studio_draft(bundle, source, trusted=True)
+        facts = self._draft(broker)['facts']
+        self.assertIn('Sends your API key to api.sky.example and nowhere else. '
+                      'It is kept in your keyring, not in the widget.', facts)
+        self.assertIn('Add your API key under Settings to see real data.', facts)
+        broker._handle_client_op({'op': 'draft_setting', 'key': 'api_key', 'value': 'dr4ft-key'})
+        _wait_until(lambda: self._draft(broker)['live'], timeout=10, step=0.02)
+        draft = self._draft(broker)
+        self.assertEqual(seen[-1][0], 'https://api.sky.example/v2/now?q=Lisbon&appid=dr4ft-key')
+        self.assertNotIn('dr4ft', json.dumps(draft))
+        self.assertTrue(draft['settings_values']['api_key'])
+        self.assertNotIn('Add your API key under Settings to see real data.', draft['facts'])
+        placed = broker._handle_client_op({'op': 'draft_commit'})
+        self.assertEqual(broker.secrets.get(placed['widget_id'], 'api_key', 'api.sky.example'), 'dr4ft-key')
+        self.assertEqual(broker._placed[placed['widget_id']].last_good_data, {'temp': '19'})
+
+        # A bundle from elsewhere is shown, not run: a key typed for it is not sent before it is added.
+        seen.clear()
+        broker.load_into_studio_draft(bundle, source, stamp='Imported Bundle (Review Grants)')
+        broker._handle_client_op({'op': 'draft_setting', 'key': 'api_key', 'value': 'imp0rted'})
+        time.sleep(0.2)
+        self.assertEqual(seen, [])
+
+    def test_63_a_request_that_carries_a_key_stays_on_its_host(self) -> None:
+        got: list[tuple[str, str | None]] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                got.append((self.path, self.headers.get('Authorization')))
+                if self.path == '/go':
+                    self.send_response(302)
+                    self.send_header('Location', f'http://localhost:{self.server.server_port}/data')
+                    self.end_headers()
+                    return
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        with patch.dict(os.environ, {'LUMEN_WIDGETS_ALLOW_LOOPBACK_HTTP': '1'}), \
+                HTTPServer(('127.0.0.1', 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                url, hosts = f'http://127.0.0.1:{server.server_port}/go', ['127.0.0.1', 'localhost']
+                key = {'Authorization': 'Bearer k'}
+                fetcher = widgets.WidgetHttpFetcher()
+                # An ordinary request may follow a redirect to another approved host, headers and all.
+                self.assertEqual(fetcher.fetch(url, hosts, headers=key), '{"ok": true}')
+                self.assertEqual(got, [('/go', 'Bearer k'), ('/data', 'Bearer k')])
+                got.clear()
+                with self.assertRaisesRegex(ValueError, 'redirect blocked'):
+                    fetcher.fetch(url, hosts, headers=key, pinned=True)
+                self.assertEqual(got, [('/go', 'Bearer k')], 'the key never reaches the second host')
+            finally:
+                server.shutdown()
+
+        # The keyring stand-ins give a key out only for the host it was saved for.
+        with tempfile.TemporaryDirectory() as td:
+            store = widget_secrets.FileStore(Path(td) / 'keys.json')
+            store.put('w-1', 'api_key', ' abc ', 'api.sky.example')
+            again = widget_secrets.FileStore(Path(td) / 'keys.json')
+            self.assertEqual(again.get('w-1', 'api_key', 'api.sky.example'), 'abc')
+            self.assertEqual((again.get('w-1', 'api_key', 'cdn.sky.example'), again.get('w-2', 'api_key', 'api.sky.example')),
+                             ('', ''))
+            self.assertTrue(again.known('w-1', 'api_key', 'api.sky.example'))
+            self.assertEqual(stat.S_IMODE((Path(td) / 'keys.json').stat().st_mode), 0o600)
+            again.drop('w-1')
+            self.assertFalse(widget_secrets.FileStore(Path(td) / 'keys.json').known('w-1', 'api_key', 'api.sky.example'))
+            for bad in ('', 'two\nlines', 'x' * 600):
+                with self.assertRaises(widget_secrets.SecretError):
+                    store.put('w-1', 'api_key', bad, 'api.sky.example')
+            with self.assertRaises(widget_secrets.SecretError):
+                store.put('w-1', 'api_key', 'abc', '')
 
 
 def _counter_widget(title: str = 'Sprint Counter') -> tuple[dict, str]:
@@ -2747,6 +3100,8 @@ _FORECAST = {
               'weather_code': [2, 61, 0, 3, 95, 71],
               'precipitation_probability_max': [20, 80, 0, 10, 70, 40]},
 }
+_HOME = {'name': 'Springfield', 'region': 'Illinois', 'country': 'United States', 'country_code': 'US',
+         'latitude': 39.8, 'longitude': -89.65, 'timezone': 'America/Chicago'}
 _RATES = {'amount': 1.0, 'base': 'USD', 'date': '2026-12-23', 'rates': {'EUR': 0.9365}}
 
 
@@ -2840,6 +3195,98 @@ def _collect_atspi_buttons(node, out: list) -> None:
         pass
 
 
+def _find_atspi_app(part: str):
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if app and part in (app.get_name() or ''):
+            return app
+    return None
+
+
+def _atspi_nodes(node, depth: int = 0):
+    if node is None or depth > 40:
+        return
+    yield node
+    try:
+        count = node.get_child_count()
+    except Exception:
+        return
+    for i in range(count):
+        try:
+            child = node.get_child_at_index(i)
+        except Exception:
+            continue
+        yield from _atspi_nodes(child, depth + 1)
+
+
+def _atspi_find(app, role: str, name: str = ''):
+    """The first accessible whose role and name contain these words, read fresh."""
+    try:
+        app.clear_cache()
+    except Exception:
+        pass
+    for node in _atspi_nodes(app):
+        try:
+            if role in (node.get_role_name() or '').lower() and name in (node.get_name() or ''):
+                return node
+        except Exception:
+            continue
+    return None
+
+
+def _atspi_focused(app) -> list[str] | None:
+    """Role and name of the control that has keyboard focus."""
+    from gi.repository import Atspi
+    try:
+        app.clear_cache()
+    except Exception:
+        pass
+    for node in _atspi_nodes(app):
+        try:
+            if node.get_state_set().contains(Atspi.StateType.FOCUSED):
+                return [node.get_role_name() or '', node.get_name() or '']
+        except Exception:
+            continue
+    return None
+
+
+def _changed_width(first: Path, second: Path) -> int:
+    """Width in pixels of the widest thing that moved between two captures, below the panel."""
+    from PIL import Image, ImageChops
+    with Image.open(first) as a, Image.open(second) as b:
+        top = 48 * a.height // 900
+        box = ImageChops.difference(a.convert('RGB'), b.convert('RGB')).crop((0, top, a.width, a.height)).getbbox()
+    return 0 if box is None else box[2] - box[0]
+
+
+def _keyed_widget() -> tuple[dict, str]:
+    """A widget whose service wants a key the owner has to supply."""
+    address = 'https://api.acme.example/v1/reading?unit={settings.unit}&key={secret.api_key}'
+    source = (f'URL = "{address}"\n'
+              'def load(ctx):\n'
+              '    if not ctx.fetched(URL):\n'
+              '        return None\n'
+              '    return {"reading": str(ctx.http_json(URL)["value"]), "unit": str(ctx.settings.get("unit", ""))}\n')
+    bundle = {
+        'widget': 1, 'name': 'Acme Reading', 'description': 'The latest reading from an Acme account.',
+        'sizes': ['small', 'wide'], 'preferred_size': 'wide',
+        'source': {'type': 'python', 'file': 'source.py', 'urls': [address], 'refresh_seconds': 900},
+        'grants': {'hosts': ['api.acme.example']},
+        'settings': {'unit': {'type': 'text', 'label': 'Unit', 'default': 'kWh'},
+                     'api_key': {'type': 'secret', 'label': 'API key', 'help': 'From acme.example'}},
+        'sample': {'reading': '412', 'unit': 'kWh'}, 'empty': 'No reading yet',
+        'view': {'type': 'column', 'gap': 4, 'children': [
+            {'type': 'text', 'text': 'Acme', 'role': 'medium', 'tone': 'secondary', 'icon': 'chart', 'keep': 1},
+            {'type': 'number', 'value': '$reading', 'unit': '$unit', 'role': 'display', 'keep': 1}]},
+    }
+    return bundle, source
+
+
 def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
     out_dir = Path(os.environ['LUMEN_OUT'])
     run_dir = Path(os.environ['LUMEN_RUN'])
@@ -2929,6 +3376,10 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         assert working['phase'].startswith('Asking ') and working['working_agent'] == working['agent'], working
         time.sleep(1.0)     # the progress bar is revealed after a short delay
         _grim(shots_dir / 'widgets-studio-create-working.png')
+        time.sleep(0.25)
+        _grim(out_dir / 'working-later.png')
+        moving = _changed_width(shots_dir / 'widgets-studio-create-working.png', out_dir / 'working-later.png')
+        assert moving > 40, f'The progress bar should move while the assistant works (changed {moving} px)'
         written = draft(lambda d: not d['working'] and not d['empty'] and d.get('live'))
         assert (written['name'], written['has_python']) == ('USD to EUR', True), written
         assert '0.9365' in json.dumps(written['tree']), written['tree']
@@ -2967,6 +3418,67 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         assert weather['size'] == 'large'
         time.sleep(0.8)
         _grim(shots_dir / 'widgets-studio-create-weather.png')
+
+        # 4a. The same Large draft in the smallest window the studio allows, then back.
+        host_before_resize = _pgrep_widgets()
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenWidgets'], check=False)
+        subprocess.run(['wtype', '-s', '200', '-k', 'F10', '-s', '100'], check=True)
+        time.sleep(0.9)
+        _grim(shots_dir / 'widgets-studio-create-compact.png')
+        compact: list = []
+        _collect_atspi_buttons(studio, compact)
+        for wanted in ('Update from Description', 'Start Over', 'Add to Desktop', 'View Code', 'Settings for This Widget'):
+            assert any(wanted in name for name, _ in compact), f'{wanted!r} missing at 760 x 520: {[n for n, _ in compact]}'
+        subprocess.run(['wtype', '-k', 'F9', '-s', '100'], check=True)
+        time.sleep(0.6)
+        assert _pgrep_widgets() == host_before_resize, 'The widget host should survive its window being resized'
+
+        # 4a-2. A service that needs a key. The assistant declares it, the back of the draft asks for it in a
+        #       hidden field, and what is typed there reaches the keyring stand-in and nothing else.
+        press('Start Over')
+        key_bundle, key_source = _keyed_widget()
+        (run_dir / 'lumen-assistant-test.json').write_text(json.dumps({'reply': json.dumps({
+            'bundle': key_bundle, 'source_py': key_source,
+            'summary': 'Shows the latest reading from your Acme account. Add your key from acme.example under Settings.',
+        }), 'delay_ms': 1}), encoding='utf-8')
+        fixture = Path(os.environ[widgets.HTTP_FIXTURE_ENV])
+        fixture.write_text(json.dumps({**json.loads(fixture.read_text(encoding='utf-8')),
+                                       'api.acme.example': {'value': 388}}), encoding='utf-8')
+        _widget_rpc(sock_path, {'op': 'draft_prompt', 'prompt': 'Show the reading from my Acme account, which needs my key'})
+        keyed = draft(lambda d: not d['working'] and not d['empty'])
+        assert (keyed['name'], keyed['live'], keyed['settings_values']['api_key']) == ('Acme Reading', False, False), keyed
+        assert 'Add your API key under Settings to see real data.' in keyed['facts'], keyed['facts']
+        assert any('Sends your API key to api.acme.example and nowhere else.' in fact for fact in keyed['facts'])
+        press('Settings for This Widget')
+        secret_field = _wait_until(lambda: _atspi_find(studio, 'password'), timeout=6.0)
+        assert secret_field.get_component_iface().grab_focus()
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenWidgets'], check=False)
+        subprocess.run(['wtype', '-s', '300', 'k3y-fixture-91', '-s', '150', '-k', 'Return', '-s', '100'], check=True)
+        keyed = draft(lambda d: d.get('live') and d['settings_values'].get('api_key') is True)
+        assert 'k3y-fixture' not in json.dumps(_widget_rpc(sock_path)), 'the key must never be published'
+        assert not any('Add your API key' in fact for fact in keyed['facts']), keyed['facts']
+        time.sleep(0.6)
+        _grim(shots_dir / 'widgets-studio-create-key.png')
+
+        # 4a-3. Tab walks Create in reading order and comes back round: the request and its buttons, the
+        #       draft from its sizes to the form on its back, Add to Desktop, then the tabs and the title bar.
+        #       Undo and Redo are dimmed for a first draft, so Tab passes them.
+        cycle = ['Describe a change…', 'Update from Description', 'Start Over with an Empty Draft', 'Small', 'Wide',
+                 'Large', 'Front of This Widget', 'Show Widget Front', 'Password', 'Unit', 'View Code for This Widget',
+                 'Add to Desktop', 'Browse Widgets', 'Create My Widget', 'On My Desktop', 'Widgets Menu', 'Minimize',
+                 'Maximize', 'Close']
+        order = []
+        for _ in range(len(cycle) * 2):
+            subprocess.run(['wtype', '-k', 'Tab', '-s', '120'], check=True)
+            order.append(_atspi_focused(studio))
+        (out_dir / 'tab-order.json').write_text(json.dumps(order, ensure_ascii=False, indent=1), encoding='utf-8')
+        names = [item[1] if item else None for item in order]
+        assert cycle[0] in names, f'Tab never reached the request field: {names}'
+        start = names.index(cycle[0])
+        assert names[start:start + len(cycle)] == cycle, f'Tab order in Create: {names}'
+        press('Front of This Widget')
+        assert '388' in json.dumps(draft(lambda d: not d['flipped'])['tree'])
+        press('Start Over')
 
         # Switch to Dark mode, flip theplaced Daily Check-In widget to show Back-Face Provenance + LMForm!
         subprocess.run(['/usr/bin/lumen', 'theme', 'dark'], check=True)
@@ -3117,13 +3629,64 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         )
         time.sleep(0.9)
         _grim(shots_dir / 'widgets-settings-desktop-dock.png')
+
+        # 7c. My place is typed once in System Settings. A weather widget asked for afterwards shows it
+        #     without asking, and reads only the forecast.
+        settings_app = _wait_until(lambda: _find_atspi_app('LumenSettings'), timeout=8.0)
+        _wait_until(lambda: _atspi_find(settings_app, 'entry', 'Town or city'), timeout=8.0)
+        assert _atspi_find(settings_app, 'label', 'Not set') is not None
+        # Found the way the owner finds it: search for it, and the field is brought into view with the caret.
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'], check=False)
+        subprocess.run(['wtype', '-s', '300', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '200', 'My place',
+                        '-s', '300', '-k', 'Return', '-s', '300'], check=True)
+        assert _wait_until(lambda: _atspi_focused(settings_app), timeout=4.0) == ['entry', 'Town or city'], \
+            _atspi_focused(settings_app)
+        subprocess.run(['wtype', 'Springfield, IL', '-s', '150', '-k', 'Return', '-s', '100'], check=True)
+        _wait_until(lambda: _atspi_find(settings_app, 'label', 'Springfield, Illinois, United States'), timeout=10.0)
+        time.sleep(0.6)
+        _grim(shots_dir / 'widgets-settings-my-place.png')
         subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenSettings'], check=False)
         time.sleep(0.4)
+        _widget_rpc(sock_path, {'op': 'draft_reset'})
+        _widget_rpc(sock_path, {'op': 'studio_open', 'mode': 'create'})
+        _widget_rpc(sock_path, {'op': 'draft_prompt', 'prompt': 'A weather widget'})
+        here = draft(lambda d: d.get('live'))
+        assert 'Springfield, your place in System Settings' in here['messages'][-1]['text'], here['messages']
+        assert here['settings_hints'] == {'location': 'My place · Springfield'}, here['settings_hints']
+        assert here['settings_values']['location'] == '' and '72°' in json.dumps(here['tree'], ensure_ascii=False)
+        _widget_rpc(sock_path, {'op': 'draft_size', 'size': 'large'})
+        _widget_rpc(sock_path, {'op': 'draft_flip'})
+        draft(lambda d: d['flipped'] and d['size'] == 'large')
+        time.sleep(0.8)
+        _grim(shots_dir / 'widgets-studio-create-my-place.png')
+        _widget_rpc(sock_path, {'op': 'draft_reset'})
+        _widget_rpc(sock_path, {'op': 'studio_close'})
 
         # 8. Purposeful Lifetime on removal: remove all widgets -> LumenWidgets exits (0 processes)!
         final_snap = _widget_rpc(sock_path)
         for wm in final_snap['widgets']:
             _widget_rpc(sock_path, {'op': 'widget_remove', 'widget_id': wm['widget_id']})
+        _wait_until(lambda: _pgrep_widgets() == [], timeout=8.0)
+
+        # 8a. Reduce motion: with the host started under it, the progress bar holds still while the
+        #     assistant works. Only the text caret may blink.
+        subprocess.run(['defaults', 'write', 'NSGlobalDomain', 'LumenReducedMotion', 'YES'], check=True)
+        (run_dir / 'lumen-assistant-test.json').write_text(
+            json.dumps({'reply': json.dumps(answer), 'hold_ms': 2500, 'delay_ms': 1}), encoding='utf-8')
+        _widget_rpc(sock_path, {'op': 'studio_open', 'mode': 'create'})
+        _wait_until(lambda: len(_pgrep_widgets()) == 1, timeout=10.0)
+        _widget_rpc(sock_path, {'op': 'draft_prompt', 'prompt': asked})
+        draft(lambda d: d['working'] and d['phase'])
+        time.sleep(1.0)
+        _grim(shots_dir / 'widgets-studio-create-reduced-motion.png')
+        time.sleep(0.25)
+        _grim(out_dir / 'reduced-later.png')
+        still = _changed_width(shots_dir / 'widgets-studio-create-reduced-motion.png', out_dir / 'reduced-later.png')
+        assert still <= 8, f'Under Reduce motion the progress bar must hold still (changed {still} px)'
+        _widget_rpc(sock_path, {'op': 'draft_cancel'})
+        _widget_rpc(sock_path, {'op': 'draft_reset'})
+        _widget_rpc(sock_path, {'op': 'studio_close'})
+        subprocess.run(['defaults', 'write', 'NSGlobalDomain', 'LumenReducedMotion', 'NO'], check=True)
         _wait_until(lambda: _pgrep_widgets() == [], timeout=8.0)
 
         # 8b. Phase 3 Live Wayland Verification: Now Playing (MPRIS2), Paired Phone (Continuity)

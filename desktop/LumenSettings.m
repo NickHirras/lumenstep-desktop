@@ -167,6 +167,7 @@ static const Destination destinations[]={
     {7,@"size",@"Dock icons",@"size small medium large"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
     {7,@"clock.format",@"Clock format",@"time format clock 12-hour 24-hour 12h 24h hour am/pm am pm military locale"},
+    {7,@"place.name",@"My place",@"location town city where i am home region weather widgets local"},
     {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
     {8,@"Terminal",@"Terminal",@"console shell emulator alacritty xterm btop"},
     {8,@"Web links",@"Web links",@"browser http https html"},
@@ -1830,6 +1831,7 @@ enum { PrinterRowCompact = 440 };
     NSMutableArray *cardRows;
     NSSet *addressKnown;
     BOOL addressBusy;
+    NSString *placeSeen;    // My place as last drawn, so a typed town is kept until it is found
     DisplaySheet *sheet;
     BluetoothPairingSheet *pairingSheet;
     int lastPairingId;
@@ -3122,6 +3124,12 @@ enum { PrinterRowCompact = 440 };
     if (edited==mcpSrvArgsField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"mcpSrvArgs"]; return; }
     if (edited==assistantCustomFolderField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"assistantCustomFolder"]; return; }
     if (edited==[controls objectForKey:@"printers.address"]) { [draft setObject:[edited stringValue] ?: @"" forKey:@"printerAddress"]; return; }
+    if (edited==[controls objectForKey:@"place.name"]) {
+        // The field keeps its old value until editing ends, so read what is being typed from its editor.
+        NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
+        [draft setObject:[[[editor string] copy] autorelease] ?: [edited stringValue] ?: @"" forKey:@"placeName"];
+        return;
+    }
     if ([note object]==search) [self filterForSearchChange:YES];
     else if ([note object]==defaultsFilter) [self render];
     else {
@@ -3297,6 +3305,15 @@ enum { PrinterRowCompact = 440 };
     NSString *key=[[controls allKeysForObject:sender] firstObject];
     if (!key || [key isEqual:@"profiles"] || [key isEqual:@"typing"]) return;
     if ([key isEqual:@"password"]) key=@"join";
+    if ([key isEqual:@"place.name"] || [key isEqual:@"place.set"]) {
+        NSString *typed=[[controls objectForKey:@"place.name"] stringValue];
+        if (![typed length]) typed=text(draft,@"placeName");
+        typed=[typed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![typed length]) [self focusControl:[controls objectForKey:@"place.name"]];
+        if (!number(state,@"placeBusy")) [self send:@"place.set" value:typed];
+        return;
+    }
+    if ([key isEqual:@"place.clear"]) { [self send:key value:[NSNull null]]; return; }
     if ([key isEqual:@"recent.days"]) {
         NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem];
         NSArray *retention=field(field(state,@"recent"),@"retention");
@@ -4703,6 +4720,28 @@ enum { PrinterRowCompact = 440 };
     [advanced setEnabled:number(info,@"canAdvanced")];
     [form addRow:nil controls:[NSArray arrayWithObject:advanced]];
 }
+// My place: a town the owner types once, for the widgets they allow to use it.
+- (void)placeRows {
+    NSString *place=text(state,@"placeLabel");
+    BOOL busy=number(state,@"placeBusy");
+    if (placeSeen && ![placeSeen isEqual:place]) {      // found: the typed name has done its work
+        [draft removeObjectForKey:@"placeName"];
+        [[controls objectForKey:@"place.name"] setStringValue:@""];
+    }
+    [placeSeen autorelease]; placeSeen=[place copy];
+    [self heading:@"My Place"];
+    [self row:@"My place" detail:[place length] ? place : @"Not set"];
+    NSTextField *town=[self input:text(draft,@"placeName") key:@"place.name"];
+    [[town cell] setPlaceholderString:@"Town or city, such as Springfield, IL"];
+    [town setToolTip:@"Town or city for My place"];
+    NSButton *set=[self button:busy ? @"Looking Up…" : [place length] ? @"Change" : @"Set" key:@"place.set"];
+    [set setToolTip:[place length] ? @"Change My place" : @"Set My place"];
+    [set setEnabled:!busy];
+    LMPreferenceRow *row=[form addRow:[place length] ? @"Change to" : @"Town or city" controls:[NSArray arrayWithObjects:town,set,nil]];
+    row->stacked=YES;
+    [self help:@"Widgets you allow can use this town, for local weather for example. It is kept on this computer to about a kilometre, never as an address. Looking up a name sends that name to Open-Meteo."];
+    if ([place length]) [form addRow:nil controls:[NSArray arrayWithObject:[self button:@"Remove My Place" key:@"place.clear"]]];
+}
 - (void)privacyPage {
     NSArray *demo=field(state,@"demo");
     [self heading:@"Demo Mode"];
@@ -5202,6 +5241,7 @@ enum { PrinterRowCompact = 440 };
             [self check:@"Show widgets on desktop" key:@"widgets.enabled" on:field(state,@"widgetsEnabled") ? number(state,@"widgetsEnabled") : YES];
             [self row:@"Placed widgets" detail:number(state,@"widgetsCount") ? [NSString stringWithFormat:@"%ld on desktop", (long)number(state,@"widgetsCount")] : @"None placed"];
             [self buttons:[NSArray arrayWithObjects:[self button:@"Browse Widgets…" key:@"widgets.browse"], [self button:@"Create My Widget…" key:@"widgets.create"], nil]];
+            [self placeRows];
             break;
         case 8: {
             NSDictionary *defs=field(state,@"defaults");

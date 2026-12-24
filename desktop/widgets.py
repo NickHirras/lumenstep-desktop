@@ -82,8 +82,10 @@ from lumen_mcp import (
     search_contacts_stores,
 )
 import clock_format
+import my_place
 import widget_author
 import widget_producers
+import widget_secrets
 import widget_weather
 
 
@@ -1751,16 +1753,38 @@ def _layout_node(
     return {'type': ntype, 'frame': frame}
 
 
+def secret_settings(bundle: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The keys a widget asks its owner for: setting id to its spec. Their values live in the keyring."""
+    schema = bundle.get('settings')
+    return {key: spec for key, spec in schema.items()
+            if isinstance(spec, dict) and spec.get('type') == 'secret'} if isinstance(schema, dict) else {}
+
+
+def _secret_host(bundle: dict[str, Any], key: str) -> str:
+    """The one host a key may be sent to: the one its setting names, or the widget's only host."""
+    hosts = WidgetBroker._declared_hosts(bundle)
+    named = str(secret_settings(bundle).get(key, {}).get('host') or '').strip().lower()
+    return named if named in hosts else hosts[0] if len(hosts) == 1 and not named else ''
+
+
+def uses_place(bundle: dict[str, Any]) -> bool:
+    grants = bundle.get('grants')
+    return isinstance(grants, dict) and grants.get('place') is True
+
+
 def _effective_settings(bundle: dict[str, Any], overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Defaults with the owner's choices over them. A key is never a setting value: it stays in the keyring."""
     out: dict[str, Any] = {}
     schema = bundle.get('settings')
+    secret = secret_settings(bundle)
     if isinstance(schema, dict):
         for key, spec in schema.items():
-            if isinstance(spec, dict) and 'default' in spec:
+            if isinstance(spec, dict) and 'default' in spec and key not in secret:
                 out[key] = spec['default']
     if isinstance(overrides, dict):
         for key, val in overrides.items():
-            out[key] = val
+            if key not in secret:
+                out[key] = val
     return out
 
 
@@ -1883,6 +1907,12 @@ def validate_widget_bundle(
             except ValueError as exc:
                 errors.append({'path': f'source.urls[{idx}]', 'error': str(exc),
                                'fix': 'Use an HTTPS URL with a hostname listed in grants.hosts.'})
+            else:
+                _check_template_fields(bundle, url, urlparse(url).hostname or '', f'source.urls[{idx}]', errors)
+    if 'place' in grants and not isinstance(grants['place'], bool):
+        errors.append({'path': 'grants.place', 'error': 'grants.place must be true or false.',
+                       'fix': 'Set "place": true to use the owner\'s place, or leave it out.'})
+    _check_request_headers(bundle, source_cfg.get('headers'), hosts, errors)
 
     # Protected credential path shield on settings & grants.paths
     for p_idx, raw_p in enumerate(grants.get('paths') or []):
@@ -1903,6 +1933,9 @@ def validate_widget_bundle(
             for skey, sspec in settings_schema.items():
                 if not isinstance(sspec, dict):
                     errors.append({'path': f'settings.{skey}', 'error': 'Setting spec must be an object.', 'fix': 'Include "type", "label", and "default".'})
+                    continue
+                if sspec.get('type') == 'secret':
+                    _check_secret_setting(bundle, str(skey), sspec, hosts, errors)
                     continue
                 def_v = sspec.get('default')
                 if isinstance(def_v, str) and (def_v.startswith('/') or def_v.startswith('~')):
@@ -2597,6 +2630,98 @@ def _check_widget_url(url: Any, allowed_hosts: list[str]) -> None:
         raise ValueError(f'Private IP {host!r} is blocked.')
 
 
+_TEMPLATE_FIELD = re.compile(r'\{\$?((?:settings|state|place|secret)\.[A-Za-z0-9_.-]+)\}')
+SOURCE_PASSES = 3   # a script may save a value that a later address needs, such as a station it looked up
+SECRET_SETTINGS_MAX = 4
+_SETTING_ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,39}')
+_HEADER_NAME = re.compile(r'[A-Za-z][A-Za-z0-9-]{0,39}')
+HEADER_VALUE_MAX = 600
+# Headers the desktop sets itself, or that would change where a request goes or what it carries.
+FORBIDDEN_HEADERS = frozenset({
+    'host', 'cookie', 'content-length', 'content-type', 'transfer-encoding', 'connection', 'upgrade', 'user-agent',
+    'referer', 'origin', 'proxy-authorization', 'if-none-match', 'if-modified-since', 'accept-encoding', 'te',
+})
+
+
+@dataclass
+class SourceInputs:
+    """What the broker may put into a widget's requests besides its settings and saved state."""
+    place: dict[str, Any] | None = None                       # My place, only for a widget granted it
+    secrets: dict[str, str] = field(default_factory=dict)     # setting id to key; never handed to the script
+    problem: str = ''                                         # why a key could not be read, for the card
+
+
+def _check_secret_setting(bundle: dict[str, Any], key: str, spec: dict[str, Any], hosts: list[str],
+                          errors: list[dict[str, str]]) -> None:
+    path = f'settings.{key}'
+    if not _SETTING_ID.fullmatch(key):
+        errors.append({'path': path, 'error': 'A key setting needs a simple id.',
+                       'fix': 'Use letters, digits, "_" or "-", starting with a letter, such as "api_key".'})
+    if not isinstance(spec.get('label'), str) or not spec['label'].strip():
+        errors.append({'path': f'{path}.label', 'error': 'A key setting needs a label the owner will recognize.',
+                       'fix': 'Add "label": "API key".'})
+    if 'default' in spec:
+        errors.append({'path': f'{path}.default', 'error': 'A key is never written into a widget.',
+                       'fix': 'Remove "default". The owner types the key on the back of the card.'})
+    if len(secret_settings(bundle)) > SECRET_SETTINGS_MAX:
+        errors.append({'path': 'settings', 'error': f'A widget may ask for at most {SECRET_SETTINGS_MAX} keys.',
+                       'fix': 'Ask only for the keys its data source needs.'})
+    if not _secret_host(bundle, key):
+        errors.append({'path': f'{path}.host', 'error': 'A key is sent to exactly one host, named here.',
+                       'fix': f'Set "host" to one of grants.hosts {hosts}.'})
+
+
+def _check_template_fields(bundle: dict[str, Any], template: str, host: str, path: str,
+                           errors: list[dict[str, str]], *, header: bool = False) -> None:
+    """Refuse an address or header that would carry the owner's place or a key somewhere they did not approve."""
+    for name in _TEMPLATE_FIELD.findall(template):
+        kind, _, key = name.partition('.')
+        if kind == 'place':
+            if header or key not in my_place.FIELDS:
+                errors.append({'path': path, 'error': f'{{{name}}} is not a place field an address may use.',
+                               'fix': f'Use one of {", ".join("{place." + f + "}" for f in my_place.FIELDS)}.'})
+            elif not uses_place(bundle):
+                errors.append({'path': path, 'error': 'This address uses the owner\'s place without asking for it.',
+                               'fix': 'Add "place": true to grants for the owner to review.'})
+        elif kind == 'secret':
+            if key not in secret_settings(bundle):
+                errors.append({'path': path, 'error': f'{{{name}}} names no key setting.',
+                               'fix': f'Declare "{key}" in settings with "type": "secret".'})
+            elif _secret_host(bundle, key) != host:
+                errors.append({'path': path, 'error': f'The key "{key}" may only be sent to its own host.',
+                               'fix': f'Use it only in requests to {_secret_host(bundle, key) or "its host"}.'})
+        elif kind == 'state' and header:
+            errors.append({'path': path, 'error': 'A header cannot use saved state.',
+                           'fix': 'Use {settings.key} or {secret.key}.'})
+
+
+def _check_request_headers(bundle: dict[str, Any], headers: Any, hosts: list[str],
+                           errors: list[dict[str, str]]) -> None:
+    if headers is None:
+        return
+    if not isinstance(headers, dict) or not all(isinstance(fields, dict) for fields in headers.values()):
+        errors.append({'path': 'source.headers', 'error': 'headers maps a host to its request headers.',
+                       'fix': 'Use {"api.example.org": {"Authorization": "Bearer {secret.api_key}"}}.'})
+        return
+    for host, fields in headers.items():
+        path = f'source.headers.{host}'
+        if str(host).strip().lower() not in hosts:
+            errors.append({'path': path, 'error': f'Host {host!r} is not in declared grants.hosts.',
+                           'fix': f'Use one of {hosts}.'})
+            continue
+        for name, value in fields.items():
+            if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name) or name.lower() in FORBIDDEN_HEADERS:
+                errors.append({'path': f'{path}.{name}', 'error': f'A widget may not set the {name!r} header.',
+                               'fix': 'Use a header such as Authorization, Accept or X-Api-Key.'})
+            elif (not isinstance(value, str) or len(value) > HEADER_VALUE_MAX
+                  or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+                errors.append({'path': f'{path}.{name}', 'error': 'A header value is one short line of text.',
+                               'fix': f'Keep it under {HEADER_VALUE_MAX} characters, without line breaks.'})
+            else:
+                _check_template_fields(bundle, value, str(host).strip().lower(), f'{path}.{name}', errors,
+                                       header=True)
+
+
 class _WidgetRedirectHandler(HTTPRedirectHandler):
     def __init__(self, allowed_hosts: list[str], add_validators: Callable[[Request], None]) -> None:
         self.allowed_hosts = allowed_hosts
@@ -2648,14 +2773,17 @@ class WidgetHttpFetcher:
             if modified:
                 request.add_unredirected_header('If-Modified-Since', modified)
 
-    def fetch(self, url: str, allowed_hosts: list[str]) -> str:
+    def fetch(self, url: str, allowed_hosts: list[str], *, headers: dict[str, str] | None = None,
+              pinned: bool = False) -> str:
+        """GET one approved address. `pinned` keeps a request that carries a key on the host it was sent to."""
         _check_widget_url(url, allowed_hosts)
         canned = _canned_answer(url)
         if canned is not None:
             return canned
-        request = Request(url, method='GET', headers={'User-Agent': 'LumenStep-Widgets/1.0'})
+        request = Request(url, method='GET', headers={**(headers or {}), 'User-Agent': 'LumenStep-Widgets/1.0'})
         self._add_validators(request)
-        opener = build_opener(_WidgetRedirectHandler(allowed_hosts, self._add_validators))
+        follow = [urlparse(url).hostname or ''] if pinned else allowed_hosts
+        opener = build_opener(_WidgetRedirectHandler(follow, self._add_validators))
         try:
             with opener.open(request, timeout=4.0) as response:
                 body = response.read(262145)
@@ -2676,24 +2804,63 @@ class WidgetHttpFetcher:
         return body.decode('utf-8', errors='replace')
 
 
-_URL_FIELD = re.compile(r'\{\$?((?:settings|state)\.[A-Za-z0-9_.-]+)\}')
-SOURCE_PASSES = 3   # a script may save a value that a later address needs, such as a station it looked up
+def _fill_template(template: str, settings: dict[str, Any], state: dict[str, Any] | None,
+                   inputs: SourceInputs | None, *, encode: bool) -> str | None:
+    """Fill `{settings.key}`, `{state.key}`, `{place.field}` and `{secret.key}`.
 
-
-def _resolve_widget_url(template: str, settings: dict[str, Any], state: dict[str, Any] | None = None) -> str | None:
-    """Fill `{settings.key}` and `{state.key}`. None while a saved value the address needs is still missing."""
-    context = {'settings': settings, 'state': state or {}}
+    None while something it needs is missing: a value not saved yet, no place set, or a key not entered.
+    """
+    place = inputs.place if inputs else None
+    context = {'settings': settings, 'state': state or {}, 'place': place or {},
+               'secret': inputs.secrets if inputs else {}}
     missing = False
 
     def replace(match: re.Match[str]) -> str:
         nonlocal missing
+        kind = match.group(1).partition('.')[0]
         value = _lookup_dotted(match.group(1), context)
-        if value in (None, '') and match.group(1).startswith('state.'):
+        if (kind in ('state', 'secret') and value in (None, '')) or (kind == 'place' and place is None):
             missing = True
-        return quote(str(value), safe='') if value is not None else ''
+        text = '' if value is None else str(value)
+        return quote(text, safe='') if encode else text
 
-    url = _URL_FIELD.sub(replace, template)
-    return None if missing else url
+    filled = _TEMPLATE_FIELD.sub(replace, template)
+    return None if missing else filled
+
+
+def _resolve_widget_url(template: str, settings: dict[str, Any], state: dict[str, Any] | None = None,
+                        inputs: SourceInputs | None = None) -> str | None:
+    """The address to read, with every value percent-encoded. None while a value it needs is missing."""
+    return _fill_template(template, settings, state, inputs, encode=True)
+
+
+def _request_headers(bundle: dict[str, Any], host: str, settings: dict[str, Any],
+                     inputs: SourceInputs | None) -> tuple[dict[str, str] | None, bool]:
+    """The declared headers for one host and whether any carries a key. None while a key is missing."""
+    source = bundle.get('source') if isinstance(bundle.get('source'), dict) else {}
+    declared = source.get('headers') if isinstance(source.get('headers'), dict) else {}
+    fields = next((value for name, value in declared.items()
+                   if str(name).strip().lower() == host and isinstance(value, dict)), {})
+    headers: dict[str, str] = {}
+    for name, template in fields.items():
+        value = _fill_template(str(template), settings, None, inputs, encode=False)
+        if value is None:
+            return None, True
+        headers[str(name)] = value
+    return headers, any('{secret.' in str(template) for template in fields.values())
+
+
+def missing_inputs(bundle: dict[str, Any], inputs: SourceInputs | None) -> str:
+    """What the owner must supply before this widget can read its data, as one sentence for the card. '' if nothing."""
+    inputs = inputs or SourceInputs()
+    if inputs.problem:
+        return inputs.problem
+    for key, spec in secret_settings(bundle).items():
+        if not inputs.secrets.get(key):
+            return f"Flip this card and add your {str(spec.get('label') or 'key').strip()}."
+    if uses_place(bundle) and inputs.place is None:
+        return f'Set My place in {my_place.SETTINGS_PATH} to use this widget.'
+    return ''
 
 
 class WidgetFetchError(Exception):
@@ -2705,23 +2872,43 @@ class WidgetFetchError(Exception):
 
 
 def _fetch_declared(bundle: dict[str, Any], settings: dict[str, Any], state: dict[str, Any],
-                    fetcher: WidgetHttpFetcher) -> tuple[dict[str, str], list[str]]:
-    """Read every declared address that can be formed now. Returns the script's cache and the resolved URLs."""
+                    fetcher: WidgetHttpFetcher, inputs: SourceInputs | None = None) -> tuple[dict[str, str], list[str]]:
+    """Read every declared address that can be formed now. Returns the script's cache and the resolved URLs.
+
+    The script finds each answer under the address as written in `source.urls`. An address that carries a
+    key is never passed on in its filled form, so the key cannot reach the sandbox, its state or the card.
+    """
     hosts = WidgetBroker._declared_hosts(bundle)
     source = bundle.get('source') if isinstance(bundle.get('source'), dict) else {}
     cache: dict[str, str] = {}
+    fetched: dict[str, str] = {}
     resolved: list[str] = []
     for template in (source.get('urls') or []) if hosts else ():
-        url = _resolve_widget_url(template, settings, state)
+        url = _resolve_widget_url(template, settings, state, inputs)
         if url is None:
             continue
+        host = urlparse(url).hostname or ''
+        headers, keyed = _request_headers(bundle, host, settings, inputs)
+        if headers is None:
+            continue
+        keyed = keyed or '{secret.' in template
         try:
-            body = cache[url] if url in cache else fetcher.fetch(url, hosts)
+            if url not in fetched:
+                fetched[url] = (fetcher.fetch(url, hosts, headers=headers, pinned=True) if keyed
+                                else fetcher.fetch(url, hosts) if not headers
+                                else fetcher.fetch(url, hosts, headers=headers))
         except (URLError, OSError, ValueError, HTTPException) as exc:
             offline = not isinstance(exc, (HTTPError, ValueError))
-            host = urlparse(url).hostname or 'the data source'
-            raise WidgetFetchError(f'{host}: {exc}'[:220], offline=offline) from exc
-        cache[url] = cache[template] = body
+            host = host or 'the data source'
+            if keyed and isinstance(exc, HTTPError) and exc.code in (401, 403):
+                detail = f'did not accept the key (HTTP {exc.code}). Check it on the back of the card.'
+                raise WidgetFetchError(f'{host} {detail}', offline=False) from exc
+            # An error from a request that carries a key is described, never quoted: it may repeat the address.
+            detail = str(exc) if not keyed else f'HTTP {exc.code}' if isinstance(exc, HTTPError) else 'no answer'
+            raise WidgetFetchError(f'{host}: {detail}'[:220], offline=offline) from exc
+        cache[template] = fetched[url]
+        if '{secret.' not in template:
+            cache[url] = fetched[url]
         resolved.append(url)
     return cache, resolved
 
@@ -2734,25 +2921,28 @@ def run_scripted_source(
     fetcher: WidgetHttpFetcher,
     *,
     payload: dict[str, Any] | None = None,
+    inputs: SourceInputs | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Fetch a scripted widget's addresses and run it in the sandbox. Returns its data and saved state.
 
     The script runs again, at most `SOURCE_PASSES` times, when what it saved changes the addresses to read.
+    It is given My place when `inputs` carries one, and never a key.
     Raises `WidgetFetchError` when an address fails and whatever `run_python_provider` raises for the script.
     """
     hosts = WidgetBroker._declared_hosts(bundle)
     payload = {'settings': settings, 'hosts': hosts, 'now_iso': datetime.now().astimezone().isoformat(),
-               'time_format': clock_format.effective_clock_format(), **(payload or {})}
+               'time_format': clock_format.effective_clock_format(),
+               'place': dict(inputs.place) if inputs and inputs.place else None, **(payload or {})}
     data: dict[str, Any] | None = None
     for _ in range(SOURCE_PASSES):
-        cache, resolved = _fetch_declared(bundle, settings, state, fetcher)
+        cache, resolved = _fetch_declared(bundle, settings, state, fetcher, inputs)
         result = run_python_provider(script_path, {**payload, 'state': state}, http_cache=cache if hosts else None)
         state = dict(result.get('state') or state)
         data = result.get('data')
         payload = {**payload, 'action': None, 'args': {}}   # an action is delivered once
         source = bundle.get('source') if isinstance(bundle.get('source'), dict) else {}
         again = [url for template in (source.get('urls') or []) if hosts
-                 if (url := _resolve_widget_url(template, settings, state)) is not None]
+                 if (url := _resolve_widget_url(template, settings, state, inputs)) is not None]
         if again == resolved:
             break
     return data, state
@@ -3563,16 +3753,18 @@ def synthesize_widget_locally(
     *,
     base_bundle: dict[str, Any] | None = None,
     base_source_py: str | None = None,
+    home: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str | None, str] | None:
     """Build or change a widget from the ready-made set, without an assistant, in under 30 ms.
 
-    Returns None when the request matches nothing here. It never invents a widget to fill the gap.
+    `home` is My place, when the owner has set one. Returns None when the request matches nothing here.
+    It never invents a widget to fill the gap.
     """
     text = (prompt or '').strip()
     low = text.lower()
 
     if base_bundle is not None:
-        return _refine_existing_bundle_locally(text, json.loads(json.dumps(base_bundle)), base_source_py)
+        return _refine_existing_bundle_locally(text, json.loads(json.dumps(base_bundle)), base_source_py, home)
 
     topics = local_topics(text)
     if not topics:
@@ -3592,8 +3784,13 @@ def synthesize_widget_locally(
         bnd = widget_weather.bundle(place, units)
         if place:
             return bnd, None, f'Here is the weather for {place}, with a five-day forecast.'
-        return bnd, None, ('Here is a weather widget. Which place should it show? '
-                           'Reply with a town or city, such as “Lisbon”.')
+        if home:
+            return bnd, None, (f"Here is the weather for {home['name']}, your place in System Settings, with a "
+                               'five-day forecast. Reply with a town to show somewhere else.')
+        ask = 'Here is a weather widget. Which place should it show? Reply with a town or city, such as “Lisbon”.'
+        if widget_weather.means_here(text):
+            ask += f' To skip this question next time, set My place in {my_place.SETTINGS_PATH}.'
+        return bnd, None, ask
 
     # 1. Sports / Soccer / Game / Match requests
     if topic == 'sports':
@@ -3720,6 +3917,7 @@ def _refine_existing_bundle_locally(
     prompt: str,
     bundle: dict[str, Any],
     source_py: str | None,
+    home: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str | None, str] | None:
     """Apply the few changes that need no assistant. None when the request asks for something else."""
     low = prompt.lower()
@@ -3733,6 +3931,10 @@ def _refine_existing_bundle_locally(
             fields['location']['default'] = place
             bundle['sample'] = widget_weather.sample(place)
             notes.append(f'Now showing {place}')
+        elif home and widget_weather.means_here(prompt) and isinstance(fields.get('location'), dict):
+            fields['location']['default'] = ''
+            bundle['sample'] = widget_weather.sample()
+            notes.append(f"Now showing {home['name']}, your place in System Settings")
         if units and isinstance(fields.get('units'), dict):
             fields['units']['default'] = units
             notes.append(f'Switched to {units.title()}')
@@ -3875,11 +4077,13 @@ def draft_ideas(with_assistant: bool) -> list[dict[str, str]]:
 
 def try_out_widget(bundle: dict[str, Any], source_py: str | None, fetcher: WidgetHttpFetcher,
                    state: dict[str, Any] | None = None, size: str = 'wide',
-                   settings: dict[str, Any] | None = None) -> dict[str, Any]:
+                   settings: dict[str, Any] | None = None, inputs: SourceInputs | None = None,
+                   home: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run a draft's live source once, with its default settings, the way a placed widget would.
 
-    Returns `live` (whether it has a live source at all), then `data` and `state`, or a `notice` for the
-    owner to act on, or a `problem` with `offline` telling the network's fault from the widget's.
+    `inputs` is what the owner has agreed to supply (My place, keys) and `home` is My place for the
+    ready-made weather. Returns `live` (whether it has a live source at all), then `data` and `state`, or a
+    `notice` for the owner to act on, or a `problem` with `offline` telling the network's fault from the widget's.
     """
     settings = _effective_settings(bundle, settings or {})
     kind = WidgetBroker._source_type(bundle)
@@ -3887,13 +4091,13 @@ def try_out_widget(bundle: dict[str, Any], source_py: str | None, fetcher: Widge
     try:
         if kind == widget_weather.SOURCE:
             data, state = widget_weather.resolve(
-                settings, state, lambda url: fetcher.fetch(url, list(widget_weather.HOSTS)))
+                settings, state, lambda url: fetcher.fetch(url, list(widget_weather.HOSTS)), home)
         elif kind == 'python' and source_py:
             with tempfile.TemporaryDirectory(prefix='lumen-wdraft-') as folder:
                 script = Path(folder) / 'source.py'
                 script.write_text(source_py, encoding='utf-8')
                 data, state = run_scripted_source(bundle, script, settings, state, fetcher,
-                                                  payload={'widget_id': 'draft', 'size': size})
+                                                  payload={'widget_id': 'draft', 'size': size}, inputs=inputs)
         else:
             return {'live': False}
     except widget_weather.WeatherError as exc:
@@ -3958,6 +4162,8 @@ class PlacedWidget:
     retired: bool = False
     wakeup_count: int = 0
     parked_display: bool = False  # its display is disconnected; derived, never stored
+    # A removed widget's keys with the host each goes to, until Undo or the end of the session.
+    held_secrets: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     @classmethod
     def from_record(cls, entry: dict[str, Any], bundle: dict[str, Any], source_py: str | None = None) -> PlacedWidget:
@@ -3990,7 +4196,8 @@ class PlacedWidget:
             'workspace': self.workspace,
             'scene': self.scene,
             'moment': self.moment,
-            'settings': self.settings,
+            # Whatever a caller or an older bundle left under a key's name, it is never written to disk.
+            'settings': {key: value for key, value in self.settings.items() if key not in secret_settings(self.bundle)},
             'state': self.state,
             'completed': self.completed,
             'retired': self.retired,
@@ -4010,12 +4217,14 @@ class WidgetBroker:
         personal: bool = True,
         widgets_dir: Path | None = None,
         runtime_dir: Path | None = None,
+        secrets: Any = None,
     ) -> None:
         self.desktop = desktop
         self.root = root or Path('/')
         self.out_dir = out_dir or Path('/out')
         self.theme = theme
         self.personal = personal
+        self.secrets = secrets if secrets is not None else widget_secrets.open_store(personal)
         self.home_dir = Path.home()
         self.telemetry = SystemTelemetry()
         self.widgets_dir = widgets_dir or default_widgets_dir()
@@ -4056,6 +4265,8 @@ class WidgetBroker:
         self._draft_provider_stamp: str = ''
         self._draft_trusted = False          # the owner asked for it here, so its preview may read live data
         self._draft_settings: dict[str, Any] = {}   # what the owner set on the placed widget being edited
+        # Keys typed for the draft, each with the host it was typed for. They reach the keyring when it is added.
+        self._draft_secrets: dict[str, tuple[str, str]] = {}
         self._draft_data: dict[str, Any] | None = None
         self._draft_state: dict[str, Any] = {}
         self._draft_notice = ''
@@ -5152,10 +5363,57 @@ class WidgetBroker:
         else:
             self._run_widget_python_sync(w, eff_settings, action=action, action_args=action_args)
 
+    def _source_inputs(self, bundle: dict[str, Any], widget_id: str,
+                       typed: dict[str, tuple[str, str]] | None = None) -> SourceInputs:
+        """My place and the keys this widget was granted. `typed` holds keys entered for a draft.
+
+        A key is released only for the host it was entered for, whatever the widget's files say now.
+        """
+        inputs = SourceInputs(place=my_place.read_place() if uses_place(bundle) else None)
+        for key in secret_settings(bundle):
+            host = _secret_host(bundle, key)
+            value, typed_for = (typed or {}).get(key, ('', ''))
+            try:
+                inputs.secrets[key] = value if value and typed_for == host else (
+                    self.secrets.get(widget_id, key, host) if widget_id else '')
+            except widget_secrets.SecretError as exc:
+                inputs.problem = str(exc)
+        return inputs
+
+    def _secret_flags(self, bundle: dict[str, Any], widget_id: str,
+                      typed: dict[str, tuple[str, str]] | None = None) -> dict[str, bool]:
+        """Which keys are saved, for the form on the back. Answered from memory: it never waits on the keyring."""
+        flags = {}
+        for key in secret_settings(bundle):
+            host = _secret_host(bundle, key)
+            flags[key] = (typed or {}).get(key, ('', ''))[1] == host and bool(host) or (
+                bool(widget_id) and self.secrets.known(widget_id, key, host))
+        return flags
+
+    def _store_secret(self, widget_id: str, bundle: dict[str, Any], key: str, value: str, host: str = '') -> None:
+        spec = secret_settings(bundle).get(key, {})
+        name = f"LumenStep widget · {bundle.get('name') or 'Widget'} · {spec.get('label') or key}"
+        self.secrets.put(widget_id, key, value, host or _secret_host(bundle, key), name)
+
+    def _drop_secrets(self, w: PlacedWidget, *, hold: bool) -> None:
+        """Take a widget's keys out of the keyring. `hold` keeps them in memory so Undo can put them back."""
+        keys = list(secret_settings(w.bundle))
+        if not keys:
+            return
+        try:
+            if hold:
+                w.held_secrets = {
+                    key: (value, host) for key in keys
+                    if (host := _secret_host(w.bundle, key)) and (value := self.secrets.get(w.widget_id, key, host))}
+            self.secrets.drop(w.widget_id)
+        except widget_secrets.SecretError as exc:
+            print('Could not remove a widget key from the keyring:', exc, file=sys.stderr, flush=True)
+
     def _run_weather_sync(self, w: PlacedWidget, eff_settings: dict[str, Any]) -> None:
         hosts = [h for h in self._declared_hosts(w.bundle) if h in widget_weather.HOSTS]
         try:
-            data, state = widget_weather.resolve(eff_settings, w.state, lambda url: w.http_fetcher.fetch(url, hosts))
+            data, state = widget_weather.resolve(eff_settings, w.state, lambda url: w.http_fetcher.fetch(url, hosts),
+                                                 my_place.read_place())
         except widget_weather.WeatherError as exc:
             w.last_good_data, w.notice, w.last_error = None, str(exc), ''
             w.last_updated_ts, w.last_fetch_offline = time.time(), False
@@ -5191,13 +5449,16 @@ class WidgetBroker:
             scheme = 'light'
             if self.desktop is not None and getattr(self.desktop, 'settings', None) is not None:
                 scheme = self.desktop.settings.appearance.effective_scheme()
+            inputs = self._source_inputs(w.bundle, w.widget_id)
             data, w.state = run_scripted_source(
                 w.bundle, spath, eff_settings, w.state, w.http_fetcher,
                 payload={'widget_id': w.widget_id, 'size': w.size, 'appearance': scheme,
-                         'action': action, 'args': action_args or {}})
+                         'action': action, 'args': action_args or {}}, inputs=inputs)
             w.last_good_data = data
             w.last_updated_ts = time.time()
-            w.last_error = w.notice = ''
+            w.last_error = ''
+            # With nothing to show, say what the owner still has to supply rather than the plain empty message.
+            w.notice = missing_inputs(w.bundle, inputs) if data is None else ''
             w.last_fetch_offline = False
             w.crash_count = 0
         except WidgetFetchError as exc:
@@ -5883,6 +6144,7 @@ class WidgetBroker:
             pw = self._placed.pop(widget_id, None)
             if pw is None:
                 return {'ok': False, 'error': f'Widget {widget_id!r} not found.'}
+            self._drop_secrets(pw, hold=True)
             self._removed_undo.append(pw)
             for prefix in ('', 'cal:', 'folder:', 'store:', *(f'{name}:' for name in ONLINE_CALENDAR_REVISIONS)):
                 mon = self._file_monitors.pop(prefix + widget_id, None)
@@ -5902,6 +6164,11 @@ class WidgetBroker:
             if not self._removed_undo:
                 return {'ok': False, 'error': 'Nothing to undo.'}
             pw = self._removed_undo[-1]
+            try:
+                for key, (value, host) in pw.held_secrets.items():
+                    self._store_secret(pw.widget_id, pw.bundle, key, value, host)
+            except widget_secrets.SecretError as exc:
+                return {'ok': False, 'error': str(exc)}
             result = self.install_widget(
                 pw.bundle,
                 source_py=pw.source_py,
@@ -6620,6 +6887,7 @@ class WidgetBroker:
         self._draft_validation, self._draft_provider_stamp = {}, ''
         self._draft_editing_id, self._draft_flipped, self._draft_trusted = '', False, False
         self._draft_settings = {}
+        self._draft_secrets = {}
         self._draft_messages.clear()
         self._draft_undo.clear()
         self._draft_redo.clear()
@@ -6648,6 +6916,7 @@ class WidgetBroker:
             self._draft_replace(bundle, source_py, stamp, trusted=trusted)
             self._draft_editing_id = editing_id
             self._draft_settings = {}
+            self._draft_secrets = {}
             if note:
                 self._draft_say('note', note, stamp)
             self._studio_mode = 'create'
@@ -6664,17 +6933,19 @@ class WidgetBroker:
             if kind != 'python' and kind not in NETWORK_SOURCES:
                 return
             settings = dict(self._draft_settings)
-            if kind == widget_weather.SOURCE and not str(
+            if kind == widget_weather.SOURCE and not my_place.read_place() and not str(
                     _effective_settings(bundle, settings).get('location') or '').strip():
                 return      # no place yet: the preview shows the example
             self._draft_loading = True
             args = (self._draft_serial, deepcopy(bundle), self._draft_source_py, dict(self._draft_state),
-                    self._draft_size, settings)
+                    self._draft_size, settings, self._draft_editing_id, dict(self._draft_secrets))
         self._executor.submit(self._draft_trial, *args)
 
     def _draft_trial(self, serial: int, bundle: dict[str, Any], source_py: str | None,
-                     state: dict[str, Any], size: str, settings: dict[str, Any]) -> None:
-        result = try_out_widget(bundle, source_py, self._draft_fetcher, state, size, settings)
+                     state: dict[str, Any], size: str, settings: dict[str, Any],
+                     editing_id: str = '', typed: dict[str, tuple[str, str]] | None = None) -> None:
+        result = try_out_widget(bundle, source_py, self._draft_fetcher, state, size, settings,
+                                self._source_inputs(bundle, editing_id, typed), my_place.read_place())
         with self._lock:
             if serial != self._draft_serial:
                 return
@@ -6697,14 +6968,16 @@ class WidgetBroker:
         if base is not None:
             weather_edit = self._source_type(base) == widget_weather.SOURCE and bool(
                 widget_weather.place_from_prompt(text) or widget_weather.bare_place(text)
-                or widget_weather.units_from_prompt(text))
+                or widget_weather.units_from_prompt(text)
+                or (widget_weather.means_here(text) and my_place.read_place()))
             if has_author and not weather_edit:
                 return None
-            return synthesize_widget_locally(text, base_bundle=base, base_source_py=base_source)
+            return synthesize_widget_locally(text, base_bundle=base, base_source_py=base_source,
+                                             home=my_place.read_place())
         topics = local_topics(text)
         if has_author and (len(topics) != 1 or topics[0] in STAND_IN_TOPICS):
             return None
-        return synthesize_widget_locally(text)
+        return synthesize_widget_locally(text, home=my_place.read_place())
 
     def start_studio_draft(self, prompt: str, *, refine: bool | None = None,
                            use_connected_agent: bool = True) -> dict[str, Any]:
@@ -6722,7 +6995,7 @@ class WidgetBroker:
                 return {'ok': False, 'error': 'Still working on your last request.'}
             changing = self._draft_bundle is not None and refine is not False
             if not changing:
-                self._draft_editing_id, self._draft_settings = '', {}
+                self._draft_editing_id, self._draft_settings, self._draft_secrets = '', {}, {}
             base = deepcopy(self._draft_bundle) if changing else None
             base_source = self._draft_source_py if changing else None
             self._draft_say('user', text)
@@ -6831,7 +7104,10 @@ class WidgetBroker:
             if not problems:
                 hosts = self._declared_hosts(bundle)
                 self._draft_phase(job, f'Trying it with {hosts[0]}…' if hosts else 'Trying it out…')
-                trial = try_out_widget(bundle, source_py, self._draft_fetcher, settings=self._draft_settings)
+                trial = try_out_widget(
+                    bundle, source_py, self._draft_fetcher, settings=self._draft_settings,
+                    inputs=self._source_inputs(bundle, self._draft_editing_id, dict(self._draft_secrets)),
+                    home=my_place.read_place())
                 if trial.get('problem') and not trial.get('offline'):
                     problems = [f"Running it failed: {trial['problem']}"]
             if not problems:
@@ -7013,6 +7289,12 @@ class WidgetBroker:
             span = f'{every // 3600} h' if every % 3600 == 0 else f'{max(1, every // 60)} min'
             wake_map[src_t] = f'Wakes every {span} while visible; never while covered.'
         net_line = f"Contacts HTTPS: {', '.join(hosts)}." if hosts else 'Contacts nobody (offline).'
+        sends = (['My place'] if uses_place(bundle) else []) + [
+            f"your {str(spec.get('label') or 'key').strip()}" for spec in secret_settings(bundle).values()]
+        if hosts and sends:
+            net_line = f"Contacts HTTPS: {', '.join(hosts)}, sending {' and '.join(sends)}."
+        elif sends:
+            net_line = 'Uses My place on this computer. Contacts nobody.'
         updated_line = 'Draft preview'
         if w is not None:
             if w.last_updated_ts > 0:
@@ -7058,6 +7340,25 @@ class WidgetBroker:
             facts.append(f"{origin['reads']} It contacts nobody.")
         if kind == widget_weather.SOURCE:
             facts.append('Weather data by Open-Meteo.com.')
+            here = my_place.read_place()
+            if here and not str(_effective_settings(bundle, self._draft_settings).get('location') or '').strip():
+                facts.append(f"Shows My place, {here['name']}, because no other place is set.")
+        if uses_place(bundle):
+            here = my_place.read_place()
+            if not here:
+                facts.append(f'Needs My place. Set it in {my_place.SETTINGS_PATH}.')
+            elif hosts:
+                facts.append(f"Sends My place, {here['name']}, to {' and '.join(hosts)}. "
+                             'It is a town, to about a kilometre, never an address.')
+            else:
+                facts.append(f"Uses My place, {here['name']}, on this computer. It is not sent anywhere.")
+        saved = self._secret_flags(bundle, self._draft_editing_id, self._draft_secrets)
+        for key, spec in secret_settings(bundle).items():
+            what = str(spec.get('label') or 'key').strip()
+            facts.append(f'Sends your {what} to {_secret_host(bundle, key)} and nowhere else. '
+                         'It is kept in your keyring, not in the widget.')
+            if not saved.get(key):
+                facts.append(f'Add your {what} under Settings to see real data.')
         if kind == 'python':
             facts.append('Runs a small script in a sandbox that cannot see your files.')
         every = self._refresh_interval(bundle)
@@ -7070,6 +7371,29 @@ class WidgetBroker:
         elif not live and (kind == 'python' or kind in NETWORK_SOURCES) and not self._draft_loading:
             facts.append('This preview shows example values.')
         return facts
+
+    @staticmethod
+    def _setting_hints(bundle: dict[str, Any]) -> dict[str, str]:
+        """Grey text for an empty field on the back: what happens, or what to type, while it is empty."""
+        hints = {key: str(spec.get('help') or 'Paste your key')[:60] for key, spec in secret_settings(bundle).items()}
+        if WidgetBroker._source_type(bundle) == widget_weather.SOURCE:
+            here = my_place.read_place()
+            hints['location'] = f"My place · {here['name']}" if here else 'Town or city'
+        return hints
+
+    def on_place_changed(self) -> None:
+        """My place was set, changed or removed in System Settings: widgets that use it read again."""
+        with self._lock:
+            for w in self._placed.values():
+                if uses_place(w.bundle) or self._source_type(w.bundle) == widget_weather.SOURCE:
+                    w.last_attempt_ts = 0.0
+                    w.state.pop('place', None)
+                    self._refresh_widget(w, reason='action', sync_python=True)
+            self._save_persisted()
+            if self._draft_bundle is not None:
+                self._draft_live_reset()
+        self._draft_refresh_live()
+        self.publish_state()
 
     def _draft_snapshot(self) -> dict[str, Any]:
         author = self._author() if self._studio_open else None
@@ -7107,7 +7431,9 @@ class WidgetBroker:
             'tree': solved['tree'],
             'provenance': self.provenance_summary(bundle, None),
             'settings_schema': bundle.get('settings') or {},
-            'settings_values': _effective_settings(bundle, self._draft_settings),
+            'settings_values': {**_effective_settings(bundle, self._draft_settings),
+                                **self._secret_flags(bundle, self._draft_editing_id, self._draft_secrets)},
+            'settings_hints': self._setting_hints(bundle),
             'validation': {
                 'valid': bool(self._draft_validation.get('valid')),
                 'cell_count': int(self._draft_validation.get('cell_count', 12)),
@@ -7201,7 +7527,9 @@ class WidgetBroker:
                     'tree': solved['tree'],
                     'provenance': self.provenance_summary(w.bundle, w),
                     'settings_schema': w.bundle.get('settings') or {},
-                    'settings_values': _effective_settings(w.bundle, w.settings),
+                    'settings_values': {**_effective_settings(w.bundle, w.settings),
+                                        **self._secret_flags(w.bundle, w.widget_id)},
+                    'settings_hints': self._setting_hints(w.bundle),
                     'wakeup_count': w.wakeup_count,
                 })
 
@@ -7404,7 +7732,16 @@ class WidgetBroker:
             sval = msg.get('value')
             with self._lock:
                 draft = self._draft_bundle or {}
-                if skey and isinstance((draft.get('settings') or {}).get(skey), dict):
+                if skey in secret_settings(draft):
+                    # A key never joins the draft's files. It waits here, bound to its host, until the widget is added.
+                    if not str(sval or '').strip():
+                        return None     # leaving the field empty keeps the key already entered
+                    try:
+                        self._draft_secrets[skey] = (widget_secrets.clean(sval), _secret_host(draft, skey))
+                    except widget_secrets.SecretError as exc:
+                        self._draft_say('error', str(exc))
+                    self._draft_live_reset()
+                elif skey and isinstance((draft.get('settings') or {}).get(skey), dict):
                     draft['settings'][skey]['default'] = sval
                     if skey in self._draft_settings:
                         self._draft_settings[skey] = sval
@@ -7426,9 +7763,22 @@ class WidgetBroker:
                 src = self._draft_source_py
                 edit_id = self._draft_editing_id
                 sz = self._draft_size
+                typed = {key: pair for key, pair in self._draft_secrets.items()
+                         if key in secret_settings(bnd) and pair[1] == _secret_host(bnd, key)}
             output = str(msg.get('output') or '')
-            res = self.install_widget(bnd, source_py=src, widget_id=edit_id or None, size=sz,
+            wid = edit_id or f'w-{uuid.uuid4().hex[:8]}'
+            try:    # the keys go to the keyring first, so the widget's first reading can use them
+                for key, (value, host) in typed.items():
+                    self._store_secret(wid, bnd, key, value, host)
+            except widget_secrets.SecretError as exc:
+                with self._lock:
+                    self._draft_say('error', str(exc))
+                self.publish_state()
+                return {'ok': False, 'error': str(exc)}
+            res = self.install_widget(bnd, source_py=src, widget_id=wid, size=sz,
                                       output='' if edit_id else output)
+            if not res.get('ok') and typed and not edit_id:
+                self.secrets.drop(wid)
             if res.get('ok'):
                 if edit_id and output:  # An edit keeps its cell unless it changes displays.
                     self.set_widget_output(edit_id, output)
@@ -7483,7 +7833,17 @@ class WidgetBroker:
             sval = msg.get('value')
             with self._lock:
                 w = self._placed.get(wid)
-                if w is not None and skey:
+                if w is not None and skey in secret_settings(w.bundle):
+                    if not str(sval or '').strip():
+                        return None     # leaving the field empty keeps the saved key
+                    try:
+                        self._store_secret(wid, w.bundle, skey, str(sval))
+                    except widget_secrets.SecretError as exc:
+                        w.last_error = str(exc)     # the key in use is unchanged, so there is nothing to read again
+                    else:
+                        w.last_error, w.crash_count = '', 0
+                        self._refresh_widget(w, reason='action', sync_python=True)
+                elif w is not None and skey:
                     if isinstance(sval, str) and (sval.startswith('/') or sval.startswith('~')):
                         if is_protected_path(Path(os.path.expanduser(sval))):
                             w.last_error = f'Protected credential path denied: {sval}'
@@ -7515,15 +7875,26 @@ class WidgetBroker:
             with self._lock:
                 w = self._placed.get(wid)
                 if w is not None:
+                    copy_id = f'w-{uuid.uuid4().hex[:8]}'
+                    try:    # the copy reads the same service, so it gets the same keys
+                        for key in secret_settings(w.bundle):
+                            host = _secret_host(w.bundle, key)
+                            if value := self.secrets.get(wid, key, host):
+                                self._store_secret(copy_id, w.bundle, key, value, host)
+                    except widget_secrets.SecretError as exc:
+                        w.last_error = str(exc)
                     self.install_widget(
                         json.loads(json.dumps(w.bundle)),
                         source_py=w.source_py,
+                        widget_id=copy_id,
                         size=w.size,
                         output='' if w.parked_display else w.output,
                         settings=dict(w.settings),
                     )
         elif op == 'widget_remove':
             self.remove_widget(str(msg.get('widget_id') or ''))
+        elif op == 'place_changed':
+            self.on_place_changed()
         elif op == 'undo_remove':
             self.undo_remove_widget()
         elif op == 'widget_retry':
