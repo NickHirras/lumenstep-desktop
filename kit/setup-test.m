@@ -185,6 +185,16 @@ int main(void) {
     NSRect body = [picker frame];
     NSCAssert(NSWidth(body) >= 400 && NSMinX(body) > LMLayoutSetupLead, @"two panes when wide");
     NSCAssert(NSMaxX(primaryFrame) > NSMaxX([[flow buttonFor:LMSetupActionLeading] frame]), @"primary trails");
+    // A field's editor keeps the arrows to itself, so from the search field the
+    // flow hands them to the list.
+    [window makeFirstResponder:[picker searchField]];
+    NSUInteger highlighted = [[picker list] candidate];
+    BOOL walked = [flow performKeyEquivalent:key(NSDownArrowFunctionKey)] && [[picker list] candidate] != highlighted;
+    NSCAssert(walked, @"Down from the search field moves the highlight");
+    [window makeFirstResponder:[picker list]];
+    highlighted = [[picker list] candidate];
+    [flow performKeyEquivalent:key(NSDownArrowFunctionKey)];
+    NSCAssert([[picker list] candidate] == highlighted, @"with the keyboard in the list, its arrows are its own");
     LMSetupPage *confirm = [LMSetupPage pageWithIdentifier:@"confirm" title:@"Erase this drive?" message:@"This can't be undone."];
     confirm->tone = LMSetupToneConsequence;
     confirm->primary = @"Erase and Install"; confirm->leading = @"Go Back";

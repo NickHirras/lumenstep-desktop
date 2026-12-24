@@ -106,6 +106,9 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 // that sees key events before the field calls this for Up and Down, because
 // a field's editor keeps those keys to itself. NO when nothing is listed.
 - (BOOL)moveCandidateDown:(BOOL)down;
+// The same for a setup flow, which asks its page's body: YES when the search
+// field has the keyboard and the highlight moved.
+- (BOOL)lumenSetupMoveCandidateDown:(BOOL)down;
 @end
 
 // The page's symbol on a tonal shape. Shape and symbol morph between pages.
@@ -230,6 +233,7 @@ typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupR
 - (void)setExtra:(LMSetupPane *)view;
 - (void)setWaiting:(NSString *)reason;
 - (BOOL)lumenSetupConsumeReturn;
+- (BOOL)lumenSetupMoveCandidateDown:(BOOL)down;
 @end
 
 // A statement: one or two paragraphs, and a line for something that just happened.

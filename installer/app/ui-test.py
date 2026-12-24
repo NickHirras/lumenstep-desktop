@@ -800,6 +800,16 @@ def time_zone():
     app.key('Tab')
     app.type(PASSWORD)
     app.go('place')
+    # From the search field the arrows walk the suggestions, and Return takes
+    # the one they stopped on: the second of the country's zones.
+    app.key('Down', 'Down', 'Return')
+    app.go('drive')
+    app.replace()
+    app.reach_erase()
+    app.set(pace=0.2)
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    assert app.request()['timezone'] == 'America/Chicago', app.request()['timezone']
     app.close()
 
     # A cable plugged in on the Wi-Fi page is an answer too.

@@ -531,6 +531,12 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
         return [self moveCandidateDown:command == @selector(moveDown:)];
     return NO;
 }
+// The flow sees a key before the search field does. From that field, Up and
+// Down belong to the list.
+- (BOOL)lumenSetupMoveCandidateDown:(BOOL)down {
+    return searchable && [search currentEditor] && [[self window] firstResponder] == [search currentEditor]
+        && [self moveCandidateDown:down];
+}
 - (BOOL)lumenSetupConsumeReturn {
     NSUInteger at = [list candidate];
     if (at == NSNotFound) return NO;
@@ -1120,6 +1126,10 @@ typedef struct {
                 && [(id)page->body lumenSetupConsumeReturn]) return YES;
         }
         if (c == 27) { [self cancelOperation:nil]; return YES; }
+        // A field's editor keeps the arrows to itself. A searchable list wants them.
+        if ((c == NSUpArrowFunctionKey || c == NSDownArrowFunctionKey)
+            && [page->body respondsToSelector:@selector(lumenSetupMoveCandidateDown:)]
+            && [(id)page->body lumenSetupMoveCandidateDown:c == NSDownArrowFunctionKey]) return YES;
     }
     return [super performKeyEquivalent:event];
 }
@@ -1221,6 +1231,7 @@ typedef struct {
 - (LMOptionPicker *)picker { return picker; }
 - (BOOL)acceptsFirstResponder { return NO; }
 - (BOOL)lumenSetupConsumeReturn { return ![picker isHidden] && [picker lumenSetupConsumeReturn]; }
+- (BOOL)lumenSetupMoveCandidateDown:(BOOL)down { return ![picker isHidden] && [picker lumenSetupMoveCandidateDown:down]; }
 - (void)setCaption:(NSString *)text attention:(BOOL)attention {
     BOOL changed = ![[caption stringValue] isEqual:text ?: @""];
     [caption setStringValue:text ?: @""];
