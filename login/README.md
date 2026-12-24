@@ -89,7 +89,7 @@ Press **Super+V** (or click the top-panel clipboard icon once enabled) to enable
 
 ## Online Accounts
 
-The full desktop starts the account service at login. Open **System Settings → Online Accounts** to connect Google, a compatible WebDAV calendar or address book, or an IMAP or POP mailbox with SMTP. Google sign-in needs a browser and an unlocked keyring. Open apps update automatically. Enable **Drive** on each Google account and complete its separate rclone sign-in to see that address in Files. Preview stays offline. See [Online Accounts](../google/README.md) or `/usr/share/doc/lumenstep-accounts/README.md` for limitations and recovery.
+The full desktop starts the account service at login. Open **System Settings → Online Accounts** to connect Google, a compatible WebDAV calendar or address book, or an IMAP or POP mailbox with SMTP. Google sign-in needs a browser and an unlocked keyring, which signing in with your password provides. Open apps update automatically. Enable **Drive** on each Google account and complete its separate rclone sign-in to see that address in Files. Preview stays offline. See [Online Accounts](../google/README.md) or `/usr/share/doc/lumenstep-accounts/README.md` for limitations and recovery.
 
 ## Lumen Greeter
 
@@ -159,7 +159,7 @@ Nested windows cannot secure the host. Use your host’s screen lock. `./lumen p
 
 ## What APT installs
 
-The desktop depends on the session, the [boot theme](#startup-and-shutdown), PAM and systemd login integration, D-Bus user sessions, polkit with a standalone MATE authentication agent, XDG tools, standard user directories, shared MIME data and the GTK desktop portal. Standard directories are initialized inside the personal profile. The minimal session retains its own smaller set of requirements.
+The desktop depends on the session, the [boot theme](#startup-and-shutdown), PAM and systemd login integration, D-Bus user sessions, polkit with a standalone MATE authentication agent, XDG tools, standard user directories, shared MIME data and the GTK desktop portal. The shell and Online Accounts depend on the desktop keyring and on the module that opens it with your sign-in password, so widget keys and account passwords have somewhere to go from the first sign-in and nothing asks you to set a keyring up. An account that signs in without typing a password has no Login keyring; the first key it saves asks for a keyring password instead. Standard directories are initialized inside the personal profile. The minimal session retains its own smaller set of requirements.
 
 With APT’s default settings the [recommendations](recommends) also cover the following groups.
 
@@ -182,7 +182,7 @@ Debian 13 is the only supported release. Debian Sid packages ended with 0.9.0-2,
 
 Each build also writes a portable package bundle named `build/lumenstep-trixie-<version>-<arch>.tar.gz`, where `<arch>` is `amd64` or `arm64`. Extract only the matching bundle, enter its directory and run `sha256sum -c SHA256SUMS` before following the local install steps. Those checksums detect corruption. They do not authenticate the publisher. APT still needs access to the Debian 13 repositories.
 
-To test the full recommended package set in a clean disposable container after building, run `bash login/test-defaults`. This downloads and installs Debian dependencies inside the container and checks for unwanted desktop and login manager packages.
+To test the full recommended package set in a clean disposable container after building, run `bash login/test-defaults`. This downloads and installs Debian dependencies inside the container and checks for unwanted desktop and login manager packages. `bash login/test-keyring` needs no packages built: on a bare Debian with greetd and only the keyring packages the shell depends on, it signs a disposable account in and saves a widget key in the Login keyring that sign-in opened.
 
 Run these from the checkout on an amd64 or arm64 Linux machine with rootless Podman, dpkg and Python 3. The VM tests require amd64.
 

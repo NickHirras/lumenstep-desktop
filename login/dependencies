@@ -1,10 +1,14 @@
 # Debian 13 runtime dependencies by binary package
+# Whatever keeps secrets names both keyring packages: gnome-keyring is the service, and
+# libpam-gnome-keyring opens the Login keyring with the sign-in password. The second is only a
+# Recommends of the first, so an install without recommendations would otherwise ask the owner
+# to set a keyring up by hand. login/test-keyring checks this.
 # Require a concrete authentication agent before APT resolves the NetworkManager
 # applet, so APT cannot pick another desktop's polkit-1-auth-agent provider.
 session=mate-polkit, bubblewrap, dbus-user-session, dbus-daemon, libpam-systemd, swaylock, swayidle, wlopm, pkexec, pulseaudio-utils, ca-certificates
 xwayland=xwayland, libxcb1, libxcb-icccm4
 compositor=libudev1, libwlroots-0.18, libxml2, libpangocairo-1.0-0, libegl-mesa0, libgl1-mesa-dri, xkb-data
-shell=bubblewrap, python3, python3-pil, python3-defusedxml, python3-secretstorage, libarchive-tools, libpng16-16t64, libjpeg62-turbo, libmd4c0, libpulse0, libvulkan1, libgomp1, mesa-vulkan-drivers, accountsservice, passwd, gir1.2-gmenu-3.0, dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, libglib2.0-bin, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-dbusmenu-glib-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps, grim, ffmpeg, wl-clipboard, tesseract-ocr, tesseract-ocr-eng, zbar-tools, curl
+shell=bubblewrap, python3, python3-pil, python3-defusedxml, python3-secretstorage, gnome-keyring, libpam-gnome-keyring, libarchive-tools, libpng16-16t64, libjpeg62-turbo, libmd4c0, libpulse0, libvulkan1, libgomp1, mesa-vulkan-drivers, accountsservice, passwd, gir1.2-gmenu-3.0, dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, libglib2.0-bin, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-dbusmenu-glib-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps, grim, ffmpeg, wl-clipboard, tesseract-ocr, tesseract-ocr-eng, zbar-tools, curl
 runtime=desktop-file-utils, hicolor-icon-theme, gnustep-back0.32-cairo, libharfbuzz0b, libunistring5, fonts-noto-color-emoji, libdbusmenu-glib4, libatk-bridge2.0-0t64, libatk1.0-0t64, at-spi2-core
 theme=fonts-inter, fonts-dejavu-core, fonts-liberation2
 calendar=curl, ca-certificates
@@ -26,7 +30,7 @@ projectcenter=make, gobjc, gnustep-make, libgnustep-gui-dev, xvfb
 editor=libaspell15, aspell-en
 terminal=libvterm0, bash, ncurses-base, libglib2.0-bin, tmux, openssh-client, libnotify-bin
 google=python3, python3-googleapi, python3-google-auth, python3-google-auth-oauthlib, python3-httplib2, python3-requests, python3-secretstorage, zenity, gnome-keyring, ca-certificates, xdg-utils
-accounts=python3-gi, python3-secretstorage, rclone, fuse3, gnome-online-accounts, gnome-online-accounts-gtk, gnome-keyring, evolution-data-server, gir1.2-goa-1.0, gir1.2-ebook-1.2, gir1.2-ecal-2.0, gvfs-backends, gvfs-fuse, zenity, ca-certificates, xdg-utils
+accounts=python3-gi, python3-secretstorage, rclone, fuse3, gnome-online-accounts, gnome-online-accounts-gtk, gnome-keyring, libpam-gnome-keyring, evolution-data-server, gir1.2-goa-1.0, gir1.2-ebook-1.2, gir1.2-ecal-2.0, gvfs-backends, gvfs-fuse, zenity, ca-certificates, xdg-utils
 sddm-theme=sddm, qml6-module-qtquick-controls, qml6-module-qtqml-workerscript, fonts-dejavu-core
 boot=grub2-common, plymouth, plymouth-label, fonts-dejavu-core, initramfs-tools
 greeter=greetd, kbd, mate-polkit, python3-gi, swaybg, libpam-systemd, dbus-user-session, systemd, sed

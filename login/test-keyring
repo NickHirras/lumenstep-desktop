@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Check that a new owner has a working keyring without installing or answering anything.
+# A bare Debian gets greetd and only the keyring packages lumenstep-shell depends on, with
+# APT's recommendations off. A disposable account then signs in through greetd's PAM service
+# and saves a widget key: the Login keyring must already be there and open. Needs network.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source login/suite
+group() { sed -n "s/^$1=//p" login/dependencies | tr ',' '\n' | tr -d ' ' | grep -E '^(gnome-keyring|libpam-gnome-keyring|python3-secretstorage)$' | sort | xargs; }
+wanted='gnome-keyring libpam-gnome-keyring python3-secretstorage'
+for name in shell accounts; do
+    [[ $(group "$name") == "$wanted" ]] || { echo "lumenstep-$name must depend on: $wanted"; exit 1; }
+done
+podman run --rm --init -e DEBIAN_FRONTEND=noninteractive -e KEYRING="$wanted" \
+    -v "$PWD/desktop:/desktop:ro" "docker.io/library/debian:$suite-slim" bash -ec '
+    apt-get -o APT::Update::Error-Mode=any update -qq
+    apt-get install -y -qq --no-install-recommends greetd pamtester dbus-daemon python3 $KEYRING >/dev/null
+    useradd -m alex
+    secret=$(od -An -N10 -tx1 /dev/urandom | tr -d " \n")
+    printf "alex:%s\n" "$secret" | chpasswd
+    # logind would make this directory and name it in the PAM environment.
+    run=/tmp/runtime-alex
+    install -d -m700 -o alex -g alex "$run"
+    cp -r /desktop /tmp/desktop && chmod -R a+rX /tmp/desktop
+    printf "%s\n" "$secret" | pamtester -E XDG_RUNTIME_DIR="$run" greetd alex authenticate open_session >/dev/null 2>&1 ||
+        { echo "The disposable account could not sign in"; exit 1; }
+    runuser -u alex -- env HOME=/home/alex XDG_RUNTIME_DIR="$run" LUMEN_WIDGET_KEYRING_TEST=1 \
+        dbus-run-session -- timeout 60 python3 -B /tmp/desktop/test_widget_keyring.py signed-in
+    echo "Verified the sign-in keyring on $(cat /etc/debian_version)"
+'

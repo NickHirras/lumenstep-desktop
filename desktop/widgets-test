@@ -70,6 +70,8 @@ if podman image exists "$keyring_image"; then
         -e HOME=/tmp/home -e XDG_RUNTIME_DIR=/tmp/runtime -e LUMEN_WIDGET_KEYRING_TEST=1 \
         -v "$PWD/desktop:/desktop:ro" "$keyring_image" bash -ec '
             mkdir -p -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+            dbus-run-session -- python3 -B /desktop/test_widget_keyring.py no-keyring
+            rm -rf "$XDG_RUNTIME_DIR"/keyring
             dbus-run-session -- bash -ec "
                 printf disposable | gnome-keyring-daemon --unlock --components=secrets >/dev/null
                 python3 -B /desktop/test_widget_keyring.py"'

@@ -12,7 +12,7 @@ In a full personal LumenStep session the account service starts at login. Open *
 - **Add Mail Account** accepts a TLS mail server and SMTP server with a shared username and password. The incoming login is checked before the password goes into Secret Service. SMTP is checked when sending. Default ports are 993 for IMAP, 995 for POP and 587 for SMTP. Ports 143, 110, 587 and 25 require STARTTLS or STLS. Other ports use TLS on connection. Use Google sign-in for Gmail.
 - The switches on each card control access in LumenStep. Select **Drive** to authorize rclone separately in the browser. Choose the same Google identity shown on the card. You can connect more than one Drive.
 
-A working browser, session D-Bus and unlocked keyring are required for Google sign-in. The normal desktop needs no Google Cloud project or API keys. Google or a Workspace administrator can restrict available services.
+A working browser, session D-Bus and unlocked keyring are required for Google sign-in. The package depends on the keyring and on the module that unlocks it with the sign-in password. The normal desktop needs no Google Cloud project or API keys. Google or a Workspace administrator can restrict available services.
 
 ## Work with connected data
 

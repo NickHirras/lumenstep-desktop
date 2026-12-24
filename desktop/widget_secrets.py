@@ -117,7 +117,13 @@ class KeyringStore:
             with closing(secretstorage.dbus_init()) as bus:
                 # Only saving a key may create the keyring, which asks for a password. A read uses the
                 # one that is there or reports that there is none.
-                collection = secretstorage.get_default_collection(bus) if may_prompt else secretstorage.Collection(bus)
+                if may_prompt:
+                    collection = secretstorage.get_default_collection(bus)
+                else:
+                    try:
+                        collection = secretstorage.Collection(bus)
+                    except secretstorage.exceptions.ItemNotFoundException:
+                        return None     # no keyring has been made yet, so nothing is kept in one
                 if collection.is_locked() and (not may_prompt or collection.unlock()):
                     raise SecretError('The keyring is locked. Unlock it to use this key.')
                 return work(collection)
@@ -137,7 +143,7 @@ class KeyringStore:
                 item = next(iter(collection.search_items(self._attributes(widget_id, key, host))), None)
                 return item.get_secret().decode('utf-8', errors='replace') if item is not None else ''
 
-            value = self._known[(widget_id, key, host)] = self._with_collection(read, may_prompt=False)
+            value = self._known[(widget_id, key, host)] = self._with_collection(read, may_prompt=False) or ''
             return value
 
     def known(self, widget_id: str, key: str, host: str) -> bool:
