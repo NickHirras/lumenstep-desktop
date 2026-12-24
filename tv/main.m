@@ -7,14 +7,20 @@
 @public
     LWWatchController *controller;
     GSTheme *lumenTheme;
+    NSMutableArray *pendingOpenURLs;
+    BOOL installedWatchMenu;
 }
+- (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
 @end
 
 @implementation LWAppDelegate
 
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [controller release];
     [lumenTheme release];
+    [pendingOpenURLs release];
     [super dealloc];
 }
 
@@ -57,15 +63,18 @@
 - (void)installMainMenu {
     NSMenu *mainMenu = [[[NSMenu alloc] initWithTitle:@"Watch"] autorelease];
 
+    BOOL movie = controller->moviePresentation;
     // Watch
     NSMenu *watchMenu = [[[NSMenu alloc] initWithTitle:@"Watch"] autorelease];
     [[mainMenu addItemWithTitle:@"Watch" action:NULL keyEquivalent:@""] setSubmenu:watchMenu];
     [self addItemTo:watchMenu title:@"About Watch" action:@selector(orderFrontStandardAboutPanel:) target:NSApp
       keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:watchMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:watchMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
-      keyEquivalent:@"" modifierMask:0];
+    if (!movie) {
+        [self addItemTo:watchMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+        [self addItemTo:watchMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+    }
     [watchMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:watchMenu title:@"Quit Watch" action:@selector(terminate:) target:NSApp
       keyEquivalent:@"q" modifierMask:NSCommandKeyMask];
@@ -73,61 +82,76 @@
     // File
     NSMenu *fileMenu = [[[NSMenu alloc] initWithTitle:@"File"] autorelease];
     [[mainMenu addItemWithTitle:@"File" action:NULL keyEquivalent:@""] setSubmenu:fileMenu];
-    [self addItemTo:fileMenu title:@"Open Playlist or Stream…" action:@selector(openPlaylistOrStreamPanel:) target:controller
+    [self addItemTo:fileMenu title:@"Open File…" action:@selector(openPlaylistOrStreamPanel:) target:controller
       keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
-    [self addItemTo:fileMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
-      keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
-    [self addItemTo:fileMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
-      keyEquivalent:@"D" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-    [self addItemTo:fileMenu title:@"Export Channel List as M3U…" action:@selector(exportPlaylistPanel:) target:controller
-      keyEquivalent:@"S" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-    [self addItemTo:fileMenu title:@"Refresh Guide & Channels" action:@selector(refreshSources:) target:controller
-      keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
+    if (!movie) {
+        [self addItemTo:fileMenu title:@"Add Playlist Source…" action:@selector(showAddSourceSheet:) target:controller
+          keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
+        [self addItemTo:fileMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+          keyEquivalent:@"D" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+        [self addItemTo:fileMenu title:@"Export Channel List as M3U…" action:@selector(exportPlaylistPanel:) target:controller
+          keyEquivalent:@"S" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+        [self addItemTo:fileMenu title:@"Refresh Guide & Channels" action:@selector(refreshSources:) target:controller
+          keyEquivalent:@"r" modifierMask:NSCommandKeyMask];
+    }
     [fileMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:fileMenu title:@"Close Window" action:@selector(performClose:) target:nil
       keyEquivalent:@"w" modifierMask:NSCommandKeyMask];
 
-    // Edit
-    NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
-    [[mainMenu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
-    [self addItemTo:editMenu title:@"Undo" action:@selector(undoAction:) target:controller
-      keyEquivalent:@"z" modifierMask:NSCommandKeyMask];
-    [self addItemTo:editMenu title:@"Redo" action:@selector(redoAction:) target:controller
-      keyEquivalent:@"Z" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-    [editMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:editMenu title:@"Copy Stream Address" action:@selector(copyStreamAddress:) target:controller
-      keyEquivalent:@"c" modifierMask:NSCommandKeyMask];
-    [self addItemTo:editMenu title:@"Find Channel…" action:@selector(focusSearch:) target:controller
-      keyEquivalent:@"f" modifierMask:NSCommandKeyMask];
-
+    if (!movie) {
+        // Edit
+        NSMenu *editMenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
+        [[mainMenu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""] setSubmenu:editMenu];
+        [self addItemTo:editMenu title:@"Undo" action:@selector(undoAction:) target:controller
+          keyEquivalent:@"z" modifierMask:NSCommandKeyMask];
+        [self addItemTo:editMenu title:@"Redo" action:@selector(redoAction:) target:controller
+          keyEquivalent:@"Z" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+        [editMenu addItem:[NSMenuItem separatorItem]];
+        [self addItemTo:editMenu title:@"Copy Stream Address" action:@selector(copyStreamAddress:) target:controller
+          keyEquivalent:@"c" modifierMask:NSCommandKeyMask];
+        [self addItemTo:editMenu title:@"Find Channel…" action:@selector(focusSearch:) target:controller
+          keyEquivalent:@"f" modifierMask:NSCommandKeyMask];
+    }
     // View
     NSMenu *viewMenu = [[[NSMenu alloc] initWithTitle:@"View"] autorelease];
     [[mainMenu addItemWithTitle:@"View" action:NULL keyEquivalent:@""] setSubmenu:viewMenu];
-    [self addItemTo:viewMenu title:@"Live TV" action:@selector(switchToLiveMode:) target:controller
-      keyEquivalent:@"1" modifierMask:NSCommandKeyMask];
-    [self addItemTo:viewMenu title:@"Program Guide" action:@selector(switchToGuideMode:) target:controller
-      keyEquivalent:@"2" modifierMask:NSCommandKeyMask];
-    [self addItemTo:viewMenu title:@"Recordings" action:@selector(switchToRecordingsMode:) target:controller
-      keyEquivalent:@"3" modifierMask:NSCommandKeyMask];
-    [viewMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:viewMenu title:@"Show/Hide Sidebar" action:@selector(toggleSidebar:) target:controller
-      keyEquivalent:@"0" modifierMask:NSCommandKeyMask];
-    [self addItemTo:viewMenu title:@"Cycle Aspect Ratio" action:@selector(cycleAspectMode:) target:controller
-      keyEquivalent:@"a" modifierMask:NSCommandKeyMask];
-    [self addItemTo:viewMenu title:@"Theatre Mode" action:@selector(toggleTheatreMode:) target:controller
-      keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
+    if (movie) {
+        [self addItemTo:viewMenu title:@"Show Watch" action:@selector(showWatch:) target:controller
+          keyEquivalent:@"L" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+        [self addItemTo:viewMenu title:@"Show Playback Controls" action:@selector(showMovieControls:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+    } else {
+        [self addItemTo:viewMenu title:@"Show Movie Window" action:@selector(showMovie:) target:controller
+          keyEquivalent:@"M" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+    }
+    if (!movie) {
+        [self addItemTo:viewMenu title:@"Live TV" action:@selector(switchToLiveMode:) target:controller
+          keyEquivalent:@"1" modifierMask:NSCommandKeyMask];
+        [self addItemTo:viewMenu title:@"Program Guide" action:@selector(switchToGuideMode:) target:controller
+          keyEquivalent:@"2" modifierMask:NSCommandKeyMask];
+        [self addItemTo:viewMenu title:@"Recordings" action:@selector(switchToRecordingsMode:) target:controller
+          keyEquivalent:@"3" modifierMask:NSCommandKeyMask];
+        [viewMenu addItem:[NSMenuItem separatorItem]];
+        [self addItemTo:viewMenu title:@"Show/Hide Sidebar" action:@selector(toggleSidebar:) target:controller
+          keyEquivalent:@"0" modifierMask:NSCommandKeyMask];
+        [self addItemTo:viewMenu title:@"Cycle Aspect Ratio" action:@selector(cycleAspectMode:) target:controller
+          keyEquivalent:@"a" modifierMask:NSCommandKeyMask];
+        [self addItemTo:viewMenu title:@"Theatre Mode" action:@selector(toggleTheatreMode:) target:controller
+          keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
+    }
     [self addItemTo:viewMenu title:@"Full Screen" action:@selector(toggleFullScreen:) target:controller
       keyEquivalent:@"F" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
     [self addItemTo:viewMenu title:@"Picture in Picture" action:@selector(togglePictureInPicture:) target:controller
       keyEquivalent:@"P" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-    [viewMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:viewMenu title:@"Expand Program Guide" action:@selector(expandGuideSplit:) target:controller
-      keyEquivalent:@"}" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-    [self addItemTo:viewMenu title:@"Shrink Program Guide" action:@selector(shrinkGuideSplit:) target:controller
-      keyEquivalent:@"{" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
-    [self addItemTo:viewMenu title:@"Reset Program Guide Split" action:@selector(resetGuideSplit:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-
+    if (!movie) {
+        [viewMenu addItem:[NSMenuItem separatorItem]];
+        [self addItemTo:viewMenu title:@"Expand Program Guide" action:@selector(expandGuideSplit:) target:controller
+          keyEquivalent:@"}" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+        [self addItemTo:viewMenu title:@"Shrink Program Guide" action:@selector(shrinkGuideSplit:) target:controller
+          keyEquivalent:@"{" modifierMask:NSCommandKeyMask | NSShiftKeyMask];
+        [self addItemTo:viewMenu title:@"Reset Program Guide Split" action:@selector(resetGuideSplit:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+    }
     // Playback
     NSMenu *playMenu = [[[NSMenu alloc] initWithTitle:@"Playback"] autorelease];
     [[mainMenu addItemWithTitle:@"Playback" action:NULL keyEquivalent:@""] setSubmenu:playMenu];
@@ -135,18 +159,22 @@
       keyEquivalent:@"p" modifierMask:NSCommandKeyMask];
     [self addItemTo:playMenu title:@"Stop" action:@selector(stopPlayback:) target:controller
       keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:playMenu title:@"Previous Channel" action:@selector(previousChannel:) target:controller
-      keyEquivalent:@"[" modifierMask:NSCommandKeyMask];
-    [self addItemTo:playMenu title:@"Next Channel" action:@selector(nextChannel:) target:controller
-      keyEquivalent:@"]" modifierMask:NSCommandKeyMask];
+    if (!movie) {
+        [self addItemTo:playMenu title:@"Previous Channel" action:@selector(previousChannel:) target:controller
+          keyEquivalent:@"[" modifierMask:NSCommandKeyMask];
+        [self addItemTo:playMenu title:@"Next Channel" action:@selector(nextChannel:) target:controller
+          keyEquivalent:@"]" modifierMask:NSCommandKeyMask];
+    }
     [self addItemTo:playMenu title:@"Seek Backward 5s" action:@selector(seekBackward:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [self addItemTo:playMenu title:@"Seek Forward 5s" action:@selector(seekForward:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [playMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:playMenu title:@"Record Live Stream" action:@selector(toggleRecording:) target:controller
-      keyEquivalent:@"d" modifierMask:NSCommandKeyMask];
-    [playMenu addItem:[NSMenuItem separatorItem]];
+    if (!movie) {
+        [self addItemTo:playMenu title:@"Record Live Stream" action:@selector(toggleRecording:) target:controller
+          keyEquivalent:@"d" modifierMask:NSCommandKeyMask];
+        [playMenu addItem:[NSMenuItem separatorItem]];
+    }
     [self addItemTo:playMenu title:@"Audio Track…" action:@selector(showAudioTrackMenu:) target:controller
       keyEquivalent:@"" modifierMask:0];
     [self addItemTo:playMenu title:@"Subtitles / CC…" action:@selector(showSubtitleTrackMenu:) target:controller
@@ -159,25 +187,26 @@
     [self addItemTo:playMenu title:@"Mute" action:@selector(toggleMute:) target:controller
       keyEquivalent:@"m" modifierMask:NSCommandKeyMask];
 
-    // Channels
-    NSMenu *channelsMenu = [[[NSMenu alloc] initWithTitle:@"Channels"] autorelease];
-    [[mainMenu addItemWithTitle:@"Channels" action:NULL keyEquivalent:@""] setSubmenu:channelsMenu];
-    [self addItemTo:channelsMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:channelsMenu title:@"Edit Selected Source…" action:@selector(editSelectedSource:) target:controller
-      keyEquivalent:@"e" modifierMask:NSCommandKeyMask];
-    [self addItemTo:channelsMenu title:@"Remove Selected Source" action:@selector(removeSelectedSource:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [channelsMenu addItem:[NSMenuItem separatorItem]];
-    [self addItemTo:channelsMenu title:@"Add to Favorites" action:@selector(toggleFavoriteSelected:) target:controller
-      keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
-    [self addItemTo:channelsMenu title:@"Move Favorite Up" action:@selector(moveFavoriteUp:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:channelsMenu title:@"Move Favorite Down" action:@selector(moveFavoriteDown:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:channelsMenu title:@"Restore Default Favorites" action:@selector(restoreDefaultFavorites:) target:controller
-      keyEquivalent:@"" modifierMask:0];
-
+    if (!movie) {
+        // Channels
+        NSMenu *channelsMenu = [[[NSMenu alloc] initWithTitle:@"Channels"] autorelease];
+        [[mainMenu addItemWithTitle:@"Channels" action:NULL keyEquivalent:@""] setSubmenu:channelsMenu];
+        [self addItemTo:channelsMenu title:@"Browse Public Directory…" action:@selector(showDirectorySheet:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+        [self addItemTo:channelsMenu title:@"Edit Selected Source…" action:@selector(editSelectedSource:) target:controller
+          keyEquivalent:@"e" modifierMask:NSCommandKeyMask];
+        [self addItemTo:channelsMenu title:@"Remove Selected Source" action:@selector(removeSelectedSource:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+        [channelsMenu addItem:[NSMenuItem separatorItem]];
+        [self addItemTo:channelsMenu title:@"Add to Favorites" action:@selector(toggleFavoriteSelected:) target:controller
+          keyEquivalent:@"b" modifierMask:NSCommandKeyMask];
+        [self addItemTo:channelsMenu title:@"Move Favorite Up" action:@selector(moveFavoriteUp:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+        [self addItemTo:channelsMenu title:@"Move Favorite Down" action:@selector(moveFavoriteDown:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+        [self addItemTo:channelsMenu title:@"Restore Default Favorites" action:@selector(restoreDefaultFavorites:) target:controller
+          keyEquivalent:@"" modifierMask:0];
+    }
     // Window
     NSMenu *winMenu = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
     [[mainMenu addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:winMenu];
@@ -188,39 +217,35 @@
     [self addItemTo:winMenu title:@"Watch" action:@selector(raisePlayer:) target:controller
       keyEquivalent:@"" modifierMask:0];
 
-    [NSApp setMainMenu:mainMenu];
-    [NSApp setWindowsMenu:winMenu];
-}
-
-- (void)seedDefaultSourceIfNeeded {
-    if ([[[controller library] sources] count] > 0) return;
-    const char *seedM3UEnv = getenv("LUMEN_TV_SEED_M3U");
-    if (!seedM3UEnv || !seedM3UEnv[0]) return;
-    NSString *m3uPath = [NSString stringWithUTF8String:seedM3UEnv];
-    if (![[NSFileManager defaultManager] fileExistsAtPath:m3uPath]) return;
-
-    NSString *epgPath = nil;
-    const char *seedEPGEnv = getenv("LUMEN_TV_SEED_EPG");
-    if (seedEPGEnv && seedEPGEnv[0]) {
-        epgPath = [NSString stringWithUTF8String:seedEPGEnv];
-    } else {
-        NSString *sibling = [[m3uPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"guide.xml"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:sibling]) {
-            epgPath = sibling;
-        } else {
-            NSString *siblingGz = [[m3uPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"guide.xml.gz"];
-            if ([[NSFileManager defaultManager] fileExistsAtPath:siblingGz]) {
-                epgPath = siblingGz;
-            }
-        }
+    if (!installedWatchMenu) {
+        [NSApp setMainMenu:mainMenu];
+        [NSApp setWindowsMenu:winMenu];
+        installedWatchMenu = YES;
+        return;
     }
 
-    LWSource *seed = [LWSource sourceWithId:@"seed-demo"
-                                       name:@"Demo TV"
-                                m3uLocation:m3uPath
-                                epgLocation:epgPath];
-    [[controller library] addOrUpdateSource:seed];
-    [controller refreshSources:nil];
+    // Keep GNUstep's registered menu views and window list connected.
+    NSMenu *installed = [NSApp mainMenu];
+    NSMenu *installedWindows = [NSApp windowsMenu];
+    NSArray *oldItems = [[[installed itemArray] copy] autorelease];
+    for (NSMenuItem *item in oldItems) {
+        if ([item submenu] == installedWindows || [[item title] isEqual:@"Help"]) continue;
+        [installed removeItem:item];
+    }
+    NSArray *newItems = [[[mainMenu itemArray] copy] autorelease];
+    NSInteger index = 0;
+    for (NSMenuItem *item in newItems) {
+        if ([item submenu] == winMenu) continue;
+        [mainMenu removeItem:item];
+        [installed insertItem:item atIndex:index++];
+    }
+}
+
+- (void)moviePresentationDidChange:(NSNotification *)note {
+    (void)note;
+    // A command may have changed the presentation while its menu is dispatching.
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(installMainMenu) object:nil];
+    [self performSelector:@selector(installMainMenu) withObject:nil afterDelay:0];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -245,22 +270,32 @@
 
     controller = [[LWWatchController alloc] initWithStateDirectory:stateDir
                                                recordingsDirectory:recDir];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(moviePresentationDidChange:)
+        name:LWMoviePresentationDidChangeNotification object:controller];
     [self installMainMenu];
-    [controller showMainWindow];
-    [self seedDefaultSourceIfNeeded];
-    [controller openCommandLineArguments:[[NSProcessInfo processInfo] arguments]];
+    if ([pendingOpenURLs count]) {
+        [controller lumenOpenURLs:pendingOpenURLs action:nil options:nil];
+        [pendingOpenURLs release];
+        pendingOpenURLs = nil;
+    } else if (![controller openCommandLineArguments:[[NSProcessInfo processInfo] arguments]]) {
+        [controller showMainWindow];
+    }
 }
 
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
     (void)app;
-    if (!controller || ![filename length]) return NO;
-    [controller lumenOpenURLs:[NSArray arrayWithObject:filename] action:nil options:nil];
-    return YES;
+    if (![filename length]) return NO;
+    return [self lumenOpenURLs:[NSArray arrayWithObject:filename] action:nil options:nil];
 }
 
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
-    if (!controller) return NO;
-    [controller lumenOpenURLs:urls action:action options:options];
+    if (![urls count]) return NO;
+    if (!controller) {
+        if (!pendingOpenURLs) pendingOpenURLs = [[NSMutableArray alloc] init];
+        [pendingOpenURLs addObjectsFromArray:urls];
+    } else {
+        [controller lumenOpenURLs:urls action:action options:options];
+    }
     return YES;
 }
 
@@ -320,17 +355,31 @@
 - (void)sendEvent:(NSEvent *)event {
     if ([event type] == NSKeyDown && ![NSApp modalWindow]) {
         NSUInteger mods = [event modifierFlags];
-        if ((mods & (NSCommandKeyMask | NSControlKeyMask)) && (mods & NSShiftKeyMask)) {
+        if ((mods & (NSCommandKeyMask | NSControlKeyMask)) && (mods & NSShiftKeyMask) &&
+            !(mods & NSAlternateKeyMask) && ![[self keyWindow] attachedSheet]) {
             NSString *chars = [event charactersIgnoringModifiers];
             unichar k = [chars length] ? [chars characterAtIndex:0] : 0;
             LWAppDelegate *del = (LWAppDelegate *)[self delegate];
             if (del && del->controller) {
-                if (k == '[' || k == '{') {
+                if (!del->controller->moviePresentation && (k == '[' || k == '{')) {
                     [del->controller shrinkGuideSplit:self];
                     return;
                 }
-                if (k == ']' || k == '}') {
+                if (!del->controller->moviePresentation && (k == ']' || k == '}')) {
                     [del->controller expandGuideSplit:self];
+                    return;
+                }
+                // Handle these before GNUstep tries the unshifted menu commands.
+                if (del->controller->moviePresentation && (k == 'l' || k == 'L')) {
+                    if (![event isARepeat]) [del->controller showWatch:self];
+                    return;
+                }
+                if (!del->controller->moviePresentation && (k == 'm' || k == 'M')) {
+                    if (![event isARepeat]) [del->controller showMovie:self];
+                    return;
+                }
+                if (del->controller->moviePresentation && (k == 'f' || k == 'F')) {
+                    if (![event isARepeat]) [del->controller toggleFullScreen:self];
                     return;
                 }
                 if ((k == 'p' || k == 'P') && ![event isARepeat]) {

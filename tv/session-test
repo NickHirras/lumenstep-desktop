@@ -282,8 +282,125 @@ shot dark
 ctrl q
 wait "$pid" || true
 
+# Open a local file on a cold launch, then use its keyboard, PiP and library routes.
+movie_dir=/tmp/WatchMovieState
+mkdir -p "$movie_dir" /tmp/WatchMovieRec
+movie="$movie_dir/Night Sky.MKV"
+second="$movie_dir/Second Clip.mkv"
+cp /tmp/lumen-tv-demo/streams/science.mkv "$movie"
+cp "$movie" "$second"
+
+movie_field() {
+    gdbus call --session --timeout 2 --dest org.lumenstep.tv \
+        --object-path /org/lumenstep/tv --method org.lumenstep.MCP.GetContext \
+        | python3 -c 'import ast, json, sys; print(json.loads(ast.literal_eval(sys.stdin.read())[0])[sys.argv[1]])' "$1"
+}
+
+expect_movie_field() {
+    local actual=
+    for _ in $(seq 1 35); do
+        actual=$(movie_field "$1") || true
+        [[ "$actual" == "$2" ]] && return
+        sleep .1
+    done
+    echo "Expected Watch $1 = $2, got $actual" >&2
+    return 1
+}
+
+expect_movie_position() {
+    movie_field position_seconds | python3 -c 'import sys; assert float(sys.stdin.read()) >= float(sys.argv[1])' "$1"
+}
+
+wait_for_movie_exit() {
+    for _ in $(seq 1 40); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "Watch kept running after its movie closed" >&2
+        return 1
+    fi
+    wait "$pid"
+}
+
+export LUMEN_TV_STATE_DIR="$movie_dir" LUMEN_TV_RECORDINGS_DIR=/tmp/WatchMovieRec
+launch "$movie"
+expect_movie_field playing_movie "Night Sky.MKV"
+expect_movie_field view_mode movie
+expect_movie_field source_count 0
+expect_movie_field seekable True
+wlrctl toplevel list | grep -F 'LumenWatch: Watch — Night Sky.MKV'
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenWatch \
+    --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get \
+    org.mpris.MediaPlayer2.Player Metadata | grep -q "'Night Sky.MKV'"
+point 720 420
+expect_movie_field movie_controls_visible True
+shot movie-controls
+expect_movie_field movie_controls_visible False
+shot movie
+key space
+expect_movie_field player_state paused
+key Left
+key Right
+expect_movie_position 4.5
+
+key f
+expect_movie_field movie_full_screen True
+shot movie-fullscreen
+key Escape
+expect_movie_field movie_full_screen False
+ctrl_shift p
+expect_movie_field pip_active True
+expect_movie_field movie_window_visible False
+shot movie-pip
+ctrl_shift p
+expect_movie_field movie_window_visible True
+expect_movie_position 4.5
+
+ctrl_shift l
+expect_movie_field view_mode live
+expect_movie_field movie_window_visible False
+expect_movie_field player_state paused
+expect_movie_position 4.5
+ctrl_shift m
+expect_movie_field view_mode movie
+expect_movie_field movie_window_visible True
+ctrl_shift l
+expect_movie_field view_mode live
+ctrl w
+wait_for_movie_exit
+
+# Restore the previous position after reopening through a file URI. Forward a
+# second file to the same process and verify it gets a separate playhead.
+launch "file://$movie_dir/Night%20Sky.MKV"
+expect_movie_field playing_movie "Night Sky.MKV"
+expect_movie_field seekable True
+expect_movie_position 4.5
+/opt/lumen/lumen-open-dispatch org.lumenstep.tv "file://$movie_dir/Second%20Clip.mkv"
+expect_movie_field playing_movie "Second Clip.mkv"
+expect_movie_field view_mode movie
+kill -0 "$pid"
+key space
+expect_movie_field player_state paused
+movie_field position_seconds | python3 -c 'import sys; assert float(sys.stdin.read()) < 4.5'
+ctrl w
+wait_for_movie_exit
+
+# Change the file revision while retaining its name. The old mark must not apply.
+cp "$second" "$movie_dir/replacement.mkv"
+mv -f "$movie_dir/replacement.mkv" "$movie"
+launch "$movie"
+expect_movie_field playing_movie "Night Sky.MKV"
+expect_movie_field seekable True
+key space
+expect_movie_field player_state paused
+movie_field position_seconds | python3 -c 'import sys; assert float(sys.stdin.read()) < 4.5'
+ctrl w
+wait_for_movie_exit
+unset LUMEN_TV_RECORDINGS_DIR
+
 if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/tv-main.log"; then
     exit 1
 fi
 
-echo "Watch passed on Wayland with Lumen.theme, global menu, empty-state starter catalog, Public Channel Directory, MPRIS2, live playback, EPG guide, source sheet, DVR recordings and dark mode" > "$OUT/passed"
+echo "Watch passed on Wayland with Lumen.theme, global menu, empty-state starter catalog, Public Channel Directory, MPRIS2, live playback, EPG guide, source sheet, DVR recordings, movie file playback and resume, and dark mode" > "$OUT/passed"

@@ -6,6 +6,14 @@ Listen plays local music, DRM-free audiobooks, podcast episodes and live radio t
 
 Listen uses the unified 48-unit header, spring-driven `LMRowList` navigation, tactile `LMBarButton` transport controls (`-acknowledgePress`), calm `LMLoadingIndicator` category/service loading states and wavy `LMProgress` offline download transfers, and live Light/Dark palette sync.
 
+## Play audio files
+
+Double-click an MP3 or other supported audio file in Files, or use **Ctrl+O** in Listen. A compact player starts the first file and plays the selected files in order. It shows the file’s title, artist and embedded cover when available. Press **Space** on the seek bar to play or pause, use **Left** or **Right** there to seek five seconds, and press **Tab** to reach volume and other controls. **Ctrl+[** and **Ctrl+]** move between tracks.
+
+**Add to Library** remembers the current file at its existing location. **Open Library** (**Ctrl+Shift+L**) expands Listen while playback continues. **Playback → Return to Library Queue** (**Ctrl+Shift+P**) restores the previous queue and leaves playback paused at the saved position. Starting Listen again without a file also restores that queue in the full library.
+
+Closing the compact player leaves active playback in desktop Activities. Choose the activity to reopen the player. Pausing or finishing playback ends Listen when it has no open windows or other work. The temporary file list lasts for the current playback session.
+
 ## Listen Now
 
 Press **Ctrl+0** to return home. With an empty library, choose Podcasts, Radio, Audiobooks or Add Folder. After listening, home shows recent plays, the latest episodes from subscriptions, favorite stations and music from different albums. Arrows select a card and Return opens it. Double-click does the same. Starting a new source replaces Up Next. Use Play Next or Add to Queue for individual episodes.
@@ -94,13 +102,13 @@ Listen accepts RSS feeds with audio enclosures and keeps up to 100 episodes per 
 
 Listen requests a non-movable output stream before submitting PCM. Automatic track changes and seeks retain the sink name, index and port. Losing the stream or changing its port pauses playback. Choose an output in Sound & Media and explicitly resume. There is no automatic fallback to ALSA, another sink or silence during personal playback. A server that retasks a port on the same sink can deliver samples before reporting a change. Separate sink removal is tested. Physical jack switching and PipeWire policy need hardware verification.
 
-The shell chooses one MPRIS player for each hardware key. Listen publishes playback state, occurrence identity, title, artist, generated artwork, duration, position and transport capabilities. Raise returns to the library. The shell does not yet display LumenKit activities in its notification panel.
+The shell chooses one MPRIS player for each hardware key. Listen publishes playback state, occurrence identity, title, artist, generated artwork, duration, position and transport capabilities. Raise returns to the current player.
 
 ## Build and verify
 
 Run `bash music/run build` or `./lumen listen-test` from the project root with the desktop image available. The standalone build uses GNUstep, libsndfile, TagLib C bindings, libpulse and GIO. The isolated Python helper uses defusedxml, PyAV and FFmpeg’s ffprobe for local book metadata. It sends decoded PCM to the same output engine as local tracks. The test image includes PulseAudio, Orca and pyatspi. It receives no host audio sockets or devices.
 
-A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata, all three personal server protocols and audio. Tests exercise app and desktop playback, stale seeks, lock-marker privacy, secret masking, authentication recovery, range reads and multipart streaming. The test stops the server before checking downloaded playback after restart. The test synthesizes a chaptered M4B, a multipart MP3 book and FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
+A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata, all three personal server protocols and audio. Tests exercise app and desktop playback, stale seeks, lock-marker privacy, secret masking, authentication recovery, range reads and multipart streaming. The test stops the server before checking downloaded playback after restart. The test synthesizes a chaptered M4B, a multipart MP3 book and FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, compact file playback and library recovery, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
 
 Local music file coverage depends on libsndfile. Typical builds support FLAC, Ogg Vorbis, Opus, MP3, WAV, AIFF and AU. The separate audiobook decoder supports unprotected AAC in M4B and M4A. Sleeves are deterministic drawings based on album, book, station or show names.
 

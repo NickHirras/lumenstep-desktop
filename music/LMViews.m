@@ -933,6 +933,8 @@ static NSString *fieldName(int i) {
 }
 @end
 
+#import "LMFilePlayer.inc"
+
 static LMScrollView *pane(NSView *host,NSView *document) {
     LMScrollView *scroll=[[[LMScrollView alloc] initWithFrame:NSMakeRect(0,0,320,200)] autorelease];
     [scroll setBorderType:NSNoBorder]; [scroll setHasVerticalScroller:YES];
@@ -989,6 +991,41 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     return entry;
 }
 
+@interface LMSuspendedQueue : NSObject {
+@public
+    NSArray *tracks, *ids, *history, *future;
+    NSString *outputError;
+    NSInteger index;
+    double position, bookResumeTime;
+    BOOL shuffle;
+    LMRepeatMode repeat;
+}
+- (id)initWithOwner:(LMMusicController *)owner;
+@end
+
+@implementation LMSuspendedQueue
+- (id)initWithOwner:(LMMusicController *)owner {
+    if (!(self=[super init])) return nil;
+    tracks=[owner->playbackQueue copy]; ids=[owner->queueIDs copy];
+    history=[owner->history copy]; future=[owner->future copy];
+    index=owner->queueIndex;
+    position=[owner->engine currentTrack]?[owner->engine positionSeconds]:owner->pendingPosition;
+    bookResumeTime=owner->resumeTime;
+    outputError=[owner->error copy];
+    shuffle=owner->shuffleEnabled; repeat=owner->repeatMode;
+    return self;
+}
+- (void)dealloc {
+    [tracks release]; [ids release]; [history release]; [future release]; [outputError release];
+    [super dealloc];
+}
+@end
+
+@interface LMMusicController (FilePlayback)
+- (BOOL)loadIndex:(NSInteger)i context:(NSArray *)context play:(BOOL)play external:(BOOL)external;
+- (void)showFilePlayer;
+@end
+
 @implementation LMMusicController
 - (id)init {
     self = [super init];
@@ -1005,6 +1042,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     engine = [[LMAudioEngine alloc] init];
     [engine setDelegate:self];
     playbackQueue = [[NSMutableArray alloc] init];
+    addedFiles=[NSMutableArray new];
     queueIndex = -1;
     searchQuery = [@"" copy];
     queueIDs=[NSMutableArray new]; history=[NSMutableArray new]; future=[NSMutableArray new];
@@ -1020,6 +1058,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     endSession(bus); bus=NULL;
     [self finishSource];
+    [filePlayer clearArtwork];
     [engine shutdown]; [activity finish]; activity=nil;
 }
 - (void)dealloc {
@@ -1031,13 +1070,15 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [radioBuckets release]; [showBuckets release]; [radioSearchTerm release]; [showSearchTerm release]; [taskBucket release];
     [radioModeSegments release]; [radioScopeSegments release]; [guideScopeSegments release]; [showScopeSegments release];
     [library release]; [engine release]; [playbackQueue release]; [queueIDs release];
+    [suspendedQueue release]; [addedFiles release];
     [history release]; [future release]; [checkpoint release]; [activePlaylist release];
     [selectedAlbumFilter release]; [selectedArtistFilter release]; [searchQuery release];
     [editing release]; [tagRevision release]; [statusToast release]; [sectionName release]; [returnKey release]; [searchKey release]; [error release];
     [tracks release]; [visibleIDs release]; [bar release];
-    [window setDelegate:nil]; [mini setDelegate:nil]; [mini release]; [window release]; [super dealloc];
+    [window setDelegate:nil]; [mini setDelegate:nil]; [fileWindow setDelegate:nil];
+    [fileWindow release]; [mini release]; [window release]; [super dealloc];
 }
-- (void)startApplication {
+- (void)startApplicationWithFiles:(NSArray *)files {
     restoring=YES;
     NSRect frame=NSMakeRect(0,0,1120,808);
     window=[[MusicWindow alloc] initWithContentRect:frame styleMask:NSTitledWindowMask|NSClosableWindowMask|
@@ -1111,13 +1152,12 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         name:LMAppearanceDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearance:)
         name:GSThemeDidActivateNotification object:nil];
-    [window center]; [window makeKeyAndOrderFront:nil]; [window makeFirstResponder:stageView];
-    [NSApp activateIgnoringOtherApps:YES];
+    [window center];
     [[LMLifetime shared] handleTerminationOnMainThread];
     bus=startSession(self);
     uiTimer=[[NSTimer scheduledTimerWithTimeInterval:.08 target:self selector:@selector(tick:) userInfo:nil repeats:YES] retain];
-    [self startSources];
     NSArray *args = [[NSProcessInfo processInfo] arguments];
+    NSMutableArray *urls=[NSMutableArray array];
     BOOL literal = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
         NSString *arg = [args objectAtIndex:i];
@@ -1128,9 +1168,13 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
                 i + 1 < [args count]) i++;
             continue;
         }
-        NSString *path = LMDecodeLocalPath(arg);
-        if ([path length]) [self application:NSApp openFile:path];
+        [urls addObject:arg];
     }
+    NSArray *requestedFiles=[urls count]?urls:files;
+    if ([requestedFiles count]) [self openURLs:requestedFiles];
+    if (!presentingFilePlayer && ![window isVisible]) [self showLibrary:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    if (!worker) [self startSources];
     NSLog(@"LumenListen: ready tracks=%lu playlists=%lu",(unsigned long)[[library allTracks] count],
           (unsigned long)[[library playlists] count]);
 }
@@ -1142,6 +1186,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         LMConfigureTextViewLinks(notesText, p);
     }
     [self layoutViews]; [bar refresh];
+    if (presentingFilePlayer && [fileWindow isVisible]) [filePlayer refresh];
 }
 - (void)checkpointSoon {
     if (!restoring && !checkpointPending) {
@@ -1154,7 +1199,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if (uiTimer) [checkpoint enqueue:[self snapshot]];
 }
 - (void)tick:(id)sender {
-    pumpSession(bus);
+    pumpSession();
     [self pollSource];
     if (guideOpen && [[NSDate date] timeIntervalSince1970]>=nextGuideChange) [self reloadUI];
     if ([engine pollLiveTitle]) { [self updateStatus]; publishSession(bus,self); }
@@ -1192,6 +1237,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
             identity:[NSNumber numberWithUnsignedInteger:generation]];
         [bar setNeedsDisplay:YES];
     }
+    if ([engine isPlaying] && [fileWindow isVisible] && ![fileWindow isMiniaturized]) [filePlayer refreshClock];
 }
 - (void)updateStatus {
     NSString *text=taskTitle?:error?:sourceError?:statusToast;
@@ -1206,6 +1252,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [status setToolTip:[status stringValue]];
     LMAccessibilityCollectionDidChange(stageView);
     [status setTextColor:LMRawColor((error||sourceError)?LMPaletteCurrent().critical:LMPaletteCurrent().mutedStrong)];
+    if (presentingFilePlayer) [filePlayer refreshFeedback];
 }
 - (void)clearToast { [statusToast release]; statusToast=nil; [self updateStatus]; }
 - (void)showToast:(NSString *)msg {
@@ -1421,6 +1468,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self clearDrilldown];
 }
 - (void)selectSection:(LMViewSection)section {
+    if ([fileWindow isKeyWindow]) [self showLibrary:nil];
     if (compact) { navigation=NO; inspectorVisible=NO; }
     [self closeShow]; [self sourceMessage:nil];
     [stageView scrollPoint:NSZeroPoint];
@@ -1607,7 +1655,8 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     LMAccessibilityCollectionDidChange(stageView);
 }
 - (void)populateInspectorFields {
-    LMTrack *local=[selectedTrack source]?nil:selectedTrack;
+    BOOL transientSelection=suspendedQueue && activeSection==LMViewQueue;
+    LMTrack *local=([selectedTrack source] || transientSelection)?nil:selectedTrack;
     [local retain]; [editing release]; editing=local;
     [tagRevision release]; tagRevision=[[editing fileRevision] copy];
     NSArray *values=[NSArray arrayWithObjects:[editing title]?:@"",[editing artist]?:@"",[editing album]?:@"",
@@ -1624,6 +1673,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self layoutViews];
 }
 - (void)toggleInspector:(id)sender {
+    if (suspendedQueue && activeSection==LMViewQueue && !dirtyTags && !inspectorVisible) return;
     if ([selectedTrack source] && !dirtyTags && !inspectorVisible) return;
     if (inspectorVisible) [window makeFirstResponder:stageView];
     inspectorVisible=!inspectorVisible; navigation=NO;
@@ -1671,6 +1721,27 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         ([[engine currentTrack] isSong] && (repeatMode==LMRepeatAll || (shuffleEnabled && [queueIDs count]>1))));
 }
 - (BOOL)allowed:(SEL)a {
+    if (sel_isEqual(a,@selector(addCurrentFileToLibrary:))) {
+        LMTrack *track=[engine currentTrack];
+        return suspendedQueue && track && ![library trackForPath:[track path]];
+    }
+    if (sel_isEqual(a,@selector(resumeLibraryQueue:))) return suspendedQueue!=nil;
+    if ([fileWindow isKeyWindow]) {
+        SEL available[]={@selector(openAudioFilePanel:),@selector(showLibrary:),@selector(closePlayer:),
+            @selector(nowPlaying:),@selector(togglePlayPause:),@selector(stopPlayback:),@selector(previousTrack:),
+            @selector(nextTrack:),@selector(seekForward:),@selector(seekBackward:),@selector(volumeUp:),
+            @selector(volumeDown:),@selector(toggleMute:),@selector(showTransfer:),@selector(sleepTimer:)};
+        BOOL found=NO;
+        for (NSUInteger j=0;j<sizeof(available)/sizeof(available[0]);j++) if (sel_isEqual(available[j],a)) found=YES;
+        if (!found) return NO;
+    }
+    if (suspendedQueue && (sel_isEqual(a,@selector(toggleShuffle:)) || sel_isEqual(a,@selector(cycleRepeatMode:)) ||
+        sel_isEqual(a,@selector(enqueue:)) || sel_isEqual(a,@selector(playNext:)) ||
+        sel_isEqual(a,@selector(moveUp:)) || sel_isEqual(a,@selector(moveDown:)) || sel_isEqual(a,@selector(removeEntry:)))) return NO;
+    if (suspendedQueue && activeSection==LMViewQueue && (sel_isEqual(a,@selector(favorite:)) ||
+        sel_isEqual(a,@selector(addToPlaylist:)) || sel_isEqual(a,@selector(showNewPlaylistPrompt:)) ||
+        sel_isEqual(a,@selector(playAllVisible:)) || sel_isEqual(a,@selector(shuffleAllVisible:)) ||
+        (sel_isEqual(a,@selector(toggleInspector:)) && !dirtyTags && !inspectorVisible))) return NO;
     NSInteger i=[self chosen];
     BOOL lookupCancelable = !worker || [task isEqual:@"radio"] || [task isEqual:@"shows"] || [task isEqual:@"guide"];
     if (sel_isEqual(a,@selector(goGuide:))) return lookupCancelable;
@@ -1768,7 +1839,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if (viewingMarks) [self changeBookmarkHistory:YES]; else [self restoreFrom:future into:history];
 }
 - (void)insertAt:(NSUInteger)i {
-    if (!selectedTrack || [selectedTrack isNavigation] || [selectedTrack isShow]) return;
+    if (suspendedQueue || !selectedTrack || [selectedTrack isNavigation] || [selectedTrack isShow]) return;
     [self remember];
     [playbackQueue insertObject:selectedTrack atIndex:i]; [queueIDs insertObject:newID() atIndex:i];
     [self reloadUI]; [self showToast:[NSString stringWithFormat:@"Queued %@",[selectedTrack title]]];
@@ -1776,6 +1847,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 - (void)enqueue:(id)sender { [self insertAt:[playbackQueue count]]; }
 - (void)playNext:(id)sender { [self insertAt:queueIndex+1]; }
 - (void)move:(NSInteger)delta {
+    if (suspendedQueue) return;
     NSInteger i=[self chosen];
     if (i<0) return;
     NSInteger target=(NSInteger)[visibleIDs indexOfObject:[stageView selected]]+delta;
@@ -1792,6 +1864,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 - (void)moveUp:(id)sender { [self move:-1]; }
 - (void)moveDown:(id)sender { [self move:1]; }
 - (void)removeEntry:(id)sender {
+    if (suspendedQueue) return;
     NSInteger i=[self chosen];
     if (i<0) return;
     BOOL current=i==queueIndex;
@@ -1811,22 +1884,26 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self showToast:@"Removed from queue · Ctrl+Z to undo"];
 }
 - (void)loadIndex:(NSInteger)i context:(NSArray *)context play:(BOOL)play {
+    [self loadIndex:i context:context play:play external:NO];
+}
+- (BOOL)loadIndex:(NSInteger)i context:(NSArray *)context play:(BOOL)play external:(BOOL)external {
     NSArray *list=context?:playbackQueue;
-    if (i<0 || i>=(NSInteger)[list count]) return;
+    if (i<0 || i>=(NSInteger)[list count]) return NO;
     LMTrack *target=[list objectAtIndex:i];
-    if ([target isNavigation]) return;
+    if ([target isNavigation]) return NO;
     if ([[target source] objectForKey:@"server"]) {
         if (![[[target source] objectForKey:@"server"] isEqual:serverKey]) {
-            [self showToast:@"Connect to this library in Services first"]; return;
+            [self showToast:@"Connect to this library in Services first"]; return NO;
         }
         [target setAccount:serverAccount];
     }
+    LMSuspendedQueue *before=external && !suspendedQueue?[[LMSuspendedQueue alloc] initWithOwner:self]:nil;
     restoring=YES;
     [self rememberProgress];
     if (![target source] && ![target fileRevision]) [target reloadMetadata];
     BOOL retry=!context && i==queueIndex && ![engine currentTrack];
-    resumeTime=0;
     BOOL ok=[engine loadTrack:target autoPlay:play&&!retry&&![target isSpoken] error:NULL];
+    if (ok) resumeTime=0;
     if (ok && [target isSpoken]) [engine setSpokenSpeed:[target isBook]?listen->bookSpeed:listen->speed];
     if (ok && !retry && [target isSpoken]) {
         NSNumber *mark=[listen->positions objectForKey:[target path]];
@@ -1839,12 +1916,22 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         if (play) [engine play];
     }
     if (ok && retry) {
-        [engine seekToSeconds:pendingPosition];
+        if (pendingPosition>0) [engine seekToSeconds:pendingPosition];
         if (play) [engine play];
     }
     restoring=NO;
-    if (!ok) { [self updatePlayer]; return; }
+    if (!ok) { [before release]; [self updatePlayer]; return NO; }
     if (context) {
+        if (external) {
+            if (before) suspendedQueue=before;
+            presentingFilePlayer=YES;
+            shuffleEnabled=NO; repeatMode=LMRepeatOff;
+            [sleepUntil release]; sleepUntil=nil;
+        } else if (suspendedQueue) {
+            shuffleEnabled=suspendedQueue->shuffle; repeatMode=suspendedQueue->repeat;
+            [suspendedQueue release]; suspendedQueue=nil;
+            presentingFilePlayer=NO;
+        }
         [history removeAllObjects]; [future removeAllObjects];
         [playbackQueue setArray:list]; [queueIDs removeAllObjects];
         for (NSUInteger j=0;j<[list count];j++) [queueIDs addObject:newID()];
@@ -1852,6 +1939,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     queueIndex=i; generation++; pendingPosition=0;
     [error release]; error=nil; [self clearToast];
     [self updatePlayer]; [self reloadUI];
+    return YES;
 }
 - (void)playTrack:(LMTrack *)track inContext:(NSArray *)list {
     BOOL visible=list==tracks;
@@ -1859,11 +1947,15 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     NSUInteger i=visible?[visibleIDs indexOfObject:[stageView selected]]:[list indexOfObject:track];
     if (i<[list count]) [self loadIndex:i context:list play:YES];
 }
-- (void)playAllVisible:(id)sender { [self loadIndex:0 context:tracks play:YES]; }
+- (void)playAllVisible:(id)sender {
+    if (activeSection==LMViewQueue && suspendedQueue) [self loadIndex:0 context:nil play:YES];
+    else [self loadIndex:0 context:tracks play:YES];
+}
 - (void)shuffleAllVisible:(id)sender {
-    if (![tracks count]) return;
-    shuffleEnabled=YES;
-    [self loadIndex:arc4random_uniform([tracks count]) context:tracks play:YES];
+    if (![tracks count] || (activeSection==LMViewQueue && suspendedQueue)) return;
+    if ([self loadIndex:arc4random_uniform([tracks count]) context:tracks play:YES external:NO]) {
+        shuffleEnabled=YES; [bar refresh];
+    }
 }
 - (void)togglePlayPause:(id)sender {
     [error release]; error=nil;
@@ -1889,7 +1981,9 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
             start=[[[book chapterAt:start-.001] objectForKey:@"start"] doubleValue];
         generation++; [engine seekToSeconds:start]; [self updatePlayer]; return;
     }
-    if ([engine positionSeconds]>3) { [engine seekToSeconds:0]; return; }
+    if ([engine positionSeconds]>3 || (suspendedQueue && queueIndex==0)) {
+        [engine seekToSeconds:0]; [filePlayer refreshClock]; return;
+    }
     [self loadIndex:queueIndex>0?queueIndex-1:(NSInteger)[queueIDs count]-1 context:nil play:[engine isPlaying]];
 }
 - (void)advance:(BOOL)play {
@@ -1906,14 +2000,22 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     }
     [self advance:[engine isPlaying]];
 }
-- (void)seekForward:(id)sender { [engine seekByDelta:LMMediaSeekStepMs/1000.]; [bar refresh]; }
-- (void)seekBackward:(id)sender { [engine seekByDelta:-LMMediaSeekStepMs/1000.]; [bar refresh]; }
-- (void)toggleShuffle:(id)sender { shuffleEnabled=!shuffleEnabled; [bar refresh]; }
-- (void)cycleRepeatMode:(id)sender { repeatMode=(repeatMode+1)%3; [bar refresh]; }
-- (void)setVolumeLevel:(float)v { [engine setVolume:v]; [engine setMuted:NO]; [bar refresh]; }
+- (void)seekForward:(id)sender { [engine seekByDelta:LMMediaSeekStepMs/1000.]; [bar refresh]; [filePlayer refreshClock]; }
+- (void)seekBackward:(id)sender { [engine seekByDelta:-LMMediaSeekStepMs/1000.]; [bar refresh]; [filePlayer refreshClock]; }
+- (void)toggleShuffle:(id)sender { if (!suspendedQueue) { shuffleEnabled=!shuffleEnabled; [bar refresh]; } }
+- (void)cycleRepeatMode:(id)sender { if (!suspendedQueue) { repeatMode=(repeatMode+1)%3; [bar refresh]; } }
+- (void)setVolumeLevel:(float)v {
+    [engine setVolume:v]; [engine setMuted:NO]; [bar refresh];
+    if ([fileWindow isVisible]) [filePlayer refresh];
+    [self checkpointSoon];
+}
 - (void)volumeUp:(id)sender { [self setVolumeLevel:[engine volume]+.1]; }
 - (void)volumeDown:(id)sender { [self setVolumeLevel:[engine volume]-.1]; }
-- (void)toggleMute:(id)sender { [engine setMuted:![engine isMuted]]; [bar refresh]; }
+- (void)toggleMute:(id)sender {
+    [engine setMuted:![engine isMuted]]; [bar refresh];
+    if ([fileWindow isVisible]) [filePlayer refresh];
+    [self checkpointSoon];
+}
 - (void)audioEngineDidChangeState:(LMAudioEngine *)eng {
     if (!restoring) {
         if ([[eng currentTrack] isBook] && [eng isPaused]) resumeTime=[eng positionSeconds];
@@ -1936,32 +2038,43 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [error release]; error=[message copy]; [self updateStatus];
 }
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
-    NSString *ext = [[filename pathExtension] lowercaseString];
-    if (isBookPath(filename)) { [self importBook:filename]; return [task isEqual:@"book"]; }
-    if ([ext isEqualToString:@"m3u"] || [ext isEqualToString:@"m3u8"] || [ext isEqualToString:@"pls"]) {
-        LMPlaylist *pl = [library importPlaylistFile:filename];
-        if (pl) {
-            [self selectPlaylist:pl];
-            [self showToast:[NSString stringWithFormat:@"Imported playlist \"%@\"", [pl name]]];
-            return YES;
-        }
-        return NO;
-    }
-    LMTrack *t = [library importSingleFile:filename];
-    if (t) {
-        [self playTrack:t inContext:[library allTracks]];
-        return YES;
-    }
-    return NO;
+    return [filename length] && [self openURLs:[NSArray arrayWithObject:filename]];
 }
 
 - (BOOL)openURLs:(NSArray *)urls {
-    [self raisePlayer:nil];
-    if (![urls count]) return YES;
+    if (![urls count]) { [self raisePlayer:nil]; return YES; }
     BOOL opened = NO;
+    NSMutableArray *files=[NSMutableArray array];
+    NSString *invalid=nil;
     for (NSString *entry in urls) {
         NSString *path = LMDecodeLocalPath(entry);
-        if ([path length] && [self application:NSApp openFile:path]) opened = YES;
+        if (![path length]) continue;
+        NSString *extension=[[path pathExtension] lowercaseString];
+        if (isBookPath(path)) {
+            [self showLibrary:nil];
+            [self importBook:path];
+            opened=opened || [task isEqual:@"book"];
+        } else if ([extension isEqual:@"m3u"] || [extension isEqual:@"m3u8"] || [extension isEqual:@"pls"]) {
+            [self showLibrary:nil];
+            LMPlaylist *pl=[library importPlaylistFile:path];
+            if (pl) {
+                [self selectPlaylist:pl];
+                [self showToast:[NSString stringWithFormat:@"Imported playlist “%@”",[pl name]]];
+                opened=YES;
+            }
+        } else {
+            LMTrack *track=[LMTrack isSupportedAudioPath:path]?[LMTrack trackFromFile:path]:nil;
+            if (track) [files addObject:track];
+            else if (!invalid) invalid=path;
+        }
+    }
+    if (!invalid && [files count] && [self loadIndex:0 context:files play:YES external:YES]) {
+        [self showFilePlayer];
+        return YES;
+    }
+    if (invalid || [files count]) {
+        [self raisePlayer:nil];
+        if (invalid) [self showToast:[NSString stringWithFormat:@"Could not open %@ · Check the audio file and try again",[invalid lastPathComponent]]];
     }
     return opened;
 }
@@ -1987,16 +2100,8 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [panel setCanChooseDirectories:NO];
     [panel setAllowsMultipleSelection:YES];
     [panel setTitle:@"Open Audio Files"];
-    NSArray *types = [NSArray arrayWithObjects:@"flac", @"ogg", @"oga", @"opus", @"mp3", @"wav", @"aif", @"aiff", nil];
-    if ([panel runModalForTypes:types] == NSOKButton) {
-        LMTrack *first = nil;
-        for (NSString *f in [panel filenames]) {
-            LMTrack *t = [library importSingleFile:f];
-            if (t && !first) first = t;
-        }
-        if (first) [self playTrack:first inContext:[library allTracks]];
-        [self reloadUI];
-    }
+    NSArray *types = [NSArray arrayWithObjects:@"flac", @"ogg", @"oga", @"opus", @"mp3", @"wav", @"aif", @"aiff", @"au", nil];
+    if ([panel runModalForTypes:types] == NSOKButton) [self openURLs:[panel filenames]];
 }
 
 - (void)importPlaylistPanel:(id)sender {
@@ -2036,6 +2141,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 - (void)exportActivePlaylistM3U:(id)sender { [self exportPlaylistFormatPLS:NO]; }
 - (void)exportActivePlaylistPLS:(id)sender { [self exportPlaylistFormatPLS:YES]; }
 - (void)showNewPlaylistPrompt:(id)sender {
+    if (suspendedQueue && activeSection==LMViewQueue) return;
     newPlaylistBarVisible=YES; [self layoutViews]; [window makeFirstResponder:newPlaylistField];
 }
 - (void)cancelNewPlaylist:(id)sender {
@@ -2056,7 +2162,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     }
     LMPlaylist *pl=[library createPlaylistNamed:name];
     if (!pl) { [self showToast:@"Name taken or folder unavailable · Try another name"]; return; }
-    if (selectedTrack && ![selectedTrack source]) [pl addTrack:selectedTrack];
+    if (selectedTrack && ![selectedTrack source] && !(suspendedQueue && activeSection==LMViewQueue)) [pl addTrack:selectedTrack];
     if (![library persistPlaylist:pl]) {
         [library deletePlaylist:pl]; [self showToast:@"Could not write playlist · Check permissions"]; return;
     }
@@ -2065,7 +2171,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self selectPlaylist:pl]; [self showToast:@"Playlist created"];
 }
 - (void)addToPlaylist:(id)sender {
-    if (!selectedTrack || [selectedTrack source]) return;
+    if (![self allowed:@selector(addToPlaylist:)]) return;
     LMPlaylist *target=nil;
     if ([sender isKindOfClass:[NSMenuItem class]] && [sender representedObject]) target=[sender representedObject];
     if (!target) {
@@ -2097,6 +2203,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [self reloadUI]; [self showToast:[NSString stringWithFormat:@"Added to %@",[target name]]];
 }
 - (void)favorite:(id)sender {
+    if (![self allowed:@selector(favorite:)]) return;
     if ([selectedTrack source]) { [self toggleSaved:sender]; return; }
     [selectedTrack setFavorite:![selectedTrack isFavorite]]; [self reloadUI];
 }
@@ -2106,23 +2213,48 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     for (NSString *root in roots) {
         added += [library scanDirectory:root];
     }
+    for (NSString *file in addedFiles) {
+        if (![library trackForPath:file] && [library importSingleFile:file]) added++;
+    }
     [self showToast:[NSString stringWithFormat:@"Library rescanned (%lu new)", (unsigned long)added]];
+    [self reloadUI];
+}
+- (void)addCurrentFileToLibrary:(id)sender {
+    if (![self allowed:@selector(addCurrentFileToLibrary:)]) return;
+    NSString *path=[[engine currentTrack] path];
+    LMTrack *track=[LMTrack trackFromFile:path];
+    if (!track) { [self showToast:@"File unavailable · Restore it and try Add to Library again"]; return; }
+    BOOL newPath=![addedFiles containsObject:path];
+    if (newPath) [addedFiles addObject:path];
+    if (![checkpoint flush:[self snapshot]]) {
+        if (newPath) [addedFiles removeLastObject];
+        [self showToast:@"Could not add to library · Check storage and try again"];
+        return;
+    }
+    [library includeTrack:track];
+    [self showToast:@"Added to Library"];
+    if ([fileWindow isVisible]) [filePlayer refresh];
     [self reloadUI];
 }
 - (NSDictionary *)snapshot {
     [self rememberProgress];
     NSMutableArray *paths=[NSMutableArray array], *favorites=[NSMutableArray array], *draft=[NSMutableArray array];
-    for (LMTrack *t in playbackQueue) [paths addObject:[t path]];
+    NSArray *savedQueue=suspendedQueue?suspendedQueue->tracks:playbackQueue;
+    NSInteger savedIndex=suspendedQueue?suspendedQueue->index:queueIndex;
+    double savedPosition=suspendedQueue?suspendedQueue->position:([engine currentTrack]?[engine positionSeconds]:pendingPosition);
+    NSString *savedError=suspendedQueue?suspendedQueue->outputError:error;
+    for (LMTrack *t in savedQueue) [paths addObject:[t path]];
     for (LMTrack *t in [library allTracks]) if ([t isFavorite]) [favorites addObject:[t path]];
     if (dirtyTags && editing) {
         [draft addObject:[editing path]];
         for (int i=0;i<6;i++) [draft addObject:[fields[i] currentEditor]?[[fields[i] currentEditor] string]:[fields[i] stringValue]];
     }
-    return [NSDictionary dictionaryWithObjectsAndKeys:paths,@"queue",[listen snapshotIncluding:playbackQueue],@"listen",[NSNumber numberWithInteger:queueIndex],@"index",
-        [NSNumber numberWithDouble:[engine currentTrack]?[engine positionSeconds]:pendingPosition],@"time",[NSNumber numberWithFloat:[engine volume]],@"volume",
+    return [NSDictionary dictionaryWithObjectsAndKeys:paths,@"queue",[listen snapshotIncluding:savedQueue],@"listen",[NSNumber numberWithInteger:savedIndex],@"index",
+        [NSNumber numberWithDouble:savedPosition],@"time",[NSNumber numberWithFloat:[engine volume]],@"volume",
         [NSNumber numberWithBool:[engine isMuted]],@"mute",favorites,@"favorites",draft,@"tags",
         tagRevision?:@"",@"tagRevision",
-        [NSArray arrayWithArray:[library libraryRoots]],@"roots",error?:@"",@"outputError",
+        [NSArray arrayWithArray:[library libraryRoots]],@"roots",savedError?:@"",@"outputError",
+        [NSArray arrayWithArray:addedFiles],@"addedFiles",
         [[library playlists] valueForKey:@"filePath"],@"playlists",
         [(LMWindow *)window utilityGeometry],@"geometry",nil];
 }
@@ -2137,7 +2269,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     id state=[NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:path]
         options:NSPropertyListImmutable format:NULL error:NULL];
     if (![state isKindOfClass:[NSDictionary class]]) state=nil;
-    for (NSString *key in [NSArray arrayWithObjects:@"queue",@"tags",@"roots",@"favorites",@"playlists",nil]) {
+    for (NSString *key in [NSArray arrayWithObjects:@"queue",@"tags",@"roots",@"favorites",@"playlists",@"addedFiles",nil]) {
         id array=[state objectForKey:key];
         if (array && ![array isKindOfClass:[NSArray class]]) { state=nil; break; }
         for (id value in array) if (![value isKindOfClass:[NSString class]]) { state=nil; break; }
@@ -2153,6 +2285,11 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         [NSHomeDirectory() stringByAppendingPathComponent:@"Music"];
     [library scanDirectory:root];
     for (NSString *dir in [state objectForKey:@"roots"]) if ([dir isKindOfClass:[NSString class]]) [library scanDirectory:dir];
+    for (NSString *file in [state objectForKey:@"addedFiles"]) {
+        if (![file isAbsolutePath] || ![LMTrack isSupportedAudioPath:file] || [addedFiles containsObject:file]) continue;
+        [addedFiles addObject:file];
+        [library importSingleFile:file];
+    }
     for (NSString *list in [state objectForKey:@"playlists"])
         if ([[NSFileManager defaultManager] fileExistsAtPath:list]) [library importPlaylistFile:list];
     [listen restore:[state objectForKey:@"listen"]];
@@ -2187,7 +2324,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         } else if ([engine loadTrack:queued autoPlay:NO error:NULL]) {
             BOOL book=[[engine currentTrack] isBook];
             [engine setSpokenSpeed:book?listen->bookSpeed:listen->speed];
-            if (resume) [engine seekToSeconds:pendingPosition];
+            if (resume && pendingPosition>0) [engine seekToSeconds:pendingPosition];
             if (book) resumeTime=pendingPosition;
             pendingPosition=0;
         }
@@ -2216,36 +2353,105 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 - (void)updatePlayer {
     if (activeSection==LMViewBooks) [self layoutViews];
     [bar refresh]; [self updateStatus];
+    if ([fileWindow isVisible]) [filePlayer refresh];
     [self checkpointSoon];
     [sidebarView setNeedsDisplay:YES];
     [stageView setNeedsDisplay:YES]; LMAccessibilityCollectionDidChange(stageView);
     publishSession(bus,self);
     if ([engine isPlaying]) {
-        if (![[engine currentTrack] source]) [listen played:[engine currentTrack]];
-        if (!activity) activity=[LMActivity begin:@"Listen playback" owner:self show:@selector(raisePlayer:) stop:@selector(stopPlayback:)];
+        if (!suspendedQueue && ![[engine currentTrack] source]) [listen played:[engine currentTrack]];
+        if (!activity) {
+            activity=[LMActivity begin:@"Listen playback" owner:self show:@selector(raisePlayer:) stop:@selector(pauseActivity:)];
+            [activity setActivityKind:@"playback"];
+            [activity setAppIdentifier:@"org.lumenstep.music"];
+        }
     } else if (activity) {
         if (![self saveState]) { [self raisePlayer:nil]; }
         if ([mini isVisible]) [mini close];
         [activity finish]; activity=nil;
     }
 }
+- (void)pauseActivity:(id)sender { [engine pause]; }
+- (void)resumeLibraryQueue:(id)sender {
+    if (!suspendedQueue) return;
+    LMSuspendedQueue *saved=suspendedQueue;
+    suspendedQueue=nil;
+    restoring=YES;
+    [engine unload];
+    [playbackQueue setArray:saved->tracks]; [queueIDs setArray:saved->ids];
+    [history setArray:saved->history]; [future setArray:saved->future];
+    queueIndex=saved->index; pendingPosition=saved->position; resumeTime=saved->bookResumeTime;
+    shuffleEnabled=saved->shuffle; repeatMode=saved->repeat;
+    [sleepUntil release]; sleepUntil=nil;
+    [error release]; error=[saved->outputError copy];
+    [saved release];
+    [self clearToast];
+    if (queueIndex>=0) {
+        LMTrack *target=[playbackQueue objectAtIndex:queueIndex];
+        NSString *remote=[[target source] objectForKey:@"server"];
+        if (remote && ![remote isEqualToString:serverKey]) {
+            [self showToast:@"Reconnect in Services to resume this queue"];
+        } else {
+            if (remote) [target setAccount:serverAccount];
+            if ([engine loadTrack:target autoPlay:NO error:NULL]) {
+                if ([target isSpoken]) [engine setSpokenSpeed:[target isBook]?listen->bookSpeed:listen->speed];
+                if (pendingPosition>0) [engine seekToSeconds:pendingPosition];
+                pendingPosition=0;
+            }
+        }
+    }
+    restoring=NO; generation++;
+    [self showLibrary:nil];
+    [self reloadUI]; [self updatePlayer];
+}
 - (void)raisePlayer:(id)sender {
+    if (presentingFilePlayer) [self showFilePlayer];
+    else [self showLibrary:sender];
+}
+- (void)showFilePlayer {
+    BOOL visible=[fileWindow isVisible];
+    if (!fileWindow) {
+        filePlayer=[[[LMFilePlayer alloc] initWithOwner:self] autorelease];
+        [filePlayer refresh];
+        NSSize size=[filePlayer layout];
+        NSRect frame=NSMakeRect(0,0,size.width,size.height);
+        fileWindow=[[LMFilePlayerWindow alloc] initWithContentRect:frame
+            styleMask:NSTitledWindowMask|NSClosableWindowMask|NSMiniaturizableWindowMask
+            backing:NSBackingStoreBuffered defer:NO];
+        [fileWindow setTitle:@"Listen"]; [fileWindow setReleasedWhenClosed:NO];
+        [fileWindow setAcceptsMouseMovedEvents:YES]; [fileWindow setContentView:filePlayer];
+        if (LMHeaderClass()) [LMHeaderClass() attachTo:filePlayer title:@"Listen"];
+        [fileWindow setDelegate:self]; [fileWindow center];
+    }
+    [filePlayer refresh];
+    if ([fileWindow isMiniaturized]) [fileWindow deminiaturize:nil];
+    [fileWindow makeKeyAndOrderFront:nil];
+    if (!visible) [filePlayer focusPlayback];
+    [window orderOut:nil];
+    [[LMLifetime shared] retireWindow:window];
+    if ([mini isVisible]) [mini close];
+}
+- (void)showLibrary:(id)sender {
+    presentingFilePlayer=NO;
     if ([bar superview]!=surface) {
         [bar removeFromSuperview]; [surface addSubview:bar];
     }
     if ([window isMiniaturized]) [window deminiaturize:nil];
     [window makeKeyAndOrderFront:nil]; [self layoutViews]; [window makeFirstResponder:stageView];
     if ([mini isVisible]) [mini close];
+    if ([fileWindow isVisible] || [fileWindow isMiniaturized]) [fileWindow close];
 }
 - (void)closePlayer:(id)sender { [[NSApp keyWindow] performClose:sender]; }
 - (BOOL)windowShouldClose:(id)owner {
     if (owner==serverWindow) return YES;
     if (![self saveState]) return NO;
     if (owner==window && worker && !transfer) [self cancelSource:nil];
+    if (owner==fileWindow && worker && !transfer) [self cancelSource:nil];
     if (owner==mini && [engine isPlaying]) { [self performSelector:@selector(raisePlayer:) withObject:nil afterDelay:0]; return NO; }
     return YES;
 }
 - (void)windowWillClose:(NSNotification *)note {
+    if ([note object]==fileWindow) { [filePlayer clearArtwork]; return; }
     if ([note object]==serverWindow) {
         [[serverForm fieldForKey:@"secret"] setStringValue:@""];
         return;
@@ -2253,6 +2459,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if ([note object]!=window) return;
     [serverWindow close];
     if (transfer) [self showTransfer:nil];
+    if (suspendedQueue) { presentingFilePlayer=YES; return; }
     if (!activity) return;
     // Until the shell exports live jobs, leave a modeless controller reachable.
     if (!mini) {

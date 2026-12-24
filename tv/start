@@ -27,7 +27,8 @@ fi
 # Seed realistic offline fixture channels, XMLTV guide, and HLS/multi-track streams in demo mode.
 if [[ -z "${LUMEN_PERSONAL:-}" && -z "${LUMEN_TV_SEED_M3U:-}" ]]; then
     seed_dir="/tmp/lumen-tv-demo"
-    if [[ ! -s "$seed_dir/channels.m3u" ]]; then
+    # Opening a file should be ready even on a first run without demo fixtures.
+    if (( $# == 0 )) && [[ ! -s "$seed_dir/channels.m3u" ]]; then
         for script in /work/tv/seed_fixtures.py /usr/lib/lumenstep/work/tv/seed_fixtures.py tv/seed_fixtures.py; do
             if [[ -f "$script" ]]; then
                 /usr/bin/python3 -B -E -s "$script" "$seed_dir" >/dev/null 2>&1 || true

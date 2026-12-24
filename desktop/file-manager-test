@@ -111,6 +111,9 @@ for pair in \
     "inode/directory=org.lumenstep.files.desktop" \
     "text/plain=org.lumenstep.editor.desktop" \
     "application/pdf=org.lumenstep.preview.desktop" \
+    "video/mp4=org.lumenstep.tv.desktop" \
+    "video/x-matroska=org.lumenstep.tv.desktop" \
+    "video/webm=org.lumenstep.tv.desktop" \
     "audio/mpeg=org.lumenstep.music.desktop" \
     "x-scheme-handler/mailto=org.lumenstep.mail.desktop" \
     "text/calendar=org.lumenstep.calendar.desktop" \
@@ -145,6 +148,7 @@ for _ in {1..40}; do
 done
 
 # 2. Launch Files on ~/Downloads, then launch Editor IN FRONT OF Files (reproducing the screencast).
+export LUMEN_MUSIC_AO_DRIVER=null LUMEN_TV_AUDIO_SINK=null
 LUMEN_FILES_TEST=1 lumen-files "$HOME/Downloads" >"$LUMEN_OUT/files-test.log" 2>&1 &
 for _ in {1..60}; do
     if wlrctl toplevel find app_id:LumenFiles &&
@@ -276,5 +280,65 @@ wtype -d 35 "markdown"
 sleep 0.3
 wtype -k Escape
 sleep 0.2
+
+# 8. Files should launch Listen once for an audio selection. A second open
+# must reach that same player, even when Files is itself the forwarding owner.
+media="$HOME/Downloads/Player"
+mkdir -p "$media"
+for title in "First track" "Second track"; do
+    ffmpeg -v error -f lavfi -i anullsrc=duration=45 -metadata title="$title" \
+        -c:a libmp3lame -threads 1 "$media/$title.mp3"
+done
+player_property() {
+    gdbus call --session --timeout 2 --dest "org.mpris.MediaPlayer2.Lumen$1" \
+        --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get \
+        org.mpris.MediaPlayer2.Player "$2" 2>/dev/null
+}
+wait_for_track() {
+    for _ in {1..60}; do
+        if wlrctl toplevel find state:active app_id:"Lumen$1" &&
+           player_property "$1" Metadata | grep -F "$2" >/dev/null &&
+           player_property "$1" PlaybackStatus | grep -q Playing; then
+            return
+        fi
+        sleep 0.1
+    done
+    echo "$1 did not open $2" >&2
+    return 1
+}
+select_media() {
+    lumen-files --select "$1"
+    for _ in {1..50}; do
+        if wlrctl toplevel find state:active app_id:LumenFiles &&
+           grep -Fq "FilesOpen: action=select path=$1" "$LUMEN_OUT/files-test.log"; then
+            return
+        fi
+        sleep 0.1
+    done
+    echo "Files did not select $1" >&2
+    return 1
+}
+select_media "$media/First track.mp3"
+wtype -M ctrl -k a -m ctrl -s 150 -k Return
+wait_for_track Listen "First track"
+player=$(pgrep -x LumenListen)
+grim /tmp/captures/08-file-player.png
+gdbus call --session --dest org.mpris.MediaPlayer2.LumenListen \
+    --object-path /org/mpris/MediaPlayer2 --method org.mpris.MediaPlayer2.Player.Next >/dev/null
+wait_for_track Listen "Second track"
+gio open "$media/First track.mp3"
+wait_for_track Listen "First track"
+test "$(pgrep -x LumenListen)" = "$player"
+test "$(pgrep -cx LumenListen)" = 1
+wtype -M ctrl -k q -m ctrl
+
+# Reuse an existing PNG as the MP4 video stream without transcoding.
+movie="$HOME/Videos/Local movie.mp4"
+ffmpeg -v error -loop 1 -framerate 2 -i /seed/Afterglow.png -c:v copy -t 60 "$movie"
+select_media "$movie"
+wtype -k Return
+wait_for_track Watch "Local movie"
+grim /tmp/captures/09-movie.png
+wtype -M ctrl -k q -m ctrl
 
 touch "$LUMEN_RUN/passed"

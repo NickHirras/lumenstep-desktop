@@ -100,12 +100,25 @@ static NSString *filesContentTypeDescription(NSString *contentType)
     return [str length] ? str : contentType;
 }
 
+static BOOL filesAppAcceptsBatch(GAppInfo *app)
+{
+    // GIO can invoke a single-file Exec once per URI. Require a list field code.
+    const char *command = g_app_info_get_commandline(app);
+    gchar **arguments = NULL;
+    if (!command || !g_shell_parse_argv(command, NULL, &arguments, NULL)) return NO;
+    BOOL acceptsBatch = g_strv_contains((const gchar * const *)arguments, "%F") ||
+                        g_strv_contains((const gchar * const *)arguments, "%U");
+    g_strfreev(arguments);
+    return acceptsBatch;
+}
+
 static void filesAppendCandidateApp(
     GAppInfo *cand,
     GAppInfo *defApp,
     NSSet *installedIDs,
     NSMutableSet *seenIDs,
     NSMutableArray *entries,
+    BOOL requireBatch,
     NSString **outDefaultID,
     NSString **outDefaultName)
 {
@@ -116,6 +129,7 @@ static void filesAppendCandidateApp(
     NSString *idStr = [NSString stringWithUTF8String:cid];
     if ([seenIDs containsObject:idStr]) return;
     [seenIDs addObject:idStr];
+    if (requireBatch && !filesAppAcceptsBatch(cand)) return;
     NSString *nameStr = [NSString stringWithUTF8String:cname];
     BOOL isDef = (defApp != NULL && g_app_info_equal(cand, defApp));
     NSDictionary *record = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -132,7 +146,8 @@ static void filesAppendCandidateApp(
     }
 }
 
-static NSArray *filesHandlersForContentType(NSString *contentType, NSString **outDefaultID, NSString **outDefaultName)
+static NSArray *filesHandlersForType(NSString *contentType, BOOL requireBatch,
+                                     NSString **outDefaultID, NSString **outDefaultName)
 {
     if (outDefaultID) *outDefaultID = nil;
     if (outDefaultName) *outDefaultName = nil;
@@ -159,12 +174,12 @@ static NSArray *filesHandlersForContentType(NSString *contentType, NSString **ou
     NSMutableSet *seenIDs = [NSMutableSet set];
 
     if (defApp) {
-        filesAppendCandidateApp(defApp, defApp, installedIDs, seenIDs, entries, outDefaultID, outDefaultName);
+        filesAppendCandidateApp(defApp, defApp, installedIDs, seenIDs, entries, requireBatch, outDefaultID, outDefaultName);
     }
 
     GList *forType = g_app_info_get_all_for_type(ctype);
     for (GList *it = forType; it != NULL; it = it->next) {
-        filesAppendCandidateApp((GAppInfo *)it->data, defApp, installedIDs, seenIDs, entries, outDefaultID, outDefaultName);
+        filesAppendCandidateApp((GAppInfo *)it->data, defApp, installedIDs, seenIDs, entries, requireBatch, outDefaultID, outDefaultName);
     }
     g_list_free_full(forType, g_object_unref);
 
@@ -175,7 +190,7 @@ static NSArray *filesHandlersForContentType(NSString *contentType, NSString **ou
         if (!supported) continue;
         for (int s = 0; supported[s] != NULL; s++) {
             if (strcmp(supported[s], ctype) == 0) {
-                filesAppendCandidateApp(cand, defApp, installedIDs, seenIDs, entries, outDefaultID, outDefaultName);
+                filesAppendCandidateApp(cand, defApp, installedIDs, seenIDs, entries, requireBatch, outDefaultID, outDefaultName);
                 break;
             }
         }
@@ -184,6 +199,72 @@ static NSArray *filesHandlersForContentType(NSString *contentType, NSString **ou
     if (defApp) g_object_unref(defApp);
     g_list_free_full(allInstalled, g_object_unref);
     return entries;
+}
+
+static NSArray *filesHandlersForContentType(NSString *contentType, NSString **outDefaultID, NSString **outDefaultName)
+{
+    return filesHandlersForType(contentType, NO, outDefaultID, outDefaultName);
+}
+
+static BOOL filesAreBatchAudioNodes(NSArray *nodes)
+{
+    if (!installedSession() || [nodes count] < 2) return NO;
+    static NSSet *extensions;
+    if (!extensions) {
+        extensions = [[NSSet alloc] initWithObjects:@"mp3", @"wav", @"flac", @"ogg", @"oga",
+                      @"opus", @"aif", @"aiff", @"au", nil];
+    }
+    for (FSNode *node in nodes) {
+        if (![node isPlain] || [node isVirtualArchiveEntry] ||
+            ![extensions containsObject:[[[node path] pathExtension] lowercaseString]]) return NO;
+    }
+    return YES;
+}
+
+static NSArray *filesAudioBatchTypes(NSArray *nodes)
+{
+    if (!filesAreBatchAudioNodes(nodes)) return nil;
+    NSMutableArray *types = [NSMutableArray array];
+    for (FSNode *node in nodes) {
+        NSString *path = [node path];
+        struct stat st;
+        if (!isStrictlyInsideRoot(path) || lstat([path fileSystemRepresentation], &st) != 0 ||
+            !S_ISREG(st.st_mode) || isTrashDirectory([path stringByDeletingLastPathComponent])) return nil;
+        NSString *type = filesContentTypeForNode(node);
+        if (!type) return nil;
+        const char *mime = [type UTF8String];
+        if (!g_content_type_is_a(mime, "audio/mpeg") && !g_content_type_is_a(mime, "audio/vnd.wave") &&
+            !g_content_type_is_a(mime, "audio/flac") && !g_content_type_is_a(mime, "audio/ogg") &&
+            !g_content_type_is_a(mime, "audio/x-aiff") && !g_content_type_is_a(mime, "audio/basic")) return nil;
+        if (![types containsObject:type]) [types addObject:type];
+    }
+    return types;
+}
+
+static NSArray *filesCommonBatchHandlers(NSArray *types, NSString **outDefaultID)
+{
+    if (outDefaultID) *outDefaultID = nil;
+    NSMutableArray *common = nil;
+    NSString *commonDefault = nil;
+    for (NSString *type in types) {
+        NSString *defaultID = nil;
+        NSArray *handlers = filesHandlersForType(type, YES, &defaultID, NULL);
+        if (!common) {
+            common = [NSMutableArray arrayWithArray:handlers];
+            commonDefault = defaultID;
+        } else {
+            NSSet *ids = [NSSet setWithArray:[handlers valueForKey:@"id"]];
+            for (NSUInteger i = [common count]; i > 0; i--) {
+                if (![ids containsObject:[[common objectAtIndex:i - 1] objectForKey:@"id"]]) {
+                    [common removeObjectAtIndex:i - 1];
+                }
+            }
+            if (![commonDefault isEqual:defaultID]) commonDefault = nil;
+        }
+        if (![common count]) return nil;
+    }
+    if (outDefaultID) *outDefaultID = commonDefault;
+    return common;
 }
 
 static GAppInfo *filesCopyAppInfoForDesktopID(NSString *desktopID)
@@ -204,22 +285,24 @@ static GAppInfo *filesCopyAppInfoForDesktopID(NSString *desktopID)
     return found;
 }
 
-static BOOL filesLaunchPathWithDesktopID(NSString *path, NSString *desktopID)
+static BOOL filesLaunchPathsWithDesktopID(NSArray *paths, NSString *desktopID)
 {
-    if (![path length] || ![desktopID length]) return NO;
+    if (![paths count] || ![desktopID length]) return NO;
     GAppInfo *app = filesCopyAppInfoForDesktopID(desktopID);
     if (!app) return NO;
-    gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, NULL);
-    if (!uri) {
+    if ([paths count] > 1 && !filesAppAcceptsBatch(app)) {
         g_object_unref(app);
         return NO;
     }
-    GList *uris = g_list_append(NULL, uri);
-    GError *err = NULL;
-    gboolean ok = g_app_info_launch_uris(app, uris, NULL, &err);
-    if (err) g_error_free(err);
-    g_list_free(uris);
-    g_free(uri);
+    GList *uris = NULL;
+    for (NSString *path in paths) {
+        gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, NULL);
+        if (!uri) break;
+        uris = g_list_prepend(uris, uri);
+    }
+    uris = g_list_reverse(uris);
+    gboolean ok = g_list_length(uris) == [paths count] && g_app_info_launch_uris(app, uris, NULL, NULL);
+    g_list_free_full(uris, g_free);
     g_object_unref(app);
     return ok ? YES : NO;
 }

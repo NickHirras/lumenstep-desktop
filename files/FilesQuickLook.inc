@@ -279,11 +279,11 @@ static void lumenCleanupQuickLookTempDir(void)
 
     BOOL changed = [player poll];
 
-    // Auto-hide video HUD after 2.8s of idle playback (keep visible when paused, scrubbing, or in tests)
+    // Auto-hide the video HUD during idle playback (keep visible when paused, scrubbing, or in tests)
     if (player->isVideo && player->playing && !draggingScrub && !draggingVolume &&
         !player->hasError && !getenv("LUMEN_FILES_TEST")) {
         double idle = lumenMonotonicSeconds() - lastInteractionTs;
-        if (idle > 2.8 && hudVisible) {
+        if (idle > LMMediaControlsIdleMs / 1000.0 && hudVisible) {
             hudVisible = NO;
             changed = YES;
         }

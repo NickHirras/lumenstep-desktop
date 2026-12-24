@@ -4,8 +4,11 @@
 #include <stdlib.h>
 
 @interface LMAppDelegate : NSObject {
+@public
     LMMusicController *controller;
+@private
     GSTheme *lumenTheme;
+    NSMutableArray *pendingFiles;
 }
 @end
 
@@ -14,6 +17,7 @@
 - (void)dealloc {
     [controller release];
     [lumenTheme release];
+    [pendingFiles release];
     [super dealloc];
 }
 
@@ -63,6 +67,8 @@
       keyEquivalent:@"o" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
     [self addItemTo:appMenu title:@"Open Audio File…" action:@selector(openAudioFilePanel:) target:controller
       keyEquivalent:@"o" modifierMask:NSCommandKeyMask];
+    [self addItemTo:appMenu title:@"Add to Library" action:@selector(addCurrentFileToLibrary:) target:controller
+      keyEquivalent:@"" modifierMask:0];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:appMenu title:@"New Playlist…" action:@selector(showNewPlaylistPrompt:) target:controller
       keyEquivalent:@"n" modifierMask:NSCommandKeyMask];
@@ -83,6 +89,8 @@
       keyEquivalent:@"p" modifierMask:NSCommandKeyMask];
     [self addItemTo:playMenu title:@"Stop" action:@selector(stopPlayback:) target:controller
       keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:playMenu title:@"Return to Library Queue" action:@selector(resumeLibraryQueue:) target:controller
+      keyEquivalent:@"p" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
     [playMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:playMenu title:@"Previous Track" action:@selector(previousTrack:) target:controller
       keyEquivalent:@"[" modifierMask:NSCommandKeyMask];
@@ -186,7 +194,8 @@
     // menu lookup otherwise turns Ctrl+Shift+Z into a second Undo.
     [self addItemTo:queue title:@"Undo Queue Change" action:@selector(undoChange:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [self addItemTo:queue title:@"Redo Queue Change" action:@selector(redoChange:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
-    [self addItemTo:viewMenu title:@"Show Listen" action:@selector(raisePlayer:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
+    [self addItemTo:viewMenu title:@"Open Library" action:@selector(showLibrary:) target:controller
+      keyEquivalent:@"l" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
     NSMenu *windows=[[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
     [[mainMenu addItemWithTitle:@"Window" action:NULL keyEquivalent:@""] setSubmenu:windows];
     [self addItemTo:windows title:@"Activity" action:@selector(showTransfer:) target:controller keyEquivalent:@"" modifierMask:0];
@@ -202,10 +211,16 @@
     [self loadLumenTheme];
     controller = [[LMMusicController alloc] init];
     [self installMainMenu];
-    [controller startApplication];
+    [controller startApplicationWithFiles:pendingFiles];
+    [pendingFiles release]; pendingFiles=nil;
 }
 
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
+    if (!controller) {
+        if (!pendingFiles) pendingFiles=[NSMutableArray new];
+        [pendingFiles addObject:filename];
+        return YES;
+    }
     return [controller application:app openFile:filename];
 }
 
@@ -236,11 +251,40 @@
 
 @end
 
+// GNUstep menu lookup can dispatch Ctrl+P or Ctrl+L before their shifted
+// variants. Route these two player commands before the unshifted actions.
+@interface LMListenApplication : NSApplication
+@end
+
+@implementation LMListenApplication
+- (void)sendEvent:(NSEvent *)event {
+    if ([event type]==NSKeyDown && ![self modalWindow] && ![[self keyWindow] attachedSheet]) {
+        NSUInteger mods=[event modifierFlags];
+        if ((mods&(NSCommandKeyMask|NSControlKeyMask)) && (mods&NSShiftKeyMask) && !(mods&NSAlternateKeyMask)) {
+            LMAppDelegate *delegate=(LMAppDelegate *)[self delegate];
+            LMMusicController *player=delegate ? delegate->controller : nil;
+            NSString *key=[[event charactersIgnoringModifiers] lowercaseString];
+            if (player && ([self keyWindow]==player->fileWindow || [self keyWindow]==player->window)) {
+                if ([key isEqual:@"l"]) {
+                    if (![event isARepeat]) [player showLibrary:self];
+                    return;
+                }
+                if ([key isEqual:@"p"]) {
+                    if (![event isARepeat]) [player resumeLibraryQueue:self];
+                    return;
+                }
+            }
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     [[NSUserDefaults standardUserDefaults] registerDefaults:
         [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];
-    [NSApplication sharedApplication];
+    [LMListenApplication sharedApplication];
     LMAppDelegate *delegate = [[LMAppDelegate alloc] init];
     [NSApp setDelegate:delegate];
     [NSApp run];

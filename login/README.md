@@ -147,9 +147,11 @@ Use the top-panel **Media Controls** popover or **System Settings → Sound** to
 
 Open the panel speaker (or **System Settings → Sound**) and choose **Test speakers** to walk through the selected output's discrete channels (**Left → Right → All speakers** on stereo, or **Front left → Front center → Front right → … → Subwoofer → All speakers** on surround) with musical chimes and spoken channel labels, choose **Test microphone** to check the selected unmuted input for up to nine seconds without saving, playing audio or changing gain, or choose **Auto-level** and speak normally to calibrate microphone input gain (`0–150%`) automatically above ambient room noise (**Esc** or silent timeout restores the starting level). Choose **Stop test** or close the panel to end a test early. Changing or muting the device, unplugging it or locking the session also ends the check. Both tests require a local PulseAudio-compatible service with a verifiable device identity.
 
+In Files, **Space** previews a movie or song in place. Double-click a movie to open [Watch](../tv/README.md) or a song to open [Listen](../music/README.md). Select several audio files and press **Return** for a temporary queue. You can also run `lumen-watch "movie.mp4"` or `lumen-listen first.mp3 second.flac`. Choose **Open With** for a single use, or change **Audio** and **Video & streams** in **System Settings → Default Apps**.
+
 [Listen](../music/README.md) plays local music, DRM-free audiobooks, podcasts and internet radio, and Services connects directly to personal Navidrome, Jellyfin and Audiobookshelf servers. Open Now Playing from the desktop sound menu for compatible media controls. Listen keeps the `lumenstep-music` package, launcher pins and saved data from Music. It uses the PulseAudio service and keeps the selected output during playback. To switch outputs, pause, select the new default and resume. Reconnecting a lost output leaves Listen paused.
 
-[Watch](../tv/README.md) (`lumenstep-tv`, launched as `lumen-watch` or `lumen-tv`) plays M3U / M3U8 IPTV playlists, HLS and MPEG-TS streams, displays XMLTV program guides and records live streams to `~/Videos/Watch` while integrating with Now Playing and hardware media keys. Preview and offline demos use synthetic local channels only.
+[Watch](../tv/README.md) (`lumenstep-tv`, launched as `lumen-watch` or `lumen-tv`) plays local movies, M3U / M3U8 IPTV playlists, HLS and MPEG-TS streams, displays XMLTV program guides and records live streams to `~/Videos/Watch` while integrating with Now Playing and hardware media keys. Preview and offline demos use synthetic local channels only.
 
 The network indicator keeps NetworkManager’s menu, including VPN and provider-specific choices. Choose **Network Settings…** at the end of the menu or right-click the indicator. If the applet is unavailable, clicking opens the page directly.
 
@@ -242,7 +244,8 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-runtime`, `lumenstep-theme` | GNUstep Wayland backend, color emoji, pasteboard, unified headers, menus, [AT-SPI accessibility](../DESKTOP.md#native-gnustep) and Lumen |
 | `lumenstep-files`, `-calendar`, `-contacts`, `-mail` | Standalone first-party `LumenFiles`, `LumenCalendar`, `LumenContacts` and `LumenMail` (connected accounts and local stores/mboxes) |
 | `lumenstep-editor` | Editor for plain text, source code and Markdown |
-| `lumenstep-tv` | Watch IPTV player, XMLTV program guide and live MPEG-TS recorder |
+| `lumenstep-music` | Listen audio player, music library, podcasts, audiobooks and radio |
+| `lumenstep-tv` | Watch movie and IPTV player, XMLTV program guide and live MPEG-TS recorder |
 | `lumenstep-recorder` | Voice memos and dual-channel local meeting transcripts |
 | `lumenstep-controls`, `-store` | Controls gallery and Store |
 | `lumenstep-boot` | GRUB menu and Plymouth startup, restart and shutdown screens required by the full desktop |

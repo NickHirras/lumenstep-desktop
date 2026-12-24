@@ -14,7 +14,7 @@ cat > "$app/Resources/Info-gnustep.plist" <<'PLIST'
     ApplicationDescription = "Music, audiobooks, podcasts and internet radio";
     NSTypes = (
         {
-            NSUnixExtensions = ( "flac", "ogg", "oga", "opus", "mp3", "m4b", "m4a", "wav", "aif", "aiff" );
+            NSUnixExtensions = ( "flac", "ogg", "oga", "opus", "mp3", "m4b", "m4a", "wav", "aif", "aiff", "au" );
             NSRole = Viewer;
             NSHumanReadableName = "Audio File";
         },

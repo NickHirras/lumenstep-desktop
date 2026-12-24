@@ -15,6 +15,22 @@
 #import "../kit/LumenField.inc"
 #include <math.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+
+NSString *const LWMoviePresentationDidChangeNotification = @"LWMoviePresentationDidChange";
+
+static NSArray *LWVideoExtensions(void) {
+    return [NSArray arrayWithObjects:@"mp4", @"mkv", @"webm", @"mov", @"qt", @"m4v", @"avi", @"ogv",
+            @"mpeg", @"mpg", @"mpe", @"ts", @"m2ts", @"mts", @"wmv", @"flv", @"3gp", @"3g2", nil];
+}
+
+static NSString *LWMovieFileRevision(NSString *path) {
+    struct stat info;
+    if (stat([path fileSystemRepresentation], &info) != 0 || !S_ISREG(info.st_mode)) return nil;
+    return [NSString stringWithFormat:@"%llu:%llu:%llu:%lld:%ld",
+        (unsigned long long)info.st_dev, (unsigned long long)info.st_ino,
+        (unsigned long long)info.st_size, (long long)info.st_mtim.tv_sec, info.st_mtim.tv_nsec];
+}
 
 static unsigned int LWChannelBadgeHex(NSUInteger index) {
     static const unsigned int palette[8] = {
@@ -80,6 +96,17 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 - (void)showToast:(NSString *)message;
 - (void)checkpointSoon;
 - (void)restoreCheckpointState;
+- (void)startPlaybackServices;
+- (void)seedDefaultSourceIfNeeded;
+- (void)rememberMoviePosition;
+- (void)clearMoviePlayback;
+- (void)presentMovieWindow;
+- (void)leaveWatchFullScreen;
+- (void)updateMoviePlayback;
+- (void)setMoviePresentation:(BOOL)flag;
+- (BOOL)openMoviePath:(NSString *)path;
+- (void)updateRecordButton:(LMBarButton *)button palette:(LMPalette)p;
+- (BOOL)canToggleRecording;
 - (void)selectScopeKey:(NSString *)scopeKey fromSidebar:(BOOL)fromSidebar;
 - (void)selectChannelId:(NSString *)channelId;
 - (void)dismissSourceSheet:(id)sender;
@@ -184,6 +211,8 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 @interface LWVideoStageView : NSView {
 @public
     LWWatchController *controller; // non-owning
+    BOOL movieSurface;
+    CGFloat subtitleInset;
     LMLoadingIndicator *connectingSpinner;
     LMBarButton *watchLiveBtn;
     LMBarButton *retryBtn;
@@ -197,6 +226,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
 @public
     LWWatchController *controller; // non-owning
     BOOL compactMini;
+    BOOL movieTransport;
     LMTransportButton *prevBtn;
     LMTransportButton *playBtn;
     LMTransportButton *nextBtn;
@@ -209,7 +239,10 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMBarButton *recordBtn;
     LMBarButton *theatreBtn;
     LWPipIconButton *pipBtn;
+    LMBarButton *fullScreenBtn;
+    LMBarButton *showWatchBtn;
 }
+- (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl mini:(BOOL)isMini movie:(BOOL)isMovie;
 - (void)refreshState;
 - (void)syncClockAndSliderOnly;
 @end
@@ -1139,8 +1172,9 @@ static const CGFloat kLWChannelRowHeight = 52.0;
                 LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
                 LMRawColor(p.mutedStrong), NSForegroundColorAttributeName,
                 para, NSParagraphStyleAttributeName, nil];
-            [@"Choose a starter pack on the right or press Ctrl+N."
-                drawInRect:NSMakeRect(NSMinX(emptyR), NSMinY(emptyR) + 26.0, MAX(40.0, NSWidth(emptyR)), 60.0)
+            NSString *hint = [controller playingMovieName] ? @"Choose Add Source to set up live TV."
+                : @"Choose a starter pack on the right or press Ctrl+N.";
+            [hint drawInRect:NSMakeRect(NSMinX(emptyR), NSMinY(emptyR) + 26.0, MAX(40.0, NSWidth(emptyR)), 60.0)
                 withAttributes:subAttrs];
         }
         return;
@@ -1284,13 +1318,14 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     [connectingSpinner setFrame:NSMakeRect(round(NSMidX([self bounds]) - LMSizeLoadingContainer * 0.5),
                                            round(NSMidY([self bounds]) - LMSizeLoadingContainer * 0.5 - 14.0),
                                            LMSizeLoadingContainer, LMSizeLoadingContainer)];
+    [connectingSpinner setLabel:movieSurface ? @"Opening video" : @"Connecting to stream"];
     [connectingSpinner setActive:connecting];
     [connectingSpinner setWorking:connecting];
 
     LWChannel *selCh = [controller selectedChannel];
     LWChannel *playingCh = [controller playingChannel];
     LWRecording *playingRec = [controller playingRecording];
-    BOOL differentSelected = (selCh != nil && playingCh != nil &&
+    BOOL differentSelected = (!movieSurface && selCh != nil && playingCh != nil &&
                               ![[selCh channelId] isEqualToString:[playingCh channelId]]);
 
     BOOL showRetry = (st == LWPlayerError && !connecting);
@@ -1298,7 +1333,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     if (showRetry) {
         [retryBtn setPrimary:!differentSelected];
         [retryBtn setOutlined:differentSelected];
-        [retryBtn configure:@"Retry stream" label:@"Retry" selected:NO palette:p];
+        [retryBtn configure:movieSurface ? @"Retry video" : @"Retry stream" label:@"Retry" selected:NO palette:p];
         if (differentSelected) {
             [retryBtn setFrame:NSMakeRect(round(NSMidX(card) + 36.0), NSMaxY(card) - 48.0, 96.0, 32.0)];
         } else {
@@ -1306,7 +1341,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         }
     }
 
-    BOOL showIdleCard = (st == LWPlayerStopped && !connecting && (selCh != nil || playingRec == nil));
+    BOOL showIdleCard = (st == LWPlayerStopped && !connecting &&
+                         ![controller playingMovieName] && (selCh != nil || playingRec == nil));
     BOOL showWatchOnError = (showRetry && differentSelected);
     [watchLiveBtn setHidden:!((showIdleCard && selCh != nil) || showWatchOnError)];
     if (showWatchOnError) {
@@ -1327,11 +1363,15 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 - (void)mouseDown:(NSEvent *)event {
     if (!controller) return;
     [[self window] makeFirstResponder:self];
+    if (movieSurface) {
+        if ([event clickCount] == 2) [controller toggleFullScreen:self];
+        return;
+    }
     if ([event clickCount] == 2) {
         [controller toggleTheatreMode:self];
         return;
     }
-    if ([controller->engine state] == LWPlayerStopped && ![controller isPlaybackConnecting]) {
+    if (![controller playingMovieName] && [controller->engine state] == LWPlayerStopped && ![controller isPlaybackConnecting]) {
         LWChannel *sel = [controller selectedChannel];
         if (sel) [controller playChannel:sel];
     }
@@ -1373,7 +1413,9 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     NSRect b = [self bounds];
-    [[NSColor colorWithCalibratedRed:0x0b/255.0 green:0x0e/255.0 blue:0x14/255.0 alpha:1.0] setFill];
+    NSColor *stageColor = movieSurface ? [NSColor blackColor]
+        : [NSColor colorWithCalibratedRed:0x0b/255.0 green:0x0e/255.0 blue:0x14/255.0 alpha:1.0];
+    [stageColor setFill];
     NSRectFill(b);
     if (!controller) return;
 
@@ -1384,7 +1426,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     if (frame && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
         NSSize imgSz = NSMakeSize([frame pixelsWide], [frame pixelsHigh]);
         if (imgSz.width <= 0.0) imgSz = [frame size];
-        NSRect dst = [self fittedVideoRectForImageSize:imgSz inBounds:b aspect:controller->aspectMode];
+        NSRect dst = [self fittedVideoRectForImageSize:imgSz inBounds:b aspect:movieSurface ? LWAspectFit : controller->aspectMode];
         if (!NSIsEmptyRect(dst)) {
             [NSGraphicsContext saveGraphicsState];
             NSRectClip(b);
@@ -1399,7 +1441,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(LMTypeLabelSize, NO), NSFontAttributeName,
             [NSColor colorWithCalibratedWhite:0.86 alpha:1.0], NSForegroundColorAttributeName, nil];
-        NSString *msg = @"Connecting to stream…";
+        NSString *msg = [controller playingMovieName] ? @"Opening video…" : @"Connecting to stream…";
         NSSize sz = [msg sizeWithAttributes:attrs];
         [msg drawAtPoint:NSMakePoint(round(NSMidX(b) - sz.width * 0.5),
                                      round(NSMidY(b) + 18.0))
@@ -1414,7 +1456,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [cp stroke];
 
         NSString *err = [engine errorMessage];
-        if (![err length]) err = @"Unable to play this stream.";
+        if (![err length]) err = movieSurface ? @"Unable to play this video." : @"Unable to play this stream.";
         LWChannel *failedCh = [controller playingChannel];
         NSString *errHeading = [[failedCh name] length]
             ? [NSString stringWithFormat:@"Playback Error · %@", [failedCh name]]
@@ -1429,7 +1471,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
             para, NSParagraphStyleAttributeName, nil];
         [err drawInRect:NSMakeRect(NSMinX(card) + 20.0, NSMinY(card) + 48.0, NSWidth(card) - 40.0, 56.0)
          withAttributes:eAttrs];
-    } else {
+    } else if (![controller playingMovieName]) {
         // Stopped / idle stage card
         NSRect card = [self stageCardRect];
         [[NSColor colorWithCalibratedRed:0x16/255.0 green:0x1b/255.0 blue:0x26/255.0 alpha:0.96] setFill];
@@ -1485,7 +1527,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     }
 
     // Top-left status pill when playing or paused
-    if (st == LWPlayerPlaying || st == LWPlayerPaused) {
+    if (![controller playingMovieName] && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
         NSMutableString *pillText = [NSMutableString string];
         [pillText appendString:[engine isLiveStream] ? @"LIVE" : @"DVR"];
         LWChannel *activeCh = [controller playingChannel];
@@ -1526,7 +1568,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     }
 
     // Top-right REC pill
-    if ([controller->recorder isRecording]) {
+    if (!movieSurface && [controller->recorder isRecording]) {
         LWRecording *rec = [controller->recorder activeRecording];
         NSString *recStr = [NSString stringWithFormat:@"REC %@", [rec formattedDuration] ?: @"0:00"];
         NSDictionary *rAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -1560,7 +1602,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         CGFloat plateW = MIN(maxSubW, ceil(NSWidth(measured)) + 28.0);
         CGFloat plateH = ceil(NSHeight(measured)) + 14.0;
         NSRect plate = NSMakeRect(round((NSWidth(b) - plateW) * 0.5),
-                                  MAX(44.0, NSHeight(b) - plateH - 16.0),
+                                  MAX(movieSurface ? LMSpace4 : 44.0, NSHeight(b) - plateH - MAX(LMSpace4, subtitleInset)),
                                   plateW, plateH);
         [[NSColor colorWithCalibratedRed:0x0b/255.0 green:0x0e/255.0 blue:0x14/255.0 alpha:0.92] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:plate xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
@@ -1571,31 +1613,89 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
 // =====================================================================
 
+@interface LWMovieMuteButton : LMBarButton {
+@public
+    BOOL muted;
+}
+@end
+
+@implementation LWMovieMuteButton
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    CGFloat x = round(NSMidX([self bounds]));
+    CGFloat y = round(NSMidY([self bounds]));
+    NSBezierPath *speaker = [NSBezierPath bezierPath];
+    [speaker moveToPoint:NSMakePoint(x - 8, y - 3)];
+    [speaker lineToPoint:NSMakePoint(x - 5, y - 3)];
+    [speaker lineToPoint:NSMakePoint(x - 1, y - 7)];
+    [speaker lineToPoint:NSMakePoint(x - 1, y + 7)];
+    [speaker lineToPoint:NSMakePoint(x - 5, y + 3)];
+    [speaker lineToPoint:NSMakePoint(x - 8, y + 3)];
+    [speaker closePath];
+    if (muted) {
+        [speaker moveToPoint:NSMakePoint(x + 3, y - 3)];
+        [speaker lineToPoint:NSMakePoint(x + 8, y + 3)];
+        [speaker moveToPoint:NSMakePoint(x + 8, y - 3)];
+        [speaker lineToPoint:NSMakePoint(x + 3, y + 3)];
+    } else {
+        [speaker moveToPoint:NSMakePoint(x + 2, y - 3)];
+        [speaker curveToPoint:NSMakePoint(x + 2, y + 3)
+                controlPoint1:NSMakePoint(x + 5, y - 2) controlPoint2:NSMakePoint(x + 5, y + 2)];
+        [speaker moveToPoint:NSMakePoint(x + 5, y - 6)];
+        [speaker curveToPoint:NSMakePoint(x + 5, y + 6)
+                controlPoint1:NSMakePoint(x + 10, y - 3) controlPoint2:NSMakePoint(x + 10, y + 3)];
+    }
+    [speaker setLineWidth:LMStrokeIcon];
+    [speaker setLineCapStyle:NSRoundLineCapStyle];
+    [speaker setLineJoinStyle:NSRoundLineJoinStyle];
+    [LMRawColor(LMPaletteCurrent().ink) setStroke];
+    [speaker stroke];
+}
+@end
+
+@interface LWFullScreenButton : LMBarButton
+@end
+
+@implementation LWFullScreenButton
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    NSRect bounds = [self bounds];
+    CGFloat x = round(NSMidX(bounds));
+    CGFloat y = round(NSMidY(bounds));
+    BOOL full = LMWindowIsFullScreen([self window]);
+    CGFloat elbow = full ? 3.0 : 7.0;
+    CGFloat edge = full ? 7.0 : 3.0;
+    NSBezierPath *glyph = [NSBezierPath bezierPath];
+    for (int dx = -1; dx <= 1; dx += 2) {
+        for (int dy = -1; dy <= 1; dy += 2) {
+            [glyph moveToPoint:NSMakePoint(x + dx * edge, y + dy * elbow)];
+            [glyph lineToPoint:NSMakePoint(x + dx * elbow, y + dy * elbow)];
+            [glyph lineToPoint:NSMakePoint(x + dx * elbow, y + dy * edge)];
+        }
+    }
+    [glyph setLineWidth:LMStrokeIcon];
+    [glyph setLineCapStyle:NSRoundLineCapStyle];
+    [glyph setLineJoinStyle:NSRoundLineJoinStyle];
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor([self isEnabled] ? p.ink : p.mutedStrong) setStroke];
+    [glyph stroke];
+}
+@end
+
 @implementation LWTransportBarView
 - (BOOL)isFlipped { return YES; }
 
-- (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl mini:(BOOL)isMini {
+- (id)initWithFrame:(NSRect)frame controller:(LWWatchController *)ctrl mini:(BOOL)isMini movie:(BOOL)isMovie {
     if ((self = [super initWithFrame:frame])) {
         controller = ctrl;
         compactMini = isMini;
-
-        prevBtn = [[[LMTransportButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [prevBtn setSymbol:LMTransportPrevious name:@"Previous Channel"];
-        [prevBtn setTarget:ctrl];
-        [prevBtn setAction:@selector(previousChannel:)];
-        [self addSubview:prevBtn];
+        movieTransport = isMovie;
 
         playBtn = [[[LMTransportButton alloc] initWithFrame:NSZeroRect] autorelease];
         [playBtn setSymbol:LMTransportPlay name:@"Play"];
         [playBtn setTarget:ctrl];
         [playBtn setAction:@selector(togglePlayPause:)];
         [self addSubview:playBtn];
-
-        nextBtn = [[[LMTransportButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [nextBtn setSymbol:LMTransportNext name:@"Next Channel"];
-        [nextBtn setTarget:ctrl];
-        [nextBtn setAction:@selector(nextChannel:)];
-        [self addSubview:nextBtn];
 
         timeSlider = [[[LMPlaybackTime alloc] initWithFrame:NSZeroRect] autorelease];
         [timeSlider setTarget:ctrl];
@@ -1611,7 +1711,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [clockLabel setFont:LMFont(LMTypeCaptionSize, YES)];
         [self addSubview:clockLabel];
 
-        muteBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        Class muteClass = movieTransport ? [LWMovieMuteButton class] : [LMBarButton class];
+        muteBtn = [[[muteClass alloc] initWithFrame:NSZeroRect] autorelease];
         [muteBtn setTarget:ctrl];
         [muteBtn setAction:@selector(toggleMute:)];
         [muteBtn setOutlined:YES];
@@ -1635,17 +1736,31 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [ccBtn setOutlined:YES];
         [self addSubview:ccBtn];
 
-        recordBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [recordBtn setTarget:ctrl];
-        [recordBtn setAction:@selector(toggleRecording:)];
-        [recordBtn setOutlined:YES];
-        [self addSubview:recordBtn];
+        if (!movieTransport) {
+            prevBtn = [[[LMTransportButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [prevBtn setSymbol:LMTransportPrevious name:@"Previous Channel"];
+            [prevBtn setTarget:ctrl];
+            [prevBtn setAction:@selector(previousChannel:)];
+            [self addSubview:prevBtn];
 
-        theatreBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [theatreBtn setTarget:ctrl];
-        [theatreBtn setAction:@selector(toggleTheatreMode:)];
-        [theatreBtn setOutlined:YES];
-        [self addSubview:theatreBtn];
+            nextBtn = [[[LMTransportButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [nextBtn setSymbol:LMTransportNext name:@"Next Channel"];
+            [nextBtn setTarget:ctrl];
+            [nextBtn setAction:@selector(nextChannel:)];
+            [self addSubview:nextBtn];
+
+            recordBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [recordBtn setTarget:ctrl];
+            [recordBtn setAction:@selector(toggleRecording:)];
+            [recordBtn setOutlined:YES];
+            [self addSubview:recordBtn];
+
+            theatreBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [theatreBtn setTarget:ctrl];
+            [theatreBtn setAction:@selector(toggleTheatreMode:)];
+            [theatreBtn setOutlined:YES];
+            [self addSubview:theatreBtn];
+        }
 
         pipBtn = [[[LWPipIconButton alloc] initWithFrame:NSZeroRect] autorelease];
         [pipBtn setTarget:ctrl];
@@ -1654,12 +1769,72 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [pipBtn setToolTip:@"Picture in Picture (Ctrl+Shift+P)"];
         [self addSubview:pipBtn];
 
+        if (movieTransport) {
+            fullScreenBtn = [[[LWFullScreenButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [fullScreenBtn setTarget:ctrl];
+            [fullScreenBtn setAction:@selector(toggleFullScreen:)];
+            [fullScreenBtn setOutlined:YES];
+            [self addSubview:fullScreenBtn];
+
+            showWatchBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+            [showWatchBtn setTarget:ctrl];
+            [showWatchBtn setAction:@selector(showWatch:)];
+            [showWatchBtn setToolTip:@"Show Watch"];
+            [showWatchBtn setOutlined:YES];
+            [self addSubview:showWatchBtn];
+
+            [clockLabel setAlignment:NSRightTextAlignment];
+            [audioBtn setIcon:LMIconAudio];
+            [audioBtn setToolTip:@"Audio tracks"];
+            [ccBtn setToolTip:@"Subtitles and closed captions"];
+            [playBtn setNextKeyView:timeSlider];
+            [timeSlider setNextKeyView:muteBtn];
+            [muteBtn setNextKeyView:volSlider];
+            [volSlider setNextKeyView:audioBtn];
+            [audioBtn setNextKeyView:ccBtn];
+            [ccBtn setNextKeyView:pipBtn];
+            [pipBtn setNextKeyView:fullScreenBtn];
+            [fullScreenBtn setNextKeyView:showWatchBtn];
+        }
         [self refreshState];
     }
     return self;
 }
 
+- (void)layoutMovieControls {
+    CGFloat width = NSWidth([self bounds]);
+    CGFloat side = LMSizeTarget;
+    CGFloat x = LMSpace2;
+    CGFloat y = LMSizeTarget + LMSpace1;
+    CGFloat clockWidth = 114.0;
+    [timeSlider setFrame:NSMakeRect(x, LMSpace1, MAX(0, width - clockWidth - 3 * x), side)];
+    [clockLabel setFrame:NSMakeRect(width - clockWidth - x, LMSpace3, clockWidth, LMTypeLabelHeight)];
+
+    [playBtn setFrame:NSMakeRect(x, y, side, side)];
+    x += side + LMSpace1;
+    [muteBtn setFrame:NSMakeRect(x, y, side, side)];
+    x += side + LMSpace1;
+
+    CGFloat right = width - LMSpace2;
+    CGFloat showWatchWidth = 68.0;
+    right -= showWatchWidth;
+    [showWatchBtn setFrame:NSMakeRect(right, y, showWatchWidth, side)];
+    for (LMBarButton *button in [NSArray arrayWithObjects:fullScreenBtn, pipBtn, ccBtn, audioBtn, nil]) {
+        right -= side + LMSpace1;
+        [button setFrame:NSMakeRect(right, y, side, side)];
+    }
+    BOOL showsVolume = right - x >= 84.0;
+    [volSlider setHidden:!showsVolume];
+    if (showsVolume) {
+        [volSlider setFrame:NSMakeRect(x, y, MIN(120.0, right - x - LMSpace2), side)];
+    }
+}
+
 - (void)layoutSubviews {
+    if (movieTransport) {
+        [self layoutMovieControls];
+        return;
+    }
     NSRect b = [self bounds];
     CGFloat w = NSWidth(b);
     CGFloat y = round((NSHeight(b) - 32.0) * 0.5);
@@ -1757,38 +1932,28 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
     [prevBtn setEnabled:[controller canGoPreviousChannel]];
     [nextBtn setEnabled:[controller canGoNextChannel]];
-    BOOL canPlay = ([controller playingChannel] != nil || [controller playingRecording] != nil || [controller selectedChannel] != nil);
-    [playBtn setEnabled:canPlay];
+    [playBtn setEnabled:[controller canTogglePlayback]];
     [playBtn setSymbol:(playing || connecting) ? LMTransportPause : LMTransportPlay
                   name:(playing || connecting) ? @"Pause" : @"Play"];
 
-    BOOL seekable = [engine isSeekable] && [engine durationSeconds] > 0.0;
-    double pos = [engine positionSeconds];
-    double dur = seekable ? [engine durationSeconds] : 0.0;
-    id ident = ([controller playingChannel] || [controller playingRecording])
-        ? [NSNumber numberWithUnsignedInteger:controller->loadGeneration]
-        : nil;
-    [timeSlider displaySeconds:pos duration:dur identity:ident];
-
-    if ([controller playingRecording] && seekable) {
-        [clockLabel setStringValue:[NSString stringWithFormat:@"%@ / %@",
-            LMPlaybackClock(pos), LMPlaybackClock(dur)]];
-    } else if (playing || [engine isPaused]) {
-        [clockLabel setStringValue:LMPlaybackClock(pos)];
-    } else {
-        [clockLabel setStringValue:@"--:--"];
-    }
+    [self syncClockAndSliderOnly];
     [clockLabel setTextColor:LMRawColor(p.mutedStrong)];
 
     BOOL muted = [engine isMuted];
-    [muteBtn configure:@"Mute" label:muted ? @"Muted" : @"Mute" selected:muted palette:p];
+    [muteBtn configure:muted ? @"Unmute" : @"Mute"
+                 label:movieTransport ? @"" : (muted ? @"Muted" : @"Mute")
+              selected:muted palette:p];
+    if (movieTransport) {
+        ((LWMovieMuteButton *)muteBtn)->muted = muted;
+        [muteBtn setToolTip:muted ? @"Unmute" : @"Mute"];
+    }
     [volSlider displayLevel:(NSInteger)llround([engine volume] * 100.0)
                       muted:muted
                    identity:@"watch-volume"];
 
     BOOL hasStream = ([engine state] == LWPlayerPlaying || [engine state] == LWPlayerPaused);
     [audioBtn setEnabled:hasStream && [[engine audioTracks] count] > 0];
-    [audioBtn configure:@"Audio tracks" label:@"Audio" selected:NO palette:p];
+    [audioBtn configure:@"Audio tracks" label:movieTransport ? @"" : @"Audio" selected:NO palette:p];
     [ccBtn setEnabled:hasStream && [[engine subtitleTracks] count] > 0];
     [ccBtn configure:@"Subtitles and closed captions" label:@"CC"
               selected:([engine currentSubtitleTrack] >= 0) palette:p];
@@ -1798,7 +1963,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     NSString *recLabel = isRec
         ? [NSString stringWithFormat:@"● %@", [activeRec formattedDuration] ?: @"0:00"]
         : @"Record";
-    [recordBtn setEnabled:(isRec || [controller playingChannel] != nil || [controller selectedChannel] != nil)];
+    [recordBtn setEnabled:[controller canToggleRecording]];
     [recordBtn configure:@"Record live stream" label:recLabel selected:isRec palette:p];
 
     [theatreBtn configure:@"Theatre mode" label:controller->theatreMode ? @"Exit" : @"Theatre"
@@ -1806,10 +1971,19 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     if (pipBtn) {
         BOOL inPip = [controller isInPictureInPicture];
         [pipBtn setReturning:inPip];
+        [pipBtn setEnabled:inPip || ![controller playingMovieName] || (hasStream && [engine videoWidth] > 0)];
         [pipBtn configure:[controller->pipSession toggleActionAccessibilityLabel]
                     label:@""
                  selected:inPip
                   palette:p];
+    }
+    if (movieTransport) {
+        BOOL full = LMWindowIsFullScreen([self window]);
+        NSString *fullTitle = full ? @"Exit Full Screen" : @"Enter Full Screen";
+        [fullScreenBtn setEnabled:LMWindowSupportsFullScreen()];
+        [fullScreenBtn configure:fullTitle label:@"" selected:full palette:p];
+        [fullScreenBtn setToolTip:fullTitle];
+        [showWatchBtn configure:@"Show Watch" label:@"Watch" selected:NO palette:p];
     }
     [self layoutSubviews];
     [self setNeedsDisplay:YES];
@@ -1822,14 +1996,10 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     BOOL seekable = [engine isSeekable] && [engine durationSeconds] > 0.0;
     double pos = [engine positionSeconds];
     double dur = seekable ? [engine durationSeconds] : 0.0;
-    if (seekable && ![timeSlider isHidden]) {
-        id ident = ([controller playingChannel] || [controller playingRecording])
-            ? [NSNumber numberWithUnsignedInteger:controller->loadGeneration]
-            : nil;
-        [timeSlider displaySeconds:pos duration:dur identity:ident];
-    }
+    id ident = [engine currentURI] ? [NSNumber numberWithUnsignedInteger:controller->loadGeneration] : nil;
+    [timeSlider displaySeconds:pos duration:dur identity:ident];
     NSString *nextClock = nil;
-    if ([controller playingRecording] && seekable) {
+    if (([controller playingRecording] || [controller playingMovieName]) && seekable) {
         nextClock = [NSString stringWithFormat:@"%@ / %@", LMPlaybackClock(pos), LMPlaybackClock(dur)];
     } else if (playing || [engine isPaused]) {
         nextClock = LMPlaybackClock(pos);
@@ -1845,6 +2015,15 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     (void)dirty;
     LMPalette p = LMPaletteCurrent();
     NSRect b = [self bounds];
+    if (movieTransport) {
+        NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5)
+                                                              xRadius:LMRadiusOverlay yRadius:LMRadiusOverlay];
+        [LMRawColor(p.controlBg) setFill];
+        [plate fill];
+        [LMRawColor(p.border) setStroke];
+        [plate stroke];
+        return;
+    }
     [LMRawColor(p.controlBg) setFill];
     NSRectFill(b);
     [LMRawColor(p.border) setFill];
@@ -1852,6 +2031,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     NSRectFill(NSMakeRect(0.0, NSHeight(b) - 1.0, NSWidth(b), 1.0));
 }
 @end
+
+#include "LWMovieView.inc"
 
 // =====================================================================
 // Picture-in-Picture Icon Button, Floating Window & Content View
@@ -2050,7 +2231,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     BOOL playing = ([engine isPlaying] || [controller isPlaybackConnecting]);
     [playBtn setSymbol:playing ? LMTransportPause : LMTransportPlay
                   name:playing ? @"Pause" : @"Play"];
-    [playBtn setEnabled:([controller playingChannel] != nil || [controller playingRecording] != nil || [controller selectedChannel] != nil)];
+    [playBtn setEnabled:[controller canTogglePlayback]];
 
     BOOL muted = [engine isMuted];
     [muteBtn configure:muted ? @"Unmute" : @"Mute"
@@ -2065,7 +2246,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     LWChannel *ch = [controller playingChannel];
     LWRecording *rec = ch ? nil : [controller playingRecording];
     NSString *lbl = [[ch name] length] ? [ch name]
-        : ([[rec programTitle] length] ? [rec programTitle] : ([rec channelName] ?: @"Watch"));
+        : ([[rec programTitle] length] ? [rec programTitle]
+                                     : ([rec channelName] ?: ([controller playingMovieName] ?: @"Watch")));
     [titleLabel setStringValue:lbl];
     [titleLabel setTextColor:LMRawColor(p.ink)];
     [titleLabel setToolTip:lbl];
@@ -2155,8 +2337,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
              withAttributes:attrs];
         }
 
-        // Compact top-left live badge
-        if (st == LWPlayerPlaying || st == LWPlayerPaused) {
+        // Compact top-left channel and recording badge
+        if (![controller playingMovieName] && (st == LWPlayerPlaying || st == LWPlayerPaused)) {
             NSString *badge = [engine isLiveStream] ? @"LIVE" : @"DVR";
             NSDictionary *pAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
                 LMFont(10.0, YES), NSFontAttributeName,
@@ -2314,9 +2496,15 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     CGFloat inset = LMPageInset(w);
     LWChannel *sel = [controller selectedChannel];
     if (!sel) {
-        LMDrawLabel(@"Select a channel to view its live schedule.",
-            NSMakeRect(inset, 18.0, MAX(40.0, w - 2.0 * inset), 22.0),
-            LMFont(LMTypeLabelSize, NO), LMRawColor(p.muted));
+        NSString *movie = [controller playingMovieName];
+        LMDrawLabel(movie ?: @"Select a channel to view its live schedule.",
+            NSMakeRect(inset, LMSpace4, MAX(40.0, w - 2.0 * inset), LMTypeBodyHeight),
+            LMFont(LMTypeLabelSize, movie != nil), LMRawColor(movie ? p.ink : p.muted));
+        if (movie) {
+            LMDrawLabel(@"View → Show Movie Window  (Ctrl+Shift+M)",
+                NSMakeRect(inset, LMSpace5 + LMTypeBodyHeight, MAX(40.0, w - 2.0 * inset), LMTypeBodyHeight),
+                LMFont(LMTypeLabelSize, NO), LMRawColor(p.mutedStrong));
+        }
         return;
     }
 
@@ -3404,6 +3592,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     if ((self = [super init])) {
         stateDirectory = [stateDir copy];
         recordingsDirectory = [recDir copy];
+        moviePositions = [[NSMutableDictionary alloc] init];
         library = [[LWLibrary alloc] init];
         fetcher = [[LWSourceFetcher alloc] initWithDelegate:self];
         if (getenv("LUMEN_TV_OFFLINE")) {
@@ -3501,6 +3690,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [selectedChannelId release];
     [playingChannelId release];
     [playingRecordingId release];
+    [playingMoviePath release];
+    [playingMovieRevision release];
+    [moviePositions release];
     [searchQuery release];
     [preSearchChannelId release];
     [cachedFilteredChannels release];
@@ -3514,6 +3706,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [pipWindow setDelegate:nil];
     [pipWindow release];
     [pipSession release];
+    [movieWindow setDelegate:nil];
+    [movieWindow release];
     [mainWindow setDelegate:nil];
     [mainWindow release];
     [super dealloc];
@@ -3562,6 +3756,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 - (NSDictionary *)snapshotDictionary {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    if ([moviePositions count]) {
+        [d setObject:[[moviePositions copy] autorelease] forKey:@"moviePositions"];
+    }
     NSDictionary *libDict = [library metadataCheckpointDictionary];
     if (libDict) [d setObject:libDict forKey:@"library"];
     if (selectedScope) [d setObject:selectedScope forKey:@"selectedScope"];
@@ -3583,6 +3780,18 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)restoreCheckpointState {
     NSDictionary *saved = [checkpoint restore];
     if (![saved isKindOfClass:[NSDictionary class]]) return;
+    id savedMovies = [saved objectForKey:@"moviePositions"];
+    if ([savedMovies isKindOfClass:[NSDictionary class]] && [savedMovies count] <= 100) {
+        for (NSString *path in savedMovies) {
+            id entry = [savedMovies objectForKey:path];
+            if ([entry isKindOfClass:[NSDictionary class]] &&
+                [[entry objectForKey:@"seconds"] isKindOfClass:[NSNumber class]] &&
+                [[entry objectForKey:@"revision"] isKindOfClass:[NSString class]] &&
+                [[entry objectForKey:@"updated"] isKindOfClass:[NSDate class]]) {
+                [moviePositions setObject:entry forKey:path];
+            }
+        }
+    }
     id libDict = [saved objectForKey:@"library"];
     if ([libDict isKindOfClass:[NSDictionary class]]) {
         [library restoreFromCheckpointDictionary:libDict];
@@ -3646,6 +3855,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
 - (void)writePendingCheckpoint {
     checkpointPending = NO;
+    [self rememberMoviePosition];
     [self writeChannelsCacheIfNeeded];
     [checkpoint enqueue:[self snapshotDictionary]];
 }
@@ -3653,6 +3863,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 - (void)flushCheckpointSilently {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(writePendingCheckpoint) object:nil];
     checkpointPending = NO;
+    [self rememberMoviePosition];
     [self writeChannelsCacheIfNeeded];
     [checkpoint flush:[self snapshotDictionary]];
 }
@@ -3761,7 +3972,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->videoStage setController:self];
     [root addSubview:root->videoStage];
 
-    root->transportBar = [[[LWTransportBarView alloc] initWithFrame:NSZeroRect controller:self mini:NO] autorelease];
+    root->transportBar = [[[LWTransportBarView alloc] initWithFrame:NSZeroRect controller:self mini:NO movie:NO] autorelease];
     [root addSubview:root->transportBar];
 
     root->epgCard = [[[LWEPGScheduleCardView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
@@ -3780,7 +3991,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root->recordingsView setHidden:YES];
     [root addSubview:root->recordingsView];
 
-    root->miniTransportBar = [[[LWTransportBarView alloc] initWithFrame:NSZeroRect controller:self mini:YES] autorelease];
+    root->miniTransportBar = [[[LWTransportBarView alloc] initWithFrame:NSZeroRect controller:self mini:YES movie:NO] autorelease];
     [root->miniTransportBar setHidden:YES];
     [root addSubview:root->miniTransportBar];
 
@@ -3806,27 +4017,45 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [mainWindow restoreUtilityGeometry:[saved objectForKey:@"geometry"]];
     }
 
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(appearanceDidChange:)
-                                                 name:LMAppearanceDidChangeNotification
-                                               object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(appearanceDidChange:)
-                                                 name:GSThemeDidActivateNotification
-                                               object:nil];
-    [[LMLifetime shared] handleTerminationOnMainThread];
-    if (!mprisSession) {
-        mprisSession = LWStartMediaSession(self);
-    }
-    if (!pollTimer) {
-        pollTimer = [[NSTimer scheduledTimerWithTimeInterval:0.033
-                                                      target:self
-                                                    selector:@selector(pollTick:)
-                                                    userInfo:nil
-                                                     repeats:YES] retain];
-    }
+    [self startPlaybackServices];
     [self syncAppearance];
     [self reloadAllData];
+    [self seedDefaultSourceIfNeeded];
+}
+
+- (void)startPlaybackServices {
+    if (pollTimer) return;
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(appearanceDidChange:) name:LMAppearanceDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(appearanceDidChange:) name:GSThemeDidActivateNotification object:nil];
+    [[LMLifetime shared] handleTerminationOnMainThread];
+    mprisSession = LWStartMediaSession(self);
+    pollTimer = [[NSTimer scheduledTimerWithTimeInterval:0.033 target:self
+        selector:@selector(pollTick:) userInfo:nil repeats:YES] retain];
+}
+
+- (void)seedDefaultSourceIfNeeded {
+    const char *seed = getenv("LUMEN_TV_SEED_M3U");
+    if ([[library sources] count] || !seed || !*seed) return;
+    NSString *m3uPath = [NSString stringWithUTF8String:seed];
+    NSFileManager *files = [NSFileManager defaultManager];
+    if (![files fileExistsAtPath:m3uPath]) return;
+
+    const char *epg = getenv("LUMEN_TV_SEED_EPG");
+    NSString *epgPath = epg && *epg ? [NSString stringWithUTF8String:epg] : nil;
+    if (!epgPath) {
+        NSString *folder = [m3uPath stringByDeletingLastPathComponent];
+        for (NSString *name in [NSArray arrayWithObjects:@"guide.xml", @"guide.xml.gz", nil]) {
+            NSString *candidate = [folder stringByAppendingPathComponent:name];
+            if ([files fileExistsAtPath:candidate]) {
+                epgPath = candidate;
+                break;
+            }
+        }
+    }
+    LWSource *source = [LWSource sourceWithId:@"seed-demo" name:@"Demo TV" m3uLocation:m3uPath epgLocation:epgPath];
+    [library addOrUpdateSource:source];
+    [self refreshSources:nil];
 }
 
 - (void)showMainWindow {
@@ -3843,9 +4072,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 }
 
 - (void)raisePlayer:(id)sender {
-    (void)sender;
     if (pipMode && pipWindow) {
         [self exitPictureInPicture:sender];
+        return;
+    }
+    if (moviePresentation) {
+        [self presentMovieWindow];
         return;
     }
     [self buildMainWindowIfNeeded];
@@ -3869,6 +4101,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 }
 
 - (void)syncAppearance {
+    if (movieWindow) [movieWindow->movieView refreshState];
     LWRootView *root = [self rootView];
     if (!root) return;
     LMPalette p = LMPaletteCurrent();
@@ -3888,12 +4121,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
                           palette:p];
     [root->addSourceBtn configure:@"Add playlist source" label:@"Add Source…" selected:NO palette:p];
 
-    BOOL isRec = [recorder isRecording];
-    LWRecording *activeRec = [recorder activeRecording];
-    NSString *recLabel = isRec
-        ? [NSString stringWithFormat:@"● REC %@", [activeRec formattedDuration] ?: @"0:00"]
-        : @"Record";
-    [root->recordBtn configure:@"Record live stream" label:recLabel selected:isRec palette:p];
+    [self updateRecordButton:root->recordBtn palette:p];
 
     [root->modeSegments setSelectedIndex:(NSInteger)workingMode];
     [root->navList setNeedsDisplay:YES];
@@ -4074,7 +4302,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         }
 
         BOOL showStarter = ([[library sources] count] == 0 &&
-                            [self playingRecording] == nil &&
+                            !playingMoviePath && [self playingRecording] == nil &&
                             [engine state] == LWPlayerStopped &&
                             ![self isPlaybackConnecting]);
         BOOL showMini = (detailVisible && workingMode == LWModeRecordings &&
@@ -4265,6 +4493,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 }
 
 - (void)updateHeaderTitle {
+    NSString *movieName = [self playingMovieName];
+    if (movieName) [movieWindow setTitle:[NSString stringWithFormat:@"Watch — %@", movieName]];
     if (!mainWindow) return;
     LWChannel *ch = [self playingChannel];
     LWRecording *rec = [self playingRecording];
@@ -4274,17 +4504,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     } else if (rec) {
         NSString *rName = [[rec programTitle] length] ? [rec programTitle] : [rec channelName];
         title = [NSString stringWithFormat:@"Watch — %@", rName ?: @"Recording"];
+    } else if (movieName) {
+        title = [NSString stringWithFormat:@"Watch — %@", movieName];
     }
     [mainWindow setTitle:title];
 }
 
 - (void)updateTransportAndEPG {
-    LWRootView *root = [self rootView];
-    if (!root) return;
-    [root->videoStage syncControls];
-    [root->transportBar refreshState];
-    [root->miniTransportBar refreshState];
-    [root->epgCard refreshState];
+    if (movieWindow) [movieWindow->movieView refreshState];
     if (activityWindow && [activityWindow isVisible]) {
         [[self activityContentView] refresh];
     }
@@ -4292,13 +4519,14 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         LWPipContentView *pv = (LWPipContentView *)[pipWindow contentView];
         if ([pv isKindOfClass:[LWPipContentView class]]) [pv refreshState];
     }
+    LWRootView *root = [self rootView];
+    if (!root) return;
+    [root->videoStage syncControls];
+    [root->transportBar refreshState];
+    [root->miniTransportBar refreshState];
+    [root->epgCard refreshState];
     LMPalette p = LMPaletteCurrent();
-    BOOL isRec = [recorder isRecording];
-    LWRecording *activeRec = [recorder activeRecording];
-    NSString *recLabel = isRec
-        ? [NSString stringWithFormat:@"● REC %@", [activeRec formattedDuration] ?: @"0:00"]
-        : @"Record";
-    [root->recordBtn configure:@"Record live stream" label:recLabel selected:isRec palette:p];
+    [self updateRecordButton:root->recordBtn palette:p];
 }
 
 - (void)selectScopeKey:(NSString *)scopeKey fromSidebar:(BOOL)fromSidebar {
@@ -4425,6 +4653,8 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 - (BOOL)playChannelWithCoalescing:(LWChannel *)channel coalesce:(BOOL)coalesce {
     if (!channel || ![[channel streamURI] length]) return NO;
 
+    if (moviePresentation) [self showWatch:nil];
+    [self clearMoviePlayback];
     [self cancelPendingChannelOpen];
     // Silence and detach any prior stream immediately (< 0.2 ms non-blocking).
     [engine stop];
@@ -4485,6 +4715,8 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         [self showToast:@"Recording file is no longer on disk"];
         return NO;
     }
+    if (moviePresentation) [self showWatch:nil];
+    [self clearMoviePlayback];
     [self cancelPendingChannelOpen];
     loadGeneration++;
     [playingChannelId release];
@@ -4515,6 +4747,10 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)retryCurrentStream:(id)sender {
     (void)sender;
+    if (playingMoviePath) {
+        [self openMoviePath:playingMoviePath];
+        return;
+    }
     LWChannel *ch = [self playingChannel] ?: [self selectedChannel];
     if (ch) { [self playChannelImmediate:ch]; return; }
     LWRecording *rec = [self playingRecording];
@@ -4522,7 +4758,10 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 }
 
 - (void)togglePlayPause:(id)sender {
-    (void)sender;
+    if (playingMoviePath && ([engine state] == LWPlayerStopped || [engine state] == LWPlayerError)) {
+        [self retryCurrentStream:sender];
+        return;
+    }
     if ([self hasPendingChannelOpen]) {
         LWChannel *ch = [library channelForId:pendingOpenChannelId];
         [self cancelPendingChannelOpen];
@@ -4553,6 +4792,9 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)stopPlayback:(id)sender {
     (void)sender;
+    [self rememberMoviePosition];
+    pendingMoviePosition = 0.0;
+    if (playingMoviePath) [self checkpointSoon];
     [self cancelPendingChannelOpen];
     [engine stop];
     [playingChannelId release];
@@ -4567,6 +4809,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 }
 
 - (BOOL)canGoNextChannel {
+    if (playingMoviePath) return NO;
     NSArray *list = [self currentFilteredChannels];
     if ([list count] < 2) return NO;
     LWChannel *cur = [self playingChannel] ?: [self selectedChannel];
@@ -4576,6 +4819,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 }
 
 - (BOOL)canGoPreviousChannel {
+    if (playingMoviePath) return NO;
     NSArray *list = [self currentFilteredChannels];
     if ([list count] < 2) return NO;
     LWChannel *cur = [self playingChannel] ?: [self selectedChannel];
@@ -4586,6 +4830,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)nextChannel:(id)sender {
     (void)sender;
+    if (playingMoviePath) return;
     NSArray *list = [self currentFilteredChannels];
     if (![list count]) return;
     LWChannel *cur = [self playingChannel] ?: [self selectedChannel];
@@ -4596,6 +4841,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)previousChannel:(id)sender {
     (void)sender;
+    if (playingMoviePath) return;
     NSArray *list = [self currentFilteredChannels];
     if (![list count]) return;
     LWChannel *cur = [self playingChannel] ?: [self selectedChannel];
@@ -4604,34 +4850,32 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     [self playChannel:[list objectAtIndex:prevIdx]];
 }
 
+- (BOOL)seekMovieOrStreamToSeconds:(double)seconds {
+    if (![engine isSeekable]) return NO;
+    pendingMoviePosition = 0.0;
+    BOOL moved = playingMoviePath ? [engine seekAccuratelyToSeconds:seconds] : [engine seekToSeconds:seconds];
+    if (moved) [self updateTransportAndEPG];
+    return moved;
+}
+
 - (void)seekSliderChanged:(id)sender {
-    double sec = [sender doubleValue];
-    if ([engine isSeekable]) {
-        [engine seekToSeconds:sec];
-        [self updateTransportAndEPG];
-    }
+    [self seekMovieOrStreamToSeconds:[sender doubleValue]];
 }
 
 - (void)seekForward:(id)sender {
     (void)sender;
-    if ([engine isSeekable]) {
-        [engine seekByDelta:LMMediaSeekStepMs / 1000.0];
-        [self updateTransportAndEPG];
-    }
+    [self seekMovieOrStreamToSeconds:[engine positionSeconds] + LMMediaSeekStepMs / 1000.0];
 }
 
 - (void)seekBackward:(id)sender {
     (void)sender;
-    if ([engine isSeekable]) {
-        [engine seekByDelta:-(LMMediaSeekStepMs / 1000.0)];
-        [self updateTransportAndEPG];
-    }
+    [self seekMovieOrStreamToSeconds:[engine positionSeconds] - LMMediaSeekStepMs / 1000.0];
 }
 
 - (void)volumeSliderChanged:(id)sender {
     double v = MAX(0.0, MIN(1.0, [sender doubleValue] / 100.0));
     [engine setVolume:v];
-    if (v > 0.0 && [engine isMuted]) [engine setMuted:NO];
+    if (!playingMoviePath && v > 0.0 && [engine isMuted]) [engine setMuted:NO];
     [self updateTransportAndEPG];
     [self checkpointSoon];
 }
@@ -4639,7 +4883,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 - (void)volumeUp:(id)sender {
     (void)sender;
     [engine setVolume:MIN(1.0, [engine volume] + 0.05)];
-    if ([engine isMuted]) [engine setMuted:NO];
+    if (!playingMoviePath && [engine isMuted]) [engine setMuted:NO];
     [self updateTransportAndEPG];
     [self checkpointSoon];
 }
@@ -4658,6 +4902,24 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     [self checkpointSoon];
 }
 
+- (void)showTrackMenu:(NSMenu *)menu from:(id)sender subtitles:(BOOL)subtitles {
+    LMBarButton *anchor = [sender isKindOfClass:[LMBarButton class]] ? sender : nil;
+    if (!anchor && [self isMovieWindowVisible]) {
+        [movieWindow->movieView revealControls];
+        LWTransportBarView *transport = movieWindow->movieView->transport;
+        anchor = subtitles ? transport->ccBtn : transport->audioBtn;
+    }
+    LWRootView *root = [self rootView];
+    if (!anchor && root && [mainWindow isVisible]) {
+        anchor = subtitles ? root->transportBar->ccBtn : root->transportBar->audioBtn;
+    }
+    if (anchor && ![anchor isHidden]) {
+        [anchor showMenu:menu];
+    } else if ([NSApp currentEvent] && [NSApp keyWindow]) {
+        [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:[[NSApp keyWindow] contentView]];
+    }
+}
+
 - (void)showAudioTrackMenu:(id)sender {
     NSArray *tracks = [engine audioTracks];
     if (![tracks count]) {
@@ -4674,10 +4936,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         [item setTag:[t index]];
         [item setState:([t index] == cur) ? NSOnState : NSOffState];
     }
-    LWRootView *root = [self rootView];
-    LMBarButton *anchor = [sender isKindOfClass:[LMBarButton class]] ? (LMBarButton *)sender : root->transportBar->audioBtn;
-    if (anchor && ![anchor isHidden]) [anchor showMenu:menu];
-    else [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:root];
+    [self showTrackMenu:menu from:sender subtitles:NO];
 }
 
 - (void)selectAudioTrackItem:(NSMenuItem *)item {
@@ -4703,10 +4962,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         [item setTag:[t index]];
         [item setState:([t index] == cur) ? NSOnState : NSOffState];
     }
-    LWRootView *root = [self rootView];
-    LMBarButton *anchor = [sender isKindOfClass:[LMBarButton class]] ? (LMBarButton *)sender : root->transportBar->ccBtn;
-    if (anchor && ![anchor isHidden]) [anchor showMenu:menu];
-    else [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:root];
+    [self showTrackMenu:menu from:sender subtitles:YES];
 }
 
 - (void)selectSubtitleTrackItem:(NSMenuItem *)item {
@@ -4834,25 +5090,28 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     LWPumpMediaSession((LWMediaSession *)mprisSession);
 
     LWEnginePollFlags ev = [engine pollEvents];
+    [self updateMoviePlayback];
     BOOL recChanged = [recorder poll];
     LWRootView *root = [self rootView];
 
     if (ev & LWEnginePollFrame) {
-        if (root && root->videoStage && ![root->videoStage isHidden]) {
+        if ([self isMovieWindowVisible]) [movieWindow->movieView->stage setNeedsDisplay:YES];
+        if (root && [mainWindow isVisible] && root->videoStage && ![root->videoStage isHidden]) {
             [root->videoStage setNeedsDisplay:YES];
         }
-        if (pipMode && pipWindow && [pipWindow isVisible]) {
+        if (pipMode && [pipWindow isVisible]) {
             [[pipWindow contentView] setNeedsDisplay:YES];
         }
     }
 
     if (ev & LWEnginePollState) {
+        if (playingMoviePath && [engine isPaused]) [self checkpointSoon];
         [self updateHeaderTitle];
         [self updateTransportAndEPG];
         [self updateLifetimeActivities];
         if (root && root->starterView) {
             BOOL showStarter = ([[library sources] count] == 0 &&
-                                [self playingRecording] == nil &&
+                                !playingMoviePath && [self playingRecording] == nil &&
                                 [engine state] == LWPlayerStopped &&
                                 ![self isPlaybackConnecting]);
             if ([root->starterView isHidden] == showStarter) {
@@ -4861,6 +5120,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         }
         LWPublishMediaSession((LWMediaSession *)mprisSession, self);
     } else if (ev & LWEnginePollPosition) {
+        if ([self isMovieWindowVisible]) [movieWindow->movieView->transport syncClockAndSliderOnly];
         if (root && root->transportBar && ![root->transportBar isHidden]) {
             [root->transportBar syncClockAndSliderOnly];
         }
@@ -4922,7 +5182,8 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
 
-    if (mainWindow != nil && !playing && !recording && ![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible])) {
+    if ((mainWindow || movieWindow) && !playing && !recording && ![self isMovieWindowVisible] &&
+        ![mainWindow isVisible] && ![pipWindow isVisible]) {
         if (activityWindow && [activityWindow isVisible]) {
             [activityWindow close];
             [[LMLifetime shared] retireWindow:activityWindow];
@@ -4934,7 +5195,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 - (void)syncBackgroundTrayAfterClose {
     LWSyncTraySession((LWMediaSession *)mprisSession, self);
     LWPumpMediaSession((LWMediaSession *)mprisSession);
-    if (![mainWindow isVisible] && !(pipWindow && [pipWindow isVisible]) &&
+    if (![mainWindow isVisible] && ![self isMovieWindowVisible] && ![pipWindow isVisible] &&
         ([recorder isRecording] || [engine isPlaying] || [self isPlaybackConnecting]) &&
         !LWTrayHasHost((LWMediaSession *)mprisSession)) {
         // Fallback only on non-LumenStep desktops with no StatusNotifierWatcher tray host.
@@ -5004,15 +5265,31 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 }
 
 - (BOOL)windowShouldClose:(id)sender {
+    if (sender == movieWindow) {
+        [self clearMoviePlayback];
+        [self stopPlayback:nil];
+        [self setMoviePresentation:NO];
+        [self flushCheckpointSilently];
+        if ([recorder isRecording]) {
+            [self performSelector:@selector(syncBackgroundTrayAfterClose) withObject:nil afterDelay:0.03];
+        }
+        return YES;
+    }
     if (sender == pipWindow) {
+        BOOL localMovie = playingMoviePath != nil;
         BOOL hasActive = ([engine isPlaying] || [self isPlaybackConnecting] || [engine isPaused]);
         BOOL shouldStop = NO;
         [pipSession closePipWithActivePlayback:hasActive shouldStopPlayback:&shouldStop];
         pipMode = NO;
-        if (shouldStop) {
+        if (shouldStop || localMovie) {
+            [self clearMoviePlayback];
             [self stopPlayback:nil];
+            [self setMoviePresentation:NO];
         }
         [self flushCheckpointSilently];
+        if ([recorder isRecording]) {
+            [self performSelector:@selector(syncBackgroundTrayAfterClose) withObject:nil afterDelay:0.03];
+        }
         [[LMLifetime shared] retireWindow:pipWindow];
         [self updateLifetimeActivities];
         return YES;
@@ -5027,6 +5304,10 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
             [self dismissDirectorySheet:nil];
             return NO;
         }
+        if (playingMoviePath) {
+            [self clearMoviePlayback];
+            [self stopPlayback:nil];
+        }
         [self flushCheckpointSilently];
         if ([recorder isRecording] || [engine isPlaying] || [self isPlaybackConnecting]) {
             [self performSelector:@selector(syncBackgroundTrayAfterClose) withObject:nil afterDelay:0.03];
@@ -5034,7 +5315,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         return YES;
     }
     if (sender == activityWindow) {
-        if (![mainWindow isVisible] && !LWTrayHasHost((LWMediaSession *)mprisSession)) {
+        if (![mainWindow isVisible] && ![self isMovieWindowVisible] && ![pipWindow isVisible] && !LWTrayHasHost((LWMediaSession *)mprisSession)) {
             if ([recorder isRecording]) [self stopActiveRecording:nil];
             if ([engine isPlaying] || [self isPlaybackConnecting]) [self stopPlayback:nil];
         }
@@ -5058,6 +5339,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)switchToLiveMode:(id)sender {
     (void)sender;
+    if (moviePresentation) [self showWatch:nil];
     workingMode = LWModeLive;
     if (compactPane == LMNavigation) compactPane = LMList;
     [[self rootView]->modeSegments setSelectedIndex:LWModeLive];
@@ -5068,6 +5350,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)switchToGuideMode:(id)sender {
     (void)sender;
+    if (moviePresentation) [self showWatch:nil];
     workingMode = LWModeGuide;
     compactPane = LMDetail;
     [[self rootView]->modeSegments setSelectedIndex:LWModeGuide];
@@ -5079,6 +5362,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)switchToRecordingsMode:(id)sender {
     (void)sender;
+    if (moviePresentation) [self showWatch:nil];
     workingMode = LWModeRecordings;
     compactPane = LMDetail;
     [[self rootView]->modeSegments setSelectedIndex:LWModeRecordings];
@@ -5135,11 +5419,19 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)toggleFullScreen:(id)sender {
     (void)sender;
+    if (moviePresentation) {
+        if ([self isMovieWindowVisible]) {
+            LMWindowSetFullScreen(movieWindow, !LMWindowIsFullScreen(movieWindow));
+        }
+        return;
+    }
     fullScreenMode = !fullScreenMode;
     theatreMode = fullScreenMode;
     LWRootView *root = [self rootView];
     if (root) root->theatreHoverVisible = NO;
-    if ([mainWindow respondsToSelector:@selector(toggleFullScreen:)]) {
+    if (LMWindowSupportsFullScreen()) {
+        LMWindowSetFullScreen(mainWindow, fullScreenMode);
+    } else if ([mainWindow respondsToSelector:@selector(toggleFullScreen:)]) {
         [mainWindow toggleFullScreen:nil];
     } else if (![mainWindow utilityMaximized] && fullScreenMode) {
         [mainWindow maximizeAfterMap];
@@ -5192,15 +5484,15 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         [pipWindow makeKeyAndOrderFront:nil];
         return;
     }
-    if ([engine state] == LWPlayerStopped && ![self isPlaybackConnecting]) {
+    if (playingMoviePath && ([engine videoWidth] <= 0 ||
+        !([engine isPlaying] || [engine isPaused]))) return;
+    if (!playingMoviePath && [engine state] == LWPlayerStopped && ![self isPlaybackConnecting]) {
         LWChannel *sel = [self selectedChannel];
         if (sel) [self playChannel:sel];
     }
-    if (fullScreenMode) {
-        fullScreenMode = NO;
-        if ([mainWindow respondsToSelector:@selector(toggleFullScreen:)]) {
-            [mainWindow toggleFullScreen:nil];
-        }
+    if (fullScreenMode) [self leaveWatchFullScreen];
+    if ([self isMovieWindowVisible] && LMWindowIsFullScreen(movieWindow)) {
+        LMWindowSetFullScreen(movieWindow, NO);
     }
     theatreMode = NO;
     [self buildPipWindowIfNeeded];
@@ -5210,6 +5502,10 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     if ([pv isKindOfClass:[LWPipContentView class]]) [pv refreshState];
     [pipWindow makeKeyAndOrderFront:nil];
     [[LMLifetime shared] openWindow:pipWindow];
+    if ([self isMovieWindowVisible]) {
+        [movieWindow orderOut:nil];
+        [[LMLifetime shared] retireWindow:movieWindow];
+    }
     if (mainWindow) {
         [mainWindow orderOut:nil];
         [[LMLifetime shared] retireWindow:mainWindow];
@@ -5221,6 +5517,11 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 - (void)exitPictureInPicture:(id)sender {
     (void)sender;
     if (!pipMode && !(pipWindow && [pipWindow isVisible])) return;
+    if (moviePresentation) {
+        [self presentMovieWindow];
+        [self updateLifetimeActivities];
+        return;
+    }
     [pipSession returnToFullWindow];
     pipMode = NO;
     [self buildMainWindowIfNeeded];
@@ -5513,7 +5814,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     [panel setCanChooseFiles:YES];
     [panel setCanChooseDirectories:NO];
     [panel setAllowsMultipleSelection:NO];
-    [panel setAllowedFileTypes:[NSArray arrayWithObjects:@"m3u", @"m3u8", @"ts", @"mp4", @"mkv", nil]];
+    [panel setAllowedFileTypes:[LWVideoExtensions() arrayByAddingObjectsFromArray:[NSArray arrayWithObjects:@"m3u", @"m3u8", nil]]];
     if ([panel runModal] == NSOKButton && [[panel filenames] count]) {
         NSString *path = [[panel filenames] objectAtIndex:0];
         [self lumenOpenURLs:[NSArray arrayWithObject:path] action:nil options:nil];
@@ -5783,8 +6084,16 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         return [library canRedo];
     }
     if (sel_isEqual(a, @selector(togglePlayPause:))) {
-        return ([self playingChannel] != nil || [self playingRecording] != nil || [self selectedChannel] != nil);
+        return [self canTogglePlayback];
     }
+    if (sel_isEqual(a, @selector(showMovie:))) return playingMoviePath && !moviePresentation;
+    if (sel_isEqual(a, @selector(showMovieControls:))) return [self isMovieWindowVisible];
+    if (sel_isEqual(a, @selector(toggleFullScreen:)) && moviePresentation) {
+        [item setTitle:LMWindowIsFullScreen(movieWindow) ? @"Exit Full Screen" : @"Enter Full Screen"];
+        return [self isMovieWindowVisible] && LMWindowSupportsFullScreen();
+    }
+    if (sel_isEqual(a, @selector(showAudioTrackMenu:))) return [[engine audioTracks] count] > 0;
+    if (sel_isEqual(a, @selector(showSubtitleTrackMenu:))) return [[engine subtitleTracks] count] > 0;
     if (sel_isEqual(a, @selector(stopPlayback:))) {
         return ([engine state] != LWPlayerStopped || [self isPlaybackConnecting]);
     }
@@ -5799,7 +6108,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     }
     if (sel_isEqual(a, @selector(toggleRecording:))) {
         [item setTitle:[recorder isRecording] ? @"Stop Recording" : @"Record Live Stream"];
-        return ([recorder isRecording] || [self playingChannel] != nil || [self selectedChannel] != nil);
+        return [self canToggleRecording];
     }
     if (sel_isEqual(a, @selector(toggleFavoriteSelected:))) {
         LWChannel *ch = [self selectedChannel];
@@ -5822,7 +6131,8 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         [item setTitle:[self isInPictureInPicture]
             ? @"Return to Full Window"
             : @"Picture in Picture"];
-        return YES;
+        return [self isInPictureInPicture] || !playingMoviePath ||
+            (([engine isPlaying] || [engine isPaused]) && [engine videoWidth] > 0);
     }
     if (sel_isEqual(a, @selector(expandGuideSplit:)) ||
         sel_isEqual(a, @selector(shrinkGuideSplit:)) ||
@@ -5876,7 +6186,193 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 // ---- CLI & Single-Instance Forwarding ----
 
-- (void)openCommandLineArguments:(NSArray *)args {
+- (BOOL)canToggleRecording {
+    return [recorder isRecording] || [self playingChannel] != nil || [self selectedChannel] != nil;
+}
+
+- (void)updateRecordButton:(LMBarButton *)button palette:(LMPalette)p {
+    BOOL recording = [recorder isRecording];
+    NSString *label = recording
+        ? [NSString stringWithFormat:@"● REC %@", [[recorder activeRecording] formattedDuration] ?: @"0:00"]
+        : @"Record";
+    [button configure:recording ? @"Stop recording" : @"Record live stream"
+                label:label selected:recording palette:p];
+    [button setEnabled:[self canToggleRecording]];
+}
+
+- (NSString *)playingMovieName {
+    return [playingMoviePath lastPathComponent];
+}
+
+- (BOOL)canTogglePlayback {
+    return playingMoviePath || [self playingChannel] || [self playingRecording] ||
+        [engine isPlaying] || [engine isPaused] || [self isPlaybackConnecting] || [self selectedChannel];
+}
+
+- (BOOL)isMovieWindowVisible {
+    return [movieWindow isVisible];
+}
+
+- (void)setMoviePresentation:(BOOL)flag {
+    if (moviePresentation == flag) return;
+    moviePresentation = flag;
+    [[NSNotificationCenter defaultCenter] postNotificationName:LWMoviePresentationDidChangeNotification
+                                                        object:self];
+}
+
+- (void)rememberMoviePosition {
+    if (!playingMovieRevision || pendingMoviePosition > 0 || ![engine isSeekable]) return;
+    double seconds = [engine positionSeconds];
+    double duration = [engine durationSeconds];
+    if (!isfinite(seconds) || !isfinite(duration) || duration <= 0) return;
+
+    if (seconds < 1.0 || seconds >= duration - 0.25) {
+        [moviePositions removeObjectForKey:playingMoviePath];
+        return;
+    }
+
+    NSDictionary *saved = [moviePositions objectForKey:playingMoviePath];
+    if ([[saved objectForKey:@"revision"] isEqual:playingMovieRevision] &&
+        fabs([[saved objectForKey:@"seconds"] doubleValue] - seconds) < 0.1) return;
+    if (!saved && [moviePositions count] >= 100) {
+        NSString *oldest = nil;
+        NSDate *earliest = [NSDate distantFuture];
+        for (NSString *path in moviePositions) {
+            NSDate *updated = [[moviePositions objectForKey:path] objectForKey:@"updated"];
+            if ([updated compare:earliest] == NSOrderedAscending) {
+                oldest = path;
+                earliest = updated;
+            }
+        }
+        if (oldest) [moviePositions removeObjectForKey:oldest];
+    }
+    [moviePositions setObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        playingMovieRevision, @"revision", [NSNumber numberWithDouble:seconds], @"seconds",
+        [NSDate date], @"updated", nil] forKey:playingMoviePath];
+}
+
+- (void)clearMoviePlayback {
+    if (!playingMoviePath) return;
+    [self rememberMoviePosition];
+    [playingMoviePath release];
+    playingMoviePath = nil;
+    [playingMovieRevision release];
+    playingMovieRevision = nil;
+    pendingMoviePosition = 0;
+    [self checkpointSoon];
+}
+
+- (void)presentMovieWindow {
+    [self startPlaybackServices];
+    if (!movieWindow) movieWindow = [[LWMovieWindow alloc] initWithController:self];
+    [self setMoviePresentation:YES];
+    [self updateHeaderTitle];
+    [movieWindow->movieView revealControls];
+    if ([movieWindow isMiniaturized]) [movieWindow deminiaturize:nil];
+    [movieWindow makeKeyAndOrderFront:nil];
+    [movieWindow makeFirstResponder:movieWindow->movieView->stage];
+    [movieWindow->movieView refreshState];
+    [NSApp activateIgnoringOtherApps:YES];
+    if (mainWindow) {
+        if (fullScreenMode) [self leaveWatchFullScreen];
+        [mainWindow orderOut:nil];
+        [[LMLifetime shared] retireWindow:mainWindow];
+    }
+    if (pipMode) {
+        [pipSession returnToFullWindow];
+        pipMode = NO;
+        [pipWindow orderOut:nil];
+        [[LMLifetime shared] retireWindow:pipWindow];
+    }
+    if ([activityWindow isVisible]) [activityWindow close];
+    LWSyncTraySession((LWMediaSession *)mprisSession, self);
+}
+
+- (void)leaveWatchFullScreen {
+    fullScreenMode = NO;
+    theatreMode = NO;
+    if (LMWindowSupportsFullScreen()) LMWindowSetFullScreen(mainWindow, NO);
+    else if ([mainWindow respondsToSelector:@selector(toggleFullScreen:)]) [mainWindow toggleFullScreen:nil];
+    else if ([mainWindow utilityMaximized]) [mainWindow maximizeAfterMap];
+    [self layoutViews];
+}
+
+- (void)showWatch:(id)sender {
+    BOOL wasMovie = moviePresentation;
+    [self setMoviePresentation:NO];
+    if (wasMovie && playingMoviePath) {
+        workingMode = LWModeLive;
+        compactPane = LMDetail;
+    }
+    [self raisePlayer:sender];
+    if (movieWindow && wasMovie) {
+        if (LMWindowIsFullScreen(movieWindow)) LMWindowSetFullScreen(movieWindow, NO);
+        [movieWindow orderOut:nil];
+        [[LMLifetime shared] retireWindow:movieWindow];
+        [self reloadAllData];
+        [self updateTransportAndEPG];
+        LWSyncTraySession((LWMediaSession *)mprisSession, self);
+    }
+}
+
+- (void)showMovie:(id)sender {
+    (void)sender;
+    if (playingMoviePath) [self presentMovieWindow];
+}
+
+- (void)showMovieControls:(id)sender {
+    (void)sender;
+    if ([self isMovieWindowVisible]) [movieWindow focusPlaybackControls];
+}
+
+- (BOOL)openMoviePath:(NSString *)path {
+    // The retry command can supply the currently owned path.
+    NSString *filePath = [[path copy] autorelease];
+    [self clearMoviePlayback];
+    [self cancelPendingChannelOpen];
+    [playingChannelId release];
+    playingChannelId = nil;
+    [playingRecordingId release];
+    playingRecordingId = nil;
+    loadGeneration++;
+
+    playingMoviePath = [filePath copy];
+    playingMovieRevision = [LWMovieFileRevision(playingMoviePath) copy];
+    NSDictionary *mark = [moviePositions objectForKey:playingMoviePath];
+    double seconds = [[mark objectForKey:@"seconds"] doubleValue];
+    if (isfinite(seconds) && seconds > 0 && [playingMovieRevision isEqual:[mark objectForKey:@"revision"]]) {
+        pendingMoviePosition = seconds;
+    }
+    lastMovieCheckpoint = LMMotionNow();
+    [self presentMovieWindow];
+    NSString *uri = [[NSURL fileURLWithPath:playingMoviePath] absoluteString];
+    BOOL ok = [engine openURI:uri userAgent:nil referrer:nil isLive:NO autoPlay:YES];
+    [self updateHeaderTitle];
+    [self updateTransportAndEPG];
+    [self updateLifetimeActivities];
+    LWPublishMediaSession((LWMediaSession *)mprisSession, self);
+    return ok;
+}
+
+- (void)updateMoviePlayback {
+    if (!playingMoviePath) return;
+    double duration = [engine durationSeconds];
+    if (pendingMoviePosition > 0 && [engine isSeekable] && duration > 0) {
+        if (pendingMoviePosition < duration - 0.25) {
+            if (![engine seekAccuratelyToSeconds:pendingMoviePosition]) return;
+            if ([self isMovieWindowVisible]) [movieWindow->movieView->transport syncClockAndSliderOnly];
+        }
+        pendingMoviePosition = 0;
+    }
+    if ([self isMovieWindowVisible]) [movieWindow->movieView updateControlVisibility];
+    NSTimeInterval now = LMMotionNow();
+    if (now - lastMovieCheckpoint >= 10.0 && [engine isPlaying]) {
+        lastMovieCheckpoint = now;
+        [self checkpointSoon];
+    }
+}
+
+- (BOOL)openCommandLineArguments:(NSArray *)args {
     BOOL literal = NO;
     NSMutableArray *urls = [NSMutableArray array];
     for (NSUInteger i = 1; i < [args count]; i++) {
@@ -5891,23 +6387,36 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         }
         if ([arg length]) [urls addObject:arg];
     }
-    if ([urls count]) {
-        [self lumenOpenURLs:urls action:nil options:nil];
-    }
+    if (![urls count]) return NO;
+    [self lumenOpenURLs:urls action:nil options:nil];
+    return YES;
 }
 
 - (void)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
     (void)action; (void)options;
     if (![urls count]) return;
-    [self raisePlayer:nil];
-
     for (NSString *raw in urls) {
+        if (![raw isKindOfClass:[NSString class]] || ![raw length]) continue;
         NSString *loc = raw;
-        if ([raw hasPrefix:@"file://"]) {
-            NSURL *u = [NSURL URLWithString:raw];
-            if ([u isFileURL] && [[u path] length]) loc = [u path];
+        BOOL local = ![raw containsString:@"://"] || [raw isAbsolutePath];
+        if ([raw hasPrefix:@"file:"]) {
+            NSURL *url = [NSURL URLWithString:raw];
+            if ([url isFileURL] && [[url path] length]) {
+                loc = [url path];
+                local = YES;
+            }
         }
         NSString *ext = [[loc pathExtension] lowercaseString];
+        if (local && [LWVideoExtensions() containsObject:ext]) {
+            NSString *path = [loc stringByStandardizingPath];
+            if (![path isAbsolutePath]) {
+                path = [[[NSFileManager defaultManager] currentDirectoryPath] stringByAppendingPathComponent:path];
+            }
+            [self openMoviePath:[path stringByStandardizingPath]];
+            continue;
+        }
+
+        [self showWatch:nil];
         if ([ext isEqualToString:@"m3u"] || [ext isEqualToString:@"m3u8"]) {
             // Check if this M3U is already a source, or add it
             LWSource *existing = nil;
@@ -5926,7 +6435,8 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
                 [self refreshSingleSource:src];
             }
         } else {
-            // Direct stream URL or recording file
+            // Direct stream URL or an unrecognized local file.
+            [self clearMoviePlayback];
             [self cancelPendingChannelOpen];
             loadGeneration++;
             [playingChannelId release];
@@ -5938,6 +6448,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
             [self updateHeaderTitle];
             [self updateTransportAndEPG];
             [self updateLifetimeActivities];
+            LWPublishMediaSession((LWMediaSession *)mprisSession, self);
         }
     }
 }
@@ -6076,8 +6587,8 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (NSDictionary *)lumenMCPContext {
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    NSString *modeStr = (workingMode == LWModeGuide) ? @"guide"
-        : (workingMode == LWModeRecordings ? @"recordings" : @"live");
+    NSString *modeStr = moviePresentation ? @"movie" : ((workingMode == LWModeGuide) ? @"guide"
+        : (workingMode == LWModeRecordings ? @"recordings" : @"live"));
 
     NSMutableArray *aTracks = [NSMutableArray array];
     for (LWTrackInfo *t in [engine audioTracks]) {
@@ -6102,7 +6613,11 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         [NSNumber numberWithBool:YES], @"running",
         modeStr, @"view_mode",
         [NSNumber numberWithBool:[self isInPictureInPicture]], @"pip_active",
-        [NSNumber numberWithBool:(mainWindow != nil && [mainWindow isVisible])], @"window_visible",
+        [NSNumber numberWithBool:([mainWindow isVisible] || [self isMovieWindowVisible])], @"window_visible",
+        [NSNumber numberWithBool:[self isMovieWindowVisible]], @"movie_window_visible",
+        [NSNumber numberWithBool:([self isMovieWindowVisible] &&
+            ![movieWindow->movieView->transport isHidden])], @"movie_controls_visible",
+        [NSNumber numberWithBool:([self isMovieWindowVisible] && LMWindowIsFullScreen(movieWindow))], @"movie_full_screen",
         (selectedScope ?: @"all"), @"selected_scope",
         (searchQuery ?: @""), @"search_query",
         [self mcpPlayerStateString], @"player_state",
@@ -6130,6 +6645,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         ([library groupTitles] ?: [NSArray array]), @"groups",
         nil];
 
+    if (playingMoviePath) [ctx setObject:[self playingMovieName] forKey:@"playing_movie"];
     LWChannel *pCh = [self playingChannel];
     if (pCh) [ctx setObject:[self mcpChannelDictionary:pCh at:now] forKey:@"playing_channel"];
     LWChannel *sCh = [self selectedChannel];
@@ -6310,7 +6826,7 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
             if (v < 0.0) v = 0.0;
             if (v > 1.0) v = 1.0;
             [engine setVolume:v];
-            if (v > 0.0 && [engine isMuted]) [engine setMuted:NO];
+            if (!playingMoviePath && v > 0.0 && [engine isMuted]) [engine setMuted:NO];
             [self updateTransportAndEPG];
             [self checkpointSoon];
         } else if ([act isEqualToString:@"seek"]) {
@@ -6319,8 +6835,11 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
                     [NSNumber numberWithBool:NO], @"ok",
                     @"Current stream is not seekable or position_seconds is missing.", @"error", nil];
             }
-            [engine seekToSeconds:[[safeArgs objectForKey:@"position_seconds"] doubleValue]];
-            [self updateTransportAndEPG];
+            double seconds = [[safeArgs objectForKey:@"position_seconds"] doubleValue];
+            if (![self seekMovieOrStreamToSeconds:seconds]) {
+                return [NSDictionary dictionaryWithObjectsAndKeys:
+                    [NSNumber numberWithBool:NO], @"ok", @"Could not seek to that position.", @"error", nil];
+            }
         } else if ([act isEqualToString:@"select_audio_track"]) {
             if (![[safeArgs objectForKey:@"track_index"] respondsToSelector:@selector(integerValue)]) {
                 return [NSDictionary dictionaryWithObjectsAndKeys:

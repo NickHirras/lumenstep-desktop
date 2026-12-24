@@ -553,8 +553,108 @@ kill "$monitor"
 python3 -c 'data=open("/tmp/books-speakers","rb").read(); assert len(data)>1024 and not any(data)'
 ctrl q
 wait "$pid"
+
+# Ordinary files open the small player in request order. Preserve the old
+# library occurrence and position even when an explicit add writes a checkpoint.
+unset LUMEN_REDUCED_MOTION
+export LUMEN_MUSIC_DATA_DIR=/tmp/FilePlayerData LUMEN_MUSIC_LIBRARY=/tmp/lumen-music-library
+mkdir -p "$LUMEN_MUSIC_DATA_DIR" '/tmp/Audio Files'
+first='/tmp/Audio Files/Night Express.ogg'
+second='/tmp/Audio Files/Ice and Glass.flac'
+cp "$LUMEN_MUSIC_LIBRARY/Analog Transit/01 - Night Express.ogg" "$first"
+cp "$LUMEN_MUSIC_LIBRARY/Northern Lights/02 - Ice and Glass.flac" "$second"
+python3 - <<'PYTHON'
+import plistlib
+from pathlib import Path
+root = Path('/tmp/lumen-music-library/Northern Lights')
+queue = [str(next(root.glob('02*'))), str(next(root.glob('01*')))]
+with open('/tmp/FilePlayerData/player.plist', 'wb') as stream:
+    plistlib.dump(dict(queue=queue, index=0, time=4.25, volume=.8), stream)
+PYTHON
+media_call() {
+    gdbus call --session --dest org.mpris.MediaPlayer2.LumenListen --object-path /org/mpris/MediaPlayer2 --method "$@"
+}
+track_title() {
+    media_call org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player Metadata | grep -q "xesam:title': <'$1'>"
+}
+file_window() { python3 /work/music/access_tree.py | grep '^button Open Library' >/dev/null; }
+echo 'light 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+launch "$first" "$second"
+file_window
+state Playing
+track_title 'Night Express'
+dump file-playing
+grep -q 'Add to Library' "$OUT/file-playing.txt"
+grep -q 'Open Library' "$OUT/file-playing.txt"
+grep -q '1 of 2' "$OUT/file-playing.txt"
+shot file-player
+ctrl p
+state Paused
+python3 /work/music/access_tree.py adjust > "$OUT/file-seek.txt"
+ctrl bracketright
+track_title 'Ice and Glass'
+state Paused
+media_call org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player CanGoNext | grep -q false
+
+# Dispatch a new batch through the same launcher while this instance is running.
+timeout 5 bash /work/music/start "file://${second// /%20}" "$first"
+sleep .65
+kill -0 "$pid"
+file_window
+track_title 'Ice and Glass'
+state Playing
+python3 /work/music/access_tree.py press 'Add to Library' > "$OUT/file-add.txt"
+sleep .35
+dump file-added
+grep -q 'In Library' "$OUT/file-added.txt"
+wtype -M ctrl -M shift -k l -m shift -m ctrl
+sleep .45
+if file_window; then exit 1; fi
+state Playing
+track_title 'Ice and Glass'
+wtype -M ctrl -M shift -k p -m shift -m ctrl
+sleep .45
+state Paused
+media_call org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player Position | grep -Eq '42[0-9]{4}'
+
+timeout 5 bash /work/music/start "$first"
+sleep .65
+file_window
+track_title 'Night Express'
+echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+shot file-player-dark
+ctrl w
+if file_window; then exit 1; fi
+state Playing
+media_call org.mpris.MediaPlayer2.Raise
+sleep .4
+file_window
+ctrl w
+media_call org.mpris.MediaPlayer2.Player.Pause
+for _ in {1..25}; do if ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep .12; done
+if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+wait "$pid"
+
+python3 - <<'PYTHON'
+import plistlib
+from pathlib import Path
+with open('/tmp/FilePlayerData/player.plist', 'rb') as stream:
+    state = plistlib.load(stream)
+assert state['addedFiles'] == ['/tmp/Audio Files/Ice and Glass.flac'], state
+assert all(Path(path).is_relative_to('/tmp/lumen-music-library') for path in state['queue']), state
+assert state['index'] == 0 and abs(state['time'] - 4.25) < 0.05, state
+assert not any('/tmp/Audio Files' in path for path in state['listen'].get('recent', [])), state
+PYTHON
+launch -StartView songs
+if file_window; then exit 1; fi
+state Paused
+dump file-library-restored
+grep -q 'list item .*Ice and Glass' "$OUT/file-library-restored.txt"
+ctrl q
+wait "$pid"
+
 grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
 grep -q 'Night Express' "$OUT/focus.log"
 grep -q 'Bookmark Harbor bell' "$OUT/focus.log"
 if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/music-main.log"; then exit 1; fi
-echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio, personal servers, Now Playing, audiobooks, bookmarks, chapter sleep and offline recovery" > "$OUT/passed"
+echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio, personal servers, Now Playing, audiobooks, bookmarks, chapter sleep, compact file playback and offline recovery" > "$OUT/passed"

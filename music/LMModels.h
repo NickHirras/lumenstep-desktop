@@ -152,6 +152,7 @@ typedef enum {
 
 - (NSUInteger)scanDirectory:(NSString *)directory;
 - (LMTrack *)importSingleFile:(NSString *)path;
+- (void)includeTrack:(LMTrack *)track;
 - (LMPlaylist *)importPlaylistFile:(NSString *)path;
 - (LMPlaylist *)createPlaylistNamed:(NSString *)name;
 - (void)deletePlaylist:(LMPlaylist *)playlist;

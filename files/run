@@ -38,6 +38,9 @@ if [[ $mode == test ]]; then
             -o /tmp/transfer-test files/transfer-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0 libarchive)
         HOME=/tmp LUMEN_INSTALLED=1 /tmp/transfer-test
         gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
+            -o /tmp/associations-test files/associations-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0 libarchive)
+        /tmp/associations-test
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
             -o /tmp/markdown-test files/markdown-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs md4c)
         HOME=/tmp xvfb-run -a /tmp/markdown-test files/markdown-sample.md'
     exec podman run "${opts[@]}" -e LUMEN_FILES_TEST=1 -v "$PWD/build/files:/out" "$image" \

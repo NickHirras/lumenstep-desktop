@@ -25,8 +25,18 @@ APPS = {
     'preview': ('Preview', 'Graphics;Viewer', 'images;photos;PDF', 'application/pdf;image/jpeg;image/png;image/tiff;image/webp'),
     'reader': ('Reader', 'Network;News', 'RSS;feeds;OPML', 'text/x-opml;text/x-opml+xml'),
     'recorder': ('Recorder', 'AudioVideo;Audio;Recorder;Utility', 'voice;memos;audio;transcript;meeting;whisper;microphone;notes', ''),
-    'music': ('Listen', 'AudioVideo;Audio;Player', 'music;podcasts;radio;songs;player;audiobooks;m4b', 'audio/x-wav;audio/wav;audio/flac;audio/ogg;audio/mp4;audio/mpeg;audio/x-m4b;audio/x-mpegurl;audio/x-scpls'),
-    'tv': ('Watch', 'AudioVideo;Video;TV;Player', 'IPTV;television;channels;live;M3U;M3U8;XMLTV;EPG;DVR;streams', 'application/vnd.apple.mpegurl;application/x-mpegurl;video/mp2t'),
+    'music': (
+        'Listen', 'AudioVideo;Audio;Player', 'music;podcasts;radio;songs;player;audiobooks;m4b;mp3;audio',
+        'audio/x-wav;audio/wav;audio/vnd.wave;audio/flac;audio/ogg;audio/x-opus+ogg;audio/x-aiff;'
+        'audio/basic;audio/mp4;audio/mpeg;audio/x-m4b;audio/x-mpegurl;audio/x-scpls',
+    ),
+    'tv': (
+        'Watch', 'AudioVideo;Video;TV;Player',
+        'video;movies;player;mp4;mkv;IPTV;television;channels;live;M3U;M3U8;XMLTV;EPG;DVR;streams',
+        'video/mp4;video/x-matroska;video/webm;video/quicktime;video/vnd.avi;video/x-msvideo;'
+        'video/ogg;video/mpeg;video/x-ms-wmv;video/x-flv;video/3gpp;video/3gpp2;'
+        'application/vnd.apple.mpegurl;application/x-mpegurl;video/mp2t',
+    ),
     'camera': ('Camera', 'Graphics;Photography', 'photos;import', ''),
     'fonts': ('Fonts', 'Utility', 'typefaces', 'font/ttf;font/otf'),
     'activity': ('Activity Monitor', 'System;Monitor', 'processes;CPU', ''),
@@ -97,12 +107,6 @@ def install(package, dest):
     executable = f'{root}/launch/{package}'
     script = dest / executable.lstrip('/')
     script.parent.mkdir(parents=True, exist_ok=True)
-    if package == 'music':
-        command = ('if [ "$#" -eq 1 ]; then\n'
-                   '    case "$1" in -*) ;; *) set -- -GSFilePath "$1" ;; esac\n'
-                   'fi\nexec ' + command)
-    else:
-        command = 'exec ' + command
     resolve = ''
     if types and package != 'virtual-machines':  # its launcher also handles --show ID
         # Resolve relative paths against the caller's directory before cd "$HOME",
@@ -136,9 +140,10 @@ export LUMEN_READER_BACKEND=$backend LUMEN_RECORDER_BACKEND=$backend LUMEN_CAMER
 export LUMEN_MUSIC_BACKEND=$backend LUMEN_TV_BACKEND=$backend LUMEN_CHESS_BACKEND=$backend
 export LUMEN_INSTALLED=1 LUMEN_TRASH="${{XDG_DATA_HOME:-$HOME/.local/share}}/Trash/files"
 export GNUSTEP_CONFIG_FILE={root}/runtime.conf LUMEN_PERSONAL=1
-export LUMEN_CALLER_PWD="$PWD" LUMEN_APP_ID="${{LUMEN_APP_ID:-org.lumenstep.{package}}}"
+# A launching app (for example Files) can pass its own bus name through GIO.
+export LUMEN_CALLER_PWD="$PWD" LUMEN_APP_ID="org.lumenstep.{package}"
 {resolve}cd "$HOME"
-{command} "$@"
+exec {command} "$@"
 ''')
     script.chmod(0o755)
     commands = dest / 'usr/bin'

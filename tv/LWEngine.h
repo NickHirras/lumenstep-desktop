@@ -95,6 +95,7 @@ NSString *LWRedactStreamURL(NSString *input);
 - (void)togglePlayPause;
 - (void)stop;
 - (BOOL)seekToSeconds:(double)seconds;
+- (BOOL)seekAccuratelyToSeconds:(double)seconds;
 - (BOOL)seekByDelta:(double)deltaSeconds;
 - (BOOL)simulateWedgedPipelineTeardownForTesting;
 + (void)releaseSimulatedWedgedTeardownsForTesting;

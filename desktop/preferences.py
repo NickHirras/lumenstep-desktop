@@ -35,10 +35,13 @@ DEFAULT_CATEGORIES = [
     )),
     ('Audio', 'audio/mpeg', (
         'audio/flac', 'audio/ogg', 'audio/x-wav', 'audio/wav', 'audio/mp4',
+        'audio/vnd.wave', 'audio/x-opus+ogg', 'audio/x-aiff', 'audio/basic',
         'audio/x-m4b', 'audio/x-mpegurl', 'audio/x-scpls',
     )),
     ('Video & streams', ('video/mp4', 'application/vnd.apple.mpegurl', 'video/mp2t'), (
         'video/mp4', 'video/x-matroska', 'video/webm', 'video/quicktime',
+        'video/vnd.avi', 'video/x-msvideo', 'video/ogg', 'video/mpeg', 'video/x-ms-wmv',
+        'video/x-flv', 'video/3gpp', 'video/3gpp2',
         'video/mp2t', 'application/vnd.apple.mpegurl', 'application/x-mpegurl',
     )),
     ('Feeds', 'text/x-opml', ('text/x-opml+xml', 'application/rss+xml', 'application/atom+xml')),

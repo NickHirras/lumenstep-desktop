@@ -119,8 +119,8 @@ static MusicSession *startSession(LMMusicController *c) {
     s->owner=g_bus_own_name_on_connection(bus,ROOT_IFACE ".LumenListen",G_BUS_NAME_OWNER_FLAGS_NONE,NULL,NULL,NULL,NULL);
     return s;
 }
-static void pumpSession(MusicSession *s) {
-    if (s) for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
+static void pumpSession(void) {
+    for (int n=0;n<32 && g_main_context_iteration(NULL,FALSE);n++) {}
 }
 static void endSession(MusicSession *s) {
     if (!s) return;

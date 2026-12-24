@@ -65,6 +65,8 @@ Install on **Debian 13 (Trixie), on amd64 or arm64,** with systemd-logind. Debia
 
 Files starts in your home on a fresh installation. Choose [**Go → Recents**](files/README.md#recents) to find a document by name or folder, then press **Alt+Up** to reveal it. Manage file history in **System Settings → Privacy**. Choose **File System** to browse from `/`, select a file and press **Space** to preview it, or open any `.zip`, `.tar.gz`, `.tar.xz`, `.tar.zst` or `.7z` archive directly in place like a folder (with one-click **Compress** on **Ctrl+M** and smart **Extract All**). A USB stick or other drive you plug in appears under **Locations** by name. Press its eject button, or **Ctrl+E** from a folder on the drive, and wait for the confirmation before unplugging. See [Files](files/README.md) and [External drives](files/README.md#external-drives).
 
+In an installed session, double-click an MP4 in Files to play it in [Watch](tv/README.md). Double-click an MP3 for the compact [Listen](music/README.md) player, or select several songs and press **Return** to play them in order. Choose **Add to Library** to keep a track. **Space** still previews the selection in Files. Change the players in **System Settings → Default Apps**.
+
 APT normally recommends services for networking, sound, printing, discovery, storage and power management, plus fonts, wallpapers and media codecs. Review APT’s proposed changes. Add `--no-install-recommends` for a lean install. Some host services still need desktop integration.
 
 The [package guide](login/README.md) covers minimal installs, profile migration, removal and APT signing. Run `./lumen session-test` for automated installation and login tests in a disposable QEMU guest.

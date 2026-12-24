@@ -2278,8 +2278,9 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     state = LWPlayerStopped;
 }
 
-- (BOOL)seekToSeconds:(double)seconds
+- (BOOL)seekToSeconds:(double)seconds accurate:(BOOL)accurate
 {
+    if (!isfinite(seconds)) return NO;
     LWEngineInternalState *st = (LWEngineInternalState *)internalState;
     if (!st || !st->playbin || state == LWPlayerError || state == LWPlayerStopped) return NO;
 
@@ -2291,7 +2292,7 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
     }
 
     gint64 targetNs = (gint64)(seconds * (double)GST_SECOND);
-    GstSeekFlags flags = (GstSeekFlags)(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT);
+    GstSeekFlags flags = GST_SEEK_FLAG_FLUSH | (accurate ? GST_SEEK_FLAG_ACCURATE : GST_SEEK_FLAG_KEY_UNIT);
     if (gst_element_seek_simple(st->playbin, GST_FORMAT_TIME, flags, targetNs)) {
         positionSeconds = seconds;
         st->lastPosQueryTs = 0.0;
@@ -2304,6 +2305,16 @@ static BOOL lwTrackArraysEqual(NSArray *a, NSArray *b)
         return YES;
     }
     return NO;
+}
+
+- (BOOL)seekToSeconds:(double)seconds
+{
+    return [self seekToSeconds:seconds accurate:NO];
+}
+
+- (BOOL)seekAccuratelyToSeconds:(double)seconds
+{
+    return [self seekToSeconds:seconds accurate:YES];
 }
 
 - (BOOL)seekByDelta:(double)deltaSeconds

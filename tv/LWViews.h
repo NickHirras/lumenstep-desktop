@@ -32,6 +32,9 @@ typedef enum {
 @class LWWatchController;
 @class LWGuideGridView;
 @class LWVideoStageView;
+@class LWMovieWindow;
+
+extern NSString *const LWMoviePresentationDidChangeNotification;
 
 @interface LWWatchController : NSObject <LWSourceFetcherDelegate, NSTextFieldDelegate, NSWindowDelegate> {
 @public
@@ -42,6 +45,7 @@ typedef enum {
     LMCheckpoint *checkpoint;
 
     LMDocumentWindow *mainWindow;
+    LWMovieWindow *movieWindow;
     LMWindow *pipWindow;
     LMWindow *activityWindow;
     LWPipSession *pipSession;
@@ -52,6 +56,7 @@ typedef enum {
     LWWorkingMode workingMode;
     LWAspectMode aspectMode;
     BOOL theatreMode;
+    BOOL moviePresentation;
     BOOL fullScreenMode;
     BOOL pipMode;
     BOOL prefersSidebar;
@@ -64,6 +69,11 @@ typedef enum {
     NSString *selectedChannelId;
     NSString *playingChannelId;
     NSString *playingRecordingId;
+    NSString *playingMoviePath;
+    NSString *playingMovieRevision;
+    NSMutableDictionary *moviePositions;
+    double pendingMoviePosition;
+    NSTimeInterval lastMovieCheckpoint;
     NSString *searchQuery;
     NSString *preSearchChannelId;
     NSUInteger loadGeneration;
@@ -95,7 +105,7 @@ typedef enum {
 - (LWStreamRecorder *)recorder;
 
 // Single-instance & CLI open support
-- (void)openCommandLineArguments:(NSArray *)args;
+- (BOOL)openCommandLineArguments:(NSArray *)args;
 - (void)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options;
 - (void)lumenActivateWithOptions:(NSDictionary *)options;
 
@@ -109,6 +119,9 @@ typedef enum {
 - (void)installRecommendedStarterBundle:(id)sender;
 - (void)toggleCatalogEntry:(LWCatalogEntry *)entry;
 - (void)openPlaylistOrStreamPanel:(id)sender;
+- (void)showWatch:(id)sender;
+- (void)showMovie:(id)sender;
+- (void)showMovieControls:(id)sender;
 - (void)exportPlaylistPanel:(id)sender;
 - (void)refreshSources:(id)sender;
 - (void)cancelRefresh:(id)sender;
@@ -137,6 +150,7 @@ typedef enum {
 - (void)stopPlayback:(id)sender;
 - (void)nextChannel:(id)sender;
 - (void)previousChannel:(id)sender;
+- (BOOL)seekMovieOrStreamToSeconds:(double)seconds;
 - (void)seekForward:(id)sender;
 - (void)seekBackward:(id)sender;
 - (void)volumeUp:(id)sender;
@@ -166,6 +180,9 @@ typedef enum {
 - (LWChannel *)playingChannel;
 - (LWChannel *)selectedChannel;
 - (LWRecording *)playingRecording;
+- (NSString *)playingMovieName;
+- (BOOL)canTogglePlayback;
+- (BOOL)isMovieWindowVisible;
 - (BOOL)isPlaybackConnecting;
 - (BOOL)hasPendingChannelOpen;
 - (BOOL)playChannel:(LWChannel *)channel;

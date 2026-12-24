@@ -118,9 +118,13 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                 entries = runpy.run_path(str(LOGIN / 'app-entries.py'))
             finally:
                 sys.path.pop(0)
-            for pkg in ('files', 'editor', 'preview', 'music', 'fonts', 'mail', 'calendar', 'contacts', 'store', 'reader'):
+            for pkg in ('files', 'editor', 'preview', 'music', 'tv', 'fonts', 'mail', 'calendar', 'contacts', 'store', 'reader'):
                 entries['install'](pkg, root)
             apps_dir = root / 'usr/share/applications'
+            # GIO checks TryExec. Resolve it in this disposable installation, even
+            # on a machine that has never had LumenStep installed.
+            for path in apps_dir.glob('org.lumenstep.*.desktop'):
+                path.write_text(path.read_text().replace('/usr/lib/lumenstep/', f'{root}/usr/lib/lumenstep/'))
             shutil.copy(LOGIN / 'lumenstep-mimeapps.list', apps_dir / 'lumenstep-mimeapps.list')
             # Add competing stock entries to ensure lumenstep-mimeapps.list wins in LumenStep
             # and does NOT hijack non-LumenStep desktops.
@@ -145,6 +149,13 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                 '  "text/plain": "org.lumenstep.editor.desktop",\n'
                 '  "application/pdf": "org.lumenstep.preview.desktop",\n'
                 '  "audio/mpeg": "org.lumenstep.music.desktop",\n'
+                '  "audio/flac": "org.lumenstep.music.desktop",\n'
+                '  "audio/vnd.wave": "org.lumenstep.music.desktop",\n'
+                '  "video/mp4": "org.lumenstep.tv.desktop",\n'
+                '  "video/x-matroska": "org.lumenstep.tv.desktop",\n'
+                '  "video/webm": "org.lumenstep.tv.desktop",\n'
+                '  "video/quicktime": "org.lumenstep.tv.desktop",\n'
+                '  "video/mp2t": "org.lumenstep.tv.desktop",\n'
                 '  "x-scheme-handler/http": "brave-browser.desktop",\n'
                 '  "x-scheme-handler/https": "brave-browser.desktop",\n'
                 '  "text/html": "brave-browser.desktop",\n'
@@ -171,6 +182,29 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                 XDG_DATA_DIRS=str(root / 'usr/share'),
             )
             subprocess.run([sys.executable, '-c', probe], env=env, check=True)
+
+    def test_media_launchers_forward_ordered_files_under_the_player_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = dict(os.environ, HOME=str(home), LUMEN_APP_ID='org.lumenstep.files')
+            for package, names in (
+                ('music', ['one track.mp3']),
+                ('music', ['two tracks.flac', 'one track.mp3']),
+                ('tv', ['New Movie.mp4']),
+            ):
+                dest = root / f'{package}-{len(names)}'
+                subprocess.run([sys.executable, '-B', str(LOGIN / 'app-entries.py'), package, str(dest)], check=True)
+                prefix = dest / 'usr/lib/lumenstep'
+                target = prefix / 'work' / package / 'start-installed'
+                target.parent.mkdir(parents=True)
+                target.write_text('#!/bin/sh\nprintf "%s\\n" "$LUMEN_APP_ID" "$@"\n')
+                target.chmod(0o755)
+                launcher = prefix / 'launch' / package
+                launcher.write_text(launcher.read_text().replace('/usr/lib/lumenstep', str(prefix)))
+                result = subprocess.check_output([str(launcher), *names], env=env, cwd=root, text=True)
+                self.assertEqual(result.splitlines(), [f'org.lumenstep.{package}', *(str(root / n) for n in names)])
 
     def test_preferences_filters_suppressed_stock_entries_and_updates_companions(self):
         def fake_app(app_id, name, types, filename=None):

@@ -1139,11 +1139,12 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (CGFloat)columnWidth;
 - (NSArray *)columnPaths;
 - (void)openSelected:(id)sender;
+- (void)openNode:(FSNode *)node sender:(id)sender;
 - (void)showInspectorOpenWithMenu:(id)sender;
 - (void)openWithMenuAction:(NSMenuItem *)sender;
 - (void)setDefaultAppMenuAction:(NSMenuItem *)sender;
 - (void)openDefaultAppsSettings:(id)sender;
-- (NSMenu *)openWithSubmenuForNode:(FSNode *)node includeSetDefault:(BOOL)includeDefault;
+- (NSMenu *)openWithSubmenuForNodes:(NSArray *)nodes;
 - (void)toggleInspector:(id)sender;
 - (void)switchViewMode:(FilesViewMode)mode;
 - (void)applySortKey:(FilesSortKey)key toggleIfSame:(BOOL)toggle;
@@ -3863,7 +3864,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
     if (getenv("LUMEN_PERSONAL")) {
-        [self openSelected:self];
+        [self openNode:selection sender:self];
     } else {
         [self quickLookClose];
     }
@@ -3881,11 +3882,48 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self showQuickLookForNode:target];
 }
 
+- (void)openAudioNodes:(NSArray *)nodes withDesktopID:(NSString *)desktopID
+{
+    NSArray *types = filesAudioBatchTypes(nodes);
+    if (![types count]) {
+        [self showStatus:@"Choose available audio files to open together."];
+        return;
+    }
+    NSString *defaultID = nil;
+    NSArray *handlers = filesCommonBatchHandlers(types, &defaultID);
+    if (!desktopID) desktopID = defaultID;
+    if (!desktopID || ![[handlers valueForKey:@"id"] containsObject:desktopID]) {
+        [self showStatus:([handlers count] ? @"Use Open With to choose one app for the selected audio files."
+                                           : @"No app can open the selected audio files together.")];
+        return;
+    }
+    NSArray *paths = [nodes valueForKey:@"path"];
+    if (!filesLaunchPathsWithDesktopID(paths, desktopID)) {
+        [self showStatus:@"Could not open the selected audio files."];
+        return;
+    }
+    // Only the first track starts now. Queuing an album should not evict
+    // unrelated recent documents or write the history once per song.
+    LMRecentRecord([paths firstObject], @"Files");
+}
+
 - (void)openSelected:(id)sender
 {
-    if (!selection) return;
-    NSString *path = [[[selection path] copy] autorelease];
-    if ([selection isDirectory]) {
+    if (sender && [[collection selectedKeys] count] > 1) {
+        NSArray *nodes = [self selectedNodes];
+        if (filesAreBatchAudioNodes(nodes) && !isTrashDirectory([self currentPath])) {
+            [self openAudioNodes:nodes withDesktopID:nil];
+        }
+        return;
+    }
+    [self openNode:selection sender:sender];
+}
+
+- (void)openNode:(FSNode *)node sender:(id)sender
+{
+    if (!node) return;
+    NSString *path = [[[node path] copy] autorelease];
+    if ([node isDirectory]) {
         if (sender == nil) {
             [self toggleQuickLook:self];
         } else {
@@ -3893,7 +3931,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
         return;
     }
-    if ([selection isArchive]) {
+    if ([node isArchive]) {
         if (sender == nil) {
             [self toggleQuickLook:self];
         } else {
@@ -3901,15 +3939,15 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
         return;
     }
-    if ([selection isVirtualArchiveEntry]) {
+    if ([node isVirtualArchiveEntry]) {
         if (sender == nil && previewWindow && [previewWindow isVisible]) {
             [self quickLookClose];
         } else {
-            [self showQuickLookForNode:selection];
+            [self showQuickLookForNode:node];
         }
         return;
     }
-    if ([selection isLink] || !isStrictlyInsideRoot(path)) return;
+    if ([node isLink] || !isStrictlyInsideRoot(path)) return;
     NSString *ext = [[path pathExtension] lowercaseString];
     if (sender != nil && [ext isEqual:@"lumenwidget"]) {
         int result = LMWidgetImportBundlePreview(path);
@@ -3948,7 +3986,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         [self quickLookClose];
         return;
     }
-    [self showQuickLookForNode:selection];
+    [self showQuickLookForNode:node];
 }
 
 - (void)openDefaultAppsSettings:(id)sender
@@ -3968,10 +4006,20 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)openWithMenuAction:(NSMenuItem *)sender
 {
     NSDictionary *rep = [sender representedObject];
-    NSString *path = [rep objectForKey:@"path"];
     NSString *appID = [rep objectForKey:@"id"];
+    NSArray *paths = [rep objectForKey:@"paths"];
+    if (paths) {
+        NSArray *nodes = [self selectedNodes];
+        if (![paths isEqual:[nodes valueForKey:@"path"]]) {
+            [self showStatus:@"The selection changed. Open the menu again."];
+            return;
+        }
+        [self openAudioNodes:nodes withDesktopID:appID];
+        return;
+    }
+    NSString *path = [rep objectForKey:@"path"];
     if (![path length] || ![appID length] || !isStrictlyInsideRoot(path)) return;
-    BOOL ok = filesLaunchPathWithDesktopID(path, appID);
+    BOOL ok = filesLaunchPathsWithDesktopID([NSArray arrayWithObject:path], appID);
     if (ok) LMRecentRecord(path, @"Files");
     if (getenv("LUMEN_FILES_TEST")) {
         NSLog(@"FilesOpenWith: mode=once app=%@ path=%@ ok=%d", appID, path, ok ? 1 : 0);
@@ -3992,32 +4040,36 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [self setNeedsDisplay:YES];
 }
 
-- (NSMenu *)openWithSubmenuForNode:(FSNode *)node includeSetDefault:(BOOL)includeDefault
+- (NSMenu *)openWithSubmenuForNodes:(NSArray *)nodes
 {
-    NSString *ctype = filesContentTypeForNode(node);
-    if (![ctype length]) return nil;
-    NSArray *handlers = filesHandlersForContentType(ctype, NULL, NULL);
-    BOOL hasSettings = [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/lumen-settings"] ||
-                       [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/lib/lumenstep/show-apps"];
+    BOOL batch = [nodes count] > 1;
+    FSNode *node = [nodes firstObject];
+    NSString *ctype = batch ? nil : filesContentTypeForNode(node);
+    if (!batch && ![ctype length]) return nil;
+    NSString *defaultID = nil;
+    NSArray *handlers = batch ? filesCommonBatchHandlers(filesAudioBatchTypes(nodes), &defaultID)
+                              : filesHandlersForContentType(ctype, &defaultID, NULL);
+    BOOL hasSettings = !batch &&
+        ([[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/lumen-settings"] ||
+         [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/lib/lumenstep/show-apps"]);
     if (![handlers count] && !hasSettings) return nil;
 
     NSMenu *sub = [[[NSMenu alloc] initWithTitle:@"Open With"] autorelease];
     [sub setAutoenablesItems:NO];
-    NSString *targetPath = [node path];
+    id target = batch ? (id)[nodes valueForKey:@"path"] : (id)[node path];
     for (NSDictionary *entry in handlers) {
+        NSString *appID = [entry objectForKey:@"id"];
         NSString *name = [entry objectForKey:@"name"];
-        BOOL isDef = [[entry objectForKey:@"default"] boolValue];
-        NSString *label = isDef ? [NSString stringWithFormat:@"%@ (Default)", name] : name;
+        NSString *label = [appID isEqual:defaultID] ? [NSString stringWithFormat:@"%@ (Default)", name] : name;
         NSMenuItem *item = [sub addItemWithTitle:label action:@selector(openWithMenuAction:) keyEquivalent:@""];
         [item setTarget:self];
         [item setEnabled:YES];
         [item setRepresentedObject:[NSDictionary dictionaryWithObjectsAndKeys:
-            targetPath, @"path",
-            [entry objectForKey:@"id"], @"id",
-            ctype, @"type",
+            target, batch ? @"paths" : @"path",
+            appID, @"id",
             nil]];
     }
-    if (includeDefault && [handlers count] > 0) {
+    if (!batch && [handlers count] > 0) {
         [sub addItem:[NSMenuItem separatorItem]];
         NSMenu *alwaysMenu = [[[NSMenu alloc] initWithTitle:@"Always Open With"] autorelease];
         [alwaysMenu setAutoenablesItems:NO];
@@ -5502,19 +5554,22 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         BOOL canRename = single && !inTrash && !inArchive && lead && ![lead isLink] && !isProtectedItemPath([lead path]) &&
             [[NSFileManager defaultManager] isWritableFileAtPath:[[lead path] stringByDeletingLastPathComponent]];
 
-        if (single) {
-            NSString *openTitle = singleArchive ? @"Browse Archive"
-                : ((inArchive && !singleDir) ? @"Quick Look" : @"Open");
+        BOOL audioBatch = !inTrash && filesAreBatchAudioNodes(sel);
+        if (single || audioBatch) {
+            NSString *openTitle = audioBatch ? [NSString stringWithFormat:@"Open %lu Items", (unsigned long)selCount]
+                : (singleArchive ? @"Browse Archive" : ((inArchive && !singleDir) ? @"Quick Look" : @"Open"));
             [self addContextItemTo:entries title:openTitle shortcut:(inArchive && !singleDir) ? @"Space" : @"Enter"
                             action:@selector(openSelected:) enabled:YES checked:NO destructive:NO];
             if (!singleDir && !inArchive) {
-                NSMenu *openWith = [self openWithSubmenuForNode:lead includeSetDefault:YES];
+                NSMenu *openWith = [self openWithSubmenuForNodes:sel];
                 if (openWith) {
                     NSMenuItem *owItem = [entries addItemWithTitle:@"Open With" action:NULL keyEquivalent:@""];
                     [owItem setSubmenu:openWith];
                     [owItem setEnabled:YES];
                 }
             }
+        }
+        if (single) {
             if (singleDir || singleArchive) {
                 contextTargetPath = [(singleArchive ? LMArchiveVirtualRootPath([lead path]) : [lead path]) copy];
                 [self addContextItemTo:entries title:@"Open in New Tab" shortcut:@"" action:@selector(openContextPathInNewTab:) enabled:YES checked:NO destructive:NO];
@@ -5529,8 +5584,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 (isImageExtension(extension(lead)) || isTextExtension(extension(lead)))) {
                 [self addContextItemTo:entries title:@"Print…" shortcut:@"Ctrl+P" action:@selector(printSelected:) enabled:YES checked:NO destructive:NO];
             }
-            [self addContextSeparatorTo:entries];
         }
+        if (single || audioBatch) [self addContextSeparatorTo:entries];
 
         if ([self inRecents]) {
             [self addContextItemTo:entries title:@"Copy" shortcut:@"Ctrl+C" action:@selector(copy:) enabled:YES checked:NO destructive:NO];
@@ -7567,7 +7622,11 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if (sel_isEqual(action, @selector(sendSelectedToNearbyDevice:))) {
         return hasSel && !inTrash && !inArchive && continuityBaseDir() != nil;
     }
-    if (sel_isEqual(action, @selector(openSelected:))) return singleSel;
+    if (sel_isEqual(action, @selector(openSelected:))) {
+        BOOL audioBatch = !inTrash && filesAreBatchAudioNodes(sel);
+        [item setTitle:audioBatch ? [NSString stringWithFormat:@"Open %lu Items", (unsigned long)[sel count]] : @"Open Selection"];
+        return singleSel || audioBatch;
+    }
     if (sel_isEqual(action, @selector(printSelected:))) return singleSel && filesIsPrintableNode([sel objectAtIndex:0]);
     if (sel_isEqual(action, @selector(toggleQuickLook:))) return YES;
     if (sel_isEqual(action, @selector(createNewFolder:))) return !inTrash && writableDir;
@@ -7853,6 +7912,10 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         if ([lower isEqual:@"n"] && shifted) { [self createNewFolder:self]; return YES; }
         if ([lower isEqual:@"t"]) { [self newTab:self]; return YES; }
         if ([lower isEqual:@"w"]) { [self closeTab:self]; return YES; }
+        if (!shifted && !(mods & NSAlternateKeyMask) && [lower isEqual:@"o"]) {
+            if (![event isARepeat]) [self openSelected:self];
+            return YES;
+        }
         if (!shifted && [lower isEqual:@"p"]) { [self printSelected:self]; return YES; }
         if ([lower isEqual:@"i"]) { [self toggleInspector:self]; return YES; }
         if ([lower isEqual:@"d"]) {
@@ -8042,9 +8105,19 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         return;
     }
     if (c == NSCarriageReturnCharacter || c == NSEnterCharacter) {
+        if ([event isARepeat]) return;
         NSUInteger i = [collection focusIndex];
-        if (selection && [[collection focusedKey] isEqual:[selection path]]) [self openSelected:self];
-        else if (i < [items count]) [self lumenAccessibilityActivateAtIndex:i];
+        if (i < [items count]) {
+            FSNode *focused = [items objectAtIndex:i];
+            if ([[collection selectedKeys] count] > 1 && [self isNodeSelected:focused] && !isTrashDirectory([self currentPath]) &&
+                filesAreBatchAudioNodes([self selectedNodes])) {
+                [self openSelected:self];
+            } else if (focused == selection) {
+                [self openNode:focused sender:self];
+            } else {
+                [self lumenAccessibilityActivateAtIndex:i];
+            }
+        }
         return;
     }
     if ((c == 'f' || c == 'F') && ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask))) {

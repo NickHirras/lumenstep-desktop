@@ -22,10 +22,15 @@ typedef enum {
 } LMRepeatMode;
 
 @class LMForm, LMProgress, LMLoadingIndicator, LMTransferStatus, LMSegments, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
+@class LMFilePlayer, LMSuspendedQueue;
 
 @interface LMMusicController : NSObject <LMAudioEngineDelegate, NSWindowDelegate> {
 @public
-    NSWindow *window, *mini;
+    NSWindow *window, *mini, *fileWindow;
+    LMFilePlayer *filePlayer;
+    LMSuspendedQueue *suspendedQueue;
+    NSMutableArray *addedFiles;
+    BOOL presentingFilePlayer;
     NSView *surface, *inspectorView;
     NSTextField *status;
     NSScrollView *stageScroll, *sideScroll, *tagScroll;
@@ -104,11 +109,14 @@ typedef enum {
 
 }
 
-- (void)startApplication;
+- (void)startApplicationWithFiles:(NSArray *)files;
 - (void)layoutViews;
 - (void)loadStartupLibrary;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 - (BOOL)openURLs:(NSArray *)urls;
+- (void)showLibrary:(id)sender;
+- (void)resumeLibraryQueue:(id)sender;
+- (void)addCurrentFileToLibrary:(id)sender;
 - (void)shutdown;
 
 // Navigation

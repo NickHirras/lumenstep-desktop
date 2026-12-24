@@ -637,10 +637,15 @@ static NSComparisonResult compareTracksDuration(id a, id b, void *ctx) {
     if (existing) return existing;
     if (![LMTrack isSupportedAudioPath:std]) return nil;
     LMTrack *t = [LMTrack trackFromFile:std];
-    if (!t) return nil;
-    [tracks addObject:t];
-    [tracksByPath setObject:t forKey:std];
+    if (t) [self includeTrack:t];
     return t;
+}
+
+- (void)includeTrack:(LMTrack *)track {
+    NSString *path = [track path];
+    if ([tracksByPath objectForKey:path]) return;
+    [tracks addObject:track];
+    [tracksByPath setObject:track forKey:path];
 }
 
 - (LMPlaylist *)importPlaylistFile:(NSString *)path {

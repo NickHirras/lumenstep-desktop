@@ -29,6 +29,8 @@ typedef struct {
     guint32 menuRevision;
     LWPlayerState previousState;
     NSUInteger previousGeneration;
+    double previousMovieDuration;
+    BOOL previousSeekable;
     NSString *previousProgramId;
 } LWMediaSession;
 
@@ -126,13 +128,22 @@ static GVariant *LWSessionProperty(GDBusConnection *bus, const gchar *sender, co
             g_variant_builder_add(&meta, "{sv}", "xesam:title", g_variant_new_string([title UTF8String]));
             const char *artists[] = { [artist UTF8String], NULL };
             g_variant_builder_add(&meta, "{sv}", "xesam:artist", g_variant_new_strv(artists, -1));
+        } else if ([c playingMovieName]) {
+            g_variant_builder_add(&meta, "{sv}", "mpris:trackid",
+                g_variant_new_object_path([LWSessionTrackPath(c) UTF8String]));
+            g_variant_builder_add(&meta, "{sv}", "xesam:title",
+                g_variant_new_string([[c playingMovieName] UTF8String]));
+            if ([engine durationSeconds] > 0.0) {
+                g_variant_builder_add(&meta, "{sv}", "mpris:length",
+                    g_variant_new_int64((gint64)([engine durationSeconds] * G_USEC_PER_SEC)));
+            }
         }
         return g_variant_builder_end(&meta);
     }
     if (!strcmp(name, "CanGoNext")) return g_variant_new_boolean([c canGoNextChannel]);
     if (!strcmp(name, "CanGoPrevious")) return g_variant_new_boolean([c canGoPreviousChannel]);
-    if (!strcmp(name, "CanPause")) return g_variant_new_boolean(ch != nil || rec != nil);
-    if (!strcmp(name, "CanPlay")) return g_variant_new_boolean(ch != nil || rec != nil || [c selectedChannel] != nil);
+    if (!strcmp(name, "CanPause")) return g_variant_new_boolean(ch != nil || rec != nil || [c playingMovieName] != nil);
+    if (!strcmp(name, "CanPlay")) return g_variant_new_boolean([c canTogglePlayback]);
     return g_variant_new_boolean(FALSE);
 }
 
@@ -154,7 +165,7 @@ static void LWSessionMethod(GDBusConnection *bus, const gchar *sender, const gch
             (!key || !strcmp(key, [LWSessionTrackPath(c) UTF8String])) &&
             position >= 0.0 &&
             ([c->engine durationSeconds] <= 0.0 || position < [c->engine durationSeconds]) &&
-            [c->engine seekToSeconds:position]) {
+            [c seekMovieOrStreamToSeconds:position]) {
             g_dbus_connection_emit_signal(bus, NULL, LW_MPRIS_PATH, LW_MPRIS_PLAYER_IFACE,
                 "Seeked", g_variant_new("(x)", (gint64)(position * G_USEC_PER_SEC)), NULL);
         }
@@ -184,7 +195,10 @@ static void LWPublishMediaSession(LWMediaSession *session, LWWatchController *c)
     BOOL stateChanged = (session->previousState != [engine state]);
     BOOL trackChanged = (session->previousGeneration != c->loadGeneration) ||
         (progId != session->previousProgramId && ![progId isEqualToString:session->previousProgramId]);
-    if (!stateChanged && !trackChanged) return;
+    double movieDuration = [c playingMovieName] ? [engine durationSeconds] : 0.0;
+    BOOL seekable = [engine isSeekable];
+    if (!stateChanged && !trackChanged && movieDuration == session->previousMovieDuration &&
+        seekable == session->previousSeekable) return;
 
     GVariantBuilder props;
     g_variant_builder_init(&props, G_VARIANT_TYPE_VARDICT);
@@ -197,6 +211,8 @@ static void LWPublishMediaSession(LWMediaSession *session, LWWatchController *c)
     }
     session->previousState = [engine state];
     session->previousGeneration = c->loadGeneration;
+    session->previousMovieDuration = movieDuration;
+    session->previousSeekable = seekable;
     [session->previousProgramId release];
     session->previousProgramId = [progId copy];
 
@@ -211,7 +227,7 @@ static BOOL LWTrayShouldBeActive(LWWatchController *c) {
     if (!c) return NO;
     BOOL mainVisible = (c->mainWindow != nil && [c->mainWindow isVisible]);
     BOOL pipVisible = (c->pipWindow != nil && [c->pipWindow isVisible]);
-    if (mainVisible || pipVisible) return NO;
+    if (mainVisible || pipVisible || [c isMovieWindowVisible]) return NO;
     return ([c->engine isPlaying] || [c->engine isPaused] ||
             [c isPlaybackConnecting] || [c->recorder isRecording]);
 }
@@ -222,7 +238,7 @@ static NSString *LWTrayStatusHeadline(LWWatchController *c) {
     LWRecording *vodRec = ch ? nil : [c playingRecording];
     NSString *subject = [[ch name] length] ? [ch name]
         : ([[vodRec programTitle] length] ? [vodRec programTitle]
-        : ([[activeRec channelName] length] ? [activeRec channelName] : @"Watch"));
+        : ([[activeRec channelName] length] ? [activeRec channelName] : ([c playingMovieName] ?: @"Watch")));
     if ([c->recorder isRecording]) {
         return [NSString stringWithFormat:@"Recording: %@", subject];
     }
@@ -387,7 +403,7 @@ static GVariant *LWBuildTrayMenuProps(LWWatchController *c, gint itemId) {
         case 3: {
             BOOL playingOrConn = ([c->engine isPlaying] || [c isPlaybackConnecting]);
             g_variant_builder_add(&d, "{sv}", "label", g_variant_new_string(playingOrConn ? "Pause Stream" : "Resume Stream"));
-            g_variant_builder_add(&d, "{sv}", "enabled", g_variant_new_boolean([c playingChannel] != nil || [c playingRecording] != nil));
+            g_variant_builder_add(&d, "{sv}", "enabled", g_variant_new_boolean([c canTogglePlayback]));
             g_variant_builder_add(&d, "{sv}", "visible", g_variant_new_boolean(TRUE));
             break;
         }

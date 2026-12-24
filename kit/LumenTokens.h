@@ -196,6 +196,7 @@ enum {
     LMDragEdgeWidth = 24,
     LMDragEdgeSpeedMax = 720,
     LMMediaSeekStepMs = 5000,
+    LMMediaControlsIdleMs = 2800,
     LMMediaPeakHoldMs = 450,
     LMMediaPeakDecayMs = 650,
     LMMediaLevelTicks = 20,
