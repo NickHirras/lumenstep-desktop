@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Run on a disposable display. No guest or installed session is required.
 #import "VMDisplay.h"
+#import <LumenStep/LumenForm.inc>
 #include <assert.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -14,6 +15,7 @@
 }
 @end
 @implementation VMTestObserver
+- (void)reviewDone:(LMReview *)sheet { assert(![sheet confirmed]); }
 - (void)displayFocusChanged:(VMDisplay *)view { focused = [[view window] firstResponder] == view; }
 - (void)display:(VMDisplay *)view status:(NSString *)message {
     if (!message) frames++;
@@ -77,7 +79,8 @@ int main(void) {
     VMDisplay *screen = [[VMDisplay alloc] initWithFrame:bounds];
     VMTestObserver *observer = [VMTestObserver new];
     [screen setDelegate:observer];
-    [window setContentView:screen];
+    NSView *root = [window contentView];
+    [root addSubview:screen];
     [window makeKeyAndOrderFront:nil];
 
     // Abandon an incomplete handshake. Late resolution must never replace
@@ -149,6 +152,13 @@ int main(void) {
     checkKey(fd, 56, NO);
     checkKey(fd, 29, NO);
 
+    // Keep the owner's review above a live framebuffer update.
+    LMReview *review = [LMReview presentIn:window header:0 title:@"Force off?"
+        explanation:@"Unsaved work will be lost." confirm:@"Force Off"
+        target:observer action:@selector(reviewDone:)];
+    assert(review);
+    [window displayIfNeeded];
+
     // Switch to portrait and verify that only pixels inside it accept input.
     static const uint8_t resize[] = {
         0,0,0,2, 0,0,0,0,0,2,0,4,255,255,255,33,
@@ -159,6 +169,14 @@ int main(void) {
     uint8_t request[10];
     readMessage(fd, request, sizeof request);
     assert(request[0] == 3 && request[1] == 0 && request[7] == 2 && request[9] == 4);
+    [window displayIfNeeded];
+    [root lockFocus];
+    shot = [[NSBitmapImageRep alloc] initWithFocusedViewRect:bounds];
+    [root unlockFocus];
+    [shot getPixel:pixel atX:200 y:30]; // Sheet over an all-black guest
+    assert(pixel[0] || pixel[1] || pixel[2]);
+    [shot release];
+    assert([LMReview cancelActiveIn:window]);
     [screen mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:NSMakePoint(50, 200)
         modifierFlags:0 timestamp:0 windowNumber:[window windowNumber] context:nil eventNumber:2 clickCount:1 pressure:1]];
     assert(!observer->focused);

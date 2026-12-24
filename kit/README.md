@@ -83,6 +83,8 @@ Use `LMLogicalRect(bounds, frame, rtl)` to mirror a leading-edge layout within a
 
 Use `[sheet addDetailsDisclosure:@"Customize hardware"]` before the last group of fields on an `LMFormSheet`. The sheet owns expansion, tab order and reopening the group on a validation error. Keep consequential choices above it. See [Forms and records](../docs/hig/controls.md#forms-and-records).
 
+GNUstep starts a partial redraw at the nearest opaque ancestor. When a sheet can cover a custom view, keep the shared content view opaque and let the covered views inherit the default `isOpaque` of `NO`. This lets a button hover or a new guest frame redraw the sheet and its scrim in the same pass. See [Virtual Machines](../virtual-machines/main.m).
+
 For [guest screens](../docs/hig/workflows.md#embedded-guest-screens), check `LMWindowSupportsFullScreen()`, request a change with `LMWindowSetFullScreen(window, flag)` and read `LMWindowIsFullScreen(window)` on `LumenToplevelStateDidChange`. The compositor confirms the state. A focused view can implement `lumenWantsPhysicalKeys` for guest scan codes. Release all inputs before yielding focus.
 
 [LMHelper](LumenHelper.h) accepts `launch:input:mergeReports:` for helpers that write JSON progress on standard error and a final JSON result on standard output. Use `requestCancellation` to signal the process and wait for its final report before ending the activity.

@@ -32,7 +32,7 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
         cmp /usr/bin/lumen-vm /tests/lumen-vm
         python3 -B /tests/test_engine.py -v
         gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -o test-display /tests/{test-display,VMDisplay}.m $(gnustep-config --gui-libs)
-        dbus-run-session -- xvfb-run -a ./test-display
+        LUMEN_REDUCED_MOTION=YES dbus-run-session -- xvfb-run -a ./test-display
         cp -r /desktop/config /tmp/config
         LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- \
             /opt/lumen/labwc-native -C /tmp/config -S "bash /tests/test-session" 2>/out/desktop.log

@@ -28,11 +28,30 @@ click() {
 python3 -c 'from pathlib import Path
 Path("Trial.iso").write_bytes(bytes(32769) + b"CD001" + bytes(2042))'
 sha256sum Trial.iso >original
-lumen-virtual-machines Trial.iso >/out/app.log 2>&1 &
+# A longer name places the sheet actions directly over Choose Image.
+cp Trial.iso test-desktop-linux-amd64.iso
+wlrctl pointer move -4000 -4000
+wlrctl pointer move 855 658
+lumen-virtual-machines test-desktop-linux-amd64.iso >/out/app.log 2>&1 &
 app=$!
 wait_for title_contains 'Virtual Machines'
 sleep .8
 grim /out/new.png
+# Cross the covered button without leaving the window. Its hover redraw
+# used to paint over both actions, even after the pointer moved away.
+actions() { grim -g '550,563 290x48' -t ppm "$1"; }
+actions /tmp/before.ppm
+wlrctl pointer move -210 -71
+sleep .3
+wlrctl pointer move 210 71
+sleep .3
+actions /tmp/after.ppm
+cmp /tmp/before.ppm /tmp/after.ppm
+# The overlapping point belongs to Cancel. The next open must be accepted.
+click 635 586
+test "$(lumen-vm --json list)" = '[]'
+timeout 5 lumen-virtual-machines "$PWD/Trial.iso"
+sleep .5
 wtype -s 250 -k Return
 wait_for title_contains 'Virtual Machines  —  Trial'
 id=$(lumen-vm list | awk '/running/ {print $1}')

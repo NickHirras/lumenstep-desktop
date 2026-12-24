@@ -235,14 +235,3 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
     }
 }
 @end
-
-@interface VMCanvas : NSView
-@end
-@implementation VMCanvas
-- (BOOL)isFlipped { return YES; }
-- (BOOL)isOpaque { return YES; }
-- (void)drawRect:(NSRect)dirty {
-    [LMRawColor(LMPaletteCurrent().canvas) setFill];
-    NSRectFill(dirty);
-}
-@end

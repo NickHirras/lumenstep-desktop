@@ -36,7 +36,7 @@ static NSArray *ImageTypes(void) {
     NSView *surface, *header, *sidebar;
     LMScrollView *listScroll, *detailsScroll;
     VMList *list;
-    VMCanvas *details;
+    NSView *details;
     VMFacts *facts;
     VMLandscape *art;
     NSTextField *title, *subtitle, *hint, *group, *guestLabel, *connection;
@@ -92,9 +92,17 @@ static NSArray *ImageTypes(void) {
 }
 @end
 
-@interface VMRoot : VMCanvas
+@interface VMRoot : NSView
 @end
 @implementation VMRoot
+// Keep the canvas opaque only here. GNUstep repaints from the closest
+// opaque ancestor, which must include the sheet above the library or guest.
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [LMRawColor(LMPaletteCurrent().canvas) setFill];
+    NSRectFill(dirty);
+}
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
     [(VMController *)[NSApp delegate] layout];
@@ -190,7 +198,7 @@ static NSArray *ImageTypes(void) {
     listScroll = VMScroller(sidebar,list);
     add = VMButton(sidebar,self,@selector(choose:));
     trash = VMButton(sidebar,self,@selector(toggleTrash:));
-    details = [[[VMCanvas alloc] initWithFrame:NSZeroRect] autorelease];
+    details = [[[LMFormPage alloc] initWithFrame:NSZeroRect] autorelease];
     detailsScroll = VMScroller(surface,details);
     art = [[[VMLandscape alloc] initWithFrame:NSZeroRect] autorelease];
     [details addSubview:art];

@@ -252,7 +252,6 @@ static uint8_t guestKey(unsigned code) {
 
 @implementation VMDisplay
 - (void)setDelegate:(id)owner { delegate = owner; }
-- (BOOL)isOpaque { return YES; }
 - (BOOL)isConnected { return bitmap != nil; }
 - (void)setInputEnabled:(BOOL)enabled {
     if (!enabled && !inputDisabled) [self releaseInput];
