@@ -16,9 +16,9 @@ near the top. A terminal running Lumen may itself have focus.
 | **↑** **↓**, wheel or click | Select a result. Home, End and Page Up or Down also work. |
 | **Return** or double-click | Open a view, launch an app or focus a window from an empty prompt. Files, incomplete commands and choices made over an existing draft fill the prompt for editing. |
 | **Tab** | Fill the prompt without running anything. |
-| **→** | See actions for this result. |
+| **→** | See actions for this result. You can also right-click the row. |
 | **Ctrl+E** | Insert the selected command’s example when available. |
-| **Ctrl+O** on a file | Open [Quick Look](console-quicklook.md). Escape returns to the results. |
+| **Ctrl+O** on text, source, PNG or JPEG files | Open [Quick Look](console-quicklook.md). Escape returns to the results. |
 | **Ctrl+B** or **Ctrl+F** | Move the divider in a wide terminal. |
 | **Ctrl+U** | Clear the search. |
 | **Esc** or **←** | Close actions or return to the original draft and caret. |
@@ -34,7 +34,7 @@ press **Ctrl+E** to edit `/health save Morning`.
 
 ## Search scope and privacy
 
-Search text stays in the console. The palette uses [Find](console.md)'s bounded
+Search text stays in the console. The palette uses [Find](console-find.md)’s bounded
 filename scan of the project or current directory, Home, Documents and
 Downloads. It skips hidden entries, symbolic links and protected paths.
 Reopen the palette to pick up new files. Searching reads names and metadata.

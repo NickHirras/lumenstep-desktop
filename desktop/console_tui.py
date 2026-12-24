@@ -20,6 +20,8 @@ import console_context
 from console_composer import matches
 from console_dashboard import Dashboard
 import console_diagnose
+import console_requests
+import console_troubleshoot
 import console_edit
 import console_events
 import console_home
@@ -174,7 +176,7 @@ class Shortcuts:
             yield '/layout', 'Arrange windows on a map'
             yield '/', 'Browse commands'
             yield '@', 'Pick a target'
-            yield 'Ctrl+P', 'Search commands and examples'
+            yield 'Ctrl+P', 'Search commands, apps, windows and files'
             yield 'Ctrl+O', 'Choose a file or project folder'
             yield '↑ ↓', 'Recall older or newer commands to edit'
             yield 'Ctrl+R', 'Search command history'
@@ -976,7 +978,19 @@ class Console:
             if panel.topic != 'power':
                 self.submit()
 
+    def troubleshoot(self, question):
+        if self.record:
+            raise ValueError('Finish recording before opening diagnostics.')
+        self.panel = console_troubleshoot.Troubleshoot(self, question, execute)
+        self.last = self.last_result = None
+        self.set_line('')
+        self.actions = []
+        self.sweep.trigger()
+
     def investigate(self, question):
+        if console_troubleshoot.guided(question):
+            self.troubleshoot(question)
+            return
         report = console_diagnose.diagnose(question, execute)
         self.set_line('')
         self.actions = []
@@ -1051,6 +1065,8 @@ class Console:
         if not raw.startswith('/') and first not in HELP and first not in INTERACTIVE and console_diagnose.matches(raw):
             self.investigate(raw)
             return
+        if console_requests.route(self, raw):
+            return
         # Keep slash commands explicit. In particular, a sentence beginning
         # with "open" must not accidentally launch apps before a review.
         if (raw and not raw.startswith('/') and first not in INTERACTIVE
@@ -1078,6 +1094,10 @@ class Console:
 
     def _submit_command(self, raw, argv):
         verb, *args = argv
+        if argv == ['doctor', 'audio']:
+            self.troubleshoot('audio')
+            self.sessions.remember(argv)
+            return
         if verb in ('tabs', 'split', 'bg'):
             if self.workspace is None:
                 self.workspace = console_tabs.Workspace(self)
@@ -1108,6 +1128,8 @@ class Console:
             else:
                 from console_project import Project
                 self.panel = Project(self, verb, args)
+                if verb == 'project':
+                    console_home.remember_project(self)
             self.last = self.last_result = None
             self.set_line('')
             self.sweep.trigger()
@@ -1464,6 +1486,8 @@ class Console:
             self.sweep.trigger()
         if not result:
             return
+        if result == 'actions':
+            return self.key(curses.KEY_RIGHT)
         run = False
         if result != 'back':
             action, value = result
@@ -1485,7 +1509,7 @@ class Console:
                 return
             if action == 'chat':
                 self.open_chat('new')
-                self.chat.handoff = isinstance(panel, console_transcript.Transcript)
+                self.chat.handoff = isinstance(panel, (console_transcript.Transcript, console_troubleshoot.Troubleshoot))
                 self.set_line(value)
             elif action == 'draft':
                 self.set_line(value)
@@ -1559,10 +1583,6 @@ class Console:
             spec.focus(owner, index)
             if owner is self and result == '\t':
                 self.set_line(self.actions[index][0] + ' ')
-                return
-            if owner is self.picker and result == 'example':
-                self.set_line(owner.example())
-                self.picker = None
                 return
             return self.dispatch(result)
         if key == curses.KEY_LEFT:
@@ -1941,7 +1961,7 @@ class Console:
         if self.quicklook:
             return self.preview_check
         if self.picker:
-            return None
+            return self.picker.next_tick
         if self.panel and not self.chat:
             return self.panel.next_tick
         if self.remotes:
@@ -1996,6 +2016,8 @@ class Console:
             return
         if self.quicklook:
             self.preview_allowed()
+        elif self.picker:
+            self.picker.refresh()
         elif self.panel and not self.chat:
             self.panel.refresh()
         elif self.remotes:

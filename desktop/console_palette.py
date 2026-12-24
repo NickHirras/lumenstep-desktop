@@ -48,6 +48,7 @@ class CommandPalette:
         self.view = view
         self.can_open = not view.line
         self.adjust = 0
+        self.edge = 0
         self.close()
         self.refresh(reset=True)
 
@@ -205,7 +206,7 @@ class CommandPalette:
         if self.can_open and kind != 'files' and not self.arguments:
             return find._actions(target)
         choices = [('Fill prompt', lists.Command(target, draft=True))]
-        if kind == 'files':
+        if find.can_preview(target):
             choices.append(('Quick Look', 'preview'))
         return choices
 
@@ -224,27 +225,14 @@ class CommandPalette:
             if (adjust := resize_split(self.adjust, key)) is not None:
                 self.adjust = adjust
                 return
-            if key == curses.KEY_MOUSE:
-                _, x, y, _, event = curses.getmouse()
-                if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
-                    if y not in b.cells or x >= self.edge:
-                        return
-                    b.move(b.cells[y])
-                    if not event & curses.BUTTON1_DOUBLE_CLICKED:
-                        return
-                    key = '\n'
-                elif event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
-                    key = curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN
-                else:
-                    return
         if (not b.stack and key == '\x05' and b.selected
                 and b.selected[0] == 'command' and b.selected[1] in _EXAMPLES):
             result = 'example'
-        elif not b.stack and key == '\x0f' and b.selected and b.selected[0] == 'files':
+        elif not b.stack and key == '\x0f' and find.can_preview(b.selected):
             result = 'preview'
         else:
-            result = b.key(key)
-        if not result and key != curses.KEY_RIGHT:
+            result = b.key(key, edge=self.edge)
+        if not result and key != curses.KEY_RIGHT and not (key == curses.KEY_MOUSE and b.stack):
             return
         if result == 'back':
             return
@@ -314,8 +302,7 @@ class CommandPalette:
 
         split = w >= 72 and h >= 14 and row is not None
         self.edge = max(24, min(w-32, w//2 + self.adjust)) if split else w-1
-        b.page = h-7
-        first = max(0, min(len(b.visible)-b.page, b.index-b.page//2))
+        first = b.viewport(put, palette, h, self.edge-1, b.index, len(b.visible))
         b.cells.clear()
         for i, item in enumerate(b.visible[first:first+b.page], first):
             y = 4+i-first
@@ -358,7 +345,7 @@ class CommandPalette:
             kind, word = row.id[:2]
             if kind == 'command' and word in _EXAMPLES:
                 detail = 'Ctrl+E Example'
-            elif kind == 'files':
+            elif find.can_preview(row.id):
                 detail = 'Ctrl+O Quick Look'
             if split:
                 detail += '   Ctrl+B/F Resize'

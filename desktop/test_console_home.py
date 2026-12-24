@@ -393,6 +393,8 @@ class HomeTests(unittest.TestCase):
             with patch('curses.getmouse', return_value=(0, 4, y, 0, curses.BUTTON1_CLICKED)):
                 panel.key(self.view, curses.KEY_MOUSE)
             self.assertEqual(panel.selected, panel.cells[y])
+            with patch('curses.getmouse', return_value=(0, 4, y, 0, curses.BUTTON3_CLICKED)):
+                self.assertEqual(panel.key(self.view, curses.KEY_MOUSE), 'actions')
         self.fetch.assert_not_called()
 
 

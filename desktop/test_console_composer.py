@@ -120,6 +120,13 @@ class Composer(unittest.TestCase):
         self.fetch.assert_any_call(['audio', 'volume', '37'], interactive=True)
         self.assertEqual(v.history, ['/audio volume 35', '/audio volume 37'])
 
+    def test_guided_audio_command_can_be_recalled_and_edited(self):
+        self.submit('/doctor audio')
+        self.keys('\x1b', curses.KEY_UP)
+        self.assertEqual(self.view.line, '/doctor audio')
+        self.keys(curses.KEY_BACKSPACE)
+        self.assertEqual(self.view.line, '/doctor audi')
+
     def test_local_recall_preserves_quotes_and_stays_out_of_saved_sessions(self):
         v = self.view
         self.submit('/session Focus')

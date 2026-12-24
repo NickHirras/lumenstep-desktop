@@ -215,6 +215,35 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(self.view.line, '/theme dark ')
         self.fetch.assert_called_once_with(['status'])
 
+    def test_palette_track_right_click_and_file_actions(self):
+        self.desktop()
+        v = self.view
+        p = self.palette()
+        self.draw(12, 24)
+        x, y = max(p.browser.track, key=p.browser.track.get)
+        with patch('curses.getmouse', return_value=(0, x, y, 0, curses.BUTTON1_DOUBLE_CLICKED)):
+            v.key(curses.KEY_MOUSE)
+        self.assertEqual(p.index, len(p.browser.visible)-1)
+        self.assertIs(v.picker, p)
+        self.draw(12, 24)
+        with patch('curses.getmouse', return_value=(0, 4, 4, 0, curses.BUTTON3_CLICKED)):
+            v.key(curses.KEY_MOUSE)
+        self.assertTrue(p.browser.stack)
+        v.key('\x1b')
+        self.assertFalse(p.browser.stack)
+        v.key('\x1b')
+        (self.root/'Floor plan.pdf').touch()
+        v.key('\x0f')
+        v.picker.paste('floor')
+        self.assertNotIn('Quick Look', self.draw())
+        with patch('curses.getmouse', return_value=(0, 4, 5, 0, curses.BUTTON3_CLICKED)):
+            v.key(curses.KEY_MOUSE)
+        self.assertIn('Fill path', self.draw())
+        self.assertNotIn('Quick Look', self.draw())
+        v.key('\x1b')
+        self.assertIsNotNone(v.picker)
+        self.assertFalse(v.line)
+
     def test_duplicate_names_follow_ids_over_reorder_and_reject_replacement(self):
         self.desktop()
         v = self.view

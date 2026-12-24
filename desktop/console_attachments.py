@@ -29,6 +29,12 @@ _UNAVAILABLE = 'Choose a readable regular file without links.'
 _INVALID = 'Choose a UTF-8 text document or a PNG or JPEG image.'
 
 
+def previewable(path):
+    """Check format only. Opening a file still requires the usual safety and size checks."""
+    ext = Path(path).suffix.lower()
+    return ext in _TEXT or ext in _IMAGES
+
+
 def dropped_path(text):
     """Recognize one local file reference without opening it or running a shell."""
     value = text.strip()
@@ -44,7 +50,7 @@ def dropped_path(text):
                 return None
             value = unquote(uri.path, errors='strict')
         if (value.startswith(('/', '~/')) and value.isprintable()
-                and Path(value).suffix.lower() in _TEXT | _IMAGES.keys()):
+                and previewable(value)):
             return value
     except ValueError:
         pass

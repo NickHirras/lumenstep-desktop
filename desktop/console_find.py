@@ -12,6 +12,7 @@ import stat
 import time
 
 import console_cli
+from console_attachments import previewable
 import console_lists as lists
 from console_recall import KINDS, RECORDS, public_path
 from console_rich import clip, width, wrap
@@ -222,12 +223,16 @@ def _items(verb, records):
                 yield lists.Item(('chat', target), _text(row.get('title')) or 'Conversation', target)
 
 
+def can_preview(target):
+    return bool(target and target[0] == 'files' and previewable(target[1]))
+
+
 def _actions(argv):
     if argv[0] in RECORDS:
         return [('Open in ' + _GROUPS[argv[0]][0], 'record')]
     cmd = lists.Command(argv)
     choices = [(_GROUPS[argv[0]][1], cmd)]
-    if argv[0] == 'files':
+    if can_preview(argv):
         choices.append(('Quick Look', 'preview'))
     elif argv[0] == 'run':
         choices.append(('Show steps', lists.Command(('workflow', 'show', argv[-1]))))
@@ -368,7 +373,7 @@ class Find:
         if not b.stack and key == '\x10':
             self.details = not self.details
             return
-        if not b.stack and key == '\x0f' and b.selected and b.selected[0] == 'files':
+        if not b.stack and key == '\x0f' and can_preview(b.selected):
             result = 'preview'
         else:
             result = b.key(key)
@@ -441,7 +446,7 @@ class Find:
             row = b.visible[b.index]
             record = b.selected[0] in RECORDS
             hint = f'↑↓ Move   Enter {verb}   → Actions'
-            if b.selected[0] == 'files':
+            if can_preview(b.selected):
                 hint += '   Ctrl+O Quick Look'
             if not record:
                 hint += '   Tab Edit'
@@ -452,7 +457,7 @@ class Find:
             if width(hint) > w-3:
                 hint = f'Enter {verb}  →  Esc'
                 if w >= 92:
-                    hint += '   Ctrl+O Quick Look   Ctrl+P Details' if b.selected[0] == 'files' else '   Ctrl+P Details'
+                    hint += '   Ctrl+O Quick Look   Ctrl+P Details' if can_preview(b.selected) else '   Ctrl+P Details'
         put(h-2, 1, clip(hint, w-3), 'accent')
         put(h-1, 1, clip(self.note or detail, w-3), 'muted')
         view.screen.move(h-2, 0)

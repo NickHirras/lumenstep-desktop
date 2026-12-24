@@ -123,7 +123,7 @@ class Browser:
         self.query = text[:128]
         self.update(self.spec, reset=True)
 
-    def key(self, key):
+    def key(self, key, *, edge=None):
         if key in BACK:
             self.track.clear()
             if self.stack:
@@ -136,6 +136,9 @@ class Browser:
             return 'back'
         if key == curses.KEY_MOUSE:
             _, x, y, _, event = curses.getmouse()
+            if edge is not None and x >= edge and not self.stack and event & (
+                    curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED | curses.BUTTON3_CLICKED):
+                return
             if event & curses.BUTTON3_CLICKED:
                 if self.stack or y not in self.cells or (x, y) in self.track:
                     return
@@ -200,6 +203,24 @@ class Browser:
             self.index = index
             self.selected = self.visible[index].id
 
+    def viewport(self, put, palette, h, track_x, index, size):
+        self.page = max(2, h-7)
+        # Keep the viewport still until the selection reaches its edge.
+        if self.depth != len(self.stack):
+            self.depth, self.first, self.cursor, self.trail = len(self.stack), 0, None, None
+        edge = min(2, self.page//4)
+        first = max(index+edge+1-self.page, min(self.first, index-edge))
+        first = self.first = max(0, min(first, size-self.page))
+        self.track.clear()
+        if size > self.page:
+            thumb = max(1, round(self.page*self.page/size))
+            start = round(first*(self.page-thumb)/(size-self.page))
+            for n in range(self.page):
+                on = start <= n < start+thumb
+                put(4+n, track_x, '┃' if on else '│', palette.ink(n/self.page) if on else 'rule')
+                self.track[track_x, 4+n] = round(n*(size-1)/(self.page-1))
+        return first
+
     def draw(self, view, put, h, w, age):
         palette = view.palette
         title = self.spec.title
@@ -218,21 +239,7 @@ class Browser:
         put(0, w-2-len(count), count, 'muted')
         palette.rail(put, 1, w, age)
         put(2, 2, clip(header, w-4), 'accent' if self.stack or self.query else 'muted')
-        self.page = max(2, h-7)
-        # Keep the viewport still until the selection reaches its edge.
-        if self.depth != len(self.stack):
-            self.depth, self.first, self.cursor, self.trail = len(self.stack), 0, None, None
-        edge = min(2, self.page//4)
-        first = max(index+edge+1-self.page, min(self.first, index-edge))
-        first = self.first = max(0, min(first, len(rows)-self.page))
-        self.track.clear()
-        if len(rows) > self.page:
-            thumb = max(1, round(self.page*self.page/len(rows)))
-            start = round(first*(self.page-thumb)/(len(rows)-self.page))
-            for n in range(self.page):
-                on = start <= n < start+thumb
-                put(4+n, w-2, '┃' if on else '│', palette.ink(n/self.page) if on else 'rule')
-                self.track[w-2, 4+n] = round(n*(len(rows)-1)/(self.page-1))
+        first = self.viewport(put, palette, h, w-2, index, len(rows))
         # The actual selection and click targets move immediately. Only the
         # leading accent follows the HIG spring between adjacent rows.
         position = 4 + index-first

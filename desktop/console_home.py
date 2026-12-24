@@ -443,8 +443,10 @@ class Home:
             return
         if key == curses.KEY_MOUSE:
             _, _, y, _, button = curses.getmouse()
-            if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells:
+            if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED | curses.BUTTON3_CLICKED) and y in self.cells:
                 self.selected = self.cells[y]
+                if button & curses.BUTTON3_CLICKED:
+                    return 'actions'
                 if button & curses.BUTTON1_DOUBLE_CLICKED:
                     return self.key(view, '\n')
                 return

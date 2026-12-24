@@ -198,14 +198,14 @@ class FindTests(unittest.TestCase):
     def test_recursive_type_fuzzy_space_details_recent_and_quick_look(self):
         folder = self.file.parent/'Study'/'2026'
         folder.mkdir(parents=True)
-        first, second = folder/'Annual report.pdf', folder/'Annual revision.PDF'
-        for path in (first, second, folder/'Annual report.txt', folder/'Annual password.pdf'):
+        first, second = folder/'Annual report.md', folder/'Annual revision.MD'
+        for path in (first, second, folder/'Annual report.txt', folder/'Annual password.md'):
             path.touch()
         (folder/'Loop').symlink_to(self.root)
-        panel = Find(self.view, ['type:PDF', 'anl'])
+        panel = Find(self.view, ['type:MD', 'anl'])
         for key in ' re':
             panel.key(self.view, key)
-        self.assertEqual(panel.browser.query, 'type:PDF anl re')
+        self.assertEqual(panel.browser.query, 'type:MD anl re')
         self.assertEqual([r.label for r in panel.browser.visible], [first.name, second.name])
         self.assertIn('DETAILS', self.draw(panel, 18, 110))
         panel.key(self.view, '\x10')
@@ -216,7 +216,7 @@ class FindTests(unittest.TestCase):
         panel.key(self.view, curses.KEY_DOWN)
         self.assertEqual(panel.key(self.view, '\n'), ('preview', str(second)))
         panel.close()
-        panel = Find(self.view, ['type:pdf', 'annual'])
+        panel = Find(self.view, ['type:md', 'annual'])
         self.assertEqual(panel.browser.selected, ('files', str(second)))
         self.assertEqual(panel.key(self.view, '\x0f'), ('preview', str(second)))
         second.unlink()
@@ -265,6 +265,9 @@ class FindTests(unittest.TestCase):
             self.assertIn('PDFs modified 2026-12-31', self.draw(panel))
             self.assertIn('Modified 2026-12-31', self.draw(panel, 12, 24))
             self.assertEqual([r.label for r in panel.rows], ['First.pdf', 'Last.PDF'])
+        self.assertNotIn('Quick Look', self.draw(panel, 18, 120))
+        self.assertNotIn('preview', dict(panel.browser.actions()).values())
+        self.assertIsNone(panel.key(view, '\x0f'))
         panel.paste('Last')
         panel.refresh()
         self.assertEqual([r.label for r in panel.browser.visible], ['Last.PDF'])

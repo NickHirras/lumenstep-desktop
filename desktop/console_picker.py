@@ -7,7 +7,7 @@ from pathlib import Path
 import shlex
 
 from console_art import glow
-from console_attachments import dropped_path
+from console_attachments import dropped_path, previewable
 from console_composer import matches
 from console_lists import Collection, Item
 from console_quicklook import breadcrumbs, safe_path
@@ -95,7 +95,10 @@ class FilePicker:
         def actions(i):
             if self.items[i][1] == 'Folder':
                 return [('Open folder', '\n')]
-            return [('Fill path', '\n'), ('Quick Look', ' ')]
+            choices = [('Fill path', '\n')]
+            if previewable(self.items[i][0]):
+                choices.append(('Quick Look', ' '))
+            return choices
 
         return Collection('Files', rows, self.index, actions)
 
@@ -104,9 +107,11 @@ class FilePicker:
             return 'back'
         if key == curses.KEY_MOUSE:
             _, x, y, _, button = curses.getmouse()
-            if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
+            if button & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED | curses.BUTTON3_CLICKED):
                 if x < self.edge and y in self.cells:
                     self.index = self.cells[y]
+                    if button & curses.BUTTON3_CLICKED:
+                        return 'actions'
                     if button & curses.BUTTON1_DOUBLE_CLICKED:
                         return self.choose()
                 return
@@ -123,7 +128,8 @@ class FilePicker:
         elif key == curses.KEY_LEFT:
             self.load(self.folder.parent, self.folder.name, self.parents.pop() if self.parents else '')
         elif key == ' ' and self.items and self.items[self.index][1] == 'File':
-            return 'quicklook', str(self.folder / self.items[self.index][0])
+            if previewable(self.items[self.index][0]):
+                return 'quicklook', str(self.folder / self.items[self.index][0])
         elif not self.attachment and key == '\x0f':
             return self.choose(here=True)
         elif self.items and key in ('\r', '\n', '\t', curses.KEY_ENTER, curses.KEY_RIGHT):
@@ -165,6 +171,7 @@ class FilePicker:
                 put(y, 1, '▌', palette.ink(.3, glow(age, .2)))
                 row += ' ' * (self.edge-4-width(row))
             put(y, 2, row, palette.selection(glow(age, .35)) if active else 'text')
+        preview = self.items and self.items[self.index][1] == 'File' and previewable(self.items[self.index][0])
         if not self.items:
             put(start, 2, 'No matches' if self.query else 'Empty folder', 'muted')
         elif split:
@@ -172,7 +179,7 @@ class FilePicker:
                 put(y, self.edge, '│', 'rule')
             word, desc = self.items[self.index]
             hint = ('Return opens this folder.' if desc == 'Folder' else
-                    'Space opens Quick Look. Return fills the path.')
+                    'Space opens Quick Look. Return fills the path.' if preview else 'Return fills the path.')
             lines = [(desc, 'accent'), (word, 'title'), ('', 'text'), (hint, 'muted')]
             y = start
             for text, style in lines:
@@ -181,8 +188,9 @@ class FilePicker:
                         put(y, self.edge+3, line, style)
                         y += 1
         detail = 'Ctrl+B/F Resize' if split else ''
-        preview = 'Space Quick Look   ' if self.items and self.items[self.index][1] == 'File' else ''
-        detail = preview + '← Up   ' + ('' if self.attachment else 'Ctrl+O Use folder   ') + detail
+        detail = '← Up   ' + ('' if self.attachment else 'Ctrl+O Use folder   ') + detail
+        if preview:
+            detail = 'Space Quick Look   ' + detail
         put(h-2, 2, self.note or detail, 'warning' if self.note else 'muted')
         put(h-1, 2, '↑↓  Enter  Esc' if w < 40 else '↑↓ Move   Enter Choose   → Actions   Esc Back', 'accent')
         view.screen.move(2, 4+width(prompt))

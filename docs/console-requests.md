@@ -14,7 +14,7 @@ Both halves share one review. Check the names, IDs, display and sides. **Return*
 
 Try `Find the PDF I downloaded yesterday` or `Show me PDFs in Downloads today`. The list shows .pdf files under `~/Downloads` **modified on the displayed local calendar date**. File timestamps can differ from the time of download. Lumen does not read browser history, inspect file contents or pick a file for you.
 
-Type to filter the names. **Ctrl+U** clears the filter within that date and folder. Select a file and press **Ctrl+O** for Quick Look or **Return** to reveal it in Files. The usual [Find scan limits and privacy checks](console-find.md#what-gets-searched) apply. If the list is empty, press **Esc** and try `/find type:pdf` for a wider search.
+Type to filter the names. **Ctrl+U** clears the filter within that date and folder. Select a PDF and press **Return** to reveal it in Files. The usual [Find scan limits and privacy checks](console-find.md#what-gets-searched) apply. If the list is empty, press **Esc** and try `/find type:pdf` for a wider search.
 
 ## Silence notifications
 

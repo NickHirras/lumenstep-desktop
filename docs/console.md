@@ -25,11 +25,11 @@ The [`lumenstep-shell` package](../login/README.md#install-local-builds-on-debia
 
 ## Pick up where you left off
 
-The landscape on the welcome screen sits above a summary of your desktop. Enter [**/home**](console-home.md) to browse recent chats, requests from agents, scheduled workflows, pins and SSH favorites. Press **c** to choose and reorder sections. The live view refreshes every two seconds. The welcome screen takes a snapshot and stays idle.
+The landscape on the welcome screen sits above a summary of your desktop. Enter [**/home**](console-home.md) to browse recent projects, saved tab layouts, appointments, chats, requests from agents, scheduled workflows, pins and SSH favorites. Press **c** to choose and reorder sections. The live view refreshes every two seconds. The welcome screen takes a snapshot and stays idle.
 
-Press **Ctrl+P** at the main prompt to find a command. Type `hlth` for `/health` or search for a word in the description. On a wide screen, the right pane shows syntax and examples. Use the arrows or click to select a row. From an empty prompt, **Return** or a double-click opens views such as `/health`. **Tab** fills the prompt for editing. Commands that need arguments also fill the prompt. Press **→** for actions, including **Use example** when available. **Esc** returns to your original draft.
+Press **Ctrl+P** to [search commands, apps, windows and files](console-palette.md). Try `editor` to find Editor alongside matching windows and files. Type `hlth` to find `/health`, then press **Ctrl+E** to edit an example. **Tab** fills the prompt. **→** opens actions. Press **Esc** to return to your draft.
 
-Press **Ctrl+O** at the prompt to browse local files. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. Press **Space** on a file for [Quick Look](console-quicklook.md). Read Markdown or code, zoom in on a PNG or JPEG, copy its path, open it in Editor or Files, or attach it to an unsent Assistant draft. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
+Press **Ctrl+O** at the prompt to browse local files. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. Press **Space** on a supported document or image for [Quick Look](console-quicklook.md). Read Markdown or code, zoom in on a PNG or JPEG, copy its path, open it in Editor or Files, or attach it to an unsent Assistant draft. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
 
 In a chat, start an attachment with **Ctrl+V**, then use **Ctrl+O** in the path field. Selecting a file only fills the path. Reading it and sending it are separate steps. Outside that field **Ctrl+O** opens Assistant. **Ctrl+P** in chat still opens a pending question or permission request.
 
@@ -122,7 +122,7 @@ Press **F1** at the command prompt or while drafting a chat message to see the s
 | --- | --- |
 | **/** or **@** | Browse commands or choose a live target. Type to filter, move with **↑** and **↓**, then press **Tab** to fill the prompt. |
 | **→** or **Return** | **→** accepts a dimmed suggestion at the end of the line. **Return** submits the text in the prompt. |
-| **Ctrl+P** | Search command names and descriptions at the main prompt. |
+| **Ctrl+P** | Search commands, apps, windows and files at the main prompt. |
 | **Ctrl+O** | Choose a local file or project folder at the main prompt. |
 | **↑** and **↓** | Step through previous commands. Edit the line or press **Enter** to run it again. **↓** past the newest command or **Esc** restores your draft and cursor. |
 | **Ctrl+R** | Search command history. **Return** or **Tab** recalls the selection. **Esc** restores your draft. |
@@ -200,6 +200,8 @@ The views hide details while screen sharing is active. For a local [Demo Mode re
 
 ## Troubleshoot a problem
 
+Enter `/doctor audio` for a [guided sound check](console-troubleshoot.md). Press **i** to inspect the readings or **a** to prepare a question for Assistant. If a fix is available, review it before applying it. For memory and battery checks, try “What’s using all my memory?” or “Why is my battery draining so quickly?”
+
 Try “Why is my laptop running hot today?” or open [**/health**](console-health.md). Save a reading with `/health save Idle`, then run `/health compare Idle` while the laptop is busy. You can review a power mode change if one is available, export a report or put the readings into an unsent chat draft.
 
 Try **Why aren't my headphones working?** at the main prompt. Or type `/diagnose Why is Wi-Fi offline?`. Lumen checks the relevant local services and explains the evidence. For example, it can distinguish a muted output from a disconnected pair of headphones. Device names help it match headphones. If several match, choose the intended device yourself. Other topics include printing, storage, power and the desktop session.
@@ -240,6 +242,8 @@ Use a new name of up to 32 lowercase letters, digits or dashes, starting with a 
 Use `/commands list` to find names and `/commands remove recap` to review deletion. Escape cancels the review. From a shell, `lumen commands list` and `lumen commands show recap` only inspect saved commands.
 
 ## Plan a desktop task
+
+Try [an everyday request](console-requests.md) like “Put Terminal on the right and Editor on the left” or “Silence notifications until 4pm”. Review the window names or the full date and time before approving. “Find the PDF I downloaded yesterday” searches Downloads by modification date and leaves you in charge of opening a match.
 
 Type a request at the Lumen prompt, or start with `/plan` to make the intent explicit. Try this on any desktop.
 

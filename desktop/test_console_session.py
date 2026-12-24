@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Disposable desktop test, called from console-test inside Podman."""
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -266,7 +267,28 @@ def main():
     expect('Completed')
     shot('background')
     type_in('', 'F12')
+    ctrl('p')
+    type_in('editor')
+    expect('Editor Notes.md')
+    shot('palette-desktop')
+    type_in('', 'Escape')
     notes.unlink()
+    # Use local calendar days, including across a daylight saving change.
+    downloads = Path.home()/'Downloads'
+    downloads.mkdir(exist_ok=True)
+    older = downloads/'Survey.pdf'
+    newer = downloads/'Today.pdf'
+    older.touch()
+    newer.touch()
+    yesterday = (datetime.now() - timedelta(days=1)).replace(hour=12).timestamp()
+    os.utime(older, (yesterday, yesterday))
+    type_in('Find the PDF I downloaded yesterday', 'Return')
+    expect(older.name)
+    assert newer.name not in pane(), pane()
+    shot('downloads')
+    type_in('', 'Escape')
+    older.unlink()
+    newer.unlink()
     type_in('/clear', 'Return')
     ctrl('p')
     expect('Command palette')
@@ -421,6 +443,13 @@ def main():
 
     call('bluetooth', 'disconnect', 'Studio Headphones')
     wait_for(lambda: not headphones())
+    type_in('/doctor audio', 'Return')
+    expect('Connect Studio Headphones')
+    type_in('i')
+    expect('Evidence')
+    shot('doctor-inspect')
+    type_in('', 'Escape', 'Escape')
+    assert not headphones()
     question = "Why aren't my headphones working?"
     diagnosis = call('diagnose', question)
     assert diagnosis['steps'] and diagnosis['steps'][0][:2] == ['bluetooth', 'connect'], diagnosis
