@@ -79,6 +79,20 @@ class Diagnose(unittest.TestCase):
         self.assertFalse(diagnostics.diagnose('unrecognized', fetch)['steps'])
         fetch.assert_not_called()
 
+    def test_slow_device_questions_select_health_without_guessing_at_a_fix(self):
+        for question in ('My laptop is running like crap today. Can you figure out why?',
+                         'My computer feels sluggish', 'Why is this PC so slow?',
+                         'My desktop’s running really slowly', "What’s hogging my CPU?"):
+            self.assertTrue(diagnostics.matches(question), question)
+            self.assertFalse(guided.guided(question))
+            with patch('console_dashboard.Samples.system', side_effect=AssertionError):
+                report = diagnostics.diagnose(question, lambda argv: self.status if argv == ['status'] else {})
+            self.assertIn('CPU usage', ' '.join(report['lines']))
+            self.assertFalse(report['steps'])
+        for text in ('Bring up "My laptop is slow.md"', 'Open CPU Monitor', 'The movie is slow',
+                     '/ask My laptop is running like crap today.', 'Reduce the volume to 50%'):
+            self.assertFalse(diagnostics.matches(text), text)
+
     def test_bluetooth_verifies_exact_device_only_after_settling(self):
         report = self.ask(action=['bluetooth', 'connect'])
         self.assertIn('disconnected', ' '.join(report['lines']))
@@ -184,6 +198,10 @@ class Diagnose(unittest.TestCase):
 
     def test_battery_drain_proposes_balanced_and_verifies(self):
         self.power()
+        for question in ("What's draining my battery?", "My battery's draining really fast",
+                         'Which apps drain the most battery?'):
+            self.assertTrue(diagnostics.matches(question), question)
+            self.assertTrue(guided.guided(question))
         for question in ('Why is my battery draining fast?', 'My laptop won’t sleep', "Why didn't my laptop sleep?",
                          "Why isn't my battery charging?", 'Why is my computer still awake?'):
             self.assertTrue(diagnostics.matches(question), question)
@@ -363,7 +381,10 @@ class Diagnose(unittest.TestCase):
         self.assertFalse(panel.report['steps'])
 
     def test_memory_question_sample_does_not_touch_procfs(self):
-        for q in ('What’s using all my memory?', "What's using my RAM?", 'Which apps are using memory?'):
+        for q in ('What’s using all my memory?', "What's using my RAM?", 'Which apps are using memory?',
+                  "What's hogging my RAM?", 'Show me what’s eating up my memory', 'Where did all my RAM go?',
+                  'Could you tell me which processes are hogging the most memory?',
+                  'Which app uses the most memory?'):
             self.assertTrue(diagnostics.matches(q))
             self.assertTrue(guided.guided(q))
         self.assertFalse(diagnostics.matches('Open memory notes'))

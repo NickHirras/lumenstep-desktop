@@ -16,7 +16,7 @@ from terminal_mcp import redact_terminal_scrollback
 
 
 _EXAMPLES = {
-    'theme': '/theme dark', 'doctor': '/doctor audio', 'explain': '/explain storage',
+    'examples': '/examples audio', 'theme': '/theme dark', 'doctor': '/doctor audio', 'explain': '/explain storage',
     'settings': '/settings set appearance.mode dark', 'audio': '/audio volume 40',
     'workspace': '/workspace create Studio', 'watch': '/watch jobs', 'help': '/help windows',
     'windows': '/windows list', 'open': '/open Editor', 'files': '/files ~/Documents',

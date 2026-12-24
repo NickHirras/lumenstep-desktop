@@ -181,6 +181,16 @@ def main():
     def prompt():
         return pane().splitlines()[-3].strip().removeprefix('❯').strip()
 
+    type_in('/examples', 'Return')
+    expect('Examples')
+    shot('examples')
+    type_in('memory', 'Return')
+    assert prompt() == "What's using all my memory?", pane()
+    ctrl('u')
+    type_in("What's hogging my RAM?", 'Return')
+    expect('Memory use')
+    shot('memory-request')
+    type_in('', 'Escape')
     type_in('/help', 'Return')
     type_in('/help windows', 'Return')
     expect('lumen windows')
@@ -665,10 +675,13 @@ def main():
     assert 'report' in call('recover', 'report')
     fixture = runtime / 'lumen-assistant-test.json'
     fixture.write_text(json.dumps({'reply': '```lumen\n/quiet off\n/theme light\n```', 'delay_ms': 10}))
-    type_in('/chat new', 'Return')
+    type_in('I want my alerts back and a lighter desktop', 'Return')
+    expect('No local match')
+    shot('request-options')
+    type_in('a')
+    expect('Send plan request')
+    shot('assistant-plan-review')
     agent = call('assistant', 'list')['threads'][0]['id']
-    type_in('Bring notifications back and switch to light mode')
-    ctrl('y')
     assert not call('assistant', 'read', agent)['messages']
     type_in('y')
     wait_for(lambda: len(call('assistant', 'read', agent)['messages']) == 2)

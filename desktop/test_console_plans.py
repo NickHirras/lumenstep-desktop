@@ -25,7 +25,7 @@ class Planning(unittest.TestCase):
         self.home = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, HOME=self.home, XDG_RUNTIME_DIR=self.home,
                                      WAYLAND_DISPLAY='fixture', XDG_CONFIG_HOME=self.home, NO_COLOR='1'))
-        self.enterContext(patch('console_tui.execute', return_value=dict(lines=['Desk'], personal=True, dnd=False)))
+        self.enterContext(patch('console_tui.execute', return_value=dict(lines=['Desk'], personal=True, dnd=False, sharing=False)))
         self.enterContext(patch('console_tui.rpc', side_effect=self.rpc))
         self.screen = Mock()
         self.screen.getmaxyx.return_value = (22, 76)
@@ -114,13 +114,12 @@ class Planning(unittest.TestCase):
                 view.set_line(request)
                 self.assertTrue(console_requests.route(view, request))
                 view.draw()
-                self.assertIsNotNone(view.pending)
+                self.assertIsNotNone(view.panel)
                 self.assertNotIn('Blue', str(view.rows))
                 self.assertFalse(view.history)
-                view.key('\n')
                 self.assertFalse(view.line)
                 view.key(key)
-                self.assertIsNone(view.pending)
+                self.assertIsNone(view.panel)
                 self.assertEqual(view.line, '/ask ' + request if key == 'y' else '')
             self.assertTrue(all(c.args[0] == ['status'] for c in execute.call_args_list))
         self.assertEqual(tui.parse(view.line), ['ask', request])
@@ -129,7 +128,7 @@ class Planning(unittest.TestCase):
     def test_unsupported_request_private_and_redacted(self):
         view = self.view
         self.assertTrue(console_requests.route(view, 'What is token=secret42?'))
-        self.assertIsNone(view.pending)
+        self.assertIsNone(view.panel)
         self.assertNotIn('secret42', str(view.rows))
         self.assertTrue(console_requests.route(view, 'Describe this document'))
         with patch.object(view, 'private_desktop', return_value=False), self.assertRaisesRegex(ValueError, 'sharing'):
@@ -268,6 +267,85 @@ class Planning(unittest.TestCase):
                     dict(messages=[dict(role='assistant', text=block, chars=500)])):
             with self.assertRaises(ValueError):
                 convert(block, **bad)
+        self.assertFalse(self.changes)
+
+    def test_same_proposal_from_local_model_and_assistant_needs_review(self):
+        request = 'Keep awake for 30 minutes and set brightness to 75%.\nHush notifications until 4pm.'
+        state = dict(mode='safe', name='Test', running=False, messages=[], id='test', problem='', revision='r')
+        with patch('console_chat.rpc', return_value=state) as rpc:
+            self.view.open_chat('new')
+            self.view.set_line(request)
+            self.view.key('\x19')
+            chat = self.view.chat
+            prompt = chat.review[1][-1]
+            self.assertTrue(prompt.endswith(request))
+            self.assertTrue(prompt.startswith(plans.instructions()))
+            self.assertNotIn('```', plans.instructions())
+            self.assertNotIn(request, plans.instructions())
+            self.assertIn('/quiet until HH:MM', prompt)
+            self.assertIn('/windows tile', prompt)
+            self.assertIn('Never use tools', prompt)
+            rendered = '\n'.join(line for _, line in chat._review_rows())
+            self.assertIn(prompt, rendered)
+            self.assertIsNone(self.view.planner)
+            self.view.key('\x1b')
+            self.assertEqual(self.view.line, request)
+            self.assertIsNone(chat.review)
+            self.assertTrue(all(c.args[0][1] in ('new', 'test') for c in rpc.call_args_list))
+        reply = '```lumen\n/power awake 30m\n/power brightness 75\n/quiet until 16:00\n```'
+        state = dict(mode='safe', name='Test', running=False, messages=[
+            dict(role='assistant', text=reply, chars=len(reply))])
+        self.view.chat.state = state
+        expected = [['power', 'awake', '30m'], ['power', 'brightness', '75'], ['quiet', 'until', '16:00']]
+        self.assertEqual(plans.decode_proposal(reply), expected)
+        self.assertEqual(plans.suggestion(state), expected)
+        self.view.set_line('')
+        self.view.key('\x19')
+        planner = self.view.planner
+        self.assertTrue(planner.plan.ready)
+        self.assertEqual(planner.phase, 'draft')
+        self.assertTrue(planner.plan.steps[-1].argv[-1].endswith('T16:00'))
+        self.view.key('y')
+        self.assertEqual(planner.phase, 'draft')
+        self.view.key('\n')
+        self.assertEqual(planner.phase, 'review')
+        self.assertFalse(self.changes)
+
+    def test_decode_only_one_bounded_block_of_slash_commands(self):
+        def block(rows):
+            return '```lumen\n' + '\n'.join(rows) + '\n```'
+        pair = block(['/windows tile "System Settings" right Editor left'])
+        self.assertEqual(plans.decode_proposal(pair.replace('\n', '\r\n')),
+                         [['windows', 'tile', 'System Settings', 'right', 'Editor', 'left']])
+        self.assertEqual(len(plans.decode_proposal(block(['/theme dark'] * plans.MAX_STEPS))), plans.MAX_STEPS)
+        for line in ('', 'rm notes', '/bin/sh -c cmd', '/theme light; /quiet on', '/open $(date)',
+                     '/quiet 1h && /open Editor', '/theme dark | ls', '/open "Editor', '/open \x00',
+                     '/open \u202eEditor', '/theme light\r/open Editor', '/ "theme" light', '/?', '//open Editor'):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                plans.decode_proposal(block(['/theme dark', line]))
+        for bad in (None, 42, b'bytes', '', pair + pair, pair + '\x1c', block(['/notes ' + 'a'*4096]),
+                    block(['/theme dark'] * (plans.MAX_STEPS + 1))):
+            with self.assertRaises(ValueError):
+                plans.decode_proposal(bad)
+        self.assertFalse(self.changes)
+
+    def test_model_cannot_bypass_local_limits_or_drop_unsupported_steps(self):
+        for action in ('/power keep-unlocked 1h', '/power awake 4h', '/power brightness 0', '/quiet 25h',
+                       '/quiet until 24:05', '/dev upgrade-local', '/windows close Editor'):
+            steps = plans.decode_proposal('```lumen\n/theme light\n' + action + '\n```')
+            plan = plans.prepare(steps, self.rpc)
+            self.assertEqual(len(plan.steps), 2)
+            self.assertTrue(plan.steps[-1].error)
+            with self.assertRaises(ValueError):
+                plans.apply_step(plan, 0, self.rpc)
+        self.assertFalse(self.changes)
+
+    def test_latest_reply_must_be_an_original_complete_assistant_message(self):
+        text = '```lumen\n/theme dark\n```'
+        original = dict(role='assistant', text=text, chars=len(text))
+        for invalid in (dict(copied=True), dict(failed=True), dict(role='user'), dict(text=None), dict(chars=0)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                plans.suggestion(dict(mode='safe', running=False, messages=[original, original | invalid]))
         self.assertFalse(self.changes)
 
     def test_compact_keyboard_mouse_and_approval_boundary(self):

@@ -35,6 +35,8 @@ class Chat:
     def __init__(self, target, preferred=()):
         self._bodies = {}
         self.image_mode = False
+        self.planning = False
+        self.plan_review = False
         self.attachment = None
         self.path_draft = None
         self.menu = ChatMenu()
@@ -62,7 +64,7 @@ class Chat:
     def open(self):
         execute(['assistant', 'open', self.id])
 
-    def preview(self, text, stop=False):
+    def preview(self, text, stop=False, *, plan=False):
         previous = self.state
         self.refresh()
         s = self.state
@@ -77,7 +79,10 @@ class Chat:
         elif s['revision'] != previous['revision']:
             raise ValueError('Conversation updated. Check the new context before reviewing your message.')
         elif text.strip():
-            label = 'Send message'
+            if plan and (s['mode'] != 'safe' or self.attachment):
+                raise ValueError('Use a Safe Mode conversation without attachments for a desktop plan.')
+            self.plan_review = plan
+            label = 'Send plan request to ' + s['name'] if plan else 'Send message'
             if self.attachment and self.attachment['kind'] == 'image':
                 if not s.get('vision'):
                     raise ValueError('Choose an image-capable agent or remove the attachment.')
@@ -218,7 +223,10 @@ class Chat:
             for line in request[-1].split('\n'):
                 yield 'text', line
             yield 'muted', ''
-            yield 'muted', 'The provider receives your message in the context of this thread.'
+            if self.plan_review:
+                yield 'muted', 'After the reply, press Ctrl+Y with an empty prompt to inspect the plan.'
+            else:
+                yield 'muted', 'The provider receives your message in the context of this thread.'
         elif action == 'stop':
             yield 'warning', 'Stop the current turn? Completed actions stay in effect.'
         elif action == 'picker':
@@ -356,6 +364,10 @@ class Chat:
         tools += ' Ctrl+K  Results  ' if console_tools.actions(self.state) else ' Ctrl+K  Actions  '
         if self.state['running']:
             return tools + ' Ctrl+X  Stop   Ctrl+O  Assistant   Esc  Leave running'
+        last = self.state['messages'][-1] if self.state['messages'] else {}
+        if (self.planning and last.get('role') == 'assistant'
+                and last.get('text', '').lstrip().startswith('```lumen')):
+            return ' Ctrl+Y  Inspect plan   Return  Review message  ' + tools + ' Esc  Back'
         if console_results.available(self.state):
             tools += ' Ctrl+W  Browse  '
         return ' Return  Review  ' + tools + ' Ctrl+V  File   Ctrl+Y  Plan   Ctrl+G  Agent   Ctrl+O  Assistant   Ctrl+R  Refresh   Esc  Back'

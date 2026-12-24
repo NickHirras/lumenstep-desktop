@@ -28,32 +28,63 @@ def edit(text):
     return [words]
 
 
+def instructions():
+    """Both model paths propose the same restricted Lumen command language."""
+    return ('Translate a desktop request into Lumen commands, one per line. '
+            'Never use tools, execute commands or write shell code. '
+            'Use only the requested actions and named targets. Never guess, add or omit steps.\n'
+            'Choose from these forms. Quote names containing spaces. Use one change per setting.\n'
+            '/open APP or /notes DOCUMENT (.md or .txt)\n'
+            '/run WORKFLOW or /scene apply SCENE or /workspace switch DESK\n'
+            '/windows tile APP SIDE [APP OPPOSITE_SIDE] for open windows on this desk. '
+            'Use left/right or top/bottom. Do not combine with a scene or desk change.\n'
+            '/theme dark|light|auto or /widgets enable|disable|peek\n'
+            '/quiet on|off or /quiet DURATION (minutes or hours up to 24h, e.g. 45m) '
+            'or /quiet until HH:MM (24-hour local time)\n'
+            '/audio volume 0-100 or /audio mute|unmute or /audio use OUTPUT\n'
+            '/bluetooth connect|disconnect DEVICE\n'
+            '/power brightness 1-100 or /power awake on|off|30m|1h|2h|agents\n'
+            '/power profile power-saver|balanced|performance or /power saver on|off')
+
+
 def prompt(request):
-    return ('Propose a Lumen desktop plan. Do not use tools or perform any actions. '
-            'Respond only with a single ```lumen code block, one command per line. '
-            'Commands: /scene apply NAME, /run NAME, /theme dark|light|auto, /quiet on|off|30m|2h, '
-            '/workspace switch NAME, /open APP, /notes NAME, /audio volume PERCENT, /audio mute, '
-            '/audio unmute, /audio use NAME, /bluetooth connect NAME, /bluetooth disconnect NAME, '
-            '/power awake on|off|30m|1h|2h|agents, /power profile power-saver|balanced|performance, '
-            '/power brightness PERCENT, /power saver on|off. '
-            'Quote names with spaces. If any part is unsupported or ambiguous, ask for clarification instead. '
+    return (instructions() + f'\nPropose at most {MAX_STEPS} steps. If any part is conditional, ambiguous, '
+            'unsupported or too long, ask for clarification without proposing any steps. '
+            'Otherwise reply with just one block like this, one slash command per line.\n'
+            '```lumen\n/theme dark\n/quiet 30m\n```\n'
             'Request: ' + request)
+
+
+def decode_proposal(text):
+    """Decode a whole reply or reject it. Only prepare() can resolve the steps."""
+    invalid = 'Ask for just one lumen code block with one /command per line.'
+    if not isinstance(text, str) or len(text) > 4096:
+        raise ValueError(invalid)
+    lines = text.replace('\r\n', '\n').strip(' \n').split('\n')
+    if not 3 <= len(lines) <= MAX_STEPS + 2 or lines[0] != '```lumen' or lines[-1] != '```':
+        raise ValueError(invalid)
+    steps = []
+    for row in lines[1:-1]:
+        if (not row.isprintable() or not re.match(r'/[a-z][a-z0-9-]*(?: |$)', row)
+                or re.search(r'[|;$`<>]|&&', row)):
+            raise ValueError(invalid)
+        try:
+            steps.extend(edit(row))
+        except ValueError:
+            raise ValueError(invalid) from None
+    return steps
 
 
 def suggestion(state):
     """Import only one complete, explicitly marked proposal from the latest reply."""
     messages = state['messages']
     last = messages[-1] if messages else {}
-    text = last.get('text', '')
+    text = last.get('text')
     if (state['running'] or state['mode'] != 'safe' or last.get('role') != 'assistant'
-            or last.get('failed') or last.get('copied') or last.get('chars') != len(text)):
+            or last.get('failed') or last.get('copied') or not isinstance(text, str)
+            or last.get('chars') != len(text)):
         raise ValueError('Choose a complete reply in an idle Safe Mode conversation.')
-    lines = text.strip().split('\n')
-    if (len(lines) < 3 or lines[0] != '```lumen' or lines[-1] != '```'
-            or len(lines) > MAX_STEPS + 2 or len(text) > 4096
-            or any(not row.startswith('/') or not row.isprintable() for row in lines[1:-1])):
-        raise ValueError('Ask for just one lumen code block with one /command per line.')
-    return [edit(row)[0] for row in lines[1:-1]]
+    return decode_proposal(text)
 
 
 @dataclass(frozen=True)

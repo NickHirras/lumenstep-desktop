@@ -14,10 +14,11 @@ ESC = ('\x1b', '\x03')
 
 
 class Planner:
-    def __init__(self, fetch, plan=None, *, source='On this device', receipts=()):
+    def __init__(self, fetch, plan=None, *, source='On this device', receipts=(), private=False):
         self.fetch = fetch
         self.plan = plan
         self.source = source
+        self.private = private
         self.phase = 'draft' if plan else 'undo'
         self.receipts = list(receipts)
         self.index = self.scroll = 0
@@ -129,6 +130,8 @@ class Planner:
         if key in (curses.KEY_UP, curses.KEY_DOWN):
             self.select(self.index + (1 if key == curses.KEY_DOWN else -1))
             return
+        if self.private and self.phase in ('save', 'review', 'undo') and key == 'y' and not view.private_desktop():
+            raise ValueError('Check screen sharing and desktop access before approving.')
         if self.phase == 'save' and key == 'y':
             result = self.recipe['apply']()
             self.phase = 'draft'

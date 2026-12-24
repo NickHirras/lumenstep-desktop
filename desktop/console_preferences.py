@@ -23,7 +23,7 @@ _DEFAULT_AGENT = 'Assistant default'
 
 
 def defaults():
-    return dict(theme='system', motion='system', preferred=[], shortcuts=list(_DEFAULTS))
+    return dict(theme='system', motion='system', preferred=[], local_model=False, shortcuts=list(_DEFAULTS))
 
 
 def shortcut(settings, key):
@@ -37,7 +37,7 @@ def _valid(data):
     if not isinstance(data, dict) or data.keys() != defaults().keys():
         return False
     keys, agent = data['shortcuts'], data['preferred']
-    return (data['theme'] in THEMES and data['motion'] in MOTION
+    return (type(data['local_model']) is bool and data['theme'] in THEMES and data['motion'] in MOTION
             and isinstance(keys, list) and len(keys) == len(_KEYS)
             and all(target in _ACTIONS for target in keys)
             and isinstance(agent, list) and (not agent or (
@@ -59,6 +59,8 @@ def _read(fd):
     if len(raw) <= _LIMIT:
         try:
             data = json.loads(raw)
+            if isinstance(data, dict):
+                data.setdefault('local_model', False)
             if _valid(data):
                 return data, version
         except (ValueError, RecursionError):
@@ -96,6 +98,9 @@ class Preferences:
             raise ValueError(_INVALID)
         if not _valid(self.values):
             raise ValueError('Unsupported preference. Pick another value.')
+        if self.values['local_model'] and not (self.original or {}).get('local_model'):
+            from console_inference import paths
+            paths()
         preferred = self.values['preferred']
         if preferred and self.revision is not None:
             current = self.rpc(['_chat', 'catalog'])
@@ -128,9 +133,11 @@ class Preferences:
                 self.catalog = dict(agents=[])
                 self.note = str(exc)
             self._agents((self.values['preferred'] or [''])[0])
+        elif self.row == 3:
+            self._pick('local model', [(False, 'Ask each time'), (True, 'Try on no match')], self.values['local_model'])
         else:
             self._pick('shortcut', [(cmd, cmd or 'Off') for cmd in _ACTIONS],
-                       self.values['shortcuts'][self.row-3])
+                       self.values['shortcuts'][self.row-4])
 
     def _agents(self, current):
         items = [('', _DEFAULT_AGENT)] + [(a['id'], a['name']) for a in self.catalog['agents']]
@@ -145,8 +152,10 @@ class Preferences:
         preferred = self.values['preferred']
         if self.menu in ('theme', 'motion'):
             self.values[self.menu] = value
+        elif self.menu == 'local model':
+            self.values['local_model'] = value
         elif self.menu == 'shortcut':
-            self.values['shortcuts'][self.row-3] = value
+            self.values['shortcuts'][self.row-4] = value
         elif self.menu == 'agent':
             if value:
                 self.agent = next(a for a in self.catalog['agents'] if a['id'] == value)
@@ -199,7 +208,7 @@ class Preferences:
             if self.menu:
                 self.index = min(len(self.items)-1, max(0, self.index + delta))
             else:
-                self.row = min(2+len(_KEYS), max(0, self.row + delta))
+                self.row = min(3+len(_KEYS), max(0, self.row + delta))
             return
         if key in ('\x1b', '\x03', curses.KEY_LEFT):
             if not self.menu:
@@ -235,9 +244,10 @@ class Preferences:
                 yield ('● ' if value == self.current else '○ ') + label
             return
         agent = ' · '.join(filter(None, self.values['preferred'])) or _DEFAULT_AGENT
-        labels = ['Theme', 'Motion', 'New chats'] + [f'F{i}' for i in range(2, 7)]
+        labels = ['Theme', 'Motion', 'New chats', 'Local model'] + [f'F{i}' for i in range(2, 7)]
         values = [self.values['theme'].capitalize(), self.values['motion'].capitalize(),
-                  agent, *(target or 'Off' for target in self.values['shortcuts'])]
+                  agent, 'Try on no match' if self.values['local_model'] else 'Ask each time',
+                  *(target or 'Off' for target in self.values['shortcuts'])]
         for label, value in zip(labels, values):
             yield label.ljust(18 if wide else 10) + value
 
@@ -254,7 +264,7 @@ class Preferences:
         selected = self.index if self.menu else self.row
         title = ('Choose ' + self.menu) if self.menu else 'Console'
         if self.menu == 'shortcut':
-            title = f'F{self.row-1} shortcut'
+            title = f'F{self.row-2} shortcut'
         put(2, 3, title, 'accent')
         if w >= 38:
             put(2, w-9, f'{selected+1} / {len(rows)}', 'muted')
@@ -270,7 +280,7 @@ class Preferences:
         self.row_end = 38 if swatches else w-3
         y = 3
         for i in range(start, min(start+self.page, len(rows))):
-            if roomy and i == 3:
+            if roomy and i == 4:
                 put(y+1, 3, 'Shortcuts', 'accent')
                 y += 2
             self.cells[y] = i
@@ -303,7 +313,9 @@ class Preferences:
                     put(11+i, left+16, label, 'text')
         detail = self.note
         if not detail:
-            if width(rows[selected]) > w-7:
+            if self.menu == 'local model' or not self.menu and selected == 3:
+                detail = 'Use an offline model for unmatched requests. See /help plan.'
+            elif width(rows[selected]) > w-7:
                 detail = ' '.join(rows[selected].split())
             elif self.menu:
                 detail = '● Current choice'

@@ -59,8 +59,22 @@ class ConsolePreferences(unittest.TestCase):
         self.assertEqual(self.keys('r', 's'), prefs.defaults())
         self.rpc.assert_not_called()
 
+    def test_local_model_opt_in_preserves_existing_settings(self):
+        saved = self.keys(ENTER, DOWN, ENTER, 's')
+        del saved['local_model']
+        self.path.write_text(json.dumps(saved))
+        self.panel = prefs.Preferences(self.rpc)
+        self.assertEqual(self.panel.values, dict(saved, local_model=False))
+        self.keys(DOWN, DOWN, DOWN, ENTER, DOWN, ENTER)
+        with patch('console_inference.paths', side_effect=ValueError('Missing model')):
+            self.assertIsNone(self.keys('s'))
+        self.assertFalse(prefs.load()['local_model'])
+        with patch('console_inference.paths'):
+            self.assertTrue(self.keys('s')['local_model'])
+        self.assertEqual(prefs.load(), dict(saved, local_model=True))
+
     def test_shortcuts_only_open_known_views(self):
-        saved = self.keys(DOWN, DOWN, DOWN, ENTER, DOWN, ENTER, 's')
+        saved = self.keys(DOWN, DOWN, DOWN, DOWN, ENTER, DOWN, ENTER, 's')
         self.assertEqual(prefs.shortcut(saved, curses.KEY_F2), '/agents')
         self.assertEqual(prefs.shortcut(saved, curses.KEY_F6), '/preferences')
         self.assertIsNone(prefs.shortcut(saved, 'y'))

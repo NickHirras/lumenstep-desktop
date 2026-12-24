@@ -181,6 +181,7 @@ class Shortcuts:
             yield '↑ ↓', 'Recall older or newer commands to edit'
             yield 'Ctrl+R', 'Search command history'
             yield '/find', 'Search across the desktop'
+            yield '/examples', 'Browse and edit desktop requests'
             yield 'Ctrl+T', 'Browse command output at an empty prompt'
             yield 'Ctrl+L', 'Clear the screen'
             yield 'Ctrl+D', 'Close an empty prompt, or use /exit or /quit'
@@ -1016,11 +1017,28 @@ class Console:
             self.steps.append(argv)
             self.append([f'✓ Recorded step {len(self.steps)}'], 'muted')
 
-    def propose(self, commands, source='On this device'):
+    def plan_chat(self, request):
+        if not self.private_desktop():
+            raise ValueError('Check screen sharing and desktop access before drafting.')
+        self.set_line(request)
+        self.open_chat('new')
+        self.chat.handoff = True
+        self.review_request()
+
+    def review_request(self):
+        chat = self.chat
+        if chat.state['mode'] != 'safe':
+            raise ValueError('Use a Safe Mode conversation for a desktop plan.')
+        if not self.private_desktop():
+            raise ValueError('Check screen sharing and desktop access before drafting.')
+        chat.planning = True
+        chat.preview(plans.prompt(self.line.strip()), plan=True)
+
+    def propose(self, commands, source='On this device', *, private=False):
         if self.record:
             raise ValueError('Finish recording before making a plan.')
         proposal = plans.prepare(commands, rpc)
-        self.planner = Planner(rpc, proposal, source=source)
+        self.planner = Planner(rpc, proposal, source=source, private=private)
         self.actions = []
         self.set_line('')
 
@@ -1102,7 +1120,7 @@ class Console:
             if self.workspace is None:
                 self.workspace = console_tabs.Workspace(self)
             return self.workspace.command(self, verb, args)
-        if (verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board', 'find', 'transcript', 'layout')
+        if (verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board', 'find', 'transcript', 'layout', 'examples')
                 or verb == 'vm' and verb in HELP):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')
@@ -1112,6 +1130,9 @@ class Console:
             elif verb == 'layout':
                 from console_layout import Layout
                 self.panel = Layout(self, args)
+            elif verb == 'examples':
+                from console_examples import Examples
+                self.panel = Examples(self, args)
             elif verb == 'find':
                 from console_find import Find
                 self.panel = Find(self, args)
@@ -1214,7 +1235,7 @@ class Console:
                 self.set_line('/plan ')
                 self.append(['Describe your desktop task. Try “Switch to dark mode and mute audio”.'], 'muted')
             else:
-                self.propose(plans.parse(args[0]))
+                console_requests.plan(self, args[0])
             return
         if argv == ['undo', 'plan']:
             if self.record or not self.plan_undo:
@@ -1417,7 +1438,9 @@ class Console:
 
     def sensitive(self):
         return (getattr(self.chat, 'handoff', False)
-                or isinstance(self.panel, console_tabs.Check))
+                or isinstance(self.panel, (console_tabs.Check, console_requests.Request))
+                or getattr(self.planner, 'private', False)
+                or getattr(self.chat, 'planning', False) is True)
 
     def private_desktop(self):
         try:
@@ -1516,6 +1539,13 @@ class Console:
                 run = isinstance(panel, console_home.Home) and panel.primary(value)
             elif action == 'team':
                 self.compare = Compare(value, rpc, kind='team')
+            elif action == 'local-plan':
+                self.propose(value, source='On-device model', private=True)
+            elif action == 'assistant-plan':
+                self.panel = None
+                panel.close()
+                self.plan_chat(value)
+                return
             elif action == 'plan':
                 self.propose(plans.parse(value))
             else:
@@ -1618,8 +1648,13 @@ class Console:
 
     def key(self, key):
         if self.masked and self.sensitive():
-            if isinstance(self.panel, console_tabs.Check) and key in ('\x1b', '\x03'):
+            if isinstance(self.panel, (console_tabs.Check, console_requests.Request)) and key in ('\x1b', '\x03'):
                 self.stop()
+            elif key in ('\x1b', '\x03') and getattr(self.planner, 'private', False):
+                self.planner.key(self, key)
+            elif key in ('\x1b', '\x03') and self.chat:
+                self.chat = None
+                self.set_line('')
             return
         if not isinstance(key, str) or not key.isprintable():
             self.edits.typing = None
@@ -1888,9 +1923,12 @@ class Console:
             if chat.attachment:
                 raise ValueError('Send or remove the attachment before requesting a plan.')
             if self.line.strip():
-                chat.preview(plans.prompt(self.line.strip()))
+                self.review_request()
             else:
-                self.propose(plans.suggestion(chat.state), source='Assistant proposal · ' + chat.state['name'])
+                if not self.private_desktop():
+                    raise ValueError('Check screen sharing and desktop access before importing.')
+                self.propose(plans.suggestion(chat.state), source='Assistant proposal · ' + chat.state['name'],
+                             private=True)
             self.offset = 0
             return
         if chat.menu.control(self, key, rpc) or chat.control(key):
@@ -1928,7 +1966,7 @@ class Console:
         if chat.review:
             if key == 'y':
                 self.offset = 0
-                if (getattr(chat, 'handoff', False) and chat.review[1][1] == 'send'
+                if (self.sensitive() and chat.review[1][1] == 'send'
                         and not self.private_desktop()):
                     chat.review = None
                     raise ValueError('Check screen sharing and your desktop session before sending.')
@@ -1999,6 +2037,10 @@ class Console:
         if self.sensitive() and time.monotonic() >= self.private_check:
             self.masked = not self.private_desktop()
             self.private_check = time.monotonic() + .75
+            if self.masked and isinstance(self.panel, console_requests.Request):
+                self.panel.close()
+                self.panel = None
+                self.append(['Request cleared. Check screen sharing and desktop access.'], 'muted')
             if self.masked and self.chat:
                 self.chat.review = None
         if self.prompt_active and (self.history_ghost or self.options or self.recall):
@@ -2144,7 +2186,7 @@ def run(thread=None, *, request=None):
             if request is not None:
                 view.set_line('/plan ' + request)
                 if request:
-                    view.propose(plans.parse(request))
+                    console_requests.plan(view, request)
             try:
                 return view.loop()
             finally:

@@ -7,9 +7,17 @@ import console_services as services
 _HEADPHONES = r'\b(?:headphones?|headsets?|earphones?|earbuds?|airpods?|buds)\b'
 _SPEAKERS = r'\bspeakers?\b'
 _MIC = r'\b(?:mic|microphones?)\b'
+_DEVICE = r'(?:my |the |this )?(?:computer|laptop|desktop|pc|machine|system)'
+_SLOW = (rf"\b(?:{_DEVICE}(?:['’]s| is| feels| runs| has been)|is {_DEVICE}|does {_DEVICE} (?:run|feel)) "
+         r"(?:running )?(?:(?:so|really|very|too) )?(?:slow(?:ly)?|sluggish|laggy|like (?:crap|molasses))\b")
+_RESOURCE_QUESTION = (
+    r"(?:(?:can|could) you (?:tell|show) me |show me )?"
+    r"(?:what|who|(?:what|which) (?:apps?|process(?:es)?|programs?))"
+    r"(?:(?:'s| is| are) (?:using|taking|eating|consuming|hogging|draining)| (?:uses?|consumes?|drains?))"
+    r"\b.*\b(?:memory|ram|cpu|battery)\b")
 _TOPICS = (
     ('memory', r'\b(?:memory|ram)\b'),
-    ('health', r'\b(?:hot|heating up|overheat(?:s|ing|ed)?|thermal|temperatures?|cpu usage|running slowly)\b'),
+    ('health', rf'\b(?:hot|heating up|overheat(?:s|ing|ed)?|thermal|temperatures?|cpu|running slowly)\b|{_SLOW}'),
     ('audio', rf'{_HEADPHONES}|{_MIC}|{_SPEAKERS}|\b(?:sound|audio|volume|hear|playback)\b'),
     ('bluetooth', r'\bbluetooth\b'),
     ('network', r'\b(?:network|internet|wi[- ‑]?fi|ethernet|offline|online|vpn)\b'),
@@ -31,12 +39,14 @@ def topic_for(text):
 
 def matches(text):
     """Leave commands and ordinary action requests to the command and plan parsers."""
-    text = text.strip().casefold().replace('’', "'")
+    text = ' '.join(text.casefold().replace('’', "'").split())
     if text.startswith('/') or not topic_for(text):
         return False
     return bool(
-        re.match(r"(?:what(?:'s| is)|which (?:apps?|process(?:es)?) (?:is|are)) "
-                 r"(?:using|taking|eating|consuming)\b.*\b(?:memory|ram)\b", text)
+        re.match(_RESOURCE_QUESTION, text)
+        or re.match(r"where (?:did|has) (?:all )?(?:my |the )?(?:ram|memory) (?:go|gone)\b", text)
+        or re.match(r"(?:my |the )?battery(?:'s| is) draining\b", text)
+        or re.match(_SLOW, text)
         or re.match(r"(?:why|what's wrong|what is wrong|how (?:do|can) i fix|diagnose|troubleshoot)\b", text)
         or re.search(r"\b(?:is (?:running )?(?:too )?hot|is overheating|keeps overheating)\b", text)
         or re.match(r"(?:no (?:audio|sound|internet)|i can'?t hear)\b", text)

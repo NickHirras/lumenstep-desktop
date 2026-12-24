@@ -127,7 +127,9 @@ class PromptEditing(unittest.TestCase):
             self.keys('\x17')
             results.assert_called_once()
             v.results = None
-        self.keys('\x0b', '\x19')
+        chat.state = {'mode': 'safe'}
+        with patch.object(v, 'private_desktop', return_value=True):
+            self.keys('\x0b', '\x19')
         chat.menu.control.assert_called_once_with(v, '\x0b', tui.rpc)
         chat.preview.assert_called_once()
         v.chat = None

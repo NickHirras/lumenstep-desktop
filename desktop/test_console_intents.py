@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
 testenv.isolate()
 
-from console_intents import parse
+from console_intents import blocked, parse
 
 
 class Requests(unittest.TestCase):
@@ -18,6 +18,43 @@ class Requests(unittest.TestCase):
                   'open my notes and connect my headphones.'),
             [['scene', 'apply', 'writing'], ['quiet', '2h'], ['notes', 'notes'],
              ['bluetooth', 'connect', 'headphones']])
+
+    def test_meeting_requests_do_not_close_apps_or_assume_a_document(self):
+        self.assertEqual(
+            parse('Could you hide desktop widgets, snooze my notifications for a half hour, '
+                  'keep my laptop from going to sleep for an hour and bring up Mail and Calendar?'),
+            [['widgets', 'disable'], ['quiet', '30m'], ['power', 'awake', '1h'],
+             ['open', 'Mail'], ['open', 'Calendar']])
+        self.assertEqual(parse('Show my widgets, unmute my alerts and let my laptop sleep again'),
+                         [['widgets', 'enable'], ['quiet', 'off'], ['power', 'awake', 'off']])
+        self.assertEqual(parse('Close distractions, silence notifications and keep the screen awake'),
+                         [['?', 'Close distractions'], ['quiet', 'on'], ['power', 'awake', 'on']])
+        self.assertEqual(parse('Bring up my notes and then fire up Editor'),
+                         [['notes', 'notes'], ['open', 'Editor']])
+        self.assertEqual(parse('Take me to desk 2 and open up "System Settings"'),
+                         [['workspace', 'switch', '2'], ['open', 'System Settings']])
+
+    def test_absolute_levels_only(self):
+        self.assertEqual(parse('Turn down the volume to 35% and increase my screen brightness to 70 percent'),
+                         [['audio', 'volume', '35'], ['power', 'brightness', '70']])
+        self.assertEqual(parse('Reduce the brightness to 20%, then turn up my audio volume to 80%'),
+                         [['power', 'brightness', '20'], ['audio', 'volume', '80']])
+        for text in ('raise the volume by 20%', 'reduce brightness 5%', 'turn down volume',
+                     'turn up my volume 10%', 'lower volume 20', 'turn down screen brightness to 0%'):
+            self.assertEqual(parse(text), [['?', text]])
+
+    def test_blocked_requests_do_not_get_reinterpreted(self):
+        for text in ('Open Mail while I am away', 'Maybe bring up Calendar', 'Do not turn on battery saver',
+                     'Turn down volume to 30% in case I get a call', 'Once I leave, snooze notifications',
+                     'Open Mail and then', 'I wouldn’t open Mail', 'Bring up Mail as soon as I get home'):
+            self.assertTrue(blocked(text), text)
+            self.assertEqual(parse(text), [['?', text]])
+        for text in ('close all windows', 'reboot', 'delete the old folders', '/dev build', 'exit | cat',
+                     'turn my volume down by 20%', 'keep unlocked', 'turn up the brightness by 15%',
+                     'hide these until tomorrow', '', ' ', None, 'x'*4097, 'open "Mail', 'open Mail\nquit'):
+            self.assertTrue(blocked(text), text)
+        for text in ('Make the desktop easier to see', 'Open "If and When"', 'Launch “Don’t Close”'):
+            self.assertFalse(blocked(text), text)
 
     def test_literal_names_and_conjunctions(self):
         self.assertEqual(

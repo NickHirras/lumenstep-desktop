@@ -36,6 +36,7 @@ HELP = {
     'status': COMMAND_HELP['status'],
     'remote': ('[list|status NAME|doctor NAME [TOPIC]]', 'Check a saved LumenStep machine over SSH'),
     'schedule': ('[list|show NAME|daily HH:MM NAME|on TOPIC NAME|stop NAME]', 'Inspect schedules or preview changes'),
+    'examples': ('[WORDS]', 'Browse example desktop requests'),
     'plan': ('REQUEST [--dry-run]', 'Turn a request into editable desktop steps'),
     'comparisons': ('[list]', 'List saved comparisons and teams'),
     'commands': ('[list|show NAME]', 'Inspect custom slash commands'),
@@ -417,9 +418,17 @@ def usage(args):
             lines.extend(['In Lumen, use /recipe save NAME REQUEST or /recipe remove NAME.',
                           'Try /recipe save Focus Switch to dark mode and silence notifications for {duration}',
                           'Use /recipe run Focus duration=30m for an editable plan. Shell output is preview only.'])
+        if cmd == 'examples':
+            lines.extend(['Try lumen examples audio. In Lumen, /examples opens the searchable list.',
+                          'Return or Tab copies the request to the prompt for editing.'])
         if cmd == 'plan':
             lines.extend(['Try “Switch to dark mode and silence notifications for one hour”.',
                           'Use --dry-run or --json for a local preview. A terminal opens the editor.',
+                          'In Lumen, /plan assistant REQUEST reviews a Safe Mode message before sending.',
+                          'Use /plan local REQUEST with a ChatML GGUF and llama.cpp. No automatic downloads.',
+                          'In $XDG_DATA_HOME/lumenstep/console (normally ~/.local/share/lumenstep/console),',
+                          'place model.gguf and the extracted llama.cpp/ folder containing llama-completion.',
+                          'Enable automatic local suggestions in /preferences. Use /examples for ideas.',
                           'In Lumen, /undo plan reviews the last reversible steps.'])
         if cmd == 'scene':
             lines.extend(f'edit NAME {field} ' + ('PATH|off' if field == 'document' else '|'.join(values) or 'DESK')
@@ -525,6 +534,9 @@ def execute(argv, *, interactive=False):
             import console_plans as plans
             return plans.prepare(data['commands'], rpc).report()
         return data
+    if verb == 'examples':
+        from console_examples import listing
+        return listing(args)
     if verb == 'diagnose':
         return console_diagnose.diagnose(' '.join(args), execute)
     if not interactive and verb == 'scene' and len(args) == 1 and args[0] not in CHOICES['scene']:

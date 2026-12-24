@@ -243,6 +243,8 @@ Use `/commands list` to find names and `/commands remove recap` to review deleti
 
 ## Plan a desktop task
 
+Open [`/examples`](console-natural-language.md) to find requests by topic. **Enter** or **Tab** fills the prompt for editing. When no rule matches, you can rephrase, try an [optional offline model](console-natural-language.md#set-up-the-optional-offline-model) or review a message for Assistant. Nothing is sent automatically.
+
 Try [an everyday request](console-requests.md) like “Put Terminal on the right and Editor on the left” or “Silence notifications until 4pm”. Review the window names or the full date and time before approving. “Find the PDF I downloaded yesterday” searches Downloads by modification date and leaves you in charge of opening a match.
 
 Type a request at the Lumen prompt, or start with `/plan` to make the intent explicit. Try this on any desktop.
@@ -313,7 +315,7 @@ From a shell, `lumen recipe list`, `lumen recipe show Focus` and `lumen recipe r
 | Hide or show desktop widgets | `/widgets disable` or `/widgets enable` |
 | Toggle Quick Peek | `/widgets peek` |
 
-Type the widget steps as commands. The English parser does not recognize them.
+Try “Hide desktop widgets” or “Show widgets”. Use `/widgets peek` for Quick Peek.
 
 Use quotes for names containing punctuation or words such as “and”. Notes must be readable, non-executable `.md` or `.txt` files without symlinks. Bare names use the document picker below. The shell checks file identity without reading the contents. A unique partial Bluetooth name works. The resolved ID is visible before approval.
 
@@ -321,7 +323,7 @@ A plan has at most 32 steps after expanding supported workflows. When setting up
 
 ### Ask Assistant for a proposal
 
-In an idle Safe Mode chat, type a request and press **Ctrl+Y**. Review the exact message and provider before pressing **y** to send. This uses your existing Assistant conversation and its permissions. The message asks for a proposal without tool use. Like other chat messages, it goes to your selected provider.
+Use `/plan assistant REQUEST` for a new Safe Mode conversation. In an existing idle Safe Mode chat, type a request and press **Ctrl+Y**. Review the exact message and provider before pressing **y** to send. This uses your existing Assistant conversation and its permissions. The message asks for a proposal without tool use. Like other chat messages, it goes to your selected provider.
 
 When the reply finishes, press **Ctrl+Y** with an empty composer to inspect the proposal. Lumen accepts a complete reply containing only one fenced `lumen` block with one slash command per line. It checks every step locally. A reply never starts a plan. Edit, review and approve it separately. Esc returns to the conversation.
 

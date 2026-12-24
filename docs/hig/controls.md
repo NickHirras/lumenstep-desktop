@@ -307,6 +307,10 @@ Save reusable plans separately from execution. Show each parameter in its step. 
 
 **Acceptance.** Save a recipe with a duration. Check that saving it and previewing it from a shell leave notifications unchanged. Try an invalid duration, then supply a valid one and cancel the review. Replace the saved recipe during a deletion review and verify that the replacement survives.
 
+Selecting an example fills the editable prompt. When a request has no match, keep editing and examples available. Ask before using an optional local model unless the user opted in. Never forward a failed local request automatically. Show the destination and full message before sending to a provider. Keep message approval separate from plan approval.
+
+**Acceptance.** Find an example by topic and edit it without running it. Cancel an offline request, then try an unavailable model. Check that neither sends a message. Cancel a provider review and verify that the draft survives. Import a proposal and verify that it still needs final review and approval.
+
 For a desktop plan, show the source, resolved targets, effects and undo availability. Keep missing and unsupported steps visible and block execution until the user edits or removes them. Separate editing, review and confirmation. Check the entire plan before starting and bind each action to its reviewed state. Show progress, requests awaiting a service, partial results and skipped steps. Escape stops remaining work. Review undo in reverse order and preserve later changes.
 
 **Acceptance.** Plan a scene and a timed quiet period. Edit the duration and confirm that Return only opens the review. Change a later target before approval and verify that no earlier step runs. Review again, apply and undo. Verify that later changes survive. Repeat with narrow columns and no color.

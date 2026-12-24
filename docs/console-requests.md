@@ -24,6 +24,6 @@ The date stays fixed during review. Approval starts the session's Do Not Disturb
 
 ## When a request has no local match
 
-Try `/help` or use `/plan` to edit a request step by step. A partly understood plan stays blocked until you edit or remove the unsupported steps.
+Press **e** to edit your request or **x** to browse [examples](console-natural-language.md). Press **l** to try the optional offline model or **a** to review a plan request for Assistant. Use `/plan` to edit a request step by step. A partly understood plan stays blocked until you edit or remove the unsupported steps.
 
 When **Draft /ask** is offered, **Esc** cancels. Press **y** to put the request into an editable local prompt. **Return** opens the draft in Assistant, still unsent. Review the text and destination there before choosing whether to send. The console keeps this request out of command history and the transcript.

@@ -62,7 +62,7 @@ def action_command(line):
         return None
     match argv:
         case ('status' | 'windows' | 'jobs' | 'audio' | 'network' | 'power' | 'apps' | 'workspace'
-              | 'chats' | 'agents' | 'health' | 'board' | 'home' | 'layout' | 'tabs' | 'split' | 'find' | 'transcript' | 'preferences' | 'widgets'
+              | 'chats' | 'agents' | 'health' | 'board' | 'home' | 'layout' | 'tabs' | 'split' | 'examples' | 'find' | 'transcript' | 'preferences' | 'widgets'
               | 'bluetooth' | 'remote' | 'vm' | 'comparisons' | 'schedule' | 'workflow' | 'recipe'
               | 'commands' | 'scene' | 'settings' | 'dev',):
             return Command(argv)

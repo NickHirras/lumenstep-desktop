@@ -203,7 +203,9 @@ From the checkout root, `./lumen console` runs the client directly. Try `/doctor
 
 SSH logins open with the Lumen artwork, machine stats and pending repairs. Install `openssh-server` to use it, or create `~/.hushlogin` to [turn it off](docs/console.md#sign-in-over-ssh).
 
-Start with **Ctrl+P** to [search for a command, app, window or file](docs/console-palette.md). Try [“Silence notifications until 4pm”](docs/console-requests.md) to review a change, or [`/doctor audio`](docs/console-troubleshoot.md) to check why your headphones stopped working.
+Type [`/examples`](docs/console-natural-language.md) to browse requests like “What’s hogging my RAM?” and edit one before running it.
+
+Use **Ctrl+P** to [search for a command, app, window or file](docs/console-palette.md). Try [“Silence notifications until 4pm”](docs/console-requests.md) to review a change, or [`/doctor audio`](docs/console-troubleshoot.md) to check why your headphones stopped working.
 
 Open [`/layout`](docs/console-layout.md) to arrange windows on a live map. Press **F9** and run `/status` to keep an eye on system activity beside it. [Save the tab layout](docs/console.md#tabs-and-split-panes) with `/tabs save Studio`.
 
