@@ -2099,10 +2099,18 @@ static void refreshActiveControls(NSView *view) {
         [super setKeyEquivalent:key forButtonCell:cell];
 }
 
-static BOOL primaryButton(NSCell *cell, NSView *view) {
-    if (![cell isKindOfClass:[NSButtonCell class]] || ![cell isBordered]) return NO;
+// A button that names its role keeps it whichever button Return presses.
+static LMButtonRole buttonRole(NSCell *cell, NSView *view) {
+    if (![cell isKindOfClass:[NSButtonCell class]] || ![cell isBordered]) return LMButtonRoleSecondary;
+    if ([view respondsToSelector:@selector(lmButtonRole)]) return [view lmButtonRole];
     NSString *key = [(NSButtonCell *)cell keyEquivalent];
-    return [[view window] defaultButtonCell] == cell || [key isEqual:@"\r"] || [key isEqual:@"\n"];
+    return [[view window] defaultButtonCell] == cell || [key isEqual:@"\r"] || [key isEqual:@"\n"]
+        ? LMButtonRolePrimary : LMButtonRoleSecondary;
+}
+// The one filled button of a view: accent, or red where it confirms a permanent loss.
+static BOOL primaryButton(NSCell *cell, NSView *view) {
+    LMButtonRole role = buttonRole(cell, view);
+    return role == LMButtonRolePrimary || role == LMButtonRoleDestructiveConfirm;
 }
 
 static CGFloat buttonWash(NSCell *cell, NSView *view) {
@@ -2133,13 +2141,15 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
     if (![cell isEnabled]) {
         pillOpt(r, LMRadiusControl, p.disabledButtonBg, p.disabledButtonBorder);
     } else if (primary) {
-        unsigned fill = LMMixHex(p.accentFill, 0, wash);
+        BOOL loss = buttonRole(cell, view) == LMButtonRoleDestructiveConfirm;
+        unsigned fill = LMMixHex(loss ? p.criticalFill : p.accentFill, 0, wash);
         pill(r, radius, fill, p.outline, LMContrastRatio(fill, p.controlBg) < 3);
     } else {
         // GNUstep reports a pressed push button as 'selected' and a latched
         // on/off button as 'highlighted'. Read the actual cell state instead.
-        unsigned fill = selected && !wash ? p.accentSoft : LMMixHex(p.controlBg, p.ink, wash);
-        unsigned edge = selected ? p.accentText : p.outline;
+        BOOL loss = buttonRole(cell, view) == LMButtonRoleDestructiveAlternative;
+        unsigned fill = selected && !wash ? p.accentSoft : LMMixHex(p.controlBg, loss ? p.critical : p.ink, wash);
+        unsigned edge = selected ? p.accentText : loss ? LMMixHex(p.outline, p.critical, 0.35) : p.outline;
         pillOpt(r, radius, fill, LMEnsureContrast(edge, fill, p.dark, 3));
     }
 }
@@ -2193,11 +2203,12 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
                 [copy addAttribute:NSFontAttributeName value:resolved range:NSMakeRange(0, [copy length])];
             }
         }
-        if (primary || selected || ![cell isEnabled] || ([cell isHighlighted] && [cell isBordered])) {
+        BOOL loss = borderedPush && buttonRole(cell, view) == LMButtonRoleDestructiveAlternative;
+        if (primary || selected || loss || ![cell isEnabled] || ([cell isHighlighted] && [cell isBordered])) {
             LMPalette p = LMPaletteCurrent();
             unsigned ink = ![cell isEnabled] ? p.disabledText
                 : primary ? p.onAccent
-                : selected ? p.accentText : p.ink;
+                : selected ? p.accentText : loss ? p.critical : p.ink;
             if (!copy) copy = [[title mutableCopy] autorelease];
             [copy addAttribute:NSForegroundColorAttributeName value:rgb(ink) range:NSMakeRange(0, [copy length])];
         }

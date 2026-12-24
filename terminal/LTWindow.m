@@ -1717,6 +1717,8 @@ static BOOL ltKeepOnCloseEnabled(void) {
     LMReview *review = [LMReview presentIn:window header:LMSizeHeader title:heading explanation:message
         confirm:remote && !local ? @"Disconnect" : end target:self action:@selector(closeReviewed:)];
     if (resumable && local) [review offerSafeDefault:@"Keep Running"];
+    // Remote sessions keep running after a disconnect. Ending a session loses it.
+    [review setConstructive:remote && !local];
     [review setTextScale:ltScale() touch:NO rightToLeft:
         [surface userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft];
 }

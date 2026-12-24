@@ -187,6 +187,7 @@
         @"You can still browse and export. Your recovery file will stay untouched.\n\n"
         @"Check permissions or reopen in a compatible version.\n~/.local/state/lumenstep/contacts/recovery.plist"
         confirm:@"Close Contacts" target:self action:@selector(finishExplanation:)];
+    [sheet setConstructive:YES];
     [self styleReview:sheet];
 }
 
@@ -468,6 +469,8 @@
         title:[NSString stringWithFormat:@"Review changes to %@",[self fieldName:i]]
         explanation:explanation confirm:@"Use Server" target:self action:@selector(resolveConflict:)];
     [review offerSafeDefault:@"Keep Mine"];
+    // A choice between two kept versions, not a deletion.
+    [review setConstructive:YES];
     [self styleReview:review];
     ContactLog(@"Review contact field %@",[self fieldName:i]);
 }

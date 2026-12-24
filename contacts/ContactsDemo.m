@@ -533,7 +533,7 @@ static void drawContactGlyph(ContactGlyph kind, NSRect box, NSColor *strokeColor
     BOOL fillSelected = marked && !hideSelectedBg;
     unsigned surfaceHex = palette.controlBg;
     if (primary && enabled) {
-        surfaceHex = barDestructive ? palette.critical : palette.accentFill;
+        surfaceHex = barDestructive ? palette.criticalFill : palette.accentFill;
         [LMRawColor(surfaceHex) set]; [path fill];
         [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
     } else {
@@ -1267,7 +1267,6 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     [favoriteButton setTarget:self];
     deleteButton = contactBarButton(card, @"Move to Trash", @"", LMIconTrash, ContactGlyphNone,
                                     YES, NO, @selector(deleteSelectedContact:));
-    [deleteButton setDestructive:YES];
     [deleteButton setTarget:self];
     addWork = contactBarButton(card, @"Add work details", @"Add work details", LMIconPlus, ContactGlyphNone,
                                YES, NO, @selector(addWorkDetails:));

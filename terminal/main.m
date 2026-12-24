@@ -626,9 +626,9 @@
 - (void)assistantUnavailable {
     LTWindowController *ctrl = [self activeController];
     if (!ctrl || [ctrl isReviewing]) return;
-    [LMReview presentIn:[ctrl window] header:LMSizeHeader title:@"Assistant isn’t available"
+    [[LMReview presentIn:[ctrl window] header:LMSizeHeader title:@"Assistant isn’t available"
         explanation:@"Nothing was shared. Open Assistant from the LumenStep desktop and try again."
-        confirm:@"OK" target:self action:@selector(dismissAssistantReview:)];
+        confirm:@"OK" target:self action:@selector(dismissAssistantReview:)] setConstructive:YES];
 }
 - (void)dismissAssistantReview:(id)sender { (void)sender; }
 

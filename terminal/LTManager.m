@@ -86,10 +86,9 @@ static LMBarField *ltInputField(NSView *parent, NSString *placeholder, NSString 
     return field;
 }
 
-static LMBarButton *ltActionBarButton(NSView *parent, NSString *title, BOOL outlined, BOOL destructive, id target, SEL action) {
+static LMBarButton *ltActionBarButton(NSView *parent, NSString *title, BOOL outlined, id target, SEL action) {
     LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [button setOutlined:outlined];
-    [button setDestructive:destructive];
     [button configure:title label:title selected:NO palette:LMPaletteCurrent()];
     [button setTarget:target];
     [button setAction:action];
@@ -140,12 +139,12 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     surface = root;
     [window setContentView:surface];
 
-    localButton = ltActionBarButton(surface, @"This Computer", YES, NO, self, @selector(local:));
+    localButton = ltActionBarButton(surface, @"This Computer", YES, self, @selector(local:));
     sshLabel = ltStaticLabel(surface, @"SSH", NO);
     hostField = ltInputField(surface, @"user@host or SSH alias", @"SSH host or alias", self, @selector(connect:));
     [hostField setDelegate:(id)self];
-    connectButton = ltActionBarButton(surface, @"Connect", YES, NO, self, @selector(connect:));
-    refreshButton = ltActionBarButton(surface, @"Refresh", YES, NO, self, @selector(refresh:));
+    connectButton = ltActionBarButton(surface, @"Connect", YES, self, @selector(connect:));
+    refreshButton = ltActionBarButton(surface, @"Refresh", YES, self, @selector(refresh:));
 
     status = ltStaticLabel(surface, @"", YES);
     progressBar = [[[LMLoadingIndicator alloc] initWithFrame:NSMakeRect(0, 0, LMSizeLoading, LMSizeLoading)] autorelease];
@@ -191,8 +190,8 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
 
     nameLabel = ltStaticLabel(surface, @"Name", NO);
     nameField = ltInputField(surface, @"Session name", @"Session name", self, @selector(rename:));
-    renameButton = ltActionBarButton(surface, @"Rename", YES, NO, self, @selector(rename:));
-    endButton = ltActionBarButton(surface, @"End Session…", YES, YES, self, @selector(end:));
+    renameButton = ltActionBarButton(surface, @"Rename", YES, self, @selector(rename:));
+    endButton = ltActionBarButton(surface, @"End Session…", YES, self, @selector(end:));
 
     keepButton = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
     [keepButton setButtonType:NSSwitchButton];
@@ -203,8 +202,8 @@ static NSScrollView *ltFramedScroll(NSView *parent) {
     [keepButton setAction:@selector(changeKeep:)];
     [surface addSubview:keepButton];
 
-    newButton = ltActionBarButton(surface, @"New Session", YES, NO, self, @selector(create:));
-    openButton = ltActionBarButton(surface, @"Resume", NO, NO, self, @selector(resume:));
+    newButton = ltActionBarButton(surface, @"New Session", YES, self, @selector(create:));
+    openButton = ltActionBarButton(surface, @"Resume", NO, self, @selector(resume:));
     [openButton setPrimary:YES];
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];

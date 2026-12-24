@@ -329,6 +329,7 @@
         pendingLink = [url copy];
         LMReview *sheet = [LMReview presentIn:window header:LMSizeHeader title:@"Open external link?"
             explanation:url confirm:@"Open" target:self action:@selector(reviewLink:)];
+        [sheet setConstructive:YES];
         [sheet setTextScale:scale touch:touch rightToLeft:rtl];
     } else [self launchURL:url];
     return YES;

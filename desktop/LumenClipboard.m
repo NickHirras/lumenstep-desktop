@@ -773,11 +773,13 @@ static NSComparisonResult pinnedThenNewest(id a, id b, void *clips) {
         newest=MAX(newest,packet.row.id);
     }
     hint=[self label:@"" frame:NSZeroRect heading:NO];
+    // Forgets the entry at once, with no way back: the destructive alternative to the primary.
     remove=[self button:@"Delete" x:0 y:0 width:80 main:NO destructive:YES];
     if (mode=='P') copyButton=[self button:@"Copy" x:0 y:0 width:80 main:NO destructive:NO];
     primary=[self button:mode=='P' ? @"Paste" : @"Copy" x:0 y:0 width:96 main:YES destructive:NO];
-    clear=[self button:@"Clear History" x:0 y:0 width:128 main:NO destructive:YES];
-    disable=[self button:@"Turn Off" x:0 y:0 width:100 main:NO destructive:YES];
+    // Both ask first while anything is listed, so neither is red.
+    clear=[self button:@"Clear History" x:0 y:0 width:128 main:NO destructive:NO];
+    disable=[self button:@"Turn Off" x:0 y:0 width:100 main:NO destructive:NO];
     pin=[self button:@"Pin" x:0 y:0 width:80 main:NO destructive:NO];
     plain=[self button:@"Paste Plain" x:0 y:0 width:112 main:NO destructive:NO];
     ask=[self button:@"Ask Assistant…" x:0 y:0 width:136 main:NO destructive:NO];

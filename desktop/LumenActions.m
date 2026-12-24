@@ -1863,6 +1863,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         LMReview *sheet = [LMReview presentIn:[self window] header:headerH
             title:[NSString stringWithFormat:@"Send to %@?", [item objectForKey:@"provider"] ?: @"Online"]
             explanation:msg confirm:@"Send Online" target:self action:@selector(transferReviewed:)];
+        [sheet setConstructive:YES];
         if (!sheet) {
             showingReview = NO;
             [pendingOnlineAction release]; pendingOnlineAction = nil;

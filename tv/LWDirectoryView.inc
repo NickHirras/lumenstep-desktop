@@ -422,15 +422,15 @@ static const CGFloat kLWCatalogRowHeight = 58.0;
                              color:LMRawColor(p.mutedStrong)];
         } else if (isAdded) {
             if (hoveringAction) {
-                [LMRawColor(LMMixHex(p.controlBg, p.critical, p.dark ? 0.24 : 0.12)) setFill];
+                [LMRawColor(LMMixHex(p.controlBg, p.ink, LMOpacityHover)) setFill];
                 [actionPath fill];
-                [LMRawColor(LMMixHex(p.outline, p.critical, 0.35)) setStroke];
+                [LMRawColor(p.outline) setStroke];
                 [actionPath setLineWidth:LMStrokeRule];
                 [actionPath stroke];
                 [self drawCenteredText:@"Remove"
                                 inRect:actionRect
                                   font:LMFont(LMTypeActionSize, YES)
-                                 color:LMRawColor(p.critical)];
+                                 color:LMRawColor(p.ink)];
             } else {
                 [LMRawColor(p.accentSoft) setFill];
                 [actionPath fill];

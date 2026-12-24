@@ -115,6 +115,8 @@
             job->awaitingChoice = YES;
             [job update];
             [sheet offerSafeDefault:@"Keep Both"];
+            // Skip leaves both files as they are.
+            [sheet setConstructive:YES];
             [[[self window] contentView] setNeedsDisplay:YES];
             return;
         }

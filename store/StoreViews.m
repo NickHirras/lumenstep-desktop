@@ -762,7 +762,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
 - (void)beginActions;
 - (void)endActions;
 - (LMBarButton *)action:(NSString *)title selector:(SEL)action key:(NSString *)key
-                   icon:(NSInteger)icon primary:(BOOL)isPrimary destructive:(BOOL)isDestructive;
+                   icon:(NSInteger)icon primary:(BOOL)isPrimary;
 - (void)gallery:(NSArray *)shots;
 - (void)end;
 @end
@@ -1118,7 +1118,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
 }
 
 - (LMBarButton *)action:(NSString *)title selector:(SEL)action key:(NSString *)key
-                   icon:(NSInteger)icon primary:(BOOL)isPrimary destructive:(BOOL)isDestructive {
+                   icon:(NSInteger)icon primary:(BOOL)isPrimary {
     LMBarButton *b = [controls objectForKey:key];
     if (!b || ![b isKindOfClass:[LMBarButton class]]) {
         b = barButton(self, title, title, icon, !isPrimary, target, action);
@@ -1129,7 +1129,6 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [b setAction:action];
     [b setIcon:icon];
     [b setPrimary:isPrimary];
-    [b setDestructive:isDestructive];
     [b setOutlined:!isPrimary];
     [b setFont:LMFont(LMTypeActionSize * scale, isPrimary)];
     [b configure:title label:title selected:NO palette:LMPaletteCurrent()];
@@ -1805,7 +1804,6 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     status = LMFormLabel(surface, @"");
 
     cancel = barButton(surface, @"Cancel current check", @"Cancel", -1, YES, self, @selector(stop:));
-    [cancel setDestructive:YES];
     activityButton = barButton(surface, @"Show Store Activity", @"Activity", -1, YES, self, @selector(showActivity:));
 
     progress = [[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2168,10 +2166,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page beginActions];
             if ([localPreview isOk]) {
                 [[page action:@"Review Install…" selector:@selector(change:) key:@"install-deb"
-                         icon:LMIconDown primary:YES destructive:NO] setEnabled:enabled];
+                         icon:LMIconDown primary:YES] setEnabled:enabled];
             }
             [page action:@"Choose Another File…" selector:@selector(openLocal:) key:@"local"
-                    icon:LMIconFolder primary:NO destructive:NO];
+                    icon:LMIconFolder primary:NO];
             [page endActions];
             [self renderLiveTransactionOnPage];
         } else {
@@ -2179,17 +2177,17 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             [page beginActions];
             if (launchCommand) {
                 [page action:@"Open" selector:@selector(launch:) key:@"launch"
-                        icon:LMIconForward primary:!canUpgradeOrInstall destructive:NO];
+                        icon:LMIconForward primary:!canUpgradeOrInstall];
             }
             if (canUpgradeOrInstall) {
                 [[page action:[pkg isInstalled] ? @"Review Update…" : @"Review Install…"
                      selector:@selector(change:) key:@"change"
                          icon:[pkg isInstalled] ? LMIconUp : LMIconDown
-                      primary:YES destructive:NO] setEnabled:enabled];
+                      primary:YES] setEnabled:enabled];
             }
             if ([pkg isInstalled]) {
                 [[page action:@"Review Removal…" selector:@selector(remove:) key:@"remove"
-                         icon:LMIconTrash primary:NO destructive:YES] setEnabled:enabled];
+                         icon:LMIconTrash primary:NO] setEnabled:enabled];
             }
             [page endActions];
             [self renderLiveTransactionOnPage];
@@ -2225,7 +2223,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [page line:@"title" text:@"Repositories"];
         [page line:@"meta" text:@"APT reads software from these sources. Only sources added by Store can be removed here."];
         [[page action:@"Add Repository…" selector:@selector(addSource:) key:@"add"
-                 icon:LMIconPlus primary:YES destructive:NO] setEnabled:enabled || (!loading && [self canNavigate])];
+                 icon:LMIconPlus primary:YES] setEnabled:enabled || (!loading && [self canNavigate])];
         [self renderLiveTransactionOnPage];
         for (StoreRepository *repo in repositories) {
             NSString *rid = [repo repoId];
@@ -2238,7 +2236,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                 [[repo signedBy] length] ? [repo signedBy] : @"No explicit signing key shown")];
             if ([repo isManagedByStore]) {
                 LMBarButton *b = [page action:@"Review Removal…" selector:@selector(removeSource:)
-                                          key:F(@"remove.%@", rid) icon:LMIconTrash primary:NO destructive:YES];
+                                          key:F(@"remove.%@", rid) icon:LMIconTrash primary:NO];
                 [b setTag:[repositories indexOfObjectIdenticalTo:repo]];
                 [b setEnabled:enabled];
             }
@@ -2257,7 +2255,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             BOOL canInstallFwupd = [self canPlan] && [packagesByName objectForKey:@"fwupd"] != nil;
             [page beginActions];
             [[page action:@"Review Install fwupd…" selector:@selector(installFwupd:) key:@"fwupd.install"
-                     icon:LMIconDown primary:YES destructive:NO] setEnabled:canInstallFwupd];
+                     icon:LMIconDown primary:YES] setEnabled:canInstallFwupd];
             [page endActions];
             [self renderLiveTransactionOnPage];
             if (catalogLoaded && ![packagesByName objectForKey:@"fwupd"]) {
@@ -2279,11 +2277,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             BOOL offline = (getenv("LUMEN_STORE_OFFLINE") != NULL && strcmp(getenv("LUMEN_STORE_OFFLINE"), "1") == 0);
             [page beginActions];
             [[page action:@"Check for Firmware Updates…" selector:@selector(checkFirmwareUpdates:) key:@"fwupd.check"
-                     icon:LMIconRefresh primary:(firmwareUpdateCount == 0 && fwActionEnabled && !offline) destructive:NO]
+                     icon:LMIconRefresh primary:(firmwareUpdateCount == 0 && fwActionEnabled && !offline)]
                 setEnabled:fwActionEnabled && !offline];
             if (firmwareUpdateCount > 1) {
                 [[page action:@"Update All Firmware…" selector:@selector(updateAllFirmware:) key:@"fwupd.updateall"
-                         icon:LMIconUp primary:YES destructive:NO] setEnabled:fwActionEnabled];
+                         icon:LMIconUp primary:YES] setEnabled:fwActionEnabled];
             }
             [page endActions];
             [self renderLiveTransactionOnPage];
@@ -2316,7 +2314,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                        busy:inspecting
                  showLoader:inspecting && showProgress];
         [[page action:@"Open Package…" selector:@selector(openLocal:) key:@"local"
-                 icon:LMIconFolder primary:YES destructive:NO] setEnabled:!job];
+                 icon:LMIconFolder primary:YES] setEnabled:!job];
         if (failed) [page line:@"error" text:outcome];
     }
     [page end];
@@ -3037,15 +3035,15 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             accent:YES];
     [page beginActions];
     [page action:@"View Live Output…" selector:@selector(showActivity:) key:@"live.activity"
-            icon:LMIconDocument primary:NO destructive:NO];
+            icon:LMIconDocument primary:NO];
     if ([job canStop]) {
         [page action:@"Cancel" selector:@selector(stop:) key:@"live.cancel"
-                icon:LMIconClose primary:NO destructive:YES];
+                icon:LMIconClose primary:NO];
     }
     NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, LMMotionNow() - txLastUpdateAt) : 0.0;
     if ((txPhase == StoreTxPhaseWaitingLock || quiet >= 15.0) && [activityMonitorLaunchArguments() count]) {
         [page action:@"Activity Monitor" selector:@selector(openActivityMonitor:) key:@"live.monitor"
-                icon:LMIconForward primary:NO destructive:NO];
+                icon:LMIconForward primary:NO];
     }
     [page endActions];
 }
@@ -3205,18 +3203,18 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [activityPage beginActions];
         if ([job canStop]) {
             [activityPage action:@"Cancel" selector:@selector(stop:) key:@"stop"
-                            icon:LMIconClose primary:NO destructive:YES];
+                            icon:LMIconClose primary:NO];
         }
         if (applying && [txLiveOutput length]) {
             [activityPage action:@"Copy Live Log" selector:@selector(copyTransactionLog:) key:@"copylog"
-                            icon:LMIconCopy primary:NO destructive:NO];
+                            icon:LMIconCopy primary:NO];
         }
         if (applying && [activityMonitorLaunchArguments() count]) {
             [activityPage action:@"Activity Monitor" selector:@selector(openActivityMonitor:) key:@"monitor"
-                            icon:LMIconForward primary:NO destructive:NO];
+                            icon:LMIconForward primary:NO];
         }
         [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"
-                        icon:-1 primary:NO destructive:NO];
+                        icon:-1 primary:NO];
         [activityPage endActions];
         if (applying) {
             [activityPage section:@"Live output"];
@@ -3230,18 +3228,18 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [activityPage beginActions];
         if (failed || catalogError) {
             [[activityPage action:@"Reload Catalog" selector:@selector(recover:) key:@"recover"
-                             icon:-1 primary:YES destructive:NO] setEnabled:!loading];
+                             icon:-1 primary:YES] setEnabled:!loading];
         }
         if ([diagnostic length]) {
             [activityPage action:@"Copy Log" selector:@selector(copyTransactionLog:) key:@"copylog"
-                            icon:LMIconCopy primary:NO destructive:NO];
+                            icon:LMIconCopy primary:NO];
         }
         if (failed && [activityMonitorLaunchArguments() count]) {
             [activityPage action:@"Activity Monitor" selector:@selector(openActivityMonitor:) key:@"monitor"
-                            icon:LMIconForward primary:NO destructive:NO];
+                            icon:LMIconForward primary:NO];
         }
         [activityPage action:@"Show Store" selector:@selector(reopen:) key:@"return"
-                        icon:-1 primary:NO destructive:NO];
+                        icon:-1 primary:NO];
         [activityPage endActions];
         if (failed || catalogError) {
             [activityPage line:@"help" text:needsReload ?
@@ -3561,6 +3559,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     replace(&pending, preview);
     LMReview *sheet = [LMReview presentIn:window header:LMHeaderClass() ? LMSizeHeader : 0
         title:[preview title] explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
+    // Removing software or a source is the loss this sheet confirms. Installing and checking lose nothing.
+    [sheet setConstructive:![verb hasPrefix:@"Remove"]];
     [sheet setTextScale:scale touch:touch rightToLeft:rtl];
     if (!sheet) replace(&pending, nil);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@", action, [preview targetName]);

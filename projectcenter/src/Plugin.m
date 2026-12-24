@@ -88,6 +88,8 @@ BOOL LPCReviewing(NSWindow *window) { return review && [review window]==window; 
     review=[LMReview presentIn:owner header:[[owner delegate] isKindOfClass:[PCProjectWindow class]] ? LMSizeHeader : 0
         title:@"Stop work and quit?" explanation:message confirm:@"Stop and Quit"
         target:self action:@selector(ended:)];
+    // Interrupted work can be run again and saved files stay, so this is not red.
+    [review setConstructive:YES];
     if (!review) { [reviewing release]; reviewing=nil; }
 }
 @end

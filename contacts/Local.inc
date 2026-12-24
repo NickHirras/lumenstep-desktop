@@ -159,6 +159,7 @@
     if (![entries count]) {
         LMReview *empty = [LMReview presentIn:[self window] header:LMSizeHeader title:@"Trash is empty"
             explanation:@"Deleted local contacts appear here." confirm:@"OK" target:self action:@selector(dismissTrash:)];
+        [empty setConstructive:YES];
         [self styleReview:empty];
         return;
     }
@@ -169,6 +170,7 @@
     LMReview *sheet = [LMReview presentIn:[self window] header:LMSizeHeader title:@"Trash"
         explanation:message confirm:@"Restore" target:self action:@selector(restoreFromTrash:)];
     if ([entries count]>1) [sheet offerSafeDefault:@"Next"];
+    [sheet setConstructive:YES];
     [self styleReview:sheet];
 }
 - (void)dismissTrash:(id)sender {}

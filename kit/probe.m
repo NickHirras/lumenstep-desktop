@@ -581,15 +581,24 @@ static void reviewGeometry(void) {
     assert(NSMidX([surface frame]) == 340);
     assert(NSMaxY([sheet frame]) == 410 - LMSizeHeader);
     assert(NSMaxY([surface frame]) == NSHeight([sheet bounds]) - LMSpace4);
-    assert(NSMinX([verb frame]) < NSMinX([cancel frame]));
+    // The loss is the one filled button, red, at the trailing edge. Cancel
+    // beside it is plain and still the button Return presses.
+    assert([verb lmButtonRole] == LMButtonRoleDestructiveConfirm);
+    assert([cancel lmButtonRole] == LMButtonRoleSecondary && [owner defaultButtonCell] == [cancel cell]);
+    assert(NSMinX([verb frame]) == NSMaxX([cancel frame]) + LMSpace2);
+    assert(NSMaxX([verb frame]) == NSWidth([surface frame]) - LMPageInset(680));
+    [sheet setConstructive:YES];
+    assert([verb lmButtonRole] == LMButtonRolePrimary && [cancel lmButtonRole] == LMButtonRoleSecondary);
+    [sheet setConstructive:NO];
     [sheet setTextScale:1 touch:YES rightToLeft:YES];
-    assert(NSMinX([verb frame]) > NSMinX([cancel frame]));
+    assert(NSMaxX([verb frame]) == NSMinX([cancel frame]) - LMSpace2);
+    assert(NSMinX([verb frame]) == LMPageInset(680));
     assert(NSHeight([cancel frame]) >= LMSizeTouchTarget);
     [owner setContentSize:NSMakeSize(320,410)];
     [sheet setTextScale:2 touch:YES rightToLeft:NO];
     assert(NSWidth([surface frame]) == 320 - 2 * LMSpace4);
     assert(NSWidth([verb frame]) == NSWidth([cancel frame]));
-    assert(NSMaxY([verb frame]) < NSMinY([cancel frame]));
+    assert(NSMaxY([cancel frame]) < NSMinY([verb frame]));
     assert([owner firstResponder] == cancel);
     [owner setContentSize:NSMakeSize(320,220)];
     assert([cancel enclosingScrollView] && [owner firstResponder] == cancel);
@@ -610,6 +619,12 @@ static void reviewGeometry(void) {
     NSButton *save = (NSButton *)[cancel nextKeyView];
     assert([[save title] isEqual:@"Save All"]);
     assert(!NSIntersectsRect([cancel frame],[save frame]));
+    // Beside a safe primary the loss is red ink, alone at the leading edge.
+    verb = (NSButton *)[save nextKeyView];
+    assert([save lmButtonRole] == LMButtonRolePrimary && [cancel lmButtonRole] == LMButtonRoleSecondary);
+    assert([verb lmButtonRole] == LMButtonRoleDestructiveAlternative && [owner defaultButtonCell] == [cancel cell]);
+    assert(NSMinX([verb frame]) < NSMinX([cancel frame]) && NSMinX([save frame]) == NSMaxX([cancel frame]) + LMSpace2);
+    assert(NSMinX([save frame]) - NSMaxX([verb frame]) > NSWidth([cancel frame]));
     [owner setContentSize:NSMakeSize(320,310)];
     [sheet setTextScale:2 touch:YES rightToLeft:YES];
     assert([cancel superview] == [save superview] && !NSIntersectsRect([cancel frame],[save frame]));
@@ -619,9 +634,13 @@ static void reviewGeometry(void) {
         sheet = [LMReview presentIn:owner header:0 title:@"Name already in use" explanation:text
             confirm:@"Skip" target:contact action:@selector(reviewEnded:)];
         [sheet offerSafeDefault:@"Keep Both"];
+        [sheet setConstructive:YES];
         [sheet setTextScale:2 touch:YES rightToLeft:YES];
         NSButton *primary = (NSButton *)[owner firstResponder];
         assert([[primary title] isEqual:@"Keep Both"] && [owner defaultButtonCell] == [primary cell]);
+        // Skipping loses nothing, so the sheet has no red.
+        assert([primary lmButtonRole] == LMButtonRolePrimary);
+        assert([[primary nextKeyView] lmButtonRole] == LMButtonRoleSecondary);
         assert(!NSIsEmptyRect([primary visibleRect]));
         NSString *key = escape ? @"\033" : @"\r";
         NSEvent *event = [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0
@@ -637,6 +656,7 @@ static void reviewGeometry(void) {
     [sheet setTextScale:2 touch:YES rightToLeft:YES];
     NSButton *done = (NSButton *)[owner firstResponder];
     assert([[done title] isEqual:@"Done"] && [owner defaultButtonCell] == [done cell]);
+    assert([done lmButtonRole] == LMButtonRolePrimary);
     assert(!NSIsEmptyRect([done visibleRect]));
     [done performClick:nil];
     assert(![sheet confirmed] && ![sheet choseSave] && ![LMReview activeIn:owner]);

@@ -178,6 +178,12 @@ launch() {
 }
 probe() { python3 /work/activity/probe.py >"$1"; }
 shot() { grim -g '210,154 1180x740' "$1.png"; }
+# Share of clearly red pixels in one region of a capture.
+red() {
+    convert "$1.png" -crop "$2" +repage \( +clone -channel R -separate \) \( -clone 0 -channel B -separate \) \
+        -delete 0 -compose minus_src -composite -threshold 25% -format '%[fx:mean]' info:
+}
+no_red() { awk -v share="$(red "$1" "$2")" 'BEGIN { exit !(share < 0.01) }'; }
 shortcut() { wtype -M ctrl -k "$1" -m ctrl -s 300; }
 find_pid() {
     shortcut f
@@ -279,6 +285,10 @@ timeout 3 wl-paste -n </dev/null | grep -q "sleep (PID $dummy,"
 sleep .65
 shortcut k
 shot review
+# Quit… and Force Quit… only open a review, and asking a process to quit is not a loss: nothing is red.
+no_red review 60x26+999+671
+no_red review 96x26+1072+671
+no_red review 70x24+713+231
 probe tree-review
 grep -q '^dialog Quit sleep?' tree-review
 grep -q '^button Cancel .*FOCUSED' tree-review
@@ -302,6 +312,9 @@ wtype -M ctrl -M shift -k k -m shift -m ctrl -s 400
 probe tree-force
 grep -q '^dialog Force Quit python3?' tree-force
 shot force
+# Force Quit confirms a loss. It is the one red fill, at the trailing edge beside Cancel.
+awk -v share="$(red force 110x24+671+231)" 'BEGIN { exit !(share > 0.6) }'
+no_red force 96x26+1072+671
 wtype -k Escape -s 300
 kill -0 "$stubborn"
 click 1330 838 .4

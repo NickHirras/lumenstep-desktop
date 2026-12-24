@@ -837,8 +837,8 @@ static BOOL persistentSessions;
 - (void)showProblem:(NSString *)message title:(NSString *)title {
     NSAccessibilityPostNotificationWithUserInfo(self, NSAccessibilityAnnouncementRequestedNotification,
         [NSDictionary dictionaryWithObject:message forKey:NSAccessibilityAnnouncementKey]);
-    [LMReview presentIn:[self window] header:LMSizeHeader title:title
-        explanation:message confirm:@"OK" target:self action:@selector(dismissProblem:)];
+    [[LMReview presentIn:[self window] header:LMSizeHeader title:title
+        explanation:message confirm:@"OK" target:self action:@selector(dismissProblem:)] setConstructive:YES];
 }
 - (void)showProblem:(NSString *)message {
     [self showProblem:message title:@"Clipboard unavailable"];
@@ -1025,6 +1025,7 @@ static BOOL persistentSessions;
         return;
     }
     [sheet offerSafeDefault:@"Paste"];
+    [sheet setConstructive:YES];
     if ([[self superview] isKindOfClass:[NSSplitView class]]) {
         [sheet setHighlightView:self];
     }

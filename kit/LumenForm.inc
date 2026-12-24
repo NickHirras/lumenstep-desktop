@@ -392,11 +392,16 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 // GNUstep may deliver a key directly to the button instead of consulting
 // performKeyEquivalent:. Never let the focused destructive button own Return.
+// The theme paints the button by its role, so Cancel can be the window's
+// default button without being the filled one.
 @interface LMReviewButton : NSButton {
+@public
+    LMButtonRole role;
     BOOL pressing;
 }
 @end
 @implementation LMReviewButton
+- (LMButtonRole)lmButtonRole { return role; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)keyDown:(NSEvent *)event {
     if ([[event charactersIgnoringModifiers] isEqual:@" "] &&
@@ -415,6 +420,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if (pressing) { pressing = NO; [self highlight:NO]; }
     return [super resignFirstResponder];
 }
+@end
+
+@interface LMReview ()
+- (void)assignRoles;
 @end
 
 @implementation LMReview
@@ -452,24 +461,26 @@ static void LMAnnounce(NSView *view, NSString *text) {
     return button;
 }
 
+// One filled button per sheet, at the trailing edge: the safe alternative when
+// one is offered, otherwise the verb, red when it confirms a permanent loss.
+// Beside a safe alternative a losing verb is red ink at the leading edge.
+- (void)assignRoles {
+    LMButtonRole verb = saveButton ? (constructive ? LMButtonRoleSecondary : LMButtonRoleDestructiveAlternative)
+        : constructive ? LMButtonRolePrimary : LMButtonRoleDestructiveConfirm;
+    for (LMReviewButton *button in [NSArray arrayWithObjects:cancelButton, confirmButton, saveButton, nil]) {
+        button->role = button == saveButton ? LMButtonRolePrimary : button == confirmButton ? verb
+            : confirmButton ? LMButtonRoleSecondary : LMButtonRolePrimary;
+        [button setNeedsDisplay:YES];
+    }
+}
+
 - (void)refreshColors:(NSNotification *)note {
     BOOL dark = LMIsDark();
     [heading setTextColor:LMRawColor(dark ? LMPaletteDarkInk : LMPaletteLightInk)];
     [explanation setTextColor:LMRawColor(dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary)];
-    if (confirmButton) {
-        NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
-        [style setAlignment:NSCenterTextAlignment];
-        NSDictionary *attributes = [NSDictionary dictionaryWithObjectsAndKeys:
-            style, NSParagraphStyleAttributeName,
-            [confirmButton font], NSFontAttributeName,
-            LMRawColor((safeDefault || constructive) ? (dark ? LMPaletteDarkInk : LMPaletteLightInk)
-                                                     : (dark ? LMPaletteDarkDanger : LMPaletteLightDanger)), NSForegroundColorAttributeName, nil];
-        [confirmButton setAttributedTitle:[[[NSAttributedString alloc]
-            initWithString:[confirmButton title] attributes:attributes] autorelease]];
-    }
+    [self assignRoles];
     [self setNeedsDisplay:YES];
     [panel setNeedsDisplay:YES];
-    [cancelButton setNeedsDisplay:YES];
 }
 
 - (CGFloat)measureBody:(CGFloat)width {
@@ -479,36 +490,46 @@ static void LMAnnounce(NSView *view, NSString *text) {
     return y;
 }
 
+// Cancel and the filled button share the trailing edge, the filled one outermost.
+// A verb beside a safe alternative takes the leading edge. Too narrow, they
+// stack full width in the same reading order.
 - (CGFloat)arrangeActionsAt:(NSPoint)origin width:(CGFloat)width {
     CGFloat minimum = touch ? LMSizeTouchTarget : LMSizeTarget;
-    CGFloat cancelWidth = MAX(minimum, ceil([[cancelButton cell] cellSize].width) + 2 * LMSpace3);
-    if (!confirmButton) {
-        CGFloat w = MIN(width, cancelWidth);
-        CGFloat h = MAX(minimum, LMTextHeight([cancelButton title], [cancelButton font], MAX(1, w - 2 * LMSpace3)) + LMSpace3);
-        [cancelButton setFrame:NSMakeRect(rtl ? origin.x : origin.x + width - w, origin.y, w, h)];
-        return h;
+    NSButton *filled = saveButton ?: confirmButton ?: cancelButton;
+    NSButton *leading = saveButton ? confirmButton : nil;
+    NSArray *order = [NSArray arrayWithObjects:leading ?: cancelButton,
+        leading ? cancelButton : filled != cancelButton ? filled : nil, leading ? filled : nil, nil];
+    CGFloat total = -LMSpace2, widths[3];
+    for (NSUInteger i = 0; i < [order count]; i++) {
+        widths[i] = MAX(minimum, ceil([[[order objectAtIndex:i] cell] cellSize].width) + 2 * LMSpace3);
+        total += widths[i] + LMSpace2;
     }
-    CGFloat verbWidth = MAX(minimum, ceil([[confirmButton cell] cellSize].width) + 2 * LMSpace3);
-    CGFloat saveWidth = saveButton ? MAX(minimum, ceil([[saveButton cell] cellSize].width) + 2 * LMSpace3) : 0;
-    BOOL stacked = cancelWidth + verbWidth + LMSpace2 + (saveButton ? saveWidth + LMSpace2 : 0) > width;
     CGFloat control = MAX(minimum, ceil(LMTypeActionHeight * textScale) + LMSpace3);
-    if (stacked) {
-        cancelWidth = verbWidth = saveWidth = width;
-        for (NSButton *button in [NSArray arrayWithObjects:cancelButton, confirmButton, saveButton, nil]) {
-            CGFloat label = LMTextHeight([button title], [button font], width - 2 * LMSpace3);
-            control = MAX(control, label + LMSpace3);
+    if ([order count] == 1) {
+        CGFloat w = MIN(width, widths[0]);
+        control = MAX(minimum, LMTextHeight([cancelButton title], [cancelButton font], MAX(1, w - 2 * LMSpace3)) + LMSpace3);
+        [cancelButton setFrame:NSMakeRect(rtl ? origin.x : origin.x + width - w, origin.y, w, control)];
+        return control;
+    }
+    if (total > width) {
+        for (NSButton *button in order)
+            control = MAX(control, LMTextHeight([button title], [button font], MAX(1, width - 2 * LMSpace3)) + LMSpace3);
+        CGFloat y = origin.y;
+        for (NSButton *button in order) {
+            [button setFrame:NSMakeRect(origin.x, y, width, control)];
+            y += control + LMSpace2;
         }
+        return y - LMSpace2 - origin.y;
     }
-    CGFloat right = origin.x + width;
-    [confirmButton setFrame:NSMakeRect(rtl ? right - verbWidth : origin.x, origin.y, verbWidth, control)];
-    [cancelButton setFrame:NSMakeRect(rtl ? origin.x : right - cancelWidth,
-        origin.y + (stacked ? control + LMSpace2 : 0), cancelWidth, control)];
-    if (saveButton) {
-        CGFloat x = rtl ? origin.x + cancelWidth + LMSpace2 : right - cancelWidth - LMSpace2 - saveWidth;
-        [saveButton setFrame:NSMakeRect(stacked ? origin.x : x, origin.y + (stacked ? 2*(control+LMSpace2) : 0),
-                                       saveWidth, control)];
+    // Lay the trailing group out from the outer edge inward.
+    CGFloat edge = rtl ? origin.x : origin.x + width;
+    for (NSUInteger i = [order count]; i-- > (leading ? 1 : 0);) {
+        CGFloat w = widths[i];
+        [[order objectAtIndex:i] setFrame:NSMakeRect(rtl ? edge : edge - w, origin.y, w, control)];
+        edge += rtl ? w + LMSpace2 : -(w + LMSpace2);
     }
-    return stacked ? control * 2 + LMSpace2 + (saveButton ? control + LMSpace2 : 0) : control;
+    if (leading) [leading setFrame:NSMakeRect(rtl ? origin.x + width - widths[0] : origin.x, origin.y, widths[0], control)];
+    return control;
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
@@ -935,12 +956,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     NSColor *danger = LMRawColor(dark ? LMPaletteDarkDanger : LMPaletteLightDanger);
     [heading setTextColor:ink];
     [explanation setTextColor:secondary];
-    if (confirmButton) {
-        // Leave confirmButton with its plain title so Lumen.theme styles the
-        // window's defaultButtonCell with accentFill and white onAccent ink.
-        [confirmButton setTitle:[confirmButton title]];
-        [confirmButton setNeedsDisplay:YES];
-    }
+    [self assignRoles];
     for (LMFormSheetRow *row in entries) {
         [row->labelView setTextColor:ink];
         if (row->textInput) {
@@ -956,7 +972,6 @@ static void LMAnnounce(NSView *view, NSString *text) {
     }
     [self setNeedsDisplay:YES];
     [panel setNeedsDisplay:YES];
-    [cancelButton setNeedsDisplay:YES];
     (void)note;
 }
 
@@ -985,34 +1000,6 @@ static void LMAnnounce(NSView *view, NSString *text) {
         if (i + 1 < [entries count]) y += LMSpace4;
     }
     return y;
-}
-
-- (CGFloat)arrangeActionsAt:(NSPoint)origin width:(CGFloat)width {
-    if (!confirmButton) return [super arrangeActionsAt:origin width:width];
-    CGFloat minimum = touch ? LMSizeTouchTarget : LMSizeTarget;
-    CGFloat cancelWidth = MAX(minimum, ceil([[cancelButton cell] cellSize].width) + 2 * LMSpace3);
-    CGFloat verbWidth = MAX(minimum, ceil([[confirmButton cell] cellSize].width) + 2 * LMSpace3);
-    BOOL stacked = (cancelWidth + verbWidth + LMSpace2 > width);
-    CGFloat control = MAX(minimum, ceil(LMTypeActionHeight * textScale) + LMSpace3);
-    if (stacked) {
-        cancelWidth = verbWidth = width;
-        for (NSButton *b in [NSArray arrayWithObjects:cancelButton, confirmButton, nil]) {
-            CGFloat label = LMTextHeight([b title], [b font], MAX(1, width - 2 * LMSpace3));
-            control = MAX(control, label + LMSpace3);
-        }
-        [cancelButton setFrame:NSMakeRect(origin.x, origin.y, width, control)];
-        [confirmButton setFrame:NSMakeRect(origin.x, origin.y + control + LMSpace2, width, control)];
-        return control * 2 + LMSpace2;
-    }
-    CGFloat right = origin.x + width;
-    if (rtl) {
-        [confirmButton setFrame:NSMakeRect(origin.x, origin.y, verbWidth, control)];
-        [cancelButton setFrame:NSMakeRect(origin.x + verbWidth + LMSpace2, origin.y, cancelWidth, control)];
-    } else {
-        [confirmButton setFrame:NSMakeRect(right - verbWidth, origin.y, verbWidth, control)];
-        [cancelButton setFrame:NSMakeRect(right - verbWidth - LMSpace2 - cancelWidth, origin.y, cancelWidth, control)];
-    }
-    return control;
 }
 
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft {

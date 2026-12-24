@@ -2,6 +2,14 @@
 #import "LEEditor.h"
 #include <assert.h>
 
+static NSButton *ButtonTitled(NSView *root, NSString *title) {
+    if ([root isKindOfClass:[NSButton class]] && [[(NSButton *)root title] isEqual:title]) return (NSButton *)root;
+    for (NSView *view in [root subviews]) {
+        NSButton *found = ButtonTitled(view, title);
+        if (found) return found;
+    }
+    return nil;
+}
 static void SpinUntilMatches(LEEditor *c) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
     while ((!c->matches || c->busy) && [deadline timeIntervalSinceNow] > 0)
@@ -212,6 +220,14 @@ int main(void) {
     [c closeTab];
     LMReview *sheet = [LMReview activeIn:c->window];
     assert(sheet);
+    // Save is the one filled button, at the trailing edge. Losing the text is
+    // red ink at the leading edge, and Cancel still answers Return.
+    NSButton *save = ButtonTitled(sheet, @"Save"), *keep = ButtonTitled(sheet, @"Cancel");
+    NSButton *discard = ButtonTitled(sheet, @"Discard Changes");
+    assert([save lmButtonRole] == LMButtonRolePrimary && [keep lmButtonRole] == LMButtonRoleSecondary);
+    assert([discard lmButtonRole] == LMButtonRoleDestructiveAlternative);
+    assert([c->window defaultButtonCell] == [keep cell]);
+    assert(NSMaxX([discard frame]) < NSMinX([keep frame]) && NSMaxX([keep frame]) < NSMinX([save frame]));
     [c command:@"New Tab"];
     assert([c->tabs count] == 3);
     [sheet cancel:nil];

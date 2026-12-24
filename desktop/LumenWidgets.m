@@ -3208,7 +3208,6 @@ static const CGFloat ChatPad = 12.0;
                 LMBarButton *rmBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(rmX, 22, rmW, 32)] autorelease];
                 [rmBtn configure:wid label:@"Remove" selected:NO palette:pal];
                 [rmBtn setToolTip:[NSString stringWithFormat:@"Remove %@", name]];
-                [rmBtn setDestructive:YES];
                 [rmBtn setOutlined:YES];
                 [rmBtn setTarget:self];
                 [rmBtn setAction:@selector(removePlacedWidget:)];

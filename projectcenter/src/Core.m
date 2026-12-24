@@ -137,7 +137,7 @@ void LPCDrawIcon(IconName name, CGFloat x, CGFloat y, CGFloat size, int color) {
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     BOOL fillSelected = marked && !hideSelectedBg;
     if (primary && enabled) {
-        [LMRawColor(barDestructive ? palette.critical : palette.accentFill) setFill]; [path fill];
+        [LMRawColor(barDestructive ? palette.criticalFill : palette.accentFill) setFill]; [path fill];
         if (motion.wash.value > 0.0) {
             [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] setFill]; [path fill];
         }

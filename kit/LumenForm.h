@@ -51,6 +51,9 @@
 
 // One decision per owner. Return cancels unless a safe default is explicitly offered. The target receives one
 // synchronous reply after focus restoration, even if the owner closes.
+// The verb confirms a permanent loss: red fill at the trailing edge, with Cancel
+// beside it holding focus, Return and Escape. Call setConstructive: when
+// nothing is lost.
 // In windowShouldClose: cancel an active review and return NO. Use activeIn:
 // to disable conflicting app commands. Revalidate the target on confirmation.
 @interface LMReview : NSView {
@@ -81,11 +84,15 @@
 + (instancetype)activeIn:(NSWindow *)owner;
 + (BOOL)cancelActiveIn:(NSWindow *)owner;
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft;
-// Optional safe alternative for a destructive decision. Return still cancels.
+// Optional safe alternative for a destructive decision, such as Save. It takes
+// the accent fill at the trailing edge and the verb becomes red ink at the
+// leading edge. Return still cancels.
 - (void)offerSave:(NSString *)title;
-// For a non-destructive alternative such as Keep Both. Escape still cancels.
+// The same, where the alternative such as Keep Both is also what Return
+// chooses. Escape still cancels.
 - (void)offerSafeDefault:(NSString *)title;
-// Render the confirm verb in standard ink instead of danger red while keeping Cancel as default.
+// The verb loses nothing, such as Open or Skip. Paint it as the accent primary,
+// or in ink beside a safe alternative. Cancel stays the default.
 - (void)setConstructive:(BOOL)flag;
 // Spotlight a target subview (such as one split pane) while dimming siblings.
 - (void)setHighlightView:(NSView *)view;

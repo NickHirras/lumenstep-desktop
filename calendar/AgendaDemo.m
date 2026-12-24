@@ -2462,13 +2462,12 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
 - (LMBarButton *)makeBarButton:(NSString *)name label:(NSString *)label icon:(NSInteger)icon
-                      outlined:(BOOL)outlined primary:(BOOL)primary destructive:(BOOL)destructive
+                      outlined:(BOOL)outlined primary:(BOOL)primary
                            tag:(NSInteger)tag action:(SEL)action {
     LMBarButton *btn=[[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     if (icon>=0) [btn setIcon:icon];
     [btn setOutlined:outlined];
     [btn setPrimary:primary];
-    [btn setDestructive:destructive];
     if (primary) [btn setFont:LMFont(LMTypeActionSize,YES)];
     [btn configure:name label:label selected:NO palette:LMPaletteCurrent()];
     [btn setTag:tag];
@@ -2504,7 +2503,7 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [self addSubview:syncProgress];
 
         inspectorButton=[self makeBarButton:@"Event Inspector" label:@"" icon:LMIconInfo
-            outlined:YES primary:NO destructive:NO tag:0 action:@selector(toggleInspector:)];
+            outlined:YES primary:NO tag:0 action:@selector(toggleInspector:)];
         [self addSubview:inspectorButton];
 
         reminderButton=[[[AgendaBarButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -2516,22 +2515,22 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [self addSubview:reminderButton];
 
         prevButton=[self makeBarButton:@"Previous month" label:@"" icon:LMIconBack
-            outlined:YES primary:NO destructive:NO tag:PreviousPeriod action:@selector(performAction:)];
+            outlined:YES primary:NO tag:PreviousPeriod action:@selector(performAction:)];
         nextButton=[self makeBarButton:@"Next month" label:@"" icon:LMIconForward
-            outlined:YES primary:NO destructive:NO tag:NextPeriod action:@selector(performAction:)];
+            outlined:YES primary:NO tag:NextPeriod action:@selector(performAction:)];
         todayButton=[self makeBarButton:@"Today" label:@"Today" icon:-1
-            outlined:YES primary:NO destructive:NO tag:GoToday action:@selector(performAction:)];
+            outlined:YES primary:NO tag:GoToday action:@selector(performAction:)];
         newEventButton=[self makeBarButton:@"New event" label:@"New Event" icon:LMIconPlus
-            outlined:NO primary:YES destructive:NO tag:NewEvent action:@selector(performAction:)];
+            outlined:NO primary:YES tag:NewEvent action:@selector(performAction:)];
         [self addSubview:prevButton];
         [self addSubview:nextButton];
         [self addSubview:todayButton];
         [self addSubview:newEventButton];
 
         bannerSecondaryButton=[self makeBarButton:@"Settings" label:@"Settings" icon:-1
-            outlined:YES primary:NO destructive:NO tag:0 action:@selector(bannerSecondaryClicked:)];
+            outlined:YES primary:NO tag:0 action:@selector(bannerSecondaryClicked:)];
         bannerPrimaryButton=[self makeBarButton:@"Dismiss" label:@"Dismiss" icon:-1
-            outlined:YES primary:NO destructive:NO tag:0 action:@selector(bannerPrimaryClicked:)];
+            outlined:YES primary:NO tag:0 action:@selector(bannerPrimaryClicked:)];
         [bannerSecondaryButton setHidden:YES];
         [bannerPrimaryButton setHidden:YES];
         [self addSubview:bannerSecondaryButton];
@@ -2547,11 +2546,11 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [actionDrawer setHidden:YES];
         actionBarContent=[[[AgendaActionBarView alloc] initWithFrame:NSMakeRect(0,0,233,48)] autorelease];
         editActionButton=[self makeBarButton:@"Edit event" label:@"Edit" icon:-1
-            outlined:YES primary:NO destructive:NO tag:0 action:@selector(openSelected:)];
+            outlined:YES primary:NO tag:0 action:@selector(openSelected:)];
         reminderActionButton=[self makeBarButton:@"Event reminders" label:@"Reminder" icon:-1
-            outlined:YES primary:NO destructive:NO tag:0 action:@selector(toggleRemindersPopover:)];
+            outlined:YES primary:NO tag:0 action:@selector(toggleRemindersPopover:)];
         deleteActionButton=[self makeBarButton:@"Delete event" label:@"Delete" icon:-1
-            outlined:YES primary:NO destructive:YES tag:0 action:@selector(deleteSelectedEvent:)];
+            outlined:YES primary:NO tag:0 action:@selector(deleteSelectedEvent:)];
         [actionBarContent addSubview:editActionButton];
         [actionBarContent addSubview:reminderActionButton];
         [actionBarContent addSubview:deleteActionButton];
@@ -2589,13 +2588,13 @@ static NSComparisonResult compareStores(id a, id b, void *context) {
         [inspectorDrawer setHidden:YES];
         inspectorContent=[[[AgendaInspectorView alloc] initWithSurface:self] autorelease];
         inspectorCloseButton=[self makeBarButton:@"Close Inspector" label:@"" icon:LMIconClose
-            outlined:NO primary:NO destructive:NO tag:0 action:@selector(closeInspector:)];
+            outlined:NO primary:NO tag:0 action:@selector(closeInspector:)];
         inspectorEditButton=[self makeBarButton:@"Edit event" label:@"Edit" icon:-1
-            outlined:YES primary:NO destructive:NO tag:0 action:@selector(openSelected:)];
+            outlined:YES primary:NO tag:0 action:@selector(openSelected:)];
         inspectorReminderButton=[self makeBarButton:@"Event reminders" label:@"Reminders" icon:-1
-            outlined:YES primary:NO destructive:NO tag:0 action:@selector(toggleRemindersPopover:)];
+            outlined:YES primary:NO tag:0 action:@selector(toggleRemindersPopover:)];
         inspectorDeleteButton=[self makeBarButton:@"Delete event" label:@"Delete" icon:LMIconTrash
-            outlined:YES primary:NO destructive:YES tag:0 action:@selector(deleteSelectedEvent:)];
+            outlined:YES primary:NO tag:0 action:@selector(deleteSelectedEvent:)];
         [inspectorContent addSubview:inspectorCloseButton];
         [inspectorContent addSubview:inspectorEditButton];
         [inspectorContent addSubview:inspectorReminderButton];
@@ -6539,7 +6538,6 @@ static NSString *liveFieldString(NSTextField *field) {
     if (event && !readOnly && ([event isOnline] || ![[event event] rrule])) {
         deleteButton=[[[LMBarButton alloc] initWithFrame:NSMakeRect(16,by,96,LMSizeControl)] autorelease];
         [deleteButton setOutlined:YES];
-        [deleteButton setDestructive:YES];
         [deleteButton setIcon:LMIconTrash];
         [deleteButton configure:@"Delete" label:@"Delete" selected:NO palette:pal];
         [deleteButton setTarget:self]; [deleteButton setAction:@selector(remove:)];
@@ -7213,6 +7211,8 @@ static NSString *liveFieldString(NSTextField *field) {
         LMReview *sheet=[LMReview presentIn:window header:0 title:heading
             explanation:@"You can undo this deletion or restore the event from View → Trash for 30 days."
             confirm:@"Move to Trash" target:self action:@selector(confirmLocalEditorDelete:)];
+        // Trash keeps the event for 30 days.
+        [sheet setConstructive:YES];
         [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL([window contentView])];
         return;
     }

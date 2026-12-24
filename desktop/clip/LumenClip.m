@@ -114,7 +114,7 @@ static void drawClipGlyph(ClipGlyph g, NSRect slot, NSColor *color, CGFloat scal
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     BOOL fillSelected = marked && !hideSelectedBg;
     if (primary && enabled) {
-        [LMRawColor(barDestructive ? palette.critical : palette.accentFill) set]; [path fill];
+        [LMRawColor(barDestructive ? palette.criticalFill : palette.accentFill) set]; [path fill];
         [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
     } else {
         if (barOutlined && !fillSelected) {

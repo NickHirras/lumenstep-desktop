@@ -4,7 +4,7 @@ Open **✦ → Activity Monitor** or press **Ctrl+Shift+Esc**. A second activati
 
 ![Activity Monitor showing process list and resource usage](../docs/screenshots/tour/activity.webp)
 
-Activity Monitor uses the unified 48-unit header, traveling `LMPillMark` view switchers, outlined/destructive `LMBarButton` controls (**Quit** and **Force Quit**), and live-updating Light/Dark semantic palettes.
+Activity Monitor uses the unified 48-unit header, traveling `LMPillMark` view switchers, outlined `LMBarButton` controls (**Quit…** and **Force Quit…** open a review, and only the **Force Quit** confirmation is red), and live-updating Light/Dark semantic palettes.
 
 ## Read the system
 

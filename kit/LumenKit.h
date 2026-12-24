@@ -87,6 +87,21 @@ typedef struct {
 - (uint32_t)lumenRefreshAppearance;
 @end
 
+// What a button in a decision is for. Colour follows the role, never the
+// keyboard: the safe button keeps focus, Return and Escape without being filled.
+typedef enum {
+    LMButtonRoleSecondary = 0,          // Ink on outline. Cancel, Back, Stop, Not Now.
+    LMButtonRolePrimary,                // Accent fill, trailing. Completes the task.
+    LMButtonRoleDestructiveConfirm,     // Red fill, trailing. Confirms a permanent loss.
+    LMButtonRoleDestructiveAlternative  // Red ink on outline, leading, beside a safe primary.
+} LMButtonRole;
+
+// A themed NSButton that answers this is painted by its role. Any other
+// bordered button is primary when Return presses it.
+@interface NSObject (LMButtonRoleSource)
+- (LMButtonRole)lmButtonRole;
+@end
+
 static inline NSColor *LMRawColor(unsigned int hex) {
     return [NSColor colorWithCalibratedRed:((hex >> 16) & 255) / 255.0
         green:((hex >> 8) & 255) / 255.0 blue:(hex & 255) / 255.0 alpha:1.0];

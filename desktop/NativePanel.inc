@@ -2012,7 +2012,6 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     NSColor *muted = [LMRawColor(pal.muted) colorWithAlphaComponent:alpha];
     NSColor *succ = [LMRawColor(pal.dark ? LMPaletteDarkSuccess : LMPaletteLightSuccess) colorWithAlphaComponent:alpha];
     NSColor *succBg = [succ colorWithAlphaComponent:(pal.dark ? 0.16 : 0.11) * alpha];
-    NSColor *danger = [LMRawColor(pal.critical) colorWithAlphaComponent:alpha];
     NSColor *accentBorder = [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha];
     NSColor *hoverFill = [ink colorWithAlphaComponent:(pal.dark ? 0.09 : 0.06) * alpha];
     NSColor *tonalBg = [ink colorWithAlphaComponent:(pal.dark ? 0.10 : 0.06) * alpha];
@@ -2132,21 +2131,18 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     // Action buttons
     for (int i = 0; i < actionCount; ++i) {
         NSRect ar = actionRects[i];
-        BOOL isStop = [actionNames[i] isEqual:@"stopSharing"];
         BOOL isHover = (i == hoveredAction);
         BOOL isFocus = (i == focusedAction);
         NSBezierPath *ap = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(ar, 0.5, 0.5)
                                                            xRadius:LMRadiusControl yRadius:LMRadiusControl];
         if (isHover) {
-            [(isStop ? [danger colorWithAlphaComponent:(pal.dark ? 0.14 : 0.08) * alpha] : hoverFill) setFill];
+            [hoverFill setFill];
             [ap fill];
         }
-        NSColor *borderCol = isFocus ? accentBorder :
-            (isStop ? [danger colorWithAlphaComponent:0.50 * alpha] : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]);
-        [borderCol setStroke];
+        [(isFocus ? accentBorder : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]) setStroke];
         [ap setLineWidth:isFocus ? 2.0 : 1.0];
         [ap stroke];
-        NSDictionary *af = shellFont(13, YES, isStop ? danger : ink);
+        NSDictionary *af = shellFont(13, YES, ink);
         NSSize as = [actionLabels[i] sizeWithAttributes:af];
         [actionLabels[i] drawAtPoint:NSMakePoint(round(NSMidX(ar) - as.width / 2),
                                                  round(NSMidY(ar) - as.height / 2))

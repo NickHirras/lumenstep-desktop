@@ -720,7 +720,6 @@ static int specimenSize(id value) {
     [favorite setOutlined:YES];
     remove = [self button:@"Move to Trash" in:stage action:@selector(trash:)];
     [remove setOutlined:YES];
-    [remove setDestructive:YES];
     [remove setIcon:LMIconTrash];
     copyName = [self button:@"Copy name" in:stage action:@selector(copy:)];
     [copyName setOutlined:YES];

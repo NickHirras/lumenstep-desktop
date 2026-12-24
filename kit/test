@@ -149,7 +149,11 @@ echo 'dark 4263eb 0' >"$stage/lumen-appearance"
 xdotool windowsize "$win" 320 360
 sleep .5
 shot review-compact
-xdotool mousemove --window "$win" 80 192 sleep .1 mousedown 1 sleep .1 mouseup 1
+# The red confirm is the trailing button. Cancel beside it keeps the focus ring.
+awk -v confirm="$(measure review-compact 100x16+170+188 'mean.r-mean.b')" \
+    -v cancel="$(measure review-compact 60x10+72+184 'mean.r-mean.b')" \
+    'BEGIN {exit !(confirm > 0.3 && cancel < 0.1)}'
+xdotool mousemove --window "$win" 222 196 sleep .1 mousedown 1 sleep .1 mouseup 1
 shot review-keep-both
 # Return accepts the safe default. Escape cancels a second identical review.
 xdotool key Return sleep .4 key Escape

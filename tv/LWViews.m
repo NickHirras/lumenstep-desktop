@@ -1798,7 +1798,6 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     NSString *recLabel = isRec
         ? [NSString stringWithFormat:@"● %@", [activeRec formattedDuration] ?: @"0:00"]
         : @"Record";
-    [recordBtn setDestructive:isRec];
     [recordBtn setEnabled:(isRec || [controller playingChannel] != nil || [controller selectedChannel] != nil)];
     [recordBtn configure:@"Record live stream" label:recLabel selected:isRec palette:p];
 
@@ -2720,7 +2719,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [self addSubview:playBtn];
 
         stopBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [stopBtn setDestructive:YES];
+        [stopBtn setOutlined:YES];
         [stopBtn setIcon:LMIconStop];
         [stopBtn setTarget:ctrl];
         [stopBtn setAction:@selector(stopActiveRecording:)];
@@ -2735,7 +2734,6 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
         trashBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [trashBtn setOutlined:YES];
-        [trashBtn setDestructive:YES];
         [trashBtn setIcon:LMIconTrash];
         [trashBtn setTarget:ctrl];
         [trashBtn setAction:@selector(trashSelectedRecording:)];
@@ -2914,6 +2912,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [panel addSubview:directorySwitchBtn];
 
         removeBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        // Removes the source and its channels at once: the destructive alternative to Save.
         [removeBtn setOutlined:YES];
         [removeBtn setDestructive:YES];
         [removeBtn setTarget:self];
@@ -3348,7 +3347,6 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
         [self addSubview:openBtn];
 
         stopBtn = [[[LMBarButton alloc] initWithFrame:NSMakeRect(244, topY + 78, 100, 32)] autorelease];
-        [stopBtn setDestructive:YES];
         [stopBtn setOutlined:YES];
         [stopBtn setTarget:ctrl];
         [stopBtn setAction:@selector(stopBackgroundWork:)];
@@ -3895,7 +3893,6 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     NSString *recLabel = isRec
         ? [NSString stringWithFormat:@"● REC %@", [activeRec formattedDuration] ?: @"0:00"]
         : @"Record";
-    [root->recordBtn setDestructive:isRec];
     [root->recordBtn configure:@"Record live stream" label:recLabel selected:isRec palette:p];
 
     [root->modeSegments setSelectedIndex:(NSInteger)workingMode];
@@ -4301,7 +4298,6 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     NSString *recLabel = isRec
         ? [NSString stringWithFormat:@"● REC %@", [activeRec formattedDuration] ?: @"0:00"]
         : @"Record";
-    [root->recordBtn setDestructive:isRec];
     [root->recordBtn configure:@"Record live stream" label:recLabel selected:isRec palette:p];
 }
 

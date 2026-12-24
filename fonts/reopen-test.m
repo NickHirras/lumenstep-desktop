@@ -12,7 +12,8 @@
     [super applicationDidFinishLaunching:note];
     assert(modeSegments && [modeSegments selectedIndex] == LFViewSpecimen);
     assert([collection isOutlined] && [style isOutlined] && [refresh isOutlined]);
-    assert([remove isOutlined] && [remove isDestructive]);
+    // Move to Trash can be undone, so it is an ordinary button.
+    assert([remove isOutlined] && ![remove isDestructive]);
     assert([install icon] == 13 || [install icon] == -1);
     assert(progress && progressVisible && ![progress isHidden]);
     [self performSelector:@selector(closeDuringRefresh) withObject:nil afterDelay:.2];

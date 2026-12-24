@@ -2163,7 +2163,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [restoreTrashButton setPrimary:YES];
     [restoreTrashButton setFont:LMFont(LMTypeCaptionSize, YES)];
     emptyTrashButton = [self barButton:@selector(emptyTrash:) icon:LMIconTrash outlined:YES];
-    [emptyTrashButton setDestructive:YES];
     [emptyTrashButton setFont:LMFont(LMTypeCaptionSize, NO)];
 
     extractArchiveButton = [[[LMSplitButton alloc] initWithFrame:NSZeroRect
@@ -2328,7 +2327,6 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     inspectorDeleteButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [inspectorDeleteButton setIcon:LMIconTrash];
     [inspectorDeleteButton setOutlined:YES];
-    [inspectorDeleteButton setDestructive:YES];
     [inspectorDeleteButton setFont:LMFont(12.5, NO)];
     [inspectorDeleteButton setTarget:self];
     [inspectorDeleteButton setAction:@selector(deleteSelectedPermanently:)];
@@ -5631,7 +5629,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         } else {
             [self addContextItemTo:entries title:@"Move to Trash" shortcut:@"Del" action:@selector(trashSelected:) enabled:anyModifiable checked:NO destructive:NO];
         }
-        [self addContextItemTo:entries title:@"Delete Permanently…" shortcut:@"Shift+Del" action:@selector(deleteSelectedPermanently:) enabled:anyModifiable checked:NO destructive:YES];
+        [self addContextItemTo:entries title:@"Delete Permanently…" shortcut:@"Shift+Del" action:@selector(deleteSelectedPermanently:) enabled:anyModifiable checked:NO destructive:NO];
     } else {
         [self select:nil];
         if ([self inRecents]) return [self locationContextMenu];
@@ -5644,7 +5642,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [self addContextItemTo:entries title:@"New Folder" shortcut:@"Ctrl+Shift+N" action:@selector(createNewFolder:) enabled:writableDir checked:NO destructive:NO];
                 [self addContextItemTo:entries title:@"Paste" shortcut:@"Ctrl+V" action:@selector(paste:) enabled:(canPaste && writableDir) checked:NO destructive:NO];
             } else {
-                [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:([items count] > 0) checked:NO destructive:YES];
+                [self addContextItemTo:entries title:@"Empty Trash…" shortcut:@"" action:@selector(emptyTrash:) enabled:([items count] > 0) checked:NO destructive:NO];
             }
         }
         [self addContextSeparatorTo:entries];

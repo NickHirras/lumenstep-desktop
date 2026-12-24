@@ -414,7 +414,7 @@ enum { DialogCancel, DialogAccept, DialogBrief };
     CGFloat radius = LMInterpolateRadius(10.0, 7.0, press);
     BOOL active = i == DialogAccept;
     NSColor *color = !active ? [ink colorWithAlphaComponent:.09] :
-        (modalCard ? accent : LMRawColor(0xc82f42));
+        (modalCard ? accent : LMRawColor(LMPaletteCurrent().criticalFill));
     NSBezierPath *face = dialogBox(box, radius, color);
     if (!active) {
         [[ink colorWithAlphaComponent:.16] setStroke];

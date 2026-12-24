@@ -60,7 +60,7 @@ open_contacts
 /tmp/recovery pruned
 click 171 700
 shot trash
-click 413 261
+click 703 265
 shot restored
 expect_count 12
 xdotool key ctrl+z sleep .5
@@ -156,7 +156,7 @@ for kind in "${cases[@]}"; do
     timeout 5 tail --pid="$pid" -f /dev/null
     wait "$pid"
     open_contacts
-    click 410 318
+    click 677 305
     timeout 5 tail --pid="$pid" -f /dev/null
     wait "$pid"
     cmp "$path" /tmp/expected

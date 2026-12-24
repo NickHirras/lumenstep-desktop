@@ -111,7 +111,7 @@ Every thread shows its active filesystem scope in the strip below the header.
 
 Power users can arm **Full Access** per thread in `LumenAssistant` or as the default in **System Settings → Actions & AI**.
 
-1. **Explicit danger review.** Enabling Full Access always presents an owner-bound `LMReview` sheet with **Cancel** as the default action and danger-styled confirmation (**Enable Full Access**), stating clearly that the agent gains unrestricted access to `~/`, terminal commands and Desktop MCP actions (including sending email) without confirmation prompts.
+1. **Explicit review.** Enabling Full Access always presents an owner-bound `LMReview` sheet with **Cancel** holding focus and Return, and one accent **Enable Full Access** at the trailing edge. It is consent that one click takes back, so it follows the [button roles](controls.md#button-roles) and is not red. The sheet states clearly that the agent gains unrestricted access to `~/`, terminal commands and Desktop MCP actions (including sending email) without confirmation prompts.
 2. **Persistent visual indicator & 1-click lock.** Any thread in Full Access displays a high-contrast **`Full Access · Lock`** control in the scope strip. One click returns the thread immediately to **Safe Mode** without a confirmation modal. Locking the screen resets transient per-thread Full Access grants back to Safe Mode.
 
 ## Acceptance

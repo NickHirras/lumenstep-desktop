@@ -147,7 +147,7 @@
     NSCAssert([[navigation lumenAccessibilityLabelAtIndex:3] hasPrefix:@"Firmware"],@"Firmware name");
     NSCAssert(LMHeaderLeadingInset() == 48 && (LMHeaderControlsInset() + LMSizeDragMin) == 164, @"48-unit header reservations");
     NSCAssert([back isOutlined] && [reload isOutlined] && [activityButton isOutlined] &&
-              [cancel isOutlined] && [cancel isDestructive], @"Expressive LMBarButton roles");
+              [cancel isOutlined] && ![cancel isDestructive], @"Cancel stops a check and is never red");
     if (activeCategory==StoreCategoryDiscover) {
         NSCAssert([results lumenAccessibilityFocusAtIndex:2],@"Third package accessible");
         NSCAssert([results selectRow:2],@"Third package selectable");

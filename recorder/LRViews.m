@@ -993,7 +993,6 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
                                                  icon:LMIconStop
                                                action:@selector(stopRecording:)
                                               tooltip:@"Stop Recording (Ctrl+.)"];
-    [stopRecordButton setDestructive:YES];
     [stopRecordButton setHidden:YES];
     [detailPane addSubview:stopRecordButton];
 
@@ -1312,7 +1311,6 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
         [recordButton setPrimary:recPaused];
         [recordButton setOutlined:!recPaused];
         [stopRecordButton configure:@"stop_recording" label:@"Stop" selected:NO palette:p];
-        [stopRecordButton setDestructive:YES];
         [stopRecordButton setHidden:NO];
     } else {
         [recordButton configure:@"record" label:@"Record" selected:NO palette:p];

@@ -3286,6 +3286,9 @@ enum { PrinterRowCompact = 440 };
         target:self action:@selector(review:)];
     if (review) {
         decision=[request copy];
+        // Suspending and granting consent lose nothing. Every other request here forgets or removes something.
+        NSString *key=[request objectAtIndex:0];
+        [review setConstructive:[key isEqual:@"suspend"] || [key isEqual:@"assistant.fullAccessDefault"]];
         [review setTextScale:scale touch:NO rightToLeft:rtl];
     }
 }

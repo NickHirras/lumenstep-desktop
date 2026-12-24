@@ -1087,10 +1087,8 @@ enum { ColumnCount = 8 };
     [copyInfo setOutlined:YES];
     quit = [self button:@"Quit…" action:@selector(signal:) tag:SIGTERM];
     [quit setOutlined:YES];
-    [quit setDestructive:YES];
     force = [self button:@"Force Quit…" action:@selector(signal:) tag:SIGKILL];
     [force setOutlined:YES];
-    [force setDestructive:YES];
     stepBackBtn = [self button:@"<" action:@selector(stepBack:) tag:0];
     [stepBackBtn setOutlined:YES];
     scrubber = [[[LARecorderScrubber alloc] initWithOwner:self] autorelease];
@@ -1788,6 +1786,8 @@ enum { ColumnCount = 8 };
         hard ? @"SIGKILL" : @"SIGTERM",[entry pid]];
     LMReview *sheet = [LMReview presentIn:[self window] header:header title:title explanation:body
         confirm:verb target:self action:@selector(reviewed:)];
+    // SIGKILL loses unsaved work for certain. SIGTERM leaves that to the process.
+    [sheet setConstructive:!hard];
     if (sheet) [sheet setTextScale:scale touch:touch rightToLeft:rtl];
     else [self reviewed:nil];
 }

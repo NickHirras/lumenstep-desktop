@@ -2120,13 +2120,14 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
 - (void)requestEnableFullAccess:(id)sender {
     if ([LMReview activeIn:window]) return;
-    [LMReview presentIn:window
+    // Consent that one click on Full Access · Lock takes back, so it is not red.
+    [[LMReview presentIn:window
                  header:[self headerInset]
                   title:@"Enable Full Access for this thread?"
             explanation:@"Unsupervised Mode grants this agent full read and write access to your Home folder (~/) and allows terminal commands and Desktop MCP actions (including sending mail and moving files) without confirmation prompts."
                 confirm:@"Enable Full Access"
                  target:self
-                 action:@selector(fullAccessReviewFinished:)];
+                 action:@selector(fullAccessReviewFinished:)] setConstructive:YES];
 }
 
 - (void)fullAccessReviewFinished:(LMReview *)sheet {
@@ -2956,7 +2957,6 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     }
     if (running) {
         if ([self canSubmitCustomQuestionAnswer:t]) {
-            [sendStopBtn setDestructive:NO];
             [sendStopBtn setOutlined:NO];
             [sendStopBtn setPrimary:YES];
             [sendStopBtn setIcon:-1];
@@ -2964,7 +2964,6 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             [sendStopBtn setEnabled:YES];
         } else {
             [sendStopBtn setPrimary:NO];
-            [sendStopBtn setDestructive:YES];
             [sendStopBtn setOutlined:YES];
             [sendStopBtn setIcon:LMIconStop];
             [sendStopBtn configure:@"Stop generation" label:@"Stop" selected:NO palette:p];
@@ -2974,7 +2973,6 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         NSString *txt = [[composerText string] stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         BOOL hasPrompt = ([txt length] > 0) || ([dictArr(t, @"attachments") count] > 0);
-        [sendStopBtn setDestructive:NO];
         [sendStopBtn setOutlined:NO];
         [sendStopBtn setPrimary:YES];
         [sendStopBtn setIcon:-1];
@@ -3311,7 +3309,6 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             NSString *cmd = [sp objectAtIndex:1];
             [ab setPrimary:prim];
             if (!prim) [ab setOutlined:YES];
-            if ([cmd isEqualToString:@"deny"]) [ab setDestructive:YES];
             [ab setTarget:self];
             [ab setAction:@selector(approvalButtonClicked:)];
             [ab configure:cmd label:[sp objectAtIndex:0] selected:NO palette:p];
@@ -3895,14 +3892,15 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     AssistantWindowController *c = [self primaryController];
     if (!c) return NSTerminateNow;
     if ([LMReview activeIn:c->window]) return NSTerminateCancel;
-    [LMReview presentIn:c->window
+    // The threads keep everything written so far. Nothing is deleted.
+    [[LMReview presentIn:c->window
                  header:[c headerInset]
                   title:(runningCount == 1 ? @"Stop active Assistant turn and quit?"
                                            : [NSString stringWithFormat:@"Stop %lu active Assistant turns and quit?", (unsigned long)runningCount])
             explanation:@"Closing the window with Ctrl+W leaves active turns running in Live Activities. Quitting Assistant stops active agent turns."
                 confirm:@"Stop Turns and Quit"
                  target:self
-                 action:@selector(quitReviewFinished:)];
+                 action:@selector(quitReviewFinished:)] setConstructive:YES];
     return NSTerminateCancel;
 }
 
