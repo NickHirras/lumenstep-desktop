@@ -152,6 +152,9 @@
     <windowRule identifier="LumenRestore" title="Restore LumenStep">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenWelcome" title="Welcome">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenDictionary" title="Dictionary">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

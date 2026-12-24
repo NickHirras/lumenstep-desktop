@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Welcome's decisions, checked without a display: which steps are offered and
+// in what order, which accounts count as added, and what the last page says.
+// Run by welcome/app/unit-test.
+#import "LWModel.h"
+
+static int failures;
+
+#define CHECK(...) do { \
+    if (!(__VA_ARGS__)) { failures++; fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__); } \
+} while (0)
+
+#define SAME(actual, ...) do { \
+    id a_ = (actual), e_ = (__VA_ARGS__); \
+    if (!(a_ == e_ || [a_ isEqual:e_])) { \
+        failures++; \
+        fprintf(stderr, "%s:%d: %s is \"%s\", expected \"%s\"\n", __FILE__, __LINE__, #actual, \
+            [[a_ description] UTF8String], [[e_ description] UTF8String]); \
+    } \
+} while (0)
+
+static NSDictionary *State(NSArray *pages, NSString *name, BOOL picture) {
+    // A one-pixel PNG, as the helper would send a picture.
+    NSString *photo = @"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    return [NSDictionary dictionaryWithObjectsAndKeys:@"state", @"event", pages, @"pages", name, @"name",
+        @"A", @"initial", [NSNumber numberWithBool:picture], @"picture", picture ? photo : @"", @"photo", nil];
+}
+
+static NSDictionary *Accounts(NSArray *addresses) {
+    NSMutableArray *listed = [NSMutableArray array];
+    for (NSString *address in addresses)
+        [listed addObject:[NSDictionary dictionaryWithObjectsAndKeys:address, @"email", @"Google", @"provider", nil]];
+    return [NSDictionary dictionaryWithObjectsAndKeys:@"accounts", @"event", listed, @"accounts", nil];
+}
+
+// The whole flow as a line of page names, walked forward.
+static NSString *Walk(LWModel *model) {
+    NSMutableArray *pages = [NSMutableArray array];
+    for (NSString *page = LWWelcome; page; page = [model pageAfter:page]) [pages addObject:page];
+    return [pages componentsJoinedByString:@" "];
+}
+
+static NSString *Lines(NSArray *lines) {
+    return [[lines valueForKey:@"description"] componentsJoinedByString:@" "];
+}
+
+int main(void) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSArray *all = [NSArray arrayWithObjects:@"report", @"assistant", @"accounts", @"picture", @"fingerprint", nil];
+
+    // Every step this computer offers, in Welcome's order, whatever order they arrive in.
+    LWModel *model = [[LWModel new] autorelease];
+    CHECK([model takeState:State(all, @"Alex", NO)]);
+    SAME(Walk(model), @"welcome picture accounts assistant report done");
+    SAME(model->name, @"Alex");
+    SAME(model->initial, @"A");
+    CHECK(!model->hasPicture && !model->photo);
+    SAME([model pageBefore:LWDone], LWReport);
+    SAME([model pageBefore:LWPicture], LWWelcome);
+    CHECK(![model pageBefore:LWWelcome] && ![model pageAfter:LWDone] && ![model pageAfter:@"elsewhere"]);
+
+    // A step this computer cannot do is not shown, and the way back skips it too.
+    CHECK([model takeState:State([NSArray arrayWithObjects:@"picture", @"assistant", nil], @"", NO)]);
+    SAME(Walk(model), @"welcome picture assistant done");
+    SAME([model pageBefore:LWAssistant], LWPicture);
+    CHECK(!model->name && ![model offers:LWAccounts] && [model offers:LWAssistant]);
+    // A report that could not be put together is left out once that is known.
+    CHECK([model takeState:State(all, @"Alex", NO)]);
+    [model withdraw:LWReport];
+    SAME(Walk(model), @"welcome picture accounts assistant done");
+    // With nothing to set up there is one page, and it is the last.
+    CHECK([model takeState:State([NSArray array], @"Alex", NO)]);
+    SAME(Walk(model), @"welcome");
+    // Anything that is not the helper's answer is refused, and changes nothing.
+    CHECK(![model takeState:[NSDictionary dictionaryWithObject:@"problem" forKey:@"event"]]);
+    CHECK(![model takeState:[NSDictionary dictionaryWithObjectsAndKeys:@"state", @"event", @"picture", @"pages", nil]]);
+    SAME(Walk(model), @"welcome");
+
+    // Skipping everything: the last page says where each step lives, and claims nothing.
+    model = [[LWModel new] autorelease];
+    [model takeState:State(all, @"Alex", NO)];
+    SAME([model takeAccounts:Accounts([NSArray array])], [NSArray array]);
+    SAME(Lines([model did]), @"");
+    SAME(Lines([model later]), @"done.later.picture done.later.accounts done.later.assistant");
+
+    // Doing everything.
+    model->pictureSet = model->assistantOpened = model->reportSent = YES;
+    SAME([model takeAccounts:Accounts([NSArray arrayWithObject:@"alex@example.com"])],
+        [NSArray arrayWithObject:@"alex@example.com"]);
+    SAME(Lines([model did]), @"done.did.picture done.did.account(alex@example.com) done.did.assistant done.did.report");
+    SAME(Lines([model later]), @"");
+    // The same list again adds nothing. A second account is counted, not named.
+    SAME([model takeAccounts:Accounts([NSArray arrayWithObject:@"alex@example.com"])], [NSArray array]);
+    NSArray *two = [NSArray arrayWithObjects:@"alex@example.com", @"alex@work.example", nil];
+    SAME([model takeAccounts:Accounts(two)], [NSArray arrayWithObject:@"alex@work.example"]);
+    SAME([model accountsAdded], two);
+    CHECK([Lines([model did]) rangeOfString:@"done.did.accounts(2)"].location != NSNotFound);
+
+    // Opened again later: what was already there is neither claimed nor left for later.
+    model = [[LWModel new] autorelease];
+    [model takeState:State(all, @"Alex", YES)];
+    CHECK(model->hasPicture && [model->photo length] > 20);
+    SAME([model takeAccounts:Accounts([NSArray arrayWithObject:@"alex@example.com"])], [NSArray array]);
+    SAME([model accountsAdded], [NSArray array]);
+    SAME(Lines([model did]), @"");
+    SAME(Lines([model later]), @"done.later.assistant");
+    // An account with no address is listed by its service, once.
+    NSDictionary *unnamed = [NSDictionary dictionaryWithObjectsAndKeys:@"accounts", @"event",
+        [NSArray arrayWithObjects:[NSDictionary dictionaryWithObject:@"Nextcloud" forKey:@"provider"],
+            [NSDictionary dictionaryWithObject:@"Nextcloud" forKey:@"provider"], @"stray", nil], @"accounts", nil];
+    SAME([model takeAccounts:unnamed], [NSArray arrayWithObject:@"Nextcloud"]);
+    CHECK(![model takeAccounts:[NSDictionary dictionaryWithObject:@"problem" forKey:@"event"]]);
+    SAME(model->accounts, [NSArray arrayWithObject:@"Nextcloud"]);
+
+    [pool drain];
+    if (failures) { fprintf(stderr, "%d Welcome checks failed\n", failures); return 1; }
+    printf("Welcome step order, accounts and summary passed\n");
+    return 0;
+}

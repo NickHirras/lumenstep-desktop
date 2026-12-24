@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Open Welcome: the optional steps offered at an account's first sign-in.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+theme="${LUMEN_WELCOME_THEME:-}"
+if [[ -z "$theme" ]]; then
+    if [[ -d /work/build/Lumen.theme ]]; then
+        theme="/work/build/Lumen.theme"
+    elif [[ -d /theme/Lumen.theme ]]; then
+        theme="/theme/Lumen.theme"
+    else
+        theme="$repo_root/build/Lumen.theme"
+    fi
+fi
+
+if [[ -n "${LUMEN_WELCOME_APP:-}" ]]; then
+    app="$LUMEN_WELCOME_APP"
+elif [[ -x /opt/LumenWelcome.app/LumenWelcome ]]; then
+    app="/opt/LumenWelcome.app/LumenWelcome"
+else
+    app="$repo_root/build/welcome/LumenWelcome.app/LumenWelcome"
+fi
+
+if [[ ! -x "$app" ]]; then
+    echo "LumenWelcome binary not found at $app (run welcome/app/build.sh first)" >&2
+    exit 1
+fi
+
+backend=()
+if [[ " $* " != *' -GSBackend '* && ( -n "${LUMEN_NATIVE:-}" || ( -n "${WAYLAND_DISPLAY:-}" && -z "${DISPLAY:-}" ) ) ]]; then
+    backend=(-GSBackend libgnustep-wayland)
+fi
+
+exec "$app" \
+    "${backend[@]}" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Welcome's helper, against stand-ins for everything it would reach.
+
+Each run gets a home, a system bus, an account service, an account hub, a
+sign-in window, a sender and a Settings opener of its own, in a temporary
+folder. Nothing here can reach a real account, bus or service.
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HELPER = HERE / 'helper'
+PICTURE = HERE / 'pictures/fox.png'
+
+HUB = '''import json, sys
+assert sys.argv[1] == 'control'
+request = json.load(sys.stdin)
+assert request == {'op': 'list'}, request
+try:
+    print(open(sys.argv[0] + '.accounts').read())
+except OSError:
+    print('{"error": "The account service did not answer."}')
+'''
+
+
+def script(path, text):
+    path.write_text(text)
+    path.chmod(0o755)
+    return str(path)
+
+
+class Helper(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.shared = Path(folder.name)
+        # A bus of the test's own stands in for the system bus.
+        cls.bus = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1',
+                                    f'--address=unix:path={cls.shared}/bus'], stdout=subprocess.PIPE, text=True)
+        cls.addClassCleanup(cls.stop, cls.bus)
+        cls.address = cls.bus.stdout.readline().strip()
+        assert cls.address.startswith('unix:path=' + str(cls.shared)), cls.address
+        (cls.shared / 'icons').mkdir()
+        (cls.shared / 'alex').mkdir()
+        cls.service = subprocess.Popen(
+            [sys.executable, '-B', str(HERE / 'test/fake-accounts-service'), str(cls.shared / 'icons'),
+             str(cls.shared / 'alex')],
+            env=dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=cls.address), stdout=subprocess.PIPE, text=True)
+        cls.addClassCleanup(cls.stop, cls.service)
+        assert cls.service.stdout.readline().strip() == 'ready'
+
+    @staticmethod
+    def stop(process):
+        process.terminate()
+        process.wait(5)
+        process.stdout.close()
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.work = Path(folder.name)
+        (self.work / 'home').mkdir()
+        self.hub = script(self.work / 'hub.py', HUB)
+        tool = script(self.work / 'sign-in', f'#!/bin/sh\necho opened >>{self.work}/sign-in.log\n'
+                      f'[ ! -f {self.work}/after ] || cp {self.work}/after {self.hub}.accounts\n')
+        opener = script(self.work / 'show-apps', f'#!/bin/sh\necho "$@" >>{self.work}/settings.log\n')
+        # Only what the helper needs. Nothing of the session that runs the test comes along.
+        self.env = dict(PATH='/usr/bin:/bin', HOME=str(self.work / 'home'), LANG='C.UTF-8',
+                        DBUS_SYSTEM_BUS_ADDRESS=self.address, DBUS_SESSION_BUS_ADDRESS=self.address,
+                        XDG_RUNTIME_DIR=str(self.work), GSETTINGS_BACKEND='memory', GIO_USE_VFS='local',
+                        LUMEN_WELCOME_HUB=self.hub, LUMEN_WELCOME_CONSENT=tool, LUMEN_WELCOME_SETTINGS=opener,
+                        LUMEN_WELCOME_SENDER=str(self.work / 'sender'),
+                        LUMEN_WELCOME_ASSISTANT=str(self.work / 'assistant'),
+                        LUMEN_WELCOME_ROOT=str(self.work / 'computer'))
+
+    def ask(self, *arguments, text=None, env=None, status=0):
+        done = subprocess.run([str(HELPER), *arguments], input=text, capture_output=True, text=True,
+                              env=env or self.env, timeout=60)
+        self.assertEqual(done.returncode, status, done.stderr)
+        answers = [json.loads(line) for line in done.stdout.splitlines()]
+        self.assertEqual(len(answers), 0 if status == 2 else 1, done.stdout + done.stderr)
+        return answers[0] if answers else None
+
+    def accounts(self, *emails, into=None):
+        rows = [dict(id=f'id-{email}', email=email, provider='Google', enabled=['mail'], available=['mail', 'calendar'],
+                     token='never shown') for email in emails]
+        (into or Path(self.hub + '.accounts')).write_text(json.dumps(dict(accounts=rows)))
+
+    def test_state_offers_only_the_steps_this_computer_can_do(self):
+        # No sender, no assistant, and no session to open Settings in.
+        answer = self.ask('state')
+        self.assertEqual((answer['event'], answer['name'], answer['initial'], answer['picture'], answer['photo']),
+                         ('state', 'Alex', 'A', False, ''))
+        self.assertEqual(answer['pages'], ['picture', 'accounts'])
+        self.assertFalse(answer['settings'])
+        script(self.work / 'sender', '#!/bin/sh\ncat >/dev/null\n')
+        (self.work / 'assistant').touch()
+        answer = self.ask('state', env=dict(self.env, LUMEN_RUN=str(self.work)))
+        self.assertEqual(answer['pages'], ['picture', 'accounts', 'assistant', 'report'])
+        self.assertTrue(answer['settings'])
+        # Without the account service or the account hub, those steps are left out.
+        answer = self.ask('state', env=dict(self.env, DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={self.work}/none',
+                                            LUMEN_WELCOME_HUB=str(self.work / 'none.py')))
+        self.assertEqual(answer['pages'], ['report'])
+        self.assertEqual(answer['initial'], answer['initial'].upper())
+
+    def test_a_picture_is_set_as_the_sign_in_screen_needs_it_and_removed(self):
+        kept = self.shared / 'icons/alex'
+        self.assertEqual(self.ask('picture', str(PICTURE)), dict(event='picture'))
+        # The sign-in screen shows only a 256 × 256 PNG.
+        self.assertEqual(subprocess.run(['file', '-b', str(kept)], capture_output=True, text=True).stdout.split(',')[1].strip(),
+                         '256 x 256')
+        answer = self.ask('state')
+        self.assertTrue(answer['picture'] and len(answer['photo']) > 1000)
+        text = self.work / 'notes.png'
+        text.write_text('not a picture')
+        self.assertEqual(self.ask('picture', str(text), status=1), dict(event='problem', code='unreadable'))
+        self.assertEqual(self.ask('picture', 'relative.png', status=1), dict(event='problem', code='unreadable'))
+        self.assertTrue(kept.exists())
+        self.assertEqual(self.ask('picture', '--remove'), dict(event='picture'))
+        self.assertFalse(kept.exists())
+        self.assertFalse(self.ask('state')['picture'])
+        refused = dict(self.env, DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={self.work}/none')
+        self.assertEqual(self.ask('picture', str(PICTURE), env=refused, status=1), dict(event='problem', code='refused'))
+
+    def test_the_face_every_new_account_is_given_is_not_their_picture(self):
+        # Debian gives a new account a ~/.face. The sign-in screen does not show it.
+        face = self.shared / 'alex/.face'
+        shutil.copyfile(PICTURE, face)
+        self.addCleanup(face.unlink)
+        answer = self.ask('state')
+        self.assertEqual((answer['picture'], answer['photo']), (False, ''))
+        self.assertIn('picture', answer['pages'])
+        # One the person chose is theirs, and removing it goes back to the initial.
+        self.ask('picture', str(PICTURE))
+        self.assertTrue(self.ask('state')['picture'])
+        self.ask('picture', '--remove')
+        self.assertFalse(self.ask('state')['picture'])
+
+    def test_seen_is_recorded_for_the_account(self):
+        self.assertEqual(self.ask('seen'), dict(event='seen'))
+        record = json.loads((self.work / 'home/.config/lumenstep-welcome.json').read_text())
+        self.assertEqual(record, dict(version=1, state='seen'))
+
+    def test_accounts_are_listed_without_anything_secret(self):
+        self.assertEqual(self.ask('accounts', status=1), dict(event='problem', code='accounts'))
+        self.accounts('alex@example.com')
+        answer = self.ask('accounts')
+        self.assertEqual(answer, dict(event='accounts', accounts=[
+            dict(id='id-alex@example.com', email='alex@example.com', provider='Google')]))
+
+    def test_adding_an_account_opens_the_services_own_window_then_lists(self):
+        self.accounts()
+        self.accounts('alex@example.com', into=self.work / 'after')
+        answer = self.ask('add-account')
+        self.assertEqual((self.work / 'sign-in.log').read_text(), 'opened\n')
+        self.assertEqual([account['email'] for account in answer['accounts']], ['alex@example.com'])
+        missing = dict(self.env, LUMEN_WELCOME_CONSENT=str(self.work / 'none'))
+        self.assertEqual(self.ask('add-account', env=missing, status=1), dict(event='problem', code='consent'))
+
+    def test_the_report_is_what_would_be_sent_and_is_sent_only_when_asked(self):
+        (self.work / 'computer/proc/sys/kernel').mkdir(parents=True)
+        (self.work / 'computer/proc/sys/kernel/osrelease').write_text('6.12.0-test\n')
+        text = self.ask('report')['text']
+        self.assertTrue(text.startswith('LumenStep hardware report 1\n\nComputer: unknown\n'))
+        self.assertIn('\nKernel: 6.12.0-test\n', text)
+        # With no sender there is nothing to send with.
+        self.assertEqual(self.ask('send', text=text, status=1), dict(event='problem', code='send'))
+        script(self.work / 'sender', f'#!/bin/sh\ncat >{self.work}/sent\n')
+        self.assertFalse((self.work / 'sent').exists())
+        self.assertEqual(self.ask('send', text=text), dict(event='sent'))
+        self.assertEqual((self.work / 'sent').read_text(), text)
+        self.assertEqual(self.ask('send', text=' \n', status=1), dict(event='problem', code='send'))
+        script(self.work / 'sender', '#!/bin/sh\ncat >/dev/null\nexit 7\n')
+        self.assertEqual(self.ask('send', text=text, status=1), dict(event='problem', code='send'))
+
+    def test_settings_opens_only_the_pages_welcome_names(self):
+        self.assertEqual(self.ask('settings', 'ai'), dict(event='opened', page='ai'))
+        self.assertEqual((self.work / 'settings.log').read_text(), '--settings ai\n')
+        self.assertEqual(self.ask('settings', 'network; reboot', status=1), dict(event='problem', code='settings'))
+        self.assertEqual((self.work / 'settings.log').read_text(), '--settings ai\n')
+        script(self.work / 'show-apps', '#!/bin/sh\nexit 1\n')
+        self.assertEqual(self.ask('settings', 'users', status=1), dict(event='problem', code='settings'))
+
+    def test_online_reports_at_once_and_ends_when_told(self):
+        watcher = subprocess.Popen([str(HELPER), 'online'], stdout=subprocess.PIPE, text=True, env=self.env)
+        try:
+            first = json.loads(watcher.stdout.readline())
+            self.assertEqual(first['event'], 'online')
+            self.assertIsInstance(first['online'], bool)
+            self.assertIsNone(watcher.poll())
+        finally:
+            watcher.send_signal(signal.SIGTERM)
+            self.assertEqual(watcher.wait(10), -signal.SIGTERM)
+            watcher.stdout.close()
+
+    def test_anything_else_is_refused(self):
+        for arguments in ((), ('erase',), ('picture',), ('state', 'extra'), ('settings',)):
+            self.ask(*arguments, status=2)
+
+
+if __name__ == '__main__':
+    assert shutil.which('dbus-daemon'), 'These tests need dbus-daemon for a bus of their own.'
+    unittest.main()

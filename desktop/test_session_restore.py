@@ -423,10 +423,13 @@ class RestoreTests(unittest.TestCase):
         self.assertIsNone(self.workspace.identify(window))
 
     def test_apps_that_end_in_a_restart_are_not_reopened(self):
-        programs = dict(PROGRAMS, **{'Restore LumenStep': ('LumenRestore', []), 'Install LumenStep': ('LumenInstaller', [])})
+        # Nor is Welcome, which is for a first sign-in and never comes back on its own.
+        programs = dict(PROGRAMS, **{'Restore LumenStep': ('LumenRestore', []), 'Install LumenStep': ('LumenInstaller', []),
+                                     'Welcome': ('LumenWelcome', [])})
         workspace = session.Workspace(self.desktop, programs, self.path)
         self.addCleanup(workspace.stop_checkpoints)
-        for app_id in ('LumenRestore', 'org.lumenstep.restore', 'LumenInstaller', 'org.lumenstep.installer', 'LumenCamera'):
+        for app_id in ('LumenRestore', 'org.lumenstep.restore', 'LumenInstaller', 'org.lumenstep.installer', 'LumenCamera',
+                       'LumenWelcome', 'org.lumenstep.welcome'):
             self.assertIsNone(workspace.identify(dict(app_id=app_id)), app_id)
         self.assertEqual(workspace.identify(dict(app_id='LumenEditor')), 'Editor')
 

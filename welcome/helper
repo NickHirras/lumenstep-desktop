@@ -1,0 +1,210 @@
+#!/usr/bin/python3 -B
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""What Welcome asks of the system, one request per run.
+
+    helper state              who is signed in, and which steps this computer can offer
+    helper seen               record that Welcome has appeared for this account
+    helper picture PATH       show a PNG or JPEG beside the name at sign-in
+    helper picture --remove   go back to the initial
+    helper online             say whether the computer is online, and again when that changes
+    helper accounts           list the online accounts already added
+    helper add-account        open the sign-in window, then list the accounts
+    helper report             the hardware report, as it would be sent
+    helper send               send the report given on standard input
+    helper settings PAGE      open a page of System Settings
+
+Every answer is a JSON object on a line of its own. A problem is named by a
+code, and the app owns the words for it. Nothing here keeps a password: the
+sign-in window belongs to the account service, and the picture goes through
+the system's account service as it does from System Settings.
+
+Sending is one program, named below. LumenStep ships none yet, so no step
+offers to send anything until one is installed.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+for _desktop in (HERE.parent / 'desktop', Path('/usr/lib/lumenstep/desktop')):
+    if (_desktop / 'first_sign_in.py').is_file():
+        sys.path.insert(0, str(_desktop))
+        break
+sys.path.insert(0, str(HERE))
+
+SENDER = '/usr/lib/lumenstep/welcome/send-report'
+SETTINGS = '/usr/lib/lumenstep/show-apps'
+ASSISTANT = '/usr/bin/lumen-assistant'
+PAGES = ('users', 'accounts', 'ai', 'about')
+SEND_TIMEOUT = 30
+
+
+def emit(**answer):
+    try:
+        sys.stdout.write(json.dumps(answer) + '\n')
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Welcome has closed. There is nobody left to tell.
+        os._exit(0)
+
+
+def setting(name, standard):
+    """A stand-in named by the environment, for tests, or the standard program."""
+    return os.environ.get(name) or standard
+
+
+def sender():
+    path = setting('LUMEN_WELCOME_SENDER', SENDER)
+    return path if os.access(path, os.X_OK) else None
+
+
+def hub():
+    import online_accounts
+    return setting('LUMEN_WELCOME_HUB', online_accounts.HUB)
+
+
+def consent_tool():
+    import online_accounts
+    return shutil.which(setting('LUMEN_WELCOME_CONSENT', online_accounts.CONSENT))
+
+
+def profile(action='read', value=''):
+    import user_profile
+    return user_profile.change(action, value)
+
+
+def state():
+    import pwd
+    account = pwd.getpwuid(os.getuid())
+    name, picture, pages = account.pw_gecos.split(',')[0].strip(), False, []
+    try:
+        known = profile()
+        # The picture every new account starts with is not one the person chose.
+        name, picture = known['name'].strip() or name, known['removable'] and not known['stock']
+        pages.append('picture')
+    except Exception:  # noqa: BLE001 - without the account service the step is left out
+        known = {}
+    if os.path.isfile(hub()) and consent_tool():
+        pages.append('accounts')
+    # Setting up the assistant happens in System Settings, which needs the session.
+    if os.environ.get('LUMEN_RUN') and os.path.exists(setting('LUMEN_WELCOME_ASSISTANT', ASSISTANT)):
+        pages.append('assistant')
+    if sender():
+        pages.append('report')
+    shown = name or account.pw_name
+    emit(event='state', name=name.split()[0] if name else '', initial=shown[:1].upper(),
+         picture=picture, photo=known.get('photo', '') if picture else '', pages=pages,
+         settings=bool(os.environ.get('LUMEN_RUN')))
+
+
+def seen():
+    import first_sign_in
+    first_sign_in.write(Path.home(), first_sign_in.SEEN)
+    emit(event='seen')
+
+
+def picture(value):
+    try:
+        if value == '--remove':
+            profile('remove')
+        else:
+            profile('photo', value)
+    except ValueError:
+        return problem('unreadable')
+    except Exception:  # noqa: BLE001 - the account service refused or is not there
+        return problem('refused')
+    emit(event='picture')
+
+
+def online():
+    import ctypes
+    import signal
+    from gi.repository import Gio, GLib
+    # End with Welcome, however it ends.
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+    monitor = Gio.NetworkMonitor.get_default()
+
+    def tell(*_):
+        emit(event='online', online=bool(monitor.get_network_available()))
+    monitor.connect('network-changed', tell)
+    tell()
+    GLib.MainLoop().run()
+
+
+def accounts():
+    import online_accounts
+    reply = online_accounts.hub_call(dict(op='list'), online_accounts.LIST_TIMEOUT, hub())
+    rows = reply.get('accounts')
+    if not isinstance(rows, list):
+        return problem('accounts')
+    listed = [account for account in map(online_accounts.clean_account, rows) if account]
+    emit(event='accounts', accounts=[dict(id=a['id'], email=a['email'], provider=a['provider']) for a in listed])
+
+
+def add_account():
+    tool = consent_tool()
+    if not tool:
+        return problem('consent')
+    try:
+        # The service's own window takes the password. This only waits for it to close.
+        subprocess.run([tool], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       check=False)
+    except OSError:
+        return problem('consent')
+    return accounts()
+
+
+def hardware_report():
+    import report
+    emit(event='report', text=report.report(setting('LUMEN_WELCOME_ROOT', '/')))
+
+
+def send():
+    program, text = sender(), sys.stdin.read()
+    if not program or not text.strip():
+        return problem('send')
+    try:
+        done = subprocess.run([program], input=text.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=SEND_TIMEOUT, cwd='/', check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return problem('send')
+    if done.returncode:
+        return problem('send')
+    emit(event='sent')
+
+
+def settings(page):
+    if page not in PAGES:
+        return problem('settings')
+    try:
+        done = subprocess.run([setting('LUMEN_WELCOME_SETTINGS', SETTINGS), '--settings', page],
+                              stdin=subprocess.DEVNULL, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return problem('settings')
+    if done.returncode:
+        return problem('settings')
+    emit(event='opened', page=page)
+
+
+def problem(code):
+    emit(event='problem', code=code)
+    return 1
+
+
+ACTIONS = dict(state=(state, 0), seen=(seen, 0), picture=(picture, 1), online=(online, 0), accounts=(accounts, 0),
+               report=(hardware_report, 0), send=(send, 0), settings=(settings, 1))
+ACTIONS['add-account'] = (add_account, 0)
+
+
+def main(arguments):
+    if not arguments or arguments[0] not in ACTIONS or len(arguments) - 1 != ACTIONS[arguments[0]][1]:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return ACTIONS[arguments[0]][0](*arguments[1:]) or 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

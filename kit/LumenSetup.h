@@ -27,6 +27,7 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
     NSString *key, *title, *detail, *note, *terms;
     NSInteger icon;   // LMIcon, or -1 for none
     BOOL disabled;
+    NSImage *image;   // The picture on a grid tile, or nil.
 }
 + (instancetype)optionWithKey:(NSString *)key title:(NSString *)title detail:(NSString *)detail;
 @end
@@ -63,6 +64,36 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 - (NSRect)rectForKey:(NSString *)key;
 // NO while the list is too narrow for icon tiles. The words take their room.
 - (BOOL)showsIcons;
+@end
+
+// A radio group drawn as picture tiles, for a choice people make by eye. One
+// Tab stop, arrows move across and down, and the chosen tile carries a check
+// mark as well as its ring. A tile shows its option's image. With no image it
+// shows the option's note in large type on a tonal plate, such as someone's
+// initial. The title names the tile to a screen reader and is not drawn.
+@interface LMOptionGrid : LMRowList {
+    NSArray *options;
+    NSMutableDictionary *thumbnails;
+    NSString *gridName;
+    id target;
+    SEL changed, activated;
+    NSUInteger columns;
+    CGFloat tile, measuredWidth;
+    LMSpring bloom;
+    NSTimeInterval bloomRequested;
+}
+- (void)setName:(NSString *)name;
+- (void)setOptions:(NSArray *)list selected:(NSString *)key;
+- (NSArray *)options;
+- (LMOption *)selectedOption;
+- (NSString *)selectedKey;
+// changed follows every selection. activated follows a double click or Return.
+- (void)setTarget:(id)receiver changed:(SEL)change activated:(SEL)activation;
+// The height every tile needs at this width. Tiles shrink before a row drops below five.
+- (CGFloat)heightForWidth:(CGFloat)width;
+// Sets that height. Call when the enclosing width changes.
+- (CGFloat)fitWidth:(CGFloat)width;
+- (NSUInteger)columns;
 @end
 
 // A search field over a scrolling option list. Typing filters and highlights
@@ -236,6 +267,39 @@ typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupR
 - (BOOL)lumenSetupMoveCandidateDown:(BOOL)down;
 @end
 
+// Pictures to choose from, one quiet action under them, such as choosing a
+// file instead, and a line for what just happened. The grid scrolls only when
+// it cannot fit, and the line's space is always kept.
+@interface LMSetupGallery : LMSetupPane {
+    LMScrollView *scroll;
+    LMOptionGrid *grid;
+    LMBarButton *action;
+    NSTextField *caption;
+}
+- (id)initWithName:(NSString *)name;
+- (LMOptionGrid *)grid;
+- (void)setOptions:(NSArray *)options selected:(NSString *)key;
+- (LMBarButton *)setAction:(NSString *)title target:(id)target selector:(SEL)selector;
+- (void)setCaption:(NSString *)text attention:(BOOL)attention;
+@end
+
+// Something to read in full before answering, such as exactly what would be
+// sent: plain text that scrolls in place, with the choice under it and a line
+// for what just happened. The text can be selected and copied, never edited.
+@interface LMSetupDocument : LMSetupPane {
+    LMScrollView *scroll;
+    NSTextView *reader;
+    LMOptionList *list;
+    NSTextField *caption;
+}
+- (id)initWithName:(NSString *)name text:(NSString *)body;
+- (void)setText:(NSString *)body;
+- (NSString *)text;
+- (LMOptionList *)list;
+- (void)setOptions:(NSArray *)options selected:(NSString *)key;
+- (void)setCaption:(NSString *)text attention:(BOOL)attention;
+@end
+
 // A statement: one or two paragraphs, and a line for something that just happened.
 @interface LMSetupNote : LMSetupPane {
     NSTextField *heading, *text, *status;
@@ -243,6 +307,8 @@ typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupR
     LMSetupWaiting *waiting;
 }
 - (id)initWithHeading:(NSString *)title text:(NSString *)body;
+// New words, when what the page reports has changed while it is shown.
+- (void)setHeading:(NSString *)title text:(NSString *)body;
 - (void)setStatus:(NSString *)message attention:(BOOL)attention;
 // One quiet action under the text, such as saving the details.
 - (LMBarButton *)setAction:(NSString *)title target:(id)target selector:(SEL)selector;

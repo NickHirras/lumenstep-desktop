@@ -216,7 +216,7 @@ mkdir -p "$dest/usr/share/icons/hicolor/scalable/apps"
 PYTHONPATH=login python3 -B -c "from app_icons import svg; open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.assistant.svg', 'w').write(svg('assistant')); open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.widgets.svg', 'w').write(svg('widgets'))"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"
 cp desktop/native_*.py desktop/{launcher,catalog,dock_stacks,recent_history,tile_pairs,clipboard,actions_broker,clock_calendar,clock_format,file_manager,notifications,mail_alerts,notification_ui,online_accounts,continuity,dictation,captions,focus_session,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,reference_mcp,vm_mcp,recall,assistant_playbooks,assistant_mentions,assistant_drivers,assistant_broker,widgets,widget_producers,widget_weather,widget_author,widget_secrets,my_place,lumen_widget}.py "$root/desktop/"
-cp -r desktop/{config,applications,input_devices.py,user_profile.py,system_info.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,app_logs.py,backgrounds.py,power.py,status_controls.py,wifi.py,bluetooth.py,printers.py,time_zone.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,privacy.py,activities.py,unresponsive.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,places.tsv,sample-package} "$root/desktop/"
+cp -r desktop/{config,applications,input_devices.py,user_profile.py,system_info.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,first_sign_in.py,app_logs.py,backgrounds.py,power.py,status_controls.py,wifi.py,bluetooth.py,printers.py,time_zone.py,displays.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,privacy.py,activities.py,unresponsive.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,places.tsv,sample-package} "$root/desktop/"
 install -m644 desktop/decorations.py desktop/capture.py desktop/demo_mode.py desktop/capture_cli.py desktop/shutter.wav desktop/speaker-voices.oga desktop/media_keys.py desktop/now_playing.py "$root/desktop/"
 install -m644 desktop/shutter.copyright desktop/speaker-voices.copyright "$doc/"
 install -Dm644 /opt/lumen/whisper.cpp-LICENSE "$doc/whisper.cpp.copyright"
@@ -357,6 +357,18 @@ printf '%s\n' /etc/grub.d/41_snapshots-btrfs /etc/grub.d/42_lumenstep-restore /e
 install -m755 restore/{postinst,prerm,postrm} "$dest/DEBIAN/"
 finish 'Saved copies of LumenStep and the way back to one' runtime compositor
 
+# What an account is offered at its first sign-in. Its helper uses the shell's
+# own modules for the picture and the accounts, so it needs this version of it.
+begin welcome
+mkdir -p "$root/opt" "$root/welcome"
+cp -r /opt/LumenWelcome.app "$root/opt/"
+install -Dm755 welcome/start "$root/work/welcome/start"
+install -m755 welcome/helper "$root/welcome/helper"
+install -m644 welcome/report.py "$root/welcome/report.py"
+install -m644 welcome/pictures/README.md "$doc/pictures.md"
+install -m644 docs/welcome.md "$doc/README.md"
+finish 'A welcome at the first sign-in: a picture, accounts and the assistant' runtime shell
+
 if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     # Live session and installer, for the USB drive only: the installer removes
     # this package from the system it installs. The archive carries it so that
@@ -402,7 +414,7 @@ if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
 fi
 
 begin desktop all
-finish 'LumenStep complete desktop and applications' session boot accounts calendar contacts files mail store controls "${extra[@]}"
+finish 'LumenStep complete desktop and applications' session boot accounts calendar contacts files mail store controls welcome "${extra[@]}"
 
 begin projectcenter
 mkdir -p "$root/opt" "$root/local/lib/GNUstep/Applications" "$root/local/lib/GNUstep/Frameworks"

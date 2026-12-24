@@ -16,6 +16,7 @@ from menus import GlobalMenu
 from settings import Settings, NM, SEAT
 from capture import Capture
 from preferences import Preferences, ASK_RESTORE, ALWAYS_RESTORE, RESTORE_MODES
+import first_sign_in
 import session_restore
 from session_exit import SessionExit
 from switcher import WindowSwitcher
@@ -107,6 +108,12 @@ if ((INSTALLED and (ROOT / 'work/restore/start').is_file())
         or os.getenv('LUMEN_OPEN') == 'Restore LumenStep'):
     PROGRAMS['Restore LumenStep'] = ('LumenRestore', ['bash', 'restore/start'])
     MENU_APPS.append('Restore LumenStep')
+# Welcome opens by itself once, at an account's first sign-in. After that it is
+# in the menu like any app. It changes the real account, so only an installed
+# session has it.
+if INSTALLED and (ROOT / 'work/welcome/start').is_file():
+    PROGRAMS['Welcome'] = ('LumenWelcome', ['bash', 'welcome/start'])
+    MENU_APPS.append('Welcome')
 if not INSTALLED:
     # The offline catalog only runs trusted fixture commands. Installed sessions
     # use the Terminal=true desktop entry and the user's chosen terminal.
@@ -341,6 +348,16 @@ class Desktop:
                         self.workspace.start_checkpoints()
                     return
                 if os.getenv('LUMEN_OPEN') not in PROGRAMS:
+                    if first_sign_in.due(
+                            Path.home(), available='Welcome' in PROGRAMS, installed=INSTALLED, personal=PERSONAL,
+                            live=first_sign_in.is_live(), restart=self.restart, test=TEST,
+                            current_logs=os.getenv('LUMEN_LOGS')):
+                        # A first sign-in has no earlier session to bring back. Welcome is what opens.
+                        if mode in RESTORE_MODES:
+                            session_restore.discard(self.workspace.path)
+                            self.workspace.start_checkpoints()
+                        GLib.timeout_add(500, self.open, 'Welcome')
+                        return
                     if mode == ALWAYS_RESTORE:
                         state = session_restore.consume(recover=True)
                         self.workspace.start_checkpoints()

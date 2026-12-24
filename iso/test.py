@@ -6,7 +6,8 @@ does what a person would do: it presses keys and looks at the screen. Each
 screen is kept as a screenshot under build/iso/test/<scenario>/shots.
 
     live       The USB drive starts a working desktop and changes no drive.
-    install    Whole-drive install with no network, restart, sign in.
+    install    Whole-drive install with no network, restart, sign in and be
+               met by Welcome.
     virtual    The same in the machine a virtual machine app sets up when
                nobody changes anything: a 20 GiB virtio drive, the ISO as a
                disc and Secure Boot off. Then an update of everything fits.
@@ -448,10 +449,40 @@ def sign_in(run, shot=None):
     time.sleep(8)
 
 
+def welcomed(run, login=LOGIN):
+    """Welcome meets an account at its first sign-in. Choose a picture and let Return skip the rest."""
+    run.wait_page('welcome', 60, 'welcome')
+    run.shot('welcome')
+    run.go('picture', app='welcome')
+    run.machine.key('right')
+    time.sleep(0.5)
+    run.shot('welcome-picture')
+    # Offline there is nobody to sign in to. Return is Skip, then Not now.
+    for _ in range(8):
+        if run.page('welcome') == 'done':
+            break
+        run.machine.key('ret')
+        time.sleep(2)
+    run.wait_page('done', 10, 'welcome')
+    run.shot('welcome-done')
+    run.machine.key('ret')
+    run.wait_for(f'! pgrep -u {login} -x LumenWelcome >/dev/null', 20, 'Welcome to close')
+    kept = run.guest(f"""grep -o '"state": *"[a-z]*"' /home/{login}/.config/lumenstep-welcome.json
+        busctl get-property org.freedesktop.Accounts /org/freedesktop/Accounts/User$(id -u {login}) \
+            org.freedesktop.Accounts.User IconFile""")
+    assert '"seen"' in kept, f'the welcome was not recorded: {kept}'
+    assert f'/var/lib/AccountsService/icons/{login}' in kept, f'no picture was set: {kept}'
+    run.note('Welcome met the first sign-in, set a picture and is recorded as seen')
+
+
 def first_start(run, disk, model=DRIVE, started=False):
     """The installed drive on its own: it starts, and its owner signs in."""
     machine = run.machine if started else run.start(disks=[(disk, model)], network='none')
     sign_in(run, 'sign-in')
+    if run.guest("dpkg-query -W -f='${Status}' lumenstep-welcome 2>/dev/null || true") == 'install ok installed':
+        welcomed(run)
+    else:
+        run.note('this ISO was built before Welcome existed, so nothing met the first sign-in')
     run.shot('installed-desktop')
     try:
         run.guest(run.checks)

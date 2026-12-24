@@ -305,6 +305,10 @@ int main(void) {
     NSRect saveFrame = [save frame];
     [note setStatus:@"Saved to Documents" attention:NO];
     NSCAssert(NSEqualRects(saveFrame, [save frame]) && NSWidth(saveFrame) <= 400, @"a status moves nothing");
+    [note setHeading:@"Connected" text:@"alex@example.com\nalex@work.example"];
+    NSCAssert(NSMinY([save frame]) > NSMinY(saveFrame) && NSMaxY([save frame]) < 300, @"new words move the action below them");
+    [note setHeading:nil text:nil];
+    NSCAssert(NSMinY([save frame]) == 0, @"with no words the action leads");
     [note setWaiting:@"Saving…"];
     [note setStatus:@"That place is full." attention:YES];
     LMSetupChooser *chooser = [[[LMSetupChooser alloc] initWithName:@"Copies" searchable:NO compact:NO] autorelease];
@@ -320,6 +324,103 @@ int main(void) {
     NSCAssert([[chooser picker] isHidden] && ![chooser lumenSetupConsumeReturn], @"a wait takes the list's place");
     [chooser setWaiting:nil];
     NSCAssert(![[chooser picker] isHidden], @"and gives it back");
+
+    // A grid of pictures is one radio group. Its tiles shrink before a narrow page drops below five across.
+    NSMutableArray *faces = [NSMutableArray array];
+    NSArray *spoken = [NSArray arrayWithObjects:@"Alex", @"Orange cat", @"Spotted dog", @"Red fox", @"Brown owl",
+        @"Potted plant", @"Golden sunflower", nil];
+    for (NSString *name in spoken) {
+        LMOption *face = [LMOption optionWithKey:[name lowercaseString] title:name detail:nil];
+        if ([faces count]) {
+            face->image = [[NSImage alloc] initWithSize:NSMakeSize(64, 48)];
+            [face->image lockFocus]; [[NSColor orangeColor] setFill]; NSRectFill(NSMakeRect(0, 0, 64, 48)); [face->image unlockFocus];
+        } else {
+            face->note = @"A";
+        }
+        [faces addObject:face];
+    }
+    LMOptionGrid *grid = [[[LMOptionGrid alloc] initWithFrame:NSZeroRect] autorelease];
+    [grid setName:@"Pictures"];
+    NSWindow *album = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 400) styleMask:NSTitledWindowMask
+        backing:NSBackingStoreBuffered defer:NO] autorelease];
+    [[album contentView] addSubview:grid];
+    [grid setTarget:owner changed:@selector(changed:) activated:NULL];
+    [grid setOptions:faces selected:@"alex"];
+    owner->changes = 0;
+    CGFloat gridHeight = [grid fitWidth:560];
+    NSCAssert([grid columns] == 5 && gridHeight == 2 * LMSizeOptionTile + LMSpace3 && NSHeight([grid frame]) == gridHeight,
+        @"full-size tiles, as many as fit");
+    NSCAssert([[grid selectedKey] isEqual:@"alex"] && !owner->changes, @"the starting choice is not a change");
+    NSCAssert(NSMinX([grid rectForRow:1]) > NSMinX([grid rectForRow:0]) && NSMinY([grid rectForRow:5]) > NSMinY([grid rectForRow:0])
+        && NSMinX([grid rectForRow:5]) == NSMinX([grid rectForRow:0]), @"tiles run across, then down");
+    [grid keyDown:key(NSRightArrowFunctionKey)];
+    NSCAssert([[grid selectedKey] isEqual:@"orange cat"] && owner->changes == 1, @"the choice follows an arrow across");
+    [grid keyDown:key(NSDownArrowFunctionKey)];
+    NSCAssert([[grid selectedKey] isEqual:@"golden sunflower"] && owner->changes == 2, @"and an arrow down");
+    [grid keyDown:key(NSDownArrowFunctionKey)];
+    NSCAssert([[grid selectedKey] isEqual:@"golden sunflower"] && owner->changes == 2, @"the last row is the end");
+    NSCAssert([grid selectRow:0] && [[grid selectedOption]->note isEqual:@"A"] && owner->changes == 3, @"back to the initial");
+    NSCAssert(![grid selectRow:99] && [[grid selectedKey] isEqual:@"alex"], @"a radio group keeps its choice");
+    NSCAssert([[grid lumenAccessibilityLabelAtIndex:2] isEqual:@"Spotted dog"]
+        && [[grid accessibilityLabel] isEqual:@"Pictures"], @"each picture has a spoken name");
+    [grid fitWidth:312];
+    NSCAssert([grid columns] == 5 && NSWidth([grid rectForRow:0]) >= LMSizeOptionTileMin
+        && NSWidth([grid rectForRow:0]) < LMSizeOptionTile && NSMaxX([grid rectForRow:4]) <= 312,
+        @"five smaller tiles across a narrow page");
+    [grid fitWidth:240];
+    NSCAssert([grid columns] == 3 && NSWidth([grid rectForRow:0]) >= LMSizeOptionTileMin
+        && NSMaxX([grid rectForRow:2]) <= 240, @"fewer only when five cannot fit");
+    NSImage *rendered = [[[NSImage alloc] initWithSize:[grid bounds].size] autorelease];
+    [rendered lockFocus]; [grid drawRect:[grid bounds]]; [rendered unlockFocus];
+
+    LMSetupGallery *gallery = [[[LMSetupGallery alloc] initWithName:@"Pictures"] autorelease];
+    LMBarButton *pick = [gallery setAction:@"Choose a File…" target:owner selector:@selector(changed:)];
+    [gallery setFrame:NSMakeRect(0, 0, 560, 400)];
+    [gallery setOptions:faces selected:@"alex"];
+    NSRect pickFrame = [pick frame], gridFrame = [[gallery grid] frame];
+    NSCAssert(NSHeight(gridFrame) == gridHeight && NSMinY(pickFrame) > gridHeight && NSMaxY(pickFrame) < 400
+        && ![[[gallery grid] enclosingScrollView] hasVerticalScroller], @"pictures that fit do not scroll");
+    [gallery setCaption:@"That file isn't a picture." attention:YES];
+    NSCAssert(NSEqualRects(pickFrame, [pick frame]) && NSEqualRects(gridFrame, [[gallery grid] frame]), @"a caption moves nothing");
+    [gallery setFrame:NSMakeRect(0, 0, 288, 200)];
+    NSCAssert([[[gallery grid] enclosingScrollView] hasVerticalScroller] && NSMaxY([pick frame]) < 200
+        && [[gallery grid] columns] >= 3, @"a short page scrolls the pictures and keeps the action in view");
+    // Shift+Tab leaves pictures that scroll. The clip view around them would hand focus straight back.
+    LMBarButton *wayBack = [[[LMBarButton alloc] initWithFrame:NSMakeRect(0, 300, 80, 32)] autorelease];
+    [wayBack setTitle:@"Back"];
+    [[album contentView] addSubview:wayBack];
+    [[album contentView] addSubview:gallery];
+    [album recalculateKeyViewLoop];
+    [album makeFirstResponder:[gallery grid]];
+    [album selectKeyViewPrecedingView:[gallery grid]];
+    NSCAssert([album firstResponder] != [gallery grid] && [[gallery grid] previousValidKeyView] != [gallery grid]
+        && ![[gallery grid] isDescendantOf:[[gallery grid] previousValidKeyView]],
+        @"Shift+Tab leaves a grid inside a scroll view");
+    [album makeFirstResponder:[gallery grid]];
+    [album selectKeyViewFollowingView:[gallery grid]];
+    NSCAssert([album firstResponder] == pick, @"Tab goes from the pictures to their action");
+    [gallery removeFromSuperview];
+    [wayBack removeFromSuperview];
+
+    // Something to read before answering: the text scrolls and the choice below keeps its full height.
+    NSMutableString *long_ = [NSMutableString string];
+    for (int i = 0; i < 60; i++) [long_ appendFormat:@"Line %d of the report\n", i];
+    LMSetupDocument *document = [[[LMSetupDocument alloc] initWithName:@"Send the report?" text:long_] autorelease];
+    [document setFrame:NSMakeRect(0, 0, 560, 400)];
+    [document setOptions:[NSArray arrayWithObjects:
+        [LMOption optionWithKey:@"no" title:@"Don't send" detail:nil],
+        [LMOption optionWithKey:@"yes" title:@"Send this report" detail:nil], nil] selected:@"no"];
+    NSRect choiceFrame = [[document list] frame];
+    NSScrollView *reading = nil;
+    for (NSView *view in [document subviews]) if ([view isKindOfClass:[NSScrollView class]]) reading = (NSScrollView *)view;
+    NSCAssert(NSHeight(choiceFrame) >= 2 * LMSizeOptionRow && NSMaxY(choiceFrame) < 400
+        && NSMinY(choiceFrame) > NSMaxY([reading frame]), @"the choice sits whole under the text");
+    NSCAssert([[document text] isEqual:long_] && [[[document list] selectedKey] isEqual:@"no"]
+        && NSHeight([[reading documentView] frame]) > NSHeight([reading frame]), @"all of the text is there to scroll");
+    [document setCaption:@"Sent. Thank you." attention:NO];
+    NSCAssert(NSEqualRects(choiceFrame, [[document list] frame]), @"a caption moves nothing");
+    [document setFrame:NSMakeRect(0, 0, 288, 300)];
+    NSCAssert(NSMaxY([[document list] frame]) <= 300 && NSHeight([reading frame]) >= LMSizeOptionRow, @"both fit a narrow page");
 
     // A helper's reports arrive whole and in order. Anything that is not a report is ignored.
     Listener *listener = [[Listener new] autorelease];
@@ -346,6 +447,6 @@ int main(void) {
 
     [flow release]; [window release]; [picker release]; [list release]; [owner release];
     [pool drain];
-    printf("LumenKit setup options, picker, wrapping, pages, bodies, actions, helpers and compact layout passed\n");
+    printf("LumenKit setup options, picker, picture grid, wrapping, pages, bodies, actions, helpers and compact layout passed\n");
     return 0;
 }

@@ -1,0 +1,88 @@
+# Welcome at the first sign-in
+
+The installer asks only what it needs to install. What makes the computer someone's own comes after the first sign-in, in **Welcome**: a picture, online accounts and the assistant. It asks for nothing the computer needs. Every step can be skipped and done later from System Settings, and the last page says where.
+
+This page is for people working on it. [Setup flows](hig/workflows.md#setup-flows) in the HIG is the standard the screens follow, including the rules for an optional step, for a flow that opens unasked and for asking before anything is sent.
+
+## When it opens
+
+The shell opens Welcome once, at an account's first sign-in to an installed LumenStep. `desktop/first_sign_in.py` decides, and keeps the answer in `~/.config/lumenstep-welcome.json`.
+
+- Every new account sees it, not only the one the installer made.
+- An account that has used LumenStep before never does. Saved desktop settings, an imported profile or the log of an earlier session count as use, so an upgrade stays quiet. The record is written for it without opening anything.
+- It stays closed in a session started from the USB drive, in Preview, in the nested desktop, in a test session, when the shell restarts and when the session was started to open one app.
+- The record says `pending` once the shell has decided to open Welcome and `seen` once its window has appeared. Once seen it never opens again: closing the window, a crash or a power cut cannot bring it back. A Welcome that never managed to appear is offered at the next sign-in.
+- When Welcome opens, the windows of an earlier session are not offered back. There are none at a first sign-in.
+
+Welcome stays in All Apps and in search for anyone who wants it again. It is not in the dock.
+
+## The pages
+
+| Page | The decision | Left for later in |
+| --- | --- | --- |
+| Welcome, *name* | **Get Started**, or **Not Now** to close | |
+| Choose a picture | Twelve pictures and the account's initial, or **Choose a File…**. It arrives on the picture in use, so Return changes nothing | Users |
+| Add your accounts | **Add an Account…** opens the usual sign-in window. The primary is **Skip** until an account is connected, then **Continue** | Online Accounts |
+| Do you use an AI assistant? | **Not now**, or **Yes, set it up**, which opens System Settings on Actions & AI | Actions & AI |
+| Help LumenStep work on more computers | The whole report, then **Don't send** or **Send this report**. Not shown yet, see below | |
+| You're all set | What was set up, and where each skipped step lives | |
+
+A page whose service is missing is left out: no picture page without AccountsService, no accounts page without the accounts hub, no assistant page without Assistant. With nothing to offer, the first page says the computer is ready and has only **Done**.
+
+The picture page arrives on the picture the sign-in screen shows now. For a new account that is the initial: the `~/.face` Debian gives every new account is not a picture anyone chose, and the sign-in screen does not show it.
+
+The pictures in `welcome/pictures` were made for LumenStep. `welcome/pictures/README.md` records how, and the name a screen reader gives each.
+
+## Parts
+
+- `welcome/app` is the app, built on LumenKit's [setup flow](../kit/README.md#build-a-setup-flow). `LWModel` holds the order of the steps and what was done. `main.m` builds each page from it. Every word is in `English.lproj/Localizable.strings`.
+- `welcome/helper` does everything outside the window and reports JSON lines: what this computer can offer, the picture (through AccountsService, as the account itself), the list of online accounts and the sign-in window (through the accounts hub), whether the computer is online, the report, and opening a System Settings page. It runs as the person and needs no password.
+- `welcome/report.py` writes the hardware report.
+- `desktop/first_sign_in.py` is the rule above, and `desktop/shell.py` asks it once at startup.
+
+Welcome is registered only in an installed session. It changes the real account, so Preview and the nested desktop do not offer it.
+
+## The hardware report
+
+The report page is built and tested, and **hidden until there is somewhere to send to**. The helper offers the step only when `/usr/lib/lumenstep/welcome/send-report` exists, and no package ships that file yet. Where reports go is still to be decided. The sender is that one program: it reads the report on its standard input and exits 0 when it was delivered.
+
+Fixed whatever the destination:
+
+- It is opt-in. The page arrives on **Don't send**.
+- The page shows the exact text, whole and selectable. What is sent is that text and nothing else.
+- A send that fails says nothing and holds nothing up.
+- The report carries no serial numbers, hardware addresses, computer name, account name or network names.
+
+The last rule holds by construction, not by filtering. `report.py` reads only the maker's name and model, the processor, the amount of memory, the numeric identifiers of each part and the name of the driver bound to it, screen sizes, whether Secure Boot is on, and the LumenStep and kernel versions. It never reads a field that can hold a serial number, an address or a name someone typed. Before the text is shown, anything shaped like a hardware address and the account's own names are removed all the same.
+
+`python3 welcome/report.py` prints the report for the computer it runs on and sends nothing.
+
+## Tests
+
+```bash
+./lumen welcome-test             # the checks below, no VM
+bash welcome/app/unit-test       # decisions, words, the report and the helper
+bash welcome/app/ui-test         # every page, by keyboard, with screenshots in build/welcome-ui
+bash welcome/app/ui-test compact # one scenario
+bash welcome/session-test        # after packaging: the packaged session, signed in to four times
+```
+
+Nothing here touches a real account, a real accounts service or the network.
+
+- `welcome/app/tests.m` covers the order of the steps, leaving one out, going back and what the last page lists.
+- `kit/copy-lint.py` reads the catalog: no technical words and no key missing or unused.
+- `welcome/test_report.py` builds a made-up computer with planted serial numbers, addresses and names, and checks that the report describes the computer and carries none of them.
+- `welcome/test_helper.py` runs the real helper against stand-ins on a private bus: an accounts service, an accounts hub, a sender and System Settings.
+- `desktop/test_first_sign_in.py` covers the once-only rule, including an upgraded account, a live session and a record that cannot be written.
+- `welcome/app/ui-test.py` drives the real app under Xvfb against `welcome/app/test/fake-helper`: skipping everything with Return, doing everything, a refused picture and an unreadable file, a sign-in window that is closed, offline then online, a failed send, missing services, leaving by Not Now, Escape and closing the window, Tab and Shift+Tab around a page, and the regular, 360 × 640, dark and Reduce Motion variants.
+- `welcome/session-test` installs the built packages in a throwaway container and signs a made-up person with an empty home in to the real session, headless. Welcome opens by itself, a picture chosen with the arrow keys reaches a stand-in for the account service, **Yes, set it up** opens System Settings, and **Done** closes it. The next sign-in stays quiet, and so does one with the record removed, which is what an account from before Welcome looks like. A sign-in whose Welcome never appeared is offered it again.
+- `./lumen iso-test install` meets Welcome at the first sign-in of a newly installed system, chooses a picture through the real account service and checks that it is recorded. An ISO built before Welcome existed is noted and passed over.
+
+Not covered by any of these: a real Google sign-in, the assistant vendors' own installers, a real send, and the report on hardware other than the sample and the computers it has been run on by hand.
+
+## Not done yet
+
+- **Setting a computer up for someone else**, who then makes the account at first start.
+- **Sending the report**, once a destination is chosen, and a way to send it later from System Settings.
+- **A fingerprint, a PIN and taking a photo** for the picture.
+- **Translations.** The app picks up any `.lproj` it is given.

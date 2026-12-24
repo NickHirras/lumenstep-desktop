@@ -1,0 +1,166 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sign a made-up person in to the packaged session, in a throwaway container:
+# Welcome opens at the first sign-in, sets a picture through a stand-in for the
+# account service, hands Assistant over to System Settings, and stays closed at
+# every later sign-in. An account that has used LumenStep before never sees it,
+# and a Welcome that never managed to appear is offered again.
+# Run after packaging. Captures go to build/welcome-session.
+set -euo pipefail
+root=/usr/lib/lumenstep
+stage=${1:-host}
+if [[ $stage == host ]]; then
+    cd "$(dirname "$0")/.."
+    source login/suite
+    out=build/welcome-session
+    rm -rf "$out" && mkdir -p "$out"
+    exec podman run --rm --init --network=none --cpus=4 --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD/welcome:/src/welcome:ro" -v "$packages:/packages:ro" -v "$PWD/$out:/out" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/welcome/session-test container
+fi
+if [[ $stage == container ]]; then
+    for f in /packages/lumenstep-*.deb; do
+        # The live session and installer are for the USB drive only.
+        [[ $f == */lumenstep-installer_* ]] || dpkg-deb -x "$f" /
+    done
+    # Someone this computer has never met: an empty home.
+    rm -rf /home/lumen
+    install -d -o lumen -g lumen /home/lumen
+    runtime=$(mktemp -d)
+    chown lumen "$runtime"
+    # The person reads these whatever the checkout's permissions are.
+    install -D -m755 "$0" /opt/welcome-test/session-test
+    install -m755 /src/welcome/test/fake-accounts-service /opt/welcome-test/
+    status=0
+    runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \
+        WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 240 dbus-run-session -- \
+        "$root/opt/lumen/labwc-native" -C "$root/desktop/config" -S 'bash /opt/welcome-test/session-test session' || status=$?
+    cp "$runtime"/*.png "$runtime"/*.log /out/ 2>/dev/null || :
+    cp -r /home/lumen/.local/state/lumenstep/logs /out/logs 2>/dev/null || :
+    test -f "$runtime/passed" || { echo "Welcome session test failed ($status). See build/welcome-session."; exit 1; }
+    echo 'Welcome opened once at the first sign-in of the packaged session'
+    exit
+fi
+unset LD_LIBRARY_PATH
+trap 'labwc -e' EXIT
+run=$XDG_RUNTIME_DIR
+record=$HOME/.config/lumenstep-welcome.json
+page_file=$run/lumenstep-welcome.page
+wlr-randr --output HEADLESS-1 --custom-mode 1440x900
+mkdir "$run/out" "$run/icons"
+export LUMEN_RUN="$run" LUMEN_SESSION=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LumenStep
+
+fail() { echo "FAILED: $*" >&2; wlrctl toplevel list >&2 || :; grim "$run/failed.png" || :; exit 1; }
+# await SECONDS COMMAND…: until the command succeeds.
+await() {
+    local limit=$(( $1 * 5 )) i
+    shift
+    for (( i = 0; i < limit; i++ )); do
+        if "$@" >/dev/null 2>&1; then return 0; fi
+        sleep .2
+    done
+    return 1
+}
+window() { wlrctl toplevel list | grep -q "^$1:"; }
+on_page() { [[ $(cat "$page_file" 2>/dev/null) == "$1" ]]; }
+state() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$record" 2>/dev/null; }
+recorded() { [[ $(state) == "$1" ]]; }
+# Keys go to Welcome once the compositor says it is the active window.
+key() {
+    wlrctl toplevel focus app_id:LumenWelcome
+    await 5 wlrctl toplevel find app_id:LumenWelcome state:active || fail 'Welcome could not be made active'
+    sleep .4
+    wtype -k "$1"
+}
+# go PAGE KEY: press the key and arrive on the page. A key lost while the session is busy is pressed again.
+go() {
+    local try
+    for try in 1 2 3; do
+        key "$2"
+        if await 5 on_page "$1"; then sleep .8; return 0; fi
+    done
+    return 1
+}
+
+# A bus of the test's own stands in for the system bus, with a made-up person
+# on it. The accounts hub and its sign-in window are stand-ins too.
+dbus-daemon --session --fork --address="unix:path=$run/system-bus"
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$run/system-bus"
+python3 -B /opt/welcome-test/fake-accounts-service "$run/icons" >"$run/accounts-service.log" 2>&1 &
+await 10 grep -qx ready "$run/accounts-service.log" || fail 'the stand-in account service did not start'
+printf 'import sys\nprint(%s)\n' "'{\"accounts\": []}'" >"$run/hub.py"
+printf '#!/bin/sh\nexit 0\n' >"$run/sign-in" && chmod 755 "$run/sign-in"
+export LUMEN_WELCOME_HUB="$run/hub.py" LUMEN_WELCOME_CONSENT="$run/sign-in"
+
+session=
+sign_in() {
+    source "$root/session-logs"
+    open_session_logs || fail 'no session log'
+    export LUMEN_LOGS
+    rm -f "$run/out/ready"
+    setsid "$root/installed-session" >"$run/session-$1.log" 2>&1 &
+    session=$!
+    await 40 test -f "$run/out/ready" || fail "the shell was not ready at sign-in $1"
+}
+sign_out() {
+    kill -- "-$session" 2>/dev/null || :
+    await 10 bash -c "! kill -0 -- -$session" || kill -9 -- "-$session" 2>/dev/null || :
+    sleep 1
+}
+
+test ! -e "$record"
+grep -qx 'Name=Welcome' /usr/share/applications/org.lumenstep.welcome.desktop
+! grep -q '^NoDisplay=true' /usr/share/applications/org.lumenstep.welcome.desktop
+
+# The first sign-in. Welcome opens by itself and is recorded as soon as it shows.
+sign_in 1
+await 20 window LumenWelcome || fail 'Welcome did not open at the first sign-in'
+await 10 on_page welcome || fail 'Welcome did not start on its first page'
+await 10 recorded seen || fail "the record says $(state)"
+sleep 1
+grim "$run/1-first-sign-in.png"
+
+go picture Return || fail 'Get Started did not reach the picture'
+key Right
+go accounts Return || fail 'the picture page did not continue'
+test -s "$run/icons/alex" || fail 'the account service was not given the picture'
+# The shell's own profile code makes it the square PNG the sign-in screen reads.
+[[ $(head -c 4 "$run/icons/alex" | tail -c 3) == PNG ]] || fail 'the picture kept is not a PNG'
+
+# Skip is the answer Return gives.
+go assistant Return || fail 'Skip did not reach Assistant'
+key Down
+go done Return || fail 'Assistant did not continue'
+await 20 window LumenSettings || fail 'System Settings did not open for Assistant'
+sleep 1.5
+grim "$run/2-assistant-in-settings.png"
+key Return
+await 10 bash -c '! wlrctl toplevel list | grep -q "^LumenWelcome:"' || fail 'Done did not close Welcome'
+recorded seen
+sign_out
+
+# Every later sign-in is left alone.
+sign_in 2
+sleep 4
+window LumenWelcome && fail 'Welcome came back at the second sign-in'
+recorded seen
+grim "$run/3-second-sign-in.png"
+sign_out
+
+# An account that used LumenStep before the welcome existed: its record is
+# missing, and its earlier sessions are not.
+rm "$record"
+sign_in 3
+sleep 4
+window LumenWelcome && fail 'Welcome greeted an account that has used LumenStep before'
+await 5 recorded seen || fail 'an account already at home was not recorded'
+sign_out
+
+# A Welcome that never managed to appear was not seen. It is offered again, and then recorded.
+printf '{"version": 1, "state": "pending"}\n' >"$record"
+sign_in 4
+await 20 window LumenWelcome || fail 'a Welcome that never appeared was not offered again'
+await 10 recorded seen || fail "the record says $(state)"
+sign_out
+touch "$run/passed"

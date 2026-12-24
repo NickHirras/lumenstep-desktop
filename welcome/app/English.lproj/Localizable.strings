@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Welcome. Every word the app shows. It is for someone using a computer, not
+   setting one up: say what a step gives them, never how it works. A step left
+   for later is named by the page of System Settings that has it. */
+
+"app.name" = "Welcome";
+"action.continue" = "Continue";
+"action.back" = "Back";
+"action.skip" = "Skip";
+"action.done" = "Done";
+
+"welcome.title" = "Welcome";
+"welcome.title.named" = "Welcome, %@";
+"welcome.message" = "A few quick things to make this computer yours. You can skip any of them and change everything later in System Settings.";
+"welcome.ready.message" = "This computer is ready to use. You can change how it looks and works in System Settings.";
+"welcome.start" = "Get Started";
+"welcome.later" = "Not Now";
+
+"picture.title" = "Choose a picture";
+"picture.message" = "It's shown next to your name on the sign-in screen.";
+"picture.list" = "Pictures";
+"picture.file" = "Choose a File…";
+"picture.panel" = "Choose a Picture";
+"picture.panel.choose" = "Choose";
+"picture.saving" = "Saving your picture…";
+"picture.problem.unreadable" = "That file couldn't be used. Choose a PNG or JPEG picture.";
+"picture.problem.refused" = "The picture couldn't be saved, so nothing changed. You can set one later in System Settings → Users.";
+/* What a screen reader calls each picture. */
+"picture.name.initial" = "Your initial, %@";
+"picture.name.current" = "Your picture now";
+"picture.name.chosen" = "The file you chose";
+"picture.name.cat" = "Orange cat";
+"picture.name.dog" = "Spotted dog";
+"picture.name.fox" = "Red fox";
+"picture.name.owl" = "Brown owl";
+"picture.name.houseplant" = "Potted plant";
+"picture.name.sunflower" = "Golden sunflower";
+"picture.name.mountain" = "Mountain sunrise";
+"picture.name.sailboat" = "Little sailboat";
+"picture.name.bicycle" = "Blue bicycle";
+"picture.name.guitar" = "Acoustic guitar";
+"picture.name.coffee" = "Coffee cup";
+"picture.name.paper-plane" = "Paper plane";
+
+"accounts.title" = "Add your accounts";
+"accounts.message" = "Sign in to Google or another service, and your mail, calendar and contacts show up in their apps. You type your password in that service's own sign-in window.";
+"accounts.add" = "Add an Account…";
+"accounts.another" = "Add Another…";
+"accounts.connected" = "Connected";
+"accounts.waiting" = "Finish in the sign-in window.";
+"accounts.offline" = "This computer isn't online. Connect from the top of the screen, or skip this for now.";
+"accounts.added" = "%@ is connected.";
+"accounts.none" = "No account was added.";
+"accounts.unknown" = "Your accounts couldn't be checked just now. They're listed in System Settings → Online Accounts.";
+"accounts.problem" = "The sign-in window couldn't open. You can add accounts later in System Settings → Online Accounts.";
+
+"assistant.title" = "Do you use an AI assistant?";
+"assistant.message" = "Assistant can answer questions and do things on this computer. It works through a Claude, ChatGPT, Gemini or Grok subscription you already pay for.";
+"assistant.list" = "Set up Assistant";
+"assistant.no" = "Not now";
+"assistant.yes" = "Yes, set it up";
+"assistant.yes.detail" = "Opens System Settings, where you choose your service and sign in.";
+"assistant.problem" = "System Settings couldn't be opened. You can set up Assistant later in System Settings → Actions & AI.";
+
+"report.title" = "Help LumenStep work on more computers";
+"report.message" = "This report says what this computer is made of and what worked. Nothing is sent unless you choose Send. The service that receives it can see your internet address.";
+"report.list" = "Send the report";
+"report.no" = "Don't send";
+"report.yes" = "Send this report";
+"report.sending" = "Sending…";
+
+"done.title" = "You're all set";
+"done.message" = "Everything here can be changed in System Settings.";
+"done.did.picture" = "Your picture is set.";
+"done.did.account" = "%@ is connected.";
+"done.did.accounts" = "%d accounts are connected.";
+"done.did.assistant" = "Assistant setup is open in System Settings.";
+"done.did.report" = "Your hardware report was sent. Thank you.";
+"done.later.picture" = "Add a picture any time in System Settings → Users.";
+"done.later.accounts" = "Add accounts any time in System Settings → Online Accounts.";
+"done.later.assistant" = "Set up Assistant any time in System Settings → Actions & AI.";

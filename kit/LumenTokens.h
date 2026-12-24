@@ -76,6 +76,8 @@ enum {
     LMSizeSetupTravel = 32,
     LMSizeOptionRow = 64,
     LMSizeOptionRowCompact = 44,
+    LMSizeOptionTile = 88,
+    LMSizeOptionTileMin = 52,
     LMLayoutNavigationMin = 192,
     LMLayoutNavigationInitial = 224,
     LMLayoutNavigationMax = 320,

@@ -1,18 +1,25 @@
 #!/usr/bin/python3 -B
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check the words the installer shows.
+"""Check the words an app shows, for an app that keeps them in a string catalog.
 
-The installer is for people who have never heard of a partition. This rejects
-storage and startup jargon in the English copy, a key the code asks for that
-has no words, words no code asks for, words about the USB drive that have no
-second entry for a disc, and a translation whose blanks differ from the
-English ones. Run by installer/app/unit-test.
+    kit/copy-lint.py APP [--name NAME] [--jargon WORD ...] [--built REGEX]
+                         [--disc [--disc-exempt KEY ...]] [--offered KEY ...]
+
+APP holds English.lproj/Localizable.strings and the sources that ask for its
+keys. This rejects jargon in the English copy, a key the code asks for that
+has no words, words no code asks for, and a translation whose blanks differ
+from the English ones. The words every app avoids are below. An app adds its
+own with --jargon, and names the keys it builds at run time with --built.
+
+--disc is for an app that runs from the LumenStep USB drive: words about the
+USB drive need a second entry for a disc. --offered names the keys every
+translation must carry to be offered at all.
 """
+import argparse
 import re
 import sys
 from pathlib import Path
 
-APP = Path(__file__).resolve().parent
 # Whole words, any case. People see drives, files, starting up and restarting.
 JARGON = (
     'partition', 'partitions', 'partitioned', 'partitioning', 'mount', 'mounts', 'mounted', 'mounting', 'unmount',
@@ -21,9 +28,6 @@ JARGON = (
     'initramfs', 'Calamares', 'sudo', 'terminal', 'command line', 'disk', 'disks', 'volume', 'volumes',
 )
 ENTRY = re.compile(r'"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;')
-# Keys the code builds from a name it holds: a page, a stop, a step or a stage.
-BUILT = re.compile(r'welcome\.step[1-3]\.(title|detail)|installing\.(prepare|copy|settings|startup|finish)'
-                   r'|language\.(name|locale)')
 SUFFIXES = ('.title', '.message', '.next')
 # Words for a start from a disc, beside the key they stand in for.
 DISC = '.disc'
@@ -44,9 +48,24 @@ def blanks(value):
 
 
 def main():
-    english, problems = table(APP / 'English.lproj/Localizable.strings')
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('app', type=Path)
+    parser.add_argument('--name', help='what to call the copy in the result')
+    parser.add_argument('--jargon', nargs='*', default=[], help='more words this app must not show')
+    parser.add_argument('--built', help='a pattern for keys the code builds from a name it holds')
+    parser.add_argument('--disc', action='store_true', help='words about the USB drive need an entry for a disc')
+    parser.add_argument('--disc-exempt', nargs='*', default=[], help='keys, or prefixes ending in a period, that may name USB')
+    parser.add_argument('--offered', nargs='*', default=[], help='keys every translation must carry')
+    options = parser.parse_args()
+    app = options.app.resolve()
+    built = re.compile(options.built) if options.built else None
+
+    def exempt(key):
+        return any(key == entry or (entry.endswith('.') and key.startswith(entry)) for entry in options.disc_exempt)
+
+    english, problems = table(app / 'English.lproj/Localizable.strings')
     for key, value in english.items():
-        for word in JARGON:
+        for word in (*JARGON, *options.jargon):
             if re.search(rf'(?<![A-Za-z]){re.escape(word)}(?![A-Za-z])', value, flags=re.I):
                 problems.append(f'"{key}" says "{word}". Say what it means to the person reading.')
         if value != value.strip() or '  ' in value:
@@ -57,12 +76,12 @@ def main():
             problems.append(f'"{key}" is empty')
         # The page that asks for one or the other names both. A drive to
         # install on may itself be connected by USB.
-        if 'USB' in value and not key.endswith(DISC) and key + DISC not in english \
-                and not key.startswith('stop.usb.') and key != 'drive.usb':
+        if options.disc and 'USB' in value and not key.endswith(DISC) and key + DISC not in english \
+                and not exempt(key):
             problems.append(f'"{key}" names the USB drive. Add "{key}{DISC}", or say it another way.')
 
     literals = set()
-    for source in sorted([*APP.glob('*.m'), *APP.glob('*.inc'), *APP.glob('*.h')]):
+    for source in sorted([*app.glob('*.m'), *app.glob('*.inc'), *app.glob('*.h')]):
         if source.name == 'tests.m':
             continue
         literals.update(re.findall(r'@"((?:[^"\\]|\\.)*)"', source.read_text(encoding='utf-8')))
@@ -73,7 +92,7 @@ def main():
         if literal not in english and not any(key.startswith(literal + '.') for key in english):
             problems.append(f'The code asks for "{literal}", which has no words')
     for key in english:
-        if key.endswith(DISC):
+        if options.disc and key.endswith(DISC):
             base = english.get(key[:-len(DISC)])
             if base is None:
                 problems.append(f'"{key}" stands in for a key that is not there')
@@ -82,12 +101,12 @@ def main():
             elif 'USB' in english[key] or 'USB' not in base:
                 problems.append(f'"{key}" is for a disc, in place of words about a USB drive')
             continue
-        named = key in literals or BUILT.fullmatch(key) or any(
+        named = key in literals or (built and built.fullmatch(key)) or any(
             key.endswith(suffix) and key[:-len(suffix)] in literals for suffix in SUFFIXES)
         if not named:
             problems.append(f'Nothing asks for "{key}". Remove it, or use it.')
 
-    for folder in sorted(APP.glob('*.lproj')):
+    for folder in sorted(app.glob('*.lproj')):
         if folder.name == 'English.lproj':
             continue
         other, found = table(folder / 'Localizable.strings')
@@ -97,7 +116,7 @@ def main():
                 problems.append(f'{folder.name}: "{key}" is not in the English copy')
             elif blanks(value) != blanks(english[key]):
                 problems.append(f'{folder.name}: "{key}" must keep the blanks {blanks(english[key])} in order')
-        for key in ('language.name', 'language.locale'):
+        for key in options.offered:
             if key not in other:
                 problems.append(f'{folder.name}: "{key}" is missing, so the language is never offered')
 
@@ -105,7 +124,7 @@ def main():
         print(problem, file=sys.stderr)
     if problems:
         sys.exit(1)
-    print(f'Installer copy passed ({len(english)} entries)')
+    print(f'{options.name or app.parent.name.capitalize()} copy passed ({len(english)} entries)')
 
 
 main()

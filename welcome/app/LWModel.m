@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#import "LWModel.h"
+
+NSString *const LWWelcome = @"welcome", *const LWPicture = @"picture", *const LWAccounts = @"accounts",
+    *const LWAssistant = @"assistant", *const LWReport = @"report", *const LWDone = @"done";
+
+@implementation LWLine
++ (LWLine *)line:(NSString *)key argument:(NSString *)argument count:(NSInteger)count {
+    LWLine *line = [[self new] autorelease];
+    line->key = [key copy];
+    line->argument = [argument copy];
+    line->count = count;
+    return line;
+}
+- (void)dealloc { [key release]; [argument release]; [super dealloc]; }
+- (NSString *)description {
+    return argument ? [NSString stringWithFormat:@"%@(%@)", key, argument]
+        : count ? [NSString stringWithFormat:@"%@(%ld)", key, (long)count] : key;
+}
+@end
+
+@implementation LWModel
+- (id)init {
+    if ((self = [super init])) {
+        steps = [NSArray new];
+        accounts = [NSArray new];
+    }
+    return self;
+}
+- (void)dealloc {
+    [name release]; [initial release]; [photo release]; [report release];
+    [steps release]; [accounts release]; [accountsBefore release];
+    [super dealloc];
+}
+
+static NSString *LWString(id value) {
+    return [value isKindOfClass:[NSString class]] && [value length] ? value : nil;
+}
+
+- (BOOL)takeState:(NSDictionary *)answer {
+    if (![[answer objectForKey:@"event"] isEqual:@"state"]) return NO;
+    id pages = [answer objectForKey:@"pages"];
+    if (![pages isKindOfClass:[NSArray class]]) return NO;
+    [name autorelease]; name = [LWString([answer objectForKey:@"name"]) copy];
+    [initial autorelease]; initial = [LWString([answer objectForKey:@"initial"]) copy];
+    NSString *encoded = LWString([answer objectForKey:@"photo"]);
+    [photo autorelease];
+    photo = encoded ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
+    hasPicture = [[answer objectForKey:@"picture"] isKindOfClass:[NSNumber class]]
+        && [[answer objectForKey:@"picture"] boolValue] && [photo length];
+    // The order is Welcome's, whatever order the helper names them in. Unknown steps are ignored.
+    NSMutableArray *offered = [NSMutableArray array];
+    for (NSString *step in [NSArray arrayWithObjects:LWPicture, LWAccounts, LWAssistant, LWReport, nil])
+        if ([pages containsObject:step]) [offered addObject:step];
+    [steps autorelease];
+    steps = [offered copy];
+    return YES;
+}
+
+- (NSArray *)takeAccounts:(NSDictionary *)answer {
+    id listed = [answer objectForKey:@"accounts"];
+    if (![[answer objectForKey:@"event"] isEqual:@"accounts"] || ![listed isKindOfClass:[NSArray class]]) return nil;
+    NSMutableArray *addresses = [NSMutableArray array];
+    for (id entry in listed) {
+        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        // An account without an address is still an account. Its service names it.
+        NSString *shown = LWString([entry objectForKey:@"email"]) ?: LWString([entry objectForKey:@"provider"]);
+        if (shown && ![addresses containsObject:shown]) [addresses addObject:shown];
+    }
+    NSMutableArray *fresh = [NSMutableArray array];
+    for (NSString *address in addresses) if (![accounts containsObject:address]) [fresh addObject:address];
+    if (!accountsBefore) {
+        accountsBefore = [[NSSet alloc] initWithArray:addresses];
+        [fresh removeAllObjects];
+    }
+    [accounts autorelease];
+    accounts = [addresses copy];
+    return fresh;
+}
+
+- (void)withdraw:(NSString *)step {
+    NSMutableArray *left = [NSMutableArray arrayWithArray:steps];
+    [left removeObject:step];
+    [steps autorelease];
+    steps = [left copy];
+}
+
+- (BOOL)offers:(NSString *)step { return [steps containsObject:step]; }
+
+- (NSArray *)order {
+    NSMutableArray *order = [NSMutableArray arrayWithObject:LWWelcome];
+    [order addObjectsFromArray:steps];
+    // With nothing to set up, the first page is also the last.
+    if ([steps count]) [order addObject:LWDone];
+    return order;
+}
+
+- (NSString *)pageAfter:(NSString *)identifier {
+    NSArray *order = [self order];
+    NSUInteger at = [order indexOfObject:identifier];
+    return at == NSNotFound || at + 1 >= [order count] ? nil : [order objectAtIndex:at + 1];
+}
+
+- (NSString *)pageBefore:(NSString *)identifier {
+    NSArray *order = [self order];
+    NSUInteger at = [order indexOfObject:identifier];
+    return at == NSNotFound || at == 0 ? nil : [order objectAtIndex:at - 1];
+}
+
+- (NSArray *)accountsAdded {
+    NSMutableArray *added = [NSMutableArray array];
+    for (NSString *address in accounts) if (![accountsBefore containsObject:address]) [added addObject:address];
+    return added;
+}
+
+- (NSArray *)did {
+    NSMutableArray *lines = [NSMutableArray array];
+    if (pictureSet) [lines addObject:[LWLine line:@"done.did.picture" argument:nil count:0]];
+    NSArray *added = [self accountsAdded];
+    if ([added count] == 1) [lines addObject:[LWLine line:@"done.did.account" argument:[added objectAtIndex:0] count:0]];
+    else if ([added count]) [lines addObject:[LWLine line:@"done.did.accounts" argument:nil count:[added count]]];
+    if (assistantOpened) [lines addObject:[LWLine line:@"done.did.assistant" argument:nil count:0]];
+    if (reportSent) [lines addObject:[LWLine line:@"done.did.report" argument:nil count:0]];
+    return lines;
+}
+
+- (NSArray *)later {
+    NSMutableArray *lines = [NSMutableArray array];
+    // A picture or an account from before Welcome is not something left for later.
+    if ([self offers:LWPicture] && !pictureSet && !hasPicture)
+        [lines addObject:[LWLine line:@"done.later.picture" argument:nil count:0]];
+    if ([self offers:LWAccounts] && ![accounts count])
+        [lines addObject:[LWLine line:@"done.later.accounts" argument:nil count:0]];
+    if ([self offers:LWAssistant] && !assistantOpened)
+        [lines addObject:[LWLine line:@"done.later.assistant" argument:nil count:0]];
+    return lines;
+}
+@end

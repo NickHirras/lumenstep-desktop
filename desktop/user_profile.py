@@ -53,5 +53,9 @@ def change(action, value):
             picture = base64.b64encode(data.getvalue()).decode('ascii')
         except ERRORS:
             pass
+    # Until a picture is set, the service reports the ~/.face a new account is
+    # given from /etc/skel. Nobody chose it, and the sign-in screen does not show it.
+    icon = info.get('IconFile') or ''
+    stock = bool(icon) and Path(icon) == Path(info.get('HomeDirectory') or Path.home()) / '.face'
     return dict(login=info['UserName'], name=info.get('RealName', ''), email=info.get('Email', ''),
-                admin=info.get('AccountType') == 1, photo=picture, removable=bool(info.get('IconFile')))
+                admin=info.get('AccountType') == 1, photo=picture, removable=bool(icon), stock=stock)

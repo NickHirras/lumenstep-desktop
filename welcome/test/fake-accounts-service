@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -B
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for the system's account service, for tests.
+
+    fake-accounts-service FOLDER [HOME]
+
+Takes org.freedesktop.Accounts on the bus named by DBUS_SYSTEM_BUS_ADDRESS,
+which a test points at a bus of its own. It knows one made-up person and
+keeps their picture in FOLDER, as the real service keeps one under
+/var/lib/AccountsService/icons. While no picture is set it reports HOME/.face
+when that file exists, as the real service reports the one a new account is
+given. Prints "ready" when it can be called.
+"""
+import os
+import shutil
+import sys
+
+from gi.repository import Gio, GLib
+
+FOLDER = sys.argv[1]
+HOME = sys.argv[2] if len(sys.argv) > 2 else ''
+PERSON = '/org/freedesktop/Accounts/User1000'
+XML = '''<node>
+  <interface name="org.freedesktop.Accounts">
+    <method name="FindUserById"><arg type="x" direction="in"/><arg type="o" direction="out"/></method>
+  </interface>
+  <interface name="org.freedesktop.Accounts.User">
+    <method name="SetIconFile"><arg type="s" direction="in"/></method>
+    <method name="SetRealName"><arg type="s" direction="in"/></method>
+    <method name="SetEmail"><arg type="s" direction="in"/></method>
+    <property name="UserName" type="s" access="read"/>
+    <property name="RealName" type="s" access="read"/>
+    <property name="Email" type="s" access="read"/>
+    <property name="IconFile" type="s" access="read"/>
+    <property name="HomeDirectory" type="s" access="read"/>
+    <property name="AccountType" type="i" access="read"/>
+  </interface>
+</node>'''
+state = dict(UserName='alex', RealName=os.environ.get('FAKE_REAL_NAME', 'Alex Rivera'), Email='', IconFile='', AccountType=1,
+             HomeDirectory=HOME)
+kinds = dict(AccountType='i')
+
+
+def call(connection, sender, path, interface, method, arguments, invocation):
+    if method == 'FindUserById':
+        return invocation.return_value(GLib.Variant('(o)', (PERSON,)))
+    value, = arguments.unpack()
+    if method == 'SetIconFile':
+        kept = os.path.join(FOLDER, 'alex')
+        if value:
+            # The real service keeps its own copy and refuses a file it cannot read.
+            try:
+                shutil.copyfile(value, kept)
+            except OSError:
+                return invocation.return_dbus_error('org.freedesktop.Accounts.Error.Failed', 'cannot read')
+        elif os.path.exists(kept):
+            os.unlink(kept)
+        state['IconFile'] = kept if value else ''
+    else:
+        state[dict(SetRealName='RealName', SetEmail='Email')[method]] = value
+    invocation.return_value(None)
+
+
+def read(connection, sender, path, interface, name):
+    value = state[name]
+    if name == 'IconFile' and not value and HOME and os.path.exists(os.path.join(HOME, '.face')):
+        value = os.path.join(HOME, '.face')
+    return GLib.Variant(kinds.get(name, 's'), value)
+
+
+def acquired(connection, name):
+    node = Gio.DBusNodeInfo.new_for_xml(XML)
+    connection.register_object('/org/freedesktop/Accounts', node.interfaces[0], call, None, None)
+    connection.register_object(PERSON, node.interfaces[1], call, read, None)
+
+
+def named(connection, name):
+    print('ready', flush=True)
+
+
+Gio.bus_own_name(Gio.BusType.SYSTEM, 'org.freedesktop.Accounts', Gio.BusNameOwnerFlags.NONE, acquired, named,
+                 lambda *_: sys.exit('The test bus refused the name.'))
+GLib.MainLoop().run()

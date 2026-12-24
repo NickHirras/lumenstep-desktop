@@ -28,7 +28,7 @@ To try the new [Lumen console](#lumen-console) in the demo, open **Terminal** an
 
 ## Start from a USB drive
 
-`./lumen iso` builds a live ISO for amd64 PCs with UEFI. It starts LumenStep from a USB drive without changing the computer, with Secure Boot left on. **Install LumenStep** in the dock then puts it on a whole drive, or beside the Windows or Linux already there when that is safe: one question per page, nothing written before a confirmation that names the drive, and a system that keeps saved copies of itself before every update. **Restore LumenStep** goes back to one, from the desktop or from the startup menu when the desktop won't start. [The installer notes](docs/installer.md) cover the build, the drive layout and the tests. Encryption is not built yet. The ISO is not part of a release yet.
+`./lumen iso` builds a live ISO for amd64 PCs with UEFI. It starts LumenStep from a USB drive without changing the computer, with Secure Boot left on. **Install LumenStep** in the dock then puts it on a whole drive, or beside the Windows or Linux already there when that is safe: one question per page, nothing written before a confirmation that names the drive, and a system that keeps saved copies of itself before every update. **Restore LumenStep** goes back to one, from the desktop or from the startup menu when the desktop won't start. At the first sign-in on the installed system, **Welcome** offers a picture, online accounts and the assistant, each of which can be skipped and done later in System Settings. [The installer notes](docs/installer.md) cover the build, the drive layout and the tests, and [the Welcome notes](docs/welcome.md) the first sign-in. Encryption is not built yet. The ISO is not part of a release yet.
 
 ## Install the Debian packages
 
@@ -55,7 +55,7 @@ Install on **Debian 13 (Trixie), on amd64 or arm64,** with systemd-logind. Debia
    sudo apt update
    # On a minimal Debian system, include ./lumenstep-greeter_*.deb
    # in the same command below if you need a graphical login.
-   sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+   sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal,welcome}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.

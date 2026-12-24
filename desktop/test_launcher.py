@@ -129,6 +129,7 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         packages.add('installer')  # live session only, opened from its dock
         packages.add('virtual-machines')  # separate install, no desktop dependency
         packages.add('restore')  # its own package, for systems that keep saved copies
+        packages.add('welcome')  # installed sessions only: it changes the real account
         self.assertEqual(packages, set(entries['APPS']))
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

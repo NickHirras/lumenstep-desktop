@@ -38,6 +38,9 @@ COPY installer/start installer/start
 COPY virtual-machines/main.m virtual-machines/VMDisplay.m virtual-machines/VMDisplay.h virtual-machines/Library.inc virtual-machines/build.sh virtual-machines/
 COPY restore/app restore/app
 COPY restore/start restore/start
+COPY welcome/app welcome/app
+COPY welcome/pictures welcome/pictures
+COPY welcome/start welcome/start
 COPY gorm/sample /work/gorm/sample
 COPY gorm/start /work/gorm/start
 COPY projectcenter /work/projectcenter

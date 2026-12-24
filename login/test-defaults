@@ -19,7 +19,7 @@ podman run --rm --init -e DEBIAN_FRONTEND=noninteractive \
     for pkg in gnome-keyring libpam-gnome-keyring; do
         grep -q "^Inst $pkg " /tmp/bare || { echo "Minimal session is missing $pkg"; exit 1; }
     done
-    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,boot,greeter,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal}_*.deb
+    apt-get -y --no-remove --install-recommends install ./lumenstep-{desktop,boot,greeter,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal,welcome}_*.deb
     apt-get check
     command -v lumen-editor
     command -v lumen-recorder

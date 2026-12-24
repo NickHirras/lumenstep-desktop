@@ -1,0 +1,124 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Stands in for welcome/helper in the app's tests. Nothing is changed anywhere.
+
+Every request is added to $LW_FAKE_STATE/calls. Settings are files in
+$LW_FAKE_STATE, written by the test:
+    name       the person's first name, or empty
+    pages      the steps on offer, separated by spaces
+    photo      a PNG the account already has as its picture, or absent
+    delay      seconds before `state` answers
+    picture    ok | unreadable | refused
+    online     yes | no, read again every moment by `online`
+    accounts   the addresses connected now, one per line
+    add        an address the sign-in window adds, or: none | consent | unknown
+    add-delay  seconds the sign-in window stays open
+    report     ok | none
+    send       ok | fail
+    settings   ok | fail
+"""
+import base64
+import json
+import os
+import sys
+import time
+
+STATE = os.environ['LW_FAKE_STATE']
+REPORT = '''LumenStep hardware report 1
+
+Computer: Northwind Aurora 14
+Processor: Northwind Cascade 7 1260 (4 cores, 8 threads)
+Memory: 16 GB usable
+Graphics: Intel Iris Xe Graphics [8086:46a6], driver i915, accelerated
+Screen: 2880 × 1800, built in
+Wi-Fi: Intel Alder Lake-P PCH CNVi WiFi [8086:51f0], driver iwlwifi
+Bluetooth: Intel Corp. AX211 Bluetooth [8087:0033], driver btusb
+Sound: Intel Alder Lake PCH-P High Definition Audio Controller [8086:51c8], driver snd_hda_intel
+Camera: Chicony Electronics Co., Ltd Integrated Camera [04f2:b76c], driver uvcvideo
+Touchpad: [04f3:3195], works
+Secure Boot: on
+LumenStep: 0.11.0
+Kernel: 6.12.122+deb13-amd64
+'''
+
+
+def setting(name, default=''):
+    try:
+        with open(f'{STATE}/{name}') as file:
+            return file.read().strip()
+    except OSError:
+        return default
+
+
+def say(**answer):
+    sys.stdout.write(json.dumps(answer) + '\n')
+    sys.stdout.flush()
+
+
+def problem(code):
+    say(event='problem', code=code)
+    sys.exit(1)
+
+
+def listed():
+    return [dict(id=f'id-{address}', email=address, provider='Google') for address in setting('accounts').split()]
+
+
+action, arguments = sys.argv[1], sys.argv[2:]
+with open(f'{STATE}/calls', 'a') as calls:
+    calls.write(' '.join([action, *arguments]) + '\n')
+
+if action == 'state':
+    time.sleep(float(setting('delay', '0')))
+    name, photo = setting('name', 'Alex'), ''
+    if setting('photo'):
+        with open(setting('photo'), 'rb') as file:
+            photo = base64.b64encode(file.read()).decode()
+    say(event='state', name=name, initial=(name or 'guest')[:1].upper(), picture=bool(photo), photo=photo,
+        pages=setting('pages', 'picture accounts assistant report').split(), settings=True)
+elif action == 'seen':
+    say(event='seen')
+elif action == 'picture':
+    time.sleep(.4)
+    if setting('picture', 'ok') != 'ok':
+        problem(setting('picture'))
+    say(event='picture')
+elif action == 'online':
+    last = None
+    while True:
+        now = setting('online', 'yes') == 'yes'
+        if now != last:
+            say(event='online', online=now)
+            last = now
+        time.sleep(.1)
+elif action == 'accounts':
+    say(event='accounts', accounts=listed())
+elif action == 'add-account':
+    added = setting('add', 'alex@example.com')
+    if added == 'consent':
+        problem('consent')
+    time.sleep(float(setting('add-delay', '1')))
+    if added == 'unknown':
+        problem('accounts')
+    if added != 'none':
+        with open(f'{STATE}/accounts', 'a') as file:
+            file.write(added + '\n')
+    say(event='accounts', accounts=listed())
+elif action == 'report':
+    if setting('report', 'ok') != 'ok':
+        problem('report')
+    say(event='report', text=REPORT)
+elif action == 'send':
+    text = sys.stdin.read()
+    time.sleep(.4)
+    if setting('send', 'ok') != 'ok':
+        problem('send')
+    with open(f'{STATE}/sent', 'w') as file:
+        file.write(text)
+    say(event='sent')
+elif action == 'settings':
+    if setting('settings', 'ok') != 'ok':
+        problem('settings')
+    say(event='opened', page=arguments[0])
+else:
+    sys.exit(2)
