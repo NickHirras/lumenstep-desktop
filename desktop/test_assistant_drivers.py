@@ -69,6 +69,12 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertFalse(st0['installed'])
         self.assertEqual(st0['authState'], 'not_installed')
         self.assertIn('claude.ai/install.sh', st0['installHint'])
+        self.assertEqual(st0['installCommand'], 'curl -fsSL https://claude.ai/install.sh | bash')
+        # Every built-in agent has its vendor's installer. A custom agent has none to run.
+        for spec in BUILTIN_PROVIDERS:
+            self.assertRegex(assistant_drivers.provider_install_command(spec), r'^curl -fsSL https://\S+/install\.sh \| (ba)?sh$')
+        custom = {'id': 'custom:mine', 'name': 'Mine', 'command': 'mine-agent', 'install_hint': 'curl https://example.invalid | sh'}
+        self.assertEqual(probe_provider_status(custom, home=self.home, env=env)['installCommand'], '')
 
         # 2. Installed binary without credentials -> needs_login
         self._make_fake_cli('claude', 'import sys\nif "--version" in sys.argv: print("2.1.353 (Claude Code)")\n')
@@ -834,6 +840,70 @@ for line in sys.stdin:
             pref_path=self.home / '.config/lumenstep-assistant.json', threads_path=self.home / 'threads.json')
         self.addCleanup(broker.shutdown)
         return broker
+
+    def test_install_opens_official_installer_and_detects_the_cli(self):
+        broker = self._broker()
+        opened: list[str] = []
+        broker._open_terminal = lambda script, **_kw: opened.append(script)
+        waits: list[str] = []
+        real_wait = broker._wait_for_cli
+        broker._wait_for_cli = lambda name, **_kw: (waits.append(name), real_wait(name, timeout=5.0, interval=0.02))[1]
+
+        # The preview and the test fixture never download an agent.
+        self.assertFalse(broker.launch_provider_install('grok'))
+        self.assertIn('not from a preview', broker.snapshot()['error'])
+        self.assertEqual(opened, [])
+
+        os.environ['LUMEN_ASSISTANT_TEST'] = ''
+        os.environ['PATH'] = f'{self.bin_dir}:/usr/bin:/bin'
+        broker.refresh_providers()
+        with patch('assistant_broker.shutil.which', lambda name, **_kw: None):
+            self.assertFalse(broker.launch_provider_install('grok'))
+        self.assertIn('needs curl', broker.snapshot()['error'])
+
+        # Custom and unknown agents never fall back to another agent's installer.
+        for other in ('custom:mine', 'nope', ''):
+            self.assertFalse(broker.launch_provider_install(other))
+        self.assertEqual(opened, [])
+
+        with patch('assistant_broker.shutil.which', lambda name, **_kw: '/usr/bin/' + name):
+            self.assertTrue(broker.launch_provider_install('grok'))
+        self.assertEqual(len(opened), 1)
+        self.assertIn('if curl -fsSL https://x.ai/cli/install.sh | bash; then', opened[0])
+        self.assertIn('set -o pipefail', opened[0])
+        self.assertEqual(broker.snapshot()['note'], 'Opened the Grok Build installer in Terminal.')
+        self.assertFalse(next(p for p in broker.providers_snapshot() if p['id'] == 'grok')['installed'])
+        # The script runs as written: here a stand-in installer fails, and then succeeds.
+        for body, expect in (('exit 7', 'was not installed'), ('cat >/dev/null', 'Grok Build is installed.')):
+            curl = self._make_fake_cli('curl', 'import sys\nprint("#!/bin/sh")\n')
+            shim = self.base / 'shim'
+            shim.mkdir(exist_ok=True)
+            (shim / 'bash').write_text(f'#!/bin/sh\n{body}\n', encoding='utf-8')
+            (shim / 'bash').chmod(0o755)
+            out = subprocess.run(['/bin/bash', '-c', opened[0]], capture_output=True, text=True, timeout=10,
+                                 env={'PATH': f'{shim}:{self.bin_dir}:/usr/bin:/bin'}).stdout
+            self.assertIn('  curl -fsSL https://x.ai/cli/install.sh | bash', out)
+            self.assertIn(expect, out)
+            curl.unlink()
+
+        # The row changes by itself once the installer puts the CLI on the search path.
+        self._make_fake_cli('grok', 'import sys\nif "--version" in sys.argv: print("2.0.25")\n')
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            row = next(p for p in broker.providers_snapshot() if p['id'] == 'grok')
+            if row['installed']:
+                break
+            time.sleep(0.05)
+        self.assertEqual(waits, ['grok'])
+        self.assertEqual((row['installed'], row['authState']), (True, 'needs_login'))
+
+        self.assertTrue(broker.launch_provider_install('grok'))
+        self.assertEqual(broker.snapshot()['note'], 'Grok Build is already installed.')
+        self.assertEqual(len(opened), 1)
+
+        # Sign In hands the resolved CLI to Terminal with its login arguments.
+        self.assertTrue(broker.launch_provider_login('grok'))
+        self.assertEqual(opened[1], f"{self.bin_dir / 'grok'} login")
 
     def _wait_idle(self, broker: AssistantBroker, tid: str) -> dict:
         deadline = time.monotonic() + 8
@@ -1735,6 +1805,38 @@ def check_composer_workflows(desktop, harness, ctx, perform, selected, save_shot
     pointer.wait(3)
 
 
+# Press the first accessible control with this name in an app, and print how many share the name.
+PRESS_FIRST_NAMED = r"""
+import sys, time
+import gi
+gi.require_version('Atspi', '2.0')
+from gi.repository import Atspi
+
+app_name, target = sys.argv[1:3]
+end = time.monotonic() + 6
+while time.monotonic() < end:
+    found = []
+    desktop = Atspi.get_desktop(0)
+    stack = [app for app in (desktop.get_child_at_index(i) for i in range(desktop.get_child_count()))
+             if app and app_name in (app.get_name() or '')]
+    while stack:
+        node = stack.pop(0)
+        try:
+            action = node.get_action_iface()
+            if (node.get_name() or '') == target and action and action.get_n_actions() > 0:
+                found.append(action)
+            stack.extend(node.get_child_at_index(i) for i in range(min(node.get_child_count(), 600)))
+        except Exception:
+            pass
+    if found:
+        found[0].do_action(0)
+        print(len(found))
+        sys.exit(0)
+    time.sleep(0.1)
+sys.exit(1)
+"""
+
+
 def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = False) -> None:
     """Headless labwc-native integration suite across Settings, Assistant, Actions & live apps."""
     import test_notifications as harness
@@ -1802,6 +1904,29 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         save_shot('settings-actions-ai-dark')
         desktop.settings.appearance.set_mode('light')
         harness.pump(0.35)
+
+        # A computer with no agent CLI offers Install… on every built-in row. Pressing it reaches
+        # the broker, and this test session downloads nothing.
+        desktop.assistant._provider_cache = [
+            probe_provider_status(spec, home=Path('/nonexistent'), which_fn=lambda *_a, **_kw: None, env={'HOME': '/nonexistent'})
+            for spec in BUILTIN_PROVIDERS
+        ]
+        desktop.settings.publish()
+        harness.pump(0.5)
+        both_shots('settings-actions-ai-install')
+        press = subprocess.Popen(['python3', '-B', '-c', PRESS_FIRST_NAMED, 'LumenSettings', 'Install…'],
+                                 stdout=subprocess.PIPE, text=True)
+        harness.wait(lambda: press.poll() is not None, timeout=10)
+        assert press.returncode == 0, 'Settings exposes no Install… button'
+        assert press.stdout.read().strip() == str(len(BUILTIN_PROVIDERS)), 'Every built-in agent offers Install…'
+        press.stdout.close()
+        harness.wait(lambda: 'not from a preview' in desktop.assistant.snapshot()['error'], timeout=4)
+        assert desktop.assistant.snapshot()['error'].startswith('Claude Code can be installed'), desktop.assistant.snapshot()
+        harness.pump(0.4)
+        save_shot('settings-actions-ai-install-refused-light')
+        desktop.assistant._last_error = ''
+        desktop.assistant.refresh_providers()
+        desktop.settings.publish()
 
         subprocess.run(['wlrctl', 'toplevel', 'close', 'app_id:LumenSettings'], check=False)
         harness.wait(lambda: not exists('LumenSettings'), timeout=6)

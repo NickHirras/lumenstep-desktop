@@ -115,9 +115,9 @@ Use quotes around names with spaces or choose a completion. Lists such as `/widg
 
 ## Connect a chat provider
 
-Use an installed personal LumenStep session for this step. The disposable demo is offline. LumenStep uses your existing subscription. Install the provider’s command-line tool separately.
+Use an installed personal LumenStep session for this step. The disposable demo is offline. LumenStep uses your existing subscription and the provider’s own command-line tool, which is not bundled.
 
-1. Open **System Settings → Actions & AI → AI Accounts**. Choose **Install Guide…** if you need the official tool for Claude Code, OpenAI Codex, Google Antigravity or Grok Build.
+1. Open **System Settings → Actions & AI → AI Accounts**. Choose **Install…** if you need the official tool for Claude Code, OpenAI Codex, Google Antigravity or Grok Build. It runs that tool's own installer in Terminal for your account.
 2. Choose **Sign In…** and follow the provider’s instructions in Terminal and your browser. Once the account shows **Connected**, select it under **Default Assistant**. Keep passwords, API keys and sign-in codes out of chat.
 3. At an empty Lumen prompt, press **F4** or enter `/chat new`. The new conversation starts in Safe Mode with its own scratch folder. Try `Suggest three titles for a field journal.` and press **Return**.
 4. Review the exact message, provider, model, folder access and Desktop MCP status. Press **Esc** to edit or **y** to send. The provider may retain what you send and count it against your quota. Sending from the console does not enable Desktop MCP.

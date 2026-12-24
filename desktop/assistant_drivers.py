@@ -28,6 +28,8 @@ import time
 import uuid
 
 
+# Each built-in `install_hint` is the vendor's own Linux installer command. It installs for the
+# current user without root, and `provider_install_command` hands it to Terminal unchanged.
 BUILTIN_PROVIDERS: tuple[dict, ...] = (
     {
         'id': 'claude',
@@ -44,7 +46,7 @@ BUILTIN_PROVIDERS: tuple[dict, ...] = (
         'binary': 'codex',
         'protocol': 'codex_app_server',
         'login_cmd': ['codex', 'login'],
-        'install_hint': 'npm install -g @openai/codex',
+        'install_hint': 'curl -fsSL https://chatgpt.com/codex/install.sh | sh',
         'docs_url': 'https://github.com/openai/codex',
     },
     {
@@ -53,7 +55,7 @@ BUILTIN_PROVIDERS: tuple[dict, ...] = (
         'binary': 'agy',
         'protocol': 'acp',
         'login_cmd': ['agy', 'login'],
-        'install_hint': 'Install the Google Antigravity CLI (`agy`) and run `agy login`.',
+        'install_hint': 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
         'docs_url': 'https://antigravity.google',
     },
     {
@@ -62,10 +64,16 @@ BUILTIN_PROVIDERS: tuple[dict, ...] = (
         'binary': 'grok',
         'protocol': 'grok_stream',
         'login_cmd': ['grok', 'login'],
-        'install_hint': 'Install the Grok CLI (`grok`) and run `grok login`.',
+        'install_hint': 'curl -fsSL https://x.ai/cli/install.sh | bash',
         'docs_url': 'https://x.ai',
     },
 )
+
+
+def provider_install_command(spec: dict) -> str:
+    """Return the official installer command for a built-in provider, or '' for a custom agent."""
+    pid = str(spec.get('id') or '')
+    return next((str(b['install_hint']) for b in BUILTIN_PROVIDERS if b['id'] == pid), '')
 
 
 def _augmented_search_path(env: dict | None = None) -> str:
@@ -724,6 +732,7 @@ def probe_provider_status(
             'defaultEffort': def_effort,
             'loginCommand': ' '.join(spec.get('login_cmd') or [binary_spec, 'login']),
             'installHint': str(spec.get('install_hint') or ''),
+            'installCommand': provider_install_command(spec),
             'isCustom': pid.startswith('custom:'),
         }
 
@@ -745,6 +754,7 @@ def probe_provider_status(
             'defaultEffort': '',
             'loginCommand': ' '.join(spec.get('login_cmd') or [binary_spec, 'login']),
             'installHint': str(spec.get('install_hint') or f'Install `{binary_spec}` on PATH.'),
+            'installCommand': provider_install_command(spec),
             'isCustom': pid.startswith('custom:'),
         }
 
@@ -836,6 +846,7 @@ def probe_provider_status(
         'defaultEffort': def_effort,
         'loginCommand': ' '.join(spec.get('login_cmd') or [bin_path, 'login']),
         'installHint': str(spec.get('install_hint') or ''),
+        'installCommand': provider_install_command(spec),
         'isCustom': pid.startswith('custom:'),
     }
 

@@ -1202,6 +1202,30 @@ class AssistantBroker:
         self._emit_change()
         return True
 
+    def _open_terminal(self, shell_script: str, *, pause: bool = True):
+        """Run a script in the user's terminal. Return the launcher process when there is one."""
+        held = f'{shell_script}; echo ""; echo "Press Enter to close…"; read _' if pause else shell_script
+        if shutil.which('xdg-terminal-exec'):
+            return subprocess.Popen(['xdg-terminal-exec', 'bash', '-lc', held])
+        if self.desktop is not None:
+            self.desktop.open('Terminal', args=['-e', 'bash', '-lc', held])
+            return None
+        return subprocess.Popen(['bash', '-lc', shell_script])
+
+    def _refresh_after(self, wait) -> None:
+        """Probe the providers again once `wait` returns, off the main thread."""
+        def run():
+            try:
+                wait()
+            except Exception:
+                pass
+            if not self._stopped:
+                self.refresh_providers()
+                self._emit_change()
+                self._broadcast_state()
+
+        threading.Thread(target=run, daemon=True).start()
+
     def launch_provider_login(self, provider_id: str) -> bool:
         """Open `LumenTerminal` running the official CLI browser sign-in flow."""
         spec = self._provider_spec(provider_id)
@@ -1211,40 +1235,66 @@ class AssistantBroker:
             self._last_error = f"{spec.get('name', 'CLI')} is not installed yet."
             self._emit_change()
             return False
-        login_argv = list(spec.get('login_cmd') or [bin_path, 'login'])
-        login_argv[0] = bin_path
-        quoted = ' '.join(subprocess.list2cmdline([a]) if ' ' in a else a for a in login_argv)
-        shell_script = f'{quoted}; echo ""; echo "Press Enter to close…"; read _'
+        login_argv = [bin_path, *list(spec.get('login_cmd') or [bin_path, 'login'])[1:]]
         try:
-            proc = None
-            if shutil.which('xdg-terminal-exec'):
-                proc = subprocess.Popen(['xdg-terminal-exec', 'bash', '-lc', shell_script])
-            elif self.desktop is not None:
-                self.desktop.open('Terminal', args=['-e', 'bash', '-lc', shell_script])
-            else:
-                proc = subprocess.Popen(['bash', '-lc', quoted])
-            self._last_note = f"Opened {spec['name']} sign-in in Terminal."
-            self._last_error = ''
-
-            def _watch_login_exit(child_proc):
-                if child_proc is not None:
-                    try:
-                        child_proc.wait(timeout=300.0)
-                    except Exception:
-                        pass
-                else:
-                    time.sleep(5.0)
-                if not self._stopped:
-                    self.refresh_providers()
-                    self._emit_change()
-
-            threading.Thread(target=_watch_login_exit, args=(proc,), daemon=True).start()
-            self._emit_change()
-            return True
+            proc = self._open_terminal(shlex.join(login_argv))
         except OSError as exc:
             self._last_error = str(exc) or 'Could not open Terminal for sign-in.'
             self._emit_change()
             return False
+        self._last_note = f"Opened {spec['name']} sign-in in Terminal."
+        self._last_error = ''
+        self._refresh_after((lambda: proc.wait(timeout=300.0)) if proc is not None else (lambda: time.sleep(5.0)))
+        self._emit_change()
+        return True
+
+    def launch_provider_install(self, provider_id: str) -> bool:
+        """Open `LumenTerminal` running the vendor's official per-user installer for a built-in CLI."""
+        spec = self._provider_spec(provider_id)
+        name = str(spec.get('name') or 'This agent')
+        bin_name = str(spec.get('binary') or '')
+        command = assistant_drivers.provider_install_command(spec) if spec.get('id') == provider_id else ''
+        note = error = ''
+        if not command:
+            error = 'Only the built-in agents have a one-step installer.'
+        elif not self.personal or assistant_drivers.test_mode_enabled():
+            error = f'{name} can be installed from a signed-in LumenStep session, not from a preview.'
+        elif assistant_drivers.find_cli_binary(bin_name):
+            self.refresh_providers()
+            note = f'{name} is already installed.'
+        elif not shutil.which('curl'):
+            error = f'The {name} installer needs curl. Install the curl package, then try again.'
+        else:
+            quote = shlex.quote
+            script = '; '.join((
+                'set -o pipefail',
+                f'echo {quote(f"Installing {name} with its official installer:")}',
+                f'echo {quote("  " + command)}',
+                'echo ""',
+                f'if {command}',
+                f'then echo ""; echo {quote(f"{name} is installed. Choose Sign In in Actions & AI to connect your account.")}',
+                f'else echo ""; echo {quote(f"{name} was not installed. Check the messages above, then try again.")}',
+                'fi',
+            ))
+            try:
+                self._open_terminal(script)
+            except OSError as exc:
+                error = str(exc) or 'Could not open Terminal for the installer.'
+            else:
+                note = f'Opened the {name} installer in Terminal.'
+                self._refresh_after(lambda: self._wait_for_cli(bin_name))
+        self._last_note, self._last_error = note, error
+        self._emit_change()
+        return not error
+
+    def _wait_for_cli(self, bin_name: str, *, timeout: float = 900.0, interval: float = 2.0) -> None:
+        """Return when a CLI appears on the search path. A terminal may outlive or detach from its launcher."""
+        deadline = time.monotonic() + timeout
+        while not self._stopped and time.monotonic() < deadline:
+            if assistant_drivers.find_cli_binary(bin_name):
+                time.sleep(min(interval, 1.0))
+                return
+            time.sleep(interval)
 
     # --- Thread Lifecycle & Persistence ---
 
@@ -3824,6 +3874,8 @@ class AssistantBroker:
                 self._report_failure(tid, lambda: self.activate_outcome(tid, oc))
         elif op == 'login_provider':
             self.launch_provider_login(str(msg.get('provider') or 'claude'))
+        elif op == 'install_provider':
+            self.launch_provider_install(str(msg.get('provider') or ''))
         elif op == 'refresh_providers':
             self.refresh_providers()
             self._broadcast_state()

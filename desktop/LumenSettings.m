@@ -63,7 +63,7 @@ static const SettingsPage settingsPages[] = {
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
     {17, System, @"Actions & AI", @"Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)",
-     @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok acp full access unsupervised yolo external cli terminal ide"},
+     @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok acp install sign in subscription full access unsupervised yolo external cli terminal ide"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {19, System, @"Privacy", @"Manage file history and what to show in recordings",
@@ -3545,6 +3545,10 @@ enum { PrinterRowCompact = 440 };
         [self send:@"assistant.login" value:[key substringFromIndex:16]];
         return;
     }
+    if ([key hasPrefix:@"assistant.install."]) {
+        [self send:@"assistant.install" value:[key substringFromIndex:18]];
+        return;
+    }
     if ([key hasPrefix:@"assistant.guide."]) {
         NSString *pid=[key substringFromIndex:16];
         NSString *pName=@"Agent CLI", *hint=@"Install the official CLI on your PATH, then click Refresh.";
@@ -4948,7 +4952,7 @@ enum { PrinterRowCompact = 440 };
     [self buttons:[NSArray arrayWithObject:openBtn]];
 
     [self heading:@"AI Accounts"];
-    [self help:@"Detected automatically · uses your existing subscription through official browser sign-in, with no API keys required."];
+    [self help:@"Detected automatically · uses your existing subscription through official browser sign-in, with no API keys required. Install runs the agent’s own installer in Terminal for your account only."];
 
     NSArray *provNames=[field(asst,@"providerNames") count]
         ? field(asst,@"providerNames")
@@ -4971,6 +4975,9 @@ enum { PrinterRowCompact = 440 };
             pBtn=[self button:connected ? @"Switch Account…" : @"Sign In…"
                           key:[@"assistant.login." stringByAppendingString:pid]];
             [pBtn setToolTip:[NSString stringWithFormat:@"Open official %@ browser login in Terminal",pName]];
+        } else if ([text(pr,@"installCommand") length]) {
+            pBtn=[self button:@"Install…" key:[@"assistant.install." stringByAppendingString:pid]];
+            [pBtn setToolTip:[NSString stringWithFormat:@"Run the official %@ installer in Terminal: %@",pName,text(pr,@"installCommand")]];
         } else {
             pBtn=[self button:@"Install Guide…" key:[@"assistant.guide." stringByAppendingString:pid]];
             [pBtn setToolTip:[NSString stringWithFormat:@"Show installation instructions for %@",pName]];

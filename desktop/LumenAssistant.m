@@ -2742,6 +2742,13 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         @"login_provider", @"op", pid, @"provider", nil]];
 }
 
+- (void)installProviderClicked:(LMBarButton *)sender {
+    NSString *pid = [sender command];
+    if (![pid length]) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"install_provider", @"op", pid, @"provider", nil]];
+}
+
 - (void)refreshProvidersClicked:(id)sender {
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"refresh_providers" forKey:@"op"]];
 }
@@ -3056,7 +3063,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             card->title = [(missing ? [NSString stringWithFormat:@"%@ CLI is not installed yet", provName]
                                     : [NSString stringWithFormat:@"Sign in to %@", provName]) copy];
             NSString *hint = dictStr(prov, @"installHint");
-            card->body = [(missing ? ([hint length] ? [NSString stringWithFormat:@"Install the official CLI in Terminal:\n%@", hint]
+            NSString *installCmd = dictStr(prov, @"installCommand");
+            card->body = [(missing ? ([installCmd length] ? [NSString stringWithFormat:@"Install runs the official installer in Terminal for your account only:\n%@", installCmd]
+                                      : [hint length] ? [NSString stringWithFormat:@"Install the official CLI in Terminal:\n%@", hint]
                                                     : @"Install the official CLI binary on your PATH, then click Refresh.")
                                    : @"Opens the official CLI browser login in Terminal. LumenStep never asks for or stores API keys.") copy];
             NSSize bodySz = [card layoutBody:card->body width:(laneW - 28.0) markdown:NO caption:YES];
@@ -3068,10 +3077,22 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             CGFloat bx = laneX + 14.0;
             CGFloat by = y + cardH - 40.0;
             if (missing) {
+                if ([installCmd length]) {
+                    LMBarButton *installBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+                    [installBtn setPrimary:YES];
+                    [installBtn setTarget:self];
+                    [installBtn setAction:@selector(installProviderClicked:)];
+                    [installBtn configure:dictStr(prov, @"id") label:@"Install in Terminal…" selected:NO palette:p];
+                    CGFloat iw = [installBtn fittingSize].width;
+                    [installBtn setFrame:NSMakeRect(bx, by, iw, 30.0)];
+                    [feedDoc addSubview:installBtn];
+                    [feedButtons addObject:installBtn];
+                    bx += iw + 8.0;
+                }
                 if ([hint length]) {
                     LMBarButton *copyCmd = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
                     [copyCmd setIcon:LMIconCopy];
-                    [copyCmd setPrimary:YES];
+                    [copyCmd setPrimary:![installCmd length]];
                     [copyCmd setTarget:self];
                     [copyCmd setAction:@selector(copyTextButtonClicked:)];
                     [copyCmd configure:hint label:@"Copy Install Command" selected:NO palette:p];

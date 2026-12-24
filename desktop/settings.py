@@ -2123,6 +2123,10 @@ class Settings:
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:
                     assistant.launch_provider_login(value)
+            elif key == 'assistant.install' and isinstance(value, str):
+                assistant = getattr(self.desktop, 'assistant', None)
+                if assistant is not None:
+                    assistant.launch_provider_install(value)
             elif key == 'assistant.customFolder' and isinstance(value, str):
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:
