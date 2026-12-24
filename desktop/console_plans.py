@@ -2,6 +2,8 @@
 """Local desktop plans. Only a reviewed, resolved step can reach the executor."""
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+import re
 import shlex
 
 from console_intents import parse
@@ -89,6 +91,8 @@ class Plan:
 
 
 def _request(argv, mask, revision=None):
+    if argv[0] == 'windows':
+        return ['windows', 'layout', 'plan-tile', revision or 'preview', *argv[2:]]
     if argv[0] == 'scene':
         flags = ['--dry-run'] if revision is None else ['--revision', revision]
         return ['_plan_scene', argv[2], mask, *flags]
@@ -97,6 +101,8 @@ def _request(argv, mask, revision=None):
 
 def _preview(argv, mask, fetch):
     reply = fetch(_request(argv, mask))
+    if reply.get('redacted'):
+        raise ValueError('Hidden while sharing.')
     if not reply.get('revision'):
         raise ValueError('Update the desktop to review this step.')
     lines = list(reply['lines'])
@@ -116,6 +122,31 @@ def _kind(argv):
     return argv[0]
 
 
+def _resolve(argv, lookup):
+    # A layout review needs a single shell snapshot for both windows. Never
+    # route plan steps through the immediate /windows tile command.
+    if argv[:2] == ['windows', 'tile'] and len(argv) in (4, 6):
+        for name, side in zip(argv[2::2], argv[3::2]):
+            if (not isinstance(name, str) or not name.strip() or name.startswith('-') or not name.isprintable()
+                    or len(name) > 128 or side not in ('left', 'right', 'top', 'bottom')):
+                raise ValueError('Choose a window and a side.')
+        return [argv]
+    if len(argv) == 3 and argv[:2] == ['quiet', 'until']:
+        value = argv[2]
+        if not isinstance(value, str) or not re.fullmatch(r'(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{2}:[0-9]{2}', value):
+            raise ValueError('Choose a local time such as 16:00.')
+        if 'T' not in value:
+            # Freeze the date on the first draft. Review, validation and apply
+            # must never roll an expired timer into the following day.
+            now = datetime.now()
+            end = datetime.combine(now.date(), time.fromisoformat(value))
+            if end <= now:
+                end += timedelta(days=1)
+            value = end.isoformat(timespec='minutes')
+        return [['quiet', 'until', value]]
+    return resolve(argv, lookup)
+
+
 def prepare(commands, fetch):
     """Resolve names once. Editing operates on the expanded, visible steps."""
     if not 1 <= len(commands) <= MAX_STEPS:
@@ -133,7 +164,7 @@ def prepare(commands, fetch):
         try:
             if argv[0] == '?':
                 raise ValueError('Could not match this request. Edit or remove this step.')
-            expanded = resolve(argv, lookup)
+            expanded = _resolve(argv, lookup)
             if not expanded:
                 raise ValueError('This workflow has no actions.')
             entries.extend((item, '') for item in expanded)
@@ -154,6 +185,8 @@ def prepare(commands, fetch):
             error = f'Keep just one {kind} step.'
         if not error and kind == 'workspace' and counts['scene']:
             error = 'A scene already targets a workspace. Choose one destination.'
+        if not error and kind == 'windows' and (counts[kind] > 1 or counts['scene'] or counts['workspace']):
+            error = 'Review one arrangement on the current workspace at a time.'
         if not error and kind == 'bluetooth' and sum(
                 a[0] == kind and a[-1] == argv[-1] and not e for a, e in entries) > 1:
             error = 'Choose one action for this Bluetooth device.'
@@ -189,7 +222,10 @@ def apply_step(plan, index, fetch):
     if not plan.ready:
         raise ValueError('Review the plan first.')
     step = plan.steps[index]
-    return fetch(_request(step.argv, plan.mask, step.revision))
+    reply = fetch(_request(step.argv, plan.mask, step.revision))
+    if reply.get('redacted'):
+        raise ValueError('Hidden while sharing. Check the desktop before trying again.')
+    return reply
 
 
 def undo(receipt, fetch):

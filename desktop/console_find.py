@@ -3,6 +3,7 @@
 from collections import Counter, deque
 from contextlib import contextmanager
 import curses
+from datetime import datetime
 import hashlib
 from itertools import islice
 import os
@@ -81,9 +82,10 @@ def _identity(info):
         return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
-def _files(project, identities):
+def _files(project, identities, download_day=None):
     home = Path.home()
-    roots = [Path(project) if project else Path.cwd(), home, home/'Documents', home/'Downloads']
+    roots = [home/'Downloads'] if download_day else [
+        Path(project) if project else Path.cwd(), home, home/'Documents', home/'Downloads']
     private = {home/'GNUstep'/'Library', home/'LumenStep'/'Mail', home/'Mailboxes', workflows.folder().parent,
                Path(os.getenv('XDG_STATE_HOME') or home/'.local/state')/'lumenstep'}
     if os.getenv('LUMEN_MAIL_LOCAL_DIR'):
@@ -111,8 +113,13 @@ def _files(project, identities):
                             continue
                         if not entry.is_file(follow_symlinks=False) or not public_path(path, home):
                             continue
-                        identity = _identity(entry.stat(follow_symlinks=False))
-                    except (OSError, RuntimeError):
+                        info = entry.stat(follow_symlinks=False)
+                        if download_day:
+                            modified = datetime.fromtimestamp(info.st_mtime_ns // 1_000_000_000)
+                            if path.suffix.casefold() != '.pdf' or modified.date() != download_day:
+                                continue
+                        identity = _identity(info)
+                    except (OSError, RuntimeError, ValueError, OverflowError):
                         continue
                     if identity:
                         target = ('files', str(path))
@@ -235,8 +242,11 @@ def _collection(rows):
 
 
 class Find:
-    def __init__(self, view, args):
+    def __init__(self, view, args, *, download_day=None):
         self.project = view.project_root
+        # A request for downloaded PDFs stays scoped even when the search is
+        # cleared, edited, refreshed after midnight or resumed after sharing.
+        self.download_day = download_day
         self.recent = view.find_recent = getattr(view, 'find_recent', deque(maxlen=32))
         self.details = True
         self.hidden = self.note = ''
@@ -260,6 +270,8 @@ class Find:
         self.next_tick = time.monotonic() + 1
 
     def _recall_args(self):
+        if self.download_day:
+            return
         query, kind = _query(self.browser.query)
         if self.personal and len(query.replace(' ', '')) >= 3 and kind in ('', 'files', *KINDS):
             return ['_find', query, kind]
@@ -268,12 +280,13 @@ class Find:
         if reason := _status(self):
             return self._hide(reason)
         rows, missing, identities = [], [], {}
-        for verb in _GROUPS:
+        groups = ('files',) if self.download_day else _GROUPS
+        for verb in groups:
             if verb in RECORDS:
                 continue
             try:
                 if verb == 'files':
-                    rows.extend(_files(self.project, identities))
+                    rows.extend(_files(self.project, identities, self.download_day))
                 elif verb == 'run':
                     rows.extend(_workflows())
                 else:
@@ -397,17 +410,23 @@ class Find:
         if b.stack:
             return b.draw(view, put, h, w, age)
         count = f'{b.index+1} / {len(b.visible)}'
-        put(0, 2, 'lumen  /  Find' if w >= 36 else 'Find', 'title')
+        title = 'Downloads' if self.download_day else 'Find'
+        put(0, 2, 'lumen  /  ' + title if w >= 36 else title, 'title')
         put(0, w-2-len(count), count, 'muted')
         palette.rail(put, 1, w, age)
         query = b.query
         while width(query) > w-6:
             query = query[1:]
-        put(2, 2, '❯ ' + (query or clip('Search the desktop', w-6)), 'accent' if query else 'muted')
+        placeholder = 'Filter PDF names' if self.download_day else 'Search the desktop'
+        put(2, 2, '❯ ' + (query or clip(placeholder, w-6)), 'accent' if query else 'muted')
+        if self.download_day and not self.hidden:
+            label = 'PDFs modified' if w >= 29 else 'Modified'
+            put(3, 2, f'{label} {self.download_day}', 'muted')
         b.cells.clear()
         if self.hidden or not b.visible:
             put(4, 2, clip(self.hidden or 'No matches', w-4), 'muted')
-            put(5, 2, clip('Retrying automatically' if self.hidden else 'Try a name or ID', w-4), 'muted')
+            retry = 'Esc for a wider search' if self.download_day else 'Try a name or ID'
+            put(5, 2, clip('Retrying automatically' if self.hidden else retry, w-4), 'muted')
         else:
             split = w * 3 // 5 if self.details and w >= 92 and b.index >= 0 else w
             self._draw_rows(put, palette, h, split)

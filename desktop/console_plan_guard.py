@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Allowlisted plan actions. Rebuild each review on the shell's main loop."""
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
+import math
 import re
 import secrets
 import time
@@ -43,23 +45,44 @@ def _theme(desktop, mode):
                 lambda: services.handle(desktop, ['theme', mode]), restore, f'Restore appearance · {old}')
 
 
-def _quiet(desktop, value):
+def _deadline(value):
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}', value):
+        raise ValueError('Choose a local time such as 16:00.')
+    end = datetime.fromisoformat(value)
+    if abs((end.date() - datetime.now().date()).days) > 1:
+        raise ValueError('Choose a quiet period of up to 24 hours.')
+    stamp = end.timestamp()
+    if end.replace(fold=1).timestamp() != stamp or datetime.fromtimestamp(stamp) != end:
+        raise ValueError('That time is skipped or repeated. Choose a duration instead.')
+    if not 0 < stamp - time.time() <= 86400:
+        raise ValueError('Choose a future time within 24 hours.')
+    return stamp
+
+
+def _quiet(desktop, value, *, until=False):
     store = desktop.notifications
     old = store.dnd, store.dnd_until
-    if value in ('on', 'off'):
+    stamp = None
+    if until:
+        stamp = _deadline(value)
+        value = 'until ' + value.replace('T', ' ') + ' local time'
+    elif value in ('on', 'off'):
         if old == (value == 'on', 0):
             return Step(f'Do Not Disturb already {value}', old)
     else:
         duration = re.fullmatch(r'([1-9][0-9]{0,3})(m|h)', value)
         if not duration or int(duration[1]) * (60 if duration[2] == 'h' else 1) > 1440:
             raise ValueError('Choose a quiet period of up to 24 hours.')
-        if old == (True, 0):
-            raise ValueError('Turn off indefinite Do Not Disturb before setting a timer.')
+    if value not in ('on', 'off') and old == (True, 0):
+        raise ValueError('Turn off indefinite Do Not Disturb before setting a timer.')
     expected = None
 
     def apply():
         nonlocal expected
-        services.handle(desktop, ['quiet', value])
+        if until:
+            store.quiet_for(math.ceil(stamp - time.time()))
+        else:
+            services.handle(desktop, ['quiet', value])
         expected = store.dnd, store.dnd_until
 
     def restore():
@@ -73,7 +96,7 @@ def _quiet(desktop, value):
 
     detail = ' · replaces the existing timer' if old[1] else ''
     prior = 'remaining timer' if old[1] else 'on' if old[0] else 'off'
-    return Step(f'Do Not Disturb → {value}{detail}', old, apply, restore, f'Restore Do Not Disturb · {prior}')
+    return Step(f'Do Not Disturb → {value}{detail}', (old, stamp), apply, restore, f'Restore Do Not Disturb · {prior}')
 
 
 def _workspace(desktop, name):
@@ -228,6 +251,8 @@ def _review(desktop, programs, argv):
             return _theme(desktop, mode)
         case ['quiet', value]:
             return _quiet(desktop, value)
+        case ['quiet', 'until', value]:
+            return _quiet(desktop, value, until=True)
         case ['workspace', 'switch', name]:
             return _workspace(desktop, name)
         case ['open', target] if target.startswith('@'):

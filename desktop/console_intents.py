@@ -5,7 +5,7 @@ import re
 _QUOTED = re.compile(r'''(?<![^\s,;])(?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’)(?=$|[\s,;.!?])''')
 _BAD_QUOTE = re.compile(r'''["“”‘]|(?<!\w)['’]|['’](?!\w)''')
 _SEPARATOR = re.compile(r'[,;]|[.!?](?=\s|$)|(?<!\S)(?:and(?:\s+then)?|then)(?=\s|$)|$', re.I)
-_CONDITIONAL = re.compile(r'\b(?:if|unless|when|whenever|until|before|after|otherwise|except|instead|or)\b', re.I)
+_CONDITIONAL = re.compile(r'\b(?:if|unless|when|whenever|before|after|otherwise|except|instead|or)\b', re.I)
 _COURTESY = re.compile(r'^(?:(?:can|could|would|will) you )?(?:(?:please|kindly) )?', re.I)
 _NUMBERS = {word: i for i, word in enumerate(
     'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
@@ -71,6 +71,20 @@ def _power(text):
         return ['power', 'saver', 'off' if match[1] in ('disable', 'stop') else 'on']
 
 
+def _clock(value):
+    if value in ('noon', 'midnight'):
+        return '12:00' if value == 'noon' else '00:00'
+    match = re.fullmatch(r'([0-9]{1,2})(?::([0-5][0-9]))?(?: *([ap])\.?m)?', value)
+    if match:
+        h, minutes, period = match.groups()
+        hour = int(h)
+        if period and 1 <= hour <= 12:
+            hour = hour % 12 + (12 if period == 'p' else 0)
+        elif period or not minutes or hour > 23:
+            return None
+        return f'{hour:02}:{minutes or "00"}'
+
+
 def _setting(text):
     if power := _power(text):
         return power
@@ -78,11 +92,16 @@ def _setting(text):
     if re.fullmatch(rf'(?:(?:turn|switch) off|disable|stop) {dnd}|(?:(?:turn|switch) )?{dnd} off|'
                     r'(?:resume|allow|unmute|enable|turn on) notifications', text):
         return ['quiet', 'off']
-    match = re.fullmatch(rf'(?:(?:(?:turn|switch) on|enable|start) {dnd}|(?:(?:turn|switch) )?{dnd}(?: on)?|'
-                         r"(?:silence|pause|mute|quiet|disable|turn off) (?:my )?notifications|"
-                         r"quiet|(?:do not|don['’]t) disturb me)(?: for (?:the next )?(.+))?", text)
-    if match and (duration := _duration(match[1])):
-        return ['quiet', duration]
+    match = re.fullmatch(rf'(?:(?:(?:turn|switch) on|enable|start|set) {dnd}|(?:(?:turn|switch) )?{dnd}(?: on)?|'
+                         r"(?:silence|pause|mute|quiet|disable|turn off) (?:my |the )?(?:notifications|alerts)|"
+                         r"quiet|(?:do not|don['’]t) disturb me)"
+                         r"(?: for (?:the next )?(.+)| (?:until|till) (.+))?", text)
+    if match:
+        if match[2]:
+            if end := _clock(match[2]):
+                return ['quiet', 'until', end]
+        elif duration := _duration(match[1]):
+            return ['quiet', duration]
     match = re.fullmatch(r'(?:(?:set|change|switch|use|apply|enable|turn on) (?:the |my )?'
                          r'(?:(?:appearance|theme) )?(?:to )?)?'
                          r'(dark|light|auto|automatic)(?: mode| theme| appearance)?', text)
@@ -118,12 +137,23 @@ _NAMED = (
 )
 
 
-def _intent(clause, app_list):
+def _intent(clause, app_list, tiling=False):
     text = _COURTESY.sub('', clause).strip()
     text = re.sub(r' +please$', '', text, flags=re.I)
     setting = _setting(' '.join(text.casefold().split()))
     if setting:
         return setting
+    verb = r'(?:(?:put|move(?! to )|place|tile|snap|arrange) )'
+    if tiling:
+        verb += '?'
+    match = re.fullmatch(rf'{verb}(?:my |the )?(.+?)(?: window)? (?:on |to |at )?(?:the )?'
+                         r'(left|right|top|bottom)(?: side| half)?', text, re.I)
+    if match:
+        name = match[1].strip()
+        if _QUOTED.fullmatch(name):
+            name = name[1:-1]
+        if name and not _BAD_QUOTE.search(name) and not name.startswith('-'):
+            return ['windows', 'tile', name, match[2].lower()]
     for pattern, command in _NAMED:
         match = re.fullmatch(pattern, text, re.I)
         if not match:
@@ -166,8 +196,16 @@ def parse(text):
         clause = text[start:sep.start()].strip()
         start = sep.end()
         if clause and clause.casefold() != 'please':
-            row = _intent(clause, app_list) or ['?', clause]
-            result.append(row)
+            previous = result[-1] if result else []
+            tiling = len(previous) == 4 and previous[:2] == ['windows', 'tile']
+            row = _intent(clause, app_list, tiling) or ['?', clause]
+            # Only a fully recognized quiet timer may consume "until".
+            if re.search(r'\b(?:until|till)\b', _QUOTED.sub('', clause), re.I) and row[:2] != ['quiet', 'until']:
+                return [['?', text]]
+            if tiling and row[:2] == ['windows', 'tile']:
+                previous.extend(row[2:])
+            else:
+                result.append(row)
             app_list = row[0] == 'open'
         if sep[0].casefold() not in (',', 'and'):
             app_list = False

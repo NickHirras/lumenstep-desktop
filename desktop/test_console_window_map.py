@@ -15,6 +15,7 @@ testenv.isolate()
 import gi
 gi.require_version('GtkLayerShell', '0.1')
 import console_layout as layout
+import console_plans as plans
 import console_scenes as scenes
 from console_art import Palette
 from console_rich import width
@@ -25,7 +26,7 @@ class WindowMap(unittest.TestCase):
     def setUp(self):
         self.wins = [window(19, pid=971862), window(20, 'LumenFiles', focused=False,
                      placement=[42, 1200, 900, 700, 450, 440, 400])]
-        self.ws = Mock(workspaces=[dict(id=31+i, index=i, number=1+i, name=name)
+        self.ws = Mock(workspaces=[dict(id=31+i, index=i, number=1+i, name=name, active=i == 0, windows=0)
                                    for i, name in enumerate(('Work', 'Desk 2'))],
                        active=0, active_id=31, count=2, max_count=8)
         self.sw = Mock()
@@ -101,6 +102,60 @@ class WindowMap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             self.run_request(command)
         self.assertEqual(self.ws.move_window.call_count, 1)
+
+    def test_review_pair_against_one_live_arrangement(self):
+        self.wins[1]['app_id'] = 'LumenTerminal'
+        rows = plans.parse('Put Terminal on the right and Editor on the left')
+        plan = plans.prepare(rows, self.run_request)
+        self.assertTrue(plan.ready, plan.report())
+        self.assertEqual(len(plan.steps), 1)
+        self.assertEqual(plan.steps[0].lines, ('Terminal @20 → right · DP-1', 'Editor @19 → left · DP-1'))
+        self.assertFalse(plan.steps[0].reversible)
+        plans.validate(plan, self.run_request)
+        self.sw.send_command.assert_not_called()
+        self.wins[0]['pid'] += 1
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            plans.validate(plan, self.run_request)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            plans.apply_step(plan, 0, self.run_request)
+        self.wins[0]['pid'] -= 1
+        self.sw.sock = object()
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            plans.apply_step(plan, 0, self.run_request)
+        plan = plans.prepare(rows, self.run_request)
+        self.desktop.notifications.private.return_value = True
+        with self.assertRaisesRegex(ValueError, 'Hidden'):
+            plans.apply_step(plan, 0, self.run_request)
+        self.assertFalse(plans.prepare(rows, self.run_request).ready)
+        self.desktop.notifications.private.return_value = False
+        self.sw.send_command.assert_not_called()
+        result = plans.apply_step(plan, 0, self.run_request)
+        self.assertEqual(len(result['_verify']), 2)
+        first, second = self.sw.send_command.call_args_list
+        self.assertIn('restore_view 20 ', first.args[0])
+        self.assertIn('123 0 1 3000000', first.args[0])
+        self.assertIn('restore_view 19 ', second.args[0])
+        self.assertIn('123 0 0 3000000', second.args[0])
+
+    def test_ambiguous_unavailable_or_occupied_tiles_stay_blocked(self):
+        def review(text):
+            return plans.prepare(plans.parse(text), self.run_request)
+
+        pair = 'Place Files left and Editor right'
+        for text in ('Put Files left and Editor left', 'Place Editor left and Editor right',
+                     'Snap Missing left', 'Snap Edit right', pair + ' and switch to workspace Work'):
+            self.assertFalse(review(text).ready, text)
+        for change in (dict(minimized=True), dict(workspace=1), dict(protected=True),
+                       dict(placement=[88, 1200, 900, 90, 90, 630, 404])):
+            with patch.dict(self.wins[0], change):
+                self.assertFalse(review(pair).ready, change)
+        self.wins.append(window(21))
+        self.assertIn('@19, @21', review(pair).steps[0].error)
+        self.assertTrue(review('Place Files left and @21 right').ready)
+        self.wins[-1].update(private=True, tile=[81, 0, 1, 3600000, 4000000, 3000000])
+        self.assertFalse(review('Tile Files left').ready)
+        self.assertFalse(review(pair).ready)
+        self.sw.send_command.assert_not_called()
 
     def test_placement_and_custom_inputs(self):
         prefix = ['windows', 'layout', self.snapshot()['revision']]

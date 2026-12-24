@@ -17,6 +17,7 @@ testenv.isolate()
 
 import console_tui as tui
 import console_plans as plans
+import console_requests
 
 
 class Planning(unittest.TestCase):
@@ -90,6 +91,50 @@ class Planning(unittest.TestCase):
         v.key('y')
         self.finish(p)
         self.assertEqual([step[3] for step in self.changes], ['theme', 'quiet'])
+
+    def test_plain_request_routing_and_explicit_local_draft(self):
+        view = self.view
+        for text in ('/find type:pdf', 'find receipt', '/ask send this', 'quiet off', 'status', '/custom'):
+            self.assertFalse(console_requests.route(view, text))
+        self.assertTrue(console_requests.route(view, 'quiet until 4pm'))
+        self.assertEqual(view.planner.plan.steps[0].argv[:2], ('quiet', 'until'))
+        view.key('\n')
+        self.assertEqual(view.planner.phase, 'review')
+        self.assertFalse(self.changes)
+        view.key('\x1b')
+        view.key('\x1b')
+        self.assertTrue(console_requests.route(view, 'Mute audio and write a song'))
+        self.assertFalse(view.planner.plan.ready)
+        self.assertIsNone(view.pending)
+        view.key('\x1b')
+        request = 'What can you tell me about "Blue" and /dev upgrade-local?'
+        with patch('console_tui.execute', return_value=dict(lines=['Desk'], sharing=False,
+                                                           personal=True, dnd=False)) as execute:
+            for key in ('\x1b', 'y'):
+                view.set_line(request)
+                self.assertTrue(console_requests.route(view, request))
+                view.draw()
+                self.assertIsNotNone(view.pending)
+                self.assertNotIn('Blue', str(view.rows))
+                self.assertFalse(view.history)
+                view.key('\n')
+                self.assertFalse(view.line)
+                view.key(key)
+                self.assertIsNone(view.pending)
+                self.assertEqual(view.line, '/ask ' + request if key == 'y' else '')
+            self.assertTrue(all(c.args[0] == ['status'] for c in execute.call_args_list))
+        self.assertEqual(tui.parse(view.line), ['ask', request])
+        self.assertFalse(self.changes)
+
+    def test_unsupported_request_private_and_redacted(self):
+        view = self.view
+        self.assertTrue(console_requests.route(view, 'What is token=secret42?'))
+        self.assertIsNone(view.pending)
+        self.assertNotIn('secret42', str(view.rows))
+        self.assertTrue(console_requests.route(view, 'Describe this document'))
+        with patch.object(view, 'private_desktop', return_value=False), self.assertRaisesRegex(ValueError, 'sharing'):
+            view.key('y')
+        self.assertFalse(view.line)
 
     def test_recipe_preserves_first_quoted_target_and_checks_removal(self):
         v = self.view

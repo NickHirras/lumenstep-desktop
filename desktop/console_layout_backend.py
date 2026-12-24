@@ -105,6 +105,51 @@ def _adjust(desktop, win, direction):
     return dict(lines=['Placement requested'], _verify=plan)
 
 
+def _plan_tile(desktop, windows, data, revision, *targets):
+    """Review and apply one arrangement against the same private layout map."""
+    opposite = {'left': 'right', 'right': 'left', 'top': 'bottom', 'bottom': 'top'}
+    if (len(targets) not in (2, 4) or targets[1] not in opposite
+            or len(targets) == 4 and targets[3] != opposite[targets[1]]):
+        raise ValueError('Choose one side or two opposite sides.')
+    chosen = []
+    for name in targets[::2]:
+        matches = [v for v in data['views'] if v['desk'] == data['active'] and
+                   (f"@{v['id']}" == name if name.startswith('@') else v['app'].casefold() == name.casefold())]
+        if not matches:
+            raise ValueError('No matching window on this workspace. Check /layout.')
+        if len(matches) > 1:
+            choices = ', '.join(f"@{v['id']}" for v in matches[:4])
+            raise ValueError(f'Multiple windows. Edit the step with a window ID from /layout · {choices}')
+        view = matches[0]
+        if not view['arrange']:
+            raise ValueError('Restore the window on this workspace before arranging it.')
+        chosen.append(view)
+    # Free the pair together, including when swapping sides. A third tiled
+    # window must never be repositioned as an unreviewed divider partner.
+    ids = {v['id'] for v in chosen}
+    by_id = {w['id']: w for w in windows}
+    outputs = {(by_id[i].get('output'), by_id[i]['placement'][0]) for i in ids}
+    if len(ids) != len(chosen) or len(outputs) != 1:
+        raise ValueError('Choose two different windows on the same display.')
+    others = [w for w in windows if w['id'] not in ids]
+    plan, lines = [], []
+    for view, side in zip(chosen, targets[1::2]):
+        win = by_id[view['id']]
+        placement = scenes._tile(desktop, others, win, side)
+        if len(placement) != 1:
+            raise ValueError('Restore the other tiled window first or include it in this arrangement.')
+        plan.extend(placement)
+        lines.append(f"{view['app']} @{view['id']} → {side} · {view['output'] or 'Current display'}")
+
+    stamp = _stamp([scenes._connection(desktop), data['revision'], targets])
+    if revision == 'preview':
+        return dict(lines=lines, revision=stamp)
+    if revision != stamp:
+        raise ValueError('Layout changed. Review the arrangement again.')
+    scenes._place(desktop, plan, desktop.workspaces.active)
+    return dict(lines=lines, _verify=plan)
+
+
 def handle(desktop, args, windows):
     if desktop.notifications.private():
         return dict(lines=['Hidden while sharing'], redacted=True)
@@ -119,6 +164,8 @@ def handle(desktop, args, windows):
                     lines.append(f"  @{v['id']}  {v['app']}  ·  {v['state']}  {v['output']}  {bounds}".rstrip())
         return dict(data, lines=lines)
     revision, *action = args
+    if revision == 'plan-tile' and action:
+        return _plan_tile(desktop, windows, data, *action)
     if revision != data['revision']:
         raise ValueError('Layout changed. Select again.')
     if action == ['create']:

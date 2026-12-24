@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Reviewed plan actions with a disposable desktop, profile and seat."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import socket
 import tempfile
+import time
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -20,6 +22,7 @@ gi.require_version('GtkLayerShell', '0.1')
 from appearance import VALID_MODES
 from capture_cli import packet
 import console_scenes as scenes
+import console_plans as plans
 from console_server import ConsoleServer
 from notifications import Store
 from preferences import SIZES
@@ -105,6 +108,54 @@ class PlanGuard(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'later'):
             self.undo(result)
         self.assertTrue(self.store.dnd)
+
+    def test_quiet_until_freezes_the_local_date_and_uses_time_left_at_approval(self):
+        def fetch(argv):
+            return self.server.handle(argv)
+
+        now = datetime(2026, 12, 31, 14, 30)
+        client = self.enterContext(patch('console_plans.datetime', wraps=datetime))
+        server = self.enterContext(patch('console_plan_guard.datetime', wraps=datetime))
+        clock = self.enterContext(patch('console_plan_guard.time.time'))
+        client.now.return_value = server.now.return_value = now
+        clock.return_value = now.timestamp()
+        rows = plans.parse('Silence notifications until 4pm')
+        plan = plans.prepare(rows, fetch)
+        self.assertTrue(plan.ready, plan.report())
+        self.assertIn('2026-12-31 16:00', plan.steps[0].lines[0])
+        self.assertFalse(self.store.dnd)
+        clock.return_value += 1800
+        plans.validate(plan, fetch)
+        self.assertFalse(self.store.dnd)
+        result = plans.apply_step(plan, 0, fetch)
+        self.assertAlmostEqual(self.store.dnd_until - time.monotonic(), 3600, delta=1)
+        self.undo(result)
+        self.assertFalse(self.store.dnd)
+        clock.return_value += 3601
+        with self.assertRaisesRegex(ValueError, 'future'):
+            plans.apply_step(plan, 0, fetch)
+        client.now.return_value = server.now.return_value = datetime.fromtimestamp(clock.return_value)
+        self.assertFalse(plans.prepare([list(plan.steps[0].argv)], fetch).ready)
+        tomorrow = plans.prepare(rows, fetch)
+        self.assertTrue(tomorrow.ready)
+        self.assertIn('2027-01-01 16:00', tomorrow.steps[0].lines[0])
+        self.assertFalse(self.store.dnd)
+
+    def test_invalid_ambiguous_and_skipped_deadlines(self):
+        with patch.dict(os.environ, TZ='EST5EDT,M3.2.0,M11.1.0'):
+            time.tzset()
+            self.addCleanup(time.tzset)
+            for value in ('2026-03-08T02:30', '2026-11-01T01:30'):
+                now = datetime.fromisoformat(value).replace(hour=0)
+                with patch('console_plan_guard.datetime', wraps=datetime) as clock, \
+                        patch('console_plan_guard.time.time', return_value=now.timestamp()):
+                    clock.now.return_value = now
+                    with self.assertRaisesRegex(ValueError, 'skipped or repeated'):
+                        self.preview('quiet', 'until', value)
+        for value in ('4pm', 'never', '2026-12-31T16:00+00:00', '2026-12-31T23:60'):
+            with self.assertRaises(ValueError):
+                self.preview('quiet', 'until', value)
+        self.assertFalse(self.store.dnd)
 
     def test_workspace_names_are_literal_and_switches_use_ids(self):
         result = self.apply('workspace', 'switch', '1')

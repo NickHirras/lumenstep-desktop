@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Disposable file names, workflows and a synthetic desktop connection."""
 import curses
+from datetime import date, datetime
 import os
 from pathlib import Path
 import shlex
@@ -20,6 +21,7 @@ from console_find import Find
 from console_lists import Command
 from console_rich import width
 import console_recall
+import console_requests
 import recall
 import console_workflows as workflows
 
@@ -236,6 +238,52 @@ class FindTests(unittest.TestCase):
         self.view.project_root = self.root/'Alias'/'0'
         panel = Find(self.view, ['April', 'type:pdf'])
         self.assertEqual([r.label for r in panel.browser.visible], [f'April{i}.pdf' for i in range(4)])
+
+    def test_download_request_stays_within_the_calendar_day_and_downloads(self):
+        view = self.view
+        view.record, view.sweep, view.set_line = False, Mock(), Mock()
+        self.data['status']['personal'] = True
+        downloads = self.root/'Downloads'
+        (downloads/'Nested').mkdir(parents=True)
+        start = datetime(2026, 12, 31).timestamp()
+        end = datetime(2027, 1, 1).timestamp()
+        for name, stamp in [('First.pdf', start), ('Nested/Last.PDF', end - 1), ('Later.pdf', end),
+                            ('Earlier.pdf', start - 1), ('Report.pdf.txt', start), ('.hidden.pdf', start),
+                            ('token.pdf', start), ('../Documents/Elsewhere.pdf', start)]:
+            path = downloads/name
+            path.touch()
+            os.utime(path, (stamp, stamp))
+        (downloads/'Link.pdf').symlink_to(downloads/'First.pdf')
+        (downloads/'Linked').symlink_to(self.file.parent)
+        for text in ('Find the PDF I downloaded yesterday', 'find PDFs in Downloads yesterday',
+                     'Show yesterday’s downloaded PDFs', 'Find the PDF from yesterday in Downloads',
+                     'Could you show me the PDFs that I downloaded yesterday?'):
+            with patch('console_requests.date', wraps=date) as clock, patch('builtins.open', side_effect=AssertionError):
+                clock.today.return_value = date(2027, 1, 1)
+                self.assertTrue(console_requests.route(view, text))
+            panel = view.panel
+            self.assertIn('PDFs modified 2026-12-31', self.draw(panel))
+            self.assertIn('Modified 2026-12-31', self.draw(panel, 12, 24))
+            self.assertEqual([r.label for r in panel.rows], ['First.pdf', 'Last.PDF'])
+        panel.paste('Last')
+        panel.refresh()
+        self.assertEqual([r.label for r in panel.browser.visible], ['Last.PDF'])
+        panel.key(view, '\x15')
+        self.assertEqual(len(panel.browser.visible), 2)
+        os.utime(downloads/'First.pdf', (end, end))
+        self.assertIsNone(panel.key(view, '\n'))
+        self.assertIsNone(panel.browser.selected)
+        self.data['status']['sharing'] = True
+        panel.refresh()
+        self.assertFalse(panel.rows)
+        self.data['status']['sharing'] = False
+        panel.refresh()
+        self.assertEqual([r.label for r in panel.rows], ['Last.PDF'])
+        (downloads/'Nested'/'Last.PDF').unlink()
+        panel.refresh()
+        self.assertIn('No matches', self.draw(panel))
+        self.assertFalse(panel.browser.visible)
+        self.assertTrue(all(c.args[0] == ['status'] for c in self.rpc.call_args_list))
 
     def service(self):
         from actions_broker import ActionsBroker

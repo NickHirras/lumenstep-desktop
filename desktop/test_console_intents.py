@@ -69,6 +69,35 @@ class Requests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertEqual(parse(phrase), [['quiet', expected]])
 
+    def test_clock_times_allow_only_a_complete_quiet_request(self):
+        for text, end in (('Silence notifications until 4pm', '16:00'),
+                          ('Could you pause my notifications until 4:05 PM?', '16:05'),
+                          ('Do not disturb until 4 p.m.', '16:00'),
+                          ('Enable do not disturb till 16:30', '16:30'),
+                          ('quiet until midnight', '00:00'), ('DND until noon', '12:00'),
+                          ('Mute alerts until 12 am', '00:00'), ('Quiet until 12pm', '12:00')):
+            self.assertEqual(parse(text), [['quiet', 'until', end]])
+        self.assertEqual(parse('Mute audio and quiet until 4pm'),
+                         [['audio', 'mute'], ['quiet', 'until', '16:00']])
+        for text in ('Open Mail until 4pm and mute audio', 'mute notifications until 5',
+                     'silence notifications until 4pm unless I get a call', 'quiet until 12:99',
+                     'quiet until 13pm', 'DND until 24:00', 'DND until 4 pm tomorrow'):
+            self.assertEqual(parse(text), [['?', text]])
+        self.assertEqual(parse('Open "Until Dawn"'), [['open', 'Until Dawn']])
+
+    def test_window_arrangement_is_one_review(self):
+        for text in ('Put Terminal on the right and Editor on the left',
+                     'Could you snap the Terminal window to the right and move Editor to the left?',
+                     'Place Terminal right, Editor left.', 'Tile Terminal right and tile Editor left'):
+            self.assertEqual(parse(text), [['windows', 'tile', 'Terminal', 'right', 'Editor', 'left']])
+        self.assertEqual(parse('Move "System Settings" to the left side'),
+                         [['windows', 'tile', 'System Settings', 'left']])
+        self.assertEqual(parse('Snap @25 to the top and @26 to the bottom'),
+                         [['windows', 'tile', '@25', 'top', '@26', 'bottom']])
+        self.assertEqual(parse('Move to workspace Left'), [['workspace', 'switch', 'Left']])
+        self.assertEqual(parse('Put Editor on the left and delete my notes'),
+                         [['windows', 'tile', 'Editor', 'left'], ['?', 'delete my notes']])
+
     def test_appearance_and_devices(self):
         for phrase, expected in (
             ('switch to dark mode', ['theme', 'dark']),
