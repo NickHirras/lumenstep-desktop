@@ -134,11 +134,13 @@ for f in 1 2 3; do test -f "In/$f copy.txt"; done
 for f in 4 5 6 7 8 9; do test -f "In/$f.txt"; done
 grep -qx different In/3.txt
 grep -Fq 'Paste   ·   9 complete, 0 failed, 0 skipped' /out/Files.log
-echo 'dark 000000 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
+# Change appearance the way Settings does, so the compositor's title bar follows.
+lumen theme dark
 key -M ctrl -M shift -k a -m shift -m ctrl
 sleep .6
 grim /out/activity-dark.png
-echo 'light 4263EB 1' >"$XDG_RUNTIME_DIR/lumen-appearance"
+grep -Fq '<name>LumenStep-Dark</name>' "$XDG_RUNTIME_DIR/input-config/rc.xml"
+lumen theme light
 wlrctl toplevel close title:'File Activity'
 sleep .5
 wlrctl toplevel focus app_id:LumenFiles title:Files

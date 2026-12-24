@@ -43,10 +43,10 @@ run_native() {
     python3 /desktop/decorations.py
     mkdir -p "$HOME"/GNUstep/Library
     if [[ -z ${LUMEN_PERSONAL:-} ]]; then cp /seed/FieldNotes.rtf /tmp; fi
-    config=/desktop/config
+    # A private copy, as in desktop/run, so the shell can switch title bars.
+    config="$XDG_RUNTIME_DIR/input-config"
+    cp -r /desktop/config "$config"
     if [[ -n ${LUMEN_RECENTS_TEST:-} ]]; then
-      config="$XDG_RUNTIME_DIR/config"
-      cp -r /desktop/config "$config"
       sed -i "/<keyboard>/a <keybind key=\"F10\"><action name=\"ResizeTo\" width=\"320\" height=\"520\"/></keybind>" "$config/rc.xml"
     fi
     LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen dbus-run-session -- /opt/lumen/labwc-native -C "$config" -S "bash /desktop/session" 2>/out/labwc.log
