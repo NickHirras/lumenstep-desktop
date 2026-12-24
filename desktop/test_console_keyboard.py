@@ -121,3 +121,19 @@ class KeyboardTests(unittest.TestCase):
         view.key('\x1b')
         self.assertEqual((view.line, view.pos), ('An unsent draft', 2))
         rpc.assert_called_once()
+
+    def test_footer_navigation_is_inert_during_review(self):
+        view = self.view
+        self.draw(30, 125)
+        pos = next(pos for pos, key in view.footer_keys.items() if key == '\x10')
+        with patch('curses.getmouse', return_value=(0, *pos, 0, curses.BUTTON1_CLICKED)):
+            view.key(curses.KEY_MOUSE)
+            self.assertIsNotNone(view.picker)
+            view.key('\x1b')
+            action = Mock()
+            view.pending = 'Run a command', action
+            self.draw(30, 125)
+            self.assertFalse(view.footer_keys)
+            view.key(curses.KEY_MOUSE)
+            self.assertIsNone(view.picker)
+            action.assert_not_called()

@@ -98,7 +98,7 @@ class ArtTests(unittest.TestCase):
 
     def test_contrast_adjusted_skies_and_pair_budget_include_image_reserve(self):
         from console_preferences import THEMES
-        for theme in ('aurora', 'ember', 'orchid'):
+        for theme in ('aurora', 'ember', 'orchid', 'lagoon', 'solstice'):
             palette = Palette(theme)
             dark = palette.ramp
             palette.adapt('light', '1766D8')
@@ -135,3 +135,15 @@ class ArtTests(unittest.TestCase):
         self.assertEqual(rail('mono'), rail('mono', SWEEP/2))
         self.assertEqual(rail('ocean'), rail(None))
         self.assertIs(p.ramp, original)
+
+    def test_small_lockup_and_job_motion(self):
+        for variant in ('lagoon', 'solstice'):
+            palette = Palette(variant)
+            cells = {}
+            palette.banner(lambda y, x, ch, style: cells.update({(y, x): ch}), 4, 24, None, False)
+            self.assertEqual(''.join(cells.values()), '✦  L U M E N')
+            self.assertTrue(all(y == 4 and x < 23 for y, x in cells))
+            self.assertNotEqual(palette.activity(.1, True), palette.activity(.3, True))
+            self.assertEqual(palette.activity(.1, False), '…')
+            with patch.dict(os.environ, LUMEN_REDUCED_MOTION='YES'):
+                self.assertEqual(palette.activity(.1, True), '…')

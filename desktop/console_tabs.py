@@ -312,7 +312,9 @@ class Workspace:
                 if x+size > available+1:
                     break
                 item = self.tabs[i]
-                mark = '…' if item.running else '●' if item.completed else ' '
+                mark = '●' if item.completed else ' '
+                if item.running:
+                    mark = palette.activity(time.monotonic(), tab.current.sweep.enabled)
                 text = clip(f'{mark}{i+1} {item.label()}', size-1)
                 self.root.addstr(0, x, text.ljust(size-1), palette.selection(0) if i == self.index else palette.styles['muted'])
                 self.hits.append((x, x+size-1, i))
@@ -325,6 +327,9 @@ class Workspace:
     def mouse(self):
         device, x, y, z, event = curses.getmouse()
         if y == 0:
+            if not self.tab.current.trigger and event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
+                self.index = (self.index + (-1 if event & curses.BUTTON4_PRESSED else 1)) % len(self.tabs)
+                return
             if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
                 for left, right, index in self.hits:
                     if left <= x < right and not self.tab.current.trigger:
@@ -335,7 +340,7 @@ class Workspace:
                 return
             side = int(x > self.divider)
             if side != self.tab.focus:
-                if not self.tab.current.trigger:
+                if not self.tab.current.trigger and event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
                     self.tab.focus = side
                 return  # A focus click never activates a background control.
             if side:
@@ -487,6 +492,8 @@ class Check:
         from console_rich import wrap
         put(0, 2, f'/{self.title}   ·   {self.status}', 'title')
         view.palette.rail(put, 1, w, age)
+        if self.proc:
+            view.palette.stream(put, w, self.next_tick, view.sweep.enabled)
         lines = [part for line in self.data.decode('utf-8', 'replace').splitlines()
                  for part in wrap(clean(line), w-4)]
         self.offset = max(0, min(self.offset, len(lines)-h+5))

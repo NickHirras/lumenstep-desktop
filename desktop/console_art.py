@@ -30,9 +30,12 @@ HUES = {'ocean': 12, 'violet': 18, 'amber': 2}
 SKIES = {
     'aurora': (7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20),
     'ember': (4, 3, 2, 1, 0, 23, 22, 21, 20, 21, 22, 23),
+    'lagoon': (16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 8, 10),
+    'solstice': (17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4),
     'orchid': (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 0, 1),
 }
-_SELECTIONS = {'violet': 54, 'amber': 94, 'ocean': 23, 'aurora': 29, 'ember': 89, 'orchid': 55}
+_SELECTIONS = {'violet': 54, 'amber': 94, 'ocean': 23, 'aurora': 29, 'ember': 89, 'orchid': 55,
+               'lagoon': 23, 'solstice': 89}
 
 SPECTRUM = (210, 209, 215, 221, 228, 191, 155, 119, 120, 84, 85, 86,
             123, 81, 75, 69, 105, 141, 135, 171, 213, 206, 205, 204)
@@ -212,6 +215,12 @@ class Palette:
             return self.pair(231, _SELECTIONS[self.variant])
         return self.pair(231, (24, 24, 25, 25)[shine])
 
+    def activity(self, tick, moving):
+        """Use the job's own refresh clock. No animation timer while idle."""
+        if not moving or not self.rich or not tick or reduced_motion():
+            return '…'
+        return '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[int(tick*7) % 10]
+
     def stream(self, put, w, tick, moving):
         """A fixed-width signal, advanced only by incoming turn refreshes."""
         span = min(24, (w-5)//2)
@@ -231,6 +240,12 @@ class Palette:
             put(y, x, '━' if shine == 3 else '─', self.ink(f, shine))
 
     def banner(self, put, y, w, age, landscape):
+        if w < max(map(len, LOGO)) + 6:
+            # A short lockup leaves room for the prompt in a narrow split.
+            for i, ch in enumerate('✦  L U M E N'):
+                fraction = i/11
+                put(y, 3+i, ch, self.ink(fraction, glow(age, fraction)))
+            return
         wide = landscape and w >= WIDE_COLUMNS
         picture = self.rich and w >= max(map(len, LOGO)) + max(map(len, MINI)) + 10
         for row, line in enumerate(LOGO):
@@ -267,6 +282,17 @@ class Palette:
                 key = 'y'
             return colors.get(key, -1)
 
+        # Thin bands of light sweep across the sky before the sun settles.
+        # Draw behind the terrain so no part of a ridge or the sun is erased.
+        if wide:
+            for x in range(size):
+                phase = x * .19 + .9 * (1-progress)
+                ridge = 1.35 + .8*math.sin(phase) + .48*math.cos(phase*1.6)
+                row = round(ridge)
+                if pixel(x, 2*row) == pixel(x, 2*row+1) == -1:
+                    f = x/(size-1)
+                    glyph = '⠉⠒⠤⣀'[min(3, int((ridge-row+.5)*4))]
+                    put(top+row, left+x, glyph, self.ink(f, glow(age, .42+.5*f)))
         for row in range(0, len(ridges), 2):
             for x in range(size):
                 fg, bg = pixel(x, row), pixel(x, row+1)

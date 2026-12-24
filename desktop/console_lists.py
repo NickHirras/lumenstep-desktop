@@ -6,11 +6,12 @@ coordinates or positions, across live updates. A command is always explicit,
 never inferred from a searchable label.
 """
 import curses
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 import shlex
 
-from console_art import glow
+from console_art import OMEGA, glow
 from console_rich import clip, width
 
 ENTER = ('\n', '\r', curses.KEY_ENTER)
@@ -86,12 +87,17 @@ class Browser:
         self.cells = {}
         self.spec = spec
         self.page = 1
+        self.first = 0
+        self.track = {}
+        self.cursor = self.trail = None
+        self.depth = 0
         self.selected = spec.rows[spec.index].id if 0 <= spec.index < len(spec.rows) else None
         self.update(spec)
 
     def update(self, spec, reset=False):
-        if self.cells and (reset or self.spec.rows != spec.rows):
+        if (self.cells or self.track) and (reset or self.spec.rows != spec.rows):
             self.cells.clear()
+            self.track.clear()
         self.spec = spec
         self.positions = {row.id: i for i, row in enumerate(spec.rows)}
         words = self.query.casefold().split()
@@ -119,6 +125,7 @@ class Browser:
 
     def key(self, key):
         if key in BACK:
+            self.track.clear()
             if self.stack:
                 self.stack.pop()
                 if self.stack or self.root or self.query:
@@ -128,8 +135,17 @@ class Browser:
                 return
             return 'back'
         if key == curses.KEY_MOUSE:
-            _, _, y, _, event = curses.getmouse()
-            if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
+            _, x, y, _, event = curses.getmouse()
+            if event & curses.BUTTON3_CLICKED:
+                if self.stack or y not in self.cells or (x, y) in self.track:
+                    return
+                self.move(self.cells[y])
+                key = curses.KEY_RIGHT
+            elif event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED):
+                if (x, y) in self.track:
+                    # Jump to a relative position. Never activate the item.
+                    self.move(self.track[x, y])
+                    return
                 if y not in self.cells:
                     return
                 self.move(self.cells[y])
@@ -157,10 +173,12 @@ class Browser:
                 if not actions:
                     return
                 if key == curses.KEY_RIGHT:
+                    self.track.clear()
                     self.stack.append([self.visible[self.index].label, actions, 0])
                     return
             label, action = actions[i]
             if isinstance(action, list):
+                self.track.clear()
                 self.stack.append([label, action, 0])
             elif key == curses.KEY_RIGHT:
                 return
@@ -194,20 +212,48 @@ class Browser:
             rows, index = self.visible, self.index
             header = '❯ ' + (self.query or 'Type to filter')
         count = f'{index+1} / {len(rows)}'
+        if self.stack and width(title) > w-len(count)-6:
+            title = 'Actions'
         put(0, 2, clip('lumen  /  ' + title if w >= 40 else title, w-len(count)-6), 'title')
         put(0, w-2-len(count), count, 'muted')
         palette.rail(put, 1, w, age)
         put(2, 2, clip(header, w-4), 'accent' if self.stack or self.query else 'muted')
-        self.page = h-7
-        first = max(0, min(index-self.page//2, len(rows)-self.page))
+        self.page = max(2, h-7)
+        # Keep the viewport still until the selection reaches its edge.
+        if self.depth != len(self.stack):
+            self.depth, self.first, self.cursor, self.trail = len(self.stack), 0, None, None
+        edge = min(2, self.page//4)
+        first = max(index+edge+1-self.page, min(self.first, index-edge))
+        first = self.first = max(0, min(first, len(rows)-self.page))
+        self.track.clear()
+        if len(rows) > self.page:
+            thumb = max(1, round(self.page*self.page/len(rows)))
+            start = round(first*(self.page-thumb)/(len(rows)-self.page))
+            for n in range(self.page):
+                on = start <= n < start+thumb
+                put(4+n, w-2, '┃' if on else '│', palette.ink(n/self.page) if on else 'rule')
+                self.track[w-2, 4+n] = round(n*(len(rows)-1)/(self.page-1))
+        # The actual selection and click targets move immediately. Only the
+        # leading accent follows the HIG spring between adjacent rows.
+        position = 4 + index-first
+        if self.cursor != position:
+            self.trail, self.cursor = self.cursor, position
+        if age is None or index < 0:
+            self.trail = None
+        if self.trail is not None and 0 < abs(self.trail-position) <= 3:
+            t = age * OMEGA
+            distance = (self.trail-position)*(1+t)*math.exp(-t)
+            y = position + round(distance)
+            if y != position and 4 <= y < h-3:
+                put(y, 1, '╹' if distance < 0 else '╻', palette.ink((y-4)/self.page))
         self.cells.clear()
         for i in range(first, min(len(rows), first+self.page)):
             row, y = rows[i], 4+i-first
             self.cells[y] = i
             active = i == index
-            style = palette.selection(glow(age, .35)) if active else 'text'
+            style = palette.selection(glow(age, 0)) if active else 'text'
             if active:
-                put(y, 1, '▌', palette.ink(.3, glow(age, .2)))
+                put(y, 1, '▌', palette.ink((y-4)/self.page, glow(age, .12)))
                 put(y, 2, ' '*(w-4), style)
             detail = clip(row.detail, w//2-4) if w >= 52 or self.stack else ''
             put(y, 2, ('› ' if active else '  ') + clip(row.label, w-7-width(detail)), style)
@@ -217,7 +263,8 @@ class Browser:
             put(4, 2, 'No matches' if self.query else 'No items', 'muted')
         palette.rail(put, h-3, w, age)
         if self.stack:
-            hint, detail = '↑↓ Move   Enter Choose   ← Back', self.visible[self.index].detail
+            hint = '↑↓ Move   Enter Choose   ← Back' if w >= 35 else '↑↓  Enter Pick  ←'
+            detail = self.visible[self.index].detail
         elif index < 0:
             hint, detail = ('↑↓ Select' if rows else 'Type to filter'), 'Esc Back'
         else:

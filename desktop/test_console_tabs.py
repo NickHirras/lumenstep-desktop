@@ -237,3 +237,14 @@ class WorkspaceTests(unittest.TestCase):
                 patch.object(self.ws, 'draw_frame', wraps=self.ws.draw_frame) as draw:
             self.assertEqual(self.ws.loop(), 0)
         self.assertEqual(draw.call_count, 1)
+
+    def test_wheel_switches_tabs_only_in_the_strip(self):
+        self.ws.dispatch(curses.KEY_F7)
+        self.ws.dispatch(curses.KEY_F9)
+        self.draw()
+        with patch('curses.getmouse', return_value=(0, 4, 6, 0, curses.BUTTON4_PRESSED)):
+            self.ws.dispatch(curses.KEY_MOUSE)
+        self.assertEqual(self.ws.tab.focus, 1)
+        with patch('curses.getmouse', return_value=(0, 4, 0, 0, curses.BUTTON4_PRESSED)):
+            self.ws.dispatch(curses.KEY_MOUSE)
+        self.assertIs(self.ws.tab.current, self.first)

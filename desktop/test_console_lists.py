@@ -193,3 +193,35 @@ class Lists(unittest.TestCase):
         self.assertEqual(self.view.line, '/dev upgrade-local ')
         self.assertFalse(self.calls)
         self.assertIsNone(self.view.pending)
+
+    def test_scrolling_keeps_rows_still_and_track_never_opens(self):
+        self.apps[:] = [dict(name=f'App {i:02}', id=f'app{i}.desktop') for i in range(48)]
+        self.open('/apps')
+        browser = self.view.browser
+        self.assertIsNotNone(browser)
+        first = browser.cells.copy()
+        self.keys(*([curses.KEY_DOWN]*10))
+        self.assertEqual(browser.cells, first)
+        # A double click on the track is still navigation, even on a short screen.
+        self.draw(12, 24)
+        with patch('curses.getmouse', return_value=(0, 22, 8, 0, curses.BUTTON1_DOUBLE_CLICKED)):
+            self.view.key(curses.KEY_MOUSE)
+        self.assertEqual(browser.index, len(self.apps)-1)
+        self.assertIn('› App 47', self.draw(12, 24))
+        self.assertFalse(self.calls)
+        self.view.key(curses.KEY_UP)
+        self.assertIn('› App 46', self.draw(22, 80))
+        self.view.key(curses.KEY_RIGHT)
+        self.draw(12, 24)
+        self.assertFalse(browser.track)
+
+    def test_context_click_selects_before_showing_actions(self):
+        self.open('/apps')
+        self.draw(12, 24)
+        with patch('curses.getmouse', return_value=(0, 5, 5, 0, curses.BUTTON3_CLICKED)):
+            self.view.key(curses.KEY_MOUSE)
+        self.assertEqual(self.view.browser.index, 1)
+        self.assertIn('Actions', self.draw(12, 24))
+        self.assertFalse(self.calls)
+        self.view.key('\x1b')
+        self.assertEqual(self.view.browser.index, 1)

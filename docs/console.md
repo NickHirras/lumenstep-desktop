@@ -63,6 +63,8 @@ Try `/apps`, type `edit` and press **Enter** to open the highlighted app. For wi
 | **←** or **Esc** | Back out of an action menu or filter. Press again to leave the list. |
 | Type | Filter the list. **Backspace** removes a character. **Ctrl+U** clears the filter. |
 
+In long lists such as `/apps`, click the scrollbar to jump to that part of the list or right-click an item for its actions. At the prompt, you can click the **Ctrl+P**, **Ctrl+O** and **Ctrl+R** hints.
+
 Some views have single-letter shortcuts. Start with **/** in Home, projects or boards to search for a word that starts with a shortcut. Use **Ctrl+F** in Audio, Power or Jobs. In chats, **/** searches message text as well as titles. In multi-select lists, **Space** marks choices and **Enter** opens the review.
 
 ## Virtual Machines
@@ -106,7 +108,7 @@ Try `/layout` to [arrange windows on a live map](console-layout.md). Press **→
 | **F10** | `/tabs zoom` | Expand the active pane or return to both panes. |
 | **F12** | `/tabs close` | Close the active pane. Closing the last pane exits Lumen. |
 
-Click a tab to switch to it. A first click in the other pane gives it focus. Each pane has its own draft, command history and transcript. Use **F1** for shortcuts and `/preferences` to assign **F2–F6**.
+Click a tab or scroll over the tab strip to switch tabs. A first click in the other pane gives it focus. Each pane has its own draft, command history and transcript. Use **F1** for shortcuts and `/preferences` to assign **F2–F6**.
 
 You can leave a build or Assistant request running in another tab. Try `/bg doctor storage` or `/bg packages` to start a diagnostic in a separate tab. **…** marks running work and **●** marks a new result. Open the tab to read the outcome. **Esc** cancels a running diagnostic. Background checks stop after 30 seconds or 128 KiB of output.
 
@@ -157,7 +159,7 @@ Press **Esc** at an empty chat prompt to leave a request running. Use **F3** at 
 
 Use `/preferences` or **F6** at an empty command prompt. Select a row with the arrows or a click. Press Return, choose a value, then press Return again. **s** saves your changes. Escape backs out. **r** restores the defaults for review.
 
-* **Theme** offers System, Ocean, Violet, Amber, Aurora, Ember, Orchid and Mono. See [theme previews and reply formatting](console-appearance.md) for syntax highlighting and inline diffs. System follows the desktop accent. Mono and `NO_COLOR` keep the console readable without color. The streaming indicator uses the active conversation’s refresh cycle and stops on review. Select Reduced under Motion to disable animation in Lumen. System Reduce Motion always takes precedence.
+* **Theme** offers System, Ocean, Violet, Amber, Aurora, Ember, Lagoon, Solstice, Orchid and Mono. See [theme previews and reply formatting](console-appearance.md) for syntax highlighting and inline diffs. System follows the desktop accent. Mono and `NO_COLOR` keep the console readable without color. The streaming indicator uses the active conversation’s refresh cycle and stops on review. Select Reduced under Motion to disable animation in Lumen. System Reduce Motion always takes precedence.
 * **New chats** lets you pick a signed-in agent, model and available effort. This affects new terminal conversations only. If the model becomes unavailable, choose another or return to Assistant default. Ctrl+G still changes the current conversation separately.
 * **Shortcuts** open views from an empty command prompt. The defaults are **F2** Conversations, **F3** Background agents, **F4** New chat, **F5** Status and **F6** Preferences. Remap or disable individual keys here. A shortcut cannot send a prompt or run an arbitrary command.
 

@@ -7,10 +7,10 @@ At an empty prompt, press **F6** or enter `/preferences`. Open **Theme** and use
 Press **Return** or double-click a theme to choose it. Press **s** or click **Save** to keep the change. **Esc** returns to the previous screen. Leaving Preferences without saving discards the draft.
 
 * **System** uses your desktop accent. **Ocean**, **Violet** and **Amber** shift the gradient around one hue.
-* **Aurora** blends green, cyan and purple. **Ember** runs from gold to deep pink. **Orchid** moves from blue through violet to coral. These themes also recolor the mountains and their reflection on the welcome screen.
+* **Aurora** blends green, cyan and purple. **Ember** runs from gold to deep pink. **Orchid** moves from blue through violet to coral. **Lagoon** runs from blue through turquoise to green. **Solstice** blends indigo, pink and gold. These themes also recolor the mountains and their reflection on the welcome screen.
 * **Mono** and the `NO_COLOR` environment variable disable color. On terminals with a smaller palette, Lumen uses the terminal’s own colors. The selection arrow, checkboxes and diff markers work without color.
 
-The theme picker and welcome screen use brief lighting effects. Choose **Motion → Reduced** or start with `LUMEN_REDUCED_MOTION=1 lumen` for a still view. The desktop’s Reduce Motion setting takes precedence.
+The welcome screen uses a short sunrise animation. In lists the highlight moves immediately, with a brief trail along the left edge. Running jobs animate the tab marker when they refresh. Choose **Motion → Reduced** or start with `LUMEN_REDUCED_MOTION=1 lumen` for a still view. The desktop’s Reduce Motion setting takes precedence.
 
 ## Read a reply
 

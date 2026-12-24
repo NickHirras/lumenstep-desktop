@@ -268,6 +268,7 @@ class Console:
         self.private_check = 0
         self.masked = False
         self.prompt_active = False
+        self.footer_keys = {}
         self.output = console_transcript.Output()
         self.rows = self.output.rows
         self.sessions = Sessions()
@@ -526,6 +527,7 @@ class Console:
         h, w = screen.getmaxyx()
         screen.erase()
         self.picks = {}
+        self.footer_keys = {}
         self.options = []
         self.prompt_active = False
         palette = self.palette
@@ -634,11 +636,13 @@ class Console:
                 self.focus.start = None
         focus = self.focus.sample(time.monotonic())
         if not self.chat and not self.rows:
-            banner = top >= 14 and w >= 58
+            banner = top >= 14
             if banner:
                 palette.banner(put, 4, w, age, landscape=top >= 18)
             columns = w >= WIDE_COLUMNS and top >= 18
-            start = 12 if columns else 10 if banner else 3
+            start = 3
+            if banner:
+                start = 12 if columns else 10 if w >= 58 else 6
             shortcuts = ('windows', 'doctor', 'scene', 'chat', 'jobs', 'dev',
                          'compare', 'team', 'preferences', 'diagnose')
             if (not self.record and not self.pending and self.session != 'Offline'
@@ -650,7 +654,10 @@ class Console:
                     break
                 x = w-PICTURE_WIDTH-4 if columns and i%2 else 4
                 put(y, x, '/' + cmd, palette.ink((i//2 + 5*(i%2))/9))
-                put(y, x+14, (HELP | INTERACTIVE)[cmd][1])
+                if w >= 38:
+                    put(y, x+14, (HELP | INTERACTIVE)[cmd][1])
+                elif w >= 26:
+                    put(y, x+14, '→', 'muted')
                 self.picks.setdefault(y, []).append((x, '/' + cmd))
             if top >= start+len(shortcuts)+2 and not self.line and not self.record:
                 x = 4
@@ -791,6 +798,15 @@ class Console:
                 x = hint.find(' ' + key + ' ')
                 if x >= 0:
                     put(h-1, x+2, key, 'accent')
+        # Only expose navigation and draft editing through footer clicks.
+        if not reviewing and not self.live and not self.chat:
+            for label, code in (('Ctrl+P', '\x10'), ('Ctrl+O', '\x0f'), ('Ctrl+R', '\x12'),
+                                ('Tab', '\t'), ('↑ History', curses.KEY_UP), ('/ commands', '/')):
+                begin = hint.find(' ' + label + ' ')
+                if begin >= 0:
+                    left = 2 + width(hint[:begin])
+                    for col in range(left, min(w-1, left+width(label))):
+                        self.footer_keys[col, h-1] = code
         screen.move(top+1+cy, min(w-2, cursor))
         screen.refresh()
 
@@ -1344,6 +1360,8 @@ class Console:
 
     def mouse(self):
         _, x, y, _, event = curses.getmouse()
+        if event & curses.BUTTON1_CLICKED and (x, y) in self.footer_keys:
+            return self.key(self.footer_keys[x, y])
         if event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED) and (self.options or self.list_owner()):
             return self.key(curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN)
         if event & curses.BUTTON4_PRESSED:
