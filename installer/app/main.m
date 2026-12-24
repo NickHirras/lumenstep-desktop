@@ -1168,6 +1168,17 @@ static BOOL LIClaimInstance(void) {
 
 // Outcomes
 
+// What restarts the computer, with sudo when the session's own request was
+// refused. It tells no one else: a broadcast would show as plain text on the
+// screen for a moment as the desktop closes. A test names a stand-in for
+// systemctl and is given the same words.
+static NSArray *LIRestartCommand(BOOL asking) {
+    NSArray *command = [NSArray arrayWithObjects:LIEnvironment("LUMEN_INSTALLER_RESTART") ?: @"/usr/bin/systemctl",
+                                                 @"reboot", @"--no-wall", nil];
+    return asking ? [[NSArray arrayWithObjects:@"/usr/bin/sudo", @"-n", nil] arrayByAddingObjectsFromArray:command]
+                  : command;
+}
+
 - (void)restartEnded:(NSNotification *)notification {
     NSTask *task = [notification object];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:NSTaskDidTerminateNotification object:task];
@@ -1176,7 +1187,7 @@ static BOOL LIClaimInstance(void) {
     [restarting autorelease]; restarting = nil;
     if (!failed) return;
     // The session may not be allowed to restart on its own. The live account is.
-    if (!asked) [self restartWith:[NSArray arrayWithObjects:@"/usr/bin/sudo", @"-n", @"/usr/bin/systemctl", @"reboot", nil]];
+    if (!asked) [self restartWith:LIRestartCommand(YES)];
     else { [flow setBusy:NO]; [note setStatus:LIText(@"done.restartFailed") attention:YES]; }
 }
 
@@ -1199,9 +1210,7 @@ static BOOL LIClaimInstance(void) {
 - (void)restart {
     if (restarting) return;
     [flow setBusy:YES];
-    NSString *stand = LIEnvironment("LUMEN_INSTALLER_RESTART");
-    [self restartWith:stand ? [NSArray arrayWithObject:stand]
-                            : [NSArray arrayWithObjects:@"/usr/bin/systemctl", @"reboot", nil]];
+    [self restartWith:LIRestartCommand(NO)];
 }
 
 // The report someone can send for help. It is written only where they choose.

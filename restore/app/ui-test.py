@@ -24,7 +24,7 @@ class Restore:
             log.write('2026-12-23T13:40:02 btrfs-assistant-bin failed (1): sample tool message\n')
         restart = f'{self.state}/restart'
         with open(restart, 'w') as script:
-            script.write(f'#!/bin/sh\ntouch {self.state}/restarted\n')
+            script.write(f'#!/bin/sh\necho "$@" >{self.state}/restarted\n')
         os.chmod(restart, 0o755)
         env = dict(os.environ, LUMEN_RESTORE_HELPER=f'{FAKES}/fake-restore', LR_FAKE_STATE=self.state,
                    LUMEN_RESTORE_RESTART=restart, LUMEN_RESTORE_LOG=f'{self.state}/restore.log',
@@ -144,6 +144,8 @@ def desktop():
     app.key('Return')
     time.sleep(.8)
     assert os.path.exists(f'{app.state}/restarted'), 'Restart Now did not restart'
+    # Quietly: a broadcast would flash on the screen as the desktop closes.
+    assert open(f'{app.state}/restarted').read().split() == ['reboot', '--no-wall']
     app.close()
 
     # Later leaves the restored copy for the next start.

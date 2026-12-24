@@ -289,19 +289,19 @@ class RestoreTest(unittest.TestCase):
         self.assertEqual(shown.count('  > '), 3, 'it asks until the answer is one it offered')
         self.assertIn('LumenStep is restored.', shown)
         self.assertEqual(self.machine.parts['@rootfs'][1], 'uuid-copy-3')
-        self.assertEqual(self.ran('systemctl', 'reboot'), [['systemctl', 'reboot']])
+        self.assertEqual(self.ran('systemctl', 'reboot'), [['systemctl', 'reboot', '--no-wall']])
 
         self.use(Machine(root='/@snapshots/3/snapshot'))
         status, shown = self.console('s', '')
         self.assertFalse(self.ran('btrfs-assistant-bin'))
-        self.assertEqual(self.ran('systemctl', 'reboot'), [['systemctl', 'reboot']])
+        self.assertEqual(self.ran('systemctl', 'reboot'), [['systemctl', 'reboot', '--no-wall']])
         self.assertNotIn('restored', shown)
 
         self.use(Machine(root='/@snapshots/3/snapshot', restore_fails=True))
         status, shown = self.console('r', '')
         self.assertIn('Nothing was changed.', shown)
         self.assertIn('pick another copy', shown)
-        self.assertEqual(self.ran('systemctl', 'reboot'), [['systemctl', 'reboot']])
+        self.assertEqual(self.ran('systemctl', 'reboot'), [['systemctl', 'reboot', '--no-wall']])
 
         # It is only for a computer that was started from a copy.
         self.use(Machine())

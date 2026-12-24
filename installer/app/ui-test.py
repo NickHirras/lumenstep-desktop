@@ -28,7 +28,7 @@ class Installer:
             log.write('Sample engine log\nuser password hash [hidden]\n')
         restart = f'{self.state}/restart'
         with open(restart, 'w') as script:
-            script.write(f'#!/bin/sh\ntouch {self.state}/restarted\n')
+            script.write(f'#!/bin/sh\necho "$@" >{self.state}/restarted\n')
         os.chmod(restart, 0o755)
         env = dict(os.environ, LUMEN_INSTALLER_ENGINE=f'{FAKES}/fake-engine',
                    LUMEN_INSTALLER_NETWORK=f'{FAKES}/fake-network', LI_FAKE_STATE=self.state,
@@ -265,6 +265,8 @@ def whole_drive():
     app.key('Return')
     time.sleep(.8)
     assert os.path.exists(f'{app.state}/restarted'), 'Restart Now did not restart'
+    # Quietly: a broadcast would flash on the screen as the desktop closes.
+    assert open(f'{app.state}/restarted').read().split() == ['reboot', '--no-wall']
     app.close()
 
 

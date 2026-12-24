@@ -326,7 +326,7 @@ def console():
         typed('\n  Press Enter to restart. ')
     except EOFError:
         pass
-    run(['systemctl', 'reboot'], check=False)
+    run(['systemctl', 'reboot', '--no-wall'], check=False)
     time.sleep(120)   # The computer goes down under this.
     return 0
 

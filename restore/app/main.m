@@ -566,10 +566,11 @@ static NSString *LRFormat(NSString *key, ...) {
 - (void)restart {
     if (restarting) return;
     [flow setBusy:YES];
-    NSString *stand = LREnvironment("LUMEN_RESTORE_RESTART");
+    // It tells no one else: a broadcast would show as plain text on the screen
+    // for a moment as the desktop closes. A test's stand-in gets the same words.
     restarting = [NSTask new];
-    [restarting setLaunchPath:stand ?: @"/usr/bin/systemctl"];
-    [restarting setArguments:stand ? [NSArray array] : [NSArray arrayWithObject:@"reboot"]];
+    [restarting setLaunchPath:LREnvironment("LUMEN_RESTORE_RESTART") ?: @"/usr/bin/systemctl"];
+    [restarting setArguments:[NSArray arrayWithObjects:@"reboot", @"--no-wall", nil]];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(restartEnded:)
         name:NSTaskDidTerminateNotification object:restarting];
     @try {
