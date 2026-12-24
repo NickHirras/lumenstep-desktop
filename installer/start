@@ -6,6 +6,8 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
+# How the app opens again after it has updated itself: this script, as it is then.
+export LUMEN_INSTALLER_START="$script_dir/${0##*/}"
 
 theme="${LUMEN_INSTALLER_THEME:-}"
 if [[ -z "$theme" ]]; then

@@ -197,7 +197,9 @@ class Machine:
             "-smbios", "type=11,value=" + credential("systemd.unit-dropin.multi-user.target", AGENT_WANTS),
             # A system started from a saved copy shows only the restore screen.
             "-smbios", "type=11,value=" + credential("systemd.unit-dropin.lumenstep-restore.target", AGENT_WANTS),
-            "-qmp", f"unix:{control},server=on,wait=off",
+            # By its short name, from inside the directory: a socket's path
+            # holds 107 bytes, and a worktree's can be longer than that.
+            "-qmp", "unix:control,server=on,wait=off",
             "-serial", "file:" + os.path.join(self.work, "serial.log"),
         ]
         if self.iso:
@@ -218,7 +220,7 @@ class Machine:
             command += ["-nic", f"user,model=virtio-net-pci,restrict={restrict}"]
         log = open(os.path.join(self.work, "qemu.log"), "w")
         self.process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
-                                        start_new_session=True)
+                                        start_new_session=True, cwd=self.work)
         with open(os.path.join(self.work, "pid"), "w") as file:
             file.write(str(self.process.pid))
         deadline = time.monotonic() + 20
@@ -232,7 +234,11 @@ class Machine:
         """Take control of the machine, also one started by an earlier command."""
         self.channel = socket.socket(socket.AF_UNIX)
         try:
-            self.channel.connect(os.path.join(self.work, "control"))
+            folder = os.open(self.work, os.O_PATH)
+            try:
+                self.channel.connect(f"/proc/self/fd/{folder}/control")
+            finally:
+                os.close(folder)
         except OSError as error:
             raise Failure(f"no machine is running in {self.work}") from error
         self.reader = self.channel.makefile("r")

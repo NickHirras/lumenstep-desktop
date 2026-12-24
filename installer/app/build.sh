@@ -28,6 +28,7 @@ libs="$(gnustep-config --gui-libs) -lm"
 gcc $flags -o "$app/LumenInstaller" \
     installer/app/main.m \
     installer/app/LIModel.m \
+    installer/app/LIUpdate.m \
     $libs
 
 rm -f "$app/LumenInstaller.d"

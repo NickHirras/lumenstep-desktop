@@ -43,7 +43,12 @@ finish() {
     local description=$1 deps dep section=x11 recommends
     shift
     deps=$(relations login/dependencies)
-    for dep in "$@"; do deps="${deps:+$deps, }lumenstep-$dep (= $version)"; done
+    # A LumenStep package is named alone and needed at this version. Any other
+    # relation is given in full.
+    for dep in "$@"; do
+        if [[ $dep != *' '* ]]; then dep="lumenstep-$dep (= $version)"; fi
+        deps="${deps:+$deps, }$dep"
+    done
     if [[ $name = desktop || $name = developer ]]; then section=metapackages; fi
     recommends=$(relations login/recommends)
     cat >"$dest/DEBIAN/control" <<CONTROL
@@ -344,9 +349,10 @@ install -m755 restore/{postinst,prerm,postrm} "$dest/DEBIAN/"
 finish 'Saved copies of LumenStep and the way back to one' runtime compositor
 
 if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
-    # Live session and installer, built for the ISO alone (iso/build). Present
-    # on the USB drive only: the installer removes this package from the system
-    # it installs, and the archive never carries it.
+    # Live session and installer, for the USB drive only: the installer removes
+    # this package from the system it installs. The archive carries it so that
+    # an installer on a USB drive can replace itself with a newer one
+    # (installer/app/update). No other package depends on it.
     engine=build/installer-engine
     if [[ $native_arch != amd64 || ! -f $engine/modules/partition/libcalamares_viewmodule_lumenpilot.so ]]; then
         echo "The installer needs its engine in $engine (amd64 only). Run ./lumen iso." >&2
@@ -363,7 +369,8 @@ if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     mkdir -p "$root/opt"
     cp -r /opt/LumenInstaller.app "$root/opt/"
     install -Dm755 installer/start "$root/work/installer/start"
-    install -m755 installer/app/network installer/engine/engine installer/engine/finish "$root/installer/"
+    install -m755 installer/app/network installer/app/update installer/engine/engine installer/engine/finish \
+        "$root/installer/"
     # The engine: Debian's Calamares, run out of sight with this configuration
     # and one module of ours that answers for the pages nobody sees.
     cp -r installer/engine/calamares "$root/installer/"
@@ -372,7 +379,13 @@ if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
         "$root/installer/modules/partition/libcalamares_viewmodule_lumenpilot.so"
     install -m644 "$engine/modules/partition/module.desc" "$root/installer/modules/partition/"
     install -m644 "$engine/calamares-version" "$root/installer/"
-    finish 'LumenStep live session and installer' session greeter
+    # An update replaces this package alone, on a USB drive made from an
+    # earlier release. So it needs the desktop of installer/base or later, not
+    # this version's, and exactly the Calamares its module was built against.
+    # APT then offers it only where it fits.
+    base=$(cat installer/base)
+    finish 'LumenStep live session and installer, for the LumenStep USB drive only' \
+        "lumenstep-session (>= $base)" "lumenstep-greeter (>= $base)" "calamares (= $(cat "$engine/calamares-version"))"
 fi
 
 begin desktop all

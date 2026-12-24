@@ -145,6 +145,8 @@ Use a setup flow when someone who may never have seen LumenStep has to answer a 
 
 **When it isn't safe, stop.** Explain why in one plain sentence, give one next step and stop. Never guess, and never offer a workaround the flow cannot verify. Every stopped or failed page offers **Save Details…** with a log that carries no password, and a way to check again once the cause is fixed. When only one answer was unsafe and the target can still be used another way, the page also leads back to that question.
 
+**A newer version of the flow is one optional page.** A flow that can replace itself with a newer one offers that once, on a page of its own, before anything has been typed: what is newer in one sentence, how long it takes, the update as the primary action and **Not Now** beside it. The page exists only when there is something to offer. Looking for it starts early, never holds a page for more than a few seconds and never shows an error: offline, slow or failed all mean carrying on as before. While the update runs, the actions stay in place and stop responding. The flow then opens again at the same step with the answers so far. If the update leaves the flow unusable, that is a stop page.
+
 | Input | Result |
 | --- | --- |
 | Return | The primary action. On a consequence or commit page, the way back. A focused button answers for itself |
@@ -160,7 +162,7 @@ While a short check runs, actions stay in place and stop responding. They never 
 
 Use LumenKit's [setup flow](../../kit/README.md#build-a-setup-flow) for native implementations. The values are the `setup…` and `optionRow…` [tokens](tokens.json).
 
-**Acceptance.** In Install LumenStep with a sample drive list, complete the flow with the keyboard alone. Go back from the confirmation, change the drive and return: every earlier answer is kept and the confirmation names the new drive. Press Return and Escape on the confirmation: neither starts the install. Repeat at 360 × 640, in dark appearance and with reduced motion: nothing truncates, the symbol and actions stay in place and no page animates under reduced motion. Offer no usable drive, then a failing backend: each stops with a reason, a next step and Save Details…, and the saved file contains no password.
+**Acceptance.** In Install LumenStep with a sample drive list, complete the flow with the keyboard alone. Go back from the confirmation, change the drive and return: every earlier answer is kept and the confirmation names the new drive. Press Return and Escape on the confirmation: neither starts the install. Repeat at 360 × 640, in dark appearance and with reduced motion: nothing truncates, the symbol and actions stay in place and no page animates under reduced motion. Offer no usable drive, then a failing backend: each stops with a reason, a next step and Save Details…, and the saved file contains no password. With a newer installer on offer, choose **Not Now**, then start again and press Return: the first carries on and is not asked again, the second opens the flow again on the next page with the keyboard that was chosen. With no network, an archive that never answers and an update that fails, no page is added and no answer is lost.
 
 **Rejected** — A single long form shows every question at once and makes the destructive step look like one more field. A wizard that writes as it goes cannot be abandoned safely.
 

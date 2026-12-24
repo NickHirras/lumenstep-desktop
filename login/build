@@ -16,8 +16,10 @@ fi
 if [[ -n ${LUMEN_LOCAL_SUFFIX:-} ]]; then
     opts+=(-e LUMEN_LOCAL_SUFFIX)
 fi
-# The live session and installer are packaged for the ISO alone (iso/build
-# asks for them). Their engine is built against the ISO's Debian snapshot.
+# The live session and installer are packaged when asked for: by iso/build for
+# the ISO, and by the release build so the archive carries the installer for
+# USB drives to update to. Their engine is built against the ISO's Debian
+# snapshot. amd64 only.
 if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     bash installer/build-engine
     opts+=(-e LUMEN_INSTALLER)

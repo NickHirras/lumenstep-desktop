@@ -1,0 +1,318 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A newer installer for the installer app, answered as JSON lines.
+
+  update check   Does LumenStep's archive hold a newer installer than this one?
+                 Runs as the live account and changes nothing.
+  update apply   Install it, as root. The request arrives on stdin as JSON and
+                 names the version that was offered.
+
+Only one package is ever touched: lumenstep-installer. The rest of the system
+running from the USB drive stays as it is, and so does the system the
+installer copies to a drive. A newer installer that needs anything else
+changed, added or removed is not offered.
+
+APT does the fetching and the checking, with a source and settings written
+here: one HTTPS address, taken from the archive source the USB drive carries,
+and one key, the archive key the USB drive carries. An index that key did not
+sign, or a package that differs from the signed index, is refused by APT
+before anything is unpacked.
+
+Nothing here reads or changes a drive, and nothing here may hold up an
+installation: the check gives up after a few seconds, and every failure is a
+report the app answers by carrying on with the installer it is.
+
+A failed update says what it knows about the installer: "intact" when the
+one that was there is still whole, and "unknown" when that cannot be shown.
+"""
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+PACKAGE = 'lumenstep-installer'
+SOURCE = '/etc/apt/sources.list.d/lumenstep.sources'
+KEYRING = '/usr/share/keyrings/lumenstep-archive.gpg'
+CMDLINE = '/proc/cmdline'
+STATE = '/run/lumenstep-installer'
+CHECK_SECONDS = 5
+DOWNLOAD_SECONDS = 90
+BUSY_SECONDS = 10
+TOOLS = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'DEBIAN_FRONTEND': 'noninteractive'}
+VERSION = re.compile(r'[0-9][A-Za-z0-9.+~:-]*')
+WORD = re.compile(r'[A-Za-z0-9][A-Za-z0-9.+_/-]*')
+ADDRESS = re.compile(r'https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?')
+
+
+class Refused(Exception):
+    """Why there is no update, as a code for the report."""
+
+
+def say(**report):
+    try:
+        sys.stdout.write(json.dumps(report) + '\n')
+        sys.stdout.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+
+
+def source():
+    """The archive this USB drive follows, as the one stanza APT is given.
+
+    Only the address and the suite are taken from the source on the USB
+    drive. The key is always the archive key, and the address is always HTTPS,
+    whatever that file says."""
+    fields = {}
+    try:
+        with open(SOURCE) as file:
+            for line in file:
+                if not line.strip():
+                    if fields:
+                        break
+                    continue
+                if line[0] in ' \t#' or ':' not in line:
+                    continue
+                name, value = line.split(':', 1)
+                fields[name.strip().lower()] = value.split()
+    except OSError:
+        raise Refused('no-source')
+    addresses, suites = fields.get('uris', []), fields.get('suites', [])
+    parts = fields.get('components', [])
+    if 'deb' not in fields.get('types', []) or len(addresses) != 1 or len(suites) != 1:
+        raise Refused('no-source')
+    if not ADDRESS.fullmatch(addresses[0]):
+        raise Refused('not-https')
+    if not all(WORD.fullmatch(word) or word == './' for word in suites + parts):
+        raise Refused('no-source')
+    if not os.path.isfile(KEYRING):
+        raise Refused('no-key')
+    stanza = ['Types: deb', f'URIs: {addresses[0]}', f'Suites: {suites[0]}']
+    if parts:
+        stanza.append('Components: ' + ' '.join(parts))
+    return '\n'.join([*stanza, f'Signed-By: {KEYRING}', ''])
+
+
+class Archive:
+    """APT, looking at LumenStep's archive alone, with lists of its own."""
+
+    def __init__(self, home):
+        self.home = home
+        os.makedirs(f'{home}/lists', exist_ok=True)
+        os.makedirs(f'{home}/cache', exist_ok=True)
+        with open(f'{home}/lumenstep.sources', 'w') as file:
+            file.write(source())
+        settings = {
+            'Dir::Etc::sourcelist': f'{home}/lumenstep.sources',
+            'Dir::Etc::sourceparts': '/dev/null',
+            # Nothing but the archive key vouches for anything here.
+            'Dir::Etc::trusted': '/dev/null',
+            'Dir::Etc::trustedparts': '/dev/null',
+            'Dir::Etc::preferences': '/dev/null',
+            'Dir::Etc::preferencesparts': '/dev/null',
+            'Dir::State::lists': f'{home}/lists',
+            'Dir::Cache': f'{home}/cache',
+            'Acquire::AllowInsecureRepositories': 'false',
+            'Acquire::AllowWeakRepositories': 'false',
+            'Acquire::AllowDowngradeToInsecureRepositories': 'false',
+            'APT::Get::AllowUnauthenticated': 'false',
+            'Acquire::https::Verify-Peer': 'true',
+            'Acquire::https::Verify-Host': 'true',
+            'Acquire::http::AllowRedirect': 'false',
+            # The address in the source is the one asked. Looking up another
+            # host to ask instead costs a wait the check cannot afford.
+            'Acquire::EnableSrvRecords': 'false',
+            'Acquire::Retries': '0',
+            'Acquire::http::Timeout': str(CHECK_SECONDS),
+            'Acquire::https::Timeout': str(CHECK_SECONDS),
+            'Acquire::Languages': 'none',
+            'APT::Update::Error-Mode': 'any',
+            'APT::Install-Recommends': 'false',
+            'APT::Install-Suggests': 'false',
+            'APT::Get::List-Cleanup': 'false',
+            'Dpkg::Use-Pty': 'false',
+        }
+        self.options = [part for name, value in settings.items() for part in ('-o', f'{name}={value}')]
+
+    def run(self, *arguments, seconds=None):
+        """None when APT could not be run to the end in time."""
+        try:
+            # A session of its own, so giving up takes APT's fetchers with it.
+            apt = subprocess.Popen(['apt-get', *self.options, *arguments], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
+                                   cwd='/', env=TOOLS, start_new_session=True)
+        except OSError:
+            return None
+        try:
+            output = apt.communicate(timeout=seconds)[0]
+        except BaseException as problem:
+            # Out of time, or told to stop: nothing is left running behind.
+            try:
+                os.killpg(apt.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            apt.communicate()
+            if isinstance(problem, subprocess.TimeoutExpired):
+                return None
+            raise
+        return apt.returncode, output
+
+    def refresh(self, seconds):
+        """Fetch the archive's index. APT accepts it only with the archive
+        key's signature."""
+        done = self.run('update', seconds=seconds)
+        if done is None:
+            raise Refused('slow')
+        if done[0]:
+            raise Refused('unsigned' if re.search(r'NO_PUBKEY|not signed|BADSIG|EXPKEYSIG|Missing key|'
+                                                  r'OpenPGP signature verification failed', done[1])
+                          else 'unreachable')
+
+    def newer(self, installed, seconds=60):
+        """The newer installer's version, when installing it changes that one
+        package and nothing else. None when the one here is the newest."""
+        plan = self.run('install', '--simulate', '--only-upgrade', '--no-remove', PACKAGE, seconds=seconds)
+        if plan is None or plan[0]:
+            # Its needs cannot be met by what the USB drive holds.
+            raise Refused('unsuitable')
+        steps = [line.split() for line in plan[1].splitlines() if line.startswith(('Inst ', 'Remv '))]
+        if not steps:
+            return None
+        found = re.fullmatch(rf'Inst {re.escape(PACKAGE)} \[([^\]]+)\] \((\S+) .*', ' '.join(steps[0]))
+        if len(steps) != 1 or not found or found.group(1) != installed or not VERSION.fullmatch(found.group(2)):
+            raise Refused('unsuitable')
+        return found.group(2)
+
+
+def installed():
+    """(version, whole): the installer here, and whether it is fully in place."""
+    try:
+        found = subprocess.run(['dpkg-query', '-W', '-f', '${Version}\t${db:Status-Abbrev}', PACKAGE],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                               cwd='/', env=TOOLS)
+    except (OSError, subprocess.TimeoutExpired):
+        return '', False
+    version, _, status = found.stdout.partition('\t')
+    return version, found.returncode == 0 and status.strip() == 'ii'
+
+
+def live():
+    try:
+        with open(CMDLINE) as file:
+            return 'boot=live' in file.read().split()
+    except OSError:
+        return False
+
+
+def check():
+    # The app stops listening when it has waited long enough.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    home = tempfile.mkdtemp(prefix='lumenstep-update-')
+    try:
+        version, whole = installed()
+        if not whole:
+            raise Refused('not-installed')
+        archive = Archive(home)
+        archive.refresh(CHECK_SECONDS)
+        newer = archive.newer(version, CHECK_SECONDS)
+    except Refused as why:
+        say(event='failed', code=str(why))
+        return 1
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    if newer:
+        say(event='available', version=newer, installed=version)
+    else:
+        say(event='current', installed=version)
+    return 0
+
+
+def only_one():
+    """Never while the engine looks at a drive or writes to one: the lock is
+    the engine's own."""
+    os.makedirs(STATE, mode=0o755, exist_ok=True)
+    lock = os.open(STATE + '/lock', os.O_WRONLY | os.O_CREAT, 0o600)
+    deadline = time.monotonic() + BUSY_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError:
+            if time.monotonic() > deadline:
+                raise Refused('busy')
+            time.sleep(0.2)
+
+
+def apply():
+    before, whole = installed()
+
+    def failed(code):
+        now, still = installed()
+        say(event='failed', code=code, installer='intact' if whole and still and now == before else 'unknown')
+        return 1
+
+    home = STATE + '/update'
+    try:
+        if os.geteuid() != 0:
+            raise Refused('not-root')
+        # An installed system gets its updates the usual way, all together.
+        if not live():
+            raise Refused('not-live')
+        if not whole:
+            raise Refused('not-installed')
+        try:
+            wanted = json.load(sys.stdin)['version']
+            if not isinstance(wanted, str) or not VERSION.fullmatch(wanted):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise Refused('bad-request')
+        # APT fetches as an account of its own with no other rights, which
+        # must be able to reach the folder it fetches into.
+        os.umask(0o022)
+        only_one()
+        shutil.rmtree(home, ignore_errors=True)
+        archive = Archive(home)
+        archive.refresh(DOWNLOAD_SECONDS)
+        # The person agreed to one version. Anything else is asked about afresh.
+        if archive.newer(before) != wanted:
+            raise Refused('changed')
+        say(event='progress', stage='download')
+        chosen = ('install', '--yes', '--only-upgrade', '--no-remove', f'{PACKAGE}={wanted}')
+        fetched = archive.run(*chosen, '--download-only', seconds=DOWNLOAD_SECONDS)
+        if fetched is None:
+            raise Refused('slow')
+        if fetched[0]:
+            raise Refused('download')
+    except Refused as why:
+        return failed(str(why))
+
+    # From here the package is being replaced. Losing the app or its session
+    # must not stop that half way.
+    for sign in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sign, signal.SIG_IGN)
+    say(event='progress', stage='install')
+    done = archive.run(*chosen, '--no-download')
+    now, still = installed()
+    with open(STATE + '/update.log', 'w') as log:
+        log.write((fetched[1] + (done[1] if done else '')))
+    shutil.rmtree(home, ignore_errors=True)
+    if done is None or done[0] or not still or now != wanted:
+        return failed('install')
+    say(event='updated', version=now, installed=before)
+    return 0
+
+
+def main(arguments):
+    actions = dict(check=check, apply=apply)
+    if len(arguments) != 1 or arguments[0] not in actions:
+        sys.exit('usage: update check|apply')
+    sys.exit(actions[arguments[0]]())
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

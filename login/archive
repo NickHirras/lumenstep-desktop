@@ -16,9 +16,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 gpg --batch --export-options export-minimal --export "$key" >"$work/lumenstep-archive.gpg"
 mkdir -p "$work/repo" "$out"
+# lumenstep-installer is among them when the build made one. A USB drive
+# looks here for a newer installer than its own (installer/app/update).
 cp "$packages"/lumenstep-*_"$version"_*.deb "$work/repo/"
-# The live session and installer exist on the ISO only.
-rm -f "$work/repo"/lumenstep-installer_*.deb
 bash login/archive-package "$work/lumenstep-archive.gpg" "$uri" "$work/repo"
 cd "$work/repo"
 # Keep every architecture. The default retains one entry per package name.

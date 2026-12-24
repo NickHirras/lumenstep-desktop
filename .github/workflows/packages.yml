@@ -134,7 +134,14 @@ jobs:
             fi
           fi
       - run: ./lumen test
+      # amd64 also builds lumenstep-installer. The archive carries it so the
+      # installer on a USB drive can update itself (docs/installer.md).
       - run: ./lumen packages
+        env:
+          LUMEN_INSTALLER: ${{ matrix.arch == 'amd64' && '1' || '' }}
+      - name: Check the installer's decisions and its update helper
+        if: matrix.arch == 'amd64'
+        run: bash installer/app/unit-test
       - name: Check installed Lumen console and upgrade from Debian packages
         run: |
           bash desktop/console-release-check build/packages/lumenstep-shell_*.deb

@@ -45,6 +45,10 @@ Follow **Install local builds on Debian** in the extracted README.md. Install vi
 
 The [workflow](../.github/workflows/packages.yml) builds the Debian 13 packages for main, pull requests to main and manual runs. amd64 and arm64 build and run the same checks in parallel on native runners, so a release waits only for the slower one. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
 
+The amd64 build also makes `lumenstep-installer`, the live session and installer of the USB drive, and the release's archive carries it: an installer on a USB drive looks there for a newer one and offers to [update itself](installer.md#updating-the-installer). `.github/check-bundles` and `login/sign-release` both stop a release whose amd64 bundle lacks it. It is the one package arm64 does not have. Like every package it is only seen as newer under a new version, so a fix to the installer reaches USB drives with the release that follows it.
+
+A released installer has to work on USB drives made from earlier releases, back to the version in `installer/base`. Before tagging, with an ISO of that earlier release in `build/iso/` and this release's packages in `build/packages` (`LUMEN_INSTALLER=1 ./lumen packages`), run `./lumen iso-test update`: it updates the older USB drive to the new installer from an archive made for the test and installs with it. If the new installer needs something the older live system lacks, set `installer/base` to this release's version in a reviewed commit instead. Older USB drives are then not offered it.
+
 Only the release maintainer should run these commands, from a clean checkout of the approved main commit with origin pointing to GitHub.
 
 ```bash

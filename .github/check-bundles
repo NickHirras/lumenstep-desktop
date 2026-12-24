@@ -13,3 +13,10 @@ name=lumenstep-trixie-$version-$arch
 grep -qF "  $name.tar.gz" SHA256SUMS
 tar xzf "$name.tar.gz" -C "$stage"
 (cd "$stage/$name" && sha256sum --quiet -c SHA256SUMS && test -f lumenstep-accounts_*_"$arch".deb)
+# The installer for the USB drive is published from the amd64 bundle and built
+# nowhere else.
+if [[ $arch == amd64 ]]; then
+    test -f "$stage/$name/lumenstep-installer_${version}_amd64.deb"
+else
+    ! ls "$stage/$name"/lumenstep-installer_* >/dev/null 2>&1
+fi

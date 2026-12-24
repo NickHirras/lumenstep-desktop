@@ -1,0 +1,67 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for the installer's update helper in app tests. It fetches and
+installs nothing.
+
+$LI_FAKE_STATE/update holds what the archive has and how an update ends:
+
+    none      the installer here is the newest (the default)
+    newer     a newer one, and updating works
+    silent    the archive never answers
+    fails     a newer one, and updating fails with the old installer intact
+    broken    a newer one, and updating fails with nothing known about the installer
+
+Every check is counted in $LI_FAKE_STATE/update-checks, and the request for an
+update is kept in update.json. update-pace is the seconds each step takes.
+"""
+import json
+import os
+import sys
+import time
+
+STATE = os.environ['LI_FAKE_STATE']
+VERSION = '0.12.0-1'
+
+
+def setting(name, default):
+    try:
+        with open(f'{STATE}/{name}') as file:
+            return file.read().strip() or default
+    except OSError:
+        return default
+
+
+def say(**report):
+    print(json.dumps(report), flush=True)
+
+
+action = sys.argv[1]
+state = setting('update', 'none')
+pace = float(setting('update-pace', '0.6'))
+if action == 'check':
+    with open(f'{STATE}/update-checks', 'a') as file:
+        file.write('check\n')
+    if state == 'silent':
+        time.sleep(60)
+    time.sleep(float(setting('update-delay', '0.2')))
+    if state == 'none':
+        say(event='current', installed='0.11.0-1')
+    else:
+        say(event='available', version=VERSION, installed='0.11.0-1')
+elif action == 'apply':
+    request = json.load(sys.stdin)
+    with open(f'{STATE}/update.json', 'w') as file:
+        json.dump(request, file)
+    say(event='progress', stage='download')
+    time.sleep(pace)
+    if state == 'fails':
+        say(event='failed', code='download', installer='intact')
+        sys.exit(1)
+    say(event='progress', stage='install')
+    time.sleep(pace)
+    if state == 'broken':
+        say(event='failed', code='install', installer='unknown')
+        sys.exit(1)
+    say(event='updated', version=request['version'], installed='0.11.0-1')
+else:
+    sys.exit('usage: fake-update check|apply')

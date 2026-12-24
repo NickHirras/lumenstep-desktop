@@ -32,6 +32,7 @@ class Installer:
         os.chmod(restart, 0o755)
         env = dict(os.environ, LUMEN_INSTALLER_ENGINE=f'{FAKES}/fake-engine',
                    LUMEN_INSTALLER_NETWORK=f'{FAKES}/fake-network', LI_FAKE_STATE=self.state,
+                   LUMEN_INSTALLER_UPDATE=f'{FAKES}/fake-update',
                    LUMEN_INSTALLER_RESTART=restart, LUMEN_INSTALLER_DETAILS=f'{self.state}/details.log',
                    LUMEN_INSTALLER_SAVE_TO=self.saved)
         try:
@@ -42,10 +43,25 @@ class Installer:
         self.process = subprocess.Popen(
             [f'{app}/LumenInstaller', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES',
              '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle'], env=env, stderr=self.log, stdout=self.log)
-        self.window = self.xdo('search', '--sync', '--onlyvisible', '--name', '^Install LumenStep$').split()[0]
-        self.xdo('windowmove', self.window, '40', '40', 'windowsize', self.window, str(size[0]), str(size[1]))
-        self.xdo('windowfocus', self.window, 'sleep', '.5')
+        self.size = size
+        self.find_window()
         self.wait('welcome')
+
+    def find_window(self, seconds=15):
+        """The app's window: its first, or the one it opens after an update,
+        which may carry the number the first one had."""
+        end = time.time() + seconds
+        while True:
+            found = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^Install LumenStep$'],
+                                   capture_output=True, text=True).stdout.split()
+            if found:
+                break
+            if time.time() > end or self.process.poll() is not None:
+                raise AssertionError('The app has no window:\n' + open(self.log.name).read())
+            time.sleep(.1)
+        self.window = found[0]
+        self.xdo('windowmove', self.window, '40', '40', 'windowsize', self.window, str(self.size[0]), str(self.size[1]))
+        self.xdo('windowfocus', self.window, 'sleep', '.5')
 
     def set(self, **settings):
         for name, value in settings.items():
@@ -114,6 +130,14 @@ class Installer:
     def request(self):
         with open(f'{self.state}/request.json') as file:
             return json.load(file)
+
+    def checks(self):
+        """How often the archive was asked for a newer installer."""
+        try:
+            with open(f'{self.state}/update-checks') as file:
+                return len(file.readlines())
+        except OSError:
+            return 0
 
     def close(self, expect_exit=True):
         if self.process.poll() is None:
@@ -684,9 +708,211 @@ def language():
     app.close()
 
 
+def update():
+    """A newer installer: offered once online, declined, installed, and every way it can fail."""
+    appearance('light')
+    # Offline, the archive is never asked and no page is added.
+    app = Installer()
+    app.go('keyboard')
+    app.go('internet.none')
+    app.go('name')
+    assert app.checks() == 0, 'The archive was asked without a connection'
+    app.close()
+
+    # Online with nothing newer: asked once, and the flow is as it always was.
+    app = Installer(network='online')
+    app.go('keyboard')
+    app.go('name')
+    assert app.checks() == 1, app.checks()
+    app.close()
+
+    # A newer installer is offered before the name. Not Now carries on, and
+    # the offer does not come back.
+    app = Installer(network='online', update='newer')
+    app.go('keyboard')
+    app.go('update')
+    app.shot('160-update')
+    app.key('shift+Tab')
+    app.shot('161-update-not-now-focused')
+    app.go('name', 'space')
+    assert not os.path.exists(f'{app.state}/update.json'), 'Not Now updated the installer'
+    app.go('keyboard', 'Escape')
+    app.go('name')
+    assert app.checks() == 1, app.checks()
+    app.close()
+
+    # Back from the offer returns to the keyboard, and the offer is still there.
+    app = Installer(network='online', update='newer')
+    app.go('keyboard')
+    app.go('update')
+    app.go('keyboard', 'Escape')
+    app.go('update')
+    app.close()
+
+    # Update Installer is the default. The app closes and opens again where it
+    # was, with the keyboard that was chosen, and asks nothing twice.
+    app = Installer(network='online', update='newer', update_pace=1.6, probe_delay=2.5)
+    app.go('checking')
+    app.wait('keyboard', 12)
+    app.type('germ')
+    app.key('Return')
+    app.go('update')
+    pid = app.process.pid
+    app.key('Return', pause=.5)
+    app.shot('162-update-getting', settle=.3)
+    assert app.page() == 'update'
+    # Nothing answers while it works: not the keyboard, not closing the window.
+    app.key('Escape', 'Return', 'ctrl+w')
+    time.sleep(1.4)
+    assert app.page() == 'update' and app.process.poll() is None, 'The update was interrupted'
+    app.shot('163-update-working', settle=0)
+    app.wait('checking', 15, settle=0)
+    app.find_window()
+    app.shot('164-update-reopened', settle=.2)
+    app.wait('name', 15)
+    app.shot('165-update-name')
+    assert app.process.pid == pid and app.process.poll() is None
+    assert json.load(open(f'{app.state}/update.json')) == {'version': '0.12.0-1'}
+    # The reopened app is the one that was just installed. It does not ask the archive again.
+    assert app.checks() == 1, f'The archive was asked {app.checks()} times'
+    app.type('Maya Lin')
+    app.go('password')
+    app.type(PASSWORD)
+    app.key('Tab')
+    app.type(PASSWORD)
+    app.go('place')
+    app.type('chic')
+    app.key('Return')
+    app.go('drive')
+    app.replace()
+    app.reach_erase()
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    assert app.request()['keyboard'] == {'layout': 'de', 'variant': ''}, app.request()['keyboard']
+    assert app.request()['user']['name'] == 'Maya Lin'
+    app.close()
+    # Going back shows the keyboard that was chosen before the update.
+    app = Installer(network='online', update='newer', update_pace=.2)
+    app.go('keyboard')
+    app.type('germ')
+    app.key('Return')
+    app.go('update')
+    app.key('Return')
+    app.wait('checking', 15, settle=0)
+    app.find_window()
+    app.wait('name', 15)
+    app.go('keyboard', 'Escape')
+    app.shot('166-update-keyboard-kept')
+    app.close()
+
+    # Joining Wi-Fi is when the computer goes online, so the offer follows it.
+    app = Installer(network='wifi', update='newer')
+    app.go('keyboard')
+    app.go('internet')
+    time.sleep(1.2)
+    app.key('Down')
+    app.go('internet.password')
+    app.type('correct horse')
+    app.go('update')
+    assert app.checks() == 1, app.checks()
+    app.close()
+
+    # An archive that never answers holds the flow for a few seconds at most.
+    app = Installer(network='online', update='silent')
+    started = time.time()
+    app.go('keyboard')
+    app.key('Return')
+    app.wait('name', 12, settle=0)
+    waited = time.time() - started
+    assert waited < 9, f'A silent archive held the flow for {waited:.1f} seconds'
+    app.close()
+    # Someone who reads the welcome for a while does not wait at all.
+    app = Installer(network='online', update='silent')
+    time.sleep(6.5)
+    app.go('keyboard')
+    started = time.time()
+    app.key('Return')
+    app.wait('name', 5, settle=0)
+    assert time.time() - started < 1.5, 'The flow waited for an answer it had given up on'
+    app.close()
+
+    # An update that fails with the old installer intact carries on with it.
+    app = Installer(network='online', update='fails', update_pace=.3)
+    app.go('keyboard')
+    app.go('update')
+    app.go('name')
+    app.go('keyboard', 'Escape')
+    app.go('name')
+    app.close()
+
+    # One that leaves the installer in doubt stops, and says what to do.
+    app = Installer(network='online', update='broken', update_pace=.3)
+    app.go('keyboard')
+    app.go('update')
+    app.go('stop.update')
+    app.shot('167-stop-update')
+    app.key('shift+Tab', 'space')
+    time.sleep(.6)
+    details = open(app.saved).read()
+    assert '"installer":"unknown"' in details.replace(' ', ''), details
+    app.close()
+
+    appearance('dark')
+    app = Installer(network='online', update='newer', update_pace=2)
+    app.go('keyboard')
+    app.go('update')
+    app.shot('170-dark-update')
+    app.key('Return', pause=.6)
+    app.shot('171-dark-update-getting', settle=.2)
+    app.wait('checking', 15, settle=0)
+    app.find_window()
+    app.wait('name', 15)
+    app.close()
+    app = Installer(network='online', update='broken', update_pace=.2)
+    app.go('keyboard')
+    app.go('update')
+    app.go('stop.update')
+    app.shot('172-dark-stop-update')
+    app.close()
+
+    appearance('light')
+    app = Installer(size=(360, 640), network='online', update='newer', update_pace=2, probe_delay=2.5)
+    app.go('checking')
+    app.wait('keyboard', 12)
+    app.go('update')
+    app.shot('180-compact-update')
+    app.key('Return', pause=.6)
+    app.shot('181-compact-update-getting', settle=.2)
+    app.wait('checking', 15, settle=0)
+    app.find_window()
+    app.shot('182-compact-update-reopened', settle=.2)
+    app.wait('name', 15)
+    app.close()
+    app = Installer(size=(360, 640), network='online', update='broken', update_pace=.2)
+    app.go('keyboard')
+    app.go('update')
+    app.go('stop.update')
+    app.shot('183-compact-stop-update')
+    app.close()
+
+    os.environ['LUMEN_REDUCED_MOTION'] = '1'
+    app = Installer(network='online', update='newer', update_pace=2)
+    app.go('keyboard')
+    app.key('Return')
+    app.wait('update', settle=0)
+    app.shot('190-reduced-update', settle=0)
+    app.key('Return', pause=.8)
+    app.shot('191-reduced-update-getting', settle=0)
+    app.wait('checking', 15, settle=0)
+    app.find_window()
+    app.wait('name', 15)
+    app.close()
+    del os.environ['LUMEN_REDUCED_MOTION']
+
+
 def main():
     scenarios = dict(whole_drive=whole_drive, wifi=wifi, stops=stops, variants=variants, beside=beside,
-                     language=language)
+                     language=language, update=update)
     for name, scenario in scenarios.items():
         if ONLY and name not in ONLY:
             continue

@@ -16,7 +16,9 @@
 #import "../../kit/LumenHelper.inc"
 #import "../../kit/LumenMenu.h"
 #import "LIModel.h"
+#import "LIUpdate.h"
 #import "LIViews.inc"
+#import "LIUpdater.inc"
 
 // The pages people move through in order. Others branch off these.
 static NSString *const LIWelcome = @"welcome", *const LILanguage = @"language", *const LIKeyboard = @"keyboard",
@@ -99,7 +101,8 @@ static BOOL LIClaimInstance(void) {
     return NO;
 }
 
-@interface LIController : NSObject <LMSetupFlowDelegate, LMHelperDelegate, LMFormDelegate, RunLoopEvents> {
+@interface LIController : NSObject <LMSetupFlowDelegate, LMHelperDelegate, LMFormDelegate, RunLoopEvents,
+                                    LIUpdaterOwner> {
     GSTheme *theme;
     LMUtilityWindow *window;
     LMSetupFlow *flow;
@@ -138,6 +141,11 @@ static BOOL LIClaimInstance(void) {
     NSButton *changeLogin;
     NSTask *restarting;
     BOOL placeChosen;
+
+    // A newer installer: see LIUpdater.inc.
+    LIUpdater *updater;
+    BOOL awaitingUpdate;   // The flow is held for the check's answer.
+    BOOL justUpdated;      // This app reopened after an update.
 }
 - (void)show:(NSString *)identifier forward:(BOOL)forward;
 - (void)showWindow:(id)sender;
@@ -154,6 +162,9 @@ static BOOL LIClaimInstance(void) {
 - (void)install;
 - (void)restart;
 - (void)restartWith:(NSArray *)command;
+- (void)resumeWith:(NSDictionary *)kept;
+- (NSString *)stepFrom:(NSString *)step by:(NSInteger)direction;
+- (void)pastInternet;
 @end
 
 @implementation LIController
@@ -192,6 +203,11 @@ static BOOL LIClaimInstance(void) {
     layout = [[layout componentsSeparatedByString:@","] objectAtIndex:0];
     variant = [[(variant ?: @"") componentsSeparatedByString:@","] objectAtIndex:0];
     answers->keyboard = [([variant length] ? [NSString stringWithFormat:@"%@:%@", layout, variant] : layout) copy];
+    updater = [[LIUpdater alloc] initWithOwner:self];
+    // After an update the app reopens where it closed, with the answers so far.
+    NSDictionary *kept = LIResumeAnswers(LIEnvironment("LUMEN_INSTALLER_RESUME"));
+    unsetenv("LUMEN_INSTALLER_RESUME");
+    if (kept) [self resumeWith:kept];
 
     // The standard menus are all this app has. It needs none of its own.
     NSMenu *own = LMUtilityMenu(LIText(@"app.name"), @"", YES);
@@ -224,7 +240,8 @@ static BOOL LIClaimInstance(void) {
         [[NSRunLoop mainRunLoop] addEvent:(void *)(intptr_t)LIWakeFD type:ET_RDESC
                                   watcher:self forMode:NSDefaultRunLoopMode];
 
-    [self show:LIWelcome forward:YES];
+    if (justUpdated) afterProbe = [[self stepFrom:LIUpdateStep by:1] copy];
+    [self show:justUpdated ? LIChecking : LIWelcome forward:YES];
     [window makeKeyAndOrderFront:nil];
     // Look at the drives while the welcome page is read. Nothing is changed.
     [self startProbe];
@@ -244,17 +261,18 @@ static BOOL LIClaimInstance(void) {
 
 // Quitting half way through would leave a drive that cannot start.
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)application {
-    if (installing) {
+    if (installing || [updater isUpdating]) {
         [self showWindow:nil];
         return NSTerminateCancel;
     }
+    [updater stop];
     [probeTask abandon:YES];
     [statusTask abandon:YES];
     [scanTask abandon:YES];
     [joinTask abandon:YES];
     return NSTerminateNow;
 }
-- (BOOL)lumenValidateSessionExit { return !installing; }
+- (BOOL)lumenValidateSessionExit { return !installing && ![updater isUpdating]; }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)application { return NO; }
 
 - (void)trace:(NSString *)identifier {
@@ -270,6 +288,7 @@ static BOOL LIClaimInstance(void) {
 - (BOOL)skips:(NSString *)step {
     if ([step isEqual:LILanguage]) return [languages count] < 2;
     if ([step isEqual:LIInternet]) return online;
+    if ([step isEqual:LIUpdateStep]) return ![updater offers];
     // Only a drive that holds another system raises the question of keeping it,
     // and only more than one way to share raises the question of how.
     if ([step isEqual:LIHowStep]) return ![answers->drive->systems count];
@@ -278,7 +297,7 @@ static BOOL LIClaimInstance(void) {
 }
 
 - (NSString *)stepFrom:(NSString *)step by:(NSInteger)direction {
-    NSArray *steps = [NSArray arrayWithObjects:LIWelcome, LILanguage, LIKeyboard, LIInternet, LIName,
+    NSArray *steps = [NSArray arrayWithObjects:LIWelcome, LILanguage, LIKeyboard, LIInternet, LIUpdateStep, LIName,
         LIPassword, LIPlace, LIDriveStep, LIHowStep, LIShareStep, LIConfirmStep, nil];
     NSInteger at = (NSInteger)[steps indexOfObject:step];
     if (at == NSNotFound) return LIWelcome;
@@ -346,7 +365,10 @@ static BOOL LIClaimInstance(void) {
 }
 
 - (LMSetupPage *)checkingPage {
-    LMSetupPage *page = [self page:LIChecking text:LIChecking shape:1 icon:LMIconComputer];
+    // The first page of an app that reopened after an update says so, once.
+    LMSetupPage *page = [self page:LIChecking text:justUpdated ? @"update.done" : LIChecking
+                             shape:1 icon:LMIconComputer];
+    justUpdated = NO;
     LMSetupWaiting *waiting = [[LMSetupWaiting alloc] initWithFrame:NSZeroRect];
     [waiting setReason:LIText(@"checking.working") working:YES];
     page->body = waiting;
@@ -736,6 +758,7 @@ static BOOL LIClaimInstance(void) {
     if ([identifier isEqual:LIInternet]) return [self internetPage];
     if ([identifier isEqual:LIOffline]) return [self offlinePage];
     if ([identifier isEqual:LIWifiPassword]) return [self wifiPasswordPage];
+    if ([identifier isEqual:LIUpdateStep]) return [updater page];
     if ([identifier isEqual:LIName]) return [self namePage];
     if ([identifier isEqual:LIPassword]) return [self passwordPage];
     if ([identifier isEqual:LIPlace]) return [self placePage];
@@ -843,8 +866,18 @@ static BOOL LIClaimInstance(void) {
         BOOL keeping = stop->choosesAgain;
         [self startProbe];
         [self continueTo:keeping ? LIKeeping : answers->password ? LIDriveStep : [self stepFrom:LIWelcome by:1]];
+    } else if ([at isEqual:LIUpdateStep]) {
+        if (leading) { [self backFrom:at]; return; }
+        if (primary) {
+            // Like an installation, an update is not interrupted once it starts.
+            [flow setBusy:YES];
+            [updater start];
+            return;
+        }
+        [updater settle];
+        [self advanceFrom:at];
     } else if ([at isEqual:LIOffline]) {
-        if (primary) [self show:LIName forward:YES];
+        if (primary) [self pastInternet];
         else if (leading) [self backFrom:LIInternet];
         else [self checkStatus:@"retry"];
     } else if ([at isEqual:LIWifiPassword]) {
@@ -857,7 +890,7 @@ static BOOL LIClaimInstance(void) {
         [self checkStatus:@"advance"];
     } else if ([at isEqual:LIInternet]) {
         if (primary) [self connect];
-        else [self show:LIName forward:YES];
+        else [self pastInternet];
     } else if ([at isEqual:LIName]) {
         [nameForm submit:nil];
     } else if ([at isEqual:LIPassword]) {
@@ -969,12 +1002,16 @@ static BOOL LIClaimInstance(void) {
     [statusTask release]; statusTask = nil;
     NSString *purpose = [[statusPurpose retain] autorelease];
     [statusPurpose release]; statusPurpose = nil;
+    // Asked as soon as there is a connection, so the answer is usually there
+    // before anyone reaches the page that needs it.
+    if (online) [updater check];
     if (!purpose) return;
     [flow setBusy:NO];
     if ([purpose isEqual:@"advance"]) {
-        [self advanceFrom:LIKeyboard];
+        if (online) [self pastInternet];
+        else [self advanceFrom:LIKeyboard];
     } else if (online) {
-        [self show:LIName forward:YES];
+        [self pastInternet];
     } else if (wifi) {
         [self show:LIInternet forward:YES];
     } else {
@@ -1037,7 +1074,7 @@ static BOOL LIClaimInstance(void) {
     network = [[found objectForKey:@"ssid"] copy];
     [rejected release]; rejected = nil;
     NSString *mode = [found objectForKey:@"mode"];
-    if ([mode isEqual:@"connected"]) { online = YES; [self show:LIName forward:YES]; }
+    if ([mode isEqual:@"connected"]) { online = YES; [self pastInternet]; }
     else if ([mode isEqual:@"open"]) [self join:nil];
     else [self show:LIWifiPassword forward:YES];
 }
@@ -1064,7 +1101,7 @@ static BOOL LIClaimInstance(void) {
     [wifiPane setWaiting:nil];
     if (joined) {
         online = YES;
-        [self show:LIName forward:YES];
+        [self pastInternet];
     } else if (asked && [[failures objectForKey:@"join"] isEqual:@"password"]) {
         // The form explains, and gives the field back for another try.
         [rejected autorelease];
@@ -1164,6 +1201,88 @@ static BOOL LIClaimInstance(void) {
     else if (task == statusTask) [self statusFinished];
     else if (task == scanTask) [self scanFinished];
     else if (task == joinTask) [self joinFinished:status == 0 && online];
+}
+
+// A newer installer
+
+// The question of the network is settled. With a connection, the archive is
+// asked for a newer installer, and the flow waits for that answer only as
+// long as LIUpdateCheckLimit allows. Without one, nothing is asked.
+- (void)pastInternet {
+    if (online) [updater check];
+    if ([updater isChecking]) {
+        awaitingUpdate = YES;
+        [flow setBusy:YES];
+        return;
+    }
+    [self advanceFrom:LIInternet];
+}
+
+- (void)updaterAnswered:(LIUpdater *)sender {
+    if (!awaitingUpdate) return;
+    awaitingUpdate = NO;
+    [flow setBusy:NO];
+    [self advanceFrom:LIInternet];
+}
+
+- (void)updater:(LIUpdater *)sender heard:(NSDictionary *)report { [events addObject:report]; }
+
+// The answers given before the update, checked against this app's own lists.
+- (void)resumeWith:(NSDictionary *)kept {
+    justUpdated = YES;
+    // One update per visit. Whatever the archive holds now waits for the next.
+    [updater settle];
+    for (LIChoice *language in languages) {
+        if (![language->key isEqual:[kept objectForKey:@"language"]]) continue;
+        [answers->language autorelease];
+        answers->language = [language->group copy];
+        LIUseLanguage(language->key);
+    }
+    for (LIChoice *keyboard in keyboards) {
+        if (![keyboard->key isEqual:[kept objectForKey:@"keyboard"]]) continue;
+        [answers->keyboard autorelease];
+        answers->keyboard = [keyboard->key copy];
+    }
+}
+
+// Become the newer installer: the same process starts the app again from the
+// files that were just put in place, and tells it the answers so far. They
+// hold no secret. Nothing else is left open for it to inherit.
+- (void)reopen {
+    NSString *language = nil;
+    for (LIChoice *choice in languages) if ([choice->group isEqual:answers->language]) language = choice->key;
+    NSMutableArray *command = [NSMutableArray arrayWithArray:[[NSProcessInfo processInfo] arguments]];
+    [command replaceObjectAtIndex:0 withObject:[[NSBundle mainBundle] executablePath]];
+    // The way the session opened it, when that is known: it may have changed too.
+    NSString *start = LIEnvironment("LUMEN_INSTALLER_START");
+    if (start && [[NSFileManager defaultManager] isExecutableFileAtPath:start]) command = [NSMutableArray arrayWithObject:start];
+    const char *arguments[[command count] + 1];
+    for (NSUInteger i = 0; i < [command count]; i++) arguments[i] = [[command objectAtIndex:i] fileSystemRepresentation];
+    arguments[[command count]] = NULL;
+    setenv("LUMEN_INSTALLER_RESUME", [LIResumeNote(language, answers->keyboard) UTF8String], 1);
+    [window orderOut:nil];
+    closefrom(3);
+    execv(arguments[0], (char *const *)arguments);
+    // Nothing to return to. Install LumenStep is still in the dock.
+    _exit(1);
+}
+
+- (void)updater:(LIUpdater *)sender ended:(LIUpdateOutcome)outcome {
+    if (outcome == LIUpdateDone) { [self reopen]; return; }
+    [flow setBusy:NO];
+    if (outcome == LIUpdateKept) {
+        // The installer that was there is whole, and it carries on.
+        [self advanceFrom:LIUpdateStep];
+        return;
+    }
+    // Nothing shows the installer is whole, so it is not used.
+    [stop release];
+    stop = [LIStop new];
+    stop->identifier = [@"stop.update" copy];
+    stop->title = [LIText(@"stop.update.title") copy];
+    stop->message = [LIText(@"stop.update.message") copy];
+    stop->next = [LIText(@"stop.update.next") copy];
+    [self show:stop->identifier forward:YES];
 }
 
 // Outcomes

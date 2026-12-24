@@ -8,9 +8,10 @@ name="lumenstep-${suite}-${version}-${arch}"
 stage=$(mktemp -d "$PWD/build/.bundle.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/$name"
+# With the installer, when this build made one (LUMEN_INSTALLER=1, amd64).
+# It is for the USB drive, and the archive carries it so a USB drive can
+# update its installer. The install commands in README.md never name it.
 cp "$packages"/lumenstep-*_"$version"_*.deb "$stage/$name/"
-# The live session and installer exist on the ISO only.
-rm -f "$stage/$name"/lumenstep-installer_*.deb
 cp login/{README.md,recommends,dependencies} "$stage/$name/"
 (
     cd "$stage/$name"

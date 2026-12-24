@@ -34,5 +34,5 @@ accounts=python3-gi, python3-secretstorage, rclone, fuse3, gnome-online-accounts
 sddm-theme=sddm, qml6-module-qtquick-controls, qml6-module-qtqml-workerscript, fonts-dejavu-core
 boot=grub2-common, plymouth, plymouth-label, fonts-dejavu-core, initramfs-tools
 greeter=greetd, kbd, mate-polkit, python3-gi, swaybg, libpam-systemd, dbus-user-session, systemd, sed
-installer=live-boot, live-boot-initramfs-tools, sudo, calamares, qt6-qpa-plugins, btrfs-progs, dosfstools, e2fsprogs, ntfs-3g, rsync, squashfs-tools, os-prober, efibootmgr, grub-efi-amd64-signed, shim-signed
+installer=live-boot, live-boot-initramfs-tools, sudo, apt, qt6-qpa-plugins, btrfs-progs, dosfstools, e2fsprogs, ntfs-3g, rsync, squashfs-tools, os-prober, efibootmgr, grub-efi-amd64-signed, shim-signed
 restore=snapper, btrfs-assistant, btrfs-progs, grub2-common, grub-common, pkexec, polkitd, python3, swaybg, util-linux, sed

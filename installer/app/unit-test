@@ -1,16 +1,30 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The installer app's checks that need no display and no drive: its decisions
-# (tests.m), its words (copy-lint.py) and its network helper against a
-# stand-in nmcli. installer/app/ui-test drives the pages themselves.
+# (tests.m, update-tests.m), its words (copy-lint.py), its network helper
+# against a stand-in nmcli, and its update helper against a disposable signed
+# archive. installer/app/ui-test drives the pages themselves.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    -v "$PWD:/source:ro" -e HOME=/tmp "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    -v "$PWD:/source:ro" -e HOME=/tmp "$image" bash -ec '
     cd /source
-    # shellcheck disable=SC2046
-    nice -n 15 gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -Iinstaller/app -o /tmp/installer-tests \
-        installer/app/tests.m installer/app/LIModel.m $(gnustep-config --base-libs) -lm
+    build() {   # build OUTPUT SOURCE...
+        local out=$1
+        shift
+        # shellcheck disable=SC2046
+        nice -n 15 gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -Iinstaller/app -o "$out" \
+            "$@" $(gnustep-config --base-libs) -lm
+    }
+    build /tmp/installer-tests installer/app/tests.m installer/app/LIModel.m &
+    build /tmp/installer-update-tests installer/app/update-tests.m installer/app/LIUpdate.m &
+    wait -n && wait -n
     /tmp/installer-tests installer/app
+    /tmp/installer-update-tests
     python3 -B installer/app/copy-lint.py
     python3 -B installer/app/test/network-test.py /source/installer/app/network /source/desktop'
+# The update helper runs the real APT and dpkg as root, so it gets a container
+# of its own, which it may change as it likes. Nothing leaves it: no network.
+podman run --rm --init --network=none --cpus=4 -v "$PWD:/source:ro" -e HOME=/tmp "$image" \
+    nice -n 15 python3 -B /source/installer/app/test/update-test.py /source/installer/app/update

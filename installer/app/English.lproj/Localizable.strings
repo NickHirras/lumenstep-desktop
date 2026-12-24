@@ -74,6 +74,21 @@
 "internet.none.checking" = "Checking the connection…";
 "internet.none.still" = "Still no connection. Check the cable or the router, or continue offline.";
 
+/* A newer installer. Offered once, when the computer is online and LumenStep's
+   archive holds one. Declining it, or any failure, carries on without a word. */
+"update.title" = "A newer installer is ready";
+"update.message" = "It has fixes made since this USB drive was created. Updating takes about a minute.";
+"update.note" = "The installer closes and opens again at this step, with your answers so far. Nothing on this computer changes.";
+"update.install" = "Update Installer";
+"update.later" = "Not Now";
+"update.getting" = "Getting the newer installer…";
+"update.working" = "Updating the installer…";
+"update.done.title" = "The installer is up to date";
+"update.done.message" = "Checking this computer again. This takes a few seconds. Nothing is being changed.";
+"stop.update.title" = "The installer couldn't finish updating";
+"stop.update.message" = "Nothing on this computer has changed, but the installer can't be relied on until it starts afresh.";
+"stop.update.next" = "Restart the computer and start from the LumenStep USB drive again. The installer on the USB drive itself is as it was.";
+
 /* Name */
 "name.title" = "What's your name?";
 "name.message" = "LumenStep greets you with it and names your account after it.";

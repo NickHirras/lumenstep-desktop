@@ -11,6 +11,7 @@ This page is for people working on it. It covers the build, the design, the driv
 ./lumen iso-test            # every scenario below, in QEMU with Secure Boot on
 ./lumen iso-test restore    # one scenario
 ./lumen iso-test beside     # the scenarios that share a drive with Windows or Ubuntu
+./lumen iso-test updates    # the installer updating itself, from an archive made for the test
 ./lumen installer-test      # the installer app alone, against stand-in helpers, no VM
 ```
 
@@ -31,7 +32,7 @@ The same checkout, packages and snapshot give the same ISO, byte for byte, also 
 LUMEN_ISO_PACKAGES=keep BUILDAH_LAYERS=false ./lumen iso && cmp build/iso/*.sha256 build/first.sha256
 ```
 
-The ISO is amd64 and UEFI only. It is not built in CI and is not part of a release yet.
+The ISO is amd64 and UEFI only. It is not built in CI and is not part of a release yet. Its installer package is: the amd64 package build makes `lumenstep-installer`, and each release's archive carries it, so that a USB drive can [update its installer](#updating-the-installer).
 
 ## What is on the ISO
 
@@ -41,7 +42,7 @@ The ISO is amd64 and UEFI only. It is not built in CI and is not part of a relea
 | Live system | `live-boot`, one squashfs | Runs from memory and the USB drive. Uses no swap and mounts no internal drive. |
 | Desktop | The same `lumenstep-*` packages as the APT archive | Signed in as a temporary `live` account with no password. |
 | Browser | Firefox ESR from Debian | Pinned beside Files in the dock. |
-| Installer | `lumenstep-installer`, on the ISO only | The app, its helpers and the engine configuration. Removed from the installed system. |
+| Installer | `lumenstep-installer`, for the USB drive only | The app, its helpers and the engine configuration. Removed from the installed system. The archive carries it for one purpose: a USB drive [updating its installer](#updating-the-installer). |
 | Saved copies | `lumenstep-restore` | See [restore/README.md](../restore/README.md). |
 | Updates | Debian's archive and `lumenstep-archive` | An installed system updates from `deb.debian.org` and from LumenStep's signed archive. The build checks the archive key against the one `docs/install.sh` pins. |
 
@@ -75,6 +76,7 @@ The engine's reports are `probe`, `started`, `progress`, `failed` and `done`. A 
 | Language | Shown when the app has more than one translation. English only today. | |
 | Keyboard | Layout, with a field to try it | The live session's layout |
 | Internet | A Wi-Fi network. Skipped when already online. With no network it says so and goes on. | |
+| A newer installer | Shown only when the computer is online and LumenStep's archive holds a newer installer that fits this USB drive: update it now, or not now. | Update Installer |
 | Name | Full name. The sign-in name is proposed and can be changed. | |
 | Password | Twice | |
 | Where are you? | Sets the clock | Guessed when online |
@@ -87,6 +89,32 @@ The engine's reports are `probe`, `started`, `progress`, `failed` and `done`. A 
 
 Every way the flow can stop has its own page with what happened, what to do next and **Save Details…**. The saved report holds the engine's log and what the engine found, with serial numbers and password hashes removed.
 
+### Updating the installer
+
+The installer changes more often than the system it installs, and a USB drive may be months old. So once the computer is online, the app asks LumenStep's archive whether it holds a newer `lumenstep-installer` than the one on the USB drive. If it does, one page offers it before the name is asked: **Update Installer** (the default) or **Not Now**. Updating replaces that one package in the running live system, which lives in memory. The USB drive is not written to, and the system copied to the computer's drive is still the one on the USB drive.
+
+Nobody sees any of this unless there is something to offer. Offline, nothing is asked. A check that fails for any reason is a line in the saved details and nothing else.
+
+```
+Install LumenStep                       starts the check when it finds a connection, at most once per run
+   │  JSON lines over a pipe
+installer/app/update check              as the live account: asks the archive, changes nothing
+installer/app/update apply              as root, after Update Installer: installs that one version
+   └ apt-get, with a source and settings of the helper's own
+```
+
+- **When.** The check starts as soon as the network helper reports a connection, which is usually while the welcome page is still up, and it is given `LIUpdateCheckLimit`, 6 seconds. The helper gives the archive 5. The flow only waits for the remainder of that time, on the page before the name, and only if the answer has not come. One check, one offer and one update per run.
+- **Trust.** APT does the fetching and the verifying. The helper hands it one source: the address in `/etc/apt/sources.list.d/lumenstep.sources`, which must be HTTPS, and always `/usr/share/keyrings/lumenstep-archive.gpg` as the only key, whatever that file says. Unsigned and weakly signed archives, other trusted keys, redirects and unauthenticated packages are all turned off by name. An index the archive key did not sign, or a package that differs from the signed index, is refused by APT before anything is unpacked.
+- **Only the installer.** The helper asks APT to plan `install --only-upgrade --no-remove lumenstep-installer` and accepts exactly one outcome: that one package goes to a newer version and nothing else is installed, upgraded or removed. Anything else means the newer installer does not fit this USB drive, and it is not offered. The app's request to update names the version that was offered. A different one in the archive by then is refused.
+- **What fits.** `lumenstep-installer` depends on `lumenstep-session` and `lumenstep-greeter` at the version in `installer/base` or later, and on exactly the Calamares its module was built against. `installer/base` is the oldest release whose live system the current installer still works with. Raise it to the current version in the same change that makes the installer need something newer from the desktop packages. USB drives older than that are then no longer offered the update, and keep working as they are.
+- **Opening again.** After the update the app replaces itself with the newly installed one: the same process runs its start script again, so its place in the dock and the session is kept. The language and keyboard already chosen are handed over, the drives are looked at again, and the flow continues with the page after the offer. Nothing typed is lost, because nothing has been typed yet: that is why the offer comes before the name.
+- **Failure.** If the download or the checks fail, the installer that was there is still whole, and the flow carries on with it without a word. If the package was being replaced when it failed and `dpkg` cannot show that the old one is intact, the flow stops on its own page and says to restart from the USB drive, which still holds the installer it was made with. The app refuses to quit while it updates, and the helper ignores hang-up and termination signals while the package is being replaced.
+- **Where it runs.** `apply` refuses to run without `boot=live`, takes the engine's lock so it never runs beside a look at the drives or an installation, and keeps its output in `/run/lumenstep-installer/update.log`. An installed system has no `lumenstep-installer` and gets its updates the usual way.
+
+A USB drive made before this existed (the 0.11.0-1 ISO) has no updater and cannot gain one. The first ISO built from a release that carries this is the first that can update.
+
+What a release must do for this to reach people is in [recovery.md](recovery.md#release-procedure).
+
 ### Safety rules and where they are enforced
 
 | Rule | Enforced by |
@@ -96,7 +124,9 @@ Every way the flow can stop has its own page with what happened, what to do next
 | The drive is still the one that was shown | The request carries the drive's path, size and model. The engine compares them with what is there now and refuses a mismatch. |
 | Stop when it isn't safe | Too small, no UEFI, not started from the USB drive, a drive in use: each is a stop page. The engine never picks a fallback. |
 | Sharing a drive is never a guess | Keeping the other system goes ahead only when all of this is known: one other system, on NTFS or ext4, fully shut down and cleanly closed, not locked, with enough unused room, on a GPT drive with one startup volume that has room for a second system and holds nothing that already starts under Debian's name. Anything else is a stop page that says which, and what to do. The engine repeats the look when it is told to install and refuses if the answer changed. |
-| One install at a time | A lock in `/run/lumenstep-installer`. The app keeps its window and refuses to quit while installing, and holds a sleep inhibitor. |
+| Only LumenStep's installer replaces the installer | `installer/app/update` gives APT one HTTPS source and one key, the archive key the USB drive carries, and turns every way around a signature off. `installer/app/test/update-test.py` offers it unsigned, wrongly signed, tampered and plain-HTTP archives and checks that each is refused with the installer unchanged. |
+| An update never holds up or endangers an installation | The check runs beside the first pages and is abandoned after six seconds. Every failure carries on with the installer that is there. The update touches one package in the live system's memory and nothing on any drive: the VM tests count zero writes through the check, the update and the reopened app, up to the confirmation. |
+| One install at a time | A lock in `/run/lumenstep-installer`, which the update takes too. The app keeps its window and refuses to quit while installing, and holds a sleep inhibitor. |
 | Secrets | The password goes to the engine on standard input, never in arguments or the environment, and is left out of both logs. |
 
 ## Drive layout
@@ -173,13 +203,22 @@ Saved copies are turned on as the last step of the installation, with the snappe
 | `beside-windows` | The same beside Windows 11: LumenStep starts, and Windows starts from the startup menu under Secure Boot. |
 | `beside-stops` | Each reason not to share stops the flow on its own page with zero writes: Windows shut down with Fast Startup, Windows switched off while running, BitLocker turned on, a nearly full drive, and a system on a volume LumenStep does not resize. |
 
+`./lumen iso-test updates` runs the installer updating itself. Inside the virtual machine, `installer/app/test/disposable_archive.py` makes two signing keys on the spot, serves a small archive over HTTPS on the loopback address, and puts that address and its own key in the place of LumenStep's, in the running live system only. The real archive and its key are never involved. The newer installer on offer is the one in `build/packages` when that is newer than the ISO's, which makes `update` the check that an installer about to be released still installs from an older USB drive. Otherwise it is the ISO's own installer under a later version number.
+
+| Scenario | What it proves |
+| --- | --- |
+| `update` | Online, with a newer signed installer in the archive: the offer appears before the name, **Update Installer** replaces that one package and no other, the same app opens again on the name page running the new files, and the installation completes and starts. Zero writes before the confirmation. |
+| `update-refused` | No offer, no wait and an unchanged installer for each of: an archive with nothing newer, an unsigned one, one signed with a key the USB drive does not carry, and one that does not answer. Told to install from the unsigned and wrongly signed ones anyway, the helper installs nothing. The flow then reaches the confirmation with zero writes. |
+| `update-offline` | With no network the archive is never asked, no page is added and nothing waits. |
+
 Only image files below `build/` are ever attached to a machine. `iso/vm.py` refuses any other path, and anything that is not a regular file, before QEMU starts.
 
-`./lumen installer-test` covers what a VM cannot do cheaply: every page in light, dark, compact and Reduce Motion, Wi-Fi with a wrong and a right password, a second language, and each stop page, against stand-in helpers, after the model, copy and engine checks. `restore/app/ui-test` does the same for Restore LumenStep.
+`./lumen installer-test` covers what a VM cannot do cheaply: every page in light, dark, compact and Reduce Motion, Wi-Fi with a wrong and a right password, a second language, the offer of a newer installer with every way it can end, and each stop page, against stand-in helpers, after the model, copy and engine checks. Its first part, `installer/app/unit-test`, also runs the real update helper with the real APT and dpkg in a container of its own with no network, against an archive made there: what is offered, what is refused, how long a silent archive is waited for, and the update itself. CI runs that part on every amd64 build. `restore/app/ui-test` does the same for Restore LumenStep.
 
 ## Not done yet
 
 - **Sharing with more.** A drive is shared with one other system, Windows on NTFS or Linux on ext4. Two systems already on a drive, Linux on Btrfs or XFS, a drive with a BIOS-era layout and another Debian-family system that starts under Debian's name all stop the flow. After a shared installation fails part way, trying again makes room again instead of reusing the room already made.
 - **Encryption**, including TPM-backed unlocking.
 - **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one.
+- **Installer releases between desktop releases.** A newer installer reaches USB drives when a release puts it in the archive. There is no separate, faster channel.
 - **arm64**, legacy BIOS, and building the ISO in CI.

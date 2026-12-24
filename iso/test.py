@@ -15,6 +15,15 @@ screen is kept as a screenshot under build/iso/test/<scenario>/shots.
     small      A drive too small to install on stops the flow, untouched.
     failure    The drive fails in the middle of an installation.
 
+The installer updating itself, against an archive that exists only inside the
+machine (installer/app/test/disposable_archive.py), run by name or with `updates`:
+
+    update           A newer installer is offered, installed and opened again,
+                     and it installs the system.
+    update-refused   Nothing newer, an unsigned archive, a stranger's signature
+                     and no answer at all: no offer, and the flow goes on.
+    update-offline   With no network nothing is asked and nothing waits.
+
 Sharing a drive with the system already on it. These need the drives that
 iso/media.py sets up on first use, and are run by name or with `beside`:
 
@@ -874,13 +883,207 @@ shutdown /s /t 20
     stops_here(run, disk, DRIVE, 'stop.layout', 'stop-layout')
 
 
+# The installer updating itself. LumenStep's archive is stood in for by one
+# that is made inside the machine and thrown away with it.
+ARCHIVE = 'python3 -IB /run/lumentest/disposable_archive.py'
+UPDATE = '/usr/lib/lumenstep/installer/update'
+INSTALLER = "dpkg-query -W -f '${Version} ${db:Status-Abbrev}' lumenstep-installer"
+
+
+def disposable_archive(run):
+    """Put an archive of the test's own in the place of lumenstep.org: its
+    address and its key replace the ones the USB drive carries, in the running
+    system only. Returns the installer's version and the newer one on offer.
+
+    The newer installer is the one this checkout built, when that is newer
+    than the USB drive's. That is the check a release needs: an older USB
+    drive, updated to the installer about to be published, still installs.
+    Otherwise it is the USB drive's own installer under a later version."""
+    share = run.machine.share
+    shutil.copy(os.path.join(ROOT, 'installer/app/test/disposable_archive.py'), share)
+    built = sorted(name for name in os.listdir(os.path.join(vm.BUILD, 'packages'))
+                   if name.startswith('lumenstep-installer_')) if os.path.isdir(os.path.join(vm.BUILD, 'packages')) else []
+    given = ''
+    if built:
+        shutil.copy(os.path.join(vm.BUILD, 'packages', built[-1]), os.path.join(share, 'built.deb'))
+        if run.machine.guest('dpkg --compare-versions "$(dpkg-deb -f /run/lumentest/built.deb Version)" gt '
+                             '"$(dpkg-query -W -f \'${Version}\' lumenstep-installer)"', check=False)[0] == 0:
+            given = '/run/lumentest/built.deb'
+    made = dict(item.split('=') for item in run.guest(f'{ARCHIVE} prepare {given}', seconds=300).splitlines()[-1].split())
+    run.note(f'installer on the USB drive: {made["installed"]}; on offer: {made["newer"]}'
+             + (' (built by this checkout)' if given else ' (the same installer, renumbered)'))
+    return made['installed'], made['newer']
+
+
+def reopen_installer(run):
+    """Close Install LumenStep and open it again as a person does. The app
+    asks the archive once, when it finds a connection, so each case starts
+    with a fresh one."""
+    machine = run.machine
+    machine.key('ctrl', 'w')
+    run.wait_for('! pgrep -u live -x LumenInstaller >/dev/null', 30, 'the installer closing')
+    run.guest('rm -f /run/user/1000/lumenstep-installer.page')
+    machine.key('meta_l')
+    time.sleep(2.5)
+    machine.type('Install')
+    time.sleep(1.5)
+    machine.key('ret')
+    run.wait_page('welcome', 60)
+    time.sleep(2)
+
+
+def to_keyboard(run):
+    """From the welcome to the keyboard, past the look at the drives."""
+    assert run.page() == 'welcome', run.page()
+    run.machine.key('ret')
+    deadline = time.monotonic() + 60
+    while run.page() in ('welcome', 'checking'):
+        if time.monotonic() > deadline:
+            raise vm.Failure('the installer never finished looking at the drives')
+        time.sleep(0.4)
+    run.wait_page('keyboard')
+
+
+def name_to_confirmation(run, shots=True):
+    """The questions from the name to the confirmation."""
+    machine = run.machine
+    keep = run.shot if shots else (lambda name: None)
+    machine.type(NAME)
+    run.go('password')
+    machine.type(PASSWORD)
+    machine.key('tab')
+    machine.type(PASSWORD)
+    run.go('place')
+    machine.type('chic')
+    machine.key('ret')
+    run.go('drive')
+    keep('drive')
+    run.go('confirm')
+    keep('confirm')
+
+
+def update(run):
+    machine = live_desktop(run)
+    installed, newer = disposable_archive(run)
+    run.guest(f'{ARCHIVE} offer newer')
+    reopen_installer(run)
+    to_keyboard(run)
+    # Online, and the archive holds a newer installer: offered before the name.
+    run.go('update')
+    run.shot('update-offered')
+    run.untouched('when the newer installer was offered')
+    assert run.guest(INSTALLER) == f'{installed} ii'
+    before = run.guest('pgrep -u live -x LumenInstaller')
+    # Update Installer is the default. The app closes, and opens again past the
+    # question it had reached.
+    started = time.monotonic()
+    machine.key('ret')
+    run.wait_for(f'[ "$({INSTALLER})" = "{newer} ii " ]', 120, 'the newer installer')
+    # From an archive on the same machine this takes a couple of seconds. The
+    # pages shown meanwhile are in installer/app/ui-test.
+    run.wait_page('name', 90)
+    run.note(f'updated and open again in {time.monotonic() - started:.0f} seconds')
+    run.shot('name-after-update')
+    state = run.guest(f'''pid=$(pgrep -u live -x LumenInstaller); echo "pid $pid"
+        readlink /proc/$pid/exe
+        {INSTALLER}; echo
+        cat /usr/lib/lumenstep/installer/updated-by-test 2>/dev/null | sed 's/^/marked /'
+        echo "fetched as root: $(grep -c unsandboxed /run/lumenstep-installer/update.log)"''')
+    for line in state.splitlines():
+        run.note(line)
+    # The same app, now running the files that were just installed.
+    assert f'pid {before}' in state and '(deleted)' not in state and f'{newer} ii' in state, state
+    assert 'fetched as root: 0' in state, state
+    if newer.endswith('+newer'):
+        assert f'marked {newer}' in state, state
+    # Only the installer changed. Every other package is the USB drive's.
+    others = run.guest("dpkg-query -W -f '${Package} ${Version}\\n' 'lumenstep-*' | grep -v '^lumenstep-installer ' "
+                       "| awk '{print $2}' | sort -u")
+    run.note(f'every other LumenStep package is still {others}')
+    assert len(others.split()) == 1 and others != newer, others
+    run.untouched('while the installer updated itself')
+    name_to_confirmation(run)
+    run.untouched('before the confirmation was answered')
+    time.sleep(1.2)
+    machine.key('tab')
+    time.sleep(0.4)
+    machine.key('spc')
+    wait_installed(run)
+    assert sum(machine.writes()) > 1000, 'the drive was hardly written to'
+    machine.events.clear()
+    machine.key('ret')
+    machine.wait_event('RESET', 120)
+    run.stop()
+    # The system on the drive is the USB drive's, installed by the newer installer.
+    first_start(run, os.path.join(run.dir, 'drive.qcow2'))
+
+
+def update_refused(run):
+    machine = live_desktop(run)
+    installed, newer = disposable_archive(run)
+    cases = (('same', 'current', 'an archive with nothing newer'),
+             ('unsigned', '"code": "unsigned"', 'an archive that is not signed'),
+             ('stranger', '"code": "unsigned"', "an archive signed with a stranger's key"),
+             (None, '"code": "unreachable"', 'an archive that is not there'))
+    for kind, answer, what in cases:
+        run.guest(f'{ARCHIVE} offer {kind}' if kind else f'{ARCHIVE} stop')
+        # What the installer's own helper makes of it, asked as the app asks.
+        said = run.guest(f'sudo -u live {UPDATE} check || true')
+        run.note(f'{what}: {said}')
+        assert answer in said and 'available' not in said, said
+        if kind in ('unsigned', 'stranger'):
+            # Told to install it all the same, it installs nothing.
+            forced = run.guest(f"echo '{{\"version\": \"{newer}\"}}' | {UPDATE} apply || true")
+            assert '"code": "unsigned"' in forced and '"installer": "intact"' in forced, forced
+        reopen_installer(run)
+        to_keyboard(run)
+        started = time.monotonic()
+        run.go('name')
+        waited = time.monotonic() - started
+        run.note(f'{what}: no offer, and the name was asked after {waited:.1f} seconds')
+        assert waited < 12, f'{what} held the flow for {waited:.1f} seconds'
+        run.shot(f'no-offer-{kind or "nobody"}')
+        assert run.guest(INSTALLER) == f'{installed} ii', run.guest(INSTALLER)
+    assert run.guest('ls /usr/lib/lumenstep/installer/updated-by-test 2>/dev/null || echo unmarked') == 'unmarked'
+    # The installer that was there carries on, and still has written nothing.
+    name_to_confirmation(run, shots=False)
+    run.shot('confirm-with-the-installer-that-was-there')
+    run.untouched('with every archive refused, up to the confirmation')
+
+
+def update_offline(run):
+    live_desktop(run, network='none')
+    # Every time the installer asks the archive is written down, by a script
+    # the test puts in front of the helper. Then the app is opened afresh.
+    run.guest(f'''set -e
+        cp {UPDATE} /run/update-helper
+        printf '%s\\n' '#!/bin/sh' 'echo "$@" >>/run/update-asked' 'exec /run/update-helper "$@"' >/run/update-noted
+        chmod 755 /run/update-noted
+        mount --bind /run/update-noted {UPDATE}''')
+    reopen_installer(run)
+    to_keyboard(run)
+    started = time.monotonic()
+    run.go('internet.none')
+    run.go('name')
+    waited = time.monotonic() - started
+    run.shot('name-offline')
+    run.note(f'offline: no offer, and two pages took {waited:.1f} seconds')
+    # Each page takes about a second to arrive and be seen by the test.
+    assert waited < 8, f'the flow took {waited:.1f} seconds with no network'
+    asked = run.guest('cat /run/update-asked 2>/dev/null || true')
+    assert not asked, f'the archive was asked without a network: {asked}'
+    run.untouched('offline, up to the name')
+
+
 SCENARIOS = {'live': live, 'install': install, 'virtual': virtual, 'restore': restore, 'small': small, 'failure': failure}
 BESIDE = {'beside-linux': beside_linux, 'beside-windows': beside_windows, 'beside-stops': beside_stops}
+UPDATES = {'update': update, 'update-refused': update_refused, 'update-offline': update_offline}
 
 
 def main(names):
-    known = {**SCENARIOS, **BESIDE}
-    names = [each for name in names for each in (BESIDE if name == 'beside' else [name])]
+    known = {**SCENARIOS, **BESIDE, **UPDATES}
+    groups = {'beside': BESIDE, 'updates': UPDATES}
+    names = [each for name in names for each in groups.get(name, [name])]
     unknown = [name for name in names if name not in known]
     if unknown:
         raise SystemExit(__doc__)

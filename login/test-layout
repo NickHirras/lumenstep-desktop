@@ -14,7 +14,7 @@ fi
 root=/usr/lib/lumenstep
 if [[ $UID == 0 ]]; then
     for f in /packages/lumenstep-*.deb; do
-        # The live session and installer exist on the ISO only.
+        # The live session and installer are for the USB drive only.
         [[ $f == */lumenstep-installer_* ]] || dpkg-deb -x "$f" /
     done
     runtime=$(mktemp -d)
