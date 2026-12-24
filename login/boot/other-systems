@@ -1,0 +1,122 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Lists the other systems on this computer in the startup menu.
+#
+# Each one is started the way the computer itself starts it: GRUB hands over
+# to that system's own startup program on its startup volume. Nothing about
+# the other system is guessed, and with Secure Boot on its own signed program
+# is what gets checked. Debian's os-prober starts another Linux by loading
+# its kernel directly, which Secure Boot refuses unless Debian signed it.
+#
+# Off unless /etc/default/grub.d exports LUMENSTEP_OTHER_SYSTEMS=true, which
+# the LumenStep installer does. Looking is read-only and mounts nothing.
+set -e
+[ "${LUMENSTEP_OTHER_SYSTEMS-}" = true ] || exit 0
+case $(uname -m) in
+    x86_64) suffix=x64 platform=x86_64-efi ;;
+    aarch64) suffix=aa64 platform=arm64-efi ;;
+    *) exit 0 ;;
+esac
+# Only a GRUB that the computer's firmware starts this way can hand over.
+[ -d "/boot/grub/$platform" ] || exit 0
+command -v grub-fstest >/dev/null && command -v lsblk >/dev/null || exit 0
+. "${pkgdatadir:-/usr/share/grub}/grub-mkconfig_lib"
+
+lower() { echo "$1" | tr 'A-Z' 'a-z'; }
+
+# The folder GRUB itself was installed to, named as grub-install names it.
+# Where the menu shows another name for this system, startup-name.cfg passes
+# on the one the folder goes by.
+ours=$(lower "${LUMENSTEP_STARTUP_FOLDER:-${GRUB_DISTRIBUTOR:-debian}}" | cut -d' ' -f1)
+own=$(findmnt -no SOURCE /boot/efi 2>/dev/null || :)
+
+# Windows started from this menu instead of by the computer measures
+# differently, and a drive locked with BitLocker then asks for its recovery
+# key. If anything here is locked that way, leave Windows to the computer's
+# own startup menu.
+locked=false
+if lsblk -rno FSTYPE 2>/dev/null | grep -qx BitLocker; then locked=true; fi
+
+named() {
+    case $(lower "$1") in
+        microsoft) echo Windows ;;
+        ubuntu) echo Ubuntu ;;
+        debian) echo Debian ;;
+        fedora) echo Fedora ;;
+        opensuse) echo openSUSE ;;
+        centos) echo CentOS ;;
+        redhat) echo 'Red Hat' ;;
+        rocky) echo 'Rocky Linux' ;;
+        almalinux) echo AlmaLinux ;;
+        arch) echo 'Arch Linux' ;;
+        manjaro) echo Manjaro ;;
+        systemd) echo 'Another system' ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# Prints the startup program in one folder of a startup volume, if it has one.
+# Folders that hold something else, such as a maker's update tools, have none.
+program() {
+    case $(lower "$2") in
+        microsoft) candidates=Boot/bootmgfw.efi ;;
+        systemd) candidates=systemd-boot$suffix.efi ;;
+        *) candidates="shim$suffix.efi grub$suffix.efi" ;;
+    esac
+    for candidate in $candidates; do
+        if [ -n "$(grub-fstest "$1" ls "/EFI/$2/$candidate" 2>/dev/null)" ]; then
+            echo "/EFI/$2/$candidate"
+            return
+        fi
+    done
+}
+
+# Every folder on the startup volumes of the drives built into this computer.
+# One that can be unplugged may not be there next time.
+esp=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+folders=$(lsblk -rnpo PATH,PKNAME,RM,PARTTYPE,UUID 2>/dev/null |
+    while read -r volume drive removable kind uuid; do
+        [ "$kind" = "$esp" ] && [ -n "$uuid" ] && [ "$removable" = 0 ] || continue
+        [ "$(lsblk -dnro TRAN "$drive" 2>/dev/null)" != usb ] || continue
+        grub-fstest "$volume" ls -- -l /EFI/ 2>/dev/null |
+            sed -n 's|^DIR  *[0-9]* \(.*\)/$|\1|p' | grep -x '[A-Za-z0-9._-]*' |
+            while read -r folder; do echo "$volume $uuid $folder"; done
+    done)
+
+titles='
+'
+while read -r volume uuid folder; do
+    [ -n "$folder" ] || continue
+    kind=$(lower "$folder")
+    # The fallback path belongs to whichever system put it there, and that
+    # system is listed under its own folder.
+    [ "$kind" != boot ] || continue
+    if [ "$volume" = "$own" ] && [ "$kind" = "$ours" ]; then continue; fi
+    if [ "$kind" = microsoft ] && [ "$locked" = true ]; then
+        echo "Windows is left to the computer's own startup menu: a drive here is locked with BitLocker" >&2
+        continue
+    fi
+    path=$(program "$volume" "$folder")
+    [ -n "$path" ] || continue
+    title=$(named "$folder")
+    count=1
+    while [ "${titles#*"
+$title
+"}" != "$titles" ]; do
+        count=$((count + 1))
+        title="$(named "$folder") ($count)"
+    done
+    titles="$titles$title
+"
+    echo "Found $title on $volume" >&2
+    cat <<EOF
+menuentry '$(echo "$title" | grub_quote)' --class os \$menuentry_id_option 'lumenstep-other-$uuid-$kind' {
+EOF
+    prepare_grub_to_access_device "$volume" | grub_add_tab
+    cat <<EOF
+	chainloader $path
+}
+EOF
+done <<EOF
+$folders
+EOF

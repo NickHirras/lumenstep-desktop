@@ -12,12 +12,16 @@ mode=$(</run/lumenstep-installer/mode)
 zone=$(</run/lumenstep-installer/timezone)
 inside() { chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive "$@"; }
 
-# Other systems on this computer stay reachable from the startup menu.
+# Other systems on this computer stay reachable from the startup menu. Each
+# is started by its own startup program: see 25_lumenstep-other-systems.
+[[ -x $root/etc/grub.d/25_lumenstep-other-systems ]]
 install -Dm644 /dev/stdin "$root/etc/default/grub.d/61_lumenstep-other-systems.cfg" <<'END'
-# Written by the LumenStep installer. The startup menu lists other systems
-# found on this computer. Remove this file to stop looking for them.
-GRUB_DISABLE_OS_PROBER=false
+# Written by the LumenStep installer. The startup menu lists the other
+# systems on this computer. Remove this file to stop listing them.
+export LUMENSTEP_OTHER_SYSTEMS=true
 END
+# The menu calls this system LumenStep, not Debian. See the file itself.
+install -m644 "$root/usr/lib/lumenstep/boot/startup-name.cfg" "$root/etc/default/grub.d/62_lumenstep-name.cfg"
 
 if [[ $mode == erase ]]; then
     # The whole drive is LumenStep's, so Debian also keeps its signed startup

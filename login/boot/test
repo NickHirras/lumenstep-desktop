@@ -8,7 +8,8 @@ fi
 test -f /run/.containerenv
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -qqy --no-install-recommends grub2-common plymouth plymouth-label fonts-dejavu-core initramfs-tools
+apt-get install -qqy --no-install-recommends grub2-common plymouth plymouth-label fonts-dejavu-core initramfs-tools \
+    dosfstools mtools
 package=(/src/build/packages/lumenstep-boot_*.deb)
 mkdir -p /boot/grub
 touch /boot/grub/grub.cfg
@@ -156,6 +157,132 @@ grep -Fq "set theme=(\$root)$theme/2x-theme.txt" /boot/grub/grub.cfg
 grep -Fq "if background_image $theme/dusk.png" /boot/grub/grub.cfg
 grub-script-check /boot/grub/grub.cfg
 
+# Other systems in the startup menu. Scratch startup volumes stand in for the
+# drives. GRUB's own reader looks inside them; lsblk and the probe results
+# are supplied, as above.
+others=/etc/grub.d/25_lumenstep-other-systems
+volumes=$(mktemp -d)
+esp=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+volume() {
+    local image=$volumes/$1 id=$2 tree file
+    shift 2
+    tree=$(mktemp -d)
+    for file; do install -D /dev/null "$tree/EFI/$file"; done
+    truncate -s 40M "$image"
+    mkfs.vfat -i "$id" "$image" >/dev/null
+    mcopy -s -i "$image" "$tree/EFI" ::/
+}
+# This system's own, shared with Windows and a maker's tools.
+volume own 11112222 debian/shimx64.efi debian/grubx64.efi BOOT/BOOTX64.EFI Microsoft/Boot/bootmgfw.efi Dell/logs/diags.txt
+volume second 33334444 ubuntu/shimx64.efi ubuntu/grubx64.efi debian/shimx64.efi 'Odd Name/shimx64.efi'
+volume third 99990000 ubuntu/grubx64.efi systemd/systemd-bootx64.efi
+volume card 55556666 fedora/shimx64.efi
+volume plugged 77778888 fedora/shimx64.efi
+cat >/usr/local/bin/lsblk <<LSBLK
+#!/bin/sh
+case "\$*" in
+    '-rno FSTYPE') cat /tmp/kinds ;;
+    '-rnpo PATH,PKNAME,RM,PARTTYPE,UUID')
+        echo "/dev/sda  0  "
+        echo "$volumes/own /dev/sda 0 $esp 1111-2222"
+        echo "/dev/sda2 /dev/sda 0 ebd0a0a2-b9e5-4433-87c0-68b6b72699c7 0123456789ABCDEF"
+        echo "$volumes/second /dev/sdb 0 $esp 3333-4444"
+        echo "$volumes/third /dev/nvme0n1 0 $esp 9999-0000"
+        echo "$volumes/card /dev/sdc 1 $esp 5555-6666"
+        echo "$volumes/plugged /dev/sdd 0 $esp 7777-8888"
+        echo "/dev/sde1 /dev/sde 0 $esp " ;;
+    '-dnro TRAN /dev/sdd') echo usb ;;
+    '-dnro TRAN /dev/nvme0n1') echo nvme ;;
+    '-dnro TRAN '*) echo sata ;;
+    *) echo "unexpected: lsblk \$*" >&2; exit 1 ;;
+esac
+LSBLK
+cat >/usr/local/bin/findmnt <<FINDMNT
+#!/bin/sh
+[ "\$*" = '-no SOURCE /boot/efi' ] && echo "$volumes/own"
+FINDMNT
+chmod +x /usr/local/bin/{lsblk,findmnt}
+cat >/usr/sbin/grub-probe <<PROBE
+#!/bin/sh
+case "\$*" in
+    *--target=device*) echo /dev/vda1 ;;
+    *--target=partmap) echo gpt ;;
+    "--device $volumes/"*--target=fs) echo fat ;;
+    *--target=fs) echo ext2 ;;
+    *--target=compatibility_hint) echo hd0,gpt1 ;;
+    "--device $volumes/own --target=fs_uuid") echo 1111-2222 ;;
+    "--device $volumes/second --target=fs_uuid") echo 3333-4444 ;;
+    "--device $volumes/third --target=fs_uuid") echo 9999-0000 ;;
+esac
+PROBE
+: >/tmp/kinds
+# Off until asked for, and only for a GRUB the firmware starts this way.
+test -z "$("$others")"
+test -z "$(LUMENSTEP_OTHER_SYSTEMS=true "$others")"
+mkdir /boot/grub/x86_64-efi
+test -z "$("$others")"
+before=$(sha256sum "$volumes"/*)
+menu=$(LUMENSTEP_OTHER_SYSTEMS=true "$others" 2>/tmp/found)
+test "$before" = "$(sha256sum "$volumes"/*)"
+entry() {   # entry TITLE ID PROGRAM
+    grep -Fqx "menuentry '$1' --class os \$menuentry_id_option 'lumenstep-other-$2' {" <<<"$menu"
+    grep -Fqx "	chainloader $3" <<<"$menu"
+    grep -Fqx "	search --no-floppy --fs-uuid --set=root ${2:0:9}" <<<"$menu"
+}
+entry Windows 1111-2222-microsoft /EFI/Microsoft/Boot/bootmgfw.efi
+entry Ubuntu 3333-4444-ubuntu /EFI/ubuntu/shimx64.efi
+entry Debian 3333-4444-debian /EFI/debian/shimx64.efi
+entry 'Ubuntu (2)' 9999-0000-ubuntu /EFI/ubuntu/grubx64.efi
+entry 'Another system' 9999-0000-systemd /EFI/systemd/systemd-bootx64.efi
+# Not this system itself, the fallback path, a maker's tools, a name that
+# cannot be passed on safely, or drives that can be unplugged.
+test "$(grep -c '^menuentry ' <<<"$menu")" = 5
+if grep -Eiq 'fedora|odd|dell|/efi/boot/|1111-2222-debian' <<<"$menu"; then exit 1; fi
+grep -Fqx "Found Windows on $volumes/own" /tmp/found
+# A drive locked with BitLocker would ask for its recovery key.
+echo BitLocker >/tmp/kinds
+menu=$(LUMENSTEP_OTHER_SYSTEMS=true "$others" 2>/tmp/found)
+test "$(grep -c '^menuentry ' <<<"$menu")" = 4
+if grep -q Windows <<<"$menu"; then exit 1; fi
+grep -q 'BitLocker' /tmp/found
+: >/tmp/kinds
+# Through Debian's generator, asked for the way the installer asks.
+echo 'export LUMENSTEP_OTHER_SYSTEMS=true' >/etc/default/grub.d/61_lumenstep-other-systems.cfg
+/usr/sbin/update-grub
+grub-script-check /boot/grub/grub.cfg
+grep -Fq "chainloader /EFI/Microsoft/Boot/bootmgfw.efi" /boot/grub/grub.cfg
+awk '/^### BEGIN \/etc\/grub.d\/10_linux ###/ {linux=NR}
+     /^### BEGIN \/etc\/grub.d\/25_lumenstep-other-systems ###/ {others=NR}
+     /^### BEGIN \/etc\/grub.d\/30_/ && !firmware {firmware=NR}
+     END {exit !(linux && linux < others && others < firmware)}' /boot/grub/grub.cfg
+# The installer's other request: the menu calls this system LumenStep, while
+# whatever finds Debian's startup programs by Debian's name still does. The
+# folder of that name on this system's own volume is still not another system.
+cp /etc/default/grub /tmp/grub.default
+# shellcheck disable=SC2016
+echo 'GRUB_DISTRIBUTOR=`( . /etc/os-release && echo ${NAME} )`' >>/etc/default/grub
+touch /boot/vmlinuz-6.12.0-lumentest
+named() { grep -c "^menuentry '$1' " /boot/grub/grub.cfg || :; }
+/usr/sbin/update-grub
+test "$(named 'Debian GNU/Linux')" = 1
+test "$(named 'LumenStep GNU/Linux')" = 0
+install -m644 /usr/lib/lumenstep/boot/startup-name.cfg /etc/default/grub.d/62_lumenstep-name.cfg
+/usr/sbin/update-grub
+grub-script-check /boot/grub/grub.cfg
+test "$(named 'LumenStep GNU/Linux')" = 1
+test "$(named 'Debian GNU/Linux')" = 0
+grep -Fq "submenu 'Advanced options for LumenStep GNU/Linux' " /boot/grub/grub.cfg
+grep -Fq "lumenstep-other-3333-4444-debian" /boot/grub/grub.cfg
+if grep -Fq "lumenstep-other-1111-2222-debian" /boot/grub/grub.cfg; then exit 1; fi
+# As grub-install and Debian's package scripts read the same settings.
+# shellcheck disable=SC2016
+test "$(sh -c '. /etc/default/grub; for each in /etc/default/grub.d/*.cfg; do . "$each"; done
+    echo "$GRUB_DISTRIBUTOR" | tr A-Z a-z | cut -d" " -f1')" = debian
+rm /boot/vmlinuz-6.12.0-lumentest /etc/default/grub.d/62_lumenstep-name.cfg
+mv /tmp/grub.default /etc/default/grub
+rm /etc/default/grub.d/61_lumenstep-other-systems.cfg /usr/local/bin/{lsblk,findmnt}
+rmdir /boot/grub/x86_64-efi
+
 GRUB_GFXMODE=1280x800
 GRUB_CMDLINE_LINUX_DEFAULT="quiet test=1"
 source "$dropin"
@@ -199,5 +326,6 @@ dpkg -i "${package[@]}"
 dpkg --purge lumenstep-boot
 test "$(plymouth-set-default-theme)" = details
 test ! -e "$dropin"
+test ! -e "$others"
 test ! -e /var/lib/lumenstep-boot
 echo "Boot package install, upgrade, override and removal passed."

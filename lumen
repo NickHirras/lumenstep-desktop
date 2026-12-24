@@ -29,6 +29,7 @@ fi
 if [[ ${1:-} == installer-test ]]; then
     shift
     bash installer/app/unit-test
+    /usr/bin/python3 -B -m unittest -q installer/engine/test_engine.py
     exec bash installer/app/ui-test "$@"
 fi
 python3 -B desktop/image_cache.py ensure localhost/lumen-dev Containerfile .

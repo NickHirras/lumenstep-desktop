@@ -13,9 +13,10 @@
 
 typedef enum {
     LMSetupTonePlain,        // A question or a statement.
-    LMSetupToneConsequence,  // The last page before something that cannot be undone.
+    LMSetupToneConsequence,  // The last page before something is lost for good.
     LMSetupToneDone,         // The outcome.
-    LMSetupToneStopped       // The flow cannot continue. The page names the next step.
+    LMSetupToneStopped,      // The flow cannot continue. The page names the next step.
+    LMSetupToneCommit        // The last page before a change that loses nothing but cannot be stopped part way.
 } LMSetupTone;
 
 typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondary } LMSetupAction;
@@ -115,9 +116,10 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
     NSInteger icon;   // LMIcon
     LMSetupTone tone;
     // Action labels. nil hides the button. Primary is the way forward and
-    // leading the way back on every page. On a consequence page primary is
-    // the act the page confirms, painted as a destructive confirm, and leading
-    // is the safe default that holds focus, Return and Escape.
+    // leading the way back on every page. On a consequence or commit page
+    // primary is the act the page confirms and leading is the safe default
+    // that holds focus, Return and Escape. Only a consequence page, which
+    // confirms a loss, paints the act as a destructive confirm.
     NSString *primary, *leading, *secondary;
 }
 + (instancetype)pageWithIdentifier:(NSString *)identifier title:(NSString *)title

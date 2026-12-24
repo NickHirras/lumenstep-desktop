@@ -7,6 +7,7 @@
 "language.locale" = "en_US.UTF-8";
 
 "app.name" = "Install LumenStep";
+"app.product" = "LumenStep";
 "action.back" = "Back";
 "action.continue" = "Continue";
 "action.checkAgain" = "Check Again";
@@ -107,7 +108,7 @@
 
 /* Drive */
 "drive.title" = "Choose a drive for LumenStep";
-"drive.message" = "LumenStep will use the whole drive. Nothing is erased until you confirm on the next step.";
+"drive.message" = "Nothing on the drive changes until you confirm.";
 "drive.list" = "Drives";
 "drive.choose" = "Choose a drive to continue.";
 "drive.unnamed" = "Drive";
@@ -123,6 +124,28 @@
 "drive.and" = "%@ and %@";
 "drive.otherSystem" = "another system";
 
+/* How to install, asked when the drive already holds a system */
+"how.title" = "Keep %@ on this drive?";
+"how.message" = "LumenStep can be installed beside it, or take its place. Nothing changes until you confirm.";
+"how.list" = "Ways to install";
+"how.keep.title" = "Keep %@";
+"how.keep.detail" = "LumenStep is installed beside it. Each time the computer starts, you choose which one to use.";
+"how.replace.title" = "Replace %@";
+"how.replace.detail" = "Erases %@ and everything else on this drive.";
+"how.choose" = "Choose one to continue.";
+
+/* Share: how the space the other system isn't using is divided */
+"share.title" = "Share the drive with %@";
+"share.message" = "%@ gives up space it isn't using. Its apps and files stay where they are.";
+"share.list" = "Ways to share the drive";
+"share.even.title" = "Share the free space evenly";
+"share.more.title" = "More space for LumenStep";
+"share.less.title" = "More space for %@";
+"share.detail" = "%@ keeps %@. LumenStep gets %@.";
+"share.inUse" = "%@ is using %@ of this drive today.";
+"share.bar" = "%@: %@. LumenStep: %@.";
+"share.choose" = "Choose one to continue.";
+
 /* Confirm */
 "confirm.title" = "Erase this drive and install LumenStep?";
 "confirm.eraseSystem" = "Everything on this drive will be permanently erased: %@, apps, photos and documents.";
@@ -134,6 +157,12 @@
 "confirm.erase" = "Erase and Install";
 "confirm.back" = "Go Back";
 "confirm.card" = "The drive that will be erased";
+"confirm.beside.title" = "Make room and install LumenStep?";
+"confirm.beside.change" = "%@ will shrink from %@ to %@. LumenStep will be installed in the %@ that frees up.";
+"confirm.beside.kept" = "Nothing is erased. %@ keeps its apps and files.";
+"confirm.beside.care" = "Back up anything you can't replace first, and keep the computer plugged in. Once this starts, it can't be stopped part way.";
+"confirm.beside.install" = "Make Room and Install";
+"confirm.beside.card" = "The drive that will be shared";
 
 /* Installing */
 "installing.title" = "Installing LumenStep";
@@ -151,6 +180,8 @@
 "done.restart" = "Restart Now";
 "done.later" = "Later";
 "done.account" = "Sign in as %@ with the password you just created.";
+"done.beside" = "Each time this computer starts, you can choose LumenStep or %@.";
+"done.besideWindows" = "The first time Windows starts, it may check its drive. That's expected.";
 "done.restartFailed" = "LumenStep couldn't restart the computer. Choose Restart from the star menu at the top of the screen.";
 
 /* Stopped: what happened, then the next step */
@@ -184,6 +215,39 @@
 "stop.failed.title" = "The installation didn't finish";
 "stop.failed.message" = "Something went wrong while copying LumenStep to %@. That drive has already been erased, so this computer can't start from it yet. You're still running from the USB drive.";
 "stop.failed.next" = "Try again. If it stops at the same place, save the details and send them to whoever helps you with this computer.";
+"stop.failedBeside.title" = "The installation didn't finish";
+"stop.failedBeside.message" = "Something went wrong after LumenStep started making room beside %@ on %@. The drive has been changed, so check that what was on it still starts before relying on it. You're still running from the USB drive.";
+"stop.failedBeside.next" = "Try again. If it stops at the same place, save the details and send them to whoever helps you with this computer before changing this drive again.";
+"stop.locked.title" = "Windows is locked with BitLocker";
+"stop.locked.message" = "LumenStep can't make room on a drive while BitLocker protects it. Nothing was changed.";
+"stop.locked.next" = "Start Windows, open Settings and search for BitLocker (some PCs call it Device encryption). Turn it off, wait until it finishes, then start from the LumenStep USB drive again.";
+"stop.sealed.title" = "This drive is locked with a password";
+"stop.sealed.message" = "LumenStep can't see what is on this drive while it is locked, so it can't make room beside %@. Nothing was changed.";
+"stop.sealed.next" = "Go back and choose another drive, or replace everything on this one.";
+"stop.asleepWindows.title" = "Windows isn't fully shut down";
+"stop.asleepWindows.message" = "Windows is hibernating, or it used Fast Startup the last time it shut down. Changing its drive now could damage it, so LumenStep stopped. Nothing was changed.";
+"stop.asleepWindows.next" = "Start Windows, then choose Restart (not Shut down) and start from the LumenStep USB drive as the computer restarts.";
+"stop.asleep.title" = "%@ isn't fully shut down";
+"stop.asleep.message" = "%@ is hibernating. Changing its drive now could damage it, so LumenStep stopped. Nothing was changed.";
+"stop.asleep.next" = "Start %@ and shut it down completely. Then start from the LumenStep USB drive again.";
+"stop.uncleanWindows.title" = "Windows needs to check its drive";
+"stop.uncleanWindows.message" = "Windows didn't close this drive properly the last time it ran, so it isn't safe to change yet. Nothing was changed.";
+"stop.uncleanWindows.next" = "Start Windows and let it finish checking the drive. Then choose Restart and start from the LumenStep USB drive as the computer restarts.";
+"stop.unclean.title" = "%@ didn't shut down properly";
+"stop.unclean.message" = "%@ didn't close this drive properly the last time it ran, so it isn't safe to change yet. Nothing was changed.";
+"stop.unclean.next" = "Start %@ and shut it down. Then start from the LumenStep USB drive again.";
+"stop.room.title" = "Not enough free space beside %@";
+"stop.room.message" = "%@ has %@ free on this drive. To make room for LumenStep, about %@ needs to be free. Nothing was changed.";
+"stop.room.next" = "Start %@ and free up space, for example by emptying its trash or moving files to another drive. Or go back and choose another way to install.";
+"stop.several.title" = "This drive holds more than one system";
+"stop.several.message" = "This drive has %@. LumenStep can't tell which of them should make room, so it stopped. Nothing was changed.";
+"stop.several.next" = "Go back and choose another drive, or replace everything on this one.";
+"stop.layout.title" = "LumenStep can't share this drive";
+"stop.layout.message" = "This drive is set up in a way LumenStep can't safely change while keeping %@. Nothing was changed.";
+"stop.layout.next" = "Go back and choose another drive, or replace everything on this one. If you need both on this drive, save the details and send them to whoever helps you with this computer.";
+"stop.sameStart.title" = "LumenStep can't share this drive with %@";
+"stop.sameStart.message" = "%@ and LumenStep start in the same way, so an update to either one could hide the other. LumenStep stopped rather than risk that. Nothing was changed.";
+"stop.sameStart.next" = "Go back and choose another drive, or replace everything on this one.";
 "stop.saved" = "Details saved to %@.";
 "stop.saveFailed" = "LumenStep couldn't save the details there. Choose another place.";
 "stop.saveName" = "LumenStep install details.txt";

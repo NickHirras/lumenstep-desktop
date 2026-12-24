@@ -12,6 +12,15 @@ screen is kept as a screenshot under build/iso/test/<scenario>/shots.
     small      A drive too small to install on stops the flow, untouched.
     failure    The drive fails in the middle of an installation.
 
+Sharing a drive with the system already on it. These need the drives that
+iso/media.py sets up on first use, and are run by name or with `beside`:
+
+    beside-linux     Install beside Ubuntu. Both start from the startup menu.
+    beside-windows   Install beside Windows 11. Both start from the startup menu.
+    beside-stops     Every reason not to share a drive stops the flow with the
+                     drive untouched: Windows not fully shut down, BitLocker,
+                     too little room, and a system LumenStep cannot make room on.
+
 Only virtual drives below build/ are attached. See iso/vm.py.
 """
 import os
@@ -21,6 +30,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import media  # noqa: E402
 import vm  # noqa: E402
 
 ROOT = vm.ROOT
@@ -43,6 +53,8 @@ id -nG maya | tr ' ' '\n' | grep -qx sudo
 [ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/America/Chicago ]
 /usr/lib/lumenstep/restore/restore ready
 grep -q "Restore LumenStep" /boot/grub/grub.cfg
+grep -q "^menuentry 'LumenStep GNU/Linux' " /boot/grub/grub.cfg
+! grep -q "^menuentry 'Debian" /boot/grub/grub.cfg
 test -z "$(systemctl --failed --no-legend)"
 '''
 
@@ -139,10 +151,11 @@ def iso():
     return os.path.join(vm.BUILD, 'iso', found[-1])
 
 
-def live_desktop(run, size='64G', network='isolated'):
-    """Start the USB drive with one empty internal drive, and wait for the desktop."""
-    disk = vm.create_disk(os.path.join(run.dir, 'drive.qcow2'), size)
-    machine = run.start(iso=iso(), disks=[(disk, DRIVE)], network=network)
+def live_desktop(run, size='64G', network='isolated', disk=None, model=DRIVE):
+    """Start the USB drive with one internal drive, empty unless one is given,
+    and wait for the desktop."""
+    disk = disk or vm.create_disk(os.path.join(run.dir, 'drive.qcow2'), size)
+    machine = run.start(iso=iso(), disks=[(disk, model)], network=network)
     machine.wait_agent(240)
     run.wait_for('pgrep -u live -x LumenInstaller >/dev/null', 180, 'the live desktop')
     run.wait_for('test -s /run/user/1000/lumenstep-installer.page', 60, 'the installer')
@@ -180,8 +193,9 @@ def live(run):
     run.untouched('while the live desktop ran')
 
 
-def answer(run, shots=True, offline=True):
-    """The installer's questions, by keyboard, from the welcome to the confirmation."""
+def answer(run, shots=True, offline=True, confirm=True):
+    """The installer's questions, by keyboard, from the welcome to the
+    confirmation, or to the drive when what follows depends on what it holds."""
     machine = run.machine
     keep = run.shot if shots else (lambda name: None)
     assert run.page() == 'welcome', run.page()
@@ -218,8 +232,34 @@ def answer(run, shots=True, offline=True):
     keep('place')
     run.go('drive')
     keep('drive')
-    run.go('confirm')
-    keep('confirm')
+    if confirm:
+        run.go('confirm')
+        keep('confirm')
+
+
+def wait_installed(run):
+    """From the confirmed installation to the page that says it is done."""
+    run.wait_page('installing', 20)
+    time.sleep(6)
+    run.shot('installing')
+    started = time.monotonic()
+    deadline = started + 1500
+    half = False
+    while run.page() == 'installing':
+        if time.monotonic() > deadline:
+            raise vm.Failure('the installation did not finish within 25 minutes')
+        if not half and time.monotonic() - started > 45:
+            run.shot('installing-later')
+            half = True
+        time.sleep(3)
+    page = run.page()
+    if page != 'done':
+        time.sleep(1.5)
+        run.shot('installation-stopped')
+        raise vm.Failure(f'the installation stopped on {page}')
+    time.sleep(1)
+    run.note(f'installed in {int(time.monotonic() - started)} seconds')
+    run.shot('done')
 
 
 def install(run):
@@ -234,22 +274,7 @@ def install(run):
     time.sleep(0.4)
     run.shot('confirm-erase-focused')
     machine.key('spc')
-    run.wait_page('installing', 20)
-    time.sleep(6)
-    run.shot('installing')
-    started = time.monotonic()
-    deadline = started + 1500
-    half = False
-    while run.page() == 'installing':
-        if time.monotonic() > deadline:
-            raise vm.Failure('the installation did not finish within 25 minutes')
-        if not half and time.monotonic() - started > 45:
-            run.shot('installing-later')
-            half = True
-        time.sleep(3)
-    run.wait_page('done', 5)
-    run.note(f'installed in {int(time.monotonic() - started)} seconds')
-    run.shot('done')
+    wait_installed(run)
     assert sum(machine.writes()) > 1000, 'the drive was hardly written to'
     # Restart Now. The USB drive is taken out while the computer is off.
     machine.events.clear()
@@ -257,6 +282,13 @@ def install(run):
     machine.wait_event('RESET', 120)
     run.stop()
     first_start(run, os.path.join(run.dir, 'drive.qcow2'))
+    # An update to GRUB puts Debian's startup programs back where they are,
+    # under Debian's name, whatever the menu calls the system.
+    folders = run.guest('DEBIAN_FRONTEND=noninteractive dpkg-reconfigure grub-efi-amd64 >/dev/null 2>&1; '
+                        'ls /boot/efi/EFI | paste -sd" "', seconds=300)
+    run.note(f'startup programs after a GRUB update: {folders}')
+    assert sorted(folders.lower().split()) == ['boot', 'debian'], folders
+    run.guest(INSTALLED)
     # Kept for the scenarios that start from an installed system.
     run.guest('systemctl poweroff', check=False)
     deadline = time.monotonic() + 90
@@ -287,9 +319,9 @@ def sign_in(run, shot=None):
     time.sleep(8)
 
 
-def first_start(run, disk):
+def first_start(run, disk, model=DRIVE, started=False):
     """The installed drive on its own: it starts, and its owner signs in."""
-    machine = run.start(disks=[(disk, DRIVE)], network='none')
+    machine = run.machine if started else run.start(disks=[(disk, model)], network='none')
     sign_in(run, 'sign-in')
     run.shot('installed-desktop')
     try:
@@ -566,11 +598,256 @@ def failure(run):
     assert run.guest('pgrep -u live -f desktop/shell.py >/dev/null && echo yes') == 'yes'
 
 
+# Sharing a drive with the system already on it
+
+def kept_drive(run, built):
+    """A throwaway copy of a drive iso/media.py keeps, with its firmware settings."""
+    base, state = built
+    shutil.copyfile(state, os.path.join(run.dir, 'firmware.fd'))
+    return vm.overlay(base, os.path.join(run.dir, 'drive.qcow2'))
+
+
+def keep_other(run):
+    """From the drive to whatever follows the answer that keeps what is there."""
+    run.go('how')
+    run.shot('how')
+    run.machine.key('ret')
+    deadline = time.monotonic() + 60
+    while run.page() in ('how', 'checking'):
+        if time.monotonic() > deadline:
+            raise vm.Failure('the installer never answered the question of keeping the other system')
+        time.sleep(0.4)
+    time.sleep(1.2)
+    return run.page()
+
+
+def install_beside(run, disk, model, system):
+    """Install LumenStep beside the system on the drive. Returns the names the
+    startup menu offers afterwards."""
+    machine = live_desktop(run, network='none', disk=disk, model=model)
+    run.shot('live-desktop')
+    answer(run, confirm=False)
+    page = keep_other(run)
+    if page == 'share':
+        run.shot('share')
+        run.go('confirm')
+    assert run.page() == 'confirm', f'expected the confirmation, got {run.page()}'
+    run.shot('confirm-beside')
+    run.untouched('before the confirmation was answered')
+    # The way back holds the focus and Return, as when erasing.
+    time.sleep(1.2)
+    machine.key('tab')
+    time.sleep(0.4)
+    run.shot('confirm-beside-focused')
+    machine.key('spc')
+    wait_installed(run)
+    machine.events.clear()
+    machine.key('ret')
+    machine.wait_event('RESET', 120)
+    run.stop()
+    # The USB drive is out. The startup menu waits, then starts LumenStep.
+    machine = run.start(disks=[(disk, model)], network='none')
+    path = os.path.join(run.dir, 'shots', 'menu-wait.png')
+    machine.wait_text('Starting in', path, 90)
+    os.unlink(path)
+    machine.key('down')
+    machine.key('up')
+    time.sleep(0.5)
+    run.shot('menu')
+    machine.key('ret')
+    first_start(run, disk, model, started=True)
+    names = offered(run.guest('cat /boot/grub/grub.cfg'))
+    run.note('the startup menu offers: ' + ', '.join(names))
+    assert system in names, f'{system} is not in the startup menu'
+    layout = run.guest("lsblk -no NAME,SIZE,FSTYPE,PARTLABEL /dev/sda | sed 's/[^[:print:]]//g'")
+    for line in layout.splitlines():
+        run.note(line)
+    started = run.guest('ls /boot/efi/EFI | paste -sd" "')
+    run.note(f'startup programs on the shared volume: {started}')
+    return names
+
+
+def start_other(run, names, system, shot):
+    """Restart, and choose the other system from the startup menu."""
+    before = restart_to_menu(run)
+    for _ in range(names.index(system)):
+        run.machine.key('down')
+    time.sleep(0.5)
+    run.shot(shot)
+    run.machine.key('ret')
+    return before
+
+
+def heard(machine, since, words, seconds):
+    """Wait until the machine has said the words on its serial port. Returns
+    everything it said from the position on."""
+    deadline = time.monotonic() + seconds
+    while True:
+        said = machine.serial(since)
+        if words in said:
+            return said
+        if time.monotonic() > deadline:
+            raise vm.Failure(f'never heard “{words}” on the serial port')
+        time.sleep(1)
+
+
+def beside_linux(run):
+    disk = kept_drive(run, media.ubuntu())
+    names = install_beside(run, disk, media.UBUNTU_DRIVE, 'Ubuntu')
+    # Ubuntu's own volume passes its own check after giving up room.
+    check = run.guest('e2fsck -fn "$(blkid -t LABEL=cloudimg-rootfs -o device)" 2>&1 | tail -n 1; '
+                      'echo "result ${PIPESTATUS[0]}"')
+    run.note(f'Ubuntu volume check: {" ".join(check.split())}')
+    assert check.endswith('result 0'), check
+    machine = run.machine
+    # Ubuntu also speaks on its serial port, where its words arrive exactly.
+    since = machine.serial_end()
+    before = start_other(run, names, 'Ubuntu', 'menu-ubuntu')
+    heard(machine, since, f'{media.UBUNTU_NAME} login:', 300)
+    time.sleep(3)
+    run.shot('ubuntu-started')
+    machine.type(media.UBUNTU_ACCOUNT)
+    machine.key('ret')
+    time.sleep(2)
+    machine.type(media.UBUNTU_PASSWORD)
+    machine.key('ret')
+    time.sleep(6)
+    since = machine.serial_end()
+    machine.type(f"clear; sudo sh -c '(cat {media.UBUNTU_FILE[0]}; mokutil --sb-state; df -h / | tail -1; "
+                 "echo LUMENTEST SAID) 2>&1 | tee /dev/ttyS0'")
+    machine.key('ret')
+    seen = heard(machine, since, 'LUMENTEST SAID', 60)
+    run.shot('ubuntu-signed-in')
+    assert media.UBUNTU_FILE[1] in seen and 'SecureBoot enabled' in seen, seen
+    for line in seen.splitlines()[:3]:
+        run.note(f'Ubuntu says: {" ".join(line.split())}')
+    run.note('Ubuntu started from the menu with Secure Boot on, and its files are there')
+    # And back: LumenStep is still the first answer.
+    machine.type('sudo reboot')
+    machine.events.clear()
+    machine.key('ret')
+    machine.wait_event('RESET', 120)
+    machine.wait_restart(before, 300)
+    sign_in(run)
+    run.shot('lumenstep-again')
+    run.guest(INSTALLED)
+
+
+def beside_windows(run):
+    disk = kept_drive(run, media.windows())
+    names = install_beside(run, disk, media.WINDOWS_DRIVE, 'Windows')
+    machine = run.machine
+    start_other(run, names, 'Windows', 'menu-windows')
+    # Windows may check its drive the first time, as the last page said.
+    path = os.path.join(run.dir, 'shots', 'menu-wait.png')
+    machine.wait_text('LUMENTEST WINDOWS STARTED', path, 900, pale=True)
+    os.unlink(path)
+    time.sleep(8)
+    seen = ' '.join(machine.pale_text().split())
+    run.shot('windows-started')
+    assert 'SECURE BOOT True' in seen, seen
+    run.note('Windows started from the menu with Secure Boot on')
+
+
+def windows_does(run, disk, script, shot, minutes=15):
+    """Start the Windows on the drive, have it run the commands, and wait
+    until it has switched itself off. The commands end by asking for that,
+    with time to spare for their last words to be seen."""
+    disc = media.commands(os.path.join(run.dir, 'commands.iso'), script)
+    machine = run.start(disks=[(disk, media.WINDOWS_DRIVE)], discs=[disc], memory=6144, network='none')
+    deadline = time.monotonic() + minutes * 60
+    kept = os.path.join(run.dir, 'shots', f'{shot}.png')
+    ran = False
+    while machine.process.poll() is None:
+        if time.monotonic() > deadline:
+            run.shot('unexpected')
+            raise vm.Failure(f'Windows was still running after {minutes} minutes')
+        try:
+            if media.COMMANDS_RAN in ' '.join(machine.pale_text().split()):
+                machine.screenshot(kept)
+                ran = True
+        except vm.Failure:
+            break   # It switched off while being looked at.
+        time.sleep(2)
+    run.stop()
+    if not ran:
+        raise vm.Failure('Windows switched off without showing that it ran the commands')
+    run.count += 1
+
+
+def stops_here(run, disk, model, page, shot):
+    """Start the USB drive, ask to keep what is on the drive, and expect the
+    flow to stop on the page, with the drive untouched."""
+    live_desktop(run, network='none', disk=disk, model=model)
+    answer(run, shots=False, confirm=False)
+    found = keep_other(run)
+    run.shot(shot)
+    assert found == page, f'expected {page}, got {found}'
+    run.untouched(f'when the flow stopped on {page}')
+    run.stop()
+
+
+def beside_stops(run):
+    def fresh(name):
+        os.makedirs(os.path.join(run.dir, name), exist_ok=True)
+        base, state = media.windows()
+        shutil.copyfile(state, os.path.join(run.dir, 'firmware.fd'))
+        return vm.overlay(base, os.path.join(run.dir, name, 'drive.qcow2'))
+
+    # Fast Startup: what the Start menu's Shut down does on most PCs.
+    disk = fresh('asleep')
+    windows_does(run, disk, 'powercfg /h on\npowercfg /a\nshutdown /s /hybrid /t 20', 'windows-fast-startup')
+    stops_here(run, disk, media.WINDOWS_DRIVE, 'stop.asleepWindows', 'stop-fast-startup')
+
+    # Switched off in the middle of running, as when the power is cut.
+    disk = fresh('unclean')
+    machine = run.start(disks=[(disk, media.WINDOWS_DRIVE)], memory=6144, network='none')
+    path = os.path.join(run.dir, 'shots', 'menu-wait.png')
+    machine.wait_text('LUMENTEST WINDOWS STARTED', path, 600, pale=True)
+    os.unlink(path)
+    time.sleep(5)
+    run.stop()
+    stops_here(run, disk, media.WINDOWS_DRIVE, 'stop.uncleanWindows', 'stop-unclean')
+
+    # BitLocker, with a password because this machine has no security chip.
+    disk = fresh('locked')
+    windows_does(run, disk, r'''
+reg add HKLM\SOFTWARE\Policies\Microsoft\FVE /v UseAdvancedStartup /t REG_DWORD /d 1 /f
+reg add HKLM\SOFTWARE\Policies\Microsoft\FVE /v EnableBDEWithNoTPM /t REG_DWORD /d 1 /f
+reg add HKLM\SOFTWARE\Policies\Microsoft\FVE /v UseTPM /t REG_DWORD /d 2 /f
+powershell -NoProfile -Command "Enable-BitLocker -MountPoint 'C:' -PasswordProtector -Password (ConvertTo-SecureString 'lumentest drive lock' -AsPlainText -Force) -UsedSpaceOnly -SkipHardwareTest"
+manage-bde -status C:
+shutdown /s /t 20
+''', 'windows-bitlocker')
+    stops_here(run, disk, media.WINDOWS_DRIVE, 'stop.locked', 'stop-bitlocker')
+
+    # Nearly full.
+    disk = fresh('full')
+    windows_does(run, disk, r'''
+powershell -NoProfile -Command "fsutil file createnew C:\lumentest\fill.bin ((Get-PSDrive C).Free - 9GB)"
+dir C:\lumentest
+shutdown /s /t 20
+''', 'windows-full')
+    stops_here(run, disk, media.WINDOWS_DRIVE, 'stop.room', 'stop-room')
+
+    # LumenStep itself is on the drive, on a kind of volume that is not resized.
+    base = os.path.join(OUT, 'installed.qcow2')
+    if not os.path.exists(base):
+        raise vm.Failure('no installed drive: run the install scenario first')
+    os.makedirs(os.path.join(run.dir, 'own'), exist_ok=True)
+    shutil.copyfile(os.path.join(OUT, 'installed.fd'), os.path.join(run.dir, 'firmware.fd'))
+    disk = vm.overlay(base, os.path.join(run.dir, 'own', 'drive.qcow2'))
+    stops_here(run, disk, DRIVE, 'stop.layout', 'stop-layout')
+
+
 SCENARIOS = {'live': live, 'install': install, 'restore': restore, 'small': small, 'failure': failure}
+BESIDE = {'beside-linux': beside_linux, 'beside-windows': beside_windows, 'beside-stops': beside_stops}
 
 
 def main(names):
-    unknown = [name for name in names if name not in SCENARIOS]
+    known = {**SCENARIOS, **BESIDE}
+    names = [each for name in names for each in (BESIDE if name == 'beside' else [name])]
+    unknown = [name for name in names if name not in known]
     if unknown:
         raise SystemExit(__doc__)
     failed = []
@@ -578,7 +855,7 @@ def main(names):
         print(f'{name}:', flush=True)
         run = Scenario(name)
         try:
-            SCENARIOS[name](run)
+            known[name](run)
             print(f'{name}: passed ({run.count} screenshots in build/iso/test/{name}/shots)', flush=True)
         except (vm.Failure, AssertionError) as problem:
             failed.append(name)

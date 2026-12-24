@@ -46,6 +46,9 @@ using Calamares::Partition::PartitionIterator;
 // The other system keeps this much more than it uses today, as Calamares' own
 // page requires before it lets a volume shrink.
 static const double KEEP_HEADROOM = 1.1;
+// What Debian's signed startup programs need on a startup volume that another
+// system already uses, several times over.
+static const qint64 STARTUP_ROOM = 32 * 1024 * 1024;
 
 static QString
 sysfs( const QString& path )
@@ -228,6 +231,7 @@ PilotViewStep::setConfigurationMap( const QVariantMap& configurationMap )
     m_requiredBytes = Calamares::GiBtoBytes( gs->value( "requiredStorageGiB" ).toDouble() );
 
     m_core->partitionLayout().init( m_config->defaultFsType(), configurationMap.value( "partitionLayout" ).toList() );
+    m_besideLayout = configurationMap.value( "besidePartitionLayout" ).toList();
     m_core->dirFSRestrictLayout().init( configurationMap.value( "directoryFilesystemRestrictions" ).toList() );
 
     auto* watcher = new QFutureWatcher< void >( this );
@@ -522,9 +526,21 @@ PilotViewStep::applyBeside( Device* device )
         stop( QStringLiteral( "cannot-share" ), QStringLiteral( "The drive has no single startup volume to share" ) );
         return QStringLiteral( "cannot-share" );
     }
+    const qint64 room = startup.first()->available();
+    if ( room >= 0 && room < STARTUP_ROOM )
+    {
+        stop( QStringLiteral( "cannot-share" ), QStringLiteral( "The startup volume is full" ) );
+        return QStringLiteral( "cannot-share" );
+    }
 
     // What follows is ChoicePage::doAlongsideApply() and ChoicePage::onLeave().
+    // The room that is freed gets the layout for a shared drive, which has no
+    // startup volume of its own.
     m_config->setInstallChoice( Config::InstallChoice::Alongside );
+    if ( !m_besideLayout.isEmpty() )
+    {
+        m_core->partitionLayout().init( m_config->defaultFsType(), m_besideLayout );
+    }
     const qint64 first = other->firstSector();
     const qint64 oldLast = other->lastSector();
     const qint64 newLast = first + keep / device->logicalSize();

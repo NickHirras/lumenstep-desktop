@@ -177,6 +177,31 @@ int main(void) {
     [act performClick:nil];
     BOOL acted = [owner->actions count] == 3 && [[owner->actions lastObject] intValue] == LMSetupActionPrimary;
     NSCAssert(acted, @"a deliberate click acts");
+    // A lasting change that loses nothing is guarded the same way, and keeps
+    // the accent: red is only for a loss.
+    LMSetupPage *commit = [LMSetupPage pageWithIdentifier:@"commit" title:@"Make room and install?" message:@"Nothing is erased."];
+    commit->tone = LMSetupToneCommit;
+    commit->primary = @"Make Room and Install"; commit->leading = @"Go Back";
+    [flow present:commit forward:YES animated:NO];
+    act = [flow buttonFor:LMSetupActionPrimary];
+    back = [flow buttonFor:LMSetupActionLeading];
+    BOOL noRed = ![act isDestructive] && ![back isDestructive];
+    NSCAssert(noRed, @"a commit page has no red");
+    BOOL guarded = [[back keyEquivalent] isEqual:@"\r"] && ![[act keyEquivalent] length]
+        && [window firstResponder] == back && ![act isEnabled];
+    NSCAssert(guarded, @"a commit page keeps the keyboard on the way back and waits before it answers");
+    [owner->actions removeAllObjects];
+    [act performClick:nil];
+    NSCAssert(![owner->actions count], @"an early click commits nothing");
+    [flow performKeyEquivalent:key('\r')];
+    [flow performKeyEquivalent:key(27)];
+    BOOL bothBack = [owner->actions count] == 2 && [[owner->actions objectAtIndex:0] intValue] == LMSetupActionLeading
+        && [[owner->actions lastObject] intValue] == LMSetupActionLeading;
+    NSCAssert(bothBack, @"Return and Escape take the way back on a commit page");
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:LMTimeConfirmArm / 1000.0 + 0.3]];
+    [act performClick:nil];
+    BOOL committed = [act isEnabled] && [[owner->actions lastObject] intValue] == LMSetupActionPrimary;
+    NSCAssert(committed, @"then a deliberate click commits");
     [flow present:first forward:NO animated:NO];
     NSCAssert([[flow buttonFor:LMSetupActionPrimary] isEnabled] && ![[flow buttonFor:LMSetupActionPrimary] isDestructive],
         @"an ordinary page's way forward is accent and answers at once");
@@ -194,10 +219,32 @@ int main(void) {
     NSCAssert(NSMinX([picker frame]) <= LMLayoutPageInset && NSWidth([picker frame]) <= 320, @"one column when narrow");
     LMSetupPage *wide = [LMSetupPage pageWithIdentifier:@"wide" title:@"Install beside Windows 11?" message:@""];
     wide->primary = @"Shrink Windows and Install"; wide->leading = @"Go Back and Change Something";
-    wide->tone = LMSetupToneConsequence;
+    wide->tone = LMSetupToneCommit;
     [flow present:wide forward:YES animated:NO];
     NSRect a = [[flow buttonFor:LMSetupActionLeading] frame], b = [[flow buttonFor:LMSetupActionPrimary] frame];
     NSCAssert(NSMinY(b) > NSMinY(a) && NSWidth(a) == NSWidth(b), @"stacked in reading order");
+
+    // The way back looks the same on every page that has one, a stopped page included.
+    LMSetupPage *stopped = [LMSetupPage pageWithIdentifier:@"stopped" title:@"Windows isn't fully shut down" message:@""];
+    stopped->tone = LMSetupToneStopped;
+    stopped->primary = @"Check Again"; stopped->leading = @"Back";
+    [flow present:stopped forward:YES animated:NO];
+    NSCAssert([[flow buttonFor:LMSetupActionLeading] icon] == LMIconBack, @"back keeps its mark on a stopped page");
+    stopped = [LMSetupPage pageWithIdentifier:@"dead-end" title:@"No drive found" message:@""];
+    stopped->tone = LMSetupToneStopped;
+    stopped->primary = @"Check Again";
+    [flow present:stopped forward:YES animated:NO];
+    NSCAssert([[flow buttonFor:LMSetupActionLeading] icon] != LMIconBack, @"no mark without a way back");
+
+    // A title that wraps never leaves one word alone on its last line.
+    NSFont *titleFont = LMFont(LMTypeTitleSize, YES);
+    NSString *joined = [NSString stringWithFormat:@"Share the drive with Windows%C11", (unichar)0x00a0];
+    NSCAssert([LMSetupTitle(@"Share the drive with Windows 11", titleFont, LMLayoutSetupLead) isEqual:joined],
+        @"the last two words stay together");
+    NSCAssert([LMSetupTitle(@"Welcome", titleFont, LMLayoutSetupLead) isEqual:@"Welcome"]
+        && [LMSetupTitle(@"Two words", titleFont, LMLayoutSetupLead) isEqual:@"Two words"], @"short titles are left alone");
+    NSCAssert([LMSetupTitle(@"Share the drive with Windows 11", titleFont, 40) isEqual:@"Share the drive with Windows 11"],
+        @"words too wide to share a line may part");
 
     // Ready-made bodies keep room for their status line, so showing it moves nothing.
     LMSetupNote *note = [[[LMSetupNote alloc] initWithHeading:@"What to do next" text:@"Try again."] autorelease];

@@ -133,15 +133,21 @@ def ocr(picture):
                           capture_output=True, text=True).stdout
 
 
+NEGATIVE = bytes(255 - value for value in range(256))
+
+
 class Machine:
-    def __init__(self, work, *, iso=None, disks=(), secure_boot=True, memory=4096,
+    def __init__(self, work, *, iso=None, disks=(), discs=(), secure_boot=True, memory=4096,
                  network="isolated", width=1440, height=900, firmware_state=None):
         """disks is a list of (image path, model name) pairs, attached as SATA drives
-        in order. network is "none", "isolated" (a link with no way out) or "online".
+        in order. discs is a list of read-only disc images for SATA disc drives,
+        which the firmware tries after the drives. network is "none", "isolated"
+        (a link with no way out) or "online".
         """
         self.work = image(os.path.join(work, "machine")).rsplit(os.sep, 1)[0]
         self.iso = image(iso) if iso else None
         self.disks = [(image(path), model) for path, model in disks]
+        self.discs = [image(path) for path in discs]
         self.secure_boot = secure_boot
         self.memory = memory
         self.network = network
@@ -199,6 +205,9 @@ class Machine:
             command += ["-drive", f"if=none,id=disk{index},format=qcow2,discard=unmap,file={path}",
                         "-device", f"ide-hd,bus=ide.{index},drive=disk{index},model={model},rotation_rate=1,"
                                    f"serial=LUMENTEST{index:04d},bootindex={index + 2}"]
+        for index, path in enumerate(self.discs, len(self.disks)):
+            command += ["-drive", f"if=none,id=disc{index},format=raw,readonly=on,media=cdrom,file={path}",
+                        "-device", f"ide-cd,bus=ide.{index},drive=disc{index},bootindex={index + 2}"]
         if self.network == "none":
             command += ["-nic", "none"]
         else:
@@ -325,18 +334,36 @@ class Machine:
         self.qmp("screendump", filename=path, format="png")
         return path
 
-    def corners(self):
-        """The colours of the four corner pixels of the screen. A page that
-        fills the screen has one colour in all of them."""
-        path = image(os.path.join(self.work, "corners.ppm"))
+    def pixels(self):
+        """The screen as it is now: its width, its height, and three bytes for
+        each pixel, row by row."""
+        path = image(os.path.join(self.work, "screen.ppm"))
         self.qmp("screendump", filename=path)
         with open(path, "rb") as picture:
             data = picture.read()
         os.unlink(path)
         width, height = (int(number) for number in data.split(maxsplit=3)[1:3])
-        pixels = data[-width * height * 3:]
+        return width, height, data[-width * height * 3:]
+
+    def corners(self):
+        """The colours of the four corner pixels of the screen. A page that
+        fills the screen has one colour in all of them."""
+        width, height, pixels = self.pixels()
         return {tuple(pixels[(y * width + x) * 3:][:3])
                 for x in (0, width - 1) for y in (0, height - 1)}
+
+    def pale_text(self):
+        """The text on the screen where it is pale on a coloured ground, as in
+        a Windows console. The reader finds dark words on a pale ground, so it
+        is given one colour of the screen with light and dark exchanged."""
+        width, height, pixels = self.pixels()
+        path = os.path.join(self.work, "pale.pgm")
+        with open(path, "wb") as picture:
+            picture.write(b"P5 %d %d 255\n" % (width, height) + pixels[::3].translate(NEGATIVE))
+        try:
+            return ocr(path)
+        finally:
+            os.unlink(path)
 
     def settle(self, path, seconds=20, quiet=0.6):
         """Take a screenshot once the picture has stopped changing."""
@@ -356,17 +383,28 @@ class Machine:
                 raise Failure(f"the screen was still changing after {seconds} seconds: {path}")
             time.sleep(0.15)
 
-    def wait_text(self, words, path, seconds=60):
-        """Wait until the screen shows the given words, and keep that screenshot."""
+    def wait_text(self, words, path, seconds=60, pale=False):
+        """Wait until the screen shows the given words, and keep that screenshot.
+        pale looks for pale words on a coloured ground: see pale_text."""
         deadline = time.monotonic() + seconds
         while True:
             self.screenshot(path)
-            seen = " ".join(ocr(path).split())
+            seen = " ".join((self.pale_text() if pale else ocr(path)).split())
             if words.lower() in seen.lower():
                 return path
             if time.monotonic() > deadline:
                 raise Failure(f"never saw “{words}” on screen; last screenshot: {path}")
             time.sleep(0.5)
+
+    def serial_end(self):
+        """The position its serial port has reached, to read on from later."""
+        return os.path.getsize(os.path.join(self.work, "serial.log"))
+
+    def serial(self, since=0):
+        """What the machine has written to its serial port, from a position on."""
+        with open(os.path.join(self.work, "serial.log"), "rb") as log:
+            log.seek(since)
+            return log.read().decode(errors="replace")
 
     def writes(self):
         """How many write requests each attached drive has received since the

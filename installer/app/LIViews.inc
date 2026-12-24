@@ -93,9 +93,11 @@
 @interface LIDriveCard : NSView <LMSetupCarried> {
     LIDrive *drive;
     CGFloat progress;
-    BOOL returning, bare;
+    BOOL returning, bare, shared;
 }
 - (id)initWithDrive:(LIDrive *)value;
+// The drive is kept and shared, not erased.
+- (void)setShared:(BOOL)flag;
 // Travels from the confirmation back to its row.
 - (void)setReturning:(BOOL)flag;
 // The row at the other end is too narrow to show its tile.
@@ -121,12 +123,14 @@
 - (BOOL)isFlipped { return YES; }
 - (void)setReturning:(BOOL)flag { returning = flag; progress = flag ? 1 : 0; }
 - (void)setBare:(BOOL)flag { bare = flag; }
+- (void)setShared:(BOOL)flag { shared = flag; }
 - (void)setCarryProgress:(CGFloat)value {
     progress = returning ? 1 - value : value;
     [self setNeedsDisplay:YES];
 }
 - (NSString *)accessibilityLabel {
-    return [NSString stringWithFormat:@"%@: %@. %@", LIText(@"confirm.card"), drive->title, drive->contents];
+    return [NSString stringWithFormat:@"%@: %@. %@", LIText(shared ? @"confirm.beside.card" : @"confirm.card"),
+        drive->title, drive->contents];
 }
 + (CGFloat)textStart:(CGFloat)pad { return pad + LMSpace8 + LMSpace3; }
 // The name and size are never cut short here. A long one wraps.
@@ -177,19 +181,26 @@
     LIDrive *drive;
     NSTextField *erase, *undo, *others;
 }
-- (id)initWithDrive:(LIDrive *)value;
+// share is nil when the whole drive is erased.
+- (id)initWithDrive:(LIDrive *)value share:(LIShare *)share;
 - (NSRect)cardFrameForWidth:(CGFloat)width;
 - (LIDriveCard *)card;
 @end
 @implementation LIConfirm
-- (id)initWithDrive:(LIDrive *)value {
+- (id)initWithDrive:(LIDrive *)value share:(LIShare *)share {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     drive = [value retain];
     card = [[[LIDriveCard alloc] initWithDrive:drive] autorelease];
+    [card setShared:share != nil];
     [self addSubview:card];
-    erase = [self label:[drive eraseStatement] font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
-    undo = [self label:LIText(@"confirm.undo") font:LMFont(LMTypeBodySize, YES) role:LMSetupRoleInk];
-    others = [self label:LIText(@"confirm.others") font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
+    // What changes, what is lost or kept, and what else to know, in that order.
+    NSString *change = share ? LIFormat(@"confirm.beside.change", share->system, LISize(share->size),
+        LISize(share->keep), LISize([share room])) : [drive eraseStatement];
+    NSString *weight = share ? LIFormat(@"confirm.beside.kept", share->system) : LIText(@"confirm.undo");
+    erase = [self label:change font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleInk];
+    undo = [self label:weight font:LMFont(LMTypeBodySize, YES) role:LMSetupRoleInk];
+    others = [self label:LIText(share ? @"confirm.beside.care" : @"confirm.others")
+                    font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
     return self;
 }
 - (void)dealloc { [drive release]; [super dealloc]; }
@@ -204,6 +215,113 @@
     CGFloat y = [self place:erase x:0 y:NSMaxY(frame) + LMSpace5 width:width minimum:LMTypeBodyHeight];
     y = [self place:undo x:0 y:y + LMSpace2 width:width minimum:LMTypeBodyHeight];
     [self place:others x:0 y:y + LMSpace4 width:width minimum:LMTypeBodyHeight];
+}
+@end
+
+// A bar segment whose two ends have different corners. In right-to-left
+// layouts the ends swap with the segment.
+static NSBezierPath *LISplitShape(NSRect r, CGFloat leading, CGFloat trailing, BOOL rtl) {
+    CGFloat west = rtl ? trailing : leading, east = rtl ? leading : trailing;
+    west = MIN(west, NSWidth(r) / 2.0); east = MIN(east, NSWidth(r) / 2.0);
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path moveToPoint:NSMakePoint(NSMinX(r) + west, NSMinY(r))];
+    [path lineToPoint:NSMakePoint(NSMaxX(r) - east, NSMinY(r))];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(r), NSMinY(r))
+        toPoint:NSMakePoint(NSMaxX(r), NSMinY(r) + east) radius:east];
+    [path lineToPoint:NSMakePoint(NSMaxX(r), NSMaxY(r) - east)];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(r), NSMaxY(r))
+        toPoint:NSMakePoint(NSMaxX(r) - east, NSMaxY(r)) radius:east];
+    [path lineToPoint:NSMakePoint(NSMinX(r) + west, NSMaxY(r))];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(r), NSMaxY(r))
+        toPoint:NSMakePoint(NSMinX(r), NSMaxY(r) - west) radius:west];
+    [path lineToPoint:NSMakePoint(NSMinX(r), NSMinY(r) + west)];
+    [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMinX(r), NSMinY(r))
+        toPoint:NSMakePoint(NSMinX(r) + west, NSMinY(r)) radius:west];
+    [path closePath];
+    return path;
+}
+
+// A shared drive drawn to scale: what the other system uses, the room it
+// keeps, and LumenStep's part. It follows the chosen way of sharing.
+@interface LISplit : LMSetupPane {
+    LIShare *share;
+    NSTextField *theirs, *ours, *usage;
+    LMSpring divide;   // The other system's part of the whole, 0 to 1.
+    NSTimeInterval requested;
+}
+- (id)initWithShare:(LIShare *)value;
+// The choice changed.
+- (void)follow;
+@end
+@implementation LISplit
+static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch = LMSpace3;
+- (id)initWithShare:(LIShare *)value {
+    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
+    share = [value retain];
+    theirs = [self label:share->system font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
+    ours = [self label:LIText(@"app.product") font:LMFont(LMTypeLabelSize, YES) role:LMSetupRoleInk];
+    usage = [self label:LIFormat(@"share.inUse", share->system, LISize(share->used))
+                   font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
+    double part = share->size ? (double)share->keep / (double)share->size : 1;
+    divide = (LMSpring){.value = part, .destination = part};
+    return self;
+}
+- (void)dealloc { [share release]; [super dealloc]; }
+- (void)follow {
+    double part = share->size ? (double)share->keep / (double)share->size : 1;
+    LMSpringTargetSpatial(&divide, part, LMMotionNow(), LMSpringSpatialDefault, 0.0005, LMReducedMotion());
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    return LIFormat(@"share.bar", share->system, LISize(share->keep), LISize([share room]));
+}
+- (CGFloat)heightForWidth:(CGFloat)width {
+    return LISplitBar + LMSpace2 + LMTypeLabelHeight + LMSpace1
+        + MAX(LMTypeLabelHeight, LMSetupTextHeight([usage stringValue], [usage font], width));
+}
+- (void)arrange {
+    CGFloat width = NSWidth([self bounds]), y = LISplitBar + LMSpace2, inset = LISplitSwatch + LMSpace2;
+    CGFloat half = floor(width / 2.0);
+    BOOL rtl = LMViewIsRTL(self);
+    [theirs setFrame:LMLogicalRect([self bounds], NSMakeRect(inset, y, half - inset, LMTypeLabelHeight), rtl)];
+    [ours setFrame:LMLogicalRect([self bounds], NSMakeRect(half + inset, y, width - half - inset, LMTypeLabelHeight), rtl)];
+    [self place:usage x:0 y:y + LMTypeLabelHeight + LMSpace1 width:width minimum:LMTypeLabelHeight];
+}
+- (void)drawRect:(NSRect)dirty {
+    if (LMSpringAdvance(&divide, LMMotionNow())) LMRequestFrame(self, &requested);
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    NSRect b = [self bounds];
+    CGFloat width = NSWidth(b), cap = LISplitBar / 2.0, inner = LMRadiusGroupInner;
+    // Neither part may vanish, however the drive is divided.
+    CGFloat edge = MIN(width - LISplitBar - LISplitGap, MAX(LISplitBar, round(width * divide.value)));
+    CGFloat used = share->size ? MIN(edge, MAX(0, round(width * (double)share->used / (double)share->size))) : 0;
+    unsigned kept = p.dark ? LMMixHex(p.controlBg, p.ink, 0.22) : LMMixHex(p.controlBg, p.ink, 0.14);
+    unsigned filled = LMMixHex(kept, p.ink, p.dark ? 0.30 : 0.34);
+
+    // The other system's part: outer end round, the end at the divide nearly square.
+    NSRect left = LMLogicalRect(b, NSMakeRect(0, 0, edge, LISplitBar), rtl);
+    NSBezierPath *shape = LISplitShape(left, cap, inner, rtl);
+    [LMRawColor(kept) setFill]; [shape fill];
+    if (used > 0) {
+        [NSGraphicsContext saveGraphicsState];
+        [shape addClip];
+        [LMRawColor(filled) setFill];
+        NSRectFill(LMLogicalRect(b, NSMakeRect(0, 0, used, LISplitBar), rtl));
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    NSRect right = LMLogicalRect(b, NSMakeRect(edge + LISplitGap, 0, width - edge - LISplitGap, LISplitBar), rtl);
+    [LMRawColor(p.accentFill) setFill];
+    [LISplitShape(right, inner, cap, rtl) fill];
+
+    // A swatch beside each name, so the picture reads without its colors too.
+    CGFloat y = LISplitBar + LMSpace2 + (LMTypeLabelHeight - LISplitSwatch) / 2.0, half = floor(width / 2.0);
+    NSRect first = LMLogicalRect(b, NSMakeRect(0, y, LISplitSwatch, LISplitSwatch), rtl);
+    NSRect second = LMLogicalRect(b, NSMakeRect(half, y, LISplitSwatch, LISplitSwatch), rtl);
+    [LMRawColor(filled) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:first xRadius:LMRadiusGroupInner yRadius:LMRadiusGroupInner] fill];
+    [LMRawColor(p.accentFill) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:second] fill];
 }
 @end
 

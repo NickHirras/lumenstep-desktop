@@ -21,9 +21,13 @@
 // The pages people move through in order. Others branch off these.
 static NSString *const LIWelcome = @"welcome", *const LILanguage = @"language", *const LIKeyboard = @"keyboard",
     *const LIInternet = @"internet", *const LIName = @"name", *const LIPassword = @"password",
-    *const LIPlace = @"place", *const LIDriveStep = @"drive", *const LIConfirmStep = @"confirm";
+    *const LIPlace = @"place", *const LIDriveStep = @"drive", *const LIHowStep = @"how",
+    *const LIShareStep = @"share", *const LIConfirmStep = @"confirm";
 static NSString *const LIChecking = @"checking", *const LIWifiPassword = @"internet.password",
     *const LIOffline = @"internet.none", *const LIInstalling = @"installing", *const LIDone = @"done";
+// Not a page: after the drives are checked again, ask once more whether the
+// other system can make room.
+static NSString *const LIKeeping = @"how.keep";
 
 static NSString *LIEnvironment(const char *name) {
     const char *value = getenv(name);
@@ -123,7 +127,9 @@ static BOOL LIClaimInstance(void) {
     BOOL online, wifi;
 
     // Page bodies live as long as the app, so answers survive Back.
-    LMSetupChooser *languageBody, *keyboardBody, *internetBody, *placeBody, *driveBody;
+    LMSetupChooser *languageBody, *keyboardBody, *internetBody, *placeBody, *driveBody, *howBody, *shareBody;
+    LISplit *splitBody;
+    NSString *how;   // "keep" or "replace" for a drive that holds another system, once chosen.
     LMForm *nameForm, *passwordForm, *wifiForm;
     LIFormPane *wifiPane;
     LIProgress *progressBody;
@@ -144,6 +150,7 @@ static BOOL LIClaimInstance(void) {
 - (void)connect;
 - (void)join:(NSString *)password;
 - (void)joinFinished:(BOOL)joined;
+- (void)keepOther;
 - (void)install;
 - (void)restart;
 - (void)restartWith:(NSArray *)command;
@@ -263,12 +270,16 @@ static BOOL LIClaimInstance(void) {
 - (BOOL)skips:(NSString *)step {
     if ([step isEqual:LILanguage]) return [languages count] < 2;
     if ([step isEqual:LIInternet]) return online;
+    // Only a drive that holds another system raises the question of keeping it,
+    // and only more than one way to share raises the question of how.
+    if ([step isEqual:LIHowStep]) return ![answers->drive->systems count];
+    if ([step isEqual:LIShareStep]) return !answers->share || [[answers->share choices] count] < 2;
     return NO;
 }
 
 - (NSString *)stepFrom:(NSString *)step by:(NSInteger)direction {
     NSArray *steps = [NSArray arrayWithObjects:LIWelcome, LILanguage, LIKeyboard, LIInternet, LIName,
-        LIPassword, LIPlace, LIDriveStep, LIConfirmStep, nil];
+        LIPassword, LIPlace, LIDriveStep, LIHowStep, LIShareStep, LIConfirmStep, nil];
     NSInteger at = (NSInteger)[steps indexOfObject:step];
     if (at == NSNotFound) return LIWelcome;
     for (at += direction; at >= 0 && at < (NSInteger)[steps count]; at += direction) {
@@ -366,6 +377,8 @@ static BOOL LIClaimInstance(void) {
     [keyboardBody release]; keyboardBody = nil;
     [placeBody release]; placeBody = nil;
     [driveBody release]; driveBody = nil;
+    [howBody release]; howBody = nil;
+    [shareBody release]; shareBody = nil; splitBody = nil;
     [internetBody release]; internetBody = nil;
     [nameForm release]; nameForm = nil; changeLogin = nil;
     [passwordForm release]; passwordForm = nil;
@@ -510,6 +523,18 @@ static BOOL LIClaimInstance(void) {
     return nil;
 }
 
+// What was decided about a drive belongs to that drive as it was just seen.
+- (void)chooseDrive:(LIDrive *)drive {
+    BOOL same = drive && answers->drive && [[drive identity] isEqual:[answers->drive identity]];
+    [answers->drive autorelease];
+    answers->drive = [drive retain];
+    [answers->share release]; answers->share = nil;
+    if (!same) { [how release]; how = nil; }
+    [howBody release]; howBody = nil;
+    [shareBody release]; shareBody = nil; splitBody = nil;
+    [driveBody setCaption:nil attention:NO];
+}
+
 - (void)listDrives {
     NSMutableArray *options = [NSMutableArray array];
     NSString *chosen = nil, *only = nil;
@@ -527,9 +552,7 @@ static BOOL LIClaimInstance(void) {
     }
     if (!chosen && usable == 1) chosen = only;
     [driveBody setOptions:options selected:chosen];
-    [answers->drive autorelease];
-    answers->drive = [[self driveAt:chosen] retain];
-    [driveBody setCaption:nil attention:NO];
+    [self chooseDrive:[self driveAt:chosen]];
 }
 
 - (LMSetupPage *)drivePage {
@@ -544,19 +567,88 @@ static BOOL LIClaimInstance(void) {
 }
 
 - (void)driveChanged:(LMOptionPicker *)picker {
-    [answers->drive autorelease];
-    answers->drive = [[self driveAt:[picker selectedKey]] retain];
-    [driveBody setCaption:nil attention:NO];
+    [self chooseDrive:[self driveAt:[picker selectedKey]]];
+}
+
+// A drive that already holds a system: keep it, or replace it.
+- (LMSetupPage *)howPage {
+    NSString *others = LIJoin(answers->drive->systems);
+    if (!howBody) {
+        howBody = [[LMSetupChooser alloc] initWithName:LIText(@"how.list") searchable:NO compact:NO];
+        [[howBody picker] setTarget:self changed:@selector(howChanged:)];
+        LMOption *keep = [LMOption optionWithKey:@"keep" title:LIFormat(@"how.keep.title", others)
+                                          detail:LIText(@"how.keep.detail")];
+        LMOption *replace = [LMOption optionWithKey:@"replace" title:LIFormat(@"how.replace.title", others)
+                                             detail:LIFormat(@"how.replace.detail", others)];
+        keep->icon = LMIconComputer;
+        replace->icon = LMIconDrive;
+        // Keeping what is there is the answer that loses nothing.
+        [howBody setOptions:[NSArray arrayWithObjects:keep, replace, nil] selected:how ?: @"keep"];
+    }
+    LMSetupPage *page = [self question:LIHowStep shape:4 icon:LMIconComputer body:howBody];
+    [page->title autorelease];
+    page->title = [LIFormat(@"how.title", others) copy];
+    page->focus = [[[howBody picker] list] retain];
+    return page;
+}
+
+- (void)howChanged:(LMOptionPicker *)picker { [howBody setCaption:nil attention:NO]; }
+
+// How the room the other system is not using is divided.
+- (LMSetupPage *)sharePage {
+    LIShare *share = answers->share;
+    if (!shareBody) {
+        shareBody = [[LMSetupChooser alloc] initWithName:LIText(@"share.list") searchable:NO compact:NO];
+        [[shareBody picker] setTarget:self changed:@selector(shareChanged:)];
+        NSMutableArray *options = [NSMutableArray array];
+        for (LIChoice *choice in [share choices])
+            [options addObject:[LMOption optionWithKey:choice->key title:choice->title detail:choice->note]];
+        [shareBody setOptions:options selected:[share chosen]];
+        splitBody = [[[LISplit alloc] initWithShare:share] autorelease];
+        [shareBody setExtra:splitBody];
+    }
+    LMSetupPage *page = [self question:LIShareStep shape:6 icon:LMIconDrive body:shareBody];
+    [page->title autorelease];
+    page->title = [LIFormat(@"share.title", share->system) copy];
+    [page->message autorelease];
+    page->message = [LIFormat(@"share.message", share->system) copy];
+    page->focus = [[[shareBody picker] list] retain];
+    return page;
+}
+
+- (void)shareChanged:(LMOptionPicker *)picker {
+    if ([picker selectedKey]) [answers->share choose:[picker selectedKey]];
+    [splitBody follow];
+    [shareBody setCaption:nil attention:NO];
+}
+
+// Ask the drive whether the system on it can make room. When it cannot say
+// yes for certain, the flow stops and says why.
+- (void)keepOther {
+    LIStop *why = nil;
+    LIShare *share = [answers->drive shareOrStop:&why];
+    [answers->share release];
+    answers->share = [share retain];
+    [shareBody release]; shareBody = nil; splitBody = nil;
+    [stop release];
+    stop = [why retain];
+    if (!answers->drive) [self show:LIDriveStep forward:NO];
+    else if (stop) [self show:stop->identifier forward:YES];
+    else [self advanceFrom:LIHowStep];
 }
 
 - (LMSetupPage *)confirmPage {
-    LMSetupPage *page = [self page:LIConfirmStep text:LIConfirmStep shape:1 icon:LMIconWarning];
-    page->tone = LMSetupToneConsequence;
+    LIShare *share = answers->share;
+    LMSetupPage *page = [self page:LIConfirmStep text:share ? @"confirm.beside" : LIConfirmStep
+                             shape:1 icon:share ? LMIconDrive : LMIconWarning];
+    // Erasing is a loss and says so in red. Making room loses nothing, but it
+    // is just as final once it starts, so it is guarded the same way.
+    page->tone = share ? LMSetupToneCommit : LMSetupToneConsequence;
     [confirmBody release];
-    confirmBody = [[LIConfirm alloc] initWithDrive:answers->drive];
+    confirmBody = [[LIConfirm alloc] initWithDrive:answers->drive share:share];
     page->body = [confirmBody retain];
-    // Going back holds the focus and Return. Erasing takes a deliberate reach.
-    page->primary = [LIText(@"confirm.erase") copy];
+    // Going back holds the focus and Return. The act takes a deliberate reach.
+    page->primary = [LIText(share ? @"confirm.beside.install" : @"confirm.erase") copy];
     page->leading = [LIText(@"confirm.back") copy];
     return page;
 }
@@ -572,7 +664,13 @@ static BOOL LIClaimInstance(void) {
 - (LMSetupPage *)donePage {
     LMSetupPage *page = [self page:LIDone text:LIDone shape:5 icon:LMIconCheck];
     page->tone = LMSetupToneDone;
-    page->body = [[self noteWithHeading:nil text:LIFormat(@"done.account", answers->login) details:NO] retain];
+    NSString *text = LIFormat(@"done.account", answers->login);
+    if (answers->share) {
+        NSString *other = answers->share->system;
+        text = [NSString stringWithFormat:@"%@ %@", text, LIFormat(@"done.beside", other)];
+        if ([other hasPrefix:@"Windows"]) text = [NSString stringWithFormat:@"%@ %@", text, LIText(@"done.besideWindows")];
+    }
+    page->body = [[self noteWithHeading:nil text:text details:NO] retain];
     page->primary = [LIText(@"done.restart") copy];
     page->secondary = [LIText(@"done.later") copy];
     return page;
@@ -585,6 +683,8 @@ static BOOL LIClaimInstance(void) {
     page->icon = LMIconWarning;
     page->body = [[self noteWithHeading:LIText(@"stop.next") text:stop->next details:YES] retain];
     page->primary = [(stop->primary ?: LIText(@"stop.close")) copy];
+    // The drive itself is fine, so the way back to another answer stays open.
+    if (stop->choosesAgain) page->leading = [LIText(@"action.back") copy];
     return page;
 }
 
@@ -640,6 +740,8 @@ static BOOL LIClaimInstance(void) {
     if ([identifier isEqual:LIPassword]) return [self passwordPage];
     if ([identifier isEqual:LIPlace]) return [self placePage];
     if ([identifier isEqual:LIDriveStep]) return [self drivePage];
+    if ([identifier isEqual:LIHowStep]) return [self howPage];
+    if ([identifier isEqual:LIShareStep]) return [self sharePage];
     if ([identifier isEqual:LIConfirmStep]) return [self confirmPage];
     if ([identifier isEqual:LIInstalling]) return [self installingPage];
     if ([identifier isEqual:LIDone]) return [self donePage];
@@ -679,6 +781,11 @@ static BOOL LIClaimInstance(void) {
 - (void)show:(NSString *)identifier forward:(BOOL)forward {
     // Without Wi-Fi there is no network to pick, only the fact to state.
     if ([identifier isEqual:LIInternet] && !wifi) identifier = LIOffline;
+    // These pages are about a chosen drive. Without one, choose first.
+    NSArray *aboutDrive = [NSArray arrayWithObjects:LIHowStep, LIShareStep, LIConfirmStep, nil];
+    if ([aboutDrive containsObject:identifier] && !answers->drive) identifier = LIDriveStep;
+    if ([identifier isEqual:LIShareStep] && !answers->share) identifier = LIHowStep;
+    if ([identifier isEqual:LIHowStep] && ![answers->drive->systems count]) identifier = LIDriveStep;
     NSString *from = [flow page] ? [flow page]->identifier : nil;
     LMSetupPage *page = [self pageNamed:identifier];
     if ([identifier isEqual:LIConfirmStep] && [from isEqual:LIDriveStep]) [self carryDriveTo:page forward:YES];
@@ -701,6 +808,8 @@ static BOOL LIClaimInstance(void) {
         if (![[flow page]->identifier isEqual:LIChecking]) [self show:LIChecking forward:YES];
     } else if (stop) {
         [self show:stop->identifier forward:YES];
+    } else if ([identifier isEqual:LIKeeping]) {
+        [self keepOther];
     } else {
         [self show:identifier forward:YES];
     }
@@ -718,15 +827,22 @@ static BOOL LIClaimInstance(void) {
         else [self close];
     } else if ([at isEqual:LIConfirmStep]) {
         if (primary) [self install];
-        else [self show:LIDriveStep forward:NO];
+        else [self backFrom:at];
     } else if ([at isEqual:LIDone]) {
         if (primary) [self restart];
         else [self close];
     } else if ([flow page]->tone == LMSetupToneStopped) {
+        if (stop->choosesAgain && !primary) {
+            // Back to the question, where the drive can be used another way.
+            [stop release]; stop = nil;
+            [self show:LIHowStep forward:NO];
+            return;
+        }
         if (!stop->retriesProbe) { [self close]; return; }
         // After a failed installation the answers stand. Only the drive is in question.
+        BOOL keeping = stop->choosesAgain;
         [self startProbe];
-        [self continueTo:answers->password ? LIDriveStep : [self stepFrom:LIWelcome by:1]];
+        [self continueTo:keeping ? LIKeeping : answers->password ? LIDriveStep : [self stepFrom:LIWelcome by:1]];
     } else if ([at isEqual:LIOffline]) {
         if (primary) [self show:LIName forward:YES];
         else if (leading) [self backFrom:LIInternet];
@@ -754,6 +870,17 @@ static BOOL LIClaimInstance(void) {
         [self advanceFrom:at];
     } else if ([at isEqual:LIDriveStep]) {
         if (!answers->drive) { [self require:driveBody message:@"drive.choose"]; return; }
+        [self advanceFrom:at];
+    } else if ([at isEqual:LIHowStep]) {
+        NSString *chosen = [[howBody picker] selectedKey];
+        if (!chosen) { [self require:howBody message:@"how.choose"]; return; }
+        [how autorelease];
+        how = [chosen copy];
+        if ([how isEqual:@"keep"]) { [self keepOther]; return; }
+        [answers->share release]; answers->share = nil;
+        [self advanceFrom:at];
+    } else if ([at isEqual:LIShareStep]) {
+        if (![[shareBody picker] selectedKey]) { [self require:shareBody message:@"share.choose"]; return; }
         [self advanceFrom:at];
     } else {
         [self advanceFrom:at];
@@ -981,7 +1108,7 @@ static BOOL LIClaimInstance(void) {
     // An engine that ended without a word leaves only what was heard before.
     NSString *state = driveState ?: (started ? @"changed" : @"unknown");
     stop = installed ? nil : [[LIStop stopForInstallFailure:[failures objectForKey:@"install"] ?: @"engine"
-                                                      drive:answers->drive state:state] retain];
+                                                      drive:answers->drive share:answers->share state:state] retain];
     [self show:installed ? LIDone : stop->identifier forward:YES];
     // The outcome is worth interrupting for. Show it before the activity
     // ends, or an app whose window was closed would have nothing left to do.

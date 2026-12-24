@@ -16,6 +16,7 @@ APP, THEME, OUT, FAKES = sys.argv[1:5]
 ONLY = sys.argv[5:]
 RUNTIME = os.environ['XDG_RUNTIME_DIR']
 PASSWORD = 'tide pool 42'
+GB = 1000 ** 3
 
 
 class Installer:
@@ -94,6 +95,12 @@ class Installer:
         the page appears, and Tab moves to it from the way back."""
         time.sleep(1.2)
         self.key('Tab')
+
+    def replace(self):
+        """A drive that holds a system asks first whether to keep it. Take its place."""
+        self.go('how')
+        self.key('Down')
+        self.go('confirm')
 
     def go(self, page, *keys):
         """Press the keys, then expect to arrive on the page."""
@@ -210,12 +217,17 @@ def whole_drive():
     app.shot('17-place')
     app.go('drive')
     app.shot('18-drive')
+    # The drive holds Windows, so the app asks before assuming it should go.
+    app.go('how')
+    app.shot('18a-how')
+    app.key('Down')
+    app.shot('18b-how-replace')
     app.go('confirm')
     app.shot('19-confirm')
     # Return and Escape are both the safe way out of the confirmation.
-    app.go('drive')
+    app.go('how')
     app.go('confirm')
-    app.go('drive', 'Escape')
+    app.go('how', 'Escape')
     # The button that erases sits where Continue was. A second click that
     # lands on it as the page arrives does nothing.
     app.key('Return', pause=0)
@@ -223,11 +235,13 @@ def whole_drive():
     app.click_erase()
     time.sleep(.3)
     assert app.page() == 'confirm' and not os.path.exists(f'{app.state}/request.json'), 'An early click erased the drive'
-    app.go('drive', 'Escape')
+    app.go('how', 'Escape')
     # Escape goes back a page everywhere else. Answers are kept.
+    app.go('drive', 'Escape')
     app.go('place', 'Escape')
     app.shot('20-place-kept')
     app.go('drive')
+    app.go('how')
     app.go('confirm')
     assert not os.path.exists(f'{app.state}/request.json'), 'The engine was asked to install before the confirmation'
     # Erasing takes a deliberate reach: move to the action, then press it.
@@ -319,7 +333,7 @@ def stops():
                                  ('lost', 'stop.unknown', '50-stop-unknown')):
         app = Installer(install=scenario)
         app.answer()
-        app.go('confirm')
+        app.replace()
         app.reach_erase()
         app.key('space')
         app.wait(page, 30)
@@ -337,6 +351,8 @@ def stops():
             app.key('Tab')
             app.go('drive')
             app.shot('49-drive-after-failure')
+            # The same drive, so the answer about Windows stands.
+            app.go('how')
             app.go('confirm')
             app.reach_erase()
             app.go('installing', 'space')
@@ -357,6 +373,8 @@ def variants():
     app.shot('61-drive-choose')
     app.key('Down', 'Down')
     app.shot('62-drive-second')
+    # A drive that holds files and no system is not asked about keeping one.
+    app.key('Up')
     app.go('confirm')
     app.shot('63-confirm-files')
     app.close()
@@ -398,7 +416,7 @@ def variants():
     app.key('Return')
     app.go('drive')
     app.shot('75-dark-drive')
-    app.go('confirm')
+    app.replace()
     app.shot('76-dark-confirm')
     # By pointer this time. The page has been in view for more than a second.
     app.set(pace=0.3)
@@ -432,9 +450,9 @@ def variants():
     app.key('Return')
     app.shot('84-compact-place')
     app.go('drive')
-    app.key('Down')
+    app.key('Down', 'Down')
     app.shot('85-compact-drive')
-    app.go('confirm')
+    app.replace()
     app.shot('86-compact-confirm')
     app.close()
 
@@ -442,6 +460,204 @@ def variants():
     app = Installer()
     app.go('keyboard')
     app.shot('90-reduced-keyboard', settle=0)
+    app.close()
+    del os.environ['LUMEN_REDUCED_MOTION']
+
+
+def beside():
+    """Installing beside the system already on a drive, and every reason not to."""
+    appearance('light')
+    app = Installer()
+    app.answer()
+    app.go('how')
+    app.shot('100-how')
+    # Keeping what is there is the first answer, and Return takes it.
+    app.go('share')
+    app.shot('101-share')
+    app.key('Down')
+    app.shot('102-share-more', settle=.9)
+    app.key('Down')
+    app.shot('103-share-less', settle=.9)
+    app.key('Up')
+    app.go('confirm')
+    app.shot('104-confirm-beside')
+    # Return and Escape are the safe way out here too, and the choice is kept.
+    app.go('share')
+    app.go('confirm')
+    app.go('share', 'Escape')
+    app.shot('105-share-kept')
+    app.go('confirm')
+    # An early click on the action does nothing, as when erasing.
+    app.go('share', 'Escape')
+    app.key('Return', pause=0)
+    app.wait('confirm', settle=0)
+    app.click_erase()
+    time.sleep(.3)
+    assert app.page() == 'confirm' and not os.path.exists(f'{app.state}/request.json'), 'An early click changed the drive'
+    app.reach_erase()
+    app.shot('106-confirm-beside-focused')
+    app.set(pace=0.35)
+    app.go('installing', 'space')
+    time.sleep(1.6)
+    app.shot('107-installing-beside')
+    app.wait('done', 30)
+    app.shot('108-done-beside')
+    request = app.request()
+    assert request['mode'] == 'beside', request['mode']
+    assert request['beside'] == {'volume': '/dev/nvme0n1p3', 'keep': 284 * GB}, request['beside']
+    assert request['drive']['path'] == '/dev/nvme0n1', request['drive']
+    app.close()
+
+    # Each reason a drive cannot be shared has its own page, and none of them
+    # asks the engine to do anything.
+    for scenario, page, shot in (('asleep', 'stop.asleepWindows', '110-stop-asleep'),
+                                 ('unclean', 'stop.uncleanWindows', '111-stop-unclean'),
+                                 ('bitlocker', 'stop.locked', '112-stop-bitlocker'),
+                                 ('full', 'stop.room', '113-stop-room'),
+                                 ('several', 'stop.several', '114-stop-several'),
+                                 ('debian', 'stop.sameStart', '115-stop-same-start'),
+                                 ('old', 'stop.layout', '116-stop-layout')):
+        app = Installer(drives=scenario)
+        app.answer()
+        app.go('how')
+        app.go(page)
+        app.shot(shot)
+        assert not os.path.exists(f'{app.state}/request.json'), 'The engine was asked to install'
+        if scenario == 'asleep':
+            # Back returns to the question: the drive can still be used another way.
+            app.go('how', 'Escape')
+            app.go(page)
+            # Still asleep: Check Again looks, and says so again.
+            app.key('Return')
+            app.wait(page, 12)
+            # Windows was restarted the right way. Check Again carries on to sharing.
+            app.set(drives='windows')
+            app.key('Return')
+            app.wait('share', 12)
+            app.shot('117-share-after-check')
+        if scenario == 'bitlocker':
+            # Replacing a locked drive is still possible, and says what it cannot see.
+            app.go('how', 'Escape')
+            app.key('Down')
+            app.go('confirm')
+            app.shot('118-confirm-bitlocker-replace')
+        app.close()
+
+    # A Linux that nothing could name is still a system. The question is
+    # asked, keeping it stops with the reason, and replacing it says what goes.
+    app = Installer(drives='unnamed')
+    app.answer()
+    app.go('how')
+    app.shot('127-how-unnamed')
+    app.go('stop.layout')
+    app.shot('128-stop-layout-unnamed')
+    assert not os.path.exists(f'{app.state}/request.json'), 'The engine was asked to install'
+    app.go('how', 'Escape')
+    app.key('Down')
+    app.go('confirm')
+    app.shot('129-confirm-unnamed-replace')
+    app.close()
+
+    # Room for only one way to share: nothing to choose, so the question is not asked.
+    app = Installer(drives='tight')
+    app.answer()
+    app.go('how')
+    app.go('confirm')
+    app.shot('120-confirm-beside-tight')
+    app.go('how')
+    app.close()
+
+    # Beside Linux.
+    app = Installer(drives='ubuntu')
+    app.answer()
+    app.go('how')
+    app.shot('121-how-linux')
+    app.go('share')
+    app.shot('122-share-linux')
+    app.go('confirm')
+    app.shot('123-confirm-beside-linux')
+    app.reach_erase()
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    app.shot('124-done-beside-linux')
+    assert app.request()['beside'] == {'volume': '/dev/nvme0n1p2', 'keep': 145 * GB}, app.request()['beside']
+    app.close()
+
+    # The engine looks once more before it changes anything. What it finds
+    # then is explained the same way, and nothing was changed.
+    app = Installer(install='asleep')
+    app.answer()
+    app.go('how')
+    app.go('share')
+    app.go('confirm')
+    app.reach_erase()
+    app.key('space')
+    app.wait('stop.asleepWindows', 30)
+    app.shot('125-stop-asleep-late')
+    app.set(install='ok')
+    app.key('Return')
+    app.wait('share', 12)
+    app.close()
+
+    # A failure after the drive was changed never claims otherwise.
+    app = Installer(install='middle')
+    app.answer()
+    app.go('how')
+    app.go('share')
+    app.go('confirm')
+    app.reach_erase()
+    app.key('space')
+    app.wait('stop.failedBeside', 30)
+    app.shot('126-stop-failed-beside')
+    app.key('shift+Tab', 'space')
+    time.sleep(.6)
+    details = open(app.saved).read()
+    assert 'install-failed' in details and PASSWORD not in details and 'SERIAL' not in details, details
+    app.key('Tab')
+    app.go('drive')
+    app.close()
+
+    appearance('dark')
+    app = Installer()
+    app.answer()
+    app.go('how')
+    app.shot('130-dark-how')
+    app.go('share')
+    app.shot('131-dark-share')
+    app.go('confirm')
+    app.shot('132-dark-confirm-beside')
+    app.close()
+    app = Installer(drives='asleep')
+    app.answer()
+    app.go('how')
+    app.go('stop.asleepWindows')
+    app.shot('133-dark-stop-asleep')
+    app.close()
+
+    appearance('light')
+    app = Installer(size=(360, 640))
+    app.answer()
+    app.go('how')
+    app.shot('140-compact-how')
+    app.go('share')
+    app.shot('141-compact-share')
+    app.go('confirm')
+    app.shot('142-compact-confirm-beside')
+    app.close()
+    app = Installer(size=(360, 640), drives='full')
+    app.answer()
+    app.go('how')
+    app.go('stop.room')
+    app.shot('143-compact-stop-room')
+    app.close()
+
+    os.environ['LUMEN_REDUCED_MOTION'] = '1'
+    app = Installer()
+    app.answer()
+    app.go('how')
+    app.go('share')
+    app.key('Down')
+    app.shot('150-reduced-share', settle=.1)
     app.close()
     del os.environ['LUMEN_REDUCED_MOTION']
 
@@ -467,7 +683,8 @@ def language():
 
 
 def main():
-    scenarios = dict(whole_drive=whole_drive, wifi=wifi, stops=stops, variants=variants, language=language)
+    scenarios = dict(whole_drive=whole_drive, wifi=wifi, stops=stops, variants=variants, beside=beside,
+                     language=language)
     for name, scenario in scenarios.items():
         if ONLY and name not in ONLY:
             continue

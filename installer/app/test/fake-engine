@@ -6,7 +6,8 @@ The scenario comes from files in $LI_FAKE_STATE, read on every run so a test
 can change what the next check or installation does:
 
     drives    windows | two | empty | locked | small | none | broken | not-live
-    install   ok | changed | before | middle | silent | lost
+              asleep | unclean | bitlocker | full | tight | several | ubuntu | debian | old
+    install   ok | changed | before | middle | silent | lost | asleep
 """
 import json
 import os
@@ -15,6 +16,7 @@ import time
 
 STATE = os.environ['LI_FAKE_STATE']
 GB = 1000 ** 3
+REQUIRED = 24 << 30
 
 
 def setting(name, default):
@@ -34,16 +36,39 @@ def volume(kind, size, used, label='', **more):
                    mounted=False, shrinks=False, keepAtLeast=0, keepAtMost=0, system=''), **more}
 
 
-def drive(path, vendor, model, size, volumes=(), systems=(), connection='internal'):
+def startup(*starts, path='/dev/nvme0n1p1', **more):
+    """The volume a computer starts from, and whose startup programs it holds."""
+    return volume('fat32', 100 << 20, 30 << 20, path=path, startup=True, starts=list(starts), free=70 << 20, **more)
+
+
+def home(kind, size, used, path, label='', **more):
+    """A system's own volume, with what the engine says it could keep."""
+    return volume(kind, size, used, label, **{**dict(
+        path=path, shrinks=True, keepAtLeast=used + used // 10, keepAtMost=size - REQUIRED - (21 << 30) // 10,
+        windows=kind == 'ntfs'), **more})
+
+
+def drive(path, vendor, model, size, volumes=(), systems=(), connection='internal', layout='gpt'):
     return dict(path=path, model=model, vendor=vendor, serial='SERIAL-MUST-NOT-BE-SAVED', size=size,
                 connection=connection, removable=connection != 'internal', spinning=False,
-                layout='gpt' if volumes else '', unused=0, systems=list(systems), volumes=list(volumes))
+                layout=layout if volumes else '', unused=0, systems=list(systems), volumes=list(volumes))
 
 
-WINDOWS = drive('/dev/nvme0n1', 'Samsung', 'Samsung SSD 980 PRO 500GB', 500 * GB, systems=['Windows Boot Manager', 'Windows 11'],
-                volumes=[volume('fat32', GB // 10, GB // 30, startup=True),
-                         volume('ntfs', 498 * GB, 212 * GB, 'Windows'),
-                         volume('ntfs', GB, GB // 2, 'Recovery')])
+def windows(size=498 * GB, used=212 * GB, model='Samsung SSD 980 PRO 500GB', total=500 * GB, **more):
+    """A PC as it is sold: a startup volume, Windows and its recovery tools."""
+    return drive('/dev/nvme0n1', 'Samsung', model, total, systems=['Windows Boot Manager', 'Windows 11'],
+                 volumes=[startup('Microsoft', 'Boot', system='Windows Boot Manager'),
+                          home('ntfs', size, used, '/dev/nvme0n1p3', 'Windows', **more),
+                          volume('ntfs', GB, GB // 2, 'Recovery', path='/dev/nvme0n1p4')])
+
+
+def linux(name, folder, kind='ext4', **more):
+    return drive('/dev/nvme0n1', '', 'WD_BLACK SN770 250GB', 250 * GB, systems=[name],
+                 volumes=[startup(folder, 'BOOT'),
+                          home(kind, 249 * GB, 40 * GB, '/dev/nvme0n1p2', system=name, **more)])
+
+
+WINDOWS = windows()
 PHOTOS = drive('/dev/sda', 'ATA', 'WDC WD20EZAZ-00L9GB0', 2000 * GB,
                volumes=[volume('ext4', 2000 * GB, 804 * GB, 'Photos')])
 STICK = drive('/dev/sdc', 'SanDisk', 'Ultra', 16 * GB, connection='usb',
@@ -57,6 +82,33 @@ DRIVES = {
                               volume('bitlocker', 999 * GB, -1, locked=True)])],
     'small': [drive('/dev/mmcblk0', '', 'DA4016', 16 * GB, volumes=[volume('ext4', 16 * GB, 9 * GB)])],
     'none': [],
+    # Sharing a drive with the system on it, and everything that forbids it.
+    'asleep': [windows(asleep=True, unclean=True)],
+    'unclean': [windows(unclean=True)],
+    'bitlocker': [drive('/dev/nvme0n1', 'Samsung', 'Samsung SSD 990 EVO 1TB', 1000 * GB,
+                        systems=['Windows Boot Manager'],
+                        volumes=[startup('Microsoft', 'Boot', system='Windows Boot Manager'),
+                                 volume('BitLocker', 999 * GB, -1, path='/dev/nvme0n1p3', locked=True)])],
+    'full': [windows(size=126 * GB, used=110 * GB, model='SK hynix BC711 128GB', total=128 * GB,
+                     shrinks=False, keepAtLeast=0, keepAtMost=0)],
+    # Room for one way to share, so there is nothing to choose.
+    'tight': [windows(size=120 * GB, used=80 * GB, model='SK hynix BC711 128GB', total=128 * GB)],
+    'several': [drive('/dev/nvme0n1', 'Samsung', 'Samsung SSD 980 PRO 500GB', 500 * GB,
+                      systems=['Windows Boot Manager', 'Windows 11', 'Ubuntu 24.04.1 LTS (24.04)'],
+                      volumes=[startup('Microsoft', 'Boot', 'ubuntu', system='Windows Boot Manager'),
+                               home('ntfs', 300 * GB, 120 * GB, '/dev/nvme0n1p3', 'Windows'),
+                               home('ext4', 198 * GB, 40 * GB, '/dev/nvme0n1p5',
+                                    system='Ubuntu 24.04.1 LTS (24.04)')])],
+    'ubuntu': [linux('Ubuntu 24.04.1 LTS (24.04)', 'ubuntu')],
+    'debian': [linux('Debian GNU/Linux 13 (trixie)', 'debian')],
+    # A Linux nothing could name: it lives in a part of a Btrfs volume.
+    'unnamed': [drive('/dev/nvme0n1', '', 'KINGSTON SNV2S1000G', 1000 * GB,
+                      volumes=[startup('BOOT', 'fedora'),
+                               volume('ext4', GB, GB // 3, path='/dev/nvme0n1p2'),
+                               volume('btrfs', 990 * GB, 310 * GB, 'fedora', path='/dev/nvme0n1p3')])],
+    # A drive laid out the way computers that start differently expect.
+    'old': [drive('/dev/sda', 'ATA', 'ST500DM002-1BD142', 500 * GB, systems=['Windows 10'], layout='msdos',
+                  volumes=[home('ntfs', 499 * GB, 180 * GB, '/dev/sda2', 'Windows')])],
 }
 
 
@@ -69,7 +121,7 @@ def main():
             say(event='failed', code='engine' if scenario == 'broken' else 'not-live', message=scenario, details='',
                 drive='untouched')
             sys.exit(1)
-        say(event='probe', uefi=True, hibernation=False, requiredBytes=24 * 1024 ** 3, secureBoot=True,
+        say(event='probe', uefi=True, hibernation=False, requiredBytes=REQUIRED, secureBoot=True,
             memory=16 * 1024 ** 3, drives=DRIVES[scenario])
         return
     request = json.load(sys.stdin)
@@ -77,8 +129,9 @@ def main():
         json.dump(request, file)
     scenario = setting('install', 'ok')
     pace = float(setting('pace', '0.12'))
-    if scenario in ('changed', 'before'):
-        code = 'drive-changed' if scenario == 'changed' else 'bad-request'
+    if scenario in ('changed', 'before', 'asleep'):
+        # asleep: the engine's own last look found the other system asleep.
+        code = {'changed': 'drive-changed', 'before': 'bad-request', 'asleep': 'asleep'}[scenario]
         say(event='failed', code=code, message='A sample failure before anything was written', details='',
             drive='untouched')
         sys.exit(1)

@@ -10,10 +10,11 @@ This page is for people working on it. It covers the build, the design, the driv
 ./lumen iso                 # build/iso/lumenstep-<version>-amd64.iso, with .sha256 and .buildinfo
 ./lumen iso-test            # every scenario below, in QEMU with Secure Boot on
 ./lumen iso-test restore    # one scenario
+./lumen iso-test beside     # the scenarios that share a drive with Windows or Ubuntu
 ./lumen installer-test      # the installer app alone, against stand-in helpers, no VM
 ```
 
-`./lumen iso` needs Podman and network access. `./lumen iso-test` also needs `qemu-system-x86`, `qemu-utils`, `ovmf` and `tesseract-ocr` on the host. Set `LUMEN_ISO_LEVEL=6` for a faster, larger image while working on it. The default is zstd level 19.
+`./lumen iso` needs Podman and network access. `./lumen iso-test` also needs `qemu-system-x86`, `qemu-utils`, `ovmf` and `tesseract-ocr` on the host. The `beside` scenarios need `xorriso` and `curl` as well: `iso/media.py` downloads Microsoft's Windows 11 evaluation disc (7 GB) and an Ubuntu cloud image, checks each against a pinned digest, and sets both up on virtual drives the first time they are needed. That takes about half an hour for Windows, once. Set `LUMEN_ISO_LEVEL=6` for a faster, larger image while working on it. The default is zstd level 19.
 
 The build is one command and its inputs are pinned:
 
@@ -52,6 +53,10 @@ Calamares 3.3.14 from Debian                     does all the work with its stoc
 
 Calamares was evaluated first, as asked, and chosen: it is in Debian 13, its partition module is the KDE Partition Manager core that Debian and many other systems ship, and its job list covers everything from the layout to the signed boot chain. Its own pages do not meet the brief (they speak of partitions and mount points), so it runs with `QT_QPA_PLATFORM=offscreen` and LumenStep draws every screen. `lumenpilot` is the one piece of C++: a Calamares view module, built against Debian's Calamares in `installer/Containerfile.engine`, that takes the place of the stock `partition` pages. It calls the same core functions the stock pages call. The ISO build fails if the Calamares on the image is not the version the module was built against.
 
+To install beside another system the same division holds. `lumenpilot` asks Calamares whether the other system's volume can give up room and how much, and when told to, has Calamares shrink it and lay LumenStep out in the space: the steps Calamares' own "install alongside" page takes. Whether it is safe to touch that volume at all is the engine's to answer before anything is asked of Calamares, and it answers with the tools each system ships for the purpose, all of them read-only: `ntfsresize --info` and the first block of `hiberfil.sys` for Windows, `dumpe2fs -h` for ext4, `blkid` for a sleeping Linux, and a read-only look at the startup volume for whose startup programs it holds. `installer/engine/test_engine.py` runs those looks on scratch images and checks that not one byte of an image changes. `./lumen installer-test` runs it with this machine's tools, and `./lumen iso` runs it inside the live system it has just built, where a missing tool or a failed check stops the build.
+
+Calamares names the systems on a drive with `os-prober`, which cannot name a Linux kept inside a Btrfs volume (Fedora, openSUSE, LumenStep itself) or behind a LUKS password. The app still counts it as a system, called Linux, when two things are true: the drive's startup volume holds a startup program that is neither Windows' nor the fallback any drive may carry, and the drive has a volume in a form only Linux uses. The drive then gets the same question as any other. Keeping the system stops on the page for a drive that cannot be shared, and the confirmation to erase says that Linux goes with everything else.
+
 The engine's reports are `probe`, `started`, `progress`, `failed` and `done`. A `failed` report says what is known about the drive: `untouched`, `changed` or `unknown`. The app only ever says "nothing on your drive was changed" for `untouched`.
 
 ### The flow
@@ -66,7 +71,9 @@ The engine's reports are `probe`, `started`, `progress`, `failed` and `done`. A 
 | Password | Twice | |
 | Where are you? | Sets the clock | Guessed when online |
 | Drive | Which drive, described by brand, size and what is on it | The only usable drive |
-| Confirm | Names the drive and exactly what will be erased. **Erase and Install** is the page's one red button and answers a second after the page appears. | **Go Back**, which holds focus, Return and Escape |
+| Keep what's there? | Shown when the drive holds another system: keep it and install beside it, or replace it | Keep it |
+| Share the drive | How the space the other system isn't using is divided: evenly, more for LumenStep, or more for the other system. Skipped when there is room for only one of them. | Evenly |
+| Confirm | Names the drive and exactly what will be erased. **Erase and Install** is the page's one red button and answers a second after the page appears. When the drive is shared, the page says how much the other system shrinks and that nothing is erased, and **Make Room and Install** is accent, not red. | **Go Back**, which holds focus, Return and Escape |
 | Installing | Nothing to decide. The desktop stays usable. | |
 | Done | Restart now, or later | Restart Now |
 
@@ -80,6 +87,7 @@ Every way the flow can stop has its own page with what happened, what to do next
 | The USB drive is never a target | The engine finds the drive the live system runs from (and any drive holding part of it) and leaves it out of the list. A request that names it is refused. |
 | The drive is still the one that was shown | The request carries the drive's path, size and model. The engine compares them with what is there now and refuses a mismatch. |
 | Stop when it isn't safe | Too small, no UEFI, not started from the USB drive, a drive in use: each is a stop page. The engine never picks a fallback. |
+| Sharing a drive is never a guess | Keeping the other system goes ahead only when all of this is known: one other system, on NTFS or ext4, fully shut down and cleanly closed, not locked, with enough unused room, on a GPT drive with one startup volume that has room for a second system and holds nothing that already starts under Debian's name. Anything else is a stop page that says which, and what to do. The engine repeats the look when it is told to install and refuses if the answer changed. |
 | One install at a time | A lock in `/run/lumenstep-installer`. The app keeps its window and refuses to quit while installing, and holds a sleep inhibitor. |
 | Secrets | The password goes to the engine on standard input, never in arguments or the environment, and is left out of both logs. |
 
@@ -124,7 +132,13 @@ The same, on whichever drive is chosen:
 
 Swap is the size of memory where the computer can hibernate, so that hibernation has room. Where it cannot, which includes every computer with Secure Boot on because the kernel then refuses to hibernate, it is Calamares' modest size of at most 8 GiB.
 
-The firmware entry is `debian` and the files are Debian's signed `shimx64.efi` and `grubx64.efi`, so Debian's own updates keep maintaining them. A whole-drive install also writes the same files to `EFI/BOOT`, the path every UEFI computer falls back to. `os-prober` is enabled so another system on the computer stays in the startup menu.
+Beside another system, that system's volume shrinks to the size chosen and the space it gives up holds swap (a tenth of it, at most 8 GiB) and then the Btrfs volume. The startup volume is the one already on the drive, shared: the other system's files on it are not touched, and neither is the fallback path `EFI/BOOT`. There is no hibernation on a shared drive.
+
+The firmware entry is `debian` and the files are Debian's signed `shimx64.efi` and `grubx64.efi`, so Debian's own updates keep maintaining them. A whole-drive install also writes the same files to `EFI/BOOT`, the path every UEFI computer falls back to.
+
+The startup menu calls the system **LumenStep GNU/Linux**. The installer copies `startup-name.cfg` from `lumenstep-boot` into `/etc/default/grub.d`, where it changes the name only while the menu is written. `grub-install` and Debian's package scripts read the same setting to find the `debian` folder, and for them it stays Debian's, so updates to the signed programs still land. Debian's menu script adds "GNU/Linux" to any name, and dropping it would mean replacing that script.
+
+Other systems appear in the startup menu through `/etc/grub.d/25_lumenstep-other-systems` in `lumenstep-boot`, which the installer turns on. For each startup volume on a built-in drive it lists the systems whose startup programs are there and starts the chosen one the way the firmware would: by handing over to that system's own signed program (`shimx64.efi`, `bootmgfw.efi`). Debian's `os-prober` stays off. It starts another Linux by loading its kernel directly, which Secure Boot refuses unless Debian signed that kernel. Windows is left out of the menu when any drive is locked with BitLocker, because a Windows started through another system's menu asks for its recovery key. It stays in the computer's own startup menu.
 
 Saved copies are turned on as the last step of the installation, with the snapper settings listed above, and the first copy is the system exactly as installed. `lumenstep-restore` adds what that machine lacks: a pinned `grub-btrfs` for the startup menu, and a restore screen.
 
@@ -140,13 +154,21 @@ Saved copies are turned on as the last step of the installation, with the snappe
 | `small` | A drive too small to install on stops the flow with a next step, a saved report and zero writes. |
 | `failure` | The drive disappears while the system is being copied. The app stops with what happened, says the drive may have changed, saves a report without the password, and the live desktop keeps working. |
 
+`./lumen iso-test beside` runs the scenarios that share a drive. They are named separately because they need the Windows and Ubuntu drives described under Build and test.
+
+| Scenario | What it proves |
+| --- | --- |
+| `beside-linux` | Ubuntu 24.04 is on the drive. LumenStep is installed beside it with zero writes before the confirmation. LumenStep starts and passes the same checks as a whole-drive install, Ubuntu's volume passes its own check, and Ubuntu starts from the startup menu under Secure Boot with its files in place. |
+| `beside-windows` | The same beside Windows 11: LumenStep starts, and Windows starts from the startup menu under Secure Boot. |
+| `beside-stops` | Each reason not to share stops the flow on its own page with zero writes: Windows shut down with Fast Startup, Windows switched off while running, BitLocker turned on, a nearly full drive, and a system on a volume LumenStep does not resize. |
+
 Only image files below `build/` are ever attached to a machine. `iso/vm.py` refuses any other path, and anything that is not a regular file, before QEMU starts.
 
-`./lumen installer-test` covers what a VM cannot do cheaply: every page in light, dark, compact and Reduce Motion, Wi-Fi with a wrong and a right password, a second language, and each stop page, against stand-in helpers. `restore/app/ui-test` does the same for Restore LumenStep.
+`./lumen installer-test` covers what a VM cannot do cheaply: every page in light, dark, compact and Reduce Motion, Wi-Fi with a wrong and a right password, a second language, and each stop page, against stand-in helpers, after the model, copy and engine checks. `restore/app/ui-test` does the same for Restore LumenStep.
 
 ## Not done yet
 
-- **Install beside another system** (milestone 2): keeping Windows or another Linux, with the checks for BitLocker, hibernation and Fast Startup, and low space. Today the installer only uses a whole drive, and says what is on the drive before erasing it.
+- **Sharing with more.** A drive is shared with one other system, Windows on NTFS or Linux on ext4. Two systems already on a drive, Linux on Btrfs or XFS, a drive with a BIOS-era layout and another Debian-family system that starts under Debian's name all stop the flow. After a shared installation fails part way, trying again makes room again instead of reusing the room already made.
 - **Encryption**, including TPM-backed unlocking.
 - **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one.
 - **arm64**, legacy BIOS, and building the ISO in CI.

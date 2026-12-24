@@ -7,6 +7,7 @@
 #include "viewpages/ViewStep.h"
 
 #include <QJsonObject>
+#include <QVariantList>
 
 class Config;
 class Device;
@@ -63,6 +64,7 @@ private:
     QWidget* m_widget;
     QFile* m_channel;
     QJsonObject m_request;
+    QVariantList m_besideLayout;
     qint64 m_requiredBytes = 0;
     bool m_scanned = false;
     bool m_loaded = false;

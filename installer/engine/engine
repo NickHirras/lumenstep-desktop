@@ -14,11 +14,17 @@ standard input and never in an argument, the environment or the log.
 A failed installation says what it knows about the drive: "untouched" when it
 stopped before anything was written, "changed" when writing had begun, and
 "unknown" when the engine cannot tell. Only "untouched" is a promise.
+
+Before another system is asked to make room, the engine looks at it more
+closely than Calamares does: whether it is asleep (hibernating, or Windows
+shut down with Fast Startup), whether its volume was closed cleanly, and what
+already starts from the startup volume. Every one of these looks only reads.
 """
 import fcntl
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -30,6 +36,9 @@ LOG = STATE + '/details.log'
 PROBE_SECONDS = 120
 BUSY_SECONDS = 10
 SECRET = re.compile(r'\$(?:y|6|5|2[aby]|1)\$[./A-Za-z0-9$]{8,}')
+TOOLS = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'}
+HIBERNATION_HEADER = 4096
+LOOK_SECONDS = 60
 
 
 # Calamares words its progress for people who know how installing works. The
@@ -94,6 +103,161 @@ def memory():
     return 0
 
 
+def look(command, seconds=LOOK_SECONDS):
+    """Run a tool that only reads. None when it could not be run to the end."""
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors='replace', timeout=seconds,
+                              cwd='/', env=TOOLS)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def asleep(path):
+    """Whether the hibernation file on a Windows volume holds a sleeping
+    Windows. The test is the one ntfs-3g applies before it agrees to write:
+    a file that starts with "hibr" in either case. Anything that cannot be
+    read in full and in time counts as asleep, because it does not prove
+    Windows awake."""
+    try:
+        reader = subprocess.Popen(['ntfscat', '-f', path, 'hiberfil.sys'], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd='/', env=TOOLS)
+    except OSError:
+        return True
+    # Only the start of the file is wanted, and the file is as large as memory.
+    head, source, deadline = b'', reader.stdout.fileno(), time.monotonic() + LOOK_SECONDS
+    while len(head) < HIBERNATION_HEADER:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([source], [], [], left)[0]:
+            break
+        more = os.read(source, HIBERNATION_HEADER - len(head))
+        if not more:
+            break
+        head += more
+    reader.stdout.close()
+    reader.kill()
+    reader.wait()
+    return len(head) < HIBERNATION_HEADER or head[:4] in (b'hibr', b'HIBR')
+
+
+def windows_names(path):
+    """The names at the top of a Windows volume, in lower case. None when the
+    volume cannot be read. Reading never needs the volume to be clean, which
+    is what -f tells the NTFS tools here and in asleep()."""
+    listing = look(['ntfsls', '-a', '-f', path])
+    if listing is None or listing.returncode:
+        return None
+    return {line.strip().lower() for line in listing.stdout.splitlines()}
+
+
+def windows_volume(path):
+    """What a Windows volume says about itself."""
+    names = windows_names(path)
+    if names is None:
+        return {'unread': True}
+    # ntfsresize refuses, without --force, a volume Windows has marked for checking.
+    check = look(['ntfsresize', '--info', '--no-progress-bar', path], 120)
+    return {
+        'windows': 'windows' in names,
+        'asleep': 'hiberfil.sys' in names and asleep(path),
+        'unclean': check is None or check.returncode != 0,
+    }
+
+
+def linux_volume(path):
+    """Whether an ext4 volume was closed cleanly. One still in use by a
+    hibernating system, or one that was cut off, needs its journal first."""
+    header = look(['dumpe2fs', '-h', path])
+    if header is None or header.returncode:
+        return {'unread': True}
+    fields = dict(line.split(':', 1) for line in header.stdout.splitlines() if ':' in line)
+    features = fields.get('Filesystem features', '').split()
+    return {'unclean': 'needs_recovery' in features or fields.get('Filesystem state', '').strip() != 'clean'}
+
+
+def swap_volume(path):
+    """Whether a hibernating system keeps its memory on this swap space."""
+    kind = look(['blkid', '-p', '-o', 'value', '-s', 'TYPE', path])
+    return {'asleep': kind is None or kind.stdout.strip() == 'swsuspend'}
+
+
+def startup_volume(path):
+    """Which systems start from a startup volume, and the room left on it.
+    The volume is mounted read-only for the moment it takes to look."""
+    where = STATE + '/look'
+    os.makedirs(where, exist_ok=True)
+    mounted = look(['mount', '-t', 'vfat', '-o', 'ro,nosuid,nodev,noexec', path, where])
+    if mounted is None or mounted.returncode:
+        return {'unread': True}
+    try:
+        starts = []
+        for folder in os.listdir(where):
+            if folder.lower() == 'efi':
+                inside = os.path.join(where, folder)
+                starts += [name for name in os.listdir(inside) if os.path.isdir(os.path.join(inside, name))]
+        room = os.statvfs(where)
+        return {'starts': sorted(starts), 'free': room.f_bavail * room.f_frsize}
+    except OSError:
+        return {'unread': True}
+    finally:
+        look(['umount', where])
+
+
+def closer(volume):
+    """The facts about one volume that decide whether its drive can be shared."""
+    kind, path = volume.get('kind'), volume.get('path', '')
+    if volume.get('startup'):
+        return startup_volume(path)
+    if kind == 'ntfs':
+        return windows_volume(path)
+    if kind == 'ext4':
+        return linux_volume(path)
+    if kind == 'linuxswap':
+        return swap_volume(path)
+    return {}
+
+
+def look_closer(report):
+    for drive in report.get('drives', []):
+        for volume in drive.get('volumes', []):
+            volume.update(closer(volume))
+
+
+def volumes():
+    """Every volume the computer has now, as a path-to-kind table. None when
+    they cannot be listed."""
+    listing = look(['lsblk', '-rno', 'PATH,FSTYPE'])
+    if listing is None or listing.returncode:
+        return None
+    return dict((line.split() + [''])[:2] for line in listing.stdout.splitlines() if line.strip())
+
+
+def refuse_unsafe(request):
+    """The last look before another system's volume is resized. The app only
+    asks after a check that found it safe, but that system may have run since."""
+    beside = request.get('beside')
+    path = beside.get('volume') if isinstance(beside, dict) else None
+    found = volumes()
+    if not isinstance(path, str) or found is None or path not in found:
+        fail('cannot-share', 'The volume to make room on was not found')
+    if found[path] == 'ntfs':
+        facts = windows_volume(path)
+        # A sleeping Windows remembers every volume it had open, not only its own.
+        sleeping = any('hiberfil.sys' in (windows_names(other) or ()) and asleep(other)
+                       for other, kind in found.items() if kind == 'ntfs' and other != path)
+    elif found[path] == 'ext4':
+        facts = linux_volume(path)
+        sleeping = 'swsuspend' in found.values()
+    else:
+        fail('cannot-share', 'This kind of volume is not resized')
+    if facts.get('unread'):
+        fail('cannot-share', 'The other system could not be read')
+    if facts.get('asleep') or sleeping:
+        fail('asleep', 'The other system is hibernating or used Fast Startup')
+    if facts.get('unclean'):
+        fail('unclean', 'The other system did not close its volume cleanly')
+
+
 def only_one():
     """One engine at a time: nothing may look at a drive while it is written."""
     lock = os.open(STATE + '/lock', os.O_WRONLY | os.O_CREAT, 0o600)
@@ -142,6 +306,8 @@ def main():
     os.makedirs(STATE + '/runtime', mode=0o700, exist_ok=True)
     os.chmod(STATE, 0o755)
     only_one()
+    if action == 'install' and mode == 'beside':
+        refuse_unsafe(request)
     if action == 'install':
         # What the finishing script needs to know. Nothing secret.
         for name, value in (('mode', mode), ('timezone', str(request.get('timezone', '')))):
@@ -196,6 +362,7 @@ def main():
             last = report.get('event')
             if last == 'probe':
                 report.update(secureBoot=secure_boot(), memory=memory())
+                look_closer(report)
             elif last == 'started':
                 started = True
             elif last == 'progress':

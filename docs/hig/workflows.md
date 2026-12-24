@@ -137,22 +137,24 @@ Use a setup flow when someone who may never have seen LumenStep has to answer a 
 
 **Nothing irreversible before the consequence page.** Every earlier page only collects answers. The last page before the change names the target, says exactly what will be lost and what will be left alone, and repeats the answers that matter. Forward and back keep their places. The act is the trailing button, labeled with what it does, such as **Erase and Install**. The way back is the leading button. After the change starts, show honest progress, say what must stay connected and what the person may do meanwhile, and disable actions that could interrupt it.
 
+**A lasting change that loses nothing is committed, not warned about.** When the last page starts something that cannot be stopped part way but erases nothing, such as making room for LumenStep beside another system, it is a commit page. Like a consequence page it names the target, says exactly what will change and what stays as it is, and is guarded the same way. Its act is the accent button, labeled with what it does, such as **Make Room and Install**. It never borrows red to look serious.
+
 **One colored button, and red only for a loss.** Each page has at most one filled button. It is accent for the way forward. On a page that confirms a permanent loss it is danger with white text, the way back beside it is plain, and no other page uses danger on a button. A change the flow can undo, such as going back to a saved copy after saving the present one, is an ordinary primary action.
 
-**The safe action keeps the keyboard.** On a consequence page the way back holds focus when the page arrives, and Return and Escape both take it. The act answers a click, or Space or Return once Tab has reached it. Because it sits where **Continue** sat a moment earlier, it stays disabled for 1000 ms (`confirmArm`) after the page appears, with or without reduced motion, so a double click on the page before cannot reach it.
+**The safe action keeps the keyboard.** On a consequence or commit page the way back holds focus when the page arrives, and Return and Escape both take it. The act answers a click, or Space or Return once Tab has reached it. Because it sits where **Continue** sat a moment earlier, it stays disabled for 1000 ms (`confirmArm`) after the page appears, with or without reduced motion, so a double click on the page before cannot reach it.
 
-**When it isn't safe, stop.** Explain why in one plain sentence, give one next step and stop. Never guess, and never offer a workaround the flow cannot verify. Every stopped or failed page offers **Save Details…** with a log that carries no password, and a way to check again once the cause is fixed.
+**When it isn't safe, stop.** Explain why in one plain sentence, give one next step and stop. Never guess, and never offer a workaround the flow cannot verify. Every stopped or failed page offers **Save Details…** with a log that carries no password, and a way to check again once the cause is fixed. When only one answer was unsafe and the target can still be used another way, the page also leads back to that question.
 
 | Input | Result |
 | --- | --- |
-| Return | The primary action. On a consequence page, the way back. A focused button answers for itself |
+| Return | The primary action. On a consequence or commit page, the way back. A focused button answers for itself |
 | Escape | Back |
-| Tab, Shift+Tab | The decision, then the actions. Focus starts in the decision, and on a consequence page on the way back |
+| Tab, Shift+Tab | The decision, then the actions. Focus starts in the decision, and on a consequence or commit page on the way back |
 | Arrows, typing | Move within an option list or filter a searchable one |
 
 While a short check runs, actions stay in place and stop responding. They never move or disappear under the pointer.
 
-**Layout.** The window opens at 960 × 640 and narrows to 320 × 520. From 760 units of content the page uses two panes: a 340-unit lead with the symbol, title and explanation, and the decision beside it at no more than 560 units. Below that it is one column with a smaller symbol, which gives way when the decision needs the room. Text wraps instead of truncating. A narrow option list drops its icon tiles so words keep their room. A list scrolls only when it cannot fit.
+**Layout.** The window opens at 960 × 640 and narrows to 320 × 520. From 760 units of content the page uses two panes: a 340-unit lead with the symbol, title and explanation, and the decision beside it at no more than 560 units. Below that it is one column with a smaller symbol, which gives way when the decision needs the room. Text wraps instead of truncating. A title that wraps keeps its last two words together, so no line holds one stray word. The way back carries the same mark on every page that has one. A narrow option list drops its icon tiles so words keep their room. A list scrolls only when it cannot fit.
 
 **Motion.** A page change is one [interruptible](README.md#motion-has-a-destination) movement in the direction of travel: the outgoing decision leaves over 32 units as the next arrives, and the symbol's shape and glyph morph into the next page's. A chosen item may carry into the following page as its subject, such as the selected drive becoming the drive named on the confirmation. Animate nothing else, use no blur, and keep the page usable during the movement so the flow stays smooth with software rendering. With reduced motion the next page appears complete, with focus placed.
 

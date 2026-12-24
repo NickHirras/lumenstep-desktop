@@ -304,6 +304,301 @@ static void TestRequest(void) {
     answers = Answers(); answers->keyboard = nil; CHECK([answers request] == nil);
 }
 
+// Sharing a drive with the system already on it.
+
+static NSNumber *Number(long long value) { return [NSNumber numberWithLongLong:value]; }
+static NSNumber *Yes(void) { return [NSNumber numberWithBool:YES]; }
+static const long long GB = 1000000000LL;
+// The engine's own bounds: a tenth more than is used, and room for LumenStep.
+static long long Least(long long used) { return used + used / 10; }
+static long long Most(long long size) { return size - (24LL << 30) - (21LL << 30) / 10; }
+
+// One volume as the engine reports it. more holds what a case is about.
+static NSDictionary *Part(NSString *path, NSString *kind, long long size, long long used, NSDictionary *more) {
+    NSMutableDictionary *volume = [NSMutableDictionary dictionaryWithObjectsAndKeys:path, @"path", kind, @"kind",
+        Number(size), @"size", Number(used), @"used", nil];
+    [volume addEntriesFromDictionary:more];
+    return volume;
+}
+static NSDictionary *Startup(NSDictionary *changes) {
+    NSMutableDictionary *more = [NSMutableDictionary dictionaryWithObjectsAndKeys:Yes(), @"startup",
+        [NSArray arrayWithObjects:@"Microsoft", @"Boot", nil], @"starts", Number(70LL << 20), @"free", nil];
+    [more addEntriesFromDictionary:changes];
+    for (NSString *key in changes) if ([changes objectForKey:key] == [NSNull null]) [more removeObjectForKey:key];
+    return Part(@"/dev/nvme0n1p1", @"fat32", 100LL << 20, 30LL << 20, more);
+}
+// A volume its system can give room from.
+static NSDictionary *Home(NSString *path, NSString *kind, long long size, long long used, NSDictionary *changes) {
+    NSMutableDictionary *more = [NSMutableDictionary dictionaryWithObjectsAndKeys:Yes(), @"shrinks",
+        Number(Least(used)), @"keepAtLeast", Number(Most(size)), @"keepAtMost", nil];
+    [more setObject:[kind isEqual:@"ntfs"] ? (id)Yes() : (id)@"Ubuntu 24.04.1 LTS (24.04)"
+             forKey:[kind isEqual:@"ntfs"] ? @"windows" : @"system"];
+    [more addEntriesFromDictionary:changes];
+    return Part(path, kind, size, used, more);
+}
+static LIDrive *Laid(NSString *layout, NSArray *systems, NSArray *volumes) {
+    NSMutableDictionary *report = [NSMutableDictionary dictionaryWithDictionary:
+        Drive(@"/dev/nvme0n1", @"Samsung", @"Samsung SSD 980 PRO 500GB", 500 * GB, @"internal", systems, volumes)];
+    [report setObject:layout forKey:@"layout"];
+    return Only(report);
+}
+// One of two drives in a computer, and the one at /dev/sda among those found.
+static NSDictionary *Report(NSString *path, NSArray *systems, NSArray *volumes) {
+    NSMutableDictionary *report = [NSMutableDictionary dictionaryWithDictionary:
+        Drive(path, @"", [path lastPathComponent], 250 * GB, @"internal", systems, volumes)];
+    [report setObject:@"gpt" forKey:@"layout"];
+    return report;
+}
+static LIDrive *Second(NSArray *drives) {
+    for (LIDrive *drive in drives) if ([drive->path isEqual:@"/dev/sda"]) return drive;
+    return nil;
+}
+// A PC as it is sold: a startup volume, Windows and its recovery tools.
+static LIDrive *WindowsPC(NSDictionary *homeChanges, NSDictionary *startupChanges) {
+    return Laid(@"gpt", [NSArray arrayWithObjects:@"Windows Boot Manager", @"Windows 11", nil],
+        [NSArray arrayWithObjects:Startup(startupChanges),
+            Home(@"/dev/nvme0n1p3", @"ntfs", 498 * GB, 212 * GB, homeChanges),
+            Part(@"/dev/nvme0n1p4", @"ntfs", GB, GB / 2, nil), nil]);
+}
+static LIDrive *UbuntuPC(NSDictionary *homeChanges, NSArray *others) {
+    NSMutableArray *volumes = [NSMutableArray arrayWithObjects:
+        Startup([NSDictionary dictionaryWithObject:[NSArray arrayWithObjects:@"ubuntu", @"BOOT", nil] forKey:@"starts"]),
+        Home(@"/dev/nvme0n1p2", @"ext4", 250 * GB, 40 * GB, homeChanges), nil];
+    [volumes addObjectsFromArray:others];
+    return Laid(@"gpt", [NSArray arrayWithObject:@"Ubuntu 24.04.1 LTS (24.04)"], volumes);
+}
+static NSDictionary *With(NSString *key, id value) { return [NSDictionary dictionaryWithObject:value forKey:key]; }
+
+// The drive is refused, for the reason named, and nothing else is promised.
+static LIStop *Refused(LIDrive *drive, NSString *identifier) {
+    LIStop *stop = nil;
+    CHECK([drive shareOrStop:&stop] == nil);
+    CHECK(stop != nil);
+    if (!stop) return nil;
+    Complete(stop, identifier);
+    // The drive itself is fine: the page offers the way back and another look.
+    CHECK(stop->choosesAgain && stop->retriesProbe);
+    SAME(stop->primary, @"Check Again");
+    CHECK([stop->message hasSuffix:@"Nothing was changed."]);
+    CHECK([stop->title rangeOfString:@"%@"].location == NSNotFound);
+    CHECK([stop->next rangeOfString:@"%@"].location == NSNotFound);
+    return stop;
+}
+
+static void TestSharing(void) {
+    LIStop *stop = (LIStop *)@"unset";
+    LIDrive *drive = WindowsPC(nil, nil);
+    LIShare *share = [drive shareOrStop:&stop];
+    CHECK(share != nil && stop == nil);
+    if (!share) return;
+    CHECK([drive shareOrStop:NULL] != nil);
+    SAME(share->volume, @"/dev/nvme0n1p3");
+    SAME(share->system, @"Windows 11");
+    CHECK(share->size == 498 * GB && share->used == 212 * GB);
+    // Half of what Windows is not using, in whole gigabytes.
+    CHECK(share->keep == 355 * GB && [share room] == 143 * GB);
+    SAME([share chosen], @"even");
+    NSArray *choices = [share choices];
+    CHECK([choices count] == 3);
+    if ([choices count] == 3) {
+        LIChoice *even = [choices objectAtIndex:0], *more = [choices objectAtIndex:1], *less = [choices objectAtIndex:2];
+        SAME(even->key, @"even"); SAME(more->key, @"more"); SAME(less->key, @"less");
+        SAME(even->title, @"Share the free space evenly");
+        SAME(more->title, @"More space for LumenStep");
+        SAME(less->title, @"More space for Windows 11");
+        SAME(Plain(even->note), @"Windows 11 keeps 355 GB. LumenStep gets 143 GB.");
+        SAME(Plain(more->note), @"Windows 11 keeps 284 GB. LumenStep gets 214 GB.");
+        SAME(Plain(less->note), @"Windows 11 keeps 427 GB. LumenStep gets 71 GB.");
+    }
+    [share choose:@"more"];
+    CHECK(share->keep == 284 * GB);
+    SAME([share chosen], @"more");
+
+    // The request names the volume and exactly what it keeps.
+    LIAnswers *answers = Answers();
+    [answers->drive release];
+    answers->drive = [drive retain];
+    answers->share = [share retain];
+    NSDictionary *request = [answers request];
+    SAME([request objectForKey:@"mode"], @"beside");
+    SAME([[request objectForKey:@"beside"] objectForKey:@"volume"], @"/dev/nvme0n1p3");
+    SAME([[request objectForKey:@"beside"] objectForKey:@"keep"], Number(284 * GB));
+    SAME([[request objectForKey:@"drive"] objectForKey:@"path"], @"/dev/nvme0n1");
+    CHECK([NSJSONSerialization isValidJSONObject:request]);
+    // A size outside what the engine allowed is never sent.
+    share->keep = share->least - 1; CHECK([answers request] == nil);
+    share->keep = share->most + 1; CHECK([answers request] == nil);
+    share->keep = share->least; CHECK([answers request] != nil);
+    [share->volume release]; share->volume = @""; CHECK([answers request] == nil);
+
+    // Without the startup entry's name, Windows is still Windows.
+    drive = Laid(@"gpt", [NSArray arrayWithObject:@"Windows Boot Manager"], [NSArray arrayWithObjects:
+        Startup(nil), Home(@"/dev/sda3", @"ntfs", 498 * GB, 212 * GB, nil), nil]);
+    share = [drive shareOrStop:NULL];
+    CHECK(share != nil);
+    if (!share) return;
+    SAME(share->system, @"Windows");
+
+    // A nearly full drive leaves one way to share it, inside the engine's bounds.
+    drive = Laid(@"gpt", [NSArray arrayWithObject:@"Windows 11"], [NSArray arrayWithObjects:
+        Startup(nil), Home(@"/dev/sda3", @"ntfs", 120 * GB, 80 * GB, nil), nil]);
+    share = [drive shareOrStop:&stop];
+    CHECK(share != nil && [[share choices] count] == 1);
+    if (!share) return;
+    CHECK(share->keep >= share->least && share->keep <= share->most);
+    CHECK(share->keep == (unsigned long long)Most(120 * GB));
+
+    // Linux on the kind of volume LumenStep can make room on.
+    drive = UbuntuPC(nil, nil);
+    share = [drive shareOrStop:&stop];
+    CHECK(share != nil && stop == nil);
+    if (!share) return;
+    SAME(share->volume, @"/dev/nvme0n1p2");
+    SAME(share->system, @"Ubuntu 24.04.1 LTS");
+    CHECK(share->keep == 145 * GB);
+    SAME(Plain([share statementKeeping:share->keep]), @"Ubuntu 24.04.1 LTS keeps 145 GB. LumenStep gets 105 GB.");
+
+    // Everything that makes sharing unsafe stops it, each for its own reason.
+    Refused(Laid(@"msdos", [NSArray arrayWithObject:@"Windows 10"], [NSArray arrayWithObject:
+        Home(@"/dev/sda2", @"ntfs", 498 * GB, 212 * GB, nil)]), @"stop.layout");
+    Refused(Laid(@"", [NSArray arrayWithObject:@"Windows 10"], nil), @"stop.layout");
+    NSDictionary *locked = [NSDictionary dictionaryWithObjectsAndKeys:Yes(), @"locked", nil];
+    stop = Refused(Laid(@"gpt", [NSArray arrayWithObject:@"Windows Boot Manager"], [NSArray arrayWithObjects:
+        Startup(nil), Part(@"/dev/sda3", @"BitLocker", 498 * GB, -1, locked), nil]), @"stop.locked");
+    SAME(stop->title, @"Windows is locked with BitLocker");
+    stop = Refused(Laid(@"gpt", nil, [NSArray arrayWithObjects:
+        Startup(nil), Part(@"/dev/sda2", @"luks", 498 * GB, -1, locked), nil]), @"stop.sealed");
+    CHECK([stop->message rangeOfString:@"beside another system"].location != NSNotFound);
+    // A drive of files alone has no system to keep.
+    Refused(Laid(@"gpt", nil, [NSArray arrayWithObject:Part(@"/dev/sda1", @"ext4", 498 * GB, 9 * GB, nil)]),
+        @"stop.layout");
+    // Two systems: which one makes room is not LumenStep's to pick.
+    stop = Refused(Laid(@"gpt", [NSArray arrayWithObjects:@"Windows 11", @"Ubuntu 24.04.1 LTS (24.04)", nil],
+        [NSArray arrayWithObjects:Startup(nil), Home(@"/dev/sda3", @"ntfs", 250 * GB, 90 * GB, nil),
+            Home(@"/dev/sda5", @"ext4", 200 * GB, 40 * GB, nil), nil]), @"stop.several");
+    CHECK([stop->message hasPrefix:@"This drive has Windows 11 and Ubuntu 24.04.1 LTS."]);
+    // A system on a kind of volume LumenStep does not resize.
+    NSDictionary *fedora = Part(@"/dev/sda3", @"btrfs", 300 * GB, 40 * GB, With(@"system", @"Fedora Linux 41"));
+    Refused(Laid(@"gpt", [NSArray arrayWithObject:@"Fedora Linux 41"],
+        [NSArray arrayWithObjects:Startup(nil), fedora, nil]), @"stop.layout");
+    Refused(Laid(@"gpt", [NSArray arrayWithObjects:@"Windows 11", @"Fedora Linux 41", nil], [NSArray arrayWithObjects:
+        Startup(nil), Home(@"/dev/sda2", @"ntfs", 150 * GB, 60 * GB, nil), fedora, nil]), @"stop.several");
+
+    // A Linux nothing could name, in a part of a Btrfs volume or behind a
+    // password, is still a system: the drive starts something that is not
+    // Windows and holds volumes only Linux uses.
+    NSDictionary *starter = With(@"starts", [NSArray arrayWithObjects:@"BOOT", @"fedora", nil]);
+    NSDictionary *inside = Part(@"/dev/sda3", @"btrfs", 990 * GB, 310 * GB, nil);
+    drive = Laid(@"gpt", nil, [NSArray arrayWithObjects:Startup(starter),
+        Part(@"/dev/sda2", @"ext4", GB, GB / 3, nil), inside, nil]);
+    SAME(Plain(drive->contents), @"Has Linux and about 310 GB of files.");
+    SAME([drive eraseStatement],
+        @"Everything on this drive will be permanently erased: Linux, apps, photos and documents.");
+    stop = Refused(drive, @"stop.layout");
+    CHECK([stop->message rangeOfString:@"while keeping Linux"].location != NSNotFound);
+    stop = Refused(Laid(@"gpt", nil, [NSArray arrayWithObjects:
+        Startup(starter), Part(@"/dev/sda2", @"luks", 498 * GB, -1, locked), nil]), @"stop.sealed");
+    CHECK([stop->message rangeOfString:@"beside Linux"].location != NSNotFound);
+    // Not without both signs: the program any drive may carry and Windows'
+    // own start no Linux, and a starter beside Windows' files is not one either.
+    drive = Laid(@"gpt", nil, [NSArray arrayWithObjects:
+        Startup(With(@"starts", [NSArray arrayWithObjects:@"BOOT", @"Microsoft", nil])), inside, nil]);
+    SAME(Plain(drive->contents), @"Has about 310 GB of files.");
+    drive = Laid(@"gpt", nil, [NSArray arrayWithObjects:Startup(With(@"starts", [NSNull null])), inside, nil]);
+    SAME(Plain(drive->contents), @"Has about 310 GB of files.");
+    drive = Laid(@"gpt", nil, [NSArray arrayWithObjects:
+        Startup(starter), Part(@"/dev/sda3", @"ntfs", 990 * GB, 310 * GB, nil), nil]);
+    SAME(Plain(drive->contents), @"Has about 310 GB of files.");
+    // A name the look did find is the one used.
+    drive = Laid(@"gpt", [NSArray arrayWithObject:@"Fedora Linux 41"], [NSArray arrayWithObjects:
+        Startup(starter), inside, nil]);
+    SAME(Plain(drive->contents), @"Has Fedora Linux 41 and about 310 GB of files.");
+
+    Refused(WindowsPC(With(@"unread", Yes()), nil), @"stop.layout");
+    stop = Refused(WindowsPC(With(@"asleep", Yes()), nil), @"stop.asleepWindows");
+    CHECK([stop->next rangeOfString:@"choose Restart (not Shut down)"].location != NSNotFound);
+    Refused(WindowsPC(With(@"unclean", Yes()), nil), @"stop.uncleanWindows");
+    // Asleep outranks unclean: a sleeping system is expected to look unclean.
+    Refused(WindowsPC([NSDictionary dictionaryWithObjectsAndKeys:Yes(), @"asleep", Yes(), @"unclean", nil], nil),
+        @"stop.asleepWindows");
+    stop = Refused(UbuntuPC(With(@"unclean", Yes()), nil), @"stop.unclean");
+    SAME(stop->title, @"Ubuntu 24.04.1 LTS didn't shut down properly");
+    // Linux sleeps in its own volume, which may even be on another drive.
+    stop = Refused(UbuntuPC(nil, [NSArray arrayWithObject:
+        Part(@"/dev/nvme0n1p3", @"swap", 8 * GB, -1, With(@"asleep", Yes()))]), @"stop.asleep");
+    SAME(stop->title, @"Ubuntu 24.04.1 LTS isn't fully shut down");
+    NSDictionary *asleepElsewhere = Report(@"/dev/sdb", nil, [NSArray arrayWithObject:
+        Part(@"/dev/sdb1", @"swap", 8 * GB, -1, With(@"asleep", Yes()))]);
+    Refused(Second([LIDrive drivesFromProbe:Probe([NSArray arrayWithObjects:asleepElsewhere,
+        Report(@"/dev/sda", [NSArray arrayWithObject:@"Ubuntu 24.04.1 LTS (24.04)"], [NSArray arrayWithObjects:
+            Startup(With(@"starts", [NSArray arrayWithObject:@"ubuntu"])),
+            Home(@"/dev/sda2", @"ext4", 249 * GB, 40 * GB, nil), nil]), nil])]), @"stop.asleep");
+    // Windows keeps its own sleep in its own volume, so it is not held back by that.
+    CHECK([Second([LIDrive drivesFromProbe:Probe([NSArray arrayWithObjects:asleepElsewhere,
+        Report(@"/dev/sda", [NSArray arrayWithObject:@"Windows 11"], [NSArray arrayWithObjects:
+            Startup(nil), Home(@"/dev/sda3", @"ntfs", 249 * GB, 90 * GB, nil), nil]), nil])]) shareOrStop:NULL] != nil);
+
+    // Too full: say how much is free and how much it takes.
+    NSDictionary *full = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"shrinks",
+        Number(0), @"keepAtLeast", Number(0), @"keepAtMost", nil];
+    stop = Refused(Laid(@"gpt", [NSArray arrayWithObject:@"Windows 11"], [NSArray arrayWithObjects:
+        Startup(nil), Home(@"/dev/sda3", @"ntfs", 64 * GB, 50 * GB, full), nil]), @"stop.room");
+    SAME(stop->title, @"Not enough free space beside Windows 11");
+    SAME(Plain(stop->message), @"Windows 11 has 14 GB free on this drive. To make room for LumenStep, "
+        @"about 34 GB needs to be free. Nothing was changed.");
+    // Room enough, and the engine still cannot shrink it: not a question of space.
+    Refused(WindowsPC(full, nil), @"stop.layout");
+    Refused(WindowsPC(With(@"keepAtMost", Number(498 * GB)), nil), @"stop.layout");
+    Refused(WindowsPC(With(@"keepAtLeast", Number(480 * GB)), nil), @"stop.layout");
+    Refused(WindowsPC(With(@"used", Number(-1)), nil), @"stop.layout");
+
+    // Both systems start from the one startup volume the drive already has.
+    Refused(Laid(@"gpt", [NSArray arrayWithObject:@"Windows 11"], [NSArray arrayWithObject:
+        Home(@"/dev/sda3", @"ntfs", 498 * GB, 212 * GB, nil)]), @"stop.layout");
+    Refused(Laid(@"gpt", [NSArray arrayWithObject:@"Windows 11"], [NSArray arrayWithObjects:Startup(nil), Startup(nil),
+        Home(@"/dev/sda3", @"ntfs", 498 * GB, 212 * GB, nil), nil]), @"stop.layout");
+    Refused(WindowsPC(nil, With(@"unread", Yes())), @"stop.layout");
+    Refused(WindowsPC(nil, With(@"starts", [NSNull null])), @"stop.layout");
+    Refused(WindowsPC(nil, With(@"free", [NSNull null])), @"stop.layout");
+    Refused(WindowsPC(nil, With(@"free", Number((32LL << 20) - 1))), @"stop.layout");
+    CHECK([WindowsPC(nil, With(@"free", Number(32LL << 20))) shareOrStop:NULL] != nil);
+    // Another system that starts under Debian's name would fight LumenStep for it.
+    stop = Refused(Laid(@"gpt", [NSArray arrayWithObject:@"Debian GNU/Linux 13 (trixie)"], [NSArray arrayWithObjects:
+        Startup(With(@"starts", [NSArray arrayWithObjects:@"BOOT", @"Debian", nil])),
+        Home(@"/dev/sda2", @"ext4", 250 * GB, 40 * GB, With(@"system", @"Debian GNU/Linux 13 (trixie)")), nil]),
+        @"stop.sameStart");
+    SAME(stop->title, @"LumenStep can't share this drive with Debian GNU/Linux 13");
+
+    // What the engine finds at the last moment is explained the same way.
+    drive = WindowsPC(nil, nil);
+    share = [drive shareOrStop:NULL];
+    LIShare *ubuntu = [UbuntuPC(nil, nil) shareOrStop:NULL];
+    CHECK(share != nil && ubuntu != nil);
+    if (!share || !ubuntu) return;
+    stop = [LIStop stopForInstallFailure:@"asleep" drive:drive share:share state:@"untouched"];
+    Complete(stop, @"stop.asleepWindows");
+    CHECK(stop->choosesAgain);
+    Complete([LIStop stopForInstallFailure:@"unclean" drive:drive share:share state:@"untouched"], @"stop.uncleanWindows");
+    Complete([LIStop stopForInstallFailure:@"cannot-share" drive:drive share:share state:@"untouched"], @"stop.layout");
+    Complete([LIStop stopForInstallFailure:@"drive-changed" drive:drive share:share state:@"untouched"], @"stop.changed");
+    Complete([LIStop stopForInstallFailure:@"bad-request" drive:drive share:share state:@"untouched"], @"stop.before");
+    Complete([LIStop stopForInstallFailure:@"asleep" drive:drive share:ubuntu state:@"untouched"], @"stop.asleep");
+    Complete([LIStop stopForInstallFailure:@"unclean" drive:drive share:ubuntu state:@"untouched"], @"stop.unclean");
+    // Once the drive has been changed, nothing was erased and nothing is promised.
+    stop = [LIStop stopForInstallFailure:@"install-failed" drive:drive share:share state:@"changed"];
+    Complete(stop, @"stop.failedBeside");
+    CHECK(!stop->choosesAgain);
+    CHECK([stop->message rangeOfString:@"beside Windows 11 on Samsung SSD 980 PRO"].location != NSNotFound);
+    CHECK([stop->message rangeOfString:@"Nothing"].location == NSNotFound);
+    CHECK([stop->message rangeOfString:@"erased"].location == NSNotFound);
+    // A reassuring code never outranks what the engine says about the drive.
+    Complete([LIStop stopForInstallFailure:@"asleep" drive:drive share:share state:@"changed"], @"stop.failedBeside");
+    Complete([LIStop stopForInstallFailure:@"asleep" drive:drive share:share state:@"unknown"], @"stop.unknown");
+    Complete([LIStop stopForInstallFailure:@"asleep" drive:drive share:share state:nil], @"stop.unknown");
+    // Without a share, a whole-drive failure reads as before.
+    Complete([LIStop stopForInstallFailure:@"install-failed" drive:drive share:nil state:@"changed"], @"stop.failed");
+}
+
 static void TestDetails(void) {
     NSDictionary *probe = Probe([NSArray arrayWithObject:
         Drive(@"/dev/sda", @"ATA", @"WDC WD20EZAZ-00L9GB0", 2000398934016ULL, @"internal", nil, nil)]);
@@ -370,6 +665,7 @@ int main(int argc, char **argv) {
     TestAccount();
     TestChoices();
     TestRequest();
+    TestSharing();
     TestDetails();
     TestLanguages([resources stringByAppendingPathComponent:@"English.lproj"]);
     [pool release];

@@ -21,12 +21,30 @@ static NSTextField *LMSetupLabel(NSString *text, NSFont *font) {
     return field;
 }
 
+// Pages whose act cannot be taken back once it starts: the safe action
+// keeps the keyboard and the act waits to be armed.
+static BOOL LMSetupGuards(LMSetupTone tone) {
+    return tone == LMSetupToneConsequence || tone == LMSetupToneCommit;
+}
+
 static CGFloat LMSetupTextHeight(NSString *text, NSFont *font, CGFloat width) {
     if (![text length]) return 0;
     NSDictionary *attributes = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
     NSRect rect = [text boundingRectWithSize:NSMakeSize(MAX(1, width), CGFLOAT_MAX)
                                      options:NSStringDrawingUsesLineFragmentOrigin attributes:attributes];
     return ceil(NSHeight(rect));
+}
+
+// A title that wraps keeps its last two words together wherever both fit,
+// so the last line never holds one stray word.
+static NSString *LMSetupTitle(NSString *title, NSFont *font, CGFloat width) {
+    NSRange last = [title rangeOfString:@" " options:NSBackwardsSearch];
+    if (last.location == NSNotFound) return title;
+    NSRange before = [title rangeOfString:@" " options:NSBackwardsSearch range:NSMakeRange(0, last.location)];
+    if (before.location == NSNotFound) return title;
+    NSDictionary *attributes = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+    if ([[title substringFromIndex:before.location + 1] sizeWithAttributes:attributes].width > width) return title;
+    return [title stringByReplacingCharactersInRange:last withString:[NSString stringWithFormat:@"%C", (unichar)0x00a0]];
 }
 
 // Compare without case or accents, so "zurich" finds "Zürich".
@@ -639,13 +657,16 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
     [super dealloc];
 }
 - (CGFloat)leadHeightForWidth:(CGFloat)width {
-    CGFloat h = MAX(LMTypeTitleHeight, LMSetupTextHeight(page->title, [heading font], width));
+    CGFloat h = MAX(LMTypeTitleHeight,
+        LMSetupTextHeight(LMSetupTitle(page->title, [heading font], width), [heading font], width));
     if ([page->message length])
         h += LMSpace2 + MAX(LMTypeBodyHeight, LMSetupTextHeight(page->message, [explanation font], width));
     return h;
 }
 - (void)placeLead:(NSRect)lead body:(NSRect)area {
-    CGFloat titleHeight = MAX(LMTypeTitleHeight, LMSetupTextHeight(page->title, [heading font], NSWidth(lead)));
+    NSString *title = LMSetupTitle(page->title, [heading font], NSWidth(lead));
+    if (![[heading stringValue] isEqualToString:title]) [heading setStringValue:title];
+    CGFloat titleHeight = MAX(LMTypeTitleHeight, LMSetupTextHeight(title, [heading font], NSWidth(lead)));
     [heading setFrame:NSMakeRect(NSMinX(lead), NSMinY(lead), NSWidth(lead), titleHeight)];
     CGFloat y = NSMinY(lead) + titleHeight + LMSpace2;
     [explanation setFrame:NSMakeRect(NSMinX(lead), y, NSWidth(lead),
@@ -726,20 +747,20 @@ typedef struct {
     [button configure:title label:title selected:NO palette:LMPaletteCurrent()];
 }
 // The button Return presses when no other button has focus: the way forward,
-// except on a consequence page, where it is the way back.
+// except on a guarded page, where it is the way back.
 - (LMBarButton *)lmDefaultButton {
-    return page && page->tone == LMSetupToneConsequence ? leadingButton : primaryButton;
+    return page && LMSetupGuards(page->tone) ? leadingButton : primaryButton;
 }
 - (void)refreshActions {
-    BOOL consequence = page->tone == LMSetupToneConsequence;
+    BOOL guarded = LMSetupGuards(page->tone);
     // One coloured button per page: the accent, or red where the page confirms a permanent loss.
     [primaryButton setPrimary:YES];
-    [primaryButton setDestructive:consequence];
+    [primaryButton setDestructive:page->tone == LMSetupToneConsequence];
     [leadingButton setOutlined:YES];
-    [leadingButton setIcon:(page->tone == LMSetupTonePlain || consequence) && [page->leading length] ? LMIconBack : -1];
+    [leadingButton setIcon:[page->leading length] ? LMIconBack : -1];
     [secondaryButton setOutlined:YES];
-    [primaryButton setKeyEquivalent:consequence ? @"" : @"\r"];
-    [leadingButton setKeyEquivalent:consequence ? @"\r" : @""];
+    [primaryButton setKeyEquivalent:guarded ? @"" : @"\r"];
+    [leadingButton setKeyEquivalent:guarded ? @"\r" : @""];
     [self lmStyle:primaryButton title:page->primary];
     [self lmStyle:leadingButton title:page->leading];
     [self lmStyle:secondaryButton title:page->secondary];
@@ -764,7 +785,7 @@ typedef struct {
 - (void)lmDisarm {
     [armTimer invalidate];
     armTimer = nil;
-    armed = page->tone != LMSetupToneConsequence;
+    armed = !LMSetupGuards(page->tone);
     if (armed) return;
     armTimer = [NSTimer scheduledTimerWithTimeInterval:LMTimeConfirmArm / 1000.0 target:self
         selector:@selector(lmArm:) userInfo:nil repeats:NO];
@@ -893,7 +914,7 @@ typedef struct {
     NSWindow *window = [self window];
     if (!window) return;
     NSView *first = page->focus;
-    if (!first && page->tone != LMSetupToneConsequence && [page->body acceptsFirstResponder]) first = page->body;
+    if (!first && !LMSetupGuards(page->tone) && [page->body acceptsFirstResponder]) first = page->body;
     if (!first || [first isHiddenOrHasHiddenAncestor]) {
         LMBarButton *safe = [self lmDefaultButton];
         first = [safe isHidden] ? nil : safe;
@@ -1036,9 +1057,9 @@ typedef struct {
 - (void)lmPrimary:(id)sender { [self lmSend:LMSetupActionPrimary from:sender]; }
 - (void)lmLeading:(id)sender { [self lmSend:LMSetupActionLeading from:sender]; }
 - (void)lmSecondary:(id)sender { [self lmSend:LMSetupActionSecondary from:sender]; }
-// Escape goes back. A stopped page has nowhere to go back to.
+// Escape goes back. A stopped page goes back only when it offers a way back.
 - (void)cancelOperation:(id)sender {
-    if (page->tone != LMSetupToneStopped) [self lmSend:LMSetupActionLeading from:nil];
+    if (page->tone != LMSetupToneStopped || [page->leading length]) [self lmSend:LMSetupActionLeading from:nil];
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSString *keys = [event charactersIgnoringModifiers];
