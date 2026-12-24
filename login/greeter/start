@@ -14,6 +14,15 @@ if [[ ${1:-} == --app ]]; then
         swaybg -i "$LUMEN_GREETER_BACKGROUND" -m fill &
     fi
     /usr/bin/python3 -IB "$root/greeter/outputs.py" || :
+    # Nobody is signed in yet, so the clock follows the system locale.
+    LUMEN_CLOCK_FORMAT=$(/usr/bin/python3 -IB - "$root/greeter" <<'PYTHON' || :
+import sys
+sys.path.insert(0, sys.argv[1])
+import clock_format
+print(clock_format.effective_clock_format('auto'))
+PYTHON
+    )
+    export LUMEN_CLOCK_FORMAT
     export GNUSTEP_CONFIG_FILE="$root/runtime.conf"
     "$root/opt/lumen/gpbs" --no-fork &
     # Allow logind to request admin authentication without handing the

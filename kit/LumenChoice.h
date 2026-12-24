@@ -3,14 +3,16 @@
 #import "LumenKit.h"
 #import "LumenAccessibleCollection.h"
 
+@class LMChoice;
+
 // Keep pop-up selection in the owning Wayland surface. A transient menu
 // window cannot assume a global screen position or grab the pointer.
 @interface LMChoiceMenu : NSView <LMAccessibleCollection> {
-    NSPopUpButton *button;
+    LMChoice *button;
     NSInteger first, highlight, count;
     NSRect box;
 }
-- (void)open:(NSPopUpButton *)sender;
+- (void)open:(LMChoice *)sender;
 @end
 
 // GNUstep sizes the title frame to the title, so a long one runs under the arrows.
@@ -27,18 +29,31 @@
 @end
 
 @interface LMChoice : NSPopUpButton
+// Override both to attach the list to another control, such as an editable field.
+- (NSRect)choiceRect; // the list hangs from this rectangle and takes its width
+- (NSView *)choiceFocus; // takes the keyboard when the list closes
 - (BOOL)accessibilityExpanded; // its option list is open
 - (BOOL)accessibilityPerformPress;
 @end
 
 @implementation LMChoice
 + (Class)cellClass { return [LMChoiceCell class]; }
+- (NSRect)choiceRect { return [self bounds]; }
+- (NSView *)choiceFocus { return self; }
 - (void)mouseDown:(NSEvent *)event {
     if (![self isEnabled] || ![self numberOfItems] || [self accessibilityExpanded]) return;
     LMChoiceMenu *menu=[LMChoiceMenu new];
     [menu open:self]; [menu release];
 }
-- (void)keyDown:(NSEvent *)event { [self mouseDown:event]; }
+- (void)keyDown:(NSEvent *)event {
+    NSString *key=[event charactersIgnoringModifiers];
+    unichar c=[key length] ? [key characterAtIndex:0] : 0;
+    // Tab moves on. Any other key opens the list.
+    if (c==NSBackTabCharacter || (c==NSTabCharacter && ([event modifierFlags]&NSShiftKeyMask)))
+        [[self window] selectKeyViewPrecedingView:self];
+    else if (c==NSTabCharacter) [[self window] selectKeyViewFollowingView:self];
+    else [self mouseDown:event];
+}
 - (BOOL)accessibilityExpanded {
     id menu=[[self window] firstResponder];
     return [menu isKindOfClass:[LMChoiceMenu class]] && [menu lumenAccessibilityMenuOwner]==self;
@@ -67,12 +82,12 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
     }
     return from;
 }
-- (void)open:(NSPopUpButton *)sender {
+- (void)open:(LMChoice *)sender {
     button=[sender retain];
     NSView *root=[[sender window] contentView];
     [self setFrame:[root bounds]];
     [root addSubview:self];
-    NSRect r=[self convertRect:[sender bounds] fromView:sender];
+    NSRect r=[self convertRect:[sender choiceRect] fromView:sender];
     // Keep the field visible, including in short appointment editors.
     CGFloat below=NSHeight([self bounds])-NSMaxY(r)-9, above=NSMinY(r)-9;
     BOOL up=below<MIN(11,[sender numberOfItems])*31+8 && above>below;
@@ -153,7 +168,7 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
 }
 - (void)finish:(BOOL)apply {
     [self retain];
-    [[self window] makeFirstResponder:button];
+    [[self window] makeFirstResponder:[button choiceFocus]];
     [self removeFromSuperview];
     if (apply && lmChoiceEnabled(button, highlight)) {
         [button selectItemAtIndex:highlight];

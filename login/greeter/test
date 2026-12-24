@@ -24,6 +24,7 @@ export ROOT=/tmp/greeter/usr/lib/lumenstep
 python3 -IB - "$ROOT" <<'PYTHON'
 import configparser
 from pathlib import Path
+import subprocess
 import sys
 import tomllib
 
@@ -38,8 +39,14 @@ assert service['Service']['ExecStart'] == f'/usr/bin/chvt {vt}'
 assert service['Service']['ExecCondition'] == '/usr/bin/plymouth --has-active-vt'
 assert {'plymouth-quit.service', 'greetd.service'} <= set(service['Unit']['Before'].split())
 assert 'plymouth-quit-wait.service' not in service['Unit']['After'].split()
+
+# The packaged clock rule follows the system locale.
+for locale, expected in (('en_US.UTF-8', '12h'), ('de_DE.UTF-8', '24h')):
+    code = 'import sys; sys.path.insert(0, sys.argv[1]); import clock_format; print(clock_format.effective_clock_format("auto"))'
+    actual = subprocess.check_output([sys.executable, '-IBc', code, root / 'greeter'], env={'LANG': locale}, text=True)
+    assert actual.strip() == expected, (locale, actual)
 PYTHON
 export LUMEN_GREETER_BACKGROUND="$ROOT/opt/LumenGreeter.app/Resources/Dusk.png"
-LD_LIBRARY_PATH="$ROOT/opt/lumen" timeout 40 dbus-run-session -- "$ROOT/opt/lumen/labwc-native" \
+LD_LIBRARY_PATH="$ROOT/opt/lumen" timeout 60 dbus-run-session -- "$ROOT/opt/lumen/labwc-native" \
     -C "$ROOT/greeter" -S 'env -u LD_LIBRARY_PATH python3 -IB /src/login/greeter/mock.py'
 test -e "$HOME/passed"

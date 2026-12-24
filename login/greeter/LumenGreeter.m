@@ -5,6 +5,9 @@
 #import "GreetIPC.h"
 #include <signal.h>
 
+// Prompts leave room for the Caps Lock badge beside their last line.
+static const CGFloat PromptWidth = 250.0;
+
 typedef enum { Choose, Creating, Prompt, Answering, Starting, Cancelling } Phase;
 
 static inline LMPalette greeterCardPalette(void) {
@@ -134,6 +137,41 @@ static void drawFieldChrome(NSTextField *field) {
 }
 @end
 
+// The list of local accounts, opened from the trailing end of the username field.
+@interface GreeterAccounts : LMChoice
+@end
+@implementation GreeterAccounts
+- (NSRect)choiceRect { return [self convertRect:[[self superview] bounds] fromView:[self superview]]; }
+- (NSView *)choiceFocus { return [self superview]; }
+- (BOOL)acceptsFirstResponder { return NO; }
+- (BOOL)isOpaque { return NO; }
+- (NSString *)accessibilityLabel { return @"Accounts on this computer"; }
+- (void)resetCursorRects { [self addCursorRect:[self bounds] cursor:[NSCursor arrowCursor]]; }
+- (void)drawRect:(NSRect)dirty {
+    CGFloat side = 16.0;
+    LMDrawIcon(LMIconChevronDown, NSMakeRect(round(NSMidX([self bounds]) - side / 2.0),
+                                             round(NSMidY([self bounds]) - side / 2.0), side, side),
+               LMRawColor([self isEnabled] ? 0x536581 : 0x9aa7bd), NO);
+}
+@end
+
+@interface GreeterUserCell : NSTextFieldCell
+@end
+@implementation GreeterUserCell
+- (NSRect)drawingRectForBounds:(NSRect)bounds {
+    NSRect text = [super drawingRectForBounds:bounds];
+    text.size.width = MAX(0.0, NSWidth(text) - LMSizeTarget);
+    return text;
+}
+@end
+
+// Type any username, or press Down or the arrow to pick a local account.
+@interface GreeterUserField : GreeterBarField
+@end
+@implementation GreeterUserField
++ (Class)cellClass { return [GreeterUserCell class]; }
+@end
+
 @interface GreeterSecureField : NSSecureTextField
 @end
 @implementation GreeterSecureField
@@ -240,6 +278,67 @@ static void drawFieldChrome(NSTextField *field) {
 }
 @end
 
+// A status pill in the top bar that opens a menu. Focus returns to the form.
+@interface GreeterPill : LMChoice {
+@public
+    NSString *caption;
+    NSControl *form;
+    BOOL keyboard, marked;
+}
+- (CGFloat)fittedWidth;
+@end
+
+@implementation GreeterPill
+- (void)dealloc { [caption release]; [super dealloc]; }
+- (NSDictionary *)attributes {
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(12, YES), NSFontAttributeName,
+        marked ? LMRawColor(0xffd89b) : [NSColor colorWithCalibratedWhite:1.0 alpha:0.94],
+        NSForegroundColorAttributeName, nil];
+}
+- (CGFloat)fittedWidth {
+    return ceil([caption sizeWithAttributes:[self attributes]].width) + (keyboard ? 46.0 : 29.0);
+}
+- (void)setCaption:(NSString *)text marked:(BOOL)flag {
+    [caption autorelease];
+    caption = [text copy];
+    marked = flag;
+    [self setNeedsDisplay:YES];
+}
+// Hang a readable list from the pill, aligned to its trailing edge.
+- (NSRect)choiceRect {
+    NSRect box = [self bounds];
+    return NSMakeRect(NSMaxX(box) - 208.0, NSMinY(box), 208.0, NSHeight(box));
+}
+- (NSView *)choiceFocus { return form ?: self; }
+- (BOOL)isOpaque { return NO; }
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+- (BOOL)becomeFirstResponder { [self setNeedsDisplay:YES]; return [super becomeFirstResponder]; }
+- (BOOL)resignFirstResponder { [self setNeedsDisplay:YES]; return [super resignFirstResponder]; }
+- (void)drawRect:(NSRect)dirty {
+    // The control is as tall as the panel. The pill inside it is 22 units.
+    NSRect box = [self bounds], pill = NSMakeRect(0.0, round(NSMidY(box)) - 11.0, NSWidth(box), 22.0);
+    BOOL open = [self accessibilityExpanded];
+    BOOL focus = [[self window] isKeyWindow] && [[self window] firstResponder] == self;
+    [[NSColor colorWithCalibratedWhite:1.0 alpha:open ? 0.26 : 0.13] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:7.0 yRadius:7.0] fill];
+    CGFloat stroke = focus ? (CGFloat)LMStrokeFocus : 1.0;
+    NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pill, stroke / 2.0, stroke / 2.0)
+                                                           xRadius:7.0 - stroke / 2.0
+                                                           yRadius:7.0 - stroke / 2.0];
+    [border setLineWidth:stroke];
+    [(focus ? LMRawColor(0x9ec5ff) : [NSColor colorWithCalibratedWhite:1.0 alpha:0.22]) setStroke];
+    [border stroke];
+
+    NSDictionary *attrs = [self attributes];
+    NSColor *ink = [attrs objectForKey:NSForegroundColorAttributeName];
+    NSSize size = [caption sizeWithAttributes:attrs];
+    if (keyboard) drawKeyboardGlyph(NSMakeRect(8.0, NSMinY(pill) + 6.5, 13.0, 9.0), ink);
+    [caption drawAtPoint:NSMakePoint(keyboard ? 25.0 : 8.0, round(NSMidY(pill) - size.height / 2.0))
+          withAttributes:attrs];
+    LMDrawIcon(LMIconChevronDown, NSMakeRect(NSMaxX(pill) - 18.0, NSMinY(pill) + 5.0, 12.0, 12.0), ink, NO);
+}
+@end
+
 @interface LoginWindow : NSWindow
 @end
 @implementation LoginWindow
@@ -257,7 +356,8 @@ static void drawFieldChrome(NSTextField *field) {
     NSMutableData *incoming;
     Phase phase;
     NSImage *wallpaper, *portrait;
-    LMChoice *accounts, *session, *layout;
+    GreeterAccounts *accounts;
+    GreeterPill *session, *layout;
     NSArray *layouts;
     LMBarField *user, *visible;
     NSTextField *entry;
@@ -279,12 +379,13 @@ static void drawFieldChrome(NSTextField *field) {
 - (void)cancel:(id)sender;
 - (void)reply:(NSDictionary *)response;
 - (void)readReply;
+- (void)focusEntry;
 @end
 
 @implementation LoginView
 - (BOOL)isFlipped { return YES; }
 - (CGFloat)targetCardHeight {
-    return phase == Choose ? 396.0 : 292.0 + MAX(24.0, promptHeight);
+    return 264.0 + promptHeight;
 }
 - (NSRect)cardForHeight:(CGFloat)height {
     NSRect bounds = [self bounds];
@@ -311,6 +412,19 @@ static void drawFieldChrome(NSTextField *field) {
     NSRange comma = [raw rangeOfString:@","];
     if (comma.location != NSNotFound && comma.location > 0) raw = [raw substringToIndex:comma.location];
     return [[raw length] ? raw : @"us" uppercaseString];
+}
+- (BOOL)previewing { return [session indexOfSelectedItem] == 1; }
+// Keep both pills in place while Caps Lock comes and goes on their leading side.
+- (void)arrangePills {
+    [session setCaption:[self previewing] ? @"Preview" : @"Session" marked:[self previewing]];
+    [layout setCaption:[self activeLayoutCode] marked:NO];
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(13, YES) forKey:NSFontAttributeName];
+    CGFloat right = NSWidth([self bounds]) - 32.0 - ceil([clockText ?: @"" sizeWithAttributes:attrs].width);
+    CGFloat width = [layout fittedWidth];
+    [layout setFrame:NSMakeRect(right - width, 0.0, width, LMSizePanel - 1.0)];
+    right -= width + 8.0;
+    width = [session fittedWidth];
+    [session setFrame:NSMakeRect(right - width, 0.0, width, LMSizePanel - 1.0)];
 }
 - (void)configureSubmitTitle:(NSString *)title {
     [submit configure:title label:title selected:NO palette:greeterCardPalette()];
@@ -430,9 +544,9 @@ static void drawFieldChrome(NSTextField *field) {
     CGFloat clockX = rightEdge - ceil(clockSize.width);
     [clock drawAtPoint:NSMakePoint(clockX, round((LMSizePanel - clockSize.height) / 2.0))
         withAttributes:clockAttrs];
-    rightEdge = clockX - 12.0;
+    rightEdge = NSMinX([session frame]) - 8.0;
 
-    if (caps) {
+    if (caps && rightEdge > 260.0) {
         NSColor *amberInk = LMRawColor(0xffd89b);
         NSDictionary *capsAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(12, YES), NSFontAttributeName, amberInk, NSForegroundColorAttributeName, nil];
@@ -452,29 +566,6 @@ static void drawFieldChrome(NSTextField *field) {
         drawCapsGlyph(NSMakeRect(NSMinX(pill) + 8.0, NSMinY(pill) + 5.0, 11.0, 12.0), amberInk);
         [capsLabel drawAtPoint:NSMakePoint(NSMinX(pill) + 22.0, round(NSMidY(pill) - capsSize.height / 2.0))
                 withAttributes:capsAttrs];
-        rightEdge = NSMinX(pill) - 8.0;
-    }
-
-    NSString *code = [self activeLayoutCode];
-    NSColor *pillInk = [NSColor colorWithCalibratedWhite:1.0 alpha:0.94];
-    NSDictionary *kbdAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        LMFont(12, YES), NSFontAttributeName, pillInk, NSForegroundColorAttributeName, nil];
-    NSSize codeSize = [code sizeWithAttributes:kbdAttrs];
-    CGFloat kbdW = ceil(codeSize.width) + 33.0;
-    if (rightEdge - kbdW > 160.0) {
-        NSRect kbdPill = NSMakeRect(rightEdge - kbdW, 7.0, kbdW, 22.0);
-        NSBezierPath *kbdPath = [NSBezierPath bezierPathWithRoundedRect:kbdPill xRadius:7.0 yRadius:7.0];
-        [[NSColor colorWithCalibratedWhite:1.0 alpha:0.13] setFill];
-        [kbdPath fill];
-        NSBezierPath *kbdBorder = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(kbdPill, 0.5, 0.5)
-                                                                  xRadius:6.5
-                                                                  yRadius:6.5];
-        [[NSColor colorWithCalibratedWhite:1.0 alpha:0.22] setStroke];
-        [kbdBorder setLineWidth:1.0];
-        [kbdBorder stroke];
-        drawKeyboardGlyph(NSMakeRect(NSMinX(kbdPill) + 8.0, NSMinY(kbdPill) + 6.5, 13.0, 9.0), pillInk);
-        [code drawAtPoint:NSMakePoint(NSMinX(kbdPill) + 25.0, round(NSMidY(kbdPill) - codeSize.height / 2.0))
-           withAttributes:kbdAttrs];
     }
 }
 
@@ -546,7 +637,7 @@ static void drawFieldChrome(NSTextField *field) {
                                      round(NSMidY(avatar) - monoSize.height / 2.0))
           withAttributes:monogram];
 
-    if (portrait && [accounts indexOfSelectedItem] > 0) {
+    if (portrait) {
         [NSGraphicsContext saveGraphicsState];
         [avatarPath addClip];
         [portrait drawInRect:avatar
@@ -572,26 +663,21 @@ static void drawFieldChrome(NSTextField *field) {
     }
 
     NSString *heading = (phase == Choose || ![name length]) ? @"Sign in" : name;
-    NSString *subhead = phase == Choose ? @"Choose an account or type your username." : [session titleOfSelectedItem];
-    LMDrawLabel(heading, NSMakeRect(x + 70.0, y + 24.0, 306.0, 28.0), LMFont(22, YES), LMRawColor(0x142340));
-    LMDrawLabel(subhead, NSMakeRect(x + 70.0, y + 53.0, 306.0, 18.0), LMFont(13, NO), LMRawColor(0x536581));
+    NSString *subhead = [self previewing] ? @"Preview with temporary sample data" :
+        phase == Choose ? @"Type your username or pick an account." : nil;
+    LMDrawLabel(heading, NSMakeRect(x + 70.0, y + (subhead ? 24.0 : 36.0), 306.0, 28.0),
+                LMFont(22, YES), LMRawColor(0x142340));
+    if (subhead) LMDrawLabel(subhead, NSMakeRect(x + 70.0, y + 53.0, 306.0, 18.0),
+                             LMFont(13, NO), LMRawColor(0x536581));
 
-    if (phase == Choose) {
-        LMDrawLabel(@"Account", NSMakeRect(x, y + 103.0, 96.0, 20.0), LMFont(14, YES), LMRawColor(0x293b59));
-        LMDrawLabel(@"Username", NSMakeRect(x, y + 150.0, 96.0, 20.0), LMFont(14, YES), LMRawColor(0x293b59));
-        LMDrawLabel(@"Session", NSMakeRect(x, y + 197.0, 96.0, 20.0), LMFont(14, YES), LMRawColor(0x293b59));
-        LMDrawLabel(@"Keyboard", NSMakeRect(x, y + 244.0, 96.0, 20.0), LMFont(14, YES), LMRawColor(0x293b59));
-    } else if (phase == Prompt) {
+    if (phase == Choose || phase == Prompt) {
         NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(15, YES), NSFontAttributeName,
             LMRawColor(0x293b59), NSForegroundColorAttributeName, nil];
-        [prompt drawInRect:NSMakeRect(x, y + 92.0, 376.0, promptHeight) withAttributes:attrs];
-        NSString *keyboard = [@"Keyboard · " stringByAppendingString:[layout titleOfSelectedItem] ?: @"System"];
-        CGFloat kbdMax = caps ? 248.0 : 376.0;
-        LMDrawLabel(keyboard, NSMakeRect(x, y + 148.0 + promptHeight, kbdMax, 18.0),
-                    LMFont(13, NO), LMRawColor(0x536581));
+        [(phase == Choose ? @"Username" : prompt) drawInRect:NSMakeRect(x, y + 92.0, PromptWidth, promptHeight)
+                                              withAttributes:attrs];
         if (caps) {
-            NSRect capsBadge = NSMakeRect(x + 258.0, y + 145.0 + promptHeight, 118.0, 22.0);
+            NSRect capsBadge = NSMakeRect(x + 258.0, y + 70.0 + promptHeight, 118.0, 22.0);
             NSBezierPath *cp = [NSBezierPath bezierPathWithRoundedRect:capsBadge xRadius:7.0 yRadius:7.0];
             [LMRawColor(0xfff3df) setFill];
             [cp fill];
@@ -648,10 +734,6 @@ static void drawFieldChrome(NSTextField *field) {
             [status drawInRect:NSMakeRect(NSMinX(bannerRect) + 32.0, top + (single ? 11.0 : 3.0), 334.0, 35.0)
                 withAttributes:attrs];
         }
-    } else if (phase == Prompt) {
-        LMDrawLabel(@"Enter to continue   ·   Esc to go back",
-                    NSMakeRect(x, y + 186.0 + promptHeight, 376.0, 18.0),
-                    LMFont(13, NO), LMRawColor(0x536581));
     }
 }
 
@@ -679,12 +761,11 @@ static void drawFieldChrome(NSTextField *field) {
     NSRect visual = [self card];
     NSRect target = [self targetCard];
     CGFloat x = NSMinX(card) + 28.0, y = NSMinY(card), bottom = NSMaxY(card) - 68.0;
-    [accounts setFrame:NSMakeRect(x + 104.0, y + 94.0, 272.0, 37.0)];
-    [user setFrame:NSMakeRect(x + 104.0, y + 141.0, 272.0, 37.0)];
-    [session setFrame:NSMakeRect(x + 104.0, y + 188.0, 272.0, 37.0)];
-    [layout setFrame:NSMakeRect(x + 104.0, y + 235.0, 272.0, 37.0)];
+    [self arrangePills];
     [secret setFrame:NSMakeRect(x, y + 99.0 + promptHeight, 376.0, 40.0)];
     [visible setFrame:[secret frame]];
+    [user setFrame:[secret frame]];
+    [accounts setFrame:NSMakeRect(376.0 - LMSizeTarget - 4.0, 0.0, LMSizeTarget, 40.0)];
 
     NSRect submitFace = NSMakeRect(x + (phase == Choose ? 0.0 : 134.0), bottom,
                                    phase == Choose ? 376.0 : 242.0, 44.0);
@@ -709,13 +790,12 @@ static void drawFieldChrome(NSTextField *field) {
     [self setNeedsDisplay:YES];
 }
 
-- (void)selectAccount:(id)sender {
-    if ([session indexOfSelectedItem] == 2) [session selectItemAtIndex:0];
-    [user setStringValue:[accounts indexOfSelectedItem] ? [accounts titleOfSelectedItem] : @""];
+// Only consult the system cache for an account from the local list.
+// Never interpret typed usernames as paths or load arbitrary home files.
+- (void)matchAccount {
+    [accounts selectItemAtIndex:[accounts indexOfItemWithTitle:[user stringValue]]];
     [portrait release]; portrait = nil;
-    // Only consult the system cache for an account from the local chooser.
-    // Never interpret typed usernames as paths or load arbitrary home files.
-    if ([accounts indexOfSelectedItem] > 0) {
+    if ([accounts indexOfSelectedItem] >= 0) {
         NSString *path = [@"/var/lib/AccountsService/icons"
             stringByAppendingPathComponent:[accounts titleOfSelectedItem]];
         NSData *data = [NSData dataWithContentsOfFile:path];
@@ -725,8 +805,25 @@ static void drawFieldChrome(NSTextField *field) {
             !memcmp([data bytes], pngHeader, sizeof(pngHeader)))
             portrait = [[NSImage alloc] initWithData:data];
     }
-    [[self window] makeFirstResponder:user];
     pendingPower = nil; [self message:nil];
+}
+
+- (void)selectAccount:(id)sender {
+    [user setStringValue:[accounts titleOfSelectedItem]];
+    [self matchAccount];
+    [self focusEntry];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
+    if (control != user || !sel_isEqual(command, @selector(moveDown:)) || [accounts isHidden]) return NO;
+    [accounts mouseDown:nil];
+    return YES;
+}
+
+- (void)changeSession:(id)sender {
+    pendingPower = nil; [self message:nil];
+    [self arrange];
+    [self setNeedsDisplay:YES];
 }
 
 - (void)controlTextDidBeginEditing:(NSNotification *)note {
@@ -742,11 +839,7 @@ static void drawFieldChrome(NSTextField *field) {
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
-    if ([note object] == user) {
-        if ([session indexOfSelectedItem] == 2) [session selectItemAtIndex:0];
-        [accounts selectItemAtIndex:0];
-        pendingPower = nil; [self message:nil];
-    }
+    if ([note object] == user) [self matchAccount];
     if (phase == Prompt) deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
 }
 
@@ -761,6 +854,8 @@ static void drawFieldChrome(NSTextField *field) {
     if (pid <= 1 || ![data writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]
         || kill(pid, SIGHUP)) [self warn:@"Unable to change the keyboard layout."];
     else [self message:@"Keyboard changed for sign-in only."];
+    if (phase == Prompt) deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
+    [self arrange];
     [self setNeedsDisplay:YES];
 }
 
@@ -816,8 +911,12 @@ static NSString *formattedGreeterClock(void) {
     if (!localtime_r(&nowSec, &local)) return @"";
     int wday = (local.tm_wday >= 0 && local.tm_wday < 7) ? local.tm_wday : 0;
     int mon = (local.tm_mon >= 0 && local.tm_mon < 12) ? local.tm_mon : 0;
-    return [NSString stringWithFormat:@"%s %s %d  ·  %02d:%02d",
-            days[wday], months[mon], local.tm_mday, local.tm_hour, local.tm_min];
+    // The start script resolves this from the system locale, as the desktop panel does.
+    BOOL twelve = !strcmp(getenv("LUMEN_CLOCK_FORMAT") ?: "", "12h");
+    NSString *clock = twelve ?
+        [NSString stringWithFormat:@"%d:%02d %s", local.tm_hour % 12 ?: 12, local.tm_min, local.tm_hour < 12 ? "AM" : "PM"] :
+        [NSString stringWithFormat:@"%02d:%02d", local.tm_hour, local.tm_min];
+    return [NSString stringWithFormat:@"%s %s %d  ·  %@", days[wday], months[mon], local.tm_mday, clock];
 }
 
 - (void)tick:(NSTimer *)timer {
@@ -833,6 +932,7 @@ static NSString *formattedGreeterClock(void) {
         caps = locked;
         [clockText release];
         clockText = [now copy];
+        [self arrangePills];
         [self setNeedsDisplay:YES];
     }
     if (deadline && [NSDate timeIntervalSinceReferenceDate] > deadline) {
@@ -849,8 +949,15 @@ static NSString *formattedGreeterClock(void) {
     incoming = [NSMutableData new];
     wallpaper = [[NSImage alloc] initWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"Dusk" ofType:@"png"]];
 
-    accounts = [self place:[LMChoice new] rect:NSZeroRect action:@selector(selectAccount:)];
-    [accounts addItemWithTitle:@"Other account"];
+    user = [self place:[GreeterUserField new] rect:NSZeroRect action:@selector(next:)];
+    [user setDelegate:self];
+    [[user cell] setPlaceholderString:@"Username"];
+    [self styleInputField:user font:LMFont(16, NO) tip:@"Username"];
+
+    accounts = [[GreeterAccounts new] autorelease];
+    [accounts setTarget:self];
+    [accounts setAction:@selector(selectAccount:)];
+    [user addSubview:accounts];
     // Local accounts only. Never read profile files from untrusted home directories.
     NSString *passwd = [NSString stringWithContentsOfFile:@"/etc/passwd" encoding:NSUTF8StringEncoding error:NULL];
     for (NSString *line in [passwd componentsSeparatedByString:@"\n"]) {
@@ -862,16 +969,16 @@ static NSString *formattedGreeterClock(void) {
             [accounts addItemWithTitle:[fields objectAtIndex:0]];
     }
 
-    user = [self place:[GreeterBarField new] rect:NSZeroRect action:@selector(next:)];
-    [user setDelegate:self];
-    [[user cell] setPlaceholderString:@"Username"];
-    [self styleInputField:user font:LMFont(15, NO) tip:@"Username"];
+    [accounts setHidden:![accounts numberOfItems]];
 
-    session = [self place:[LMChoice new] rect:NSZeroRect action:NULL];
+    session = [self place:[GreeterPill new] rect:NSZeroRect action:@selector(changeSession:)];
+    [session setToolTip:@"Session"];
     [session addItemWithTitle:@"LumenStep"];
     [session addItemWithTitle:@"LumenStep (Preview)"];
 
-    layout = [self place:[LMChoice new] rect:NSZeroRect action:@selector(changeLayout:)];
+    layout = [self place:[GreeterPill new] rect:NSZeroRect action:@selector(changeLayout:)];
+    layout->keyboard = YES;
+    [layout setToolTip:@"Keyboard layout"];
     NSString *system = [NSString stringWithUTF8String:getenv("XKB_DEFAULT_LAYOUT") ?: "us"];
     layouts = [[NSArray alloc] initWithObjects:system, @"us", @"gb", @"de", @"fr", @"es", @"it",
                @"pt", @"br", @"ca", @"se", @"ch", @"nl", @"pl", nil];
@@ -915,6 +1022,9 @@ static NSString *formattedGreeterClock(void) {
     [progressView setActive:NO];
     [self addSubview:progressView];
 
+    NSView *ring[] = {user, secret, visible, cancel, submit, restart, shutdown, session, layout};
+    for (int i = 0; i < 9; i++) [ring[i] setNextKeyView:ring[(i + 1) % 9]];
+
     [self reset:nil];
     NSMutableArray *leds = [NSMutableArray array];
     for (NSString *device in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/sys/class/leds" error:NULL])
@@ -923,10 +1033,10 @@ static NSString *formattedGreeterClock(void) {
     indicators = [leds copy];
     [self tick:nil];
     // With one local account there is nothing to choose: offer it, ready for Return.
-    if ([accounts numberOfItems] == 2) {
-        [accounts selectItemAtIndex:1];
+    if ([accounts numberOfItems] == 1) {
+        [accounts selectItemAtIndex:0];
         [self selectAccount:nil];
-    }
+    } else [self matchAccount];
     [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     return self;
 }
@@ -936,9 +1046,10 @@ static NSString *formattedGreeterClock(void) {
     [prompt release]; prompt = nil;
     [secret setStringValue:@""]; [visible setStringValue:@""];
     [secret setHidden:YES]; [visible setHidden:YES]; [cancel setHidden:YES];
-    for (NSControl *c in [NSArray arrayWithObjects:accounts, user, layout, session, restart, shutdown, nil])
+    for (NSControl *c in [NSArray arrayWithObjects:user, restart, shutdown, nil])
         [c setHidden:NO];
-    [submit setHidden:NO]; [submit setEnabled:YES];
+    [self enableForm:YES];
+    [submit setHidden:NO];
     [self configureSubmitTitle:@"Continue"];
     [self syncProgress];
     [self syncCardHeight:YES];
@@ -947,13 +1058,18 @@ static NSString *formattedGreeterClock(void) {
         BOOL alreadyShown = warning && status && [message isEqualToString:status];
         [self setStatusText:message isWarning:YES nudge:!alreadyShown];
     } else [self message:nil];
-    [[self window] makeFirstResponder:user];
+    [self focusEntry];
 }
 
-- (void)focusUser { [[self window] makeFirstResponder:user]; }
+// The field that takes typing now. The pills hand the keyboard back to it.
+- (void)focusEntry {
+    session->form = layout->form = entry ?: user;
+    [[self window] makeFirstResponder:entry ?: user];
+}
 
 - (void)request:(NSDictionary *)request phase:(Phase)next {
     phase = next; pendingPower = nil;
+    [session setEnabled:NO]; [layout setEnabled:NO];
     deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
     [submit setHidden:YES]; [cancel setHidden:YES];
     [self syncProgress];
@@ -969,6 +1085,9 @@ static NSString *formattedGreeterClock(void) {
 - (void)cancel:(id)sender {
     if (phase != Prompt) return;
     if (sender && sender != cancel) [cancel acknowledgePress];
+    // The prompt can expire while a menu is open.
+    LMChoiceMenu *menu = (LMChoiceMenu *)[[self window] firstResponder];
+    if ([menu isKindOfClass:[LMChoiceMenu class]]) [menu finish:NO];
     [[self window] makeFirstResponder:nil];
     [entry setStringValue:@""]; [entry setHidden:YES];
     if (sender) [self message:nil]; else [self warn:@"Sign-in timed out. Please try again."];
@@ -984,10 +1103,10 @@ static NSString *formattedGreeterClock(void) {
             [name length] > 256) {
             pendingPower = nil;
             [self warn:[name length] > 256 ? @"Username is too long." : @"Enter a username to continue."];
-            [self focusUser]; return;
+            [self focusEntry]; return;
         }
         [[self window] makeFirstResponder:nil];
-        for (NSControl *c in [NSArray arrayWithObjects:accounts, user, session, layout, restart, shutdown, nil])
+        for (NSControl *c in [NSArray arrayWithObjects:user, restart, shutdown, nil])
             [c setHidden:YES];
         [self message:nil];
         [self request:[NSDictionary dictionaryWithObjectsAndKeys:@"create_session", @"type", name, @"username", nil]
@@ -1059,7 +1178,7 @@ static NSString *formattedGreeterClock(void) {
         prompt = [kind isEqual:@"secret"] ? @"Password" : @"Response";
     }
     NSDictionary *attrs = [NSDictionary dictionaryWithObject:LMFont(15, YES) forKey:NSFontAttributeName];
-    NSRect measured = [prompt boundingRectWithSize:NSMakeSize(376, 140)
+    NSRect measured = [prompt boundingRectWithSize:NSMakeSize(PromptWidth, 140)
                                            options:NSStringDrawingUsesLineFragmentOrigin
                                         attributes:attrs];
     promptHeight = MIN(140.0, MAX(24.0, ceil(measured.size.height) + 3.0));
@@ -1070,7 +1189,8 @@ static NSString *formattedGreeterClock(void) {
     [entry setStringValue:@""]; [entry setHidden:NO];
     [submit setHidden:NO]; [self configureSubmitTitle:@"Sign in"]; [submit setEnabled:YES];
     [cancel setHidden:NO]; [cancel setEnabled:YES];
-    [[self window] makeFirstResponder:entry];
+    [session setEnabled:YES]; [layout setEnabled:YES];
+    [self focusEntry];
     LMSyncTextFieldEditor(entry);
     [self setNeedsDisplay:YES];
     [[self window] display];
@@ -1090,7 +1210,7 @@ static NSString *formattedGreeterClock(void) {
     LoginView *view = [[LoginView alloc] initWithFrame:frame];
     [win setContentView:view];
     [win makeKeyAndOrderFront:nil];
-    [view focusUser];
+    [view focusEntry];
 }
 @end
 

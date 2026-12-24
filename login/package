@@ -97,7 +97,7 @@ begin greeter
 mkdir -p "$root/opt"
 cp -r /opt/LumenGreeter.app "$root/opt/"
 install -Dm755 login/greeter/start "$root/greeter/start"
-install -m644 login/greeter/{rc.xml,greetd.toml,outputs.py,power.py} "$root/greeter/"
+install -m644 login/greeter/{rc.xml,greetd.toml,outputs.py,power.py} desktop/clock_format.py "$root/greeter/"
 install -Dm644 login/greeter/lumenstep.conf "$dest/usr/lib/systemd/system/greetd.service.d/lumenstep.conf"
 install -Dm644 login/greeter/lumenstep-handoff.service "$dest/usr/lib/systemd/system/lumenstep-handoff.service"
 finish 'Native GNUstep Wayland login for greetd' session

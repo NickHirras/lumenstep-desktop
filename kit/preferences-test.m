@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #import <LumenStep/LumenPreferences.inc>
 
+@interface OwnedChoice : LMChoice
+@end
+@implementation OwnedChoice
+- (NSRect)choiceRect { return [self convertRect:[[self superview] bounds] fromView:[self superview]]; }
+- (NSView *)choiceFocus { return [self superview]; }
+@end
+
 int main(void) {
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -95,5 +102,22 @@ int main(void) {
     id<LMAccessibleCollection> opened=(id)[win firstResponder];
     NSCAssert([opened lumenAccessibilityFocusIndex]==1 && [opened lumenAccessibilityActivateAtIndex:0],@"Activate an option");
     NSCAssert([routes indexOfSelectedItem]==0 && ![routes accessibilityExpanded] && [win firstResponder]==routes,@"Commit and close");
+    // An editable field can own the list: it hangs from the field and gives focus back.
+    NSTextField *typed=[[[NSTextField alloc] initWithFrame:NSMakeRect(20,90,260,30)] autorelease];
+    OwnedChoice *owned=[[[OwnedChoice alloc] initWithFrame:NSMakeRect(230,0,30,30)] autorelease];
+    [owned addItemsWithTitles:[NSArray arrayWithObjects:@"alex",@"sam",nil]];
+    [typed addSubview:owned]; [[win contentView] addSubview:typed];
+    [owned mouseDown:nil];
+    id<LMAccessibleCollection> list=(id)[win firstResponder];
+    NSCAssert([owned accessibilityExpanded] && NSWidth([list lumenAccessibilityFrameAtIndex:0])==252,@"The list spans its field");
+    [list lumenAccessibilityActivateAtIndex:1];
+    NSCAssert([[owned titleOfSelectedItem] isEqual:@"sam"] && [typed currentEditor]!=nil,@"The field resumes editing");
+    // Tab leaves a closed choice without opening it.
+    unichar tabKey='\t';
+    NSString *tab=[NSString stringWithCharacters:&tabKey length:1];
+    [win makeFirstResponder:routes];
+    [routes keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:[win windowNumber] context:nil characters:tab charactersIgnoringModifiers:tab isARepeat:NO keyCode:0]];
+    NSCAssert(![routes accessibilityExpanded],@"Tab moves past a choice");
     [pool drain]; return 0;
 }

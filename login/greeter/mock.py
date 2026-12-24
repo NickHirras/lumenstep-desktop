@@ -13,12 +13,20 @@ from PIL import Image, ImageChops, ImageOps, ImageStat
 home = Path.home()
 path = str(home / 'peer')
 os.environ['GREETD_SOCK'] = path
+os.environ['LUMEN_GREETER_DIR'] = str(home)
 program = Path(os.environ['ROOT']) / 'opt/LumenGreeter.app/LumenGreeter'
 
 
 def submit(value):
     time.sleep(.4)
     subprocess.run(['wtype', '-s', '150', '-d', '50', value, '-s', '150', '-k', 'Return'], check=True)
+
+
+def keys(*names):
+    """Press keys in turn. `<Tab` steps backward."""
+    for name in names:
+        held = ['-M', 'shift', '-k', 'Tab', '-m', 'shift'] if name == '<Tab' else ['-k', name]
+        subprocess.run(['wtype', '-s', '150', *held, '-s', '150'], check=True)
 
 
 def request(kind):
@@ -63,7 +71,7 @@ with socket.socket(socket.AF_UNIX) as server:
     server.bind(path)
     server.listen()
     server.settimeout(5)
-    for case in ("invalid", "normal", "preview", "single"):
+    for case in ("invalid", "normal", "preview", "single", "pick"):
         invalid = case == "invalid"
         # With several accounts nothing is chosen. The only account is offered.
         accounts(*(['fixture'] if case == "single" else ['fixture', 'other']))
@@ -84,19 +92,35 @@ with socket.socket(socket.AF_UNIX) as server:
                 reply('success')
                 assert app.wait(4) == 0
                 continue
+            if case == "pick":
+                # Down lists the local accounts under the username. Return picks
+                # one, and a second Return continues with it.
+                time.sleep(.4)
+                keys('Down', 'Down', 'Return', 'Return')
+                assert request('create_session') == {'username': 'other'}
+                reply('auth_message', auth_message_type='secret', auth_message='Password')
+                time.sleep(.4)
+                # The keyboard menu stays available at the password, one stop
+                # back, and returns to the field with its text selected.
+                subprocess.run(['wtype', '-d', '50', 'typo'], check=True)
+                keys('<Tab', 'space', 'Down', 'Down', 'Down', 'Return')
+                assert 'XKB_DEFAULT_LAYOUT=de\n' in (home / 'environment').read_text()
+                submit('sample')
+                assert request('post_auth_message_response')['response'] == 'sample'
+                reply('success')
+                assert request('start_session')['cmd'] == ['/usr/bin/lumenstep-session']
+                reply('success')
+                assert app.wait(4) == 0
+                continue
             if not invalid:
                 submit('')  # Empty usernames must stay local.
             if case == "preview":
                 time.sleep(.3)
-                subprocess.run(['wtype','-s','150','-d','40','fixture','-s','150'], check=True)
-                # Two headless 1280×720 outputs. Pick the primary session
-                # field with the pointer, then press Down twice to verify the
-                # retired third option is absent and Preview stays selected.
-                subprocess.run(['wlrctl', 'pointer', 'move', '-4000', '-4000'], check=True)
-                subprocess.run(['wlrctl','pointer','move','660','368'],check=True)
-                subprocess.run(['wlrctl','pointer','click'],check=True)
-                time.sleep(.4)
-                subprocess.run(['wtype','-s','150','-k','Down','-k','Down','-k','Return','-s','200','-k','Return'],check=True)
+                subprocess.run(['wtype', '-s', '150', '-d', '40', 'fixture', '-s', '150'], check=True)
+                # Keyboard and Session are the two stops before the username.
+                # Tab passes over a menu without opening it. A second Down
+                # stays on Preview, the last of the two sessions.
+                keys('<Tab', '<Tab', 'space', 'Down', 'Down', 'Return', 'Return')
                 assert request('create_session') == {'username': 'fixture'}
                 reply('success')
                 cmd = request('start_session')['cmd']
@@ -138,4 +162,4 @@ with socket.socket(socket.AF_UNIX) as server:
             reply('success')
             assert app.wait(4) == 0
 (home / 'passed').touch()
-print('Verified greeter framing, Escape, rejection, retry, prompts, the single account, normal and preview session handoff')
+print('Verified greeter framing, Escape, rejection, retry, prompts, the single account, the account list, the keyboard menu, normal and preview session handoff')
