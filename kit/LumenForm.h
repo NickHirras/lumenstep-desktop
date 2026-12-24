@@ -117,6 +117,7 @@
     id<LMFormSheetValidator> validator;
     NSMutableArray *entries;
     BOOL submittingSheet, explicitConfirmation;
+    NSButton *disclosure;
 }
 + (instancetype)presentFormIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
@@ -127,6 +128,9 @@
 - (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
                           help:(NSString *)help remedy:(NSString *)remedy;
 - (void)addControl:(NSString *)key label:(NSString *)label control:(NSControl *)control help:(NSString *)help;
+// A single optional group at the end of this sheet. Add its fields as usual.
+// Collapsing preserves answers. Invalid answers reopen the group on submit.
+- (NSButton *)addDetailsDisclosure:(NSString *)title;
 - (NSTextField *)fieldForKey:(NSString *)key;
 - (NSControl *)controlForKey:(NSString *)key;
 - (NSString *)stringForKey:(NSString *)key;

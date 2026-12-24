@@ -1,0 +1,93 @@
+# Virtual Machines command API
+
+Install `lumenstep-virtual-machines` to get `lumen-vm`. Run it as the account that owns the machines. The app, the [Lumen console](../docs/console.md#virtual-machines) and [Desktop MCP](../docs/hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) use this same local command interface. No daemon or network listener needs to be configured.
+
+## Try a disc
+
+```sh
+lumen-vm defaults
+lumen-vm create "$HOME/Downloads/installer.iso" --name "My test computer"
+lumen-vm list
+```
+
+Creation makes a private copy and leaves the machine off. Copy the first column of `list` into `id`, then start the machine and open its screen.
+
+```sh
+lumen-vm start "$id"
+lumen-virtual-machines --show "$id"
+```
+
+Shut the guest down before logging out. Closing its screen leaves it running. The guest can ask you to save work or ignore a shutdown request. Check `show` for its current state.
+
+```sh
+lumen-vm shutdown "$id"
+lumen-vm show "$id"
+lumen-vm eject "$id"
+```
+
+## Script a change
+
+Use `--json` **before** the command. Standard output is a single JSON value. Exit status zero means the command succeeded. A rejected command returns a nonzero status with an `error` string. Pass arguments separately and use the full ID, even if a name looks unique.
+
+```python
+import json
+import subprocess
+
+def vm(*args):
+    result = subprocess.run(["lumen-vm", "--json", *args], capture_output=True, text=True)
+    data = json.loads(result.stdout)
+    if result.returncode:
+        raise RuntimeError(data["error"])
+    return data
+
+for machine in vm("list"):
+    print(machine["name"], machine["state"], machine["id"])
+
+def start_reviewed(machine):
+    return vm("start", machine["id"], "--if-revision", machine["revision"])
+```
+
+Read-only commands include `defaults`, `list`, `list --trash`, `show ID` and `library`. Each list is an array. `library` returns an object with `machines`, `trash` and `defaults`. Use one snapshot for selection and review.
+
+* Each machine has a stable 32-digit hexadecimal `id`, a `name`, a `state` of `stopped`, `running`, `paused` or `unavailable`, and an opaque `revision`. Treat unavailable rows as read-only. Settings for an unreadable row may be placeholders.
+* `arch` is `amd64` or `arm64`. `memory` is MiB, `cpus` is the number of virtual CPUs, and `disk` is virtual capacity rounded up to GiB. `disk_bytes` reports exact capacity. `firmware` and `network` use the option values below.
+* `iso` is the original disc name. `media` is the currently attached disc name. An empty string means none. `trashed` is the deletion time in Unix seconds or zero in the library.
+* A live row also reports `acceleration` (`kvm` or `tcg`) and a private `vnc` Unix socket. Treat this path as sensitive. Access lets a local client see and control the guest. The app's MCP tools omit it.
+* Mutations return the updated row. Permanent deletion returns `{"id": "...", "deleted": true}`. A successful `shutdown` confirms delivery of a power request. Poll `show` to learn whether the guest stopped.
+
+Every action on an existing machine accepts `--if-revision REV`. Supply it from the reviewed row. The engine holds a per-machine lock through validation and dispatch. A new launch changes the revision even when the same machine returns to the same power state. If an action fails or times out, read the machine again and review the new state before retrying.
+
+## Create and configure
+
+`create PATH` accepts a local regular file ending in `.iso`, `.img`, `.raw` or `.qcow2`. Choose an operating system for the host's processor architecture. Use an unencrypted, standalone QCOW2 image without a backing file or external data. Symlinks and physical devices are rejected. Only the selected file is copied.
+
+| Option | Effect |
+| --- | --- |
+| `--name NAME` | 1–80 printable characters. Defaults to the filename without its extension |
+| `--memory MiB` | 256–65536. Start checks available memory |
+| `--cpus N` | 1–32 |
+| `--disk GiB` | 1–2048. Creates a sparse blank disk for an ISO. Imported disks keep their original capacity |
+| `--network off\|nat` | Offline by default. NAT allows the guest to reach this computer and its network |
+| `--firmware uefi\|bios` | UEFI by default. BIOS for older systems on amd64 |
+
+Use `configure ID` on a stopped machine with the same settings except `--disk`. A sparse disk grows as the guest writes to it. Leave enough free space on the host for those writes.
+
+For file reviews, pass `--if-source DEV:INO:SIZE:MTIME_NS:CTIME_NS` with decimal values from `lstat`. The engine checks the opened file descriptor and checks again for changes during the copy. Add `--progress` to receive newline-delimited JSON objects with `done` and `total` byte counts on stderr. SIGTERM cancels an import until its private directory is published. Check the result for completion.
+
+## Power and recovery
+
+| Command | Effect |
+| --- | --- |
+| `start ID` | Start a stopped machine. Uses KVM when available, otherwise software emulation |
+| `pause ID` / `resume ID` | Pause execution while retaining memory, or continue |
+| `shutdown ID` | Press the guest's virtual power button. Never escalates automatically |
+| `force-off ID --yes` | Immediately turn off the guest. Unsaved work may be lost |
+| `eject ID` / `insert ID` | Remove the installer disc or, while stopped, reattach the same private copy |
+| `trash ID` / `restore ID` | Move a stopped machine to Trash or return it to the library |
+| `purge ID --yes --if-revision REV` | Permanently delete the reviewed machine in Trash, including its private disk |
+
+The library lives under `$XDG_DATA_HOME/lumenstep/virtual-machines` (normally `~/.local/share/lumenstep/virtual-machines`). Trash retains its disk space until permanent deletion. Keep backups of important work. Guest disks and firmware settings survive a restart. Live memory does not.
+
+QEMU runs inside Bubblewrap with a private control directory, system software mounted read-only, the managed disk and firmware, and an optional read-only disc. It receives no home folder, clipboard, session bus or physical storage. Starting requires user namespaces. Losing contact with a running worker blocks changes to its disk. The app never kills a host PID on the basis of a stale record.
+
+Run `python3 -B virtual-machines/test_engine.py -v` from the checkout on a machine with the package dependencies. The tests use disposable guests and private temporary profiles. They inspect both offline and NAT configurations without contacting an external service. On amd64 the BIOS fixture boots a one-sector keyboard test without downloading an operating system.

@@ -220,7 +220,7 @@ struct window
   uint32_t pending_configure_serial;
   BOOL terminated;
   int pending_width, pending_height;
-  BOOL maximized, maximized_changed;
+  BOOL maximized, fullscreen, toplevel_state_changed;
   struct zxdg_toplevel_decoration_v1 *decoration;
   struct org_kde_kwin_appmenu *appmenu;
   BOOL moving;

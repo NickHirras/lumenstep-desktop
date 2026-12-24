@@ -13,6 +13,8 @@ required = {'python3', 'python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-3.0', 'gir1
 missing = required - {dep.split()[0] for dep in sys.argv[1].split(',') if dep.strip()}
 if missing:
     sys.exit('Missing shell Depends: ' + ', '.join(sorted(missing)))
+if 'lumenstep-virtual-machines' in sys.argv[1] or 'qemu-system-' in sys.argv[1]:
+    sys.exit('Virtual Machines must stay optional for the shell and console.')
 
 import gi
 gi.require_version('GtkLayerShell', '0.1')

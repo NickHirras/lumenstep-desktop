@@ -32,6 +32,8 @@ APPS = {
     'activity': ('Activity Monitor', 'System;Monitor', 'processes;CPU', ''),
     'calculator': ('Calculator', 'Utility;Calculator', 'math', ''),
     'installer': ('Install LumenStep', 'System', 'install;setup;drive', ''),
+    'virtual-machines': ('Virtual Machines', 'System;Emulator', 'VM;QEMU;KVM;ISO;disk image;virtualization',
+                         'application/x-cd-image;application/x-iso9660-image;application/x-qemu-disk;application/x-raw-disk-image'),
     'restore': ('Restore LumenStep', 'System;Settings', 'restore;snapshot;saved copy;go back;undo update;recover;rollback', ''),
     'dictionary': ('Dictionary', 'Office;Dictionary', 'words;definitions', ''),
     'chess': ('Chess', 'Game;BoardGame', 'board game', ''),
@@ -58,6 +60,7 @@ WM_CLASSES = {
     'activity': 'LumenActivity',
     'calculator': 'LumenCalculator',
     'installer': 'LumenInstaller',
+    'virtual-machines': 'LumenVirtualMachines',
     'restore': 'LumenRestore',
     'dictionary': 'LumenDictionary',
     'chess': 'LumenChess',
@@ -101,7 +104,7 @@ def install(package, dest):
     else:
         command = 'exec ' + command
     resolve = ''
-    if types:
+    if types and package != 'virtual-machines':  # its launcher also handles --show ID
         # Resolve relative paths against the caller's directory before cd "$HOME",
         # while preserving option flags, "--", and URI scheme arguments verbatim.
         resolve = '''_literal=0

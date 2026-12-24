@@ -48,6 +48,8 @@ from urllib.parse import quote, urlsplit
 import uuid
 import zlib
 
+import vm_mcp
+
 try:
     from gi.repository import Gio, GLib
 except ImportError:  # pragma: no cover - headless unit tests without GI
@@ -1456,6 +1458,7 @@ TOOL_DEFINITIONS: list[dict] = [
     *__import__('camera_mcp').CAMERA_MCP_TOOLS,
     *__import__('project_studio').GORM_STUDIO_MCP_TOOLS,
     *__import__('reference_mcp').REFERENCE_MCP_TOOLS,
+    *vm_mcp.VM_MCP_TOOLS,
     # --- Structured Clarifying Question & Claude Permission Bridges ---
     {
         'name': 'ask_question',
@@ -1950,7 +1953,10 @@ TOOL_BY_NAME: dict[str, dict] = {t['name']: t for t in TOOL_DEFINITIONS}
 def public_mcp_tools(*, full_access: bool = False, include_internal: bool = False) -> list[dict]:
     """Return MCP `tools/list` definitions filtered by session capability."""
     out = []
+    vm_installed = vm_mcp.installed()
     for spec in TOOL_DEFINITIONS:
+        if spec['name'].startswith('vm_') and not vm_installed:
+            continue
         if spec.get('internal_only') and not include_internal:
             continue
         if spec['tier'] == TIER_FULL_ACCESS_ONLY and not full_access:
@@ -1964,7 +1970,7 @@ def public_mcp_tools(*, full_access: bool = False, include_internal: bool = Fals
                 'annotations': {
                     'readOnlyHint': tier == TIER_READ,
                     'destructiveHint': spec['name'] in ('files_trash', 'windows_close', 'mail_send_message'),
-                    'openWorldHint': spec['name'] == 'mail_send_message',
+                    'openWorldHint': spec['name'] in ('mail_send_message', 'vm_control'),
                 },
             }
         )
@@ -4521,7 +4527,7 @@ class MCPController:
         return public_mcp_tools(full_access=self._global_full_access(), include_internal=False)
 
     def execute_tool(self, name: str, arguments: dict | None, *, session_token: str | None = None) -> dict:
-        args = arguments if isinstance(arguments, dict) else {}
+        args = dict(arguments) if isinstance(arguments, dict) else {}
         if self._stopped or self.is_locked():
             raise PermissionError('LumenStep session is locked.')
 
@@ -4579,16 +4585,18 @@ class MCPController:
                 if self.config.tier_write == 'off':
                     raise PermissionError('Direct writes & Trash moves are disabled in System Settings → Actions & AI.')
                 if sess is not None and callable(sess.get('permission_requester')):
-                    summary = json.dumps(args, ensure_ascii=False)[:360]
-                    approved = bool(
-                        sess['permission_requester'](
-                            title=f'Allow {name}?',
-                            detail=summary,
-                            tool_name=name,
-                        )
-                    )
-                    if not approved:
+                    if name == 'vm_control':
+                        if not self.config.tier_read:
+                            raise PermissionError('Enable Read & Inspect to review virtual machine changes.')
+                        request = vm_mcp.permission(args)
+                    else:
+                        request = dict(title=f'Allow {name}?', detail=json.dumps(args, ensure_ascii=False)[:360],
+                                       tool_name=name)
+                    if not sess['permission_requester'](**request):
                         raise PermissionError(f'User declined {name}.')
+                    if name == 'vm_control' and (not self.config.enabled or self.config.tier_write == 'off'
+                                                 or not self.config.tier_read or not self._resolve_session(session_token)):
+                        raise PermissionError('Virtual machine access changed while awaiting approval.')
                 else:
                     raise PermissionError(
                         f'{name} modifies desktop state and requires inline approval in LumenAssistant (or Full Access mode).'
@@ -5578,6 +5586,11 @@ class MCPController:
                 full_access=full_access,
                 allowed_folders=allowed_folders,
             )
+
+        if name.startswith('vm_'):
+            if self._stopped or self.is_locked():
+                raise PermissionError('LumenStep session is locked.')
+            return vm_mcp.dispatch(name, args)
 
         # --- Terminal Scrollback & Draft Command Staging ---
         if name.startswith('terminal_'):

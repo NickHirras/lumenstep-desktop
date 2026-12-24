@@ -69,6 +69,8 @@ def application_package(title):
         return 'interface-builder'
     if title == 'Install LumenStep':
         return 'installer'
+    if title == 'Virtual Machines':
+        return 'virtual-machines'
     if title == 'Restore LumenStep':
         return 'restore'
     return title.split()[0].lower()
@@ -97,6 +99,9 @@ MENU_APPS.append('Interface Builder')
 if ((INSTALLED and (ROOT / 'work/installer/start').is_file())
         or os.getenv('LUMEN_OPEN') == 'Install LumenStep'):
     PROGRAMS['Install LumenStep'] = ('LumenInstaller', ['bash', 'installer/start'])
+if INSTALLED and (ROOT / 'work/virtual-machines/start').is_file():
+    PROGRAMS['Virtual Machines'] = ('LumenVirtualMachines', ['bash', 'virtual-machines/start'])
+    MENU_APPS.append('Virtual Machines')
 # Restore LumenStep is a package of its own, for systems that keep saved copies.
 if ((INSTALLED and (ROOT / 'work/restore/start').is_file())
         or os.getenv('LUMEN_OPEN') == 'Restore LumenStep'):

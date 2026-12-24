@@ -18,6 +18,7 @@ import console_local
 import console_refs
 import console_services
 import console_widgets
+import vm_mcp
 import console_workflows as workflows
 from console_services import COMMAND_HELP, KEYS
 
@@ -73,6 +74,17 @@ HELP = {
     'board': ('[list|show NAME|NAME]', 'Organize tasks and agent teams'),
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
+
+
+def _optional_commands():
+    # A terminal may be open while the user installs or removes the app.
+    if vm_mcp.installed():
+        HELP['vm'] = ('[list|show ID]', 'Inspect local Virtual Machines')
+    else:
+        HELP.pop('vm', None)
+
+
+_optional_commands()
 INTERACTIVE = {
     'tabs': ('[new [VIEW]|next|prev|N|zoom|close|save NAME|open NAME|list|remove NAME]', 'Manage tabs and saved layouts'),
     'split': ('[VIEW]', 'Open a pane beside this one or switch panes'),
@@ -204,6 +216,8 @@ def subscribe(topic):
 
 def candidates(words, fetch=rpc, interactive=False, reference=False):
     import console_commands
+    if not words or words[0] in ('vm', 'help'):
+        _optional_commands()
     custom = console_commands.candidates(words, interactive)
     if not words:
         return {**custom, **HELP, **INTERACTIVE} if interactive else HELP
@@ -224,14 +238,16 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
         return names()
     if words == ['bg', 'doctor']:
         return CHOICES['doctor']
-    if interactive and cmd == 'help' and not args:
-        return tuple(HELP) + tuple(INTERACTIVE)
+    if cmd == 'help' and not args:
+        return tuple(HELP) + (tuple(INTERACTIVE) if interactive else ())
     if cmd == 'board' and (not args or args == ['show']):
         import console_board
         return (*(() if args else CHOICES[cmd]), *console_board.names())
     if cmd == 'health' and args and (args == ['remove'] or args[0] == 'compare' and len(args) <= 2):
         import console_health
         return console_health.names()
+    if cmd == 'vm':
+        return ('list', 'show') if not args and vm_mcp.installed() else ()
     if cmd == 'remote':
         import console_remote
         if not args:
@@ -362,6 +378,7 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
 
 
 def usage(args):
+    _optional_commands()
     if len(args) > 1 or args and args[0] not in HELP:
         raise ValueError('Unknown command. Use lumen help.')
     if args:
@@ -376,6 +393,9 @@ def usage(args):
             lines.append('Open /board NAME inside Lumen to set up a team and assign tasks.')
         if cmd == 'health':
             lines.append('Use /health inside Lumen to review changes. Shell previews leave files untouched.')
+        if cmd == 'vm':
+            lines.extend(['Type /vm inside Lumen to browse machines and review power controls with →.',
+                          'Use lumen-vm --help for the full management CLI.'])
         if cmd == 'remote':
             lines.extend(['In Lumen use /remote add NAME [USER@]HOST or /remote remove NAME.',
                           'Open /remote to switch machines or /remote connect NAME to review an SSH session.',
@@ -471,6 +491,9 @@ def execute(argv, *, interactive=False):
     if verb == 'board':
         import console_board
         return console_board.handle(args)
+    if verb == 'vm':
+        import console_vm
+        return console_vm.handle(args)
     if verb == 'remote':
         import console_remote
         return console_remote.handle(args)

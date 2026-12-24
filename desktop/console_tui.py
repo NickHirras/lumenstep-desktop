@@ -1066,10 +1066,14 @@ class Console:
             if self.workspace is None:
                 self.workspace = console_tabs.Workspace(self)
             return self.workspace.command(self, verb, args)
-        if verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board', 'find', 'transcript', 'layout'):
+        if (verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board', 'find', 'transcript', 'layout')
+                or verb == 'vm' and verb in HELP):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')
-            if verb == 'layout':
+            if verb == 'vm':
+                from console_vm import Machines
+                self.panel = Machines(self, args)
+            elif verb == 'layout':
                 from console_layout import Layout
                 self.panel = Layout(self, args)
             elif verb == 'find':

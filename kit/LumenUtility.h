@@ -6,6 +6,8 @@
 @interface GSDisplayServer (LMToplevelState)
 - (void)toggleMaximizeToplevel:(int)number;
 - (BOOL)isToplevelMaximized:(int)number;
+- (void)setToplevel:(int)number fullScreen:(BOOL)flag;
+- (BOOL)isToplevelFullScreen:(int)number;
 @end
 
 // The compositor owns this state. Screen frames use output pixels, so on a
@@ -15,6 +17,21 @@ static inline BOOL LMWindowIsMaximized(NSWindow *window) {
     if ([server respondsToSelector:@selector(isToplevelMaximized:)])
         return [server isToplevelMaximized:(int)[window windowNumber]];
     return [window screen] && NSWidth([window frame]) >= NSWidth([[window screen] frame]) - 2;
+}
+
+// Full screen is a compositor request, independent of maximize. Relayout
+// on LumenToplevelStateDidChange, including when the shell changed it.
+static inline BOOL LMWindowSupportsFullScreen(void) {
+    return [GSCurrentServer() respondsToSelector:@selector(setToplevel:fullScreen:)];
+}
+static inline BOOL LMWindowIsFullScreen(NSWindow *window) {
+    GSDisplayServer *server = GSCurrentServer();
+    return [server respondsToSelector:@selector(isToplevelFullScreen:)] &&
+        [server isToplevelFullScreen:(int)[window windowNumber]];
+}
+static inline void LMWindowSetFullScreen(NSWindow *window, BOOL flag) {
+    if (LMWindowSupportsFullScreen())
+        [GSCurrentServer() setToplevel:(int)[window windowNumber] fullScreen:flag];
 }
 
 // Common scroll routing and restoration without prescribing document lifetime.

@@ -18,8 +18,8 @@ if [[ $arch != amd64 ]]; then
 fi
 out=$PWD/build/iso
 name=lumenstep-$version-$arch
-# Left out of the ISO: developer tools and alternatives to what the ISO ships.
-skip='lumenstep-(developer|projectcenter|interface-builder|kit-dev|sddm-theme|xwayland|google)_'
+# Keep optional apps, developer tools and alternative components off the live image.
+skip='lumenstep-(developer|projectcenter|interface-builder|kit-dev|virtual-machines|sddm-theme|xwayland|google)_'
 
 # The ISO is made from the sources as they are now. LUMEN_ISO_PACKAGES=keep
 # reuses build/packages while working on the ISO itself.

@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+export LUMEN_APP_ID=org.lumenstep.virtual-machines
+# Use the same target for a cold start and a handoff to the running window.
+case ${1:-} in
+    --show) [[ $# == 2 && $2 =~ ^[a-f0-9]{32}$ ]] || exit 2
+            set -- "lumen-vm:$2" ;;
+    /*|file://*) ;;
+    ?*) set -- "${LUMEN_CALLER_PWD:-$PWD}/$1" ;;
+esac
+if [[ -z ${LUMEN_NO_FORWARD:-} && -x /opt/lumen/lumen-open-dispatch ]]; then
+    if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
+fi
+backend=libgnustep-cairo
+if [[ -n ${WAYLAND_DISPLAY:-} ]]; then backend=libgnustep-wayland; fi
+exec /opt/LumenVirtualMachines.app/LumenVirtualMachines \
+    -GSBackend "$backend" -GSTheme /work/build/Lumen.theme \
+    -GSSuppressAppIcon YES -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle "$@"

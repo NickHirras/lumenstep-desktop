@@ -62,6 +62,12 @@
     [self finishIfDone];
 }
 - (BOOL)launch:(NSArray *)command input:(NSData *)input {
+    return [self launch:command input:input mergeReports:NO];
+}
+- (void)requestCancellation {
+    if (process && [process isRunning]) [process terminate];
+}
+- (BOOL)launch:(NSArray *)command input:(NSData *)input mergeReports:(BOOL)merge {
     if (process || ![command count]) return NO;
     NSString *program = [command objectAtIndex:0];
     if (![[NSFileManager defaultManager] isExecutableFileAtPath:program]) return NO;
@@ -70,6 +76,7 @@
     [process setArguments:[command subarrayWithRange:NSMakeRange(1, [command count] - 1)]];
     NSPipe *output = [NSPipe pipe], *entry = input ? [NSPipe pipe] : nil;
     [process setStandardOutput:output];
+    if (merge) [process setStandardError:output];
     [process setStandardInput:entry ? (id)entry : (id)[NSFileHandle fileHandleWithNullDevice]];
     reader = [[output fileHandleForReading] retain];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];

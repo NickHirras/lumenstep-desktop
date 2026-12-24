@@ -42,6 +42,14 @@ After dispatch, distinguish an accepted request from a verified result. If conta
 
 **Rejected** — A permanent “Don’t ask again” for an irreversible operation grants future actions a scope the user has never seen. Remember ordinary preferences separately.
 
+## Embedded guest screens
+
+Keep a clear boundary between this computer and the guest. Identify the guest and say where changes are written. Start offline and make access to the host or network an explicit choice. Use a private copy for writable media. A power or deletion review names the affected guest and explains the consequence for its work. Separate leaving a screen, pausing execution and ending a session.
+
+Give the guest keyboard focus only after a click or **Use Keyboard**. Keep the pointer free. While typing, put the release shortcut in the title and a clickable release in the host toolbar. Clear held keys and buttons on focus loss, disconnection or switch. Keep host controls outside the guest’s pixels even in full screen. **Leave Full Screen** must be visible and reachable by pointer. Offer a menu command for shortcuts the host reserves.
+
+**Acceptance.** Boot an installer from an image, type in the guest, release from the toolbar and return to the library. Reopen the running guest. Enter full screen, release with Ctrl+Alt+G and leave by pointer. Repeat at compact width and with reduced motion. Switch away while holding a modifier. It must be up on return. Cancel a forced power-off and verify the same guest still runs. Change the target in another client during review and verify the old command cannot affect the replacement. Restore a trashed guest and verify the source image is unchanged.
+
 ## Open, save and export
 
 Use one [file sheet](README.md#3-dialogs-and-feedback) for native file commands. A [portal-owned picker](README.md#frame-and-menu-ownership) replaces the sheet when required. Respect its grants and cancellation. Never layer two pickers. Keep the owner and draft intact until the command succeeds.

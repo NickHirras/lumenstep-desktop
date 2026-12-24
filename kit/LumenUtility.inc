@@ -51,12 +51,12 @@
         [self performSelector:@selector(maximizeAfterMap) withObject:nil afterDelay:0];
 }
 - (void)setFrame:(NSRect)frame display:(BOOL)display {
-    if (restoredSize.width && ![self utilityMaximized]) restoredSize = [[self contentView] frame].size;
+    if (restoredSize.width && ![self utilityMaximized] && !LMWindowIsFullScreen(self)) restoredSize = [[self contentView] frame].size;
     [super setFrame:frame display:display];
 }
 - (NSDictionary *)utilityGeometry {
     BOOL maximized = [self utilityMaximized];
-    if (!maximized || !restoredSize.width) restoredSize = [[self contentView] frame].size;
+    if ((!maximized && !LMWindowIsFullScreen(self)) || !restoredSize.width) restoredSize = [[self contentView] frame].size;
     return [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithDouble:restoredSize.width], @"width",
         [NSNumber numberWithDouble:restoredSize.height], @"height",

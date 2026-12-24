@@ -379,6 +379,21 @@ NSToWayland(struct window *window, int ns_y)
   return window && window->maximized;
 }
 
+- (void)setToplevel:(int)win fullScreen:(BOOL)flag
+{
+  struct window *window = get_window_with_id(wlconfig, win);
+  if (!window || !window->toplevel) return;
+  if (flag) xdg_toplevel_set_fullscreen(window->toplevel, NULL);
+  else xdg_toplevel_unset_fullscreen(window->toplevel);
+  wl_display_flush(wlconfig->display);
+}
+
+- (BOOL)isToplevelFullScreen:(int)win
+{
+  struct window *window = get_window_with_id(wlconfig, win);
+  return window && window->fullscreen;
+}
+
 - (void)showWindowMenu:(int)win atPoint:(NSPoint)point
 {
   struct window *window = get_window_with_id(wlconfig, win);

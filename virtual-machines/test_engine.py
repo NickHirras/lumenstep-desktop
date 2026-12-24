@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Exercise the installed CLI contract against a private, offline VM library."""
+import concurrent.futures
+import fcntl
+import json
+import os
+from pathlib import Path
+import platform
+import runpy
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+import unittest
+
+from test_guest import guest
+
+CLI = Path(__file__).with_name("lumen-vm").resolve()
+Monitor = runpy.run_path(str(CLI))["Monitor"]
+
+
+class Machines(unittest.TestCase):
+    def setUp(self):
+        storage = tempfile.TemporaryDirectory(prefix="vm-test-", dir="/tmp")
+        self.addCleanup(storage.cleanup)
+        self.home = Path(storage.name)
+        self.env = dict(HOME=str(self.home), XDG_RUNTIME_DIR=str(self.home / "run"),
+                        XDG_DATA_HOME=str(self.home / "data"), PATH="/usr/bin:/bin")
+        self.library = self.home / "data/lumenstep/virtual-machines"
+        self.img = self.home / "Hello world.img"
+        self.img.write_bytes(guest())
+        self.addCleanup(self.stop_machines)
+
+    def stop_machines(self):
+        # Only ever clean up IDs in this test's private library.
+        for row in self.vm("list"):
+            if row["state"] != "stopped":
+                self.vm("force-off", row["id"], "--yes")
+
+    def run_cli(self, *args):
+        return subprocess.run([CLI, "--json", *args], env=self.env, capture_output=True, timeout=25)
+
+    def vm(self, *args, rejected=False):
+        result = self.run_cli(*args)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(len(result.stdout.splitlines()), 1, (args, result.stdout))
+        doc = json.loads(result.stdout)
+        self.assertEqual(result.returncode, int(rejected), (args, doc))
+        if rejected:
+            self.assertIsInstance(doc["error"], str)
+        return doc
+
+    def test_library_guards_and_recovery(self):
+        self.assertEqual(self.vm("library"), dict(defaults=self.vm("defaults"), machines=[], trash=[]))
+        self.vm("show", "../../elsewhere", rejected=True)
+        self.vm("create", self.img, "--name", "two\nlines", rejected=True)
+        self.vm("create", self.img, "--memory", "8", rejected=True)
+        self.vm("create", self.img, "--cpus", "0", rejected=True)
+        self.vm("create", self.img, "--disk", "2049", rejected=True)
+        self.vm("create", self.img, "--network", "bridge", rejected=True)
+        row = self.vm("create", self.img)
+        ident = row["id"]
+        self.assertEqual(row["name"], "Hello world")
+        self.assertEqual(row["disk_bytes"], len(guest()))
+        self.assertEqual(row["network"], "off")
+        self.assertRegex(ident, r"^[a-f0-9]{32}$")
+        self.assertEqual(self.vm("show", ident), row)
+        self.assertEqual(self.library.stat().st_mode & 0o077, 0)
+        self.assertEqual((self.library / ident / "disk").read_bytes(), self.img.read_bytes())
+        self.img.write_bytes(bytes(1024))
+        self.assertEqual((self.library / ident / "disk").read_bytes(), guest())
+        edited = self.vm("configure", ident, "--name", "Example", "--cpus", "1", "--network", "nat",
+                         "--if-revision", row["revision"])
+        self.assertEqual(edited["name"], "Example")
+        self.assertNotEqual(edited["revision"], row["revision"])
+        self.vm("trash", ident, "--if-revision", row["revision"], rejected=True)
+        self.vm("purge", ident, "--yes", "--if-revision", edited["revision"], rejected=True)
+        removed = self.vm("trash", ident)
+        self.assertEqual(self.vm("list"), [])
+        self.assertEqual(self.vm("list", "--trash"), [removed])
+        self.vm("start", ident, rejected=True)
+        self.assertEqual(self.vm("restore", ident)["name"], "Example")
+        again = self.vm("trash", ident)
+        self.vm("purge", ident, "--yes", "--if-revision", removed["revision"], rejected=True)
+        self.vm("purge", ident, "--yes", rejected=True)
+        self.vm("purge", ident, "--if-revision", again["revision"], rejected=True)
+        self.vm("purge", ident, "--yes", "--if-revision", again["revision"])
+        self.assertFalse((self.library / ident).exists())
+        self.assertEqual(self.img.read_bytes(), bytes(1024))
+
+    def test_unsafe_images_and_source_replacement(self):
+        info = self.img.lstat()
+        identity = f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+        os.rename(self.img, self.home / "old.img")
+        self.img.write_bytes(guest())
+        self.vm("create", self.img, "--if-source", identity, rejected=True)
+        link = self.home / "link.img"
+        link.symlink_to(self.img)
+        self.vm("create", link, rejected=True)
+        fifo = self.home / "pipe.raw"
+        os.mkfifo(fifo)
+        self.vm("create", fifo, rejected=True)
+        bad = self.home / "bad.qcow2"
+        for backing, encryption, flags in ((4096, 0, 0), (0, 1, 0), (0, 0, 4)):
+            header = bytearray(512)
+            struct.pack_into(">4sIQIIQI", header, 0, b"QFI\xfb", 3, backing, 0, 16, 1024, encryption)
+            struct.pack_into(">Q", header, 72, flags)
+            bad.write_bytes(header)
+            self.vm("create", bad, rejected=True)
+        self.assertEqual(self.vm("list"), [])
+
+    def test_import_space_reserve(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        engine = runpy.run_path(str(CLI))
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=256 << 20)):
+            with self.assertRaisesRegex(ValueError, "Free some space"):
+                engine["check_space"](self.home, 512)
+
+    def test_cancel_copy(self):
+        with self.img.open("ab") as src:
+            block = b"X" * (1024 * 1024)
+            for _ in range(48):
+                src.write(block)
+        with subprocess.Popen([CLI, "--json", "create", self.img, "--progress"], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as transfer:
+            first = json.loads(transfer.stderr.readline())
+            transfer.terminate()
+            out, _ = transfer.communicate(timeout=10)
+        self.assertLess(first["done"], first["total"])
+        self.assertNotEqual(transfer.returncode, 0)
+        self.assertIn("canceled", json.loads(out)["error"])
+        self.assertFalse(list(self.library.iterdir()))
+        self.assertEqual(self.img.stat().st_size, first["total"])
+
+    def test_broken_and_busy_machines(self):
+        row = self.vm("create", self.img)
+        other = self.vm("create", self.img)
+        first = self.library / row["id"]
+        (first / "machine.json").write_text("{")
+        self.assertIn(other, self.vm("list"))
+        self.vm("start", row["id"], rejected=True)
+        folder = self.library / other["id"]
+        # A missing socket while the worker holds the lease never means stopped.
+        with (folder / "lease").open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            self.vm("trash", other["id"], rejected=True)
+            self.vm("start", other["id"], rejected=True)
+            self.assertEqual({r["state"] for r in self.vm("list")}, {"unavailable"})
+        (folder / "disk").unlink()
+        (folder / "disk").symlink_to(self.img)
+        self.vm("start", other["id"], rejected=True)
+        # Remove the deliberately broken test entry so the cleanup can verify no worker survives.
+        (first / "machine.json").write_text((folder / "machine.json").read_text())
+
+    def test_uefi_and_disc(self):
+        image = self.home / "Test, disc.iso"
+        image.write_bytes(bytes(32769) + b"CD001" + bytes(2042))
+        result = self.run_cli("create", image, "--memory", "512", "--disk", "8", "--progress")
+        self.assertEqual(result.returncode, 0)
+        last = json.loads(result.stderr.splitlines()[-1])
+        self.assertEqual(last["done"], image.stat().st_size)
+        self.assertEqual(last["done"], last["total"])
+        row = json.loads(result.stdout)
+        ident = row["id"]
+        folder = self.library / ident
+        self.assertEqual(row["firmware"], "uefi")
+        self.assertEqual(row["disk_bytes"], 8 << 30)
+        self.assertEqual((folder / "disk").stat().st_size, 8 << 30)
+        self.assertEqual((folder / "disc.iso").stat().st_mode & 0o222, 0)
+        image.unlink()
+        self.assertEqual(self.vm("start", ident)["state"], "running")
+        self.assertEqual(self.vm("eject", ident)["media"], "")
+        self.vm("insert", ident, rejected=True)
+        self.vm("force-off", ident, "--yes")
+        self.assertEqual(self.vm("insert", ident)["media"], image.name)
+
+    def test_qcow2(self):
+        image = self.home / "Test.qcow2"
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", image, "7G"], env=self.env, check=True)
+        row = self.vm("create", image, "--memory", "512")
+        self.assertEqual(row["disk"], 7)
+        image.unlink()
+        self.assertEqual(self.vm("start", row["id"])["state"], "running")
+
+    def test_runtime_fallback_and_nat(self):
+        self.env["XDG_RUNTIME_DIR"] = str(self.home / ("x" * 100))
+        row = self.vm("create", self.img, "--memory", "512", "--network", "nat")
+        ident = row["id"]
+        live = self.vm("start", ident)
+        runtime = Path(live["vnc"]).parent
+        self.assertLess(len(os.fsencode(live["vnc"])), 108)
+        self.assertEqual(runtime.stat().st_mode & 0o077, 0)
+        self.env["XDG_RUNTIME_DIR"] = str(self.home / "other-session")
+        self.assertEqual(self.vm("show", ident), live)
+        monitor = Monitor(runtime / "qmp", ident)
+        try:
+            network = monitor.call("human-monitor-command", **{"command-line": "info network"})
+            self.assertIn("type=user", network)
+        finally:
+            monitor.close()
+        self.vm("force-off", ident, "--yes")
+        for name in ("vnc", "qmp"):
+            (runtime / name).unlink(missing_ok=True)
+        runtime.rmdir()
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "The boot sector fixture uses BIOS")
+    def test_boot_input_races_and_lifecycle(self):
+        with self.img.open("ab") as image:
+            image.truncate(1024 * 1024)
+        row = self.vm("create", self.img, "--firmware", "bios", "--memory", "512")
+        ident = row["id"]
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            starts = list(pool.map(lambda _: self.run_cli("start", ident), range(2)))
+        self.assertEqual(sorted(p.returncode for p in starts), [0, 1])
+        live = self.vm("show", ident)
+        self.assertEqual(live["state"], "running")
+        self.assertIn(live["acceleration"], ("kvm", "tcg"))
+        with socket.socket(socket.AF_UNIX) as vnc:
+            vnc.settimeout(3)
+            vnc.connect(live["vnc"])
+            self.assertTrue(vnc.recv(12).startswith(b"RFB "))
+        # Only the test knows how to inspect the synthetic guest's video memory.
+        runtime = Path(live["vnc"]).parent
+        monitor = Monitor(runtime / "qmp", ident)
+        try:
+            self.assertTrue(any(mouse["absolute"] for mouse in monitor.call("query-mice")))
+            self.assertNotIn("type=nic", monitor.call("human-monitor-command",
+                                                      **{"command-line": "info network"}))
+            for _ in range(50):
+                monitor.call("pmemsave", val=0xB8000, size=4000, filename="/control/text")
+                text = (runtime / "text").read_bytes()[::2]
+                if b"> z" in text:
+                    break
+                if b"Hello from your virtual machine!" in text:
+                    monitor.call("send-key", keys=[dict(type="qcode", data="z")])
+                time.sleep(.1)
+            self.assertIn(b"> z", text)
+        finally:
+            monitor.close()
+        for cmd in ("configure", "trash", "force-off"):
+            self.vm(cmd, ident, rejected=True)
+        self.assertEqual(self.vm("pause", ident, "--if-revision", live["revision"])["state"], "paused")
+        self.vm("shutdown", ident, rejected=True)
+        self.assertEqual(self.vm("resume", ident)["state"], "running")
+        self.vm("force-off", ident, "--yes", "--if-revision", live["revision"], rejected=True)
+        self.vm("shutdown", ident)
+        self.assertEqual(self.vm("force-off", ident, "--yes")["state"], "stopped")
+        new = self.vm("start", ident)
+        self.assertNotEqual(new["revision"], live["revision"])
+        self.vm("force-off", ident, "--yes", "--if-revision", live["revision"], rejected=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

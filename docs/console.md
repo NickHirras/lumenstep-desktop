@@ -65,6 +65,35 @@ Try `/apps`, type `edit` and press **Enter** to open the highlighted app. For wi
 
 Some views have single-letter shortcuts. Start with **/** in Home, projects or boards to search for a word that starts with a shortcut. Use **Ctrl+F** in Audio, Power or Jobs. In chats, **/** searches message text as well as titles. In multi-select lists, **Space** marks choices and **Enter** opens the review.
 
+## Virtual Machines
+
+Install [Virtual Machines](../virtual-machines/README.md) with `sudo apt install lumenstep-virtual-machines`. Lumen adds **/vm** when it finds the app. The console works on its own without the package or QEMU.
+
+Type **/vm** and filter by name, ID or state. **Enter** shows the selected machine’s memory, processors, disk size and network setting. Press **Enter** again to show it in the app. Opening a machine leaves its power state alone.
+
+Press **→** for available actions. Choose **Start**, **Pause**, **Resume** or **Shut Down**, check the name, ID and effect, then type **y** to continue or **Esc** to go back. A shutdown asks the guest to exit. Check its screen if it stays running. A change to the selected machine during review cancels the request.
+
+From the shell, `lumen vm list --json` and `lumen vm show ID --json` inspect the library. The [lumen-vm CLI](../virtual-machines/cli.md) also supports creating and managing machines in scripts.
+
+### Desktop MCP for Virtual Machines
+
+With [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) enabled, call `vm_list` with no arguments and choose a record from `machines`. Use `vm_show` with its `id` to read the latest state. The tools omit guest contents, installation filenames and display sockets.
+
+For example, to pause a running machine, send its exact `id` and current `revision` to `vm_control`. Replace both sample values below.
+
+```json
+{
+  "name": "vm_control",
+  "arguments": {
+    "action": "pause",
+    "id": "00000000000000000000000000000001",
+    "revision": "00000000000000000000000000000002"
+  }
+}
+```
+
+Choose `start` for a stopped guest, `pause` or `shutdown` for a running guest and `resume` for a paused guest. Safe Mode asks for approval. If a request fails or a shutdown is still pending, check `vm_show` before deciding what to do next. These tools cannot force power off, delete a machine or send keystrokes.
+
 ## Tabs and split panes
 
 Try `/layout` to [arrange windows on a live map](console-layout.md). Press **→** for the selected window’s actions or **Enter** to focus it. Press **F9** to open a second prompt and type `/status` there. Both views stay visible at 81 columns or wider. In a narrower window, **F9** switches between them.

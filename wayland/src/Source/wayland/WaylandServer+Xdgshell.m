@@ -51,9 +51,9 @@ xdg_surface_on_configure(void *data, struct xdg_surface *xdg_surface,
   window->has_pending_configure = YES;
 
   // The state can change without a resize, so tell the header separately.
-  if (window->maximized_changed)
+  if (window->toplevel_state_changed)
     {
-      window->maximized_changed = NO;
+      window->toplevel_state_changed = NO;
       [[NSNotificationCenter defaultCenter]
         postNotificationName:@"LumenToplevelStateDidChange"
                       object:GSWindowWithNumber(window->window_id)];
@@ -119,10 +119,15 @@ xdg_toplevel_configure(void *data, struct xdg_toplevel *xdg_toplevel,
              height);
 
   uint32_t *state;
-  BOOL maximized = NO;
+  BOOL maximized = NO, fullscreen = NO;
   wl_array_for_each(state, states)
-    if (*state == XDG_TOPLEVEL_STATE_MAXIMIZED) maximized = YES;
-  if (maximized != window->maximized) window->maximized_changed = YES;
+    {
+      if (*state == XDG_TOPLEVEL_STATE_MAXIMIZED) maximized = YES;
+      if (*state == XDG_TOPLEVEL_STATE_FULLSCREEN) fullscreen = YES;
+    }
+  if (maximized != window->maximized || fullscreen != window->fullscreen)
+    window->toplevel_state_changed = YES;
+  window->fullscreen = fullscreen;
   window->maximized = maximized;
 
   // Defer AppKit drawing until the corresponding surface configure is acknowledged.

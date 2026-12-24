@@ -1,0 +1,84 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+[[ -f /run/.containerenv && $HOME == /home/lumen && $XDG_RUNTIME_DIR == /tmp/runtime && -d /out ]]
+trap '/opt/lumen/labwc-native --exit || true' EXIT
+export PATH="/opt/lumen:$PATH" LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_DESKTOP=1 LUMEN_REDUCED_MOTION=YES
+wlr-randr --output HEADLESS-1 --custom-mode 1280x884 --pos 0,0
+/opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+wait_for() {
+    for i in {1..100}; do
+        if "$@"; then return; fi
+        sleep .1
+    done
+    echo "Timed out waiting for $*" >&2
+    grim /out/failure.png
+    exit 1
+}
+title_contains() { wlrctl toplevel list | grep -F "LumenVirtualMachines: $1"; }
+click() {
+    wlrctl pointer move -4000 -4000
+    sleep .1
+    wlrctl pointer move "$1" "$2"
+    sleep .1
+    wlrctl pointer click left
+    sleep .3
+}
+# Only the disc header is needed. No guest download, no host media.
+python3 -c 'from pathlib import Path
+Path("Trial.iso").write_bytes(bytes(32769) + b"CD001" + bytes(2042))'
+sha256sum Trial.iso >original
+lumen-virtual-machines Trial.iso >/out/app.log 2>&1 &
+app=$!
+wait_for title_contains 'Virtual Machines'
+sleep .8
+grim /out/new.png
+wtype -s 250 -k Return
+wait_for title_contains 'Virtual Machines  —  Trial'
+id=$(lumen-vm list | awk '/running/ {print $1}')
+test -n "$id"
+sha256sum -c original
+sleep .6
+wtype -s 250 -k F11
+wait_for wlrctl toplevel find app_id:LumenVirtualMachines state:fullscreen
+click 640 420
+wait_for title_contains 'Ctrl+Alt+G releases keyboard'
+grim /out/full.png
+# Both escape routes remain pointer-accessible at this width.
+click 900 24
+wait_for title_contains 'Virtual Machines  —  Trial'
+click 1200 24
+wait_for wlrctl toplevel find app_id:LumenVirtualMachines state:-fullscreen
+# Closing the screen leaves one process and its Activity. A second launcher
+# must reactivate that same process, even if the guest was started elsewhere.
+wtype -s 250 -M ctrl -k w -m ctrl
+sleep .5
+kill -0 "$app"
+if wlrctl toplevel find app_id:LumenVirtualMachines; then exit 1; fi
+timeout 5 lumen-virtual-machines --show "$id"
+wait_for title_contains 'Virtual Machines  —  Trial'
+kill -0 "$app"
+# Read through the optional console and act through the same adapter that
+# the approved MCP handler uses. No guest control paths should be published.
+lumen vm list --json >/tmp/machines.json
+PYTHONPATH=/usr/lib/lumenstep/desktop python3 -B - "$id" <<'PYTHON'
+import json, sys
+import vm_mcp
+with open("/tmp/machines.json") as f:
+    row, = json.load(f)["machines"]
+assert row["id"] == sys.argv[1] and row["state"] == "running"
+assert not set(row).intersection({"vnc", "media", "iso"})
+assert vm_mcp.dispatch("vm_show", {"id": row["id"]}) == row
+assert vm_mcp.dispatch("vm_control", dict(id=row["id"], revision=row["revision"], action="pause"))["state"] == "paused"
+PYTHON
+sleep 2.5
+grim /out/paused.png
+lumen-vm resume "$id"
+lumen-vm force-off "$id" --yes
+sleep 2.5
+grim /out/stopped.png
+wtype -s 250 -M ctrl -k w -m ctrl
+wait "$app"
+sha256sum -c original
+touch /out/passed
+echo 'Virtual Machines package, import, keyboard release, full screen and shutdown passed'

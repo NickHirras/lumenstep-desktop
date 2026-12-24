@@ -209,6 +209,10 @@ Try [`/find type:note`](docs/console-find.md) to find a note and press **Ctrl+O*
 
 [Tour the Lumen console](https://lumenstep.org/apps/lumen/) · [Command guide](docs/console.md) · [Connect an optional chat provider](docs/console.md#connect-a-chat-provider) · [Developer tools](docs/console.md#developer-tools)
 
+### Virtual Machines
+
+[Virtual Machines](virtual-machines/README.md) runs a local ISO or disk image in a window. The app works from a private copy and starts offline. On a matching local desktop build, run `sudo apt install ./lumenstep-virtual-machines_*.deb` from the package directory to add it. The desktop and Lumen console leave it optional. Once installed, try `/vm` in Lumen or [use the JSON command API](virtual-machines/cli.md).
+
 ### Developer tools
 
 Open **All Apps → Terminal** for your normal login shell and home directory. Nested sessions keep their own home. Use **Ctrl+Shift+T** for another tab and **Ctrl+Shift+F** to search scrollback. Terminal sends pasted text with bracketed paste and blocks unsafe control sequences (enable **Edit → Confirm Multiline Paste** for an optional review prompt on line breaks). Copied images paste into programs that read them from the clipboard, such as Claude Code. Closing the Terminal window or quitting keeps running shells alive and reopens your tabs and split panes automatically next time; closing an individual tab retires it to the background where **Ctrl+Shift+R** resumes it. **Sessions** also offers split panes, saved workspaces and remote shells over SSH. See the [Terminal guide](terminal/README.md).

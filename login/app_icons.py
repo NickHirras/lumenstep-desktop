@@ -18,6 +18,7 @@ ART = {
     'activity': ('44c69f', '12656d', 'M5 17h5l3-9 5 16 3-10 2 3h4'),
     'calculator': ('ffac55', 'df6121', 'M8 7h16v18H8zM8 13h16 M12 17h1m6 0h1m-8 4h1m6 0h1'),
     'installer': ('6d8dff', '3147c9', 'M16 6v12 M11 13l5 5 5-5 M7 20v5h18v-5'),
+    'virtual-machines': ('57bcff', '4835bc', 'M6 7h20v14H6z M12 25h8 M16 21v4 M11 11h10v6H11z'),
     'restore': ('58c98f', '1d7a5c', 'M9 12a9 9 0 1 1-2 6 M9 6v6h6 M16 11v6l4 2'),
     'dictionary': ('57bade', '175694', 'M16 11q-5-4-10-2v14q5-2 10 2 5-4 10-2V9q-5-2-10 2v14'),
     'chess': ('a68c75', '4b3741', 'M9 7v6l3 3-1 6h10l-1-6 3-3V7h-4v4h-6V7zM8 25h16'),

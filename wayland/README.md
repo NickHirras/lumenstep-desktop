@@ -8,6 +8,8 @@ The `wayland/` directory maintains LumenStep's owned Wayland/Cairo backend sourc
 
 The backend uses the XKB compose table for the current character locale. Focus and keymap changes cancel composition. Escape and Backspace cancel a pending sequence without dismissing the overlay or deleting earlier text.
 
+A focused responder can implement `- (BOOL)lumenWantsPhysicalKeys` to receive individual key presses and releases, including modifiers and dead keys. The key code is the Linux input code plus 8. Non-printing keys may have empty characters. The responder owns key repeat and composition until focus leaves it. [Virtual Machines](../virtual-machines/) uses this for the guest screen. Handle the advertised release and full-screen shortcuts before forwarding input. The compositor keeps its reserved shortcuts.
+
 [TextInput.inc](TextInput.inc) enables Wayland text-input-v3 for opted-in shell search views. Provisional text stays in the view until the compositor sends a complete batch. The client provides the search field rectangle and does not send surrounding text. This integration does not cover general AppKit editors, secure fields or editing inside a preedit string.
 
 [WaylandSeat.h](WaylandSeat.h) selects the first advertised seat by default. If the compositor publishes several seats, set `LUMEN_WAYLAND_SEAT` before starting both GNUstep apps and `gpbs`. Use the name from `wl_seat.name`, which can differ from the login seat. An absent name leaves input and clipboard integration unavailable. Unset the variable and restart the session to recover. This selects a seat for GNUstep clients only.

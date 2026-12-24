@@ -28,6 +28,10 @@
 // Input, if any, is written to the helper's standard input and closed, so a
 // password never appears in an argument or the environment.
 - (BOOL)launch:(NSArray *)command input:(NSData *)input;
+// Helpers that reserve stdout for the result may stream JSON progress on stderr.
+- (BOOL)launch:(NSArray *)command input:(NSData *)input mergeReports:(BOOL)merge;
+// Keep delivering reports and the final status until the worker confirms exit.
+- (void)requestCancellation;
 - (NSString *)name;
 - (BOOL)isRunning;
 // Stop listening. A helper that only looks, such as a drive check, is ended.

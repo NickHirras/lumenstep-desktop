@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Always run the session inside a private container, even on an installed desktop.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source login/suite
+if ! compgen -G "$packages/lumenstep-virtual-machines_*.deb" >/dev/null; then
+    echo 'Build ./lumen packages first.' >&2
+    exit 1
+fi
+# The live installer assembles an explicit package set independently of APT.
+skip=$(sed -n "s/^skip='\(.*\)'/\1/p" iso/build)
+[[ -n $skip && lumenstep-virtual-machines_1_amd64.deb =~ $skip ]]
+for package in desktop shell; do
+    if dpkg-deb -f "$packages"/lumenstep-"$package"_*.deb Depends Recommends | grep -Eq 'lumenstep-virtual-machines|qemu-system'; then
+        echo "Unexpected VM dependency in $package" >&2
+        exit 1
+    fi
+done
+out="$PWD/build/virtual-machines-test"
+mkdir -p "$out"
+rm -f "$out/passed"
+image=localhost/lumen-virtual-machines-test
+podman build --pull=never -f virtual-machines/Containerfile.test -t "$image" "$packages"
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e WLR_RENDERER=pixman \
+    -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+    -v "$PWD/virtual-machines:/tests:ro" -v "$PWD/desktop:/desktop:ro" -v "$out:/out" \
+    "$image" nice -n 15 bash -euc '
+        mkdir -pm700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
+        cd /tmp
+        cmp /usr/bin/lumen-vm /tests/lumen-vm
+        python3 -B /tests/test_engine.py -v
+        gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -o test-display /tests/{test-display,VMDisplay}.m $(gnustep-config --gui-libs)
+        dbus-run-session -- xvfb-run -a ./test-display
+        cp -r /desktop/config /tmp/config
+        LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- \
+            /opt/lumen/labwc-native -C /tmp/config -S "bash /tests/test-session" 2>/out/desktop.log
+        test -f /out/passed
+    ' || { tail -40 "$out/desktop.log" "$out/app.log" 2>/dev/null || true; exit 1; }

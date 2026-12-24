@@ -1,0 +1,649 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Per-user Virtual Machines library and JSON command API."""
+import argparse
+import contextlib
+import errno
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+MiB, GiB = 1 << 20, 1 << 30
+ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+ID = re.compile("[a-f0-9]{32}")
+DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+LIBRARY = DATA / "lumenstep/virtual-machines"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "")) / "lumen-vm"
+FALLBACK = Path(f"/tmp/lumen-vm-{os.getuid()}")
+FIRMWARE = {
+    "amd64": ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
+    "arm64": ("/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"),
+}
+BOUNDS = {"memory": (256, 65536), "cpus": (1, 32), "disk": (1, 2048)}
+EDITABLE = ("name", "memory", "cpus", "network", "firmware")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def resources():
+    """Check both the machine's memory and any tighter user/container budget."""
+    ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // MiB
+    available = ram
+    with contextlib.suppress(OSError, ValueError):
+        with open("/proc/meminfo") as info:
+            available = next((int(row.split()[1]) // 1024 for row in info
+                              if row.startswith("MemAvailable:")), ram)
+        root = Path("/sys/fs/cgroup")
+        cgroup = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
+        if ".." not in Path(cgroup).parts and not Path(cgroup).is_absolute():
+            group = root / cgroup
+            while group.is_relative_to(root):
+                with contextlib.suppress(OSError, ValueError):
+                    limit = int((group / "memory.max").read_text()) // MiB
+                    used = int((group / "memory.current").read_text()) // MiB
+                    ram, available = min(ram, limit), min(available, limit - used)
+                group = group.parent
+    return ram, available
+
+
+def defaults():
+    ram, _ = resources()
+    return dict(arch=ARCH, memory=max(512, min(4096, ram // 1024 * 256)),
+                cpus=min(2, os.cpu_count() or 1), disk=64, network="off", firmware="uefi")
+
+
+def private(folder):
+    require(folder.is_absolute(), "Use an absolute location for your library.")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = folder.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+            "Your Virtual Machines folder must be private to your account.")
+    return folder
+
+
+def controls(folder, config, create=False):
+    # An SSH shell and the desktop may have different XDG_RUNTIME_DIRs. Keep
+    # the launcher's choice for the life of the worker, within sun_path's limit.
+    if create:
+        base = FALLBACK
+        if RUNTIME.is_absolute() and len(bytes(RUNTIME)) <= 65:
+            with contextlib.suppress(OSError, ValueError):
+                base = private(RUNTIME)
+        config["runtime"] = str(private(base))
+        return private(base / folder.name)
+    base = Path(config["runtime"])
+    require(base.is_absolute() and (base.name == "lumen-vm" or base == FALLBACK),
+            "Cannot locate this machine’s controls.")
+    return base / folder.name
+
+
+def regular(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid(),
+            "A virtual machine file has been replaced. Check your library before starting.")
+
+
+def validate(config):
+    name = config["name"]
+    require(isinstance(name, str) and name.strip() and name.isprintable() and len(name) <= 80,
+            "Enter a name with 1 to 80 characters on one line.")
+    for field, (low, high) in BOUNDS.items():
+        value = config[field]
+        require(type(value) is int and low <= value <= high,
+                f"Choose a value between {low} and {high} for {field}.")
+    require(config["arch"] == ARCH, "This machine was created for another kind of processor.")
+    require(config["network"] in ("off", "nat"), "Choose Off or NAT for networking.")
+    require(config["firmware"] == "uefi" or (config["firmware"] == "bios" and ARCH == "amd64"),
+            "Choose UEFI for this processor.")
+
+
+def save(folder, config):
+    validate(config)
+    config["version"] = uuid.uuid4().hex
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+        out.write(json.dumps(config).encode())
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, folder / "machine.json")
+    sync(folder)
+
+
+def sync(folder):
+    fd = os.open(folder, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sandbox():
+    # Only the selected VM's files will be mounted. No HOME, session bus,
+    # display server, host /proc, shared clipboard, guest agent or host drives.
+    return ["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--new-session",
+            "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
+            "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--tmpfs", "/tmp",
+            "--dir", "/proc", "--chdir", "/", "--clearenv", "--setenv", "HOME", "/tmp"]
+
+
+def disk_info(path, kind, expected=None):
+    """Never ask QEMU to guess a storage driver or follow an image reference."""
+    with open_image(path, expected) as stream:
+        size = os.fstat(stream.fileno()).st_size
+        header = stream.read(104)
+        if kind == "iso":
+            stream.seek(16 * 2048)
+            magic = stream.read(6)[1:]
+            require(magic in (b"CD001", b"BEA01"), "Choose an ISO installation disc image.")
+            return size
+        if kind == "raw":
+            require(not header.startswith(b"QFI\xfb") and size % 512 == 0,
+                    "Choose a raw disk image, or use .qcow2 for a QCOW2 file.")
+            return size
+        require(kind == "qcow2" and len(header) == 104 and header[:4] == b"QFI\xfb",
+                "Choose a standalone QCOW2 image.")
+        version, backing, backing_size, cluster, virtual, encryption = struct.unpack_from(
+            ">IQIIQI", header, 4)
+        flags = struct.unpack_from(">Q", header, 72)[0] if version == 3 else 0
+        require(version in (2, 3) and 9 <= cluster <= 21 and not encryption and
+                not backing and not backing_size and not flags & 4 and 0 < virtual <= 2048 * GiB,
+                "Use an unencrypted QCOW2 image with its own data and no backing file.")
+        return virtual
+
+
+def check_qcow(path):
+    # The private copy has passed our header checks. Verify it again with the
+    # installed QEMU parser, offline and without access to any of the library.
+    result = subprocess.run(sandbox() + ["--ro-bind", str(path), "/image", "--",
+                            "/usr/bin/qemu-img", "info", "-f", "qcow2", "--output=json", "/image"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=15)
+    require(result.returncode == 0, "Cannot open this QCOW2 disk in isolation. Check the image.")
+    meta = json.loads(result.stdout)
+    require("backing-filename" not in meta and
+            "data-file" not in meta.get("format-specific", {}).get("data", {}),
+            "Use a standalone QCOW2 file with its own data.")
+
+
+def source_id(info):
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
+def open_image(path, expected):
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    try:
+        info = os.fstat(stream.fileno())
+        require(expected is None or source_id(info) == expected, "The image changed. Choose it again.")
+        require(stat.S_ISREG(info.st_mode), "Choose a regular image file.")
+        require(0 < info.st_size <= 2048 * GiB, "Choose a nonempty image up to 2 TiB.")
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
+def check_space(folder, needed=0):
+    require(shutil.disk_usage(folder).free >= needed + 256 * MiB,
+            "Free some space on this computer for the virtual machine and try again.")
+
+
+def copy_image(source, destination, args):
+    # Preserve holes when importing sparse raw disks. Keep a single read-only
+    # descriptor for the source, including when its path changes mid-copy.
+    with open_image(source, args.if_source) as src, destination.open("xb") as out:
+        info = os.fstat(src.fileno())
+        total = info.st_size
+        # Sparse sources may have a large capacity with very little data.
+        check_space(destination.parent, min(total, info.st_blocks * 512))
+        budget = 0
+        done, last, sparse = 0, 0, True
+        while done < total:
+            end = total
+            if sparse:
+                try:
+                    done = src.seek(done, os.SEEK_DATA)
+                    end = min(total, src.seek(done, os.SEEK_HOLE))
+                except OSError as exc:
+                    if exc.errno == errno.ENXIO:
+                        break
+                    if exc.errno != errno.EINVAL:
+                        raise
+                    sparse = False
+                src.seek(done)
+                out.seek(done)
+            while done < end:
+                chunk = src.read(min(4 * MiB, end - done))
+                require(chunk, "The image changed while copying. Choose it again.")
+                if budget < len(chunk):
+                    budget = min(end - done, 64 * MiB)
+                    check_space(destination.parent, budget)
+                budget -= len(chunk)
+                out.write(chunk)
+                done += len(chunk)
+                if args.progress and time.monotonic() - last >= .1:
+                    print(json.dumps(dict(done=done, total=total)), file=sys.stderr, flush=True)
+                    last = time.monotonic()
+        now = os.fstat(src.fileno())
+        require(source_id(info) == source_id(now),
+                "The image changed while copying. Choose it again.")
+        out.truncate(total)
+        out.flush()
+        os.fsync(out.fileno())
+        if args.progress:
+            print(json.dumps(dict(done=total, total=total)), file=sys.stderr, flush=True)
+
+
+def create(args):
+    source = args.path
+    info = source.lstat()
+    if args.if_source is None:
+        args.if_source = source_id(info)
+    kind = {".iso": "iso", ".raw": "raw", ".img": "raw", ".qcow2": "qcow2"}.get(source.suffix.lower())
+    require(kind and source.name.isprintable() and stat.S_ISREG(info.st_mode),
+            "Choose an ISO, IMG, RAW or QCOW2 file. Links and devices cannot be used.")
+    config = defaults()
+    config.update(name=source.stem.strip()[:80], trashed=0, iso=source.name if kind == "iso" else "",
+                  media=source.name if kind == "iso" else "", format="raw" if kind == "iso" else kind)
+    for key in (*EDITABLE, "disk"):
+        if getattr(args, key) is not None:
+            config[key] = getattr(args, key)
+    validate(config)
+    disk_info(source, kind, args.if_source)
+    folder = LIBRARY / uuid.uuid4().hex
+    with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".import-") as temp:
+        stage = Path(temp)
+        dest = stage / ("disc.iso" if kind == "iso" else "disk")
+        copy_image(source, dest, args)
+        size = disk_info(dest, kind)
+        if kind == "iso":
+            dest.chmod(0o400)
+            with (stage / "disk").open("xb") as disk:
+                disk.truncate(config["disk"] * GiB)
+                os.fsync(disk.fileno())
+        else:
+            config["disk"] = (size + GiB - 1) // GiB
+            config["disk_bytes"] = size
+            if kind == "qcow2":
+                check_qcow(dest)
+        save(stage, config)
+        # A canceled operation never exposes a partially populated library row.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        os.rename(stage, folder)
+        sync(LIBRARY)
+    return record(folder, config, "stopped")
+
+
+class Monitor:
+    def __init__(self, path, machine):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(1.5)
+        try:
+            self.sock.connect(str(path))
+            _, uid, _ = struct.unpack("3i", self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            require(uid == os.getuid(), "Cannot verify the owner of this virtual machine.")
+            self.stream = self.sock.makefile("rb")
+            require("QMP" in self.read(), "Cannot recognize this virtual machine.")
+            self.call("qmp_capabilities")
+            require(uuid.UUID(self.call("query-uuid")["UUID"]).hex == machine,
+                    "The running machine changed. Refresh before continuing.")
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if hasattr(self, "stream"):
+            self.stream.close()
+        self.sock.close()
+
+    def read(self):
+        line = self.stream.readline(MiB)
+        if not line:
+            raise ConnectionError("The virtual machine disconnected.")
+        return json.loads(line)
+
+    def call(self, command, **arguments):
+        request = dict(execute=command, arguments=arguments)
+        self.sock.sendall(json.dumps(request).encode() + b"\n")
+        while True:
+            response = self.read()
+            if "event" not in response:
+                require("return" in response, "The guest did not accept this action. Check its screen.")
+                return response["return"]
+
+    def state(self):
+        status = self.call("query-status")["status"]
+        if status == "io-error":
+            return "paused"  # QEMU can continue after space has been freed.
+        if status in ("running", "paused"):
+            return status
+        return "unavailable"
+
+
+def command(folder, config, lease, kvm):
+    arm = ARCH == "arm64"
+    binary = "/usr/bin/qemu-system-" + ("aarch64" if arm else "x86_64")
+    runtime = controls(folder, config)
+    regular(folder / "disk")
+    disk_info(folder / "disk", config["format"])
+    bind = sandbox() + ["--sync-fd", str(lease), "--bind", str(runtime), "/control",
+                        "--bind", str(folder / "disk"), "/disk"]
+    if kvm:
+        bind += ["--dev-bind", "/dev/kvm", "/dev/kvm"]
+    qemu = [binary, "-uuid", str(uuid.UUID(folder.name)), "-nodefaults", "-no-user-config",
+            "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+            "-machine", "virt" if arm else "q35", "-accel", "kvm" if kvm else "tcg",
+            "-cpu", "host" if kvm else "max", "-m", str(config["memory"]), "-smp", str(config["cpus"]),
+            "-display", "none", "-vnc", "unix:/control/vnc,share=force-shared",
+            "-qmp", "unix:/control/qmp,server=on,wait=off",
+            "-device", "virtio-gpu-pci" if arm else "VGA", "-device", "qemu-xhci",
+            "-device", "usb-tablet", "-device", "virtio-rng-pci",
+            "-nic", "none" if config["network"] == "off" else
+            ("user,model=virtio-net-pci" if arm else "user,model=e1000e")]
+    if config["network"] == "nat":
+        bind += ["--share-net", "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf"]
+    if arm:
+        qemu += ["-device", "usb-kbd"]
+    if config["firmware"] == "uefi":
+        code, template = FIRMWARE[ARCH]
+        variables = folder / "variables"
+        if not variables.exists():
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out, open(template, "rb") as src:
+                shutil.copyfileobj(src, out)
+            os.replace(out.name, variables)
+        regular(variables)
+        bind += ["--bind", str(variables), "/variables"]
+        qemu += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
+                 "-drive", "if=pflash,unit=1,format=raw,file=/variables"]
+    disk = dict(driver=config["format"], file=dict(driver="file", filename="/disk"))
+    if disk["driver"] == "qcow2":
+        disk["backing"] = None
+    disk["node-name"] = "system"
+    qemu += ["-blockdev", json.dumps(disk), "-device",
+             ("virtio-blk-pci" if arm else "ide-hd,bus=ide.0") + ",drive=system,bootindex=1"]
+    if config["media"]:
+        regular(folder / "disc.iso")
+        bind += ["--ro-bind", str(folder / "disc.iso"), "/disc"]
+        if arm:
+            qemu += ["-device", "virtio-scsi-pci"]
+        qemu += ["-drive", "if=none,id=optical,media=cdrom,readonly=on,format=raw,file=/disc", "-device",
+                 ("scsi-cd" if arm else "ide-cd,bus=ide.1") + ",drive=optical,id=cdrom,bootindex=2"]
+    return bind + ["--"] + qemu
+
+
+def running(lease):
+    # Bubblewrap retains this descriptor (and flock) for the worker's lifetime.
+    # A lost monitor connection is never evidence that a disk is idle.
+    try:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    fcntl.flock(lease, fcntl.LOCK_UN)
+    return False
+
+
+def start(folder, config):
+    _, available = resources()
+    require(config["memory"] + 256 <= available,
+            "There is too little free memory. Close another app or lower this machine’s memory.")
+    check_space(folder)
+    runtime = controls(folder, config, create=True)
+    accelerators = [False]
+    if os.access("/dev/kvm", os.R_OK | os.W_OK):
+        accelerators.insert(0, True)
+    for kvm in accelerators:
+        config["acceleration"] = "kvm" if kvm else "tcg"
+        save(folder, config)
+        with open(folder / "lease", "a") as lease, tempfile.TemporaryFile(dir=folder) as errors:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # A failed launch can leave stale sockets. Remove them only after
+            # obtaining the independent worker lease, never on a QMP error.
+            for path in (runtime / "vnc", runtime / "qmp"):
+                if path.is_socket():
+                    path.unlink()
+            worker = subprocess.Popen(command(folder, config, lease.fileno(), kvm),
+                                      pass_fds=(lease.fileno(),), cwd="/", start_new_session=True,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and worker.poll() is None:
+                try:
+                    with contextlib.closing(Monitor(runtime / "qmp", folder.name)) as monitor:
+                        return record(folder, config, monitor.state())
+                except (FileNotFoundError, ConnectionError, TimeoutError):
+                    time.sleep(.04)
+            if worker.poll() is None:
+                raise ValueError("The machine is still starting. Refresh to check its screen.")
+            errors.seek(0)
+            detail = errors.read(4096).decode(errors="replace")
+            require(kvm or not detail.startswith("bwrap:"),
+                    "Cannot start in isolation. Check that Bubblewrap and user namespaces are available.")
+    raise ValueError("Cannot start this virtual machine. Check its disk, memory and firmware.")
+
+
+def record(folder, config, state):
+    item = dict(config, id=folder.name, state=state, vnc="")
+    item.setdefault("disk_bytes", config["disk"] * GiB)
+    if state in ("running", "paused"):
+        item["vnc"] = str(controls(folder, config) / "vnc")
+    # Bind a review to the complete configuration, launch generation and power state.
+    item["revision"] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()[:32]
+    item.pop("version")
+    item.pop("format")
+    item.pop("runtime", None)
+    return item
+
+
+def action(folder, config, args, lease, monitor):
+    verb = args.command
+    state = monitor.state() if monitor else "stopped"
+    item = record(folder, config, state)
+    if verb in ("show", "list", "library"):
+        return item
+    require(args.if_revision is None or args.if_revision == item["revision"],
+            "This machine has changed. Review it again before continuing.")
+    require(bool(config["trashed"]) == (verb in ("restore", "purge")),
+            "This machine has moved. Refresh your library.")
+    if verb in ("pause", "resume", "shutdown", "force-off"):
+        allowed = {"pause": ("running",), "resume": ("paused",), "shutdown": ("running",),
+                   "force-off": ("running", "paused", "unavailable")}[verb]
+        require(monitor and state in allowed, "The power state changed. Refresh before continuing.")
+        if verb == "force-off":
+            require(args.yes, "Force off can lose unsaved work in the guest. Use --yes to confirm.")
+        monitor.call({"pause": "stop", "resume": "cont", "shutdown": "system_powerdown",
+                      "force-off": "quit"}[verb])
+        if verb == "force-off":
+            deadline = time.monotonic() + 3
+            while running(lease) and time.monotonic() < deadline:
+                time.sleep(.04)
+            require(not running(lease), "Power off requested. Refresh to check whether it stopped.")
+            state = "stopped"
+        elif verb != "shutdown":
+            state = monitor.state()
+        # ACPI power button delivery is a request, not an acknowledgement of shutdown.
+        save(folder, config)
+        return record(folder, config, state)
+    if verb == "eject":
+        require(config["media"], "There is no disc in this machine.")
+        if monitor:
+            monitor.call("eject", device="optical")
+        config["media"] = ""
+    else:
+        require(state == "stopped", "Shut down this virtual machine before making that change.")
+        if verb == "start":
+            return start(folder, config)
+        if verb == "configure":
+            for key in EDITABLE:
+                if getattr(args, key) is not None:
+                    config[key] = getattr(args, key)
+        elif verb == "insert":
+            require(config["iso"] and not config["media"], "There is no ejected disc to insert.")
+            config["media"] = config["iso"]
+        elif verb == "purge":
+            require(args.yes and args.if_revision,
+                    "Deleting permanently removes this machine and its disk. Use --yes and --if-revision.")
+            shutil.rmtree(folder)
+            sync(LIBRARY)
+            return dict(id=folder.name, deleted=True)
+        else:
+            config["trashed"] = int(time.time()) if verb == "trash" else 0
+    save(folder, config)
+    return record(folder, config, state)
+
+
+def machine(folder, args):
+    require(ID.fullmatch(folder.name) and folder.parent == LIBRARY and folder.exists(),
+            "Cannot find this virtual machine. Refresh the library or check the ID.")
+    with contextlib.ExitStack() as stack:
+        fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        regular(folder / "machine.json")
+        config = json.loads((folder / "machine.json").read_text())
+        validate(config)
+        require(type(config["trashed"]) is int and config["format"] in ("raw", "qcow2") and
+                config["iso"].isprintable() and
+                config["media"] in ("", config["iso"]), "This virtual machine needs repair.")
+        lease = stack.enter_context(open(folder / "lease", "a"))
+        monitor = None
+        if running(lease):
+            monitor = stack.enter_context(contextlib.closing(Monitor(controls(folder, config) / "qmp", folder.name)))
+        return action(folder, config, args, lease, monitor)
+
+
+def library(args):
+    machines, trash = [], []
+    for folder in LIBRARY.iterdir():
+        if not ID.fullmatch(folder.name):
+            continue
+        try:
+            item = machine(folder, args)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # One lost monitor or damaged settings file must not hide other VMs.
+            item = dict(defaults(), id=folder.name, name="Unavailable machine", state="unavailable",
+                        media="", iso="", revision="", vnc="", trashed=0)
+        (trash if item["trashed"] else machines).append(item)
+    machines.sort(key=lambda row: (row["name"].casefold(), row["id"]))
+    trash.sort(key=lambda row: -row["trashed"])
+    return dict(machines=machines, trash=trash, defaults=defaults())
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def parse():
+    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--json", action="store_true", help="print one machine-readable JSON result")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("defaults", help="show recommended settings")
+    commands.add_parser("library", help="show all machines, Trash and default settings")
+    commands.add_parser("list", help="list machines").add_argument("--trash", action="store_true")
+    for verb, help_text in (
+        ("create", "make a private machine from an ISO, RAW, IMG or QCOW2 image"),
+        ("show", "inspect a machine"), ("start", "turn on"), ("pause", "suspend execution"),
+        ("resume", "continue a paused machine"), ("shutdown", "ask the guest to shut down"),
+        ("force-off", "turn off now, losing unsaved guest work"), ("eject", "remove installer disc"),
+        ("insert", "put the installer disc back in"), ("configure", "change a stopped machine"),
+        ("trash", "move a stopped machine to Trash"), ("restore", "restore from Trash"),
+        ("purge", "permanently delete a machine in Trash, including its disk"),
+    ):
+        cmd = commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        if verb == "create":
+            cmd.add_argument("path", type=Path)
+            cmd.add_argument("--if-source", help="require DEV:INO:SIZE:MTIME_NS:CTIME_NS from lstat")
+            cmd.add_argument("--progress", action="store_true", help="report JSON copy progress on stderr")
+            cmd.add_argument("--disk", type=int, help="blank disk size in GiB for an ISO")
+        else:
+            cmd.add_argument("id", help="full machine ID from list")
+            if verb != "show":
+                cmd.add_argument("--if-revision", help="require this exact observed revision")
+        if verb in ("force-off", "purge"):
+            cmd.add_argument("--yes", action="store_true", help="confirm loss of work")
+        if verb in ("create", "configure"):
+            cmd.add_argument("--name")
+            cmd.add_argument("--memory", type=int, help="memory in MiB")
+            cmd.add_argument("--cpus", type=int)
+            cmd.add_argument("--firmware", choices=("uefi", "bios"))
+            cmd.add_argument("--network", choices=("off", "nat"), help="NAT allows host and network access")
+    return parser.parse_args()
+
+
+def main():
+    os.umask(0o077)
+    args = parse()
+    require(ARCH, "Virtual Machines requires an amd64 or arm64 computer.")
+    if args.command == "defaults":
+        result = defaults()
+    else:
+        private(LIBRARY)
+        if args.command in ("list", "library"):
+            result = library(args)
+            if args.command == "list":
+                result = result["trash" if args.trash else "machines"]
+        elif args.command == "create":
+            signal.signal(signal.SIGTERM, cancel_create)
+            result = create(args)
+        else:
+            require(ID.fullmatch(args.id), "Use the full virtual machine ID from lumen-vm list.")
+            result = machine(LIBRARY / args.id, args)
+    if args.json:
+        print(json.dumps(result))
+    elif args.command == "defaults":
+        print(f'{ARCH}   {result["cpus"]} CPUs   {result["memory"]} MiB   {result["disk"]} GiB   '
+              f'{result["firmware"]}   Network {result["network"]}')
+    elif args.command == "purge":
+        print("Deleted", args.id)
+    else:
+        rows = result if isinstance(result, list) else (result["machines"] + result["trash"]
+                                                       if args.command == "library" else [result])
+        if not rows:
+            print("No virtual machines.")
+        for row in rows:
+            print(row["id"], "Trash" if row["trashed"] else row["state"], row["name"], sep="   ")
+            if args.command == "show":
+                print(f'{row["cpus"]} CPUs   {row["memory"]} MiB   {row["disk"]} GiB   '
+                      f'{row["firmware"]}   Network {row["network"]}   Disc {row["media"] or "none"}')
+                print("Revision", row["revision"])
+        if args.command == "shutdown":
+            print("Shutdown requested. Check the guest for prompts.")
+
+
+def cancel_create(*_):
+    raise ValueError("Copy canceled. The original file is unchanged.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError):
+            error = str(exc)
+        elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            error = "Free some disk space and try again. The source file was left alone."
+        elif isinstance(exc, FileNotFoundError):
+            error = "A required file is missing. Check the image and your Virtual Machines installation."
+        elif isinstance(exc, PermissionError):
+            error = "Cannot access a required file. Check your access and try again."
+        else:
+            error = "Cannot reach this machine. Check your library before trying again."
+        if "--json" in sys.argv:
+            print(json.dumps({"error": error}))
+        else:
+            print(error, file=sys.stderr)
+        sys.exit(1)

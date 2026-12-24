@@ -3,6 +3,7 @@
 #import "LumenForm.h"
 #import "LumenScroll.inc"
 #import "LumenField.inc"
+#import "LumenIcons.h"
 
 @interface LMFormPage : NSView
 @end
@@ -916,6 +917,29 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 @end
 
+@interface LMFormDisclosure : NSButton
+@end
+@implementation LMFormDisclosure
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = [self bounds];
+    BOOL rtl = LMViewIsRTL(self);
+    CGFloat gap = LMSizeIcon+LMSpace2;
+    if ([[self window] firstResponder] == self) {
+        [LMColorAccentText() setStroke];
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,1,1)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [ring setLineWidth:LMStrokeFocus]; [ring stroke];
+    }
+    NSRect r = NSMakeRect(LMSpace1,NSMidY(b)-LMSizeIcon/2,LMSizeIcon,LMSizeIcon);
+    LMDrawIcon([self state]==NSOnState ? LMIconChevronDown : LMIconChevron,LMLogicalRect(b,r,rtl),LMColorAccentText(),rtl);
+    NSRect text = NSMakeRect(gap,NSMidY(b)-ceil([[self font] pointSize]*.7),NSWidth(b)-gap-LMSpace1,NSHeight(b));
+    LMDrawLabel([self title],LMLogicalRect(b,text,rtl),[self font],LMColorAccentText());
+}
+- (BOOL)accessibilityExpanded { return [self state] == NSOnState; }
+- (NSString *)accessibilityLabel { return [self toolTip]; }
+@end
+
 @implementation LMFormSheet
 
 + (instancetype)presentFormIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
@@ -981,12 +1005,22 @@ static void LMAnnounce(NSView *view, NSString *text) {
         y = LMPlaceLabel(explanation, 0, y + LMSpace2, width, LMTypeBodyHeight * textScale, nil);
     }
     if (![entries count]) return y;
-    y += LMSpace4;
+    BOOL collapsed = NO;
     CGFloat minTarget = touch ? LMSizeTouchTarget : LMSizeControl;
     CGFloat controlH = MAX(minTarget, ceil(LMTypeLabelHeight * textScale) + LMSpace3);
     for (NSUInteger i = 0; i < [entries count]; i++) {
         LMFormSheetRow *row = [entries objectAtIndex:i];
-        y = LMPlaceLabel(row->labelView, 0, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+        [row->control setHidden:collapsed];
+        [row->labelView setHidden:collapsed || row->control == disclosure];
+        [row->helpView setHidden:collapsed];
+        if (row->textInput) [row->textInput->hint setHidden:collapsed];
+        if (collapsed) continue;
+        y += LMSpace4;
+        if (row->control == disclosure) {
+            collapsed = [disclosure state] != NSOnState;
+        } else {
+            y = LMPlaceLabel(row->labelView, 0, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+        }
         [row->control setFrame:NSMakeRect(0, y, width, controlH)];
         y += controlH;
         if (row->textInput) {
@@ -997,7 +1031,6 @@ static void LMAnnounce(NSView *view, NSString *text) {
             y += LMSpace1;
             y = LMPlaceLabel(row->helpView, 0, y, width, LMTypeCaptionHeight * textScale, nil);
         }
-        if (i + 1 < [entries count]) y += LMSpace4;
     }
     return y;
 }
@@ -1121,6 +1154,28 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
     [self rebuildFocusRing];
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+
+- (void)toggleDetails:(id)sender {
+    if (sender && [disclosure state] != NSOnState) [[self window] makeFirstResponder:disclosure];
+    [disclosure setNeedsDisplay:YES];
+    [self resizeSubviewsWithOldSize:NSZeroSize];
+    [self rebuildFocusRing];
+    [disclosure scrollRectToVisible:[disclosure bounds]];
+}
+- (NSButton *)addDetailsDisclosure:(NSString *)title {
+    NSParameterAssert(!disclosure && [title length]);
+    disclosure = [[[LMFormDisclosure alloc] initWithFrame:NSZeroRect] autorelease];
+    [disclosure setToolTip:title];
+    [disclosure setTitle:title];
+    [disclosure setButtonType:NSPushOnPushOffButton];
+    [disclosure setBordered:NO];
+    [disclosure setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+    [disclosure setTarget:self];
+    [disclosure setAction:@selector(toggleDetails:)];
+    [self addControl:@"LMFormDetails" label:nil control:disclosure help:nil];
+    [self toggleDetails:nil];
+    return disclosure;
 }
 
 - (void)focusFieldForKey:(NSString *)key selectingRange:(NSRange)range {
@@ -1301,6 +1356,10 @@ static void LMAnnounce(NSView *view, NSString *text) {
         }
     }
     if (firstInvalid) {
+        if (disclosure && [firstInvalid isHidden]) {
+            [disclosure setState:NSOnState];
+            [self toggleDetails:nil];
+        }
         [[self window] makeFirstResponder:firstInvalid];
         LMSyncTextFieldEditor(firstInvalid);
         [[body documentView] scrollRectToVisible:

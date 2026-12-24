@@ -28,6 +28,7 @@
 #include "wayland/WaylandServer.h"
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSApplication.h>
+#include <AppKit/NSWindow.h>
 #include <linux/input.h>
 #include <locale.h>
 #include <AppKit/NSText.h>
@@ -232,8 +233,23 @@ keyboard_handle_modifiers(void *data, struct wl_keyboard *keyboard,
   WLDragModifiersChanged(wlconfig);
 }
 
+// A guest screen owns its layout, Compose and key repeat. Only the actual
+// focused responder may opt in. The compositor still owns global shortcuts.
+@interface NSResponder (LumenPhysicalKeys)
+- (BOOL)lumenWantsPhysicalKeys;
+@end
+
+static BOOL
+wants_physical_keys(struct window *window)
+{
+  id responder = [[NSApp windowWithWindowNumber:window->window_id] firstResponder];
+  return [responder respondsToSelector:@selector(lumenWantsPhysicalKeys)] &&
+         [responder lumenWantsPhysicalKeys];
+}
+
 static void
-post_key(WaylandConfig *wlconfig, uint32_t time, uint32_t key, uint32_t state_w, BOOL repeat)
+post_key(WaylandConfig *wlconfig, uint32_t time, uint32_t key, uint32_t state_w,
+         BOOL repeat, BOOL physical)
 {
   struct window *window = wlconfig->keyboard_focus;
   if (!window || !wlconfig->xkb.state) return;
@@ -266,7 +282,9 @@ post_key(WaylandConfig *wlconfig, uint32_t time, uint32_t key, uint32_t state_w,
   char utf8[16];
   NSString *s = nil;
   struct xkb_compose_state *compose = wlconfig->compose;
-  if (compose && state == WL_KEYBOARD_KEY_STATE_PRESSED && !repeat)
+  if (compose && physical)
+    xkb_compose_state_reset(compose);
+  else if (compose && state == WL_KEYBOARD_KEY_STATE_PRESSED && !repeat)
     {
       if (special || (wlconfig->modifiers & (NSCommandKeyMask | NSAlternateKeyMask)))
         {
@@ -306,6 +324,8 @@ post_key(WaylandConfig *wlconfig, uint32_t time, uint32_t key, uint32_t state_w,
         s = [NSString stringWithCharacters:&special length:1];
       else if (xkb_keysym_to_utf8(sym, utf8, sizeof(utf8)) > 0)
         s = [NSString stringWithUTF8String:utf8];
+      else if (physical)
+        s = @""; // Non-printing keys, including each modifier down and up.
       else
         return;
     }
@@ -347,7 +367,10 @@ keyboard_handle_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
   if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
     WLScrollCancel(config);
   if (!config->keyboard_focus || !config->xkb.state) return;
-  if (state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+  BOOL physical = wants_physical_keys(config->keyboard_focus);
+  if (physical)
+    WLStopKeyRepeat(config);
+  else if (state == WL_KEYBOARD_KEY_STATE_PRESSED &&
       xkb_keymap_key_repeats(config->xkb.keymap, key + 8))
     {
       WLStopKeyRepeat(config);
@@ -366,7 +389,7 @@ keyboard_handle_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
           [loop addTimer:timer forMode:repeatMode];
         }
     }
-  post_key(config, time, key, state, NO);
+  post_key(config, time, key, state, NO, physical);
 }
 
 static void
@@ -390,10 +413,15 @@ WaylandServer (KeyboardOps)
 - (void)lumenRepeatKey:(NSTimer *)timer
 {
   if (timer != wlconfig->repeatTimer) return;
+  if (!wlconfig->keyboard_focus || wants_physical_keys(wlconfig->keyboard_focus))
+    {
+      WLStopKeyRepeat(wlconfig);
+      return;
+    }
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   post_key(wlconfig, now.tv_sec * 1000ULL + now.tv_nsec / 1000000,
-           wlconfig->repeatKey, WL_KEYBOARD_KEY_STATE_PRESSED, YES);
+           wlconfig->repeatKey, WL_KEYBOARD_KEY_STATE_PRESSED, YES, NO);
 }
 
 @end

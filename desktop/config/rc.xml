@@ -146,6 +146,9 @@
     <windowRule identifier="LumenInstaller" title="Install LumenStep">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
+    <windowRule identifier="LumenVirtualMachines">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
     <windowRule identifier="LumenRestore" title="Restore LumenStep">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>

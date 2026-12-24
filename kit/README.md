@@ -76,6 +76,14 @@ The [installer](install-headers) lists the public files in `lumenstep-kit-dev`. 
 
 Use `LMLogicalRect(bounds, frame, rtl)` to mirror a leading-edge layout within a pane. Pass both rectangles in the same coordinate space. Use the resulting frame for drawing, hit testing and accessibility. Keep directional text and images upright.
 
+## Disclosures, guest views and helper jobs
+
+Use `[sheet addDetailsDisclosure:@"Customize hardware"]` before the last group of fields on an `LMFormSheet`. The sheet owns expansion, tab order and reopening the group on a validation error. Keep consequential choices above it. See [Forms and records](../docs/hig/controls.md#forms-and-records).
+
+For [guest screens](../docs/hig/workflows.md#embedded-guest-screens), check `LMWindowSupportsFullScreen()`, request a change with `LMWindowSetFullScreen(window, flag)` and read `LMWindowIsFullScreen(window)` on `LumenToplevelStateDidChange`. The compositor confirms the state. A focused view can implement `lumenWantsPhysicalKeys` for guest scan codes. Release all inputs before yielding focus.
+
+[LMHelper](LumenHelper.h) accepts `launch:input:mergeReports:` for helpers that write JSON progress on standard error and a final JSON result on standard output. Use `requestCancellation` to signal the process and wait for its final report before ending the activity.
+
 ## Window headers
 
 Attach `[LMHeaderClass() attachTo:surface title:name]` once, then lay out a horizontal tab strip from the surface's layout method. The header owns the first 48 units. Keep the strip above the header in view order. Pass a minimum that fits usable tab controls at the current text scale. Include the call on the transition back to one document.

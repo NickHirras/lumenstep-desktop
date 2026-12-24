@@ -113,6 +113,17 @@ int main(int argc, const char **argv) {
         target:harness action:@selector(sheetDone:)];
     [sheet2 addField:@"name" label:@"Destination" required:YES value:@"/tmp/Studio"
         help:nil remedy:@"Choose a folder."];
+    NSButton *details = [sheet2 addDetailsDisclosure:@"More options"];
+    NSTextField *optional = [sheet2 addField:@"option" label:@"Option" required:YES
+        value:@"Draft" help:nil remedy:@"Enter a value."];
+    assert([optional isHidden]);
+    [details performClick:nil];
+    assert(![optional isHidden]);
+    [sheet2 setString:@"" forKey:@"option"];
+    [details performClick:nil];
+    assert([optional isHidden]);
+    [sheet2 submitSheet:nil];
+    assert(![optional isHidden] && !harness->callbackFired);
     assert([LMReview cancelActiveIn:win]);
     assert(harness->callbackFired && !harness->wasConfirmed);
     assert([LMReview activeIn:win] == nil);

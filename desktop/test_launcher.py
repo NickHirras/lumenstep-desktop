@@ -127,6 +127,7 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         packages.add('tv')  # stable package and desktop ID
         packages.update('calendar contacts mail files store controls interface-builder projectcenter'.split())
         packages.add('installer')  # live session only, opened from its dock
+        packages.add('virtual-machines')  # separate install, no desktop dependency
         packages.add('restore')  # its own package, for systems that keep saved copies
         self.assertEqual(packages, set(entries['APPS']))
         with TemporaryDirectory() as tmp:
@@ -148,6 +149,10 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                     self.assertEqual(os.readlink(root / 'usr/bin/lumen-watch'), os.readlink(root / 'usr/bin/lumen-tv'))
                 if package == 'installer':
                     self.assertIn('Name=Install LumenStep\n', entry.read_text())
+                if package == 'virtual-machines':
+                    self.assertIn('Name=Virtual Machines\n', entry.read_text())
+                    self.assertIn('application/x-cd-image;', entry.read_text())
+                    self.assertIn('StartupWMClass=LumenVirtualMachines\n', entry.read_text())
                 if package == 'restore':
                     self.assertIn('Name=Restore LumenStep\n', entry.read_text())
                 if package == 'interface-builder':
