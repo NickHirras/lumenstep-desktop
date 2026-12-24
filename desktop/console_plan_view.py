@@ -47,9 +47,14 @@ class Planner:
         self.follow = True
 
     def _replace(self, rows, index):
+        proposal = plans.prepare(rows, self.fetch)
         if rows != [list(s.argv) for s in self.plan.steps]:
             self.verify = None
-        self.plan = plans.prepare(rows, self.fetch)
+        elif self.verify and proposal != self.plan:
+            # A default device can change without changing /audio unmute.
+            # Keep the diagnosis and its readback bound to the original draft.
+            raise ValueError('Target changed. Discard this fix and run the diagnosis again.')
+        self.plan = proposal
         self.select(index)
         self.note = ''
 

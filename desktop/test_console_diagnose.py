@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise local explanations and planner compatibility with disposable devices."""
+import curses
 import json
 from types import SimpleNamespace as NS
 import unittest
@@ -20,6 +21,10 @@ import console_local
 import console_plan_guard
 import console_plans
 import console_services
+import console_monitor
+import console_troubleshoot as guided
+from console_plan_view import Planner
+from console_rich import width
 
 
 QUESTION = "Why aren't my headphones working?"
@@ -27,6 +32,8 @@ QUESTION = "Why aren't my headphones working?"
 
 class Diagnose(unittest.TestCase):
     def setUp(self):
+        self.view = Mock()
+        self.status = dict(personal_login=False, sharing=False)
         self.speakers = dict(id='private-output', label='Speakers', volume=40, mute=True)
         self.sink = dict(devices=[self.speakers], selected=self.speakers)
         self.headphones = dict(path='/private-device', name='Studio Headphones', connected=False, paired=True)
@@ -232,3 +239,248 @@ class Diagnose(unittest.TestCase):
         self.assertFalse(result['steps'])
         self.assertIn('/doctor audio', result['lines'][0])
         self.assertFalse(diagnostics.verify(self.ask(action=['bluetooth', 'connect']), offline)['verified'])
+
+    def panel(self, question='audio'):
+        def read(argv):
+            return self.status if argv == ['status'] else self.fetch(argv)
+        return guided.Troubleshoot(self.view, question, read)
+
+    def draw(self, panel, cols=90, height=24):
+        lines = []
+
+        def put(y, x, text, style='text'):
+            self.assertTrue(0 <= y < height and 0 <= x and x + width(text) < cols, (y, x, text, cols))
+            lines.append(text)
+
+        panel.draw(self.view, put, height, cols)
+        return '\n'.join(lines)
+
+    def test_doctor_inspect_draft_and_compact_keyboard_mouse(self):
+        self.sink['devices'].append(dict(id='private-usb', label='My Headphones', volume=15, mute=False))
+        panel = self.panel()
+        for cols in (24, 34, 35, 38, 39, 51, 52, 90):
+            self.draw(panel, cols, 12)
+        display = self.draw(panel)
+        self.assertIn('Switch output to My Headphones', display)
+        self.assertIn('Ask Assistant', display)
+        self.assertNotIn('private', display)
+        y, x = next(cell for cell, key in panel.buttons.items() if key == 'i')
+        with patch('curses.getmouse', return_value=(0, x, y, 0, curses.BUTTON1_CLICKED)):
+            panel.key(self.view, curses.KEY_MOUSE)
+        display = self.draw(panel)
+        self.assertIn('My Headphones', display)
+        self.assertIn('unsent draft', display)
+        self.assertIsNone(panel.key(self.view, '\x1b'))
+        self.assertFalse(panel.inspect)
+        action, draft = panel.key(self.view, 'a')
+        self.assertEqual(action, 'chat')
+        self.assertIn('2 available', draft)
+        for secret in ('My Headphones', 'Speakers', '@sink-', 'private'):
+            self.assertNotIn(secret, draft)
+        panel.key(self.view, 'y')
+        self.view.propose.assert_not_called()
+        self.assertEqual(self.settings.method_calls, [])
+
+    def planner(self, panel):
+        def rpc(argv):
+            if argv[0] == '_plan':
+                return console_plan_guard.handle(self.desktop, {}, argv[1:])
+            return self.fetch(argv)
+
+        def propose(steps, source):
+            self.view.planner = Planner(rpc, console_plans.prepare(steps, rpc), source=source)
+
+        self.view.propose.side_effect = propose
+        self.assertEqual(panel.key(self.view, '\n'), 'back')
+        panel.close()
+        return self.view.planner
+
+    def run_approved(self, planner):
+        with patch('console_plan_view.time.sleep'):
+            planner.key(self.view, 'y')
+            while planner.running:
+                planner.future.exception(timeout=2)
+                planner.tick(self.view)
+
+    def test_doctor_switch_verify_and_review_undo(self):
+        phones = dict(id='private-usb', label='Headphones', mute=False, volume=25)
+        self.sink['devices'].append(phones)
+
+        def select(kind, target):
+            self.sink['selected'] = next(d for d in self.sink['devices'] if d['id'] == target)
+
+        self.settings.set_media_device.side_effect = select
+        planner = self.planner(self.panel())
+        self.assertEqual(planner.phase, 'draft')
+        planner.key(self.view, '\n')
+        self.assertEqual(planner.phase, 'review')
+        self.assertTrue(planner.plan.steps[0].reversible)
+        self.settings.set_media_device.assert_not_called()
+        self.run_approved(planner)
+        status, lines = planner.outcomes[0]
+        self.assertEqual(status, 'Verified')
+        self.assertIn('Before · Speakers', ' '.join(lines))
+        self.assertIn('After  · Headphones', ' '.join(lines))
+        self.assertEqual(self.sink['selected'], phones)
+        planner.key(self.view, 'u')
+        self.assertEqual(planner.phase, 'undo')
+        self.assertEqual(self.sink['selected'], phones)
+        self.run_approved(planner)
+        self.assertEqual(self.sink['selected'], self.speakers)
+        self.assertEqual(self.settings.set_media_device.call_count, 2)
+
+    def test_doctor_refuses_replacements_before_and_during_review(self):
+        panel = self.panel()
+        self.speakers['id'] = 'private-replacement'
+        panel.key(self.view, '\n')
+        self.assertIn('changed', self.draw(panel))
+        self.view.propose.assert_not_called()
+        planner = self.planner(panel)
+        self.speakers['id'] = 'private-other'
+        planner.key(self.view, '\n')
+        self.assertEqual(planner.phase, 'draft')
+        self.assertIn('changed', planner.note)
+        planner = self.planner(self.panel())
+        planner.key(self.view, '\n')
+        self.speakers['id'] = 'private-another'
+        self.run_approved(planner)
+        self.assertEqual(planner.phase, 'draft')
+        self.assertEqual(self.settings.method_calls, [])
+
+    def test_doctor_ambiguous_missing_and_pending_routes(self):
+        self.sink['devices'].extend(dict(self.speakers, label='Headphones', id=i) for i in ('a', 'b'))
+        self.assertFalse(self.panel().report['steps'])
+        self.sink.update(selected=None, devices=[], error='private-error')
+        panel = self.panel()
+        self.assertNotIn('private', self.draw(panel))
+        self.assertEqual(panel.report['steps'][0][:2], ['bluetooth', 'connect'])
+        self.headphones.update(connecting=True)
+        pending = diagnostics.verify(panel.report, self.fetch)
+        self.assertFalse(pending['verified'])
+        self.assertIn('Connection pending', ' '.join(pending['lines']))
+        self.assertIn('/watch bluetooth', pending['lines'][0])
+        panel.key(self.view, 'r')
+        self.assertFalse(panel.report['steps'])
+
+    def test_memory_question_sample_does_not_touch_procfs(self):
+        for q in ('What’s using all my memory?', "What's using my RAM?", 'Which apps are using memory?'):
+            self.assertTrue(diagnostics.matches(q))
+            self.assertTrue(guided.guided(q))
+        self.assertFalse(diagnostics.matches('Open memory notes'))
+        self.assertFalse(diagnostics.matches('/ask What is using my RAM?'))
+        with patch('console_dashboard.Samples.system', side_effect=AssertionError), \
+             patch('console_monitor.process_rows', side_effect=AssertionError):
+            panel = self.panel('What’s using all my memory?')
+            display = self.draw(panel)
+            self.assertIn('Sample', display)
+            self.assertLess(display.index('LumenShell'), display.index('LumenMusic'))
+            self.assertNotIn('LumenShell', panel.key(self.view, 'a')[1])
+            self.assertFalse(panel.report['steps'])
+            self.draw(panel, 24, 12)
+            panel.key(self.view, curses.KEY_NPAGE)
+            self.draw(panel, 24, 12)
+            self.assertGreater(panel.scroll, 0)
+
+    def test_process_names_stay_in_panel_and_sharing_clears_them(self):
+        self.status.update(personal_login=True)
+        rows = [console_monitor.Process((2345, 1), 'SecretApp', 'S', 3, 2**31, None)]
+
+        def sample(readings, battery):
+            readings.series['Memory'].append(72)
+
+        with patch('console_dashboard.Samples.system', sample), \
+             patch('console_monitor.process_rows', return_value=(rows, {}, 'Partial list')):
+            panel = self.panel('memory')
+            cli = diagnostics.diagnose('memory', lambda _: self.status)
+        display = self.draw(panel)
+        for term in ('SecretApp', '72%', '2.0 GiB', 'Partial list'):
+            self.assertIn(term, display)
+        panel.key(self.view, 'i')
+        self.assertIn('2345', self.draw(panel))
+        for value in (json.dumps(cli), panel.key(self.view, 'a')[1]):
+            self.assertNotIn('SecretApp', value)
+            self.assertNotIn('2345', value)
+            self.assertIn('2.0 GiB', value)
+        self.status.update(sharing=True)
+        self.assertIsNone(panel.key(self.view, 'a'))
+        self.assertNotIn('SecretApp', self.draw(panel))
+        self.assertIsNone(panel.next_tick)
+        self.assertFalse(panel.details)
+        self.assertFalse(panel.processes)
+
+    def test_private_status_required_for_reads_drafts_and_reviews(self):
+        panel = self.panel()
+        for cause in ('redacted', 'locked', 'offline', 'sharing'):
+            self.status = dict(personal_login=True, sharing=False)
+            self.status[cause] = True
+            with patch('console_dashboard.Samples.system', side_effect=AssertionError):
+                self.assertFalse(self.panel('memory').report)
+            panel.refresh()
+            self.assertFalse(panel.report)
+            self.assertIsNone(panel.key(self.view, 'a'))
+            self.assertIsNone(panel.key(self.view, '\n'))
+        self.view.propose.assert_not_called()
+        self.status.update(sharing=False)
+        panel.key(self.view, 'r')
+        self.assertIn('Speakers', self.draw(panel))
+
+    def test_battery_readings_and_draft_are_grounded(self):
+        question = 'Why is my battery draining so quickly?'
+        self.status.update(personal_login=True)
+        self.assertTrue(guided.guided(question))
+        self.assertFalse(guided.guided("Why won't my laptop sleep?"))
+        self.power(effectiveKeepAwake=True, autoAwakeReasons=['private-app'])
+        panel = self.panel(question)
+        self.assertIn('Balanced', self.draw(panel))
+        self.assertIn('Keep Awake', self.draw(panel))
+        action, draft = panel.key(self.view, 'a')
+        self.assertEqual(action, 'chat')
+        for term in ('24.2 W', '90%', 'Performance'):
+            self.assertIn(term, draft)
+        self.assertNotIn('private', draft)
+        self.state.update(profile='balanced', powerWatts=None)
+        panel.key(self.view, '\n')
+        self.assertIn('No power draw', self.draw(panel))
+        self.assertNotIn('24.2 W', self.draw(panel))
+        self.view.propose.assert_not_called()
+        self.state.update(charging=True, acOnline=True, source='Plugged in')
+        panel.key(self.view, 'r')
+        self.assertIn('No discharge', self.draw(panel))
+        self.assertFalse(panel.report['steps'])
+
+    def test_preview_battery_uses_only_sample_health_without_repair(self):
+        import console_cli
+
+        def rpc(argv):
+            if argv == ['status']:
+                return self.status
+            self.assertEqual(argv, ['power'])
+            return dict(available=False, lines=['Personal login required.'])
+
+        with patch('console_cli.rpc', side_effect=rpc), \
+             patch('console_dashboard.Samples.system', side_effect=AssertionError), \
+             patch('console_monitor.process_rows', side_effect=AssertionError):
+            panel = guided.Troubleshoot(self.view, 'battery drain', console_cli.execute)
+            self.assertIn('Sample battery rate · 11.8 W', self.draw(panel))
+            self.assertFalse(panel.report['steps'])
+            self.assertIn('Sample', panel.key(self.view, 'a')[1])
+            self.status.update(personal_login=True)
+            panel.key(self.view, 'r')
+            self.assertIn('Personal login required', self.draw(panel))
+            self.assertNotIn('11.8 W', self.draw(panel))
+
+    def test_unavailable_readback_and_unavailable_memory_are_not_verified(self):
+        result = diagnostics.verify(self.panel().report, lambda _: {})
+        self.assertFalse(result['verified'])
+        self.assertIn('Default output unavailable', ' '.join(result['lines']))
+        self.status.update(personal_login=True)
+
+        def missing(readings, battery):
+            readings.series['Memory'].append(None)
+
+        with patch('console_dashboard.Samples.system', missing), \
+             patch('console_monitor.process_rows', side_effect=OSError('private')):
+            display = self.draw(self.panel('memory'))
+            self.assertIn('Memory use unavailable', display)
+            self.assertIn('Process list unavailable', display)
+            self.assertNotIn('private', display)
