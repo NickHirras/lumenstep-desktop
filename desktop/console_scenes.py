@@ -99,7 +99,7 @@ def _layout(win):
 
 def _same_layout(win, goal):
     # Labels are local to each restore. Only the geometry is comparable.
-    return (win['app_id'] == goal['app'] and win['placement'] == goal['placement']
+    return (win['app_id'] == goal['app'] and win.get('placement') == goal['placement']
             and bool(win.get('maximized')) == goal['maximized']
             and (win.get('tile') or [])[1:] == (goal.get('tile') or [])[1:])
 
@@ -556,6 +556,9 @@ def handle(desktop, argv, windows=None):
     match argv:
         case ['workspace', *args]:
             return _workspace(desktop, args)
+        case ['windows', 'layout', *args]:
+            import console_layout_backend
+            return console_layout_backend.handle(desktop, args, windows)
         case ['windows', *args]:
             return _windows(desktop, args, windows)
         case ['scene', *args]:
@@ -640,10 +643,16 @@ def dispatch(desktop, argv, done):
             if updated is None or desktop.capture.locked():
                 done(None, 'Could not verify placement. Check the current layout.')
                 return
+            if argv[:2] == ['windows', 'layout'] and desktop.notifications.private():
+                done(dict(lines=['Hidden while sharing'], redacted=True), None)
+                return
             by_id = {w['id']: w for w in updated}
             failed = [w['app_id'] for w, slot in plan
                       if w['id'] not in by_id or not _same_layout(by_id[w['id']], slot)]
             if failed:
+                if argv[:2] == ['windows', 'layout']:
+                    done(None, 'Placement constrained. Check the map.')
+                    return
                 message = 'Placement constrained or unavailable for ' + ', '.join(failed)
                 if argv[0] == 'windows':
                     done(None, message)
