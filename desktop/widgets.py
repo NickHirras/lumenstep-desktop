@@ -7992,6 +7992,14 @@ class WidgetBroker:
                 sample.update(when_label=fresh['when_label'], upcoming=fresh['upcoming'])
         self.publish_state()
 
+    def on_time_zone_changed(self) -> None:
+        """The system's time zone changed: every card on show reads the clock again."""
+        with self._lock:
+            for w in self._placed.values():
+                if not w.occluded and self._matches_context(w):
+                    self._refresh_widget(w, reason='time_zone')
+        self.publish_state()
+
     def on_lock_changed(self, locked: bool) -> None:
         if locked:
             with self._lock:

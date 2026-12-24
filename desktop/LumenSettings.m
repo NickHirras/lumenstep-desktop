@@ -10,6 +10,9 @@
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenClipboard.h"
+#import "../kit/LumenOptionSheet.inc"
+#import "../kit/LumenPlaces.inc"
+#import "../kit/LumenPlaceOptions.inc"
 #include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -58,7 +61,7 @@ static const SettingsPage settingsPages[] = {
     {5, Personalization, @"Fonts & Text Size", @"Fonts and sizes for the desktop and Terminal",
      @"typography typeface family desktop system terminal monospace nerd larger smaller bigger restore defaults"},
     {7, Personalization, @"Desktop & Dock", @"Choose a wallpaper and customize your dock",
-     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery clock time format 12-hour 24-hour 12h 24h am/pm am pm military"},
+     @"wallpaper backgrounds pictures browse collection gallery add folder icons size small medium large visibility hide auto-hide autohide dodge windows always visible fullscreen startup open at login restore previous session reopen windows crash recovery clock time format 12-hour 24-hour 12h 24h am/pm am pm military time zone timezone date travel"},
     {8, Personalization, @"Default Apps", @"Choose which applications open files, links and console apps",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
@@ -167,6 +170,7 @@ static const Destination destinations[]={
     {7,@"size",@"Dock icons",@"size small medium large"},
     {7,@"dodge",@"Dock visibility",@"dodge windows always visible hide auto-hide autohide"},
     {7,@"clock.format",@"Clock format",@"time format clock 12-hour 24-hour 12h 24h hour am/pm am pm military locale"},
+    {7,@"timeZone.change",@"Time zone",@"timezone time zone clock date travel moving daylight saving region town city"},
     {7,@"place.name",@"My place",@"location town city where i am home region weather widgets local"},
     {7,@"startup",@"When I log in",@"startup login open restore previous session reopen windows crash recovery empty desktop"},
     {8,@"Terminal",@"Terminal",@"console shell emulator alacritty xterm btop"},
@@ -1832,6 +1836,10 @@ enum { PrinterRowCompact = 440 };
     NSSet *addressKnown;
     BOOL addressBusy;
     NSString *placeSeen;    // My place as last drawn, so a typed town is kept until it is found
+    LMPlaces *places;               // The table of towns, read when a time zone is first asked for
+    LMPlaceOptions *zoneOptions;    // What the time zone sheet lists
+    LMPreferenceLabel *zoneValue;   // The time zone row's value, while the page shows it
+    NSTimer *minute;                // Turns that row's clock, and the sheet's
     DisplaySheet *sheet;
     BluetoothPairingSheet *pairingSheet;
     int lastPairingId;
@@ -1860,6 +1868,11 @@ enum { PrinterRowCompact = 440 };
 - (NSRect)rowRect:(NSView *)view;
 - (void)printerAction:(NSString *)key sender:(NSControl *)sender;
 - (void)settleAddress;
+- (NSString *)timeZoneNote;
+- (void)timeZoneRow;
+- (void)turnMinute;
+- (void)changeTimeZone;
+- (void)zoneChosen:(LMOptionSheet *)asked;
 @end
 
 @implementation WallpaperGrid
@@ -2744,12 +2757,14 @@ enum { PrinterRowCompact = 440 };
             (page==18 && (number(field(state,@"printers"),@"busy") || number(field(state,@"printers"),@"searching"))) ||
             (page==9 && (number(field(state,@"online"),@"busy") || !number(field(state,@"online"),@"loaded"))) ||
             (page==11 && number(field(state,@"profile"),@"busy")) ||
+            (page==7 && number(field(state,@"timeZone"),@"busy")) ||
             (page==14 && number(field(state,@"about"),@"busy"));
         if (pageBusy) {
             [busyIndicator setLabel:page==0 ? @"Updating Wi-Fi" : page==15 ? @"Scanning for Bluetooth devices" :
                 page==16 ? @"Scanning for nearby devices" :
                 page==18 ? (number(field(state,@"printers"),@"searching") ? @"Searching for printers" : @"Updating printers") :
-                page==9 ? @"Updating accounts" : page==14 ? @"Loading system information" : @"Saving profile"];
+                page==9 ? @"Updating accounts" : page==14 ? @"Loading system information" :
+                page==7 ? @"Waiting for permission to change the time zone" : @"Saving profile"];
             [busyIndicator setWorkingDelayed:YES];
         } else {
             [busyIndicator setWorkingDelayed:NO];
@@ -3314,6 +3329,7 @@ enum { PrinterRowCompact = 440 };
         return;
     }
     if ([key isEqual:@"place.clear"]) { [self send:key value:[NSNull null]]; return; }
+    if ([key isEqual:@"timeZone.change"]) { [self changeTimeZone]; return; }
     if ([key isEqual:@"recent.days"]) {
         NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem];
         NSArray *retention=field(field(state,@"recent"),@"retention");
@@ -4725,6 +4741,124 @@ enum { PrinterRowCompact = 440 };
     [form addRow:nil controls:[NSArray arrayWithObject:advanced]];
 }
 // My place: a town the owner types once, for the widgets they allow to use it.
+// The clock chosen in Clock format, as the panel shows it: 12 or 24 hours. The
+// shell says what Automatic comes to. Without that, 0 leaves it to the locale.
+- (int)clockHours {
+    int format=number(state,@"clockFormat"), hours=number(state,@"clockHours");
+    return format==1 ? 12 : format==2 ? 24 : (hours==12 || hours==24) ? hours : 0;
+}
+- (NSString *)zoneClock:(NSString *)zone {
+    return [zone length] ? LMZoneClockIn(zone,[NSDate date],[[NSLocale currentLocale] localeIdentifier],[self clockHours]) : nil;
+}
+// "Central Time" for the zone in effect. A zone without an everyday name goes by its town.
+- (NSString *)zoneName {
+    NSString *zone=text(field(state,@"timeZone"),@"zone");
+    if (![zone length]) return nil;
+    return LMZoneName(zone,[[NSLocale currentLocale] localeIdentifier]) ?: LMZoneTown(zone);
+}
+// "Central Time · 10:05 AM": the zone in effect and the time there now.
+- (NSString *)zoneSummary {
+    NSString *name=[self zoneName], *clock=[self zoneClock:text(field(state,@"timeZone"),@"zone")];
+    if (![name length]) return @"Unknown";
+    return clock ? [NSString stringWithFormat:@"%@ · %@",name,clock] : name;
+}
+// What became of the last request to change the time zone.
+- (NSString *)timeZoneNote {
+    NSDictionary *info=field(state,@"timeZone");
+    if (number(info,@"busy")) return @"Waiting for permission to change the time zone…";
+    NSString *result=text(info,@"result"), *name=[self zoneName];
+    if (![result length]) return @"";
+    if ([result isEqual:@"changed"])
+        return [name length] ? [NSString stringWithFormat:@"The time zone is now %@.",name] : @"The time zone was changed.";
+    NSString *still=[name length] ? [NSString stringWithFormat:@" It is still %@.",name] : @"";
+    NSString *why=[result isEqual:@"denied"] ? @" Changing it needs an administrator’s password." :
+        [result isEqual:@"no-agent"] ? @" This session has no way to ask for an administrator’s password." :
+        [result isEqual:@"unavailable"] ? @" The system’s time service did not answer. Try again." : @" Try again.";
+    if ([result isEqual:@"invalid"]) return @"The time zone was not changed. This computer does not have that time zone.";
+    return [NSString stringWithFormat:@"The time zone was not changed.%@%@",still,why];
+}
+- (void)timeZoneRow {
+    NSDictionary *info=field(state,@"timeZone");
+    if (!info) return;
+    NSString *summary=[self zoneSummary];
+    zoneValue=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+    [zoneValue setStringValue:summary]; [zoneValue setToolTip:summary];
+    NSMutableArray *views=[NSMutableArray arrayWithObject:zoneValue];
+    if (number(info,@"editable")) {
+        NSButton *change=[self control:[SettingsObjectButton class] key:@"timeZone.change"];
+        [change setTitle:@"Change…"]; [change setToolTip:@"Change time zone"];
+        [change setEnabled:!number(info,@"busy")];
+        [views addObject:change];
+    }
+    LMPreferenceRow *row=[form addRow:@"Time zone" controls:views];
+    row->minimum=LMLayoutNavigationMin; row->gap=LMSpace4;
+    if (!number(info,@"editable")) [self help:@"Use the host computer to change the time zone."];
+    [self turnMinute];
+}
+// The row and the sheet show a clock, so they follow the minute while either is on show.
+- (void)turnMinute {
+    if (minute) return;
+    NSTimeInterval now=[NSDate timeIntervalSinceReferenceDate];
+    minute=[NSTimer scheduledTimerWithTimeInterval:60-fmod(now,60)+0.05 target:self
+        selector:@selector(minuteTurned:) userInfo:nil repeats:NO];
+}
+- (void)minuteTurned:(NSTimer *)timer {
+    minute=nil;
+    LMReview *review=[LMReview activeIn:[self window]];
+    BOOL asking=[review isKindOfClass:[LMOptionSheet class]];
+    if (asking) [self zoneChosen:(LMOptionSheet *)review];
+    if (zoneValue) {
+        NSString *summary=[self zoneSummary];
+        if (![[zoneValue stringValue] isEqual:summary]) {
+            [zoneValue setStringValue:summary]; [zoneValue setToolTip:summary];
+            [self layoutPanes];
+        }
+    }
+    if (zoneValue || asking) [self turnMinute];
+    // A timer is not an input event. Tell the accessibility bridge the words changed.
+    [[self window] update];
+}
+// The same question the installer asks: this country's zones first, then any town.
+- (void)changeTimeZone {
+    NSDictionary *info=field(state,@"timeZone");
+    if (decision || sheet || pairingSheet || !number(info,@"editable") || number(info,@"busy")) return;
+    NSString *zone=text(info,@"zone"), *locale=[[NSLocale currentLocale] localeIdentifier];
+    if (!places) places=[[LMPlaces alloc] initWithTable:[NSString stringWithContentsOfFile:LMPlacesTable()
+        encoding:NSUTF8StringEncoding error:NULL] ?: @"" locale:locale];
+    NSString *country=[places countryOfZone:zone] ?: [[NSLocale currentLocale] objectForKey:NSLocaleCountryCode];
+    LMOptionSheet *asked=[LMOptionSheet presentOptionsIn:[self window] header:0 title:@"Change Time Zone"
+        explanation:@"Choose a time zone, or search for a town that keeps your time. Changing it needs an administrator’s password."
+        name:@"Time zone" confirm:@"Change" target:self action:@selector(zoneAnswered:)];
+    if (!asked) return;
+    decision=[[NSArray alloc] initWithObjects:@"timeZone.set",nil];
+    // The last sheet's picker may still be leaving the window. Its list goes with it.
+    [zoneOptions release];
+    zoneOptions=[[LMPlaceOptions alloc] initWithPlaces:places near:country];
+    [asked setChoiceAction:@selector(zoneChosen:)];
+    [[asked picker] setPlaceholder:@"Search for a town or city"
+        empty:@"No towns match. Check the spelling, or try a larger town nearby that keeps the same time."];
+    [zoneOptions supply:[asked picker] hint:@"Type the name of a town or city to find it."];
+    [asked setCurrent:[zoneOptions optionForZone:zone]];
+    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [self zoneChosen:asked];
+    [self turnMinute];
+}
+// Under the list: the zone a choice keeps and the time there. A town in the
+// zone already in use changes nothing, and the line says so.
+- (void)zoneChosen:(LMOptionSheet *)asked {
+    LMOption *option=[asked selectedOption];
+    NSString *zone=option ? LMPlaceZone(option->key) : nil, *clock=[self zoneClock:zone];
+    if (!clock) { [asked setCaption:@""]; return; }
+    BOOL same=[zone isEqual:text(field(state,@"timeZone"),@"zone")];
+    [asked setChangesNothing:same];
+    [asked setCaption:[NSString stringWithFormat:same ? @"%@ is the time zone in use. It’s %@ there now." :
+        @"%@. It’s %@ there now.",option->terms,clock]];
+}
+- (void)zoneAnswered:(LMOptionSheet *)asked {
+    NSString *zone=[asked confirmed] ? LMPlaceZone([asked selectedKey]) : nil;
+    [decision release]; decision=nil;
+    if ([zone length]) [self send:@"timeZone.set" value:zone];
+}
 - (void)placeRows {
     NSString *place=text(state,@"placeLabel");
     BOOL busy=number(state,@"placeBusy");
@@ -5141,7 +5275,7 @@ enum { PrinterRowCompact = 440 };
     if (page!=7 || !visibleCount) browsing=NO;
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; appearanceError=nil; }
     if (page!=14 || !visibleCount) aboutNote=nil;
-    aboutHeroRow=nil; aboutStorageRow=nil;
+    aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil;
     [cardRows removeAllObjects];
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     NSPoint priorScroll=[form visibleRect].origin;
@@ -5236,6 +5370,7 @@ enum { PrinterRowCompact = 440 };
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
             if (field(state,@"clockFormat"))
                 [self choice:@"Clock format" key:@"clock.format" items:words(@"Automatic (Locale)|12-Hour (AM/PM)|24-Hour") index:number(state,@"clockFormat")];
+            [self timeZoneRow];
             if (personal) {
                 NSMutableArray *choices=[NSMutableArray arrayWithArray:field(state,@"startups")];
                 NSUInteger none=[choices indexOfObject:@"None"];
@@ -5487,6 +5622,7 @@ enum { PrinterRowCompact = 440 };
         return text(online,@"note");
     }
     if (page==11) return text(field(state,@"profile"),@"status");
+    if (page==7 && [[self timeZoneNote] length]) return [self timeZoneNote];
     NSString *message=number(state,@"notePage")==page ? text(state,@"note") : @"";
     if (![message length] && page==7 && number(state,@"dodge")) message=@"Move the pointer to the bottom edge to reveal the dock.";
     if (![message length] && page==3) message=text(field(state,@"screens"),@"message");

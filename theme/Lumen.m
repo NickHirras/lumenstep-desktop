@@ -4,6 +4,7 @@
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
 #import <GNUstepGUI/GSTrackingRect.h>
+#include <ctype.h>
 #include <dlfcn.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -726,6 +727,7 @@ static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
 - (uint32_t)lumenAppearancePacked;
 - (uint32_t)lumenRefreshAppearance;
 - (void)checkAppearance:(NSTimer *)timer;
+- (void)checkTimeZone;
 - (void)redrawAllWindows;
 @end
 
@@ -1886,8 +1888,48 @@ static void publishText(NSTextView *editor, BOOL cut, id sender) {
     }
 }
 
+// The system's time zone can change while an app runs: System Settings asks
+// timedated, which points /etc/localtime at another zone. The C library and
+// Foundation each read the zone once, so tell both and draw every clock again.
+// Apps that keep their own times learn of it through
+// NSSystemTimeZoneDidChangeNotification. A test or nested desktop names a
+// stand-in for the link in LUMEN_LOCALTIME. That session's own /etc/localtime
+// never moves, so the stand-in's zone becomes this app's: through TZ for the
+// C library, and as the default zone for Foundation, which read its
+// environment when the app started.
+- (void)checkTimeZone {
+    static char seen[256];
+    static BOOL known;
+    const char *given = getenv("LUMEN_LOCALTIME");
+    BOOL standIn = given && *given;
+    char target[sizeof seen];
+    ssize_t length = readlink(standIn ? given : "/etc/localtime", target, sizeof target - 1);
+    if (length <= 0) return;    // A copied file or none at all says nothing about a change.
+    target[length] = '\0';
+    if (known && !strcmp(seen, target)) return;
+    BOOL first = !known;
+    known = YES;
+    memcpy(seen, target, length + 1);
+    if (standIn) {
+        // "America/Chicago" from ".../zoneinfo/America/Chicago", and nothing that is not a zone's name.
+        const char *zone = NULL;
+        for (const char *at = target; (at = strstr(at, "zoneinfo/")); at += 9) zone = at + 9;
+        if (!zone || !*zone || strlen(zone) > 64 || strstr(zone, "..") || zone[0] == '/') return;
+        for (const char *c = zone; *c; c++)
+            if (!isalnum((unsigned char)*c) && !strchr("_+-/", *c)) return;
+        NSTimeZone *named = [NSTimeZone timeZoneWithName:[NSString stringWithUTF8String:zone]];
+        if (!named) return;
+        setenv("TZ", zone, 1);
+        [NSTimeZone setDefaultTimeZone:named];
+    } else if (first) return;   // The app started in this zone.
+    tzset();
+    [NSTimeZone resetSystemTimeZone];
+    [self redrawAllWindows];
+}
+
 - (void)checkAppearance:(NSTimer *)timer {
     if (!active || refreshing) return;
+    [self checkTimeZone];
     LMAppearance next = applicationAppearance();
     if (!hasAppearance || !LMAppearanceEqual(appearance, next)) {
         appearance = next;

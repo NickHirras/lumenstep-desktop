@@ -51,13 +51,21 @@ NSString *LMZoneTown(NSString *zone) {
         stringByReplacingOccurrencesOfString:@"_" withString:@" "];
 }
 
-NSString *LMZoneClock(NSString *zone, NSDate *instant, NSString *locale) {
+NSString *LMZoneClockIn(NSString *zone, NSDate *instant, NSString *locale, int hours) {
     NSTimeZone *found = LMPlaceTimeZone(zone);
     if (!found) return nil;
     NSDateFormatter *formatter = LMPlaceFormatter(found, locale);
-    [formatter setTimeStyle:NSDateFormatterShortStyle];
-    [formatter setDateStyle:NSDateFormatterNoStyle];
+    if (hours == 12 || hours == 24) {
+        [formatter setDateFormat:hours == 12 ? @"h:mm a" : @"HH:mm"];
+    } else {
+        [formatter setTimeStyle:NSDateFormatterShortStyle];
+        [formatter setDateStyle:NSDateFormatterNoStyle];
+    }
     return [formatter stringFromDate:instant ?: [NSDate date]];
+}
+
+NSString *LMZoneClock(NSString *zone, NSDate *instant, NSString *locale) {
+    return LMZoneClockIn(zone, instant, locale, 0);
 }
 
 NSString *LMPlaceZone(NSString *key) {

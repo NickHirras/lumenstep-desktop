@@ -876,6 +876,11 @@ class CalendarPopover:
 
     on_focus_changed = on_clock_format_changed = refresh_open
 
+    def on_time_zone_changed(self):
+        """Another time zone can make it another day."""
+        self._reset_to_today()
+        self.refresh_open()
+
     def state(self) -> dict:
         now = self._now_fn()
         events = self._events_for_month(self.year, self.month)

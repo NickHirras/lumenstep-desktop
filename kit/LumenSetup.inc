@@ -512,20 +512,23 @@ static void LMSetupAnnounce(NSView *view, NSString *text) {
     if (changed) [target performSelector:changed withObject:self];
 }
 - (void)controlTextDidChange:(NSNotification *)note { [self lmFilter]; }
-- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+- (BOOL)moveCandidateDown:(BOOL)down {
     NSUInteger count = [[list options] count];
     if (!count) return NO;
-    if (command == @selector(moveDown:) || command == @selector(moveUp:)) {
-        NSUInteger at = [list candidate];
-        if (at == NSNotFound) at = [[list lumenAccessibilitySelection] firstIndex];
-        if (at == NSNotFound) at = command == @selector(moveDown:) ? 0 : count - 1;
-        else if (command == @selector(moveDown:)) at = MIN(count - 1, at + 1);
-        else at = at ? at - 1 : 0;
-        [list setCandidate:at];
-        NSString *label = [list lumenAccessibilityLabelAtIndex:at];
-        LMSetupAnnounce(list, label);
-        return YES;
-    }
+    NSUInteger at = [list candidate];
+    if (at == NSNotFound) at = [[list lumenAccessibilitySelection] firstIndex];
+    if (at == NSNotFound) at = down ? 0 : count - 1;
+    else if (down) at = MIN(count - 1, at + 1);
+    else at = at ? at - 1 : 0;
+    [list setCandidate:at];
+    [self lmReveal:[list rectForRow:at]];
+    NSString *label = [list lumenAccessibilityLabelAtIndex:at];
+    LMSetupAnnounce(list, label);
+    return YES;
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+    if (command == @selector(moveDown:) || command == @selector(moveUp:))
+        return [self moveCandidateDown:command == @selector(moveDown:)];
     return NO;
 }
 - (BOOL)lumenSetupConsumeReturn {

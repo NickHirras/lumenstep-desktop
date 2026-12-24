@@ -14,6 +14,7 @@ import power
 import wifi
 import clock_format
 import my_place
+import time_zone
 import bluetooth
 import printers
 import recent_history
@@ -93,6 +94,12 @@ def idle_index():
         return DELAYS.index(600)
 
 
+def may_change_time_zone():
+    """Only an installed login may change the system's time zone. A test's stand-in is not the system's."""
+    return bool(time_zone.stand_in() or (PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'
+                                         and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ))
+
+
 def setting_page(key):
     prefix = key.partition('.')[0]
     if prefix in ('sink', 'source', 'webcam'):
@@ -109,7 +116,7 @@ def setting_page(key):
         return PAGES['appearance']
     if key in ('family', 'fontSize', 'terminalSize', 'terminalFont', 'resetFont'):
         return PAGES['typography']
-    if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'widgets', 'place'):
+    if prefix in ('gallery', 'startup', 'size', 'dodge', 'clock', 'timeZone', 'widgets', 'place'):
         return PAGES['desktop']
     if key in ('brightness', 'kbdBrightness', 'suspend', 'powerProfile', 'autoSaver', 'stayAwake',
                'stayAwakeDuration', 'chargeLimit', *POWER_CHOICES):
@@ -248,6 +255,12 @@ class Settings:
         self.note = ''
         self.note_page = 0
         self.place_busy = False
+        self.time_zone = time_zone.TimeZoneService(enabled=may_change_time_zone())
+        self.time_zone_busy = False
+        self.time_zone_result = ''
+        self.time_zone_follower = time_zone.Follower(self._time_zone_changed)
+        # A stand-in's zone is this session's from the start, as /etc/localtime is a login's.
+        time_zone.apply_to_process(self.time_zone_follower.zone)
         self.undo, self.redo = [], []
         self.appearance = ShellAppearance(None, None, PERSONAL)
         self.displays = Outputs(None, None, SEAT and PERSONAL)
@@ -1489,6 +1502,8 @@ class Settings:
                     idleFailed=(RUNTIME / 'idle-failed').exists(), wallpaper=self.desktop.background, gallery=self.gallery,
                     dodge=int(prefs.dodge),
                     clockFormat=clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref()),
+                    # What Automatic comes to here, so the page's own clocks read as the panel's does.
+                    clockHours=12 if clock_format.effective_clock_format() == '12h' else 24,
                     size=list(SIZES.values()).index(prefs.size), startups=prefs.startups,
                     checkpointSeconds=CHECKPOINT_SECONDS if prefs.startup in RESTORE_MODES else 0,
                     startup=prefs.startups.index(prefs.startup), screens=self.displays.snapshot(),
@@ -1503,7 +1518,7 @@ class Settings:
                     demo=sorted(self.desktop.capture.demo.selected),
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
-                    **self.widget_state(), **self.place_state())
+                    **self.widget_state(), **self.place_state(), **self.time_zone_state())
         if page is not None:
             data['page'] = page
         if tab is not None:
@@ -1588,6 +1603,65 @@ class Settings:
         if self.channel is not None:
             self.publish()
         return False
+
+    def time_zone_state(self):
+        """The zone in effect and whether this session may change it. Settings names the zone."""
+        service = getattr(self, 'time_zone', None)
+        if service is None:
+            return {}
+        return {'timeZone': dict(zone=service.zone() or '', editable=service.enabled, reason=service.reason,
+                                 busy=self.time_zone_busy, result=self.time_zone_result)}
+
+    def set_time_zone(self, zone):
+        """Ask the system for another time zone. It may ask an administrator for a password."""
+        service = self.time_zone
+        if self.time_zone_busy:
+            return
+        # A name that is not one of this system's zones goes nowhere.
+        if not time_zone.valid_zone(zone):
+            self.time_zone_result = time_zone.INVALID
+        elif not service.enabled:
+            self.time_zone_result = time_zone.UNAVAILABLE
+        elif zone != service.zone():
+            self.time_zone_busy = True
+            threading.Thread(target=self._change_time_zone, args=(zone,), daemon=True).start()
+        self.publish()
+
+    def _change_time_zone(self, zone):
+        try:
+            self.time_zone.set(zone)
+            result = 'changed'
+        except time_zone.TimeZoneError as refusal:
+            result = refusal.kind
+        except Exception:       # no bus to ask on
+            result = time_zone.UNAVAILABLE
+        GLib.idle_add(self._time_zone_set, result)
+
+    def _time_zone_set(self, result):
+        # The folder watch reports the change too. Whichever comes first applies it.
+        self.time_zone_follower.check()
+        self.time_zone_busy = False
+        self.time_zone_result = result
+        if self.channel is not None:
+            self.last = None
+            self.publish()
+        return False
+
+    def _time_zone_changed(self, zone):
+        """The system's time zone changed, here or elsewhere. Everything that shows local time reads again."""
+        # What was said about the last request here does not describe a zone set elsewhere.
+        self.time_zone_result = ''
+        time_zone.apply_to_process(zone)
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None:
+            layers.panel.redraw()
+        for name in ('clock_popover', 'widgets'):
+            clock = getattr(self.desktop, name, None)
+            if clock is not None:
+                clock.on_time_zone_changed()
+        if self.channel is not None:
+            self.last = None
+            self.publish()
 
     def widgets_action(self, action, value):
         broker = self.widget_host()
@@ -2052,6 +2126,7 @@ class Settings:
             # Background refreshes must never clear the result of a user action.
             if key not in ('gallery.previews', 'accounts.refresh'):
                 self.note = ''
+                self.time_zone_result = ''
                 self.last = None
                 self.note_page = setting_page(key)
             if key.startswith('user.'):
@@ -2066,6 +2141,8 @@ class Settings:
                 return self.gallery_action(channel, key[8:], value)
             if key.startswith('place.'):
                 return self.place_action(key[6:], value)
+            if key == 'timeZone.set':
+                return self.set_time_zone(value)
             before = self.values_for_edit(key, value)
             if key in ('undo', 'redo'):
                 self.reverse_edit(key == 'redo')

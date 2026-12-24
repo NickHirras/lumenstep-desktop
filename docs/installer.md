@@ -128,6 +128,8 @@ The clock needs a time zone, and nothing more exact than that is kept. People do
 
 The towns are Debian's own list, the one GNOME uses: `desktop/places.py` writes `desktop/places.tsv` (4,570 towns, every zone reachable) from `libgweather-4-common` and tzdata, and `python3 desktop/places.py --check` says when it is out of date. `lumenstep-shell` installs it for the desktop, and `lumenstep-installer` carries its own copy, because an installer that [updated itself](#updating-the-installer) may be newer than the desktop on the USB drive. [LumenPlaces](../kit/LumenPlaces.h) reads it and names zones through ICU, in the language chosen.
 
+After installation, **System Settings → Desktop & Dock → Time zone** asks the same question from the same table, for someone who moves or travels. See [Time zone](../login/README.md#time-zone).
+
 **Windows and the clock.** Windows keeps the computer's own clock in local time and Linux keeps it in UTC, so two systems on one computer show times hours apart after each restart unless one gives way. Like Debian's installer, LumenStep gives way: when a Windows that will still be there after the install is found on any built-in drive, the installed system is told the clock holds local time (`LOCAL` in `/etc/adjtime`). The clock itself is rewritten as local time only when the live session's time came from the network. Otherwise it is left exactly as Windows set it.
 
 Before a public release, ask KDE whether the lookup service may be used by another project, or put our own behind `LUMEN_INSTALLER_ZONE_SERVICE`. Their page states no terms.
@@ -236,7 +238,6 @@ Only image files below `build/` are ever attached to a machine. `iso/vm.py` refu
 
 - **Sharing with more.** A drive is shared with one other system, Windows on NTFS or Linux on ext4. Two systems already on a drive, Linux on Btrfs or XFS, a drive with a BIOS-era layout and another Debian-family system that starts under Debian's name all stop the flow. After a shared installation fails part way, trying again makes room again instead of reusing the room already made.
 - **A welcome at first sign-in.** The next milestone. The installer asks only what it needs to install. What makes the computer someone's own belongs after the first sign-in, where every step can be skipped and done later from System Settings: a picture, online accounts, the assistant and, in time, a fingerprint. It is also the place for setting a computer up for someone else, who would then make the account themselves at first start, and for an offer to send a report of the hardware and what worked on it, shown in full before anything leaves the computer and never sent unasked.
-- **Changing the time zone later.** System Settings has no time zone page yet. It can reuse LumenPlaces and the same table, and needs a way to make that one privileged change.
 - **Encryption**, including TPM-backed unlocking.
 - **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one.
 - **Installer releases between desktop releases.** A newer installer reaches USB drives when a release puts it in the archive. There is no separate, faster channel.

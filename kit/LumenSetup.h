@@ -102,6 +102,10 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 - (CGFloat)restingHeightForWidth:(CGFloat)width;
 // YES when Return chose the highlighted match instead of leaving the page.
 - (BOOL)lumenSetupConsumeReturn;
+// Move the highlight a row from the search field, as its arrows do. A host
+// that sees key events before the field calls this for Up and Down, because
+// a field's editor keeps those keys to itself. NO when nothing is listed.
+- (BOOL)moveCandidateDown:(BOOL)down;
 @end
 
 // The page's symbol on a tonal shape. Shape and symbol morph between pages.
