@@ -138,7 +138,9 @@ The same, on whichever drive is chosen:
 | 2, Btrfs, labeled `LumenStep` | The rest | The six subvolumes above, same options |
 | 3, swap | See below | |
 
-Swap is the size of memory where the computer can hibernate, so that hibernation has room. Where it cannot, which includes every computer with Secure Boot on because the kernel then refuses to hibernate, it is Calamares' modest size of at most 8 GiB.
+Swap is the size of memory where the computer can hibernate, so that hibernation has room. Where it cannot, which includes every computer with Secure Boot on because the kernel then refuses to hibernate, or where that much would leave LumenStep too little room, it is Calamares' modest size: a tenth of the drive, at most 8 GiB.
+
+The smallest drive accepted is 20 GB (`requiredStorage` in `partition.conf`), so the 20 GiB drive that virtual machine apps create by default is enough. A fresh installation uses about 3 GB of it. The same figure is the least LumenStep takes beside another system.
 
 Beside another system, that system's volume shrinks to the size chosen and the space it gives up holds swap (a tenth of it, at most 8 GiB) and then the Btrfs volume. The startup volume is the one already on the drive, shared: the other system's files on it are not touched, and neither is the fallback path `EFI/BOOT`. There is no hibernation on a shared drive.
 
@@ -152,12 +154,13 @@ Saved copies are turned on as the last step of the installation, with the snappe
 
 ## Tests
 
-`./lumen iso-test` runs these in QEMU with OVMF. Secure Boot is enforcing in every one, with Microsoft's standard keys and nothing enrolled. Keys go in through an emulated USB keyboard, and every screen is saved under `build/iso/test/<scenario>/shots`. A test agent is handed to the guest's systemd through firmware credentials, so nothing in the ISO exists for the tests.
+`./lumen iso-test` runs these in QEMU with OVMF. Secure Boot is enforcing in every one but `virtual`, with Microsoft's standard keys and nothing enrolled. Keys go in through an emulated USB keyboard, and every screen is saved under `build/iso/test/<scenario>/shots`. A test agent is handed to the guest's systemd through firmware credentials, so nothing in the ISO exists for the tests.
 
 | Scenario | What it proves |
 | --- | --- |
 | `live` | The ISO starts a working desktop under Secure Boot, with the installer open and no swap in use. No write reaches the internal drive. |
 | `install` | With no network: every page by keyboard, zero writes before the confirmation, installation, restart without the USB drive, sign-in, and the installed system's layout, accounts, time zone, Secure Boot state and first saved copy. |
+| `virtual` | The same installation in the machine a virtual machine app sets up by default: a 20 GiB virtio drive, the ISO as a disc and Secure Boot off. There is swap although the drive has no room to hibernate, and replacing every file of the system while keeping a copy still leaves 6 GB free. |
 | `restore` | APT removes an app, saving a copy before and after on its own, and the change is undone from the desktop with an administrator's password. Then the desktop is broken so it cannot start. A copy of the broken desktop, chosen from the startup menu, asks in plain text and is left alone. The copy from before is restored from the startup menu. After each restore the system starts and is checked again. |
 | `small` | A drive too small to install on stops the flow with a next step, a saved report and zero writes. |
 | `failure` | The drive disappears while the system is being copied. The app stops with what happened, says the drive may have changed, saves a report without the password, and the live desktop keeps working. |

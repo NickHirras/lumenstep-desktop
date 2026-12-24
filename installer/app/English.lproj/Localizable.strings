@@ -112,6 +112,7 @@
 "drive.list" = "Drives";
 "drive.choose" = "Choose a drive to continue.";
 "drive.unnamed" = "Drive";
+"drive.virtual" = "Virtual drive";
 "drive.name" = "%@ ·\U00A0%@";
 "drive.usb" = "Connected by USB.";
 "drive.systemAndFiles" = "Has %@ and about %@ of files.";

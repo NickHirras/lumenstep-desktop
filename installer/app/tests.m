@@ -38,9 +38,11 @@ static NSDictionary *Drive(NSString *path, NSString *vendor, NSString *model, un
         @"S4EWNX0R123456", @"serial", systems ?: [NSArray array], @"systems", volumes ?: [NSArray array], @"volumes", nil];
 }
 
+// What partition.conf asks for.
+static const unsigned long long Required = 19971597926ULL;
 static NSDictionary *Probe(NSArray *drives) {
     return [NSDictionary dictionaryWithObjectsAndKeys:@"probe", @"event",
-        [NSNumber numberWithUnsignedLongLong:24ULL << 30], @"requiredBytes", drives, @"drives", nil];
+        [NSNumber numberWithUnsignedLongLong:Required], @"requiredBytes", drives, @"drives", nil];
 }
 
 static LIDrive *Only(NSDictionary *report) {
@@ -52,7 +54,7 @@ static void TestSizes(void) {
     SAME(Plain(LISize(0)), @"0 MB");
     SAME(Plain(LISize(999)), @"1 MB");
     SAME(Plain(LISize(16000000000ULL)), @"16 GB");
-    SAME(Plain(LISize(24ULL << 30)), @"26 GB");
+    SAME(Plain(LISize(Required)), @"20 GB");
     SAME(Plain(LISize(7980000000ULL)), @"8 GB");
     SAME(Plain(LISize(500107862016ULL)), @"500 GB");
     SAME(Plain(LISize(999600000000ULL)), @"1 TB");
@@ -108,7 +110,16 @@ static void TestDrives(void) {
     drive = Only(Drive(@"/dev/sdf", @"SanDisk", @"SanDisk Ultra", 16000000000ULL, @"usb", nil, nil));
     CHECK(drive->tooSmall);
     SAME(drive->name, @"SanDisk Ultra");
-    SAME(Plain(drive->contents), @"Too small. LumenStep needs 26 GB.");
+    SAME(Plain(drive->contents), @"Too small. LumenStep needs 20 GB.");
+
+    // The drive a virtual machine app creates when nobody changes its size.
+    drive = Only(Drive(@"/dev/vda", @"0x1af4", @"vda", 20ULL << 30, @"internal", nil, nil));
+    CHECK(!drive->tooSmall);
+    SAME(Plain(drive->title), @"Virtual drive · 21 GB");
+    SAME(drive->model, @"vda");
+    // Sold as 20 GB is enough, and nothing smaller is.
+    CHECK(!Only(Drive(@"/dev/sda", @"", @"Disk", 20 * 1000000000ULL, @"internal", nil, nil))->tooSmall);
+    CHECK(Only(Drive(@"/dev/sda", @"", @"Disk", 19 * 1000000000ULL, @"internal", nil, nil))->tooSmall);
 
     // Usable before too small, built-in before USB, larger before smaller.
     NSArray *order = [LIDrive drivesFromProbe:Probe([NSArray arrayWithObjects:
@@ -136,7 +147,7 @@ static void Complete(LIStop *stop, NSString *identifier) {
 }
 
 static void TestStops(void) {
-    unsigned long long required = 24ULL << 30;
+    unsigned long long required = Required;
     LIStop *stop = [LIStop stopForDrives:[NSArray array] required:required];
     Complete(stop, @"stop.none");
     CHECK(stop->retriesProbe && [stop->primary length]);
@@ -145,7 +156,7 @@ static void TestStops(void) {
         Drive(@"/dev/sdf", @"SanDisk", @"Ultra", 16000000000ULL, @"usb", nil, nil)])];
     stop = [LIStop stopForDrives:small required:required];
     Complete(stop, @"stop.small");
-    SAME(Plain(stop->message), @"LumenStep needs 26 GB. The largest drive here is 16 GB (SanDisk Ultra).");
+    SAME(Plain(stop->message), @"LumenStep needs 20 GB. The largest drive here is 16 GB (SanDisk Ultra).");
 
     NSArray *fine = [LIDrive drivesFromProbe:Probe([NSArray arrayWithObject:
         Drive(@"/dev/sda", @"", @"Disk", 64000000000ULL, @"internal", nil, nil)])];
@@ -311,7 +322,7 @@ static NSNumber *Yes(void) { return [NSNumber numberWithBool:YES]; }
 static const long long GB = 1000000000LL;
 // The engine's own bounds: a tenth more than is used, and room for LumenStep.
 static long long Least(long long used) { return used + used / 10; }
-static long long Most(long long size) { return size - (24LL << 30) - (21LL << 30) / 10; }
+static long long Most(long long size) { return size - (long long)Required - (21LL << 30) / 10; }
 
 // One volume as the engine reports it. more holds what a case is about.
 static NSDictionary *Part(NSString *path, NSString *kind, long long size, long long used, NSDictionary *more) {
@@ -441,7 +452,7 @@ static void TestSharing(void) {
 
     // A nearly full drive leaves one way to share it, inside the engine's bounds.
     drive = Laid(@"gpt", [NSArray arrayWithObject:@"Windows 11"], [NSArray arrayWithObjects:
-        Startup(nil), Home(@"/dev/sda3", @"ntfs", 120 * GB, 80 * GB, nil), nil]);
+        Startup(nil), Home(@"/dev/sda3", @"ntfs", 120 * GB, 88 * GB, nil), nil]);
     share = [drive shareOrStop:&stop];
     CHECK(share != nil && [[share choices] count] == 1);
     if (!share) return;
@@ -545,7 +556,7 @@ static void TestSharing(void) {
         Startup(nil), Home(@"/dev/sda3", @"ntfs", 64 * GB, 50 * GB, full), nil]), @"stop.room");
     SAME(stop->title, @"Not enough free space beside Windows 11");
     SAME(Plain(stop->message), @"Windows 11 has 14 GB free on this drive. To make room for LumenStep, "
-        @"about 34 GB needs to be free. Nothing was changed.");
+        @"about 28 GB needs to be free. Nothing was changed.");
     // Room enough, and the engine still cannot shrink it: not a question of space.
     Refused(WindowsPC(full, nil), @"stop.layout");
     Refused(WindowsPC(With(@"keepAtMost", Number(498 * GB)), nil), @"stop.layout");

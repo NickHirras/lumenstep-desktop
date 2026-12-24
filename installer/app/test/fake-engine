@@ -16,7 +16,7 @@ import time
 
 STATE = os.environ['LI_FAKE_STATE']
 GB = 1000 ** 3
-REQUIRED = 24 << 30
+REQUIRED = 19971597926   # partition.conf's 18.6 GiB
 
 
 def setting(name, default):
@@ -92,7 +92,7 @@ DRIVES = {
     'full': [windows(size=126 * GB, used=110 * GB, model='SK hynix BC711 128GB', total=128 * GB,
                      shrinks=False, keepAtLeast=0, keepAtMost=0)],
     # Room for one way to share, so there is nothing to choose.
-    'tight': [windows(size=120 * GB, used=80 * GB, model='SK hynix BC711 128GB', total=128 * GB)],
+    'tight': [windows(size=120 * GB, used=88 * GB, model='SK hynix BC711 128GB', total=128 * GB)],
     'several': [drive('/dev/nvme0n1', 'Samsung', 'Samsung SSD 980 PRO 500GB', 500 * GB,
                       systems=['Windows Boot Manager', 'Windows 11', 'Ubuntu 24.04.1 LTS (24.04)'],
                       volumes=[startup('Microsoft', 'Boot', 'ubuntu', system='Windows Boot Manager'),

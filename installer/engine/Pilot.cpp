@@ -69,6 +69,19 @@ canHibernate()
     return sysfs( QStringLiteral( "/sys/power/state" ) ).split( ' ' ).contains( QStringLiteral( "disk" ) );
 }
 
+static bool
+hasSwap( Device* device )
+{
+    for ( auto it = PartitionIterator::begin( device ); it != PartitionIterator::end( device ); ++it )
+    {
+        if ( ( *it )->fileSystem().type() == FileSystem::LinuxSwap )
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 static QObject*
 settingsOf( QObject* step )
 {
@@ -473,19 +486,35 @@ PilotViewStep::applyErase( Device* device )
         return QStringLiteral( "drive-too-small" );
     }
 
-    // Room to hibernate where the computer can, otherwise a modest amount.
-    m_config->setSwapChoice( canHibernate() ? Config::SwapChoice::FullSwap : Config::SwapChoice::SmallSwap );
     m_config->setInstallChoice( Config::InstallChoice::Erase );
+    // Calamares makes no swap at all when what is left beside it would be less
+    // than the room asked for. Each call starts the drive's layout over.
+    const auto layOut = [ & ]( Config::SwapChoice swap, qint64 room )
+    {
+        m_config->setSwapChoice( swap );
+        auto* gs = Calamares::JobQueue::instance()->globalStorage();
+        PartitionActions::Choices::AutoPartitionOptions options { gs->value( "defaultPartitionTableType" ).toString(),
+                                                                  m_config->eraseFsType(),
+                                                                  m_config->luksFileSystemType(),
+                                                                  QString(),
+                                                                  gs->value( "efiSystemPartition" ).toString(),
+                                                                  room,
+                                                                  swap };
+        PartitionActions::doAutopartition( m_core, device, options );
+    };
 
-    auto* gs = Calamares::JobQueue::instance()->globalStorage();
-    PartitionActions::Choices::AutoPartitionOptions options { gs->value( "defaultPartitionTableType" ).toString(),
-                                                              m_config->eraseFsType(),
-                                                              m_config->luksFileSystemType(),
-                                                              QString(),
-                                                              gs->value( "efiSystemPartition" ).toString(),
-                                                              m_requiredBytes,
-                                                              m_config->swapChoice() };
-    PartitionActions::doAutopartition( m_core, device, options );
+    // Room to hibernate where the computer can and the drive has space for it.
+    if ( canHibernate() )
+    {
+        layOut( Config::SwapChoice::FullSwap, m_requiredBytes );
+        if ( hasSwap( device ) )
+        {
+            return QString();
+        }
+    }
+    // Otherwise a modest amount, never more than a tenth of the drive. The
+    // smallest drive allowed already counts it, so it asks for no more room.
+    layOut( Config::SwapChoice::SmallSwap, 0 );
     return QString();
 }
 

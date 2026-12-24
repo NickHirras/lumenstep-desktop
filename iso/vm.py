@@ -140,9 +140,11 @@ class Machine:
     def __init__(self, work, *, iso=None, disks=(), discs=(), secure_boot=True, memory=4096,
                  network="isolated", width=1440, height=900, firmware_state=None):
         """disks is a list of (image path, model name) pairs, attached as SATA drives
-        in order. discs is a list of read-only disc images for SATA disc drives,
-        which the firmware tries after the drives. network is "none", "isolated"
-        (a link with no way out) or "online".
+        in order. One without a model name is the drive a virtual machine app
+        makes: virtio, with no maker or model to report. discs is a list of
+        read-only disc images for SATA disc drives, which the firmware tries
+        after the drives. network is "none", "isolated" (a link with no way out)
+        or "online".
         """
         self.work = image(os.path.join(work, "machine")).rsplit(os.sep, 1)[0]
         self.iso = image(iso) if iso else None
@@ -202,9 +204,10 @@ class Machine:
             command += ["-drive", f"if=none,id=stick,format=raw,readonly=on,file={self.iso}",
                         "-device", "usb-storage,bus=usb.0,drive=stick,removable=on,bootindex=1"]
         for index, (path, model) in enumerate(self.disks):
+            kind = (f"ide-hd,bus=ide.{index},model={model},rotation_rate=1,serial=LUMENTEST{index:04d}"
+                    if model else "virtio-blk-pci")
             command += ["-drive", f"if=none,id=disk{index},format=qcow2,discard=unmap,file={path}",
-                        "-device", f"ide-hd,bus=ide.{index},drive=disk{index},model={model},rotation_rate=1,"
-                                   f"serial=LUMENTEST{index:04d},bootindex={index + 2}"]
+                        "-device", f"{kind},drive=disk{index},bootindex={index + 2}"]
         for index, path in enumerate(self.discs, len(self.disks)):
             command += ["-drive", f"if=none,id=disc{index},format=raw,readonly=on,media=cdrom,file={path}",
                         "-device", f"ide-cd,bus=ide.{index},drive=disc{index},bootindex={index + 2}"]

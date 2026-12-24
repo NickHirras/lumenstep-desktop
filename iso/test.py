@@ -7,6 +7,9 @@ screen is kept as a screenshot under build/iso/test/<scenario>/shots.
 
     live       The USB drive starts a working desktop and changes no drive.
     install    Whole-drive install with no network, restart, sign in.
+    virtual    The same in the machine a virtual machine app sets up when
+               nobody changes anything: a 20 GiB virtio drive, the ISO as a
+               disc and Secure Boot off. Then an update of everything fits.
     restore    Break the installed system twice and restore it: from the
                desktop, and from the startup menu when the desktop won't start.
     small      A drive too small to install on stops the flow, untouched.
@@ -35,6 +38,8 @@ import vm  # noqa: E402
 
 ROOT = vm.ROOT
 OUT = os.path.join(vm.BUILD, 'iso', 'test')
+# What virt-manager and GNOME's virtual machine app make unless told otherwise.
+SMALLEST = '20G'
 NAME, LOGIN, PASSWORD = 'Maya Okafor', 'maya', 'tide pool 42'
 DRIVE = 'Samsung SSD 870 EVO'
 # What every installed system must report, checked as root inside it.
@@ -71,13 +76,15 @@ class Scenario:
         self.count = 0
         self.machine = None
         self.notes = []
+        self.options = {}         # Kept for every start of this machine.
+        self.checks = INSTALLED   # What the installed system must report.
 
     def note(self, text):
         self.notes.append(text)
         print(f'  {text}', flush=True)
 
     def start(self, **options):
-        self.machine = vm.Machine(self.dir, **options)
+        self.machine = vm.Machine(self.dir, **self.options, **options)
         self.machine.start()
         return self.machine
 
@@ -153,11 +160,12 @@ def iso():
     return os.path.join(vm.BUILD, 'iso', found[-1])
 
 
-def live_desktop(run, size='64G', network='isolated', disk=None, model=DRIVE):
-    """Start the USB drive with one internal drive, empty unless one is given,
-    and wait for the desktop."""
+def live_desktop(run, size='64G', network='isolated', disk=None, model=DRIVE, disc=False):
+    """Start the USB drive, or the ISO as a disc, with one internal drive, empty
+    unless one is given, and wait for the desktop."""
     disk = disk or vm.create_disk(os.path.join(run.dir, 'drive.qcow2'), size)
-    machine = run.start(iso=iso(), disks=[(disk, model)], network=network)
+    machine = run.start(iso=None if disc else iso(), discs=[iso()] if disc else [],
+                        disks=[(disk, model)], network=network)
     machine.wait_agent(240)
     run.wait_for('pgrep -u live -x LumenInstaller >/dev/null', 180, 'the live desktop')
     run.wait_for('test -s /run/user/1000/lumenstep-installer.page', 60, 'the installer')
@@ -267,8 +275,8 @@ def wait_installed(run):
     run.shot('done')
 
 
-def install(run):
-    machine = live_desktop(run, network='none')
+def install(run, size='64G', model=DRIVE, disc=False):
+    machine = live_desktop(run, size, network='none', model=model, disc=disc)
     run.shot('live-desktop')
     answer(run)
     run.untouched('before the confirmation was answered')
@@ -286,7 +294,9 @@ def install(run):
     machine.key('ret')
     machine.wait_event('RESET', 120)
     run.stop()
-    first_start(run, os.path.join(run.dir, 'drive.qcow2'))
+    first_start(run, os.path.join(run.dir, 'drive.qcow2'), model)
+    if disc:
+        return
     # An update to GRUB puts Debian's startup programs back where they are,
     # under Debian's name, whatever the menu calls the system.
     folders = run.guest('DEBIAN_FRONTEND=noninteractive dpkg-reconfigure grub-efi-amd64 >/dev/null 2>&1; '
@@ -303,6 +313,25 @@ def install(run):
     for name, kept in (('drive.qcow2', 'installed.qcow2'), ('firmware.fd', 'installed.fd')):
         shutil.copyfile(os.path.join(run.dir, name), os.path.join(OUT, kept))
     run.note('kept the installed drive as build/iso/test/installed.qcow2')
+
+
+def virtual(run):
+    run.options = {'secure_boot': False}
+    run.checks = INSTALLED.replace("mokutil --sb-state | grep -qx 'SecureBoot enabled'\n", '')
+    assert run.checks != INSTALLED
+    install(run, SMALLEST, model=None, disc=True)
+    # The heaviest an update gets: every file of the system replaced, with a
+    # copy of the old ones kept.
+    room = run.guest('''set -e
+        free() { btrfs filesystem usage -b / | awk '/Free \\(estimated\\)/ {printf "%.1f GB", $3 / 1e9}'; }
+        echo "free after installing: $(free)"
+        snapper -c root create -d 'Before replacing everything' -c number
+        cp -a --reflink=never /usr /usr.new && sync
+        echo "free after an update of everything: $(free)"
+        [ "$(btrfs filesystem usage -b / | awk '/Free \\(estimated\\)/ {print $3}')" -gt 6000000000 ]
+        rm -rf /usr.new''', seconds=600)
+    for line in room.splitlines():
+        run.note(line)
 
 
 def sign_in(run, shot=None):
@@ -330,14 +359,14 @@ def first_start(run, disk, model=DRIVE, started=False):
     sign_in(run, 'sign-in')
     run.shot('installed-desktop')
     try:
-        run.guest(INSTALLED)
+        run.guest(run.checks)
     except vm.Failure:
-        run.note(run.guest('set -x;' + INSTALLED.replace('set -e', ''), check=False))
+        run.note(run.guest('set -x;' + run.checks.replace('set -e', ''), check=False))
         raise
     facts = run.guest('''
         mokutil --sb-state
         echo "started by: $(efibootmgr | sed -n 's/^BootCurrent: //p') $(efibootmgr | grep -c shimx64) shim entries"
-        lsblk -no NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT /dev/sda | sed 's/[^[:print:]]//g'
+        lsblk -no NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT /dev/[sv]da | sed 's/[^[:print:]]//g'
         btrfs subvolume list / | awk '{print $NF}' | paste -sd' '
         snapper --no-dbus -c root list --columns number,type,description | tail -n +3 | paste -sd';'
         echo "dock: $(sudo -u maya cat /home/maya/.config/lumenstep-dock.json 2>/dev/null | head -c 300)"''')
@@ -845,7 +874,7 @@ shutdown /s /t 20
     stops_here(run, disk, DRIVE, 'stop.layout', 'stop-layout')
 
 
-SCENARIOS = {'live': live, 'install': install, 'restore': restore, 'small': small, 'failure': failure}
+SCENARIOS = {'live': live, 'install': install, 'virtual': virtual, 'restore': restore, 'small': small, 'failure': failure}
 BESIDE = {'beside-linux': beside_linux, 'beside-windows': beside_windows, 'beside-stops': beside_stops}
 
 

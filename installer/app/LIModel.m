@@ -133,6 +133,9 @@ static NSString *LIWithoutCapacity(NSString *model) {
     if ([maker length] && ![noise containsObject:maker]
         && [label rangeOfString:maker options:NSCaseInsensitiveSearch].location == NSNotFound)
         label = [LITrim([NSString stringWithFormat:@"%@ %@", maker, label]) copy];
+    // A virtual machine's own kind of drive has no maker or model, only a
+    // hardware code and the system's name for it.
+    if ([path hasPrefix:@"/dev/vd"]) label = LIText(@"drive.virtual");
     name = [([label length] ? label : LIText(@"drive.unnamed")) copy];
     title = [LIFormat(@"drive.name", name, LISize(size)) copy];
 
