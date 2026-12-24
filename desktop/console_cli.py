@@ -74,6 +74,10 @@ HELP = {
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
 INTERACTIVE = {
+    'tabs': ('[new [VIEW]|next|prev|N|zoom|close|save NAME|open NAME|list|remove NAME]', 'Manage tabs and saved layouts'),
+    'split': ('[VIEW]', 'Open a pane beside this one or switch panes'),
+    'bg': ('doctor [TOPIC]|packages', 'Run a check in a new background tab'),
+    'layout': ('', 'Arrange windows on a live desktop map'),
     'home': ('[customize]', 'View activity and personalize your home'),
     'edit': ('NAME', 'Create or edit a workflow without running it'),
     'team': ('QUESTION', 'Assign roles and combine replies'),
@@ -83,7 +87,7 @@ INTERACTIVE = {
     'resume': ('', 'Return to the most recently saved session'),
     'pin': ('[/COMMAND|list|remove N]', 'Pin a command or workflow in this session'),
     'bookmark': ('[list|remove N]', 'Save the last query and available counts'),
-    'find': ('[QUERY]', 'Search windows, files, apps, settings, chats and workflows'),
+    'find': ('[QUERY]', 'Search files, desktop items and local Recall records'),
     'transcript': ('[QUERY]', 'Browse, search and copy command output'),
     'history': ('[SEARCH]', 'Find commands from this session'),
     'record': ('NAME|stop|cancel', 'Record desktop actions as a workflow'),
@@ -92,6 +96,8 @@ INTERACTIVE = {
     'exit': ('', 'Return to your shell (alias for /quit)'),
 }
 CHOICES = {
+    'tabs': ('new', 'next', 'prev', 'zoom', 'close', 'save', 'open', 'list', 'remove'),
+    'bg': ('doctor', 'packages'),
     'home': ('customize',), 'git': ('status', 'branches', 'diff'),
     'build': ('build', 'packages', 'local-packages'),
     'test': tuple(k for k in console_local.DEV_TASKS if k == 'test' or k.endswith('-test')),
@@ -210,6 +216,14 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
             return ('--dry-run',)
         case ['trigger', topic, _] if topic in automation.TOPICS:
             return ('--dry-run',)
+    if interactive and (words == ['split'] or words == ['tabs', 'new']):
+        from console_tabs import VIEWS
+        return VIEWS
+    if interactive and cmd == 'tabs' and args in (['open'], ['remove']):
+        from console_tabs import names
+        return names()
+    if words == ['bg', 'doctor']:
+        return CHOICES['doctor']
     if interactive and cmd == 'help' and not args:
         return tuple(HELP) + tuple(INTERACTIVE)
     if cmd == 'board' and (not args or args == ['show']):

@@ -33,6 +33,7 @@ import console_commands
 import console_recovery
 import console_results
 import console_transcript
+import console_tabs
 from console_compare import Compare
 from console_plan_view import Planner
 import console_refs
@@ -74,7 +75,13 @@ def local_recall(argv):
     match argv:
         case ['home' | 'health' | 'preferences' | 'board' | 'chats' | 'agents' | 'commands'
               | 'comparisons' | 'schedule' | 'recipe' | 'network' | 'bluetooth' | 'clipboard'
-              | 'project' | 'git' | 'build' | 'test' | 'release' | 'undo']:
+              | 'project' | 'git' | 'build' | 'test' | 'release' | 'undo' | 'layout' | 'tabs' | 'split']:
+            return True
+        case ['split', view] | ['tabs', 'new', view]:
+            return view in console_tabs.VIEWS
+        case ['bg', 'doctor', topic]:
+            return topic in CHOICES['doctor']
+        case ['bg', 'doctor' | 'packages'] | ['tabs', 'next' | 'new' | 'prev' | 'list' | 'zoom']:
             return True
         case ['help' | 'dev' | 'build' | 'test' | 'git' | 'recover' | 'home' as verb, choice]:
             return choice in CHOICES[verb]
@@ -162,6 +169,9 @@ class Shortcuts:
             yield 'Ctrl+R', 'Refresh the conversation'
         else:
             yield '', 'Command prompt'
+            yield '/tabs', 'List tabs or save and reopen a layout'
+            yield 'Space', 'Quick Look in the file picker'
+            yield '/layout', 'Arrange windows on a map'
             yield '/', 'Browse commands'
             yield '@', 'Pick a target'
             yield 'Ctrl+P', 'Search commands and examples'
@@ -171,7 +181,7 @@ class Shortcuts:
             yield '/find', 'Search across the desktop'
             yield 'Ctrl+T', 'Browse command output at an empty prompt'
             yield 'Ctrl+L', 'Clear the screen'
-            yield 'Ctrl+D', 'Exit at an empty prompt, or use /exit or /quit'
+            yield 'Ctrl+D', 'Close an empty prompt, or use /exit or /quit'
             yield '', 'Lists'
             yield '↑ ↓', 'Select · Home/End jump to either end'
             yield 'Enter', 'Open the selection or review the action'
@@ -181,6 +191,10 @@ class Shortcuts:
             yield '', 'Empty prompt'
             for i, action in enumerate(view.prefs['shortcuts'], 2):
                 yield f'F{i}', action or 'Off'
+        yield '', 'Tabs and panes'
+        yield 'F7 / F8', 'New tab / Next tab'
+        yield 'F9 / F10', 'Split or switch pane / Zoom pane'
+        yield 'F12', 'Close current pane or tab'
         yield '', 'Editing'
         yield 'Tab', 'Complete the selected item'
         yield '↑ ↓', 'Move through suggestions'
@@ -250,6 +264,10 @@ class Shortcuts:
 class Console:
     def __init__(self, screen):
         self.screen = screen
+        self.quicklook = self.workspace = None
+        self.private_check = 0
+        self.masked = False
+        self.prompt_active = False
         self.output = console_transcript.Output()
         self.rows = self.output.rows
         self.sessions = Sessions()
@@ -341,6 +359,7 @@ class Console:
 
     def open_chat(self, target):
         self.chat = Chat(target, self.prefs['preferred'])
+        self.chat.handoff = False
         self.offset = 0
         self.sweep.trigger()
         self.sessions.remember_thread(self.chat.id)
@@ -524,13 +543,22 @@ class Console:
                     attr = palette.styles[style] if isinstance(style, str) else style
                 screen.addstr(y, x, clip(clean(value), w-x-1), attr)
 
-        overlay = self.picker or (self.panel if not self.chat else None) or self.remotes or self.image_view or self.results or (self.compare if not self.chat else None)
+        if self.masked and self.sensitive():
+            self.focus.start = None
+            put(1, 1, 'Hidden · Check screen sharing and desktop access.', 'warning')
+            put(3, 1, 'F7 New tab', 'accent')
+            screen.refresh()
+            return
+        overlay = self.quicklook or self.picker or (self.panel if not self.chat else None) or self.remotes or self.image_view or self.results or (self.compare if not self.chat else None)
         panel = self.browser or overlay or self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
         self.compact = h < (12 if panel else 7) or w < 24
         if self.compact:
             self.focus.start = None
             put(0, 0, 'Enlarge · Esc Back' if panel or self.shortcuts else 'Enlarge · Ctrl+D exits')
             screen.refresh()
+            return
+        if self.quicklook:
+            self.quicklook.draw(self, put, h, w, age)
             return
         if self.shortcuts:
             self.focus.start = None
@@ -884,6 +912,8 @@ class Console:
         self.last = argv if safe_command(argv) else None
         self.last_result = snapshot(self.last, data)
         self.append(data['lines'])
+        if not self.pending:
+            self.output.finish(argv, data)
         self.actions = [(command, label) for command, label in actions(data) if command.isprintable()]
         if argv == ['status'] and not data.get('redacted'):
             self.actions.extend([('/jobs', 'Live activities'), ('/network', 'Connection details'),
@@ -1021,8 +1051,9 @@ class Console:
         line = self.line
         try:
             result = self._submit_command(raw, argv)
-        except (ValueError, RuntimeError) as exc:
-            if console_recovery.offer(self, line, argv, exc):
+        except ERRORS as exc:
+            self.output.fail(argv)
+            if not isinstance(exc, OSError) and console_recovery.offer(self, line, argv, exc):
                 return
             raise
         if local_recall(argv):
@@ -1031,10 +1062,17 @@ class Console:
 
     def _submit_command(self, raw, argv):
         verb, *args = argv
-        if verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board', 'find', 'transcript'):
+        if verb in ('tabs', 'split', 'bg'):
+            if self.workspace is None:
+                self.workspace = console_tabs.Workspace(self)
+            return self.workspace.command(self, verb, args)
+        if verb in PROJECT_COMMANDS or verb in ('home', 'health', 'board', 'find', 'transcript', 'layout'):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')
-            if verb == 'find':
+            if verb == 'layout':
+                from console_layout import Layout
+                self.panel = Layout(self, args)
+            elif verb == 'find':
                 from console_find import Find
                 self.panel = Find(self, args)
             elif verb == 'transcript':
@@ -1268,6 +1306,7 @@ class Console:
         self.refresh()
 
     def stop(self):
+        self.quicklook = None
         self.browser = self.picker = None
         if self.panel:
             self.panel.close()
@@ -1332,6 +1371,68 @@ class Console:
                         self.set_line(command + ' ')
                         break
 
+    def sensitive(self):
+        return (getattr(self.chat, 'handoff', False)
+                or isinstance(self.panel, console_tabs.Check))
+
+    def private_desktop(self):
+        try:
+            state = execute(['status'])
+            return (state.get('sharing') is False and not any(
+                state.get(k) for k in ('locked', 'redacted', 'offline', 'unavailable', 'error')))
+        except ERRORS:
+            return False
+
+    def preview_allowed(self):
+        self.preview_check = time.monotonic() + .75
+        if self.private_desktop():
+            return True
+        if self.panel and not self.chat:
+            self.panel.close()
+            self.panel = None
+        self.browser = self.picker = self.quicklook = None
+        self.error(ValueError('Preview hidden. Check screen sharing and your desktop session.'))
+        return False
+
+    def preview_key(self, key):
+        preview = self.quicklook
+        try:
+            result = preview.key(key)
+            if not result:
+                return
+            if result == 'back':
+                self.quicklook = None
+                if self.panel and not self.chat:
+                    self.panel.refresh()
+                return
+            if not self.preview_allowed():
+                return
+            action, path = result
+            if action == 'copy':
+                try:
+                    subprocess.run(['/usr/bin/wl-copy', '--type', 'text/plain;charset=utf-8'],
+                                   input=path.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   check=True, timeout=2)
+                    preview.note = 'Copied path'
+                except (OSError, subprocess.SubprocessError):
+                    preview.note = 'Could not copy the path.'
+                return
+            if action == 'attach':
+                if not self.chat:
+                    self.open_chat('new')
+                    self.file_prompt(path)
+                else:
+                    self.set_line(path)
+                self.chat.handoff = True
+            else:
+                rpc(['edit' if action == 'editor' else 'files', path])
+            if self.panel and not self.picker:
+                self.panel.close()
+                self.panel = None
+            self.picker = self.quicklook = None
+        except ERRORS as exc:
+            preview.note = str(exc)
+
     def panel_key(self, key):
         panel = self.picker or self.panel
         if self.picker:
@@ -1344,6 +1445,14 @@ class Console:
         run = False
         if result != 'back':
             action, value = result
+            if action in ('quicklook', 'preview'):
+                from console_quicklook import QuickLook
+                if self.preview_allowed():
+                    try:
+                        self.quicklook = QuickLook(value)
+                    except ERRORS as exc:
+                        panel.note = str(exc)
+                return
             if action == 'run':
                 if panel is self.panel:
                     panel.close()
@@ -1354,6 +1463,7 @@ class Console:
                 return
             if action == 'chat':
                 self.open_chat('new')
+                self.chat.handoff = isinstance(panel, console_transcript.Transcript)
                 self.set_line(value)
             elif action == 'draft':
                 self.set_line(value)
@@ -1465,10 +1575,16 @@ class Console:
         return self.dispatch(key)
 
     def key(self, key):
+        if self.masked and self.sensitive():
+            if isinstance(self.panel, console_tabs.Check) and key in ('\x1b', '\x03'):
+                self.stop()
+            return
         if not isinstance(key, str) or not key.isprintable():
             self.edits.typing = None
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
             return
+        if self.quicklook:
+            return self.preview_key(key)
         owner = self.list_owner()
         if self.picker and not self.browser and key != curses.KEY_RIGHT:
             return self.dispatch(key)
@@ -1534,6 +1650,10 @@ class Console:
                     self.prefs = saved
                     self.palette = Palette(saved['theme'])
                     self.status()
+                    if self.workspace:
+                        for pane in self.workspace.views():
+                            pane.prefs, pane.palette = self.prefs, self.palette
+                            pane.sweep.enabled = pane.focus.enabled = self.sweep.enabled
                 self.sweep.trigger()
             return
         if self.library and not self.chat:
@@ -1766,7 +1886,12 @@ class Console:
         if chat.review:
             if key == 'y':
                 self.offset = 0
+                if (getattr(chat, 'handoff', False) and chat.review[1][1] == 'send'
+                        and not self.private_desktop()):
+                    chat.review = None
+                    raise ValueError('Check screen sharing and your desktop session before sending.')
                 if chat.confirm():
+                    chat.handoff = False
                     self.set_line('')
                 chat.refresh()
             return
@@ -1791,6 +1916,8 @@ class Console:
             self.edit(key)
 
     def deadline(self):
+        if self.quicklook:
+            return self.preview_check
         if self.picker:
             return None
         if self.panel and not self.chat:
@@ -1811,76 +1938,70 @@ class Console:
             if self.chat and not self.chat.review:
                 return self.chat.next_tick
 
+    def delay(self, *, visible=True):
+        due = self.deadline()
+        if self.sensitive() and visible:
+            due = self.private_check if due is None else min(due, self.private_check)
+        delay = max(1, round(1000 * (due-time.monotonic()))) if due is not None else -1
+        if self.planner and self.planner.running:
+            delay = 50
+        if visible and (self.sweep.start is not None or self.focus.start is not None):
+            delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
+        if self.prompt_active and self.check_sharing and not self.hide_suggestions and (
+                self.history_ghost or self.options or self.recall):
+            check = max(1, round(1000 * (self.check_at-time.monotonic())))
+            delay = check if delay < 0 else min(delay, check)
+        return delay
+
+    def advance(self):
+        if self.sensitive() and time.monotonic() >= self.private_check:
+            self.masked = not self.private_desktop()
+            self.private_check = time.monotonic() + .75
+            if self.masked and self.chat:
+                self.chat.review = None
+        if self.prompt_active and (self.history_ghost or self.options or self.recall):
+            self.refresh_completion_privacy()
+        if self.planner:
+            phase = self.planner.phase, self.planner.index
+            self.planner.tick(self)
+            if phase != (self.planner.phase, self.planner.index):
+                self.sweep.trigger()
+            return
+        if self.stream and select.select([self.stream], [], [], 0)[0]:
+            self.refresh()
+        due = self.deadline()
+        if due is None or time.monotonic() < due:
+            return
+        if self.quicklook:
+            self.preview_allowed()
+        elif self.panel and not self.chat:
+            self.panel.refresh()
+        elif self.remotes:
+            self.remotes.refresh()
+        elif self.dashboard:
+            self.refresh_dashboard()
+        elif self.chat:
+            self.chat.refresh()
+        elif self.compare:
+            self.compare.refresh()
+        elif self.library:
+            self.library.refresh()
+        else:
+            self.refresh()
+
+    def error(self, exc):
+        if self.chat:
+            self.chat.note = str(exc)
+        elif self.library:
+            self.library.note = str(exc)
+        else:
+            self.stop()
+            self.append([str(exc)], 'error')
+
     def loop(self):
-        while True:
-            try:
-                self.draw()
-                delay = 50 if self.planner and self.planner.running else -1
-                due = self.deadline()
-                if due is not None:
-                    delay = max(1, round(1000 * (due - time.monotonic())))
-                if self.sweep.start is not None or self.focus.start is not None:
-                    delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
-                # A sharing transition must also hide a stationary suggestion.
-                prompt = self.check_sharing and self.prompt_active
-                watching = prompt and not self.hide_suggestions and (self.history_ghost or self.options or self.recall)
-                if watching:
-                    check = max(1, round(1000 * (self.check_at - time.monotonic())))
-                    delay = check if delay < 0 else min(delay, check)
-                # Keep curses in charge of buffered input, mouse and resize events.
-                # No idle redraws or repeated desktop queries on a quiet stream.
-                self.screen.timeout(100 if self.stream and delay < 0 else delay)
-                while True:
-                    try:
-                        key = self.screen.get_wch()
-                        break
-                    except curses.error:
-                        key = None
-                        if not self.stream or delay >= 0 or select.select([self.stream], [], [], 0)[0]:
-                            break
-                if watching or (prompt and key is not None):
-                    hidden = self.hide_suggestions
-                    self.refresh_completion_privacy()
-                    if hidden != self.hide_suggestions and key in ('\n', '\r', curses.KEY_ENTER, curses.KEY_MOUSE):
-                        continue  # Never submit through a just-dismissed list.
-                if key == '\x1b' and self.read_paste():
-                    continue
-                if key is not None and self.key(key):
-                    return 0
-                if self.planner:
-                    phase = self.planner.phase, self.planner.index
-                    self.planner.tick(self)
-                    if phase != (self.planner.phase, self.planner.index):
-                        self.sweep.trigger()
-                    continue
-                if self.stream and select.select([self.stream], [], [], 0)[0]:
-                    self.refresh()
-                due = self.deadline()
-                if due is not None and time.monotonic() >= due:
-                    if self.panel and not self.chat:
-                        self.panel.refresh()
-                    elif self.remotes:
-                        self.remotes.refresh()
-                    elif self.dashboard:
-                        self.refresh_dashboard()
-                    elif self.chat:
-                        self.chat.refresh()
-                    elif self.compare:
-                        self.compare.refresh()
-                    elif self.library:
-                        self.library.refresh()
-                    else:
-                        self.refresh()
-            except KeyboardInterrupt:
-                self.key('\x03')
-            except ERRORS as exc:
-                if self.chat:
-                    self.chat.note = str(exc)
-                elif self.library:
-                    self.library.note = str(exc)
-                else:
-                    self.stop()
-                    self.append([str(exc)], 'error')
+        if self.workspace is None:
+            self.workspace = console_tabs.Workspace(self)
+        return self.workspace.loop()
 
     def read_paste(self):
         # Bracketed paste is data. Never submit lines or confirm a pending action.
@@ -1896,6 +2017,7 @@ class Console:
                 curses.unget_wch(char)
                 return False
             if not isinstance(char, str):
+                curses.ungetch(char)
                 return False
             sequence += char
             if sequence in console_edit.ESCAPES:
@@ -1918,6 +2040,8 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
+        if self.quicklook or (self.masked and self.sensitive()):
+            return True
         if self.browser:
             if not self.browser.stack:
                 self.browser.filter(self.browser.query + text)
@@ -1980,7 +2104,7 @@ def run(thread=None, *, request=None):
             try:
                 return view.loop()
             finally:
-                view.stop()
+                (view.workspace or view).stop()
         finally:
             paste(False)
     try:

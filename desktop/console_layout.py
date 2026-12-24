@@ -48,6 +48,8 @@ def _box(put, x, y, w, h, chosen, label='', detail=''):
 
 
 class Layout:
+    layout_name = 'layout'
+
     def __init__(self, view, args):
         if args:
             raise ValueError('Use /layout without arguments.')

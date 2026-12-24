@@ -29,7 +29,7 @@ The landscape on the welcome screen sits above a summary of your desktop. Enter 
 
 Press **Ctrl+P** at the main prompt to find a command. Type `hlth` for `/health` or search for a word in the description. On a wide screen, the right pane shows syntax and examples. Use the arrows or click to select a row. From an empty prompt, **Return** or a double-click opens views such as `/health`. **Tab** fills the prompt for editing. Commands that need arguments also fill the prompt. Press **→** for actions, including **Use example** when available. **Esc** returns to your original draft.
 
-Press **Ctrl+O** at the prompt to browse local files. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
+Press **Ctrl+O** at the prompt to browse local files. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. Press **Space** on a file for [Quick Look](console-quicklook.md). Read Markdown or code, zoom in on a PNG or JPEG, copy its path, open it in Editor or Files, or attach it to an unsent Assistant draft. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
 
 In a chat, start an attachment with **Ctrl+V**, then use **Ctrl+O** in the path field. Selecting a file only fills the path. Reading it and sending it are separate steps. Outside that field **Ctrl+O** opens Assistant. **Ctrl+P** in chat still opens a pending question or permission request.
 
@@ -37,17 +37,17 @@ Use **Ctrl+B** and **Ctrl+F** to move the divider in wide command, file, status 
 
 ## Search the desktop
 
-Type `/find editor` to look for an open Editor window, an app or a file with “editor” in its name. Start with `/find` to browse everything available. Results are grouped by windows, files, applications, System Settings pages, conversations and workflows. Type to narrow the matches, **Ctrl+U** to clear the query and **Esc** to leave.
+Try `/find editor` for open windows, files and apps. Type to narrow the matches. Lumen also checks System Settings, conversations and workflows. Use `/find type:note pier` to look for notes in nested folders, or `/find type:pdf budget` to look for PDFs. On a personal desktop, searches of three or more characters can include text, PDF pages, calendar events, contacts and mail from the existing local Recall index. [See all filters and search limits](console-find.md).
 
-Use **↑↓** to select a match. **Enter** focuses a window, reveals a file in Files, launches an app, opens a settings page, resumes a conversation or shows a workflow for review. **→** shows actions. **Tab** puts the command in the prompt so you can edit it. Lumen checks that the same item is still available before acting.
-
-Search runs locally and matches names, titles and IDs. It skips message bodies and file contents. It checks the first 256 entries directly inside each of your home, Documents, Downloads and current project folders (or working directory if no project is selected). Hidden files and symbolic links are skipped. The workflow scan also checks up to 256 entries. Use **Ctrl+O** to browse other folders.
+Use **↑↓** to select a match. **Enter** opens it, focuses a window, reveals a file or shows a workflow for review. **→** shows actions and **Tab** fills an editable command when available. Press **Ctrl+O** on a file for Quick Look. Spaces stay in the query. In a wide terminal, **Ctrl+P** toggles details. **Ctrl+U** clears the query and **Esc** leaves search.
 
 ## Browse command output
 
 At an empty prompt, press **Ctrl+T** or run `/transcript`. The newest result comes first. Type to search command headings and output together, or start with `/transcript storage`. **Enter** expands a result. Use **Page Up** and **Page Down** to read it, **c** to copy the output and **Esc** to collapse it. **→** opens actions from the list.
 
 **Tab** brings an eligible command back to the prompt. Edit it or press **Enter** to run it again. Only commands still in history with their arguments visible in the transcript can be recalled this way. For a private path such as `/files ~/Work`, use **↑** at the prompt instead.
+
+Choose **Ask about this…** to draft a question about a result. You can also ask about a failed command or summarize a selected log. **Return** reviews the message and **y** sends it. To reuse a series of actions, select the final result and choose **Save as workflow…**. Review the steps before saving. [See which results and steps qualify](console-handoff.md).
 
 The transcript uses the last 600 lines of prompt output in memory. **Ctrl+L**, `/clear` and changing sessions clear it. Search terms for `/find` and `/transcript` stay out of command history. Both views hide results during screen sharing or when Lumen cannot confirm desktop privacy.
 
@@ -64,6 +64,24 @@ Try `/apps`, type `edit` and press **Enter** to open the highlighted app. For wi
 | Type | Filter the list. **Backspace** removes a character. **Ctrl+U** clears the filter. |
 
 Some views have single-letter shortcuts. Start with **/** in Home, projects or boards to search for a word that starts with a shortcut. Use **Ctrl+F** in Audio, Power or Jobs. In chats, **/** searches message text as well as titles. In multi-select lists, **Space** marks choices and **Enter** opens the review.
+
+## Tabs and split panes
+
+Try `/layout` to [arrange windows on a live map](console-layout.md). Press **→** for the selected window’s actions or **Enter** to focus it. Press **F9** to open a second prompt and type `/status` there. Both views stay visible at 81 columns or wider. In a narrower window, **F9** switches between them.
+
+| Key | Command | What happens |
+| --- | --- | --- |
+| **F7** | `/tabs new` | Open a new tab. Add a view name, as in `/tabs new windows`. |
+| **F8** | `/tabs next` | Visit the next tab. Use `/tabs prev` or `/tabs 2` to go back or jump to a number. |
+| **F9** | `/split` | Split the tab or switch sides. From one prompt, `/split status` opens Status beside it. |
+| **F10** | `/tabs zoom` | Expand the active pane or return to both panes. |
+| **F12** | `/tabs close` | Close the active pane. Closing the last pane exits Lumen. |
+
+Click a tab to switch to it. A first click in the other pane gives it focus. Each pane has its own draft, command history and transcript. Use **F1** for shortcuts and `/preferences` to assign **F2–F6**.
+
+You can leave a build or Assistant request running in another tab. Try `/bg doctor storage` or `/bg packages` to start a diagnostic in a separate tab. **…** marks running work and **●** marks a new result. Open the tab to read the outcome. **Esc** cancels a running diagnostic. Background checks stop after 30 seconds or 128 KiB of output.
+
+Use `/tabs` to list open tabs. Save their arrangement with `/tabs save Studio`, list saved layouts with `/tabs list` and reopen one with `/tabs open Studio`. Lumen stores only the order of tabs, splits and supported view names. Chats, results and private drafts reopen as empty prompts. No commands replay. You can have eight tabs with two panes each. Use `/tabs remove Studio` to delete a saved layout after confirmation. Open tabs stay in place.
 
 ## Keyboard basics
 
@@ -85,7 +103,7 @@ Press **F1** at the command prompt or while drafting a chat message to see the s
 | **Alt+.** | Insert the last argument from the most recent eligible command that has one. |
 | **Shift+Return** | Insert a line break. Use **Ctrl+N** if your terminal treats **Shift+Return** as **Return**. |
 | **Page Up** and **Page Down** | Scroll through a long result or review. |
-| **Esc** or **Ctrl+D** | **Esc** backs out of a view or review. Type `/exit` or `/quit` at the command prompt, or press **Ctrl+D** at an empty prompt to exit Lumen. |
+| **Esc** or **Ctrl+D** | **Esc** backs out of a view or review. Type `/exit` or `/quit` at the command prompt, or press **Ctrl+D** at an empty prompt to close this pane. Closing the last pane exits Lumen. |
 
 Try `/files ~/Do` and press **Tab** to complete a folder. Keep typing after the slash to go deeper. Lumen quotes names with spaces. The menu favors frequent commands within the same match quality. **Tab** accepts the selected menu item. **→** accepts the dimmed text, which can include arguments from your most recent matching command. Neither key runs the command. When the desktop reports screen sharing, Lumen hides personal suggestions and prompt recall.
 
@@ -479,7 +497,7 @@ Run `lumen chat new` or type `/chat new` in Lumen. This creates a Safe Mode conv
 * When Assistant asks a question, use **Ctrl+P** to choose an answer or skip it. If allowed, type a single line of your own instead. Press Return to review and **y** to confirm. Escape leaves the question pending. A question answered in Assistant or past its timeout can no longer be answered here. Tool permissions still require their own review.
 * **Ctrl+T** expands the last three tool calls per reply to as many as twelve. Check status and counts here, or open Assistant for details. **Ctrl+K** → **Open a tool result** lists verified actions, such as revealing a file or opening it in Editor. Choose one with Return and confirm with **y**. A matching line in a reply cannot create an action.
 * Recent replies and tool status appear in place while a turn is running. Fenced code uses simple syntax coloring. Markdown tables turn into labeled records in narrow windows. Page Up pauses following. Return to the bottom to resume. Ctrl+R refreshes an idle conversation. The terminal shows up to 12 recent messages within a size limit. Ctrl+O opens the full thread in Assistant for earlier messages, permissions and access changes.
-* Ctrl+X offers to stop the current turn. Escape cancels a review, clears an unsent line or leaves an empty chat. Leaving keeps any running turn in Live Activities. Use Ctrl+D at an empty prompt to exit Lumen.
+* Ctrl+X offers to stop the current turn. Escape cancels a review, clears an unsent line or leaves an empty chat. Leaving keeps any running turn in Live Activities. Use Ctrl+D at an empty prompt to close this pane. Closing the last pane exits Lumen.
 * Terminal replies require Safe Mode. Finish any unsent native draft or attachments in Assistant first. If the thread, provider settings or folder grants change during review, check the updated conversation before sending again. Sent messages belong to the Assistant thread and its provider. Terminal chat keeps no separate message history.
 
 ### Find part of a reply and open it in Editor

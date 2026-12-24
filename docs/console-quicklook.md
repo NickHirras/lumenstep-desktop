@@ -2,7 +2,7 @@
 
 At the [console](console.md) prompt, press **Ctrl+O** to browse your project or home folder. Type a few letters to narrow the list. Press **Return** to enter a folder and **←** to return to its parent with your filter and selection restored. The breadcrumb above the list shows where you are.
 
-Select a file and press **Space**, or press **→** and choose **Quick Look**. You can also press **Space** on a file result in `/find`. Browsing names does not read document contents. **Return** on a file in the picker still fills the path.
+Select a file and press **Space**, or press **→** and choose **Quick Look**. You can press **Ctrl+O** on a file result in `/find`. Browsing names does not read document contents. **Return** on a file in the picker still fills the path.
 
 **Space** or **Esc** closes the preview and returns to the list. **Tab** or **Return** opens the preview’s action menu. Press **Esc** in the menu to return to the preview.
 

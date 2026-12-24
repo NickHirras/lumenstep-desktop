@@ -16,6 +16,7 @@ from console_rich import clip, resize_split, width, wrap
 from console_storage import file_parent
 
 _EXAMPLES = {
+    'layout': '/layout', 'tabs': '/tabs save Studio', 'split': '/split status', 'bg': '/bg doctor storage',
     'find': '/find Editor', 'transcript': '/transcript storage',
     'health': '/health save Morning', 'home': '/home customize',
     'diagnose': '/diagnose Why is my laptop running hot?',

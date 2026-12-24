@@ -14,7 +14,7 @@ import console_storage as storage
 THEMES = ('system', *console_art.HUES, *console_art.SKIES, 'mono')
 MOTION = ('system', 'reduced')
 _DEFAULTS = ('/chats', '/agents', '/chat new', '/status', '/preferences')
-_ACTIONS = (*_DEFAULTS, '/windows', '/jobs', '/audio', '/network', '')
+_ACTIONS = (*_DEFAULTS, '/windows', '/jobs', '/audio', '/network', '/layout', '/find', '/transcript', '/tabs new', '/split', '')
 _KEYS = (curses.KEY_F2, curses.KEY_F3, curses.KEY_F4, curses.KEY_F5, curses.KEY_F6)
 _LIMIT = 8192
 _INVALID = 'Unreadable preferences. Press r to restore defaults, then s to save.'
