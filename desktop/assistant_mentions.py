@@ -247,7 +247,6 @@ class MentionCatalog:
             name = _one_line(switcher.resolver.display_name(app_id, title), 40)
         except Exception:  # an incomplete launcher catalog must not hide the window
             name = ''
-        name = name.removesuffix(' (LumenStep)')
         return name or _one_line(app_id.rsplit('.', 1)[-1].removeprefix('Lumen'), 40)
 
     def _recordings(self) -> list[dict]:

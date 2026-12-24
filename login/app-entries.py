@@ -160,11 +160,9 @@ export LUMEN_CALLER_PWD="$PWD" LUMEN_APP_ID="${{LUMEN_APP_ID:-org.lumenstep.{pac
         'X-TerminalArgTitle=-T\n'
         'X-TerminalArgDir=--working-directory=\n'
     ) if package == 'terminal' else ''
-    # Other desktops list these beside their own apps, so the name says whose it is.
-    name = title if 'LumenStep' in title else f'{title} (LumenStep)'
     entry.write_text(f'''[Desktop Entry]
 Type=Application
-Name={name}
+Name={title}
 Icon={icon}
 Categories={categories};
 Keywords={keywords};

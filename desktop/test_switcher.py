@@ -139,8 +139,8 @@ class TestSwitcherHelpers(unittest.TestCase):
                 '/opt/google/chrome/google-chrome %U',
                 'Google-chrome',
             ),
-            'org.lumenstep.files.desktop': FakeDesktopApp('Files (LumenStep)', '/usr/lib/lumenstep/launch/files'),
-            'org.lumenstep.calculator.desktop': FakeDesktopApp('Calculator (LumenStep)', '/usr/lib/lumenstep/launch/calculator'),
+            'org.lumenstep.files.desktop': FakeDesktopApp('Files', '/usr/lib/lumenstep/launch/files'),
+            'org.lumenstep.calculator.desktop': FakeDesktopApp('Calculator', '/usr/lib/lumenstep/launch/calculator'),
             'org.xfce.mousepad.desktop': FakeDesktopApp('Mousepad', '/usr/bin/mousepad'),
         }
 

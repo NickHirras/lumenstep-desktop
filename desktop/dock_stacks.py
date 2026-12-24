@@ -537,9 +537,6 @@ def _app_match_tokens(desktop_key: str, app_info) -> set[str]:
             dname = (app_info.get_display_name() or '').strip()
             if dname:
                 tokens.add(dname.casefold())
-                stripped = re.sub(r'\s*\(LumenStep\)\s*$', '', dname, flags=re.IGNORECASE).strip()
-                if stripped:
-                    tokens.add(stripped.casefold())
         if hasattr(app_info, 'get_executable'):
             exe = (app_info.get_executable() or '').strip()
             if exe:

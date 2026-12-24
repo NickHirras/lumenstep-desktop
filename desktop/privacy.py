@@ -237,8 +237,7 @@ class DesktopAppResolver:
                 if not parser.has_section('Desktop Entry'):
                     continue
                 sec = parser['Desktop Entry']
-                # Installed entries carry a suffix that the pill has no room or need for.
-                name = _sanitize_label(sec.get('Name', ''), '').removesuffix(' (LumenStep)')
+                name = _sanitize_label(sec.get('Name', ''), '')
                 if not name:
                     continue
                 icon = _sanitize_label(sec.get('Icon', ''), '', limit=128)

@@ -90,7 +90,7 @@ class FakeMCP:
 
 def fake_desktop(windows: list[tuple[str, str]], contexts=None, replies=None):
     names = {'LumenEditor': 'Editor', 'LumenPreview': 'Preview', 'LumenReader': 'Reader',
-             'LumenTerminal': 'Terminal (LumenStep)', 'firefox': 'Firefox'}
+             'LumenTerminal': 'Terminal', 'firefox': 'Firefox'}
     live = [{'id': str(i), 'app_id': app, 'title': title, 'focused': i == 0} for i, (app, title) in enumerate(windows)]
     leases = []
     return SimpleNamespace(

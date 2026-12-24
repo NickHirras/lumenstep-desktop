@@ -183,11 +183,11 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
             a.equal.side_effect = lambda other: other is not None and other.get_id() == app_id
             return a
 
-        files_app = fake_app('org.lumenstep.files.desktop', 'Files (LumenStep)',
+        files_app = fake_app('org.lumenstep.files.desktop', 'Files',
                              ('inode/directory', 'application/zip', 'application/gzip'))
         zipper_app = fake_app('Zipper.desktop', 'Zipper', ('inode/directory', 'application/zip'))
         gws_app = fake_app('GWorkspace.desktop', 'GWorkspace', ('inode/directory',))
-        listen_app = fake_app('org.lumenstep.music.desktop', 'Listen (LumenStep)', ('audio/mpeg', 'audio/flac'))
+        listen_app = fake_app('org.lumenstep.music.desktop', 'Listen', ('audio/mpeg', 'audio/flac'))
         cyn_app = fake_app('Cynthiune.desktop', 'Cynthiune', ('audio/mpeg',))
 
         all_apps = [files_app, zipper_app, gws_app, listen_app, cyn_app]
@@ -203,9 +203,9 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
              )):
             p = prefs_mod.Preferences(MagicMock(), False, {})
             defaults = p.defaults()
-            self.assertEqual(defaults['Folders'], {'names': ['Files (LumenStep)'], 'index': -1})
-            self.assertEqual(defaults['Archives'], {'names': ['Files (LumenStep)'], 'index': 0})
-            self.assertEqual(defaults['Audio'], {'names': ['Listen (LumenStep)'], 'index': 0})
+            self.assertEqual(defaults['Folders'], {'names': ['Files'], 'index': -1})
+            self.assertEqual(defaults['Archives'], {'names': ['Files'], 'index': 0})
+            self.assertEqual(defaults['Audio'], {'names': ['Listen'], 'index': 0})
             p.update('Archives', 0)
             arc_mimes = [c.args[0] for c in files_app.set_as_default_for_type.call_args_list]
             self.assertIn('application/zip', arc_mimes)
@@ -235,7 +235,7 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
             (apps_dir / 'org.lumenstep.terminal.desktop').write_text(
                 '[Desktop Entry]\n'
                 'Type=Application\n'
-                'Name=Terminal (LumenStep)\n'
+                'Name=Terminal\n'
                 f'TryExec={lumen_term_bin}\n'
                 f'Exec={lumen_term_bin}\n'
                 'Categories=System;TerminalEmulator;\n'
@@ -286,12 +286,12 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                 a.equal.side_effect = lambda other: other is not None and other.get_id() == app_id
                 return a
 
-            lumen_t = fake_app('org.lumenstep.terminal.desktop', 'Terminal (LumenStep)', (), 'System;TerminalEmulator;')
+            lumen_t = fake_app('org.lumenstep.terminal.desktop', 'Terminal', (), 'System;TerminalEmulator;')
             alac_t = fake_app('Alacritty.desktop', 'Alacritty', (), 'System;TerminalEmulator;')
             t3_a = fake_app('com.t3tools.T3Code.desktop', 'T3 Code', ('x-scheme-handler/t3code',))
             t3_b = fake_app('t3code.desktop', 'T3 Code (Dev)', ('x-scheme-handler/t3code',))
             oauth_internal = fake_app('oauth.desktop', 'OAuth Helper', ('x-scheme-handler/goa-oauth2',), nodisplay=True)
-            svg_viewer = fake_app('org.lumenstep.preview.desktop', 'Preview (LumenStep)', ('image/svg+xml',))
+            svg_viewer = fake_app('org.lumenstep.preview.desktop', 'Preview', ('image/svg+xml',))
             inkscape = fake_app('org.inkscape.Inkscape.desktop', 'Inkscape', ('image/svg+xml',))
             all_apps = [lumen_t, alac_t, t3_a, t3_b, oauth_internal, svg_viewer, inkscape]
 
@@ -305,7 +305,7 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
                  )):
                 p = prefs_mod.Preferences(MagicMock(), False, {})
                 defs = p.defaults()
-                self.assertEqual(defs['Terminal'], {'names': ['Terminal (LumenStep)', 'Alacritty'], 'index': 0})
+                self.assertEqual(defs['Terminal'], {'names': ['Terminal', 'Alacritty'], 'index': 0})
                 # Dynamic URI protocol discovered; internal single-provider NoDisplay OAuth helper filtered out.
                 proto_keys = [r['key'] for r in p.sections['protocols']]
                 self.assertIn('scheme:t3code', proto_keys)

@@ -141,17 +141,17 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                 name = 'org.lumenstep.' + package
                 entry = root / 'usr/share/applications' / (name + '.desktop')
                 if package == 'music':
-                    self.assertIn('Name=Listen (LumenStep)', entry.read_text())
+                    self.assertIn('Name=Listen\n', entry.read_text())
                     self.assertEqual(os.readlink(root / 'usr/bin/lumen-listen'), os.readlink(root / 'usr/bin/lumen-music'))
                 if package == 'tv':
-                    self.assertIn('Name=Watch (LumenStep)', entry.read_text())
+                    self.assertIn('Name=Watch\n', entry.read_text())
                     self.assertEqual(os.readlink(root / 'usr/bin/lumen-watch'), os.readlink(root / 'usr/bin/lumen-tv'))
                 if package == 'installer':
                     self.assertIn('Name=Install LumenStep\n', entry.read_text())
                 if package == 'restore':
                     self.assertIn('Name=Restore LumenStep\n', entry.read_text())
                 if package == 'interface-builder':
-                    self.assertIn('Name=Interface Builder (LumenStep)', entry.read_text())
+                    self.assertIn('Name=Interface Builder\n', entry.read_text())
                     self.assertEqual(os.readlink(root / 'usr/bin/lumen-gorm'), os.readlink(root / 'usr/bin/lumen-interface-builder'))
                 self.assertIn('Icon=' + name + '\n', entry.read_text())
                 self.assertNotIn('OnlyShowIn', entry.read_text())
@@ -246,8 +246,8 @@ assert Pins(['first.desktop']).order == ['first.desktop']
         gemini_id = 'gdfaincndogidkdcdkhapmbffkckbhhn'
         gemini_key = f'chrome-{gemini_id}-Default.desktop'
         apps = {
-            'org.lumenstep.files.desktop': FakeApp('Files (LumenStep)', '/usr/lib/lumenstep/launch/files'),
-            'org.lumenstep.calculator.desktop': FakeApp('Calculator (LumenStep)', '/usr/lib/lumenstep/launch/calculator'),
+            'org.lumenstep.files.desktop': FakeApp('Files', '/usr/lib/lumenstep/launch/files'),
+            'org.lumenstep.calculator.desktop': FakeApp('Calculator', '/usr/lib/lumenstep/launch/calculator'),
             gemini_key: FakeApp(
                 'Gemini',
                 '/opt/google/chrome/google-chrome',

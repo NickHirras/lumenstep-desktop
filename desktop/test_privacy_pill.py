@@ -243,7 +243,7 @@ class PrivacyUnitTests(unittest.TestCase):
 
     def test_app_microphone_markers(self):
         (self.apps / 'org.lumenstep.assistant.desktop').write_text(
-            '[Desktop Entry]\nName=Assistant (LumenStep)\nExec=start-assistant\nIcon=org.lumenstep.assistant\n',
+            '[Desktop Entry]\nName=Assistant\nExec=start-assistant\nIcon=org.lumenstep.assistant\n',
             encoding='utf-8')
         probe = lambda: [(a.app_id, a.app_name, a.capability) for a in
                          privacy.probe_runtime_mic_marker(self.root, resolver=self.resolver)]

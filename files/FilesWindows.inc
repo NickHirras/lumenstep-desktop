@@ -246,8 +246,7 @@
 
     [inspectorOpenWithButton setHidden:!showOpenWith];
     if (showOpenWith) {
-        NSString *shortDef = [defAppName length] ? [defAppName stringByReplacingOccurrencesOfString:@" (LumenStep)" withString:@""] : @"Choose App…";
-        NSString *owLabel = [defAppName length] ? [NSString stringWithFormat:@"Opens with %@", shortDef] : @"Always Open With…";
+        NSString *owLabel = [defAppName length] ? [NSString stringWithFormat:@"Opens with %@", defAppName] : @"Always Open With…";
         NSString *owTip = [defAppName length]
             ? [NSString stringWithFormat:@"Default application: %@ (click to change)", defAppName]
             : @"Choose default application for this file type";
