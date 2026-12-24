@@ -3,6 +3,8 @@
 import curses
 from datetime import datetime
 import os
+import plistlib
+import shlex
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -18,6 +20,7 @@ import console_automation as automation
 from console_art import Palette
 import console_home as home
 import console_remote
+import console_tabs
 from console_rich import width
 from console_sessions import Sessions
 import console_workflows as workflows
@@ -34,12 +37,17 @@ class HomeTests(unittest.TestCase):
         self.library = dict(total=2, counts={'Needs answer': 1, 'Completed': 1}, threads=[
             dict(id='t-0123abcd', title='Private notes', running=False, state='Completed'),
             dict(id='t-abcdef00', title='東京', running=True, state='Needs answer')])
-        self.fetch = self.enterContext(patch('console_cli.execute',
-            side_effect=lambda argv: {('status',): self.state, ('chats',): self.library}[tuple(argv)]))
+        self.activity = dict(jobs=[dict(id='abcd12-42', label='Print invoice', app='Editor',
+                                       can_show=True, percent=70)])
+        self.tasks = self.library
+        self.fetch = self.enterContext(patch('console_cli.execute', side_effect=lambda argv: {
+            ('status',): self.state, ('chats',): self.library, ('agents',): self.tasks,
+            ('jobs',): self.activity}[tuple(argv)]))
         self.enterContext(patch('console_cli.rpc', return_value=self.state))
         self.ssh = self.enterContext(patch('console_remote.subprocess.Popen', side_effect=AssertionError))
         self.sample = self.enterContext(patch('console_home.Samples.system', autospec=True, side_effect=AssertionError))
-        self.view = SimpleNamespace(sessions=Sessions(), picks={}, palette=Palette('mono'), screen=Mock())
+        self.view = SimpleNamespace(sessions=Sessions(), project_root=None, picks={},
+                                    palette=Palette('mono'), screen=Mock())
         self.path = self.root/'lumenstep'/'console'/'home.json'
 
     def select(self, panel, draft):
@@ -201,6 +209,174 @@ class HomeTests(unittest.TestCase):
         panel.key(self.view, ' ')
         self.assertIn('Cannot save', panel.note)
         self.assertTrue(self.path.is_symlink())
+
+    def test_projects_are_in_memory_and_layouts_use_private_storage(self):
+        workspace = SimpleNamespace()
+        self.view.workspace = workspace
+        other = SimpleNamespace(workspace=workspace)
+        projects = [self.root/f"Field's study {i}" for i in range(6)]
+        for root in projects + [self.root/'.ssh']:
+            root.mkdir()
+            other.project_root = root
+            home.remember_project(other)
+        self.view.project_root = projects[3]
+        home.remember_project(self.view)
+        console_tabs.saved('save', 'Blue sky', [['prompt'], ['status', 'jobs']])
+        console_tabs.saved('save', 'Broken', [['prompt']])
+        (self.root/'lumenstep/console-tabs/Broken.json').chmod(0o644)
+        panel = home.Home(self.view, [])
+        recent = [r for r in panel.rows if r.section == 'project']
+        self.assertEqual([r.label for r in recent], [projects[n].name for n in (3, 5, 4, 2, 1)])
+        self.assertEqual(recent[0].detail, 'Current')
+        self.assertEqual(shlex.split(recent[0].draft), ['/project', str(self.view.project_root)])
+        summary = dict(self.view.home_summary)
+        self.assertEqual(summary['/tabs list'], '1 layout')
+        self.assertEqual(summary['/project'], '5 projects')
+        self.assertNotIn('Blue sky', str(summary))
+        self.assertNotIn("Field", str(summary))
+        self.assertNotIn('Broken', str(panel.rows))
+        self.assertFalse(self.path.exists())
+        self.assertFalse(home.start.projects(SimpleNamespace()))
+        self.select(panel, recent[0].draft)
+        self.assertFalse(panel.primary(recent[0].draft))
+        projects[3].rename(self.root/'old')
+        projects[3].mkdir()
+        self.assertIsNone(panel.key(self.view, '\n'))
+        self.assertEqual(panel.index, -1)
+        command = "/tabs open 'Blue sky'"
+        self.select(panel, command)
+        self.assertEqual(panel.key(self.view, '\n'), ('draft', command))
+        self.assertFalse(panel.primary(command))
+        ident = console_tabs.saved('identity', 'Blue sky')
+        console_tabs.saved('remove', 'Blue sky', ident)
+        console_tabs.saved('save', 'Blue sky', [['audio']])
+        self.assertIsNone(panel.key(self.view, '\n'))
+        self.assertEqual(panel.index, -1)
+
+    def test_local_calendar_visibility_dates_bounds_and_selection(self):
+        self.enterContext(patch('console_start.datetime')).now.return_value = datetime(2026, 1, 1, 10)
+        stores = self.root/'GNUstep/Library/LumenCalendar/Stores'
+        stores.mkdir(parents=True)
+        defaults = self.root/'GNUstep/Defaults'
+        defaults.mkdir()
+        (defaults/'LumenCalendar.plist').write_bytes(plistlib.dumps({'LumenCalendarHidden': ['local:Hidden']}))
+
+        def event(name, start):
+            return f'BEGIN:VEVENT\nSUMMARY:{name}\nDTSTART:{start}\nLOCATION:Private place\nEND:VEVENT\n'
+
+        file = stores/'Studio.ics'
+        file.write_text(event('Yesterday', '20251231T160000') + event('Breakfast', '20260101T090000')
+                        + event('Too late', '20260108T093000') + event('Next week', '20260106T160000')
+                        + event('Trip', '20260102') + event('Lunch\\nPlans', '20260101T120000')
+                        + event('Later', '20260106T170000'))
+        (stores/'Hidden.ics').write_text(event('Hidden', '20260101T110000'))
+        (stores/'Link.ics').symlink_to(stores/'Hidden.ics')
+        (stores/'Large.ics').write_text(event('Large', '20260101T110000') + ' ' * (513 * 1024))
+        panel = home.Home(self.view, [])
+        self.assertEqual([(r.label, r.detail) for r in panel.rows if r.section == 'calendar'],
+                         [('Lunch Plans', 'Today 12:00'), ('Trip', 'Tomorrow · All day'), ('Next week', 'Tue 16:00')])
+        self.assertNotIn('Private place', str(panel.rows))
+        self.assertNotIn('Lunch', str(self.view.home_summary))
+        self.assertEqual(dict(self.view.home_summary)['/open Calendar'], '3+ events')
+        self.assertNotIn('12:00', str(self.view.home_summary))
+        self.select(panel, '/open Calendar')
+        file.write_text(event('Replacement', '20260101T120000'))
+        self.assertIsNone(panel.key(self.view, '\n'))
+        self.assertEqual(panel.index, -1)
+        file.unlink()
+        panel.refresh()
+        self.assertNotIn('calendar', [r.section for r in panel.rows])
+        self.assertFalse(self.path.exists())
+
+    def test_large_assistant_library_uses_task_priority(self):
+        self.library = dict(total=41, threads=[], counts={'Needs answer': 1})
+        panel = home.Home(self.view, [])
+        self.assertIn('/chat t-abcdef00', [row.draft for row in panel.rows])
+        self.assertIn('1 waiting', str(self.view.home_summary))
+        self.fetch.assert_any_call(['agents'])
+        self.tasks['redacted'] = True
+        panel.refresh()
+        self.assertTrue(panel.hidden)
+
+    def test_blocked_desktop_does_not_consult_sources(self):
+        with patch('console_start.upcoming', side_effect=AssertionError), \
+                patch('console_tabs.names', side_effect=AssertionError):
+            for flag in ('sharing', 'locked', 'redacted', 'offline', 'unavailable', 'error'):
+                home.cache_summary(self.view, {**self.state, flag: True})
+                self.assertEqual(list(dict(self.view.home_summary)), ['/doctor'])
+            with patch.dict(os.environ, LUMEN_MCP_SESSION_TOKEN='sample'):
+                home.cache_summary(self.view, self.state)
+                self.assertNotIn('/agents', dict(self.view.home_summary))
+        self.fetch.assert_not_called()
+
+    def test_live_tasks_recheck_identity_permissions_and_privacy(self):
+        panel = home.Home(self.view, [])
+        self.assertIn('Print invoice', str(panel.rows))
+        self.assertNotIn('Print invoice', str(self.view.home_summary))
+        self.select(panel, '/jobs show abcd12-42')
+        self.activity['jobs'][0]['percent'] = 90
+        panel.refresh()
+        self.assertEqual(panel.rows[panel.index].detail, '90%')
+        self.activity['jobs'][0]['can_show'] = False
+        self.assertIsNone(panel.key(self.view, '\n'))
+        self.assertEqual(panel.index, -1)
+        self.activity['jobs'].insert(0, dict(id='bad id', label='Unsafe', can_show=True))
+        panel.refresh()
+        self.assertNotIn('Unsafe', str(panel.rows))
+        self.select(panel, '/jobs')
+        self.activity['jobs'] = []
+        self.assertIsNone(panel.key(self.view, '\n'))
+        self.activity['redacted'] = True
+        panel.refresh()
+        self.assertTrue(panel.hidden)
+        self.assertNotIn('Private', str(panel.rows))
+        self.fetch.side_effect = [self.state, self.library, {}, dict(sharing=True)]
+        panel.refresh()
+        self.assertTrue(panel.hidden)
+        self.assertNotIn('Private', str(panel.rows))
+        self.assertNotIn('/agents', dict(self.view.home_summary))
+
+    def test_issues_use_one_sample_and_respect_custom_order(self):
+        def sample(samples, battery):
+            for key, value in zip(('CPU', 'Memory', 'Disk', 'Battery'), (None, 90, 98, battery)):
+                samples.series[key].append(value)
+
+        self.sample.side_effect = sample
+        self.state.update(personal_login=True, battery=14)
+        panel = home.Home(self.view, [])
+        self.sample.assert_called_once()
+        self.assertEqual(dict(self.view.home_summary)['/health'], '3 issues')
+        self.assertEqual([r.draft for r in panel.rows if r.section == 'issues'],
+                         ['/doctor storage', '/status', '/power'])
+        panel.key(self.view, 'c')
+        panel._save(['issues'], [])
+        self.state['personal_login'] = False
+        with patch('console_start.upcoming', side_effect=AssertionError), \
+                patch('console_tabs.names', side_effect=AssertionError):
+            self.fetch.reset_mock()
+            panel.key(self.view, '\x1b')
+            self.assertEqual(panel.rows[0].draft, '/home customize')
+            self.assertTrue(all(c.args == (['status'],) for c in self.fetch.call_args_list))
+            self.sample.assert_called_once()
+            self.state['personal_login'] = True
+            panel.refresh()
+            self.assertEqual(list(dict(self.view.home_summary)), ['/health'])
+            self.assertEqual(panel.index, -1)
+
+    def test_personalized_summary_fits_and_reserves_home_without_polling(self):
+        self.view.home_summary = [('/' + key, 'Shortcuts') for key in home._SECTIONS]
+        self.view.home_summary[1] = ('/notifications open', '2 alerts · 3 new')
+        for available in range(4, 15):
+            for w in (34, 52, 65, 66, 88, 124):
+                self.view.picks = {}
+                def put(y, x, text, style):
+                    self.assertIn(y, range(5, 5 + available))
+                    self.assertLess(x + width(text), w)
+                self.assertTrue(home.draw_summary(self.view, put, 5, available, w))
+                picks = [cmd for row in self.view.picks.values() for _, cmd in row]
+                self.assertEqual(picks[-1], '/home')
+                self.assertIn('/notifications open', picks)
+        self.fetch.assert_not_called()
 
     def test_mono_resize_click_and_no_io_in_draw(self):
         panel = home.Home(self.view, [])

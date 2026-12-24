@@ -4,6 +4,7 @@ import curses
 from console_lists import Collection, Item
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 import json
 import os
 import shlex
@@ -17,12 +18,15 @@ from console_monitor import directory, reading
 import console_remote
 from console_rich import clip, width
 from console_sessions import _THREAD
+import console_start as start
+from console_start import remember_project as remember_project
 import console_storage as storage
 
 
-_SECTIONS = {'status': 'System', 'notifications': 'Notifications', 'chats': 'Recent chats',
-             'agents': 'Agent tasks', 'schedule': 'Schedules', 'pin': 'Pinned commands',
-             'remote': 'SSH machines'}
+_SECTIONS = {'status': 'System', 'notifications': 'Notifications', 'issues': 'System issues',
+             'agents': 'Assistant tasks', 'calendar': 'Upcoming events', 'project': 'Recent projects',
+             'tabs': 'Saved layouts', 'jobs': 'Live activities', 'pin': 'Pinned commands',
+             'chats': 'Recent chats', 'schedule': 'Schedules', 'remote': 'SSH machines'}
 _ERRORS = (ValueError, RuntimeError, OSError)
 _ENTER = ('\n', '\r', curses.KEY_ENTER)
 
@@ -65,6 +69,7 @@ class Row:
     draft: str
     detail: str = ''
     machine: str = ''
+    target: object = None
 
 
 def _schedules():
@@ -94,41 +99,134 @@ def _plural(n, word):
     return f'{n} {word}' + ('' if n == 1 else 's')
 
 
+def _fetch(topic):
+    try:
+        data = console_cli.execute([topic])
+        if isinstance(data, dict):
+            return data
+    except _ERRORS:
+        pass
+    return {'unavailable': True}
+
+
+def _private(data):
+    return any(data.get(k) for k in ('sharing', 'locked', 'redacted', 'offline', 'error'))
+
+
+def _hidden(state):
+    return (state.get('sharing') is not False or _private(state) or state.get('unavailable')
+            or os.getenv('LUMEN_MCP_SESSION_TOKEN'))
+
+
+def _count(data, key):
+    n = data.get(key)
+    return n if type(n) is int and 0 <= n <= 999999 else 0
+
+
+def _issues(values):
+    if (values.get('Disk') or 0) >= 90:
+        yield Row('issues', 'Home disk nearly full', '/doctor storage', reading('Disk', values['Disk']))
+    if (values.get('Memory') or 0) >= 90:
+        yield Row('issues', 'High memory use', '/status', reading('Memory', values['Memory']))
+    if values.get('Battery') is not None and values['Battery'] <= 15:
+        yield Row('issues', 'Low battery', '/power', reading('Battery', values['Battery']))
+
+
+def _threads(library, agents):
+    items = library.get('threads')
+    if not isinstance(items, list) or library.get('unavailable'):
+        return []
+    threads = [r for r in items[:40] if isinstance(r, dict) and r.get('running') is agents
+               and isinstance(r.get('id'), str) and _THREAD.fullmatch(r['id'])
+               and isinstance(r.get('state'), str)]
+    if agents:
+        threads.sort(key=lambda r: r['state'] not in ('Permission', 'Needs answer'))
+    return threads[:3]
+
+
 def _snapshot(view, state, order, stars, samples=None):
     """Only aggregate labels and fixed commands may escape to the idle prompt."""
-    if (state.get('sharing') is not False or state.get('locked') or state.get('redacted')
-            or state.get('offline') or os.getenv('LUMEN_MCP_SESSION_TOKEN')):
+    if _hidden(state):
         return [], [], 'Details hidden while sharing' if state.get('sharing') else 'Desktop details unavailable'
 
-    library = {}
-    if 'chats' in order or 'agents' in order:
-        try:
-            library = console_cli.execute(['chats'])
-        except _ERRORS:
-            library = {'unavailable': True}
-        if library.get('redacted') or library.get('sharing') or library.get('locked'):
-            return [], [], 'Desktop details hidden'
+    live = samples is not None
+    chats = _fetch('chats') if 'chats' in order else {}
+    if _private(chats):
+        return [], [], 'Desktop details hidden'
+    # The chats endpoint ranks favorites first. A large library may have
+    # running tasks outside its 40-row response.
+    separate = 'chats' not in order or live and _count(chats, 'total') > 40
+    tasks = _fetch('agents') if 'agents' in order and separate else chats
+    if _private(tasks):
+        return [], [], 'Desktop details hidden'
+    jobs = _count(state, 'job_count')
+    job_label = '1 activity' if jobs == 1 else f'{jobs} activities'
+    activity = _fetch('jobs') if live and 'jobs' in order and jobs else {}
+    if _private(activity):
+        return [], [], 'Desktop details hidden'
+
+    metrics = {}
+    if state.get('personal_login') is True and ('status' in order or 'issues' in order):
+        samples = samples or Samples()
+        battery = state.get('battery')
+        if type(battery) not in (int, float) or not 0 <= battery <= 100:
+            battery = None
+        samples.system(battery)
+        keys = ['CPU', 'Memory', 'Disk'] + (['Battery'] if battery is not None else [])
+        metrics = {k: samples.series[k][-1] for k in keys}
 
     summary, rows = [], []
     for key in order:
         command = '/' + key
         if key == 'status':
-            jobs = state.get('job_count', 0)
-            label = '1 activity' if jobs == 1 else f'{jobs} activities'
-            label = _plural(state.get('window_count', 0), 'window') + ' · ' + label
+            label = _plural(_count(state, 'window_count'), 'window') + ' · ' + job_label
             detail = label
-            if state.get('personal_login'):
-                samples = samples or Samples()
-                samples.system(state.get('battery'))
-                metrics = ['CPU', 'Memory', 'Disk']
-                if state.get('battery') is not None:
-                    metrics.append('Battery')
-                values = {k: reading(k, samples.series[k][-1]) for k in metrics}
+            if metrics:
+                values = {k: reading(k, v) for k, v in metrics.items()}
                 label = f"RAM {values['Memory']} · Disk {values['Disk']}"
                 detail = '   '.join(f'{k} {v}' for k, v in values.items())
             rows.append(Row(key, detail, command, 'Dashboard'))
+        elif key == 'issues':
+            issues = list(_issues(metrics))
+            if not issues:
+                continue
+            rows.extend(issues)
+            label, command = _plural(len(issues), 'issue'), '/health'
+        elif key == 'project':
+            projects = start.projects(view)
+            if not projects:
+                continue
+            label = _plural(len(projects), 'project')
+            for root, ident in projects:
+                rows.append(Row(key, root.name, '/project ' + shlex.quote(str(root)),
+                                'Current' if root == view.project_root else root.parent.name, target=ident))
+        elif key == 'tabs':
+            layouts = list(start.layouts())
+            if not layouts:
+                continue
+            label, command = _plural(len(layouts), 'layout'), '/tabs list'
+            for name, layout in layouts[:3]:
+                rows.append(Row(key, name, '/tabs open ' + shlex.quote(name),
+                                _plural(len(layout), 'tab'), target=layout))
+            if len(layouts) > 3:
+                rows.append(Row(key, 'All layouts', command, label))
+        elif key == 'calendar':
+            events = start.upcoming()
+            if not events:
+                continue
+            command = '/open Calendar'
+            label = '3+ events' if len(events) > 3 else _plural(len(events), 'event')
+            for name, when, ident in events[:3]:
+                rows.append(Row(key, name, command, when, target=ident))
+        elif key == 'jobs':
+            if not jobs:
+                continue
+            label = job_label
+            for name, draft, detail, ident in islice(start.jobs(activity), 3):
+                rows.append(Row(key, name, draft, detail, target=ident))
+            rows.append(Row(key, label, command, 'All activities'))
         elif key == 'notifications':
-            new, attention = state.get('new', 0), state.get('attention', 0)
+            new, attention = _count(state, 'new'), _count(state, 'attention')
             label = f'{new} new'
             if attention:
                 label = _plural(attention, 'alert') + ' · ' + label
@@ -140,25 +238,24 @@ def _snapshot(view, state, order, stars, samples=None):
             rows.append(Row(key, 'Resume notifications' if quiet else 'Pause for 30 minutes',
                             '/quiet off' if quiet else '/quiet 30m', 'Do Not Disturb'))
         elif key in ('chats', 'agents'):
-            counts = library.get('counts', {})
             agents = key == 'agents'
+            library = tasks if agents else chats
+            counts = library.get('counts')
+            if not isinstance(counts, dict):
+                counts = {}
             if library.get('unavailable'):
                 label = 'Unavailable'
             elif agents:
-                waiting = counts.get('Needs answer', 0) + counts.get('Permission', 0)
-                active = counts.get('Running', 0) + counts.get('Stopping', 0)
+                waiting = _count(counts, 'Needs answer') + _count(counts, 'Permission')
+                active = _count(counts, 'Running') + _count(counts, 'Stopping')
                 label = f'{active} active'
                 if waiting:
                     label = f'{waiting} waiting' + (' · ' + label if active else '')
             else:
-                label = _plural(library.get('total', 0), 'chat')
-            threads = [r for r in library.get('threads', ()) if bool(r['running']) == agents
-                       and _THREAD.fullmatch(r['id'])]
-            if agents:
-                threads.sort(key=lambda r: r['state'] not in ('Permission', 'Needs answer'))
-            for thread in threads[:3]:
-                title = ('★ ' if thread.get('favorite') else '') + console_cli.clean(thread['title'])
-                rows.append(Row(key, title, '/chat ' + thread['id'], thread['state']))
+                label = _plural(_count(library, 'total'), 'chat')
+            for thread in _threads(library, agents):
+                title = ('★ ' if thread.get('favorite') else '') + start.title(thread.get('title'))
+                rows.append(Row(key, title, '/chat ' + thread['id'], start.title(thread['state'])))
             rows.append(Row(key, label, command, 'All tasks' if agents else 'Browse chats'))
         elif key == 'schedule':
             try:
@@ -195,28 +292,45 @@ def _snapshot(view, state, order, stars, samples=None):
                 label = 'Unavailable'
             rows.append(Row(key, 'Manage machines' if label != 'Unavailable' else label, command, 'SSH'))
         summary.append((command, label))
+    # The shell can lock or start sharing while local sources are being read.
+    if live:
+        latest = _fetch('status')
+        if _hidden(latest) or latest.get('personal_login') != state.get('personal_login'):
+            return [], [], 'Desktop details hidden'
+    if not summary:
+        summary = [('/home customize', 'Choose sections')]
+        rows = [Row(order[0], 'No items to show', '/home customize', 'Customize')]
     return summary, rows, ''
 
 
 def cache_summary(view, state):
     summary, _, hidden = _snapshot(view, state, *_load())
-    view.home_summary = summary or [('/doctor', hidden)]
+    view.home_summary = [('/doctor', hidden)] if hidden else summary
 
 
 def draw_summary(view, put, y, available_rows, w):
     """Paint a cached snapshot. Never read files or contact the shell during a frame."""
-    if w < 66 or available_rows < 4 or not getattr(view, 'home_summary', None):
+    if w < 34 or available_rows < 4 or not getattr(view, 'home_summary', None):
         return False
-    items = [*view.home_summary, ('/home', 'Browse & customize')]
-    stride = 2 if available_rows >= 8 else 1
+    columns = 2 if w >= 66 else 1
+    items = view.home_summary[:columns*available_rows-1]
+    if items[0][0] != '/home customize':
+        items.append(('/home', 'Browse & customize'))
+    needed = (len(items)+columns-1)//columns
+    stride = 2 if available_rows >= 2*needed-1 else 1
+    verbs = [draft if draft == '/open Calendar' else draft.split()[0] for draft, _ in items]
+    offsets = [max([16 if w >= 88 else 11] + [len(v)+2 for v in verbs[c::columns]])
+               for c in range(columns)]
     for i, (draft, label) in enumerate(items):
-        row = y + i//2 * stride
-        x = 4 if i % 2 == 0 else w//2 + 1
-        end = w//2 - 2 if i % 2 == 0 else w-3
-        verb = draft.split()[0]
-        offset = max(len(verb) + 2, 16 if w >= 88 else 11)
-        put(row, x, verb, view.palette.ink(i/max(1, len(items)-1)))
-        put(row, x+offset, _fit(label, end-x-offset), 'text')
+        row = y + i//columns * stride
+        x = 4 if i % columns == 0 else w//2 + 1
+        end = w//2 - 2 if columns == 2 and i % 2 == 0 else w-3
+        offset = offsets[i % columns]
+        cells = end-x-offset
+        if width(label) > cells:
+            label = 'Customize' if draft == '/home' else label.partition(' · ')[0]
+        put(row, x, verbs[i], view.palette.ink(i/max(1, len(items)-1)))
+        put(row, x+offset, _fit(label, cells), 'warning' if draft == '/health' else 'text')
         view.picks.setdefault(row, []).append((x, draft))
     return True
 
@@ -240,12 +354,9 @@ class Home:
             keys = self.order + [k for k in _SECTIONS if k not in self.order]
             rows = [Row(k, _SECTIONS[k], k) for k in keys]
         else:
-            try:
-                state = console_cli.execute(['status'])
-            except _ERRORS:
-                state = {}
+            state = _fetch('status')
             summary, rows, self.hidden = _snapshot(self.view, state, self.order, self.stars, self.samples)
-            self.view.home_summary = summary or [('/doctor', self.hidden)]
+            self.view.home_summary = [('/doctor', self.hidden)] if self.hidden else summary
             if self.hidden:
                 self.samples = Samples()
                 rows = [Row('status', self.hidden, '/doctor', 'Local checks')]
@@ -267,7 +378,7 @@ class Home:
 
     def _identity(self, i):
         row = self.rows[i]
-        return row.section, row.draft
+        return row.section, row.draft, row.target
 
     @property
     def index(self):
@@ -298,8 +409,9 @@ class Home:
     def primary(line):
         # Never run a pinned setting, custom command or recording by selecting it.
         return (line in ('/status', '/doctor', '/notifications open', '/agents', '/chats',
-                         '/session', '/schedule', '/remote')
-                or line.startswith(('/chat ', '/remote connect ', '/schedule show ')))
+                         '/session', '/schedule', '/remote', '/jobs', '/power', '/doctor storage',
+                         '/tabs list', '/home customize')
+                or line.startswith(('/chat ', '/remote connect ', '/schedule show ', '/jobs show ')))
 
     def collection(self):
         rows = [Item(self._identity(i), row.label, _SECTIONS[row.section]) for i, row in enumerate(self.rows)]
