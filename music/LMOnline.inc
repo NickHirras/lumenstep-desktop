@@ -413,7 +413,8 @@ static NSString *showBucketKey(NSInteger scope) {
     id result=failed || ![reply length]?nil:[[NSJSONSerialization JSONObjectWithData:reply options:0 error:NULL] objectForKey:@"result"];
     NSString *op=[[task retain] autorelease];
     NSString *bucket=[[taskBucket retain] autorelease];
-    LMTrack *item=[listen->catalog objectForKey:subject?:@""];
+    // Accepting the reply may replace the catalog entry before the selection check.
+    LMTrack *item=[[[listen->catalog objectForKey:subject?:@""] retain] autorelease];
     BOOL current=[lookupText isEqual:searchQuery];
     BOOL canceled=stopping; stopping=NO;
     [self finishSource];
