@@ -366,11 +366,14 @@ static void drawFieldChrome(NSTextField *field) {
     GreeterPowerButton *restart, *shutdown;
     LMLoadingIndicator *progressView;
     NSString *status, *prompt, *clockText, *pendingPower;
-    NSTimeInterval deadline;
+    NSTimeInterval deadline, confirmBy;
     CGFloat promptHeight, cardStartHeight;
     LMSpring cardSpring, bannerSpring, bannerAlpha, nudgeSpring;
     NSTimer *motionClock;
-    BOOL caps, warning, checkingPower, shared, cardPresented;
+    BOOL caps, warning, checkingPower, shared, cardPresented, waiting;
+    // `direct` skips the username of the only account. `opening` marks the first
+    // question of that sign-in, which appears before anyone has touched the form.
+    BOOL direct, opening;
     NSTask *powerTask;
     NSArray *indicators;
 }
@@ -380,6 +383,8 @@ static void drawFieldChrome(NSTextField *field) {
 - (void)reply:(NSDictionary *)response;
 - (void)readReply;
 - (void)focusEntry;
+- (void)extendPrompt;
+- (void)begin;
 @end
 
 @implementation LoginView
@@ -475,8 +480,10 @@ static void drawFieldChrome(NSTextField *field) {
     [self startMotionIfNeeded];
 }
 - (void)syncProgress {
-    BOOL active = (phase != Choose && phase != Prompt);
-    if (active) {
+    // The first question usually arrives at once. Say so only when it does not.
+    waiting = phase != Choose && phase != Prompt &&
+        (phase != Creating || [NSDate timeIntervalSinceReferenceDate] > deadline - 90.0 + LMTimeActivityDelay / 1000.0);
+    if (waiting) {
         NSString *label = phase == Creating ? @"Preparing sign-in…" :
             phase == Starting ? @"Opening your desktop…" :
             phase == Cancelling ? @"Returning to sign-in…" : @"Checking your details…";
@@ -696,7 +703,7 @@ static void drawFieldChrome(NSTextField *field) {
                                         round(NSMidY(capsBadge) - cs.height / 2.0))
              withAttributes:ca];
         }
-    } else {
+    } else if (waiting) {
         NSString *progress = phase == Creating ? @"Preparing sign-in…" :
             phase == Starting ? @"Opening your desktop…" :
             phase == Cancelling ? @"Returning to sign-in…" : @"Checking your details…";
@@ -840,7 +847,15 @@ static void drawFieldChrome(NSTextField *field) {
 
 - (void)controlTextDidChange:(NSNotification *)note {
     if ([note object] == user) [self matchAccount];
-    if (phase == Prompt) deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
+    else if (pendingPower) { pendingPower = nil; [self message:nil]; }
+    [self extendPrompt];
+}
+
+// Clear an abandoned answer after 90 seconds. The password that greets the only
+// account may stay up for hours, so it counts down only while it holds text.
+- (void)extendPrompt {
+    if (phase == Prompt)
+        deadline = opening && ![[entry stringValue] length] ? 0 : [NSDate timeIntervalSinceReferenceDate] + 90.0;
 }
 
 - (void)changeLayout:(id)sender {
@@ -854,22 +869,23 @@ static void drawFieldChrome(NSTextField *field) {
     if (pid <= 1 || ![data writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]
         || kill(pid, SIGHUP)) [self warn:@"Unable to change the keyboard layout."];
     else [self message:@"Keyboard changed for sign-in only."];
-    if (phase == Prompt) deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
+    [self extendPrompt];
     [self arrange];
     [self setNeedsDisplay:YES];
 }
 
 - (void)enableForm:(BOOL)enabled {
-    for (NSControl *control in [NSArray arrayWithObjects:accounts, user, session, layout, submit, restart, shutdown, nil])
+    for (NSControl *control in [NSArray arrayWithObjects:accounts, user, secret, visible, session, layout,
+                                cancel, submit, restart, shutdown, nil])
         [control setEnabled:enabled];
 }
 
 - (void)power:(id)sender {
-    if (phase != Choose || powerTask) return;
+    if ((phase != Choose && phase != Prompt) || powerTask) return;
     NSString *action = sender == restart ? @"Reboot" : @"PowerOff";
-    checkingPower = ![action isEqual:pendingPower] || deadline <= [NSDate timeIntervalSinceReferenceDate];
+    checkingPower = ![action isEqual:pendingPower] || confirmBy <= [NSDate timeIntervalSinceReferenceDate];
     pendingPower = action;
-    deadline = 0;
+    confirmBy = 0;
     [self enableForm:NO];
     [self message:checkingPower ? @"Checking active sessions…" : @"Waiting for approval…"];
     @try {
@@ -887,10 +903,14 @@ static void drawFieldChrome(NSTextField *field) {
     int result = [powerTask terminationStatus];
     [powerTask release]; powerTask = nil;
     [self enableForm:YES];
+    [self extendPrompt];
+    // A click takes the keyboard from the field. Give it back, unless Tab chose the button.
+    NSResponder *holder = [[self window] firstResponder];
+    if (holder != restart && holder != shutdown) [self focusEntry];
     BOOL reboot = [pendingPower isEqual:@"Reboot"];
     if (result == 10 || (checkingPower && result == 0)) {
         shared = result == 10;
-        deadline = [NSDate timeIntervalSinceReferenceDate] + 12.0;
+        confirmBy = [NSDate timeIntervalSinceReferenceDate] + 12.0;
         if (shared) [self warn:reboot ?
             @"Other users are signed in. Restart anyway?\nUnsaved work may be lost." :
             @"Other users are signed in. Shut down anyway?\nUnsaved work may be lost."];
@@ -922,6 +942,10 @@ static NSString *formattedGreeterClock(void) {
 - (void)tick:(NSTimer *)timer {
     if (powerTask && ![powerTask isRunning]) [self finishPower];
     if (phase != Choose && phase != Prompt) [self readReply];
+    if (phase == Creating && !waiting) {
+        [self syncProgress];
+        if (waiting) [self setNeedsDisplay:YES];
+    }
     NSString *now = formattedGreeterClock();
     BOOL locked = ([NSEvent modifierFlags] & NSAlphaShiftKeyMask) != 0;
     for (NSString *path in indicators) {
@@ -935,10 +959,13 @@ static NSString *formattedGreeterClock(void) {
         [self arrangePills];
         [self setNeedsDisplay:YES];
     }
-    if (deadline && [NSDate timeIntervalSinceReferenceDate] > deadline) {
-        if (phase == Prompt) [self cancel:nil];
-        else if (phase != Choose) _exit(1);
-        else if (pendingPower) { pendingPower = nil; [self message:nil]; }
+    NSTimeInterval instant = [NSDate timeIntervalSinceReferenceDate];
+    if (confirmBy && instant > confirmBy) {
+        confirmBy = 0;
+        if (pendingPower) { pendingPower = nil; [self message:nil]; }
+    }
+    if (deadline && !powerTask && instant > deadline) {
+        if (phase == Prompt) [self cancel:nil]; else _exit(1);
     }
 }
 
@@ -1025,6 +1052,10 @@ static NSString *formattedGreeterClock(void) {
     NSView *ring[] = {user, secret, visible, cancel, submit, restart, shutdown, session, layout};
     for (int i = 0; i < 9; i++) [ring[i] setNextKeyView:ring[(i + 1) % 9]];
 
+    // With one local account there is nothing to choose: go straight to its password.
+    direct = [accounts numberOfItems] == 1;
+    if (direct) [user setStringValue:[[accounts itemAtIndex:0] title]];
+    [self matchAccount];
     [self reset:nil];
     NSMutableArray *leds = [NSMutableArray array];
     for (NSString *device in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/sys/class/leds" error:NULL])
@@ -1032,22 +1063,16 @@ static NSString *formattedGreeterClock(void) {
             [leds addObject:[NSString stringWithFormat:@"/sys/class/leds/%@/brightness", device]];
     indicators = [leds copy];
     [self tick:nil];
-    // With one local account there is nothing to choose: offer it, ready for Return.
-    if ([accounts numberOfItems] == 1) {
-        [accounts selectItemAtIndex:0];
-        [self selectAccount:nil];
-    } else [self matchAccount];
     [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     return self;
 }
 
 - (void)reset:(NSString *)message {
-    phase = Choose; entry = nil; deadline = 0; pendingPower = nil; promptHeight = 24.0;
+    phase = Choose; entry = nil; deadline = 0; opening = NO; pendingPower = nil; promptHeight = 24.0;
     [prompt release]; prompt = nil;
     [secret setStringValue:@""]; [visible setStringValue:@""];
     [secret setHidden:YES]; [visible setHidden:YES]; [cancel setHidden:YES];
-    for (NSControl *c in [NSArray arrayWithObjects:user, restart, shutdown, nil])
-        [c setHidden:NO];
+    [user setHidden:NO];
     [self enableForm:YES];
     [submit setHidden:NO];
     [self configureSubmitTitle:@"Continue"];
@@ -1058,38 +1083,47 @@ static NSString *formattedGreeterClock(void) {
         BOOL alreadyShown = warning && status && [message isEqualToString:status];
         [self setStatusText:message isWarning:YES nudge:!alreadyShown];
     } else [self message:nil];
-    [self focusEntry];
+    if (direct) [self begin]; else [self focusEntry];
 }
 
 // The field that takes typing now. The pills hand the keyboard back to it.
 - (void)focusEntry {
     session->form = layout->form = entry ?: user;
-    [[self window] makeFirstResponder:entry ?: user];
+    if (phase == Choose || phase == Prompt) [[self window] makeFirstResponder:entry ?: user];
 }
 
 - (void)request:(NSDictionary *)request phase:(Phase)next {
     phase = next; pendingPower = nil;
-    [session setEnabled:NO]; [layout setEnabled:NO];
+    [self enableForm:NO];
     deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
     [submit setHidden:YES]; [cancel setHidden:YES];
     [self syncProgress];
     [self syncCardHeight:YES];
     [self arrange];
     [self setNeedsDisplay:YES];
-    [submit setEnabled:NO]; [cancel setEnabled:NO];
     if (!sendRequest(channel, request)) _exit(1);
+}
+
+- (void)begin {
+    [[self window] makeFirstResponder:nil];
+    [user setHidden:YES];
+    [self request:[NSDictionary dictionaryWithObjectsAndKeys:@"create_session", @"type", [user stringValue], @"username", nil]
+            phase:Creating];
 }
 
 - (void)cancelOperation:(id)sender { [self cancel:sender]; }
 
 - (void)cancel:(id)sender {
-    if (phase != Prompt) return;
+    if (phase != Prompt || powerTask) return;
     if (sender && sender != cancel) [cancel acknowledgePress];
     // The prompt can expire while a menu is open.
     LMChoiceMenu *menu = (LMChoiceMenu *)[[self window] firstResponder];
     if ([menu isKindOfClass:[LMChoiceMenu class]]) [menu finish:NO];
     [[self window] makeFirstResponder:nil];
     [entry setStringValue:@""]; [entry setHidden:YES];
+    // Back leaves the opening password for the username. A later step or an
+    // expired one starts that sign-in again.
+    if (sender && opening) direct = NO;
     if (sender) [self message:nil]; else [self warn:@"Sign-in timed out. Please try again."];
     [self request:[NSDictionary dictionaryWithObject:@"cancel_session" forKey:@"type"] phase:Cancelling];
 }
@@ -1105,14 +1139,15 @@ static NSString *formattedGreeterClock(void) {
             [self warn:[name length] > 256 ? @"Username is too long." : @"Enter a username to continue."];
             [self focusEntry]; return;
         }
-        [[self window] makeFirstResponder:nil];
-        for (NSControl *c in [NSArray arrayWithObjects:user, restart, shutdown, nil])
-            [c setHidden:YES];
         [self message:nil];
-        [self request:[NSDictionary dictionaryWithObjectsAndKeys:@"create_session", @"type", name, @"username", nil]
-                phase:Creating];
-        [self arrange];
+        [self begin];
     } else if (phase == Prompt) {
+        // A stray Return at the password should not count as a failed attempt.
+        if (entry == secret && ![[entry stringValue] length] && [[prompt lowercaseString] hasPrefix:@"password"]) {
+            pendingPower = nil;
+            [self warn:@"Enter your password to continue."];
+            [self focusEntry]; return;
+        }
         [[self window] makeFirstResponder:nil];
         [self message:nil];
         NSString *answer = [[entry stringValue] copy];
@@ -1143,8 +1178,18 @@ static NSString *formattedGreeterClock(void) {
         if (![type isEqual:@"success"] && ![type isEqual:@"error"]) _exit(1);
         [self reset:status]; return;
     }
+    NSString *kind = [response objectForKey:@"auth_message_type"];
+    opening = direct && phase == Creating;
+    if (opening && !([type isEqual:@"auth_message"] && ([kind isEqual:@"secret"] || [kind isEqual:@"visible"]))) {
+        // Nobody has asked to sign in yet. An account without a password, a
+        // fingerprint reader or a refusal waits for Continue at the username.
+        direct = NO;
+        [self request:[NSDictionary dictionaryWithObject:@"cancel_session" forKey:@"type"] phase:Cancelling];
+        return;
+    }
     if ([type isEqual:@"error"]) {
         [self warn:phase == Starting ? @"Couldn’t open the desktop. Try signing in again." :
+            direct ? @"Sign-in failed. Check your keyboard layout." :
             @"Sign-in failed. Check your username and keyboard layout, then try again."];
         [self request:[NSDictionary dictionaryWithObject:@"cancel_session" forKey:@"type"] phase:Cancelling];
         return;
@@ -1161,7 +1206,6 @@ static NSString *formattedGreeterClock(void) {
         return;
     }
     if (![type isEqual:@"auth_message"] || (phase != Creating && phase != Answering)) _exit(1);
-    NSString *kind = [response objectForKey:@"auth_message_type"];
     NSString *text = [response objectForKey:@"auth_message"];
     if (![text isKindOfClass:[NSString class]]) _exit(1);
     if ([kind isEqual:@"info"] || [kind isEqual:@"error"]) {
@@ -1187,9 +1231,10 @@ static NSString *formattedGreeterClock(void) {
     [self arrange];
     entry = [kind isEqual:@"secret"] ? (NSTextField *)secret : (NSTextField *)visible;
     [entry setStringValue:@""]; [entry setHidden:NO];
-    [submit setHidden:NO]; [self configureSubmitTitle:@"Sign in"]; [submit setEnabled:YES];
-    [cancel setHidden:NO]; [cancel setEnabled:YES];
-    [session setEnabled:YES]; [layout setEnabled:YES];
+    [submit setHidden:NO]; [self configureSubmitTitle:@"Sign in"];
+    [cancel setHidden:NO];
+    [self enableForm:YES];
+    [self extendPrompt];
     [self focusEntry];
     LMSyncTextFieldEditor(entry);
     [self setNeedsDisplay:YES];

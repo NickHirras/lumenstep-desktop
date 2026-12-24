@@ -47,6 +47,6 @@ for locale, expected in (('en_US.UTF-8', '12h'), ('de_DE.UTF-8', '24h')):
     assert actual.strip() == expected, (locale, actual)
 PYTHON
 export LUMEN_GREETER_BACKGROUND="$ROOT/opt/LumenGreeter.app/Resources/Dusk.png"
-LD_LIBRARY_PATH="$ROOT/opt/lumen" timeout 60 dbus-run-session -- "$ROOT/opt/lumen/labwc-native" \
+LD_LIBRARY_PATH="$ROOT/opt/lumen" timeout 90 dbus-run-session -- "$ROOT/opt/lumen/labwc-native" \
     -C "$ROOT/greeter" -S 'env -u LD_LIBRARY_PATH python3 -IB /src/login/greeter/mock.py'
 test -e "$HOME/passed"

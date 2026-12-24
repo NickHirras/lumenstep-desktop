@@ -439,9 +439,7 @@ def sign_in(run, shot=None):
     time.sleep(5)
     if shot:
         run.shot(shot)
-    # The one account is already chosen: Return, then the password.
-    machine.key('ret')
-    time.sleep(3)
+    # The one account opens on its password.
     machine.type(PASSWORD)
     if shot:
         run.shot(shot + '-password')
