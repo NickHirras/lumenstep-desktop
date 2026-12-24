@@ -139,6 +139,9 @@ class ConsoleServer(SeatServer):
         if argv[0] == '_plan':
             import console_plan_guard
             return console_plan_guard.handle(d, self.programs, argv[1:])
+        if argv[0] == '_find':
+            import console_recall
+            return console_recall.handle(d, argv[1:])
         if argv[0] == '_chat':
             return d.assistant.console_request(argv[1:])
         if argv[0] in ('assistant', 'ask'):

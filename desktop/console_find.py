@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Local, metadata-only desktop search. The query never leaves this panel."""
-from collections import Counter
+"""Desktop search with local filtering and optional, read-only Recall results."""
+from collections import Counter, deque
+from contextlib import contextmanager
 import curses
+import hashlib
 from itertools import islice
 import os
 from pathlib import Path
+import stat
 import time
 
 import console_cli
 import console_lists as lists
-from console_rich import clip, width
+from console_recall import KINDS, RECORDS, public_path
+from console_rich import clip, width, wrap
 from console_sessions import _THREAD
 import console_workflows as workflows
 from terminal_mcp import redact_terminal_scrollback
@@ -20,6 +24,7 @@ _GROUPS = {
     'windows': ('Windows', 'Focus'), 'files': ('Files', 'Reveal'),
     'open': ('Applications', 'Launch'), 'settings': ('Settings', 'Open'),
     'chat': ('Conversations', 'Resume'), 'run': ('Workflows', 'Review'),
+    'event': ('Calendar', 'Open'), 'contact': ('Contacts', 'Open'), 'mail': ('Mail', 'Open'),
 }
 _SOURCES = {'windows': ('windows', 'windows'), 'open': ('apps', 'apps'),
             'settings': ('settings', 'pages'), 'chat': ('chats', 'threads')}
@@ -43,7 +48,7 @@ def _private(data):
             or any(data.get(k) for k in ('locked', 'redacted', 'offline', 'unavailable')))
 
 
-def _status():
+def _status(panel):
     if os.getenv('LUMEN_MCP_SESSION_TOKEN'):
         return _UNAVAILABLE
     try:
@@ -52,29 +57,133 @@ def _status():
             return _HIDDEN if isinstance(data, dict) and data.get('sharing') else _UNAVAILABLE
     except _ERRORS:
         return _UNAVAILABLE
+    panel.personal = data.get('personal') is True
     return ''
 
 
-def _files(project):
+@contextmanager
+def _folder(path):
+    # O_NOFOLLOW protects only the last component. Walk each ancestor by fd.
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    fd = os.open('/', flags)
+    try:
+        for part in path.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _identity(info):
+    if stat.S_ISREG(info.st_mode):
+        return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def _files(project, identities):
     home = Path.home()
     roots = [Path(project) if project else Path.cwd(), home, home/'Documents', home/'Downloads']
-    for root in dict.fromkeys(roots):
-        if not root.is_absolute() or any(p.startswith('.') for p in root.parts) or not _safe(str(root)):
+    private = {home/'GNUstep'/'Library', home/'LumenStep'/'Mail', home/'Mailboxes', workflows.folder().parent,
+               Path(os.getenv('XDG_STATE_HOME') or home/'.local/state')/'lumenstep'}
+    if os.getenv('LUMEN_MAIL_LOCAL_DIR'):
+        private.add(Path(os.environ['LUMEN_MAIL_LOCAL_DIR']))
+    pending = deque((path, 0) for path in dict.fromkeys(roots))
+    visited = set()
+    remaining = 2048
+    while pending and remaining and len(visited) < 64:
+        root, depth = pending.popleft()
+        if (root in visited or root in private or private.intersection(root.parents)
+                or not public_path(root, home)):
             continue
+        visited.add(root)
         try:
-            fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
-            try:
-                with os.scandir(fd) as entries:
-                    names = sorted((e.name for e in islice(entries, 256) if not e.name.startswith('.')
-                                    and e.is_file(follow_symlinks=False)), key=str.casefold)
-            finally:
-                os.close(fd)
+            with _folder(root) as fd, os.scandir(fd) as entries:
+                for entry in sorted(islice(entries, min(256, remaining)), key=lambda e: e.name.casefold()):
+                    remaining -= 1
+                    if entry.name.startswith('.'):
+                        continue
+                    path = root / entry.name
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if depth < 4 and entry.name not in ('node_modules', '__pycache__'):
+                                pending.append((path, depth + 1))
+                            continue
+                        if not entry.is_file(follow_symlinks=False) or not public_path(path, home):
+                            continue
+                        identity = _identity(entry.stat(follow_symlinks=False))
+                    except (OSError, RuntimeError):
+                        continue
+                    if identity:
+                        target = ('files', str(path))
+                        identities[target] = identity
+                        yield lists.Item(target, entry.name, 'Home' if root == home else root.name)
         except OSError:
             continue
-        for name in names:
-            path = str(root/name)
-            if _safe(path):
-                yield lists.Item(('files', path), name, 'Home' if root == home else root.name)
+
+
+def _query(text):
+    words, kind = [], ''
+    for word in text.split():
+        if word.casefold().startswith('type:'):
+            kind = word[5:].casefold().lstrip('.')
+        else:
+            words.append(word)
+    return ' '.join(words), {'calendar': 'event', 'contacts': 'contact', 'notes': 'note',
+                             'file': 'files', 'app': 'open', 'window': 'windows',
+                             'workflow': 'run', 'conversation': 'chat'}.get(kind, kind)
+
+
+def _matches_type(row, kind):
+    if not kind or row.id[0] == kind:
+        return True
+    if row.id[0] == 'files':
+        ext = Path(row.label).suffix.lower().lstrip('.')
+        return ext in ('md', 'markdown', 'txt', 'org', 'rst') if kind == 'note' else ext == kind
+    return False
+
+
+def _score(row, words):
+    name, detail = row.label.casefold(), row.detail.casefold()
+    score = 0
+    for word in words:
+        if name.startswith(word):
+            continue
+        if word in name or word in detail:
+            score += 1
+        else:
+            letters = iter(name)
+            if not all(c in letters for c in word):
+                return None
+            score += 2
+    return score
+
+
+def _recent_key(target):
+    return hashlib.sha256(repr(target).encode()).digest()
+
+
+def _recall_rows(records, identities):
+    for hit in records[:24]:
+        if not isinstance(hit, dict):
+            continue
+        kind = hit.get('kind')
+        title, detail, snippet = map(_text, (hit.get('title'), hit.get('subtitle'), hit.get('snippet')))
+        if kind in RECORDS and _safe(hit.get('id')) and title:
+            yield lists.Item((kind, hit['id']), title, detail, snippet)
+        elif kind in ('note', 'pdf') and _safe(hit.get('path')):
+            path = Path(hit['path'])
+            try:
+                if not public_path(path, Path.home()):
+                    continue
+                with _folder(path.parent) as fd:
+                    identity = _identity(os.stat(path.name, dir_fd=fd, follow_symlinks=False))
+            except (OSError, RuntimeError):
+                continue
+            if identity:
+                target = ('files', str(path))
+                identities[target] = identity
+                yield lists.Item(target, path.name, 'Notes · ' + detail if kind == 'note' else detail, snippet)
 
 
 def _workflows():
@@ -107,9 +216,13 @@ def _items(verb, records):
 
 
 def _actions(argv):
+    if argv[0] in RECORDS:
+        return [('Open in ' + _GROUPS[argv[0]][0], 'record')]
     cmd = lists.Command(argv)
     choices = [(_GROUPS[argv[0]][1], cmd)]
-    if argv[0] == 'run':
+    if argv[0] == 'files':
+        choices.append(('Quick Look', 'preview'))
+    elif argv[0] == 'run':
         choices.append(('Show steps', lists.Command(('workflow', 'show', argv[-1]))))
     elif argv[0] == 'chat':
         choices.append(('Open in Assistant', lists.Command(('assistant', 'open', argv[-1]))))
@@ -124,10 +237,12 @@ def _collection(rows):
 class Find:
     def __init__(self, view, args):
         self.project = view.project_root
+        self.recent = view.find_recent = getattr(view, 'find_recent', deque(maxlen=32))
+        self.details = True
         self.hidden = self.note = ''
-        self.browser = lists.Browser(_collection([]))
-        self.refresh()
-        self.paste(' '.join(args))
+        self.close()
+        self.browser.query = console_cli.clean(redact_terminal_scrollback(' '.join(args)[:128]))[:128]
+        self.refresh(reset=True)
 
     def collection(self):
         # Own the Browser so both filter and menu are revoked on a privacy change.
@@ -135,21 +250,30 @@ class Find:
 
     def close(self):
         self.next_tick = None
+        self.rows, self.identities = [], {}
         self.browser = lists.Browser(_collection([]))
 
     def _hide(self, reason):
         self.close()
+        self.recent.clear()
         self.hidden, self.note = reason, ''
         self.next_tick = time.monotonic() + 1
 
-    def refresh(self):
-        if reason := _status():
+    def _recall_args(self):
+        query, kind = _query(self.browser.query)
+        if self.personal and len(query.replace(' ', '')) >= 3 and kind in ('', 'files', *KINDS):
+            return ['_find', query, kind]
+
+    def refresh(self, reset=False):
+        if reason := _status(self):
             return self._hide(reason)
-        rows, missing = [], []
+        rows, missing, identities = [], [], {}
         for verb in _GROUPS:
+            if verb in RECORDS:
+                continue
             try:
                 if verb == 'files':
-                    rows.extend(_files(self.project))
+                    rows.extend(_files(self.project, identities))
                 elif verb == 'run':
                     rows.extend(_workflows())
                 else:
@@ -160,17 +284,61 @@ class Find:
                     rows.extend(_items(verb, data[field]))
             except _ERRORS:
                 missing.append(_GROUPS[verb][0])
-        if reason := _status():
+        hits = []
+        if args := self._recall_args():
+            try:
+                data = console_cli.rpc(args)
+                if _private(data):
+                    return self._hide(_UNAVAILABLE)
+                hits = list(_recall_rows(data['results'], identities))
+            except _ERRORS:
+                missing.append('Recall')
+        if reason := _status(self):
             return self._hide(reason)
         self.note = 'Unavailable · ' + ', '.join(missing) if missing else ''
-        self.browser.update(_collection(rows), reset=bool(self.hidden))
+        b = self.browser
+        if b.selected in self.identities and self.identities[b.selected] != identities.get(b.selected):
+            b.selected = None
+        self.rows, self.identities = rows, identities
+        self._filter(b.query, hits if self.personal else [], reset=reset or bool(self.hidden))
         self.hidden = ''
         self.next_tick = time.monotonic() + 2
+
+    def _filter(self, text, hits=(), reset=True):
+        # Only Recall knows whether an indexed body matched. Its snippet need
+        # not contain every word, and is dropped on the very next edit.
+        b = self.browser
+        query, kind = _query(text)
+        words = query.casefold().split()
+        recent = {key: i for i, key in enumerate(self.recent)}
+        matches = {}
+        for row in self.rows:
+            if _matches_type(row, kind) and (score := _score(row, words)) is not None:
+                matches[row.id] = score, row
+        for row in hits:
+            if _matches_type(row, kind):
+                score = _score(row, words)
+                matches[row.id] = (score if score is not None else 1), row
+        order = {name: i for i, name in enumerate(_GROUPS)}
+
+        def rank(pair):
+            score, row = pair
+            index = recent.get(_recent_key(row.id), -1) if recent else -1
+            return order[row.id[0]], score, -index
+
+        rows = [row for _, row in sorted(matches.values(), key=rank)]
+        # The shared browser owns selection and its action stack. Feed it the
+        # already filtered collection without applying its substring filter.
+        b.query = ''
+        b.update(_collection(rows), reset=reset)
+        b.query = text
+        if reset and self._recall_args():
+            self.next_tick = min(self.next_tick or float('inf'), time.monotonic() + .2)
 
     def paste(self, text):
         b = self.browser
         if not self.hidden and not b.stack:
-            b.filter(console_cli.clean(redact_terminal_scrollback((b.query + text)[:128])))
+            self._filter(console_cli.clean(redact_terminal_scrollback((b.query + text)[:128]))[:128])
 
     def key(self, view, key):
         b = self.browser
@@ -181,16 +349,47 @@ class Find:
         if isinstance(key, str) and key.isprintable():
             self.paste(key)
             return
-        result = b.key(key)
-        if isinstance(result, lists.Command):
+        if not b.stack and key in ('\x15', '\x7f', '\b', curses.KEY_BACKSPACE):
+            self._filter('' if key == '\x15' else b.query[:-1])
+            return
+        if not b.stack and key == '\x10':
+            self.details = not self.details
+            return
+        if not b.stack and key == '\x0f' and b.selected and b.selected[0] == 'files':
+            result = 'preview'
+        else:
+            result = b.key(key)
+        if isinstance(result, lists.Command) or result in ('record', 'preview'):
             # Re-fetch before sending even a draft to the prompt. Never retarget
             # a stale click or menu slot when its original match disappeared.
             target = b.selected
             self.refresh()
-            if self.browser.selected == target:
-                return 'run', result
+            if self.browser.selected != target:
+                return
+            if result == 'record':
+                try:
+                    reply = console_cli.rpc([*self._recall_args(), target[1]])
+                    if _private(reply):
+                        return self._hide(_UNAVAILABLE)
+                    if reply.get('opened') is not True:
+                        raise ValueError
+                except _ERRORS:
+                    self.note = 'Could not open this record. Select it again.'
+                    b.stack.clear()
+                    return
+            if not isinstance(result, lists.Command) or not result.draft:
+                token = _recent_key(target)
+                if token in self.recent:
+                    self.recent.remove(token)
+                self.recent.append(token)
+            if result == 'record':
+                return 'back'
+            if result == 'preview':
+                b.stack.clear()
+                return 'preview', target[1]
+            return 'run', result
         elif key == curses.KEY_RIGHT:
-            if reason := _status():
+            if reason := _status(self):
                 self._hide(reason)
 
     def draw(self, view, put, h, w, age=None):
@@ -210,21 +409,52 @@ class Find:
             put(4, 2, clip(self.hidden or 'No matches', w-4), 'muted')
             put(5, 2, clip('Retrying automatically' if self.hidden else 'Try a name or ID', w-4), 'muted')
         else:
-            self._draw_rows(put, palette, h, w)
+            split = w * 3 // 5 if self.details and w >= 92 and b.index >= 0 else w
+            self._draw_rows(put, palette, h, split)
+            if split < w:
+                self._draw_details(put, h, w, split)
         palette.rail(put, h-3, w, age)
         hint, detail = 'Esc Back', '↑↓ Select' if b.visible else 'Ctrl+U Clear'
         if self.hidden:
             detail = ''
         elif b.index >= 0:
             verb = _GROUPS[b.selected[0]][1]
-            hint = f'↑↓ Move   Enter {verb}   → Actions   Tab Edit   Esc Back'
-            detail = lists.Command(b.selected).line
+            row = b.visible[b.index]
+            record = b.selected[0] in RECORDS
+            hint = f'↑↓ Move   Enter {verb}   → Actions'
+            if b.selected[0] == 'files':
+                hint += '   Ctrl+O Quick Look'
+            if not record:
+                hint += '   Tab Edit'
+            if w >= 92:
+                hint += '   Ctrl+P Details'
+            hint += '   Esc Back'
+            detail = (row.search or row.detail) if record else lists.Command(b.selected).line
             if width(hint) > w-3:
                 hint = f'Enter {verb}  →  Esc'
+                if w >= 92:
+                    hint += '   Ctrl+O Quick Look   Ctrl+P Details' if b.selected[0] == 'files' else '   Ctrl+P Details'
         put(h-2, 1, clip(hint, w-3), 'accent')
         put(h-1, 1, clip(self.note or detail, w-3), 'muted')
         view.screen.move(h-2, 0)
         view.screen.refresh()
+
+    def _draw_details(self, put, h, w, split):
+        row = self.browser.visible[self.browser.index]
+        for y in range(4, h-3):
+            put(y, split, '│', 'muted')
+        lines = [('DETAILS', 'accent'), (row.label, 'title'), (row.detail, 'muted')]
+        if row.search:
+            lines.append((row.search, 'text'))
+        if row.id[0] == 'files':
+            lines.append((row.id[1], 'muted'))
+        y = 4
+        for text, style in lines:
+            for line in wrap(text, w-split-4):
+                if y >= h-3:
+                    return
+                put(y, split+2, line, style)
+                y += 1
 
     def _draw_rows(self, put, palette, h, w):
         b = self.browser

@@ -14,6 +14,7 @@ where the previous one ran out of its time budget.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack, closing
 import heapq
 import json
 import os
@@ -721,9 +722,35 @@ class RecallIndex:
 
     # Search
 
+    def _cached_reader(self):
+        """Use only an existing, private cache. Never initialize or repair a database."""
+        if self.db_path is None:
+            return None
+        # A read-only WAL connection can still create sidecars. For a closed,
+        # checkpointed cache, open an immutable snapshot instead.
+        wal, shm = (Path(f'{self.db_path}{suffix}') for suffix in ('-wal', '-shm'))
+        options = 'mode=ro'
+        paths = [self.state_dir, self.db_path]
+        if wal.exists():
+            paths.extend((wal, shm))
+        else:
+            options += '&immutable=1'
+        for path in paths:
+            check = stat.S_ISDIR if path == self.state_dir else stat.S_ISREG
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return None
+            if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return None
+        conn = sqlite3.connect(f'{self.db_path.as_uri()}?{options}', uri=True, timeout=0.05)
+        deadline = time.monotonic() + 0.08
+        conn.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+        return conn
+
     def search(self, query: str, *, kinds=None, limit: int = 8,
                allowed_roots: list[Path] | None = None, allow_app_stores: bool = True,
-               safe_mode: bool = True, refresh: bool = True) -> list[dict]:
+               safe_mode: bool = True, refresh: bool = True, cached_only: bool = False) -> list[dict]:
         """Return ranked hits. `allowed_roots` limits notes and PDFs to those folders."""
         self._check_unlocked()
         expression = _build_fts_query(query)
@@ -743,13 +770,21 @@ class RecallIndex:
                 clauses.append('(d.path >= ? AND d.path < ?)')
                 params += [prefix + '/', prefix + '0']
             where.append(f"({' OR '.join(clauses)})")
-        with self._lock:
-            if refresh:
-                try:
-                    self.refresh_if_stale()
-                except sqlite3.OperationalError:
-                    pass  # Another index is writing. Search what is already there.
-            conn = self._connect()
+        with self._lock, ExitStack() as stack:
+            if cached_only:
+                conn = self._cached_reader()
+                if conn is None:
+                    return []
+                stack.enter_context(closing(conn))
+                if conn.execute('PRAGMA user_version').fetchone()[0] != _SCHEMA_VERSION:
+                    return []
+            else:
+                if refresh:
+                    try:
+                        self.refresh_if_stale()
+                    except sqlite3.OperationalError:
+                        pass  # Another index is writing. Search what is already there.
+                conn = self._connect()
             rows = conn.execute(
                 'SELECT d.id, d.kind, d.title, d.detail, d.path, d.item_id, d.page, '
                 f"bm25(fts, 8.0, 1.0) AS weight FROM fts JOIN docs d ON d.id = fts.rowid "
@@ -761,6 +796,16 @@ class RecallIndex:
                 identity = (kind, path if kind in FILE_KINDS else (item_id or (title, detail)))
                 if identity in seen or not source.is_file():
                     continue
+                if cached_only:
+                    # We cannot repair stale rows here. Suppress old excerpts and
+                    # positional IDs (e.g. mbox offsets) until Recall refreshes.
+                    signature = conn.execute(
+                        'SELECT reader, mtime_ns, size FROM sources JOIN docs USING(source_key) '
+                        'WHERE docs.id=?', (row_id,)).fetchone()
+                    if (not signature or source.resolve() != source
+                            or _signature(source, signature[0]) != signature[1:]
+                            or (kind in FILE_KINDS and self._indexable_file(source) != source)):
+                        continue
                 if kind in FILE_KINDS:
                     # The file may have been replaced since it was indexed.
                     resolved = source.resolve()

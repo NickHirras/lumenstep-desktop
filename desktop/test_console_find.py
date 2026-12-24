@@ -19,6 +19,8 @@ import console_cli
 from console_find import Find
 from console_lists import Command
 from console_rich import width
+import console_recall
+import recall
 import console_workflows as workflows
 
 
@@ -27,6 +29,8 @@ class FindTests(unittest.TestCase):
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, HOME=root, XDG_CONFIG_HOME=root, XDG_STATE_HOME=root,
                                      LUMEN_MCP_SESSION_TOKEN='', NO_COLOR='1'))
+        for name in ('LUMEN_READER_DATA_DIR', 'LUMEN_RECORDER_DATA_DIR', 'LUMEN_MAIL_LOCAL_DIR'):
+            os.environ.pop(name, None)
         self.root = Path(root)
         self.view = SimpleNamespace(project_root=self.root, palette=Palette('mono'), screen=Mock())
         self.file = self.root/'Documents'/"Design team's notes.md"
@@ -188,6 +192,158 @@ class FindTests(unittest.TestCase):
         self.file.symlink_to(self.root/'Design pipe')
         self.assertIsNone(panel.key(self.view, '\t'))
         self.assertIsNone(panel.browser.selected)
+
+    def test_recursive_type_fuzzy_space_details_recent_and_quick_look(self):
+        folder = self.file.parent/'Study'/'2026'
+        folder.mkdir(parents=True)
+        first, second = folder/'Annual report.pdf', folder/'Annual revision.PDF'
+        for path in (first, second, folder/'Annual report.txt', folder/'Annual password.pdf'):
+            path.touch()
+        (folder/'Loop').symlink_to(self.root)
+        panel = Find(self.view, ['type:PDF', 'anl'])
+        for key in ' re':
+            panel.key(self.view, key)
+        self.assertEqual(panel.browser.query, 'type:PDF anl re')
+        self.assertEqual([r.label for r in panel.browser.visible], [first.name, second.name])
+        self.assertIn('DETAILS', self.draw(panel, 18, 110))
+        panel.key(self.view, '\x10')
+        self.assertNotIn('DETAILS', self.draw(panel, 18, 110))
+        panel.key(self.view, curses.KEY_DOWN)
+        panel.key(self.view, curses.KEY_RIGHT)
+        self.assertIn('Quick Look', self.draw(panel, 12, 24))
+        panel.key(self.view, curses.KEY_DOWN)
+        self.assertEqual(panel.key(self.view, '\n'), ('preview', str(second)))
+        panel.close()
+        panel = Find(self.view, ['type:pdf', 'annual'])
+        self.assertEqual(panel.browser.selected, ('files', str(second)))
+        self.assertEqual(panel.key(self.view, '\x0f'), ('preview', str(second)))
+        second.unlink()
+        second.write_text('replacement')
+        self.assertIsNone(panel.key(self.view, '\x0f'))
+        self.assertIsNone(panel.browser.selected)
+
+    def test_nested_link_hidden_and_depth(self):
+        folder = self.file.parent
+        for i in range(6):
+            folder = folder/str(i)
+            folder.mkdir()
+            (folder/f'April{i}.pdf').touch()
+        for name in ('.hidden', 'keyrings', 'node_modules'):
+            sub = self.root/name
+            sub.mkdir()
+            (sub/'April.pdf').touch()
+        (self.root/'Alias').symlink_to(self.file.parent)
+        self.view.project_root = self.root/'Alias'/'0'
+        panel = Find(self.view, ['April', 'type:pdf'])
+        self.assertEqual([r.label for r in panel.browser.visible], [f'April{i}.pdf' for i in range(4)])
+
+    def service(self):
+        from actions_broker import ActionsBroker
+        runtime = self.root/'run'
+        runtime.mkdir()
+        actions = SimpleNamespace(personal=True, runtime=runtime, lock_path=runtime/'locked',
+                                  selection_meta={})
+        actions._search_allowed = lambda query: ActionsBroker._search_allowed(actions, query)
+        desk = SimpleNamespace(clipboard=SimpleNamespace(actions=actions),
+                               notifications=SimpleNamespace(private=lambda: self.data['status']['sharing']))
+        self.data['status']['personal'] = True
+        self.rpc.side_effect = lambda argv: (console_recall.handle(desk, argv[1:])
+                                             if argv[0] == '_find' else self.data[argv[0]])
+        return actions
+
+    def test_cached_content_and_exact_record_bridge(self):
+        actions = self.service()
+        self.file.write_text('quartz token=private-value')
+        for name, content in (
+                ('GNUstep/Library/LumenCalendar/Work.ics',
+                 'BEGIN:VEVENT\nUID:ev-1\nSUMMARY:Workshop\nDESCRIPTION:quartz\nEND:VEVENT\n'),
+                ('GNUstep/Library/LumenContacts/Book.vcf',
+                 'BEGIN:VCARD\nUID:c-1\nFN:Ada\nORG:Quartz\nEND:VCARD\n'),
+                ('Mailboxes/Inbox',
+                 'From a@example.invalid Mon Dec 14 10:00:00 2026\nSubject:Invoice\n\nQuartz\n')):
+            path = self.root/name
+            path.parent.mkdir(parents=True)
+            path.write_text(content)
+        pdf = self.file.with_name('Scan.pdf')
+        pdf.write_bytes(b'%PDF')
+        index = recall.RecallIndex(runtime_dir=actions.runtime, personal=True)
+        self.addCleanup(index.close)
+        with patch('lumen_mcp.extract_pdf_pages_text', return_value=(1, [(1, 'quartz')])):
+            self.assertTrue(index.refresh(time_budget_ms=1000)['complete'])
+        with patch.object(recall.RecallIndex, 'refresh', side_effect=AssertionError), \
+                patch.object(recall.RecallIndex, '_connect', side_effect=AssertionError):
+            panel = Find(self.view, ['quartz'])
+            self.assertEqual([r.id[0] for r in panel.browser.visible],
+                             ['files', 'files', 'event', 'contact', 'mail'])
+            self.assertNotIn('private-value', repr(panel.browser.visible))
+            self.assertNotIn('ev-1', repr(panel.browser.visible))
+            index.close()
+            before = {p: p.stat().st_mtime_ns for p in index.state_dir.iterdir()}
+            panel = Find(self.view, ['type:pdf', 'quartz'])
+            self.assertEqual(panel.browser.selected, ('files', str(pdf)))
+            self.assertIn('Page 1', self.draw(panel, 16, 110))
+            panel = Find(self.view, ['type:note', 'quartz'])
+            self.assertIn('[redacted]', self.draw(panel, 20, 110))
+            self.file.write_text('changed')
+            self.assertIsNone(panel.key(self.view, '\x0f'))
+            self.assertFalse(panel.browser.visible)
+            self.assertEqual(before, {p: p.stat().st_mtime_ns for p in index.state_dir.iterdir()})
+        with patch('recall.activate_deep_link_outcome', return_value={'ok': True}) as activate:
+            self.assertFalse(console_cli.rpc(['_find', 'quartz', 'event', '/open Terminal'])['opened'])
+            activate.assert_not_called()
+            panel = Find(self.view, ['type:calendar', 'quartz'])
+            self.assertIsNone(panel.key(self.view, '\t'))
+            self.assertEqual(panel.key(self.view, '\n'), 'back')
+            outcome = activate.call_args.args[0]
+            self.assertEqual((outcome['action'], outcome['event_id']), ('open_calendar', 'ev-1'))
+            self.assertNotIn('query', outcome)
+            panel = Find(self.view, ['type:mail', 'quartz'])
+            (self.root/'Mailboxes/Inbox').unlink()
+            self.assertIsNone(panel.key(self.view, '\n'))
+            activate.assert_called_once()
+
+    def test_cache_never_repairs_unsafe_or_damaged_files(self):
+        self.service()
+        db = self.root/'lumenstep/recall.sqlite3'
+        db.parent.chmod(0o700)
+        db.write_bytes(b'not a database')
+        db.chmod(0o644)
+        self.assertEqual(console_cli.rpc(['_find', 'design', ''])['results'], [])
+        db.chmod(0o600)
+        panel = Find(self.view, ['design'])
+        self.assertIn('Unavailable · Recall', self.draw(panel))
+        self.assertEqual(db.read_bytes(), b'not a database')
+        self.assertEqual(list(db.parent.glob('recall*')), [db])
+        self.assertEqual(panel.browser.selected, ('windows', 'focus', '@9'))
+
+    def test_missing_index_privacy_and_late_results(self):
+        actions = self.service()
+        db = self.root/'lumenstep/recall.sqlite3'
+        panel = Find(self.view, ['quartz'])
+        self.assertFalse(db.exists())
+        with patch('recall.search_desktop_recall') as search:
+            for field in ('protected', 'sharing', 'locked', 'preview'):
+                actions.selection_meta['protected'] = field == 'protected'
+                self.data['status']['sharing'] = field == 'sharing'
+                actions.personal = field != 'preview'
+                if field == 'locked':
+                    actions.lock_path.touch()
+                self.assertTrue(console_cli.rpc(['_find', 'quartz', ''])['redacted'])
+                actions.lock_path.unlink(missing_ok=True)
+            search.assert_not_called()
+            actions.personal = True
+            panel.key(self.view, '\x15')
+            panel.paste('Design')
+            panel.key(self.view, curses.KEY_DOWN)
+            target = panel.browser.selected
+            search.return_value = [dict(kind='contact', title='Design Studio', subtitle='Contacts',
+                                        item_id='c1', snippet='Design')]
+            search.assert_not_called()
+            panel.refresh()
+            self.assertEqual(panel.browser.selected, target)
+            self.assertIn('Design Studio', self.draw(panel))
+            panel.key(self.view, 'x')
+            self.assertNotIn('Design Studio', self.draw(panel))
 
 
 if __name__ == '__main__':
