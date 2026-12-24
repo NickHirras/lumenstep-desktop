@@ -718,7 +718,7 @@ static NSImage *wCachedImage(NSString *path) {
     NSString *outputName;
     unsigned layerRole;
     int posX, posY;
-    BOOL keyboardEnabled;
+    BOOL keyboardEnabled;   // Quick Peek, or a card showing its back: a click may give it the keyboard.
     BOOL surfaceClosed; // The compositor closed it, usually because its display left.
 }
 - (id)initForWidget:(NSDictionary *)model layer:(unsigned)layer peek:(BOOL)peek;
@@ -1064,6 +1064,7 @@ static NSImage *wCachedImage(NSString *path) {
             [fld setToolTip:lbl];
             [fld setTarget:self];
             [fld setAction:@selector(commitSettingField:)];
+            [[fld cell] setSendsActionOnEndEditing:YES];    // leaving the field keeps what was typed
             [self addSubview:fld];
             fy += 30;
         }
@@ -1177,7 +1178,13 @@ static NSImage *wCachedImage(NSString *path) {
         return;
     }
     NSString *val = [[[sender stringValue] copy] autorelease] ?: @"";
-    if ([sender isKindOfClass:[WidgetSecretField class]]) [sender setStringValue:@""];   // it is not kept on screen
+    if ([sender isKindOfClass:[WidgetSecretField class]]) {
+        [sender setStringValue:@""];    // it is not kept on screen
+    } else {
+        // Leaving a field sends this too. A value that did not change is not a reason to read the source again.
+        id kept = [wSub(widgetModel, @"settings_values") objectForKey:key];
+        if ([val isEqualToString:(kept ? [kept description] : @"")]) return;
+    }
     if (draft) {
         [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
             @"draft_setting", @"op",
@@ -1195,6 +1202,11 @@ static NSImage *wCachedImage(NSString *path) {
 }
 
 - (void)flipCard:(id)sender {
+    // A field on this card that is still being typed in is saved first.
+    id editing = [[self window] firstResponder];
+    if (editing != self && [editing isKindOfClass:[NSView class]] && [(NSView *)editing isDescendantOf:self]
+        && ![[self window] makeFirstResponder:self])    // the card keeps the keys in Quick Peek
+        [[self window] makeFirstResponder:nil];
     if (isPreviewDraft) {
         [[WidgetBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"draft_flip" forKey:@"op"]];
     } else {
@@ -1309,15 +1321,16 @@ static NSImage *wCachedImage(NSString *path) {
     if (isPreviewDraft) return nil;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Widget"] autorelease];
     BOOL flipped = wBool(widgetModel, @"flipped");
+    // A card has the keyboard only in Quick Peek, so that is the only place its menu names shortcuts.
     NSMenuItem *flipItem = [[[NSMenuItem alloc] initWithTitle:(flipped ? @"Show Widget Front" : @"Flip for Info & Settings")
                                                        action:@selector(flipCard:)
-                                                keyEquivalent:@"i"] autorelease];
+                                                keyEquivalent:(isQuickPeek ? @"i" : @"")] autorelease];
     [flipItem setTarget:self];
     [menu addItem:flipItem];
 
     NSMenuItem *editItem = [[[NSMenuItem alloc] initWithTitle:@"Edit Widget…"
                                                        action:@selector(openInStudio:)
-                                                keyEquivalent:@"e"] autorelease];
+                                                keyEquivalent:(isQuickPeek ? @"e" : @"")] autorelease];
     [editItem setTarget:self];
     [menu addItem:editItem];
 
@@ -1950,7 +1963,7 @@ static NSImage *wCachedImage(NSString *path) {
         layerRole = layer;
         posX = (int)wInt(model, @"x");
         posY = (int)wInt(model, @"y");
-        keyboardEnabled = peek;
+        keyboardEnabled = peek || wBool(model, @"flipped");
         [self setReleasedWhenClosed:NO];
         [self setOpaque:NO];
         [self setBackgroundColor:[NSColor clearColor]];
@@ -1973,7 +1986,7 @@ static NSImage *wCachedImage(NSString *path) {
             return nil;
         }
         [self orderFront:nil];
-        [server desktopKeyboard:(peek ? 2 : 0) forWindow:[self windowNumber] top:posY left:posX];
+        [server desktopKeyboard:(keyboardEnabled ? 2 : 0) forWindow:[self windowNumber] top:posY left:posX];
     }
     return self;
 }
@@ -1997,6 +2010,11 @@ static NSImage *wCachedImage(NSString *path) {
         [(WidgetCardView *)[self contentView] rightMouseDown:event];
         return;
     }
+    // The keyboard went to another window or card. What was being typed here is saved, not lost.
+    if ([event type] == NSAppKitDefined && [event subtype] == GSAppKitWindowFocusOut
+        && [[self firstResponder] isKindOfClass:[NSText class]]
+        && ![self makeFirstResponder:[self contentView]])   // the card keeps the keys in Quick Peek
+        [self makeFirstResponder:nil];
     [super sendEvent:event];
 }
 
@@ -2005,7 +2023,7 @@ static NSImage *wCachedImage(NSString *path) {
     [super layerClosed];
 }
 
-- (BOOL)canBecomeKeyWindow { return keyboardEnabled || wBool(((WidgetCardView *)[self contentView])->widgetModel, @"flipped"); }
+- (BOOL)canBecomeKeyWindow { return keyboardEnabled; }
 - (BOOL)canBecomeMainWindow { return NO; }
 
 - (void)layerEnteredOutput:(NSString *)name {
@@ -3792,8 +3810,11 @@ static const CGFloat ChatPad = 12.0;
             }
         } else {
             if (!wBool(wm, @"occluded") || peek) {
-                if (existing->posX != nx || existing->posY != ny || existing->keyboardEnabled != peek) {
-                    [existing updatePositionX:nx y:ny keyboard:peek];
+                // The front of a card at rest is passive and never has the keyboard. Its back is a
+                // small form: a click on it may take the keyboard, as a click on any window does.
+                BOOL keys = peek || wBool(wm, @"flipped");
+                if (existing->posX != nx || existing->posY != ny || existing->keyboardEnabled != keys) {
+                    [existing updatePositionX:nx y:ny keyboard:keys];
                 }
                 WidgetCardView *cv = (WidgetCardView *)[existing contentView];
                 [cv configureWithModel:wm draft:NO peek:peek];

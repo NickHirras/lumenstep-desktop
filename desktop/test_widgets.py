@@ -3255,6 +3255,23 @@ def _atspi_focused(app) -> list[str] | None:
     return None
 
 
+def _atspi_text(app) -> str:
+    """What the app's text views hold, as assistive tools read it."""
+    from gi.repository import Atspi
+    try:
+        app.clear_cache()
+    except Exception:
+        pass
+    found = []
+    for node in _atspi_nodes(app):
+        try:
+            if node.get_role_name() == 'text' and node.get_text_iface() is not None:
+                found.append(Atspi.Text.get_text(node, 0, 2000))
+        except Exception:
+            continue
+    return '\n'.join(found)
+
+
 def _changed_width(first: Path, second: Path) -> int:
     """Width in pixels of the widest thing that moved between two captures, below the panel."""
     from PIL import Image, ImageChops
@@ -3515,6 +3532,76 @@ def run_wayland_integration(shell_ui: str, shots_dir: Path) -> None:
         assert _widget_rpc(sock_path)['studio_open'] is False
         _widget_rpc(sock_path, {'op': 'undo_remove'})
         _wait_until(lambda: len(_widget_rpc(sock_path)['widgets']) == 3, timeout=4.0)
+
+        # 4c. A card on the desktop is typed into, with a window in use beside it. Typing stays in the
+        #     window until a field on the card's back is clicked, every way of leaving the field keeps
+        #     what was typed, and the window has the keyboard again afterwards.
+        cal_id = up_next['widget_id']
+
+        def calendar_card() -> dict:
+            return next(w for w in _widget_rpc(sock_path)['widgets'] if w['widget_id'] == cal_id)
+
+        def click_at(x: int, y: int) -> None:
+            subprocess.run(['wlrctl', 'pointer', 'move', '-10000', '-10000'], check=True)
+            subprocess.run(['wlrctl', 'pointer', 'move', str(x), str(y)], check=True)
+            subprocess.run(['wlrctl', 'pointer', 'click', 'left'], check=True)
+
+        def click_card(dx: int, dy: int) -> None:
+            card = calendar_card()
+            click_at(card['x'] + dx, card['y'] + dy)
+
+        def card_filter() -> str:
+            return calendar_card()['settings_values'].get('calendar_filter', '')
+
+        def typed(*keys: str) -> None:
+            subprocess.run(['wtype', '-s', '300', *keys, '-s', '200'], check=True)
+
+        subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenEditor'], check=True)
+        editor_app = _wait_until(lambda: _find_atspi_app('Editor'), timeout=8.0)
+
+        def in_editor(words: str):
+            return _wait_until(lambda: words in _atspi_text(editor_app), timeout=5.0)
+
+        widgets_app = _wait_until(_find_atspi_widgets_app, timeout=8.0)
+        typed('one ')
+        in_editor('one')
+        _widget_rpc(sock_path, {'op': 'widget_flip', 'widget_id': cal_id})
+        _wait_until(lambda: calendar_card()['flipped'], timeout=4.0)
+        time.sleep(0.6)
+        typed('two ')
+        in_editor('one two')            # turning a card over does not take the keyboard
+        assert card_filter() == '', f'A card that was not clicked took typing: {card_filter()!r}'
+        click_card(237, 87)             # the one field on the back of a Wide card
+        # This seat has a keyboard only while wtype runs, so the card hears of its focus with the first key.
+        typed('standup')
+        field = _wait_until(lambda: _atspi_focused(widgets_app), timeout=4.0)
+        assert field == ['entry', 'Filter keyword (optional)'], f'The clicked field does not have the keyboard: {field}'
+        assert card_filter() == '', 'A field saved before it was left'
+        typed('-k', 'Return')
+        _wait_until(lambda: card_filter() == 'standup', timeout=5.0)
+        assert 'standup' not in _atspi_text(editor_app), 'Typing on the card also reached the window'
+        _grim(shots_dir / 'widgets-card-typed.png')
+        click_card(237, 87)
+        typed('-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-s', '100', 'retro')
+        click_card(321, 24)             # Done, without Return
+        _wait_until(lambda: not calendar_card()['flipped'] and card_filter() == 'retro', timeout=5.0)
+        typed('three ')
+        in_editor('one two three')      # the window has the keyboard back with no click
+        _widget_rpc(sock_path, {'op': 'widget_flip', 'widget_id': cal_id})
+        _wait_until(lambda: calendar_card()['flipped'], timeout=4.0)
+        time.sleep(0.6)
+        click_card(237, 87)
+        typed('-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-s', '100', 'planning')
+        click_at(300, 400)              # back to the window, again without Return
+        _wait_until(lambda: card_filter() == 'planning', timeout=5.0)
+        typed('four ')
+        in_editor('one two three four')
+        assert card_filter() == 'planning', f'A card kept the keyboard after its window was clicked: {card_filter()!r}'
+        typed('-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-s', '100', '-k', 'BackSpace')
+        subprocess.run(['wlrctl', 'toplevel', 'minimize', 'app_id:LumenEditor'], check=False)
+        _widget_rpc(sock_path, {'op': 'widget_setting', 'widget_id': cal_id, 'key': 'calendar_filter', 'value': ''})
+        _widget_rpc(sock_path, {'op': 'widget_flip', 'widget_id': cal_id})
+        _wait_until(lambda: not calendar_card()['flipped'] and card_filter() == '', timeout=4.0)
 
         # 5. Crash / SIGKILL Isolation: kill -9 LumenWidgets -> shell stays healthy!
         pids = _pgrep_widgets()
