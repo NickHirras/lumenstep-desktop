@@ -629,7 +629,8 @@ class StoreTests(SystemMCPCase):
             self.skipTest('needs the source tree')
         body = source.read_text().split('- (NSDictionary *)bridgePerform:', 1)[1].split('\n@end', 1)[0]
         for word in ('change:', 'remove:', 'installFwupd', 'updateFirmware', 'updateAllFirmware', 'showReview', 'submitForm',
-                     'pkexec', 'helper', 'backend', 'performSelector', 'NSSelectorFromString', 'beginJob'):
+                     'pkexec', 'sudo', 'helper', 'backend', 'checkForUpdates', 'ListRefresh', 'performSelector',
+                     'NSSelectorFromString', 'beginJob'):
             self.assertNotIn(word, body)
 
 

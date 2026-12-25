@@ -1,0 +1,685 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Who is asked for a password, how often, and where the catalog comes from.
+# Runs as root inside a disposable container without a network: made-up
+# accounts, an archive signed on the spot, the real sudo, the real polkit and
+# its own text agent answered by store/test-agent.py. See store/README.md.
+#
+# Nobody is "at the computer" in a container, so polkit applies each action's
+# allow_any there. The shipped policy is tested as it is first (every change
+# asks, nothing is kept). The rest runs against a copy in which allow_any takes
+# the value of allow_active, to stand in for a person in a local session.
+set -euo pipefail
+test -f /run/.containerenv
+
+helper=/usr/libexec/lumen-store-helper
+policy=/usr/share/polkit-1/actions/org.lumenstep.store.policy
+work=/tmp/auth
+out=/out/auth
+record=$work/record
+sudo_log=/var/log/sudo.log
+export DISPLAY=:77 LUMEN_STORE_TEST=1 LC_ALL=C.UTF-8
+unset LUMEN_STORE_PREVIEW LUMEN_STORE_OFFLINE
+
+rm -rf "$out" "$work"
+mkdir -p "$out" "$work"
+chmod 1777 "$work"
+cd "$out"
+
+log=
+store_logs=()
+win=
+store_pid=
+agent_pid=
+fail() {
+    echo "FAIL: $*" >&2
+    [[ -n $log && -f $log ]] && tail -25 "$log" >&2
+    [[ -f $record ]] && { echo "--- prompts"; cat "$record"; } >&2
+    import -window root "$out/failure.png" 2>/dev/null || true
+    exit 1
+}
+count() { grep -Fc -- "$2" "$1" 2>/dev/null || true; }
+# wait_count FILE TEXT N: wait until TEXT has appeared on N lines of FILE.
+wait_count() {
+    for _ in $(seq 1 "${4:-160}"); do
+        [[ $(count "$1" "$2") -ge $3 ]] && return 0
+        sleep .25
+    done
+    fail "waited for $3 × '$2' in $1"
+}
+prompts() { wc -l <"$record"; }
+installed() { dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -Fq 'install ok installed'; }
+digest() { sha256sum -- "$1" | cut -d' ' -f1; }
+as() { local user=$1; shift; runuser -u "$user" -- env HOME="/home/$user" "$@"; }
+
+echo "=== [1/8] An archive signed on the spot, and no package lists ==="
+mkdir -p "$work"/repo/{pool/main,dists/trixie/main/binary-amd64} "$work/gnupg" "$work/bad/dists/trixie/main/binary-amd64"
+chmod 700 "$work/gnupg"
+for name in one two three four five six; do
+    pkg=$work/src-$name
+    mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/lumen-auth-$name"
+    cat >"$pkg/DEBIAN/control" <<CTL
+Package: lumen-auth-$name
+Version: 1.0
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Store QA <qa@lumenstep.invalid>
+Description: Sample notebook $name
+ A documentation-only package for testing how Store asks for authorization.
+CTL
+    echo "sample $name" >"$pkg/usr/share/lumen-auth-$name/README"
+    if [[ $name == one ]]; then
+        printf '#!/bin/sh\numask >/var/lib/lumen-auth-umask\n' >"$pkg/DEBIAN/postinst"
+        chmod 755 "$pkg/DEBIAN/postinst"
+    fi
+    dpkg-deb --build --root-owner-group "$pkg" "$work/repo/pool/main/lumen-auth-${name}_1.0_all.deb" >/dev/null
+done
+GNUPGHOME=$work/gnupg gpg --batch --passphrase '' --quick-generate-key 'Store Auth Test <qa@lumenstep.invalid>' default default never >/dev/null 2>&1
+mkdir -p /etc/apt/keyrings
+GNUPGHOME=$work/gnupg gpg --batch --export 'Store Auth Test' >/etc/apt/keyrings/auth-test.gpg
+GNUPGHOME=$work/gnupg gpg --batch --armor --export 'Store Auth Test' >"$work/key.asc"
+chmod 644 /etc/apt/keyrings/auth-test.gpg
+(
+    cd "$work/repo"
+    dpkg-scanpackages --multiversion pool/main >dists/trixie/main/binary-amd64/Packages 2>/dev/null
+    gzip -kf dists/trixie/main/binary-amd64/Packages
+    apt-ftparchive -o APT::FTPArchive::Release::Origin=AuthTest -o APT::FTPArchive::Release::Suite=trixie \
+        -o APT::FTPArchive::Release::Codename=trixie -o APT::FTPArchive::Release::Architectures='amd64 all' \
+        -o APT::FTPArchive::Release::Components=main release dists/trixie >dists/trixie/Release
+    GNUPGHOME=$work/gnupg gpg --batch --yes --digest-algo SHA256 --clearsign -o dists/trixie/InRelease dists/trixie/Release
+)
+# The same archive without a signature, for a refresh that fails outright.
+cp "$work"/repo/dists/trixie/main/binary-amd64/Packages* "$work/bad/dists/trixie/main/binary-amd64/"
+cp "$work/repo/dists/trixie/Release" "$work/bad/dists/trixie/Release"
+chmod -R a+rX "$work/repo" "$work/bad"
+
+source_good() {
+    printf 'Types: deb\nURIs: file:%s/repo\nSuites: trixie\nComponents: main\nSigned-By: /etc/apt/keyrings/auth-test.gpg\n' \
+        "$work" >/etc/apt/sources.list.d/auth-good.sources
+}
+source_unreachable() {
+    printf 'Types: deb\nURIs: https://archive.lumenstep.invalid/debian\nSuites: trixie\nComponents: main\nSigned-By: /etc/apt/keyrings/auth-test.gpg\n' \
+        >/etc/apt/sources.list.d/auth-unreachable.sources
+}
+source_unsigned() {
+    printf 'Types: deb\nURIs: file:%s/bad\nSuites: trixie\nComponents: main\nSigned-By: /etc/apt/keyrings/auth-test.gpg\n' \
+        "$work" >/etc/apt/sources.list.d/auth-unsigned.sources
+}
+no_sources() { rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; }
+no_lists() { rm -rf /var/lib/apt/lists; mkdir -p /var/lib/apt/lists/partial; rm -rf /var/lib/apt/periodic; }
+old_lists() { touch -d '3 days ago' /var/lib/apt/lists /var/lib/apt/lists/partial; rm -rf /var/lib/apt/periodic; }
+lists() { find /var/lib/apt/lists -maxdepth 1 -name '*_Packages*' | wc -l; }
+no_sources
+no_lists
+# A source that cannot be reached is given up on at once, to keep the run short.
+echo 'Acquire::Retries "0";' >/etc/apt/apt.conf.d/90auth-test
+source_good
+
+# The helper writes its audit trail to the system log. Keep what it says.
+python3 - "$work/syslog" <<'PY' &
+import socket, sys
+log = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+log.bind('/dev/log')
+import os
+os.chmod('/dev/log', 0o666)
+with open(sys.argv[1], 'ab', buffering=0) as record:
+    while True:
+        record.write(log.recv(8192).rstrip(b'\0\n') + b'\n')
+PY
+for _ in $(seq 1 40); do [[ -S /dev/log ]] && break; sleep .1; done
+
+echo "=== [2/8] The helper's own guards, as root ==="
+"$helper" check-policy | grep -Fxq 'OK uid=0 euid=0 file_repos=0 caller=root:0'
+PKEXEC_UID=1234 "$helper" check-policy | grep -Fq 'caller=polkit:1234'
+SUDO_UID=1234 "$helper" check-policy | grep -Fq 'caller=sudo:1234'
+PKEXEC_UID='12;id' SUDO_UID=-4 "$helper" check-policy | grep -Fq 'caller=root:0'
+
+# A command runs only under its own class, so one polkit action can never
+# authorize another's work. Each of these must refuse with status 2.
+refused_class() {
+    local rc=0
+    "$helper" "$@" >/dev/null 2>&1 || rc=$?
+    [[ $rc == 2 ]] || fail "helper $* ended with $rc, expected 2"
+}
+refused_class refresh
+refused_class install-pkg lumen-auth-one plan
+refused_class catalog install-pkg lumen-auth-one plan
+refused_class catalog remove-pkg lumen-auth-one plan
+refused_class catalog install-deb /tmp/x.deb 00 plan
+refused_class catalog add-repo id https://example.invalid/debian trixie main /tmp/key 00
+refused_class catalog fwupd-update-all plan
+refused_class packages refresh
+refused_class packages install-deb /tmp/x.deb 00 plan
+refused_class packages add-repo id https://example.invalid/debian trixie main /tmp/key 00
+refused_class packages remove-repo id 00
+refused_class firmware install-pkg lumen-auth-one plan
+refused_class firmware refresh
+refused_class sources install-pkg lumen-auth-one plan
+refused_class sources refresh
+refused_class sources fwupd-refresh
+refused_class bogus refresh
+refused_class catalog refresh extra
+refused_class packages install-pkg lumen-auth-one
+test "$(lists)" = 0 || fail "a refused command refreshed the lists"
+
+# Every Store action must name its class for pkexec, and only a person at the
+# computer may get anything looser than an administrator's password each time.
+python3 - /demo/org.lumenstep.store.policy <<'PY'
+import sys, xml.etree.ElementTree as ET
+want = {
+    'org.lumenstep.store.refresh-catalog': ('catalog', 'yes'),
+    'org.lumenstep.store.manage-packages': ('packages', 'auth_admin_keep'),
+    'org.lumenstep.store.update-firmware': ('firmware', 'auth_admin_keep'),
+    'org.lumenstep.store.change-sources': ('sources', 'auth_admin'),
+}
+seen = {}
+for action in ET.parse(sys.argv[1]).getroot().findall('action'):
+    notes = {a.get('key'): a.text for a in action.findall('annotate')}
+    assert notes.get('org.freedesktop.policykit.exec.path') == '/usr/libexec/lumen-store-helper', action.get('id')
+    assert action.find('defaults/allow_any').text == 'auth_admin', action.get('id')
+    assert action.find('defaults/allow_inactive').text == 'auth_admin', action.get('id')
+    seen[action.get('id')] = (notes.get('org.freedesktop.policykit.exec.argv1'),
+                              action.find('defaults/allow_active').text)
+assert seen == want, seen
+PY
+cmp -s /demo/org.lumenstep.store.policy "$policy" || cp /demo/org.lumenstep.store.policy "$policy"
+
+# The earlier plan checks, compiled from this same helper source.
+gcc -std=gnu11 -O2 -Wall -Wextra -o "$work/PlanProbe" /demo/PlanProbe.c
+"$work/PlanProbe" || fail "a plan comparison no longer refuses"
+
+apt_get_update() { "$helper" catalog refresh >>"$out/helper.log" 2>&1; }
+apt_get_update
+test "$(lists)" -ge 1
+review_plan() { LC_ALL=C.UTF-8 apt-get -s --no-show-upgraded "$1" -- "$2" | grep -E '^(Inst|Remv|Conf|Purg) '; }
+plan_one="$(review_plan install lumen-auth-one)"$'\n'
+
+# A plan that no longer matches is refused after authorization, whoever asked.
+rc=0; "$helper" packages install-pkg lumen-auth-one "stale" 2>>"$out/helper.log" || rc=$?
+test "$rc" = 42
+rc=0; "$helper" packages install-pkg lumen-auth-two "$plan_one" 2>>"$out/helper.log" || rc=$?
+test "$rc" = 42
+rc=0; "$helper" packages remove-pkg lumen-auth-one "$plan_one" 2>>"$out/helper.log" || rc=$?
+test "$rc" = 42
+! installed lumen-auth-one && ! installed lumen-auth-two
+
+# pkexec keeps the caller's file mode mask. The lists, a package's own
+# scripts and a source added here must come out readable by everyone all the
+# same, or the next person to open Store would find no catalog.
+no_lists
+(umask 077; "$helper" catalog refresh >>"$out/helper.log" 2>&1)
+test -z "$(find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock ! -perm -004)" || fail "lists unreadable after a refresh under umask 077"
+runuser -u lumen -- apt-cache policy lumen-auth-one | grep -Fq 'Candidate: 1.0'
+(umask 077; "$helper" packages install-pkg lumen-auth-one "$plan_one" >>"$out/helper.log" 2>&1)
+installed lumen-auth-one
+test "$(cat /var/lib/lumen-auth-umask)" = 0022 || fail "a package script ran with umask $(cat /var/lib/lumen-auth-umask)"
+mkdir -p /etc/lumen-store && touch /etc/lumen-store/allow-file-repos
+cp -r "$work/repo" "$work/repo-umask"
+(umask 077; "$helper" sources add-repo umask "file://$work/repo-umask" trixie main "$work/key.asc" "$(digest "$work/key.asc")" >>"$out/helper.log" 2>&1)
+test "$(stat -c %a /etc/apt/sources.list.d/lumen-store-umask.sources)" = 644
+test "$(stat -c %a /etc/apt/keyrings/lumen-store-umask.gpg)" = 644
+"$helper" sources remove-repo umask "$(digest /etc/apt/sources.list.d/lumen-store-umask.sources)" >>"$out/helper.log" 2>&1
+test ! -e /etc/apt/sources.list.d/lumen-store-umask.sources
+rm -rf /etc/lumen-store
+"$helper" packages remove-pkg lumen-auth-one "$(review_plan remove lumen-auth-one)"$'\n' >>"$out/helper.log" 2>&1
+! installed lumen-auth-one
+grep -Eq 'lumen-store-helper\[[0-9]+\]: uid 0 through root: packages install-pkg lumen-auth-one$' "$work/syslog"
+grep -Eq 'uid 0 through root: packages install-pkg lumen-auth-one ended with status 0$' "$work/syslog"
+grep -Eq 'uid 0 through root: packages install-pkg lumen-auth-one ended with status 42$' "$work/syslog"
+
+echo "=== [3/8] Made-up accounts and what sudo says about each ==="
+useradd -m -s /bin/bash -G sudo sam     # may be root without a password
+useradd -m -s /bin/bash -G sudo ada     # an administrator with a password
+useradd -m -s /bin/bash kit             # a standard account
+echo 'ada:ada-pass' | chpasswd
+echo 'kit:kit-pass' | chpasswd
+echo 'sam:sam-pass' | chpasswd
+echo 'sam ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/sam
+echo "Defaults logfile=$sudo_log" >/etc/sudoers.d/log
+chmod 440 /etc/sudoers.d/sam /etc/sudoers.d/log
+: >"$sudo_log"
+uid_sam=$(id -u sam) uid_ada=$(id -u ada) uid_kit=$(id -u kit)
+
+# An ordinary account cannot run the helper itself, and a set-user-ID copy
+# would refuse too: the real user must be root as well.
+for user in sam ada kit; do
+    if as "$user" "$helper" catalog refresh >/dev/null 2>&1; then fail "$user ran the helper directly"; fi
+done
+install -m 4755 "$helper" "$work/helper-setuid"
+as kit "$work/helper-setuid" check-policy | grep -Fq "OK uid=$uid_kit euid=0 file_repos=0 caller=none:$uid_kit"
+rc=0; as kit env PKEXEC_UID=0 SUDO_UID=0 "$work/helper-setuid" catalog refresh >/dev/null 2>&1 || rc=$?
+test "$rc" = 126
+rm -f "$work/helper-setuid"
+
+# The question Store puts to sudo: never asks, ignores a password typed a
+# moment ago, changes nothing.
+as sam sudo -k -n -- "$helper" check-policy | grep -Fxq "OK uid=0 euid=0 file_repos=0 caller=sudo:$uid_sam"
+for user in ada kit; do
+    if as "$user" sudo -k -n -- "$helper" check-policy >/dev/null 2>&1; then fail "sudo let $user through"; fi
+done
+# ada types her password for sudo in a terminal. That stays her terminal's
+# business: the question Store asks still gets "no".
+as ada bash -c "echo ada-pass | sudo -S -v 2>/dev/null && sudo -n true && echo CACHED >$work/ada-cached; sudo -k -n -- $helper check-policy" >/dev/null 2>&1 && fail "a cached sudo password counted"
+test -f "$work/ada-cached"
+# sam's rule reaches the helper with sam named as the caller, and the plan
+# check still refuses.
+rc=0; as sam sudo -k -n -- "$helper" packages install-pkg lumen-auth-one stale 2>"$work/sam-stale" || rc=$?
+test "$rc" = 42
+grep -Fxq "@@LUMEN_STORE:CALLER:sudo:$uid_sam" "$work/sam-stale"
+grep -Eq "uid $uid_sam through sudo: packages install-pkg lumen-auth-one ended with status 42\$" "$work/syslog"
+: >"$sudo_log"
+
+echo "=== [4/8] polkit as shipped, then as for a person at the computer ==="
+mkdir -p /run/dbus
+dbus-daemon --system --fork
+/usr/lib/polkit-1/polkitd --no-debug >"$out/polkitd.log" 2>&1 &
+for _ in $(seq 1 40); do pkaction --action-id org.lumenstep.store.manage-packages >/dev/null 2>&1 && break; sleep .25; done
+: >"$record"; chmod 666 "$record"
+: >"$work/transcript"; chmod 666 "$work/transcript"
+
+start_agent() {  # USER PID IDENTITY PASSWORD|--dismiss
+    stop_agent
+    local secret=(--password "$4")
+    [[ $4 == --dismiss ]] && secret=(--dismiss)
+    as "$1" python3 /demo/test-agent.py --process "$2" --identity "$3" "${secret[@]}" \
+        --record "$record" --transcript "$work/transcript" &
+    agent_pid=$!
+    sleep 1.2
+}
+stop_agent() {
+    [[ -n $agent_pid ]] && { kill "$agent_pid" 2>/dev/null || true; wait "$agent_pid" 2>/dev/null || true; }
+    pkill -x pkttyagent 2>/dev/null || true
+    agent_pid=
+}
+
+# One shell stands in for one running program. polkit keeps an answer for the
+# process that asked, so every request below comes from this same process.
+cat >"$work/asker.sh" <<'ASK'
+#!/bin/bash
+h=/usr/libexec/lumen-store-helper
+dir=$1
+echo $$ >"$dir/pid"
+step=0
+while :; do
+    step=$((step + 1))
+    while [[ ! -e $dir/ask.$step ]]; do sleep .2; done
+    [[ -s $dir/ask.$step ]] || exit 0
+    mapfile -t request <"$dir/ask.$step"
+    pkexec "$h" "${request[@]}" >"$dir/out.$step" 2>&1
+    echo $? >"$dir/rc.$step"
+done
+ASK
+chmod 755 "$work/asker.sh"
+start_asker() {  # NAME USER
+    mkdir -p "$work/$1"; chown "$2" "$work/$1"
+    as "$2" bash "$work/asker.sh" "$work/$1" &
+    for _ in $(seq 1 40); do [[ -s $work/$1/pid ]] && break; sleep .1; done
+    eval "step_$1=0"
+}
+ask() {  # NAME ARG... : leaves pkexec's exit status in $asked
+    local name=$1 var=step_$1; shift
+    local step=$(( ${!var} + 1 ))
+    eval "$var=$step"
+    printf '%s\n' "$@" >"$work/$name/ask.$step.new"
+    mv "$work/$name/ask.$step.new" "$work/$name/ask.$step"
+    for _ in $(seq 1 240); do [[ -s $work/$name/rc.$step ]] && break; sleep .25; done
+    asked=$(cat "$work/$name/rc.$step")
+}
+asks() {  # STATUS NAME ARG... : ask, and insist on that exit status
+    local want=$1; shift
+    ask "$@"
+    [[ $asked == "$want" ]] || fail "pkexec for $* ended with $asked, expected $want"
+}
+end_asker() { local var=step_$1; : >"$work/$1/ask.$(( ${!var} + 1 ))"; }
+expect_prompts() { [[ $(prompts) == "$1" ]] || fail "expected $1 password prompts so far, saw $(prompts): $2"; }
+
+# As shipped. Nobody is at this computer, so nothing is kept and even the
+# catalog needs an administrator.
+start_asker remote ada
+start_agent ada "$(cat "$work/remote/pid")" ada ada-pass
+asks 42 remote packages install-pkg lumen-auth-one stale
+asks 42 remote packages install-pkg lumen-auth-one stale
+expect_prompts 2 "not at the computer: asked every time"
+if as ada pkcheck --action-id org.lumenstep.store.refresh-catalog --process "$(cat "$work/remote/pid")" >/dev/null 2>&1; then
+    fail "the catalog refresh was allowed unasked away from the computer"
+fi
+# A first argument that matches no class falls to polkit's own action for
+# pkexec, and the helper then refuses it.
+asks 2 remote bogus refresh
+expect_prompts 3 "unknown class"
+tail -1 "$record" | grep -Fq 'org.freedesktop.policykit.exec |'
+sed -n 1,2p "$record" | grep -Fc 'org.lumenstep.store.manage-packages | Authentication is required to install, update or remove software. | ada' | grep -Fxq 2
+end_asker remote
+stop_agent
+
+# From here on: the same policy with allow_any := allow_active.
+python3 - /demo/org.lumenstep.store.policy "$policy" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+def at_the_computer(action):
+    active = re.search(r'<allow_active>(.*?)</allow_active>', action.group(0)).group(1)
+    return re.sub(r'<allow_any>.*?</allow_any>', '<allow_any>%s</allow_any>' % active, action.group(0))
+open(sys.argv[2], 'w').write(re.sub(r'<action .*?</action>', at_the_computer, text, flags=re.S))
+PY
+for _ in $(seq 1 60); do
+    pkaction --verbose --action-id org.lumenstep.store.manage-packages | grep -Eq 'implicit any: +auth_admin_keep' && break
+    sleep .25
+done
+pkaction --verbose --action-id org.lumenstep.store.manage-packages | grep -Eq 'implicit any: +auth_admin_keep'
+: >"$record"
+
+start_asker keeper ada
+start_agent ada "$(cat "$work/keeper/pid")" ada ada-pass
+asks 42 keeper packages install-pkg lumen-auth-one stale
+kept_from=$(date +%s)
+expect_prompts 1 "first package change"
+asks 42 keeper packages remove-pkg lumen-auth-one stale
+asks 42 keeper packages upgrade-pkg lumen-auth-one stale
+expect_prompts 1 "package changes within the keeping"
+# The answer was for packages. Firmware is another action and asks once itself.
+ask keeper firmware fwupd-update 2e5dfda6e06db5951d9defd894a45dc737a76da7 0.1.70 0.1.72
+expect_prompts 2 "firmware is a separate action"
+ask keeper firmware fwupd-update 2e5dfda6e06db5951d9defd894a45dc737a76da7 0.1.70 0.1.72
+expect_prompts 2 "firmware within its own keeping"
+# A package file or a software source is never kept.
+asks 42 keeper sources remove-repo nosuch 00
+asks 42 keeper sources remove-repo nosuch 00
+expect_prompts 4 "sources ask every time"
+# Another program of the same account has no share in the keeping.
+start_asker other ada
+start_agent ada "$(cat "$work/other/pid")" ada ada-pass
+asks 42 other packages install-pkg lumen-auth-one stale
+expect_prompts 5 "another process asks for itself"
+end_asker other
+# So does another account, even while ada's answer is still kept.
+start_asker stranger kit
+start_agent kit "$(cat "$work/stranger/pid")" ada wrong-pass
+asks 127 stranger packages install-pkg lumen-auth-one stale
+expect_prompts 6 "a standard account is asked"
+end_asker stranger
+stop_agent
+cut -d'|' -f1 "$record" | tr -d ' ' | paste -sd' ' >"$work/actions"
+grep -Fxq 'org.lumenstep.store.manage-packages org.lumenstep.store.update-firmware org.lumenstep.store.change-sources org.lumenstep.store.change-sources org.lumenstep.store.manage-packages org.lumenstep.store.manage-packages' "$work/actions"
+! installed lumen-auth-one
+cp "$record" "$out/prompts-command-line.txt"
+: >"$record"
+# The keeper goes on waiting. Section 8 comes back to it after five minutes.
+
+echo "=== [5/8] A catalog on day one ==="
+Xvfb "$DISPLAY" -screen 0 1440x960x24 -ac -nolisten tcp >/dev/null 2>&1 &
+for _ in $(seq 1 40); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep .25; done
+
+stop_store() {
+    [[ -n $store_pid ]] && { kill "$store_pid" 2>/dev/null || true; }
+    pkill -x LumenStore 2>/dev/null || true
+    for _ in $(seq 1 40); do pgrep -x LumenStore >/dev/null || break; sleep .1; done
+    store_pid=
+}
+trap 'stop_store; stop_agent' EXIT
+start_store() {  # NAME USER [VAR=value...]
+    local name=$1 user=$2; shift 2
+    stop_store
+    log=$out/$name.log
+    : >"$log"
+    store_logs+=("$log")
+    if [[ $user == root ]]; then
+        env HOME=/tmp/root-home XDG_STATE_HOME="/tmp/root-home/state-$name" "$@" bash /demo/start >"$log" 2>&1 &
+    else
+        (cd / && as "$user" XDG_STATE_HOME="/home/$user/.local/state" XDG_CACHE_HOME="/home/$user/.cache" \
+            XDG_RUNTIME_DIR="$work/run-$user" "$@" bash /demo/start >"$log" 2>&1) &
+    fi
+    win=$(timeout 30 xdotool search --sync --onlyvisible --name '^Lumen Store$' | head -1)
+    [[ -n $win ]] || fail "Store did not open for $user"
+    store_pid=$(pgrep -u "$user" -x LumenStore | head -1)
+    xdotool windowfocus "$win" sleep .6
+    wait_count "$log" 'Store: catalog-loaded' 1
+}
+shot() { sleep .5; import -window "$win" "$out/$1.png"; }
+mkdir -p /tmp/root-home
+for user in sam ada kit; do mkdir -p "$work/run-$user"; chown "$user" "$work/run-$user"; chmod 700 "$work/run-$user"; done
+
+# 5a. No lists at all, and the sources can be reached. Store gets the catalog
+# itself and says so while it does. The pause makes the download long enough
+# to photograph.
+no_lists
+echo 'APT::Update::Pre-Invoke {"sleep 4";};' >/etc/apt/apt.conf.d/91auth-slow
+start_store first-run root
+grep -Fq 'catalog-loaded' "$log" && grep -Eq 'catalog-loaded total=[0-9]+ installed=[0-9]+ upgradable=0 lists=0 featured=0' "$log" \
+    || fail "an empty catalog still offered featured software"
+wait_count "$log" 'Store: list-refresh started automatic=1 lists=0' 1
+sleep 1.2
+shot catalog-downloading
+wait_count "$log" 'Store: list-refresh outcome=ok automatic=1 status=0' 1
+wait_count "$log" 'Store: catalog-loaded' 2
+grep -E 'catalog-loaded' "$log" | tail -1 | grep -Eq 'lists=[1-9][0-9]* featured=[1-9]' || fail "the catalog was not reread after the download"
+rm -f /etc/apt/apt.conf.d/91auth-slow
+shot catalog-ready
+# Reload rereads what is here and never goes online.
+xdotool key alt+r
+wait_count "$log" 'Store: catalog-loaded' 3
+sleep .5
+test "$(count "$log" 'Store: list-refresh started')" = 1 || fail "Reload went online"
+# Check for Updates is the one that does, on the Updates page or anywhere.
+xdotool key alt+0
+wait_count "$log" 'Store: view=Updates' 1
+shot updates-page
+xdotool key alt+shift+r
+wait_count "$log" 'Store: list-refresh started automatic=0' 1
+wait_count "$log" 'Store: list-refresh outcome=ok automatic=0 status=0' 1
+wait_count "$log" 'Store: catalog-loaded' 4
+shot updates-checked
+
+# 5b. Fresh lists: opening Store again leaves the network alone.
+start_store fresh-lists root
+sleep 1.5
+test "$(count "$log" 'Store: list-refresh started')" = 0 || fail "fresh lists were refreshed again"
+# Old lists are refreshed once. APT does not always move its dates when a
+# source had no news, so Store remembers its own successful check.
+old_lists
+start_store old-lists root XDG_STATE_HOME=/tmp/root-home/state-old
+wait_count "$log" 'Store: list-refresh started automatic=1 lists=' 1
+wait_count "$log" 'Store: list-refresh outcome=ok automatic=1' 1
+old_lists
+start_store old-lists-again root XDG_STATE_HOME=/tmp/root-home/state-old
+sleep 1.5
+test "$(count "$log" 'Store: list-refresh started')" = 0 || fail "Store forgot that it had just checked"
+
+# 5c. No lists and no way out: a calm offline state, nothing misleading.
+no_sources; source_unreachable; no_lists
+start_store offline root
+wait_count "$log" 'Store: list-refresh started automatic=1 lists=0' 1
+wait_count "$log" 'Store: list-refresh outcome=offline automatic=1' 1 240
+test "$(lists)" = 0
+shot catalog-offline
+# The demos start Store with LUMEN_STORE_OFFLINE=1. It then stays off the
+# network without trying, when it opens and when asked.
+start_store offline-told root LUMEN_STORE_OFFLINE=1
+wait_count "$log" 'Store: list-refresh outcome=offline automatic=1 status=0' 1
+before=$(count "$work/syslog" ': catalog refresh')
+xdotool key alt+shift+r
+wait_count "$log" 'Store: list-refresh outcome=offline automatic=0 status=0' 1
+test "$(count "$work/syslog" ': catalog refresh')" = "$before" || fail "Store went online after being told it is offline"
+
+# 5d. A refresh that fails part way: one source answers, one does not.
+no_sources; source_good; source_unreachable; no_lists
+start_store partial root
+wait_count "$log" 'Store: list-refresh outcome=partial automatic=1' 1 240
+wait_count "$log" 'Store: catalog-loaded' 2
+test "$(lists)" -ge 1
+grep -E 'catalog-loaded' "$log" | tail -1 | grep -Eq 'lists=[1-9]' || fail "the reachable source was not used"
+shot catalog-partial
+# And one that fails outright: an unsigned source is refused, as it always was.
+no_sources; source_unsigned; no_lists
+start_store unsigned root
+wait_count "$log" 'Store: list-refresh outcome=failed automatic=1' 1
+test "$(lists)" = 0
+shot catalog-failed
+stop_store
+no_sources; source_good; no_lists
+apt_get_update
+
+gui_review() {  # PACKAGE: search, open it and ask for the review
+    local previews; previews=$(count "$log" 'Store: preview-ready')
+    xdotool key alt+f
+    xdotool type --delay 40 "$1"
+    sleep .9
+    xdotool key Return
+    wait_count "$log" "Store: detail=$1 " 1
+    sleep .5
+    xdotool key Tab space
+    wait_count "$log" 'Store: preview-ready' $((previews + 1))
+    grep -F 'Store: preview-ready' "$log" | tail -1 | grep -Fq "action=install-pkg target=$1 " || fail "the review is not for $1"
+    sleep .5
+}
+gui_apply() {  # prints nothing; the status is the last transaction-done line
+    local done_before loads; done_before=$(count "$log" 'Store: transaction-done'); loads=$(count "$log" 'Store: catalog-loaded')
+    xdotool key Tab space
+    wait_count "$log" 'Store: transaction-done' $((done_before + 1)) 240
+    last_status=$(grep -F 'Store: transaction-done' "$log" | tail -1 | sed 's/.*status=//')
+    if [[ $last_status == 0 ]]; then wait_count "$log" 'Store: catalog-loaded' $((loads + 1)); sleep .5; fi
+}
+last_route() { grep -F 'Store: preview-ready' "$log" | tail -1 | sed 's/.*route=//'; }
+
+echo "=== [6/8] An account that may already be root without a password ==="
+old_lists
+start_store sam sam
+# Nobody is asked anything, so an automatic refresh has no question to put
+# either: polkit says yes to a person at the computer.
+wait_count "$log" 'Store: list-refresh outcome=ok automatic=1' 1
+wait_count "$log" 'Store: catalog-loaded' 2
+test "$(count "$sudo_log" 'sam :')" = 0 || fail "Store asked sudo before any review"
+gui_review lumen-auth-one
+test "$(last_route)" = sudo || fail "sam's review took the $(last_route) route"
+shot review-no-password
+gui_apply
+test "$last_status" = 0 || fail "sam's install ended with $last_status"
+installed lumen-auth-one
+expect_prompts 0 "an account with passwordless root is never asked"
+grep -Fq "COMMAND=$helper packages install-pkg lumen-auth-one" "$sudo_log"
+grep -Eq "uid $uid_sam through sudo: packages install-pkg lumen-auth-one ended with status 0\$" "$work/syslog"
+shot installed-no-password
+# The rule is taken away while a review is open. Nothing is installed, and the
+# next review goes to polkit.
+gui_review lumen-auth-two
+test "$(last_route)" = sudo
+mv /etc/sudoers.d/sam "$work/sam.rule"
+gui_apply
+test "$last_status" != 0 || fail "sudo's refusal was not noticed"
+! installed lumen-auth-two
+shot sudo-rule-removed
+start_store sam-after sam
+gui_review lumen-auth-two
+test "$(last_route)" = polkit || fail "after sudo's refusal the review took the $(last_route) route"
+xdotool key Escape
+install -m 440 "$work/sam.rule" /etc/sudoers.d/sam
+: >"$sudo_log"
+
+echo "=== [7/8] An administrator with a password, then a standard account ==="
+old_lists
+start_store ada ada
+start_agent ada "$store_pid" ada ada-pass
+wait_count "$log" 'Store: list-refresh outcome=ok automatic=1' 1
+wait_count "$log" 'Store: catalog-loaded' 2
+expect_prompts 0 "the catalog refresh asks nobody at the computer"
+gui_review lumen-auth-two
+test "$(last_route)" = polkit || fail "ada's review took the $(last_route) route"
+shot review-password
+gui_apply
+test "$last_status" = 0 || fail "ada's first install ended with $last_status"
+installed lumen-auth-two
+expect_prompts 1 "ada's first install"
+gui_review lumen-auth-three
+gui_apply
+test "$last_status" = 0
+installed lumen-auth-three
+expect_prompts 1 "ada's second install in a row is not asked again"
+grep -Fq 'org.lumenstep.store.manage-packages | Authentication is required to install, update or remove software. | ada' "$record"
+grep -Eq "uid $uid_ada through polkit: packages install-pkg lumen-auth-three ended with status 0\$" "$work/syslog"
+test "$(count "$sudo_log" 'ada : a password is required')" = 1 || fail "sudo was asked about ada $(count "$sudo_log" 'ada :') times in one run"
+# Closing Store ends the keeping. A new Store asks again, and remembers
+# sudo's earlier "no" instead of asking sudo a second time.
+start_store ada-again ada
+start_agent ada "$store_pid" ada ada-pass
+gui_review lumen-auth-four
+gui_apply
+test "$last_status" = 0
+installed lumen-auth-four
+expect_prompts 2 "a new Store process is asked again"
+test "$(count "$sudo_log" 'ada :')" = 1 || fail "sudo's refusal of ada was not remembered"
+stop_agent
+cp "$record" "$out/prompts-ada.txt"
+: >"$record"
+
+start_store kit kit
+# kit is never put to sudo. The dialog offers the administrators, not kit.
+start_agent kit "$store_pid" ada wrong-pass
+gui_review lumen-auth-five
+test "$(last_route)" = polkit
+shot review-standard-account
+gui_apply
+test "$last_status" != 0 || fail "a wrong password installed something"
+! installed lumen-auth-five
+expect_prompts 1 "kit's wrong password"
+shot wrong-password
+# Closing the dialog changes nothing either.
+start_store kit-dismiss kit
+start_agent kit "$store_pid" ada --dismiss
+gui_review lumen-auth-five
+gui_apply
+test "$last_status" != 0 || fail "a dismissed prompt installed something"
+! installed lumen-auth-five
+expect_prompts 2 "kit's dismissed prompt"
+shot prompt-dismissed
+# An administrator types the password for kit: it goes ahead, and polkit
+# keeps that answer for this Store for five minutes like any other.
+start_store kit-approved kit
+start_agent kit "$store_pid" ada ada-pass
+gui_review lumen-auth-five
+gui_apply
+test "$last_status" = 0
+installed lumen-auth-five
+expect_prompts 3 "an administrator approves for kit"
+tail -1 "$record" | grep -Fq '| ada'
+grep -Eq '^ *[0-9]+\. +ada' "$work/transcript" && ! grep -Eq '^ *[0-9]+\. +kit' "$work/transcript" || fail "the dialog offered a standard account"
+grep -Eq "uid $uid_kit through polkit: packages install-pkg lumen-auth-five ended with status 0\$" "$work/syslog"
+gui_review lumen-auth-six
+gui_apply
+test "$last_status" = 0
+installed lumen-auth-six
+expect_prompts 3 "kit's second install within the keeping"
+# Checking for updates needs nobody's password at the computer.
+xdotool key alt+shift+r
+wait_count "$log" 'Store: list-refresh outcome=ok automatic=0 status=0' 1
+expect_prompts 3 "kit checks for updates"
+grep -Eq "uid $uid_kit through polkit: catalog refresh ended with status 0\$" "$work/syslog"
+test "$(count "$sudo_log" 'kit')" = 0 || fail "a standard account was put to sudo"
+stop_agent
+stop_store
+cp "$record" "$out/prompts-kit.txt"
+: >"$record"
+
+echo "=== [8/8] The keeping ends five minutes after the password ==="
+start_agent ada "$(cat "$work/keeper/pid")" ada ada-pass
+held=$(( $(date +%s) - kept_from ))
+if (( held < 270 )); then
+    asks 42 keeper packages install-pkg lumen-auth-one stale
+    expect_prompts 0 "still kept after $held seconds"
+    echo "Still kept $held seconds after the password."
+fi
+remaining=$(( kept_from + 303 - $(date +%s) ))
+if (( remaining > 0 )); then echo "Waiting $remaining seconds for the keeping to end."; sleep "$remaining"; fi
+asks 42 keeper packages install-pkg lumen-auth-one stale
+expect_prompts 1 "asked again once five minutes have passed"
+end_asker keeper
+stop_agent
+
+cp "$sudo_log" "$out/sudo.log"
+cp "$work/syslog" "$out/helper-audit.log"
+cp "$work/transcript" "$out/agent-transcript.txt"
+if grep -Ei 'exception|unrecognized selector' "${store_logs[@]}"; then fail "a Store run logged an exception"; fi
+for image in catalog-downloading catalog-ready catalog-offline catalog-partial updates-page review-no-password review-password review-standard-account; do
+    test -s "$out/$image.png"
+done
+chmod -R a+rX "$out"
+echo "ALL STORE AUTHORIZATION AND CATALOG CHECKS PASSED"

@@ -102,6 +102,12 @@
 - (void)checkTransactionAsync:(StoreTransactionPreview *)tx {
     [self performSelector:@selector(startCheck:) withObject:tx afterDelay:1];
 }
+// The probe never goes online and never starts the helper.
+- (void)refreshListsAsync:(BOOL)automatic {
+    NSLog(@"mock refresh automatic=%d", automatic);
+    [delegate backend:self didFinishListRefresh:[NSDictionary dictionaryWithObjectsAndKeys:
+        StoreRefreshSkipped, @"outcome", [NSNumber numberWithBool:automatic], @"automatic", nil]];
+}
 - (void)startCheck:(StoreTransactionPreview *)tx {
     [super checkTransactionAsync:tx];
 }
@@ -117,6 +123,48 @@
     [super backend:b didLoadCatalog:catalog];
     NSCAssert(fcntl(0, F_GETFD) >= 0 && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0,
               @"Standard descriptors 0..2 guaranteed open before GNUstep thread pipe");
+
+    // Each action reaches the helper under one class, and so under one polkit action.
+    NSCAssert([[StoreAPTBackend helperClassForAction:@"refresh"] isEqual:@"catalog"] &&
+              [[StoreAPTBackend helperClassForAction:@"install-pkg"] isEqual:@"packages"] &&
+              [[StoreAPTBackend helperClassForAction:@"remove-pkg"] isEqual:@"packages"] &&
+              [[StoreAPTBackend helperClassForAction:@"upgrade-pkg"] isEqual:@"packages"] &&
+              [[StoreAPTBackend helperClassForAction:@"fwupd-update-all"] isEqual:@"firmware"] &&
+              [[StoreAPTBackend helperClassForAction:@"install-deb"] isEqual:@"sources"] &&
+              [[StoreAPTBackend helperClassForAction:@"add-repo"] isEqual:@"sources"] &&
+              [[StoreAPTBackend helperClassForAction:@"remove-repo"] isEqual:@"sources"] &&
+              ![StoreAPTBackend helperClassForAction:@"check-policy"], @"Helper classes");
+    // What a refresh amounted to is read from APT's own words.
+    NSString *unresolved = @"Ign:1 http://deb.debian.org/debian trixie InRelease\n"
+        @"Err:1 http://deb.debian.org/debian trixie InRelease\n  Temporary failure resolving 'deb.debian.org'\n"
+        @"E: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease  Temporary failure resolving 'deb.debian.org'\n"
+        @"E: Some index files failed to download. They have been ignored, or old ones used instead.\n";
+    NSString *oneReached = [@"Hit:2 https://security.debian.org trixie-security InRelease\n" stringByAppendingString:unresolved];
+    NSString *unsignedSource = @"Get:1 file:/srv/archive trixie InRelease\nIgn:1 file:/srv/archive trixie InRelease\n"
+        @"E: The repository 'file:/srv/archive trixie Release' is not signed.\n";
+    NSCAssert([[StoreAPTBackend refreshOutcomeForStatus:0 helperStarted:YES output:unresolved] isEqual:StoreRefreshOK] &&
+              [[StoreAPTBackend refreshOutcomeForStatus:126 helperStarted:NO output:@""] isEqual:StoreRefreshDenied] &&
+              [[StoreAPTBackend refreshOutcomeForStatus:100 helperStarted:YES output:unresolved] isEqual:StoreRefreshOffline] &&
+              [[StoreAPTBackend refreshOutcomeForStatus:100 helperStarted:YES output:oneReached] isEqual:StoreRefreshPartial] &&
+              [[StoreAPTBackend refreshOutcomeForStatus:100 helperStarted:YES output:unsignedSource] isEqual:StoreRefreshFailed] &&
+              [[StoreAPTBackend refreshOutcomeForStatus:100 helperStarted:YES output:
+                  [oneReached stringByAppendingString:unsignedSource]] isEqual:StoreRefreshFailed] &&
+              [[StoreAPTBackend refreshOutcomeForStatus:100 helperStarted:YES output:
+                  @"E: Could not get lock /var/lib/apt/lists/lock. It is held by process 41 (apt-get)\n"] isEqual:StoreRefreshBusy] &&
+              [[StoreAPTBackend refreshOutcomeForStatus:100 helperStarted:YES output:@""] isEqual:StoreRefreshFailed],
+              @"Refresh outcomes");
+    // The probe runs as root in its container. The preview has no way to the
+    // helper at all, and sudo is only ever asked without a prompt (-n) and
+    // without counting a password typed earlier (-k).
+    NSArray *refresh = [NSArray arrayWithObjects:@"catalog", @"refresh", nil];
+    NSCAssert([b authorizationRoute] == StoreAuthRouteRoot &&
+              ![b helperCommand:refresh route:StoreAuthRoutePreview] &&
+              ![b helperCommand:refresh route:StoreAuthRouteUnknown] &&
+              [[[b helperCommand:refresh route:StoreAuthRouteRoot] componentsJoinedByString:@" "]
+                  isEqual:@"/usr/libexec/lumen-store-helper catalog refresh"] &&
+              [[[b helperCommand:refresh route:StoreAuthRouteSudo] componentsJoinedByString:@" "]
+                  isEqual:@"/usr/bin/sudo -k -n -- /usr/libexec/lumen-store-helper catalog refresh"],
+              @"Routes to the helper");
 
     // Verify telemetry parser handles stages, lock contention, APT Status-Fd and fwupd progress.
     NSMutableDictionary *tState = [NSMutableDictionary dictionary];

@@ -11,7 +11,7 @@ bash store/build.sh
 gcc -std=gnu11 -O2 -Wall -Wextra -o build/store/PlanProbe store/PlanProbe.c
 build/store/PlanProbe
 gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -o build/store/StoreProbe \
-    store/StoreProbe.m store/StoreAPTBackend.m store/StoreModels.m $(gnustep-config --gui-libs)
+    store/StoreProbe.m store/StoreAPTBackend.m store/StoreAuthorization.m store/StoreModels.m $(gnustep-config --gui-libs)
 cd build/store
 mkdir -p /tmp/sample/DEBIAN
 cat >/tmp/sample/DEBIAN/control <<'CTL'

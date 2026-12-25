@@ -1563,6 +1563,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [localPreview release]; [pending release];
     [txStep release]; [txLockHolder release]; [txLiveOutput release]; [recoveryRecord release];
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
+    [listsRefreshed release]; [refreshOutcome release];
     [super dealloc];
 }
 
@@ -1702,6 +1703,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [[browse addItemWithTitle:@"Back" action:@selector(navigateBack:) keyEquivalent:@"["] setTarget:self];
     [[browse addItemWithTitle:@"Open Local Package…" action:@selector(openLocal:) keyEquivalent:@"o"] setTarget:self];
     [[browse addItemWithTitle:@"Reload Catalog" action:@selector(refreshCatalog:) keyEquivalent:@"r"] setTarget:self];
+    [[browse addItemWithTitle:@"Check for Updates" action:@selector(checkForUpdates:) keyEquivalent:@"R"] setTarget:self];
     [browse addItem:[NSMenuItem separatorItem]];
     for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
@@ -1717,7 +1719,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if ([item action] == @selector(showActivity:) || [item action] == @selector(reopen:)) return YES;
     if (![self canNavigate]) return NO;
-    if ([item action] == @selector(refreshCatalog:)) return !loading;
+    if ([item action] == @selector(refreshCatalog:)) return !loading && !refreshing;
+    if ([item action] == @selector(checkForUpdates:)) return [self canCheckForUpdates];
     if ([item action] == @selector(menuCategory:)) [item setState:[item tag] == activeCategory && ![searchQuery length]];
     return YES;
 }
@@ -1792,7 +1795,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 
     back = barButton(surface, @"Browse", @"Browse", LMIconSidebarTrailing, YES, self, @selector(navigateBack:));
     clear = barButton(surface, @"Clear search", @"Clear", LMIconClose, YES, self, @selector(clearSearch:));
-    reload = barButton(surface, @"Read the local APT indexes again (Ctrl+R)", @"Reload", LMIconRefresh, YES, self, @selector(refreshCatalog:));
+    reload = barButton(surface, @"Read this computer’s software lists again without going online (Ctrl+R)", @"Reload", LMIconRefresh, YES, self, @selector(refreshCatalog:));
+    checkButton = barButton(surface, @"Download the latest software lists (Ctrl+Shift+R)", @"Check for Updates", LMIconDown, YES, self, @selector(checkForUpdates:));
 
     filter = [[[StoreSegments alloc] initWithFrame:NSMakeRect(0, 0, 240, LMSizeTarget)
         labels:[NSArray arrayWithObjects:@"All", @"Installed", @"Available", nil]
@@ -1875,7 +1879,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     rtl = LMViewIsRTL(surface);
     results->scale = navigation->scale = scale;
 
-    for (LMBarButton *b in [NSArray arrayWithObjects:back, clear, reload, cancel, activityButton, nil]) {
+    for (LMBarButton *b in [NSArray arrayWithObjects:back, clear, reload, checkButton, cancel, activityButton, nil]) {
         [b setFont:LMFont(LMTypeActionSize * scale, NO)];
         [b configure:[b command] label:[b title] selected:NO palette:p];
     }
@@ -1919,13 +1923,15 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
          activeCategory == StoreCategoryFirmware));
 }
 - (BOOL)isCatalogOrSearchBusy {
-    return (!catalogLoaded && ![catalogError length]) || loading || searchTimer != nil;
+    return (!catalogLoaded && ![catalogError length]) || loading || searchTimer != nil ||
+        (refreshing && [self catalogMissing]);
 }
 - (NSString *)emptyCatalogHeading {
     if (!catalogLoaded && ![catalogError length]) return @"Loading software catalog…";
     if (loading) return @"Reloading local APT indexes…";
     if (searchTimer != nil) return @"Searching packages…";
     if ([catalogError length]) return @"Catalog unavailable";
+    if ([self missingCatalogHeading]) return [self missingCatalogHeading];
     if ([searchQuery length]) return @"No matching packages";
     if (activeCategory == StoreCategoryUpdates) return @"All packages are up to date";
     return @"No packages in this section";
@@ -1935,8 +1941,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         return @"Reading cached Debian APT metadata. Packages will appear momentarily.";
     if (searchTimer != nil) return @"Matching names, descriptions, and sections…";
     if ([catalogError length]) return catalogError;
+    if ([self missingCatalogHeading]) return [self missingCatalogDetail];
     if ([searchQuery length]) return @"Press Escape to clear search or try another filter.";
-    if (activeCategory == StoreCategoryUpdates) return @"Reload after refreshing APT indexes to check again.";
+    if (activeCategory == StoreCategoryUpdates) return getenv("LUMEN_STORE_PREVIEW")
+        ? @"The preview does not look for newer versions." : @"Choose Check for Updates to look for newer versions.";
     return @"Choose another category or adjust the status filter.";
 }
 
@@ -2037,7 +2045,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [searchField setEnabled:canNav];
     [back setEnabled:canNav];
     [clear setEnabled:canNav];
-    [reload setEnabled:!loading && canNav];
+    [reload setEnabled:!loading && !refreshing && canNav];
 
     if (integratedHeader) {
         surface->toolbarBottomY = LMSizeHeader;
@@ -2050,15 +2058,21 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         if (!hasDesktopHeader) y += LMSpace3;
     }
 
-    BOOL showFilter = list && !navOnly && (searching || activeCategory < StoreCategoryInstalled);
+    // Where there is nothing to filter yet, or in Updates, the same place holds Check for Updates.
+    BOOL showCheck = list && !navOnly && [self showsCheckButton];
+    BOOL showFilter = list && !navOnly && !showCheck && (searching || activeCategory < StoreCategoryInstalled);
+    [checkButton setHidden:!showCheck];
+    [checkButton setEnabled:[self canCheckForUpdates]];
     [filter setHidden:!showFilter];
     [filter setEnabled:canNav];
     [heading setHidden:navOnly || !list];
     [subtitle setHidden:navOnly || !list];
     if (list && !navOnly) {
-        CGFloat fw = MIN(width, ceil(248 * scale));
-        BOOL stack = showFilter && (width - fw < LMLayoutListMin * scale);
-        CGFloat labelW = showFilter && !stack ? (width - fw - LMSpace2) : width;
+        CGFloat fw = MIN(width, showCheck ? barButtonWidth([checkButton title], [checkButton icon], scale, LMSpace3)
+                                          : ceil(248 * scale));
+        BOOL trailing = showFilter || showCheck;
+        BOOL stack = trailing && (width - fw < LMLayoutListMin * scale);
+        CGFloat labelW = trailing && !stack ? (width - fw - LMSpace2) : width;
         NSString *title = searching ? @"Search results" : [StoreValidators titleForCategory:activeCategory];
         BOOL shortWindow = foot - y < LMSizeMessageRow * 3 * scale;
         [heading setFont:LMFont((shortWindow ? LMTypeHeadingSize : LMTypeTitleSize) * scale, YES)];
@@ -2070,6 +2084,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             hint = catalogError ?: @"Reading the local APT indexes…";
         } else if (loading && !results->grid.count) {
             hint = @"Reloading local APT indexes…";
+        } else if ([self listsHint]) {
+            hint = [self listsHint];
         } else if (searchTimer != nil && !results->grid.count) {
             hint = @"Searching packages…";
         } else if (searching && !results->grid.count) {
@@ -2093,7 +2109,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
         y += LMSpace3;
         NSRect filterLocal = NSMakeRect(stack ? x : (x + width - fw), stack ? y : (start + LMSpace2), fw, buttonH);
-        [filter setFrame:LMLogicalRect(detailBand, filterLocal, rtl)];
+        [showCheck ? (NSView *)checkButton : (NSView *)filter setFrame:LMLogicalRect(detailBand, filterLocal, rtl)];
         if (stack) y += buttonH + LMSpace2;
     }
 
@@ -2120,7 +2136,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         NSView *prior = nil, *first = nil;
         NSView *filterStop = ![filter isHidden] ? [filter selectedButton] : nil;
         NSArray *candidates = [NSArray arrayWithObjects:
-            navigation, back, searchField, clear, reload,
+            navigation, back, searchField, clear, reload, checkButton,
             filterStop ?: (NSView *)[NSNull null],
             results, activityButton, cancel, nil];
         for (id item in candidates) {
@@ -2154,7 +2170,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     CGFloat settle = [pageTransition isRunning]
         ? round((1.0 - MIN(1.0, MAX(0.0, pageProgress))) * LMSpace4) : 0.0;
     [page begin:self scale:scale settle:settle rtl:rtl];
-    BOOL enabled = [self canNavigate] && !loading && !needsReload && !catalogError;
+    BOOL enabled = [self canNavigate] && !loading && !refreshing && !needsReload && !catalogError;
     if (detailPackage) {
         StorePackage *pkg = detailPackage;
         BOOL local = [[pkg localDebPath] length] > 0;
@@ -2527,7 +2543,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 
 - (void)refreshCatalog:(id)sender {
-    if (loading || ![self canNavigate]) return;
+    if (loading || refreshing || ![self canNavigate]) return;
     if (sender && needsReload) {
         recovering = YES;
         if ([[detailPackage localDebPath] length]) [self selectCategory:StoreCategoryLocalDeb];
@@ -2597,7 +2613,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         StorePackage *pkg = [packagesByName objectForKey:key];
         if (pkg) [featured addObject:pkg];
     }
-    if (![featured count]) [featured addObjectsFromArray:[allPackages subarrayWithRange:NSMakeRange(0, MIN(8, [allPackages count]))]];
+    // Sources without any of the usual suggestions still have something to offer.
+    // What is already installed is never a suggestion.
+    if (![featured count] && [[[backend listState] objectForKey:@"count"] unsignedIntegerValue])
+        for (StorePackage *pkg in allPackages)
+            if (![pkg isInstalled] && [featured count] < 8) [featured addObject:pkg];
     replace(&featuredPackages, featured);
     if (recovering) {
         recovering = NO;
@@ -2615,8 +2635,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         if (updated) [self openPackageDetail:updated];
     }
     [self publishResults:[results selected]];
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: catalog-loaded total=%lu installed=%lu upgradable=%lu",
-        (unsigned long)[allPackages count], (unsigned long)installedCount, (unsigned long)upgradableCount);
+    [self considerListRefresh];
+    [self layoutMainWindow];
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: catalog-loaded total=%lu installed=%lu upgradable=%lu lists=%lu featured=%lu",
+        (unsigned long)[allPackages count], (unsigned long)installedCount, (unsigned long)upgradableCount,
+        (unsigned long)listCount, (unsigned long)[featuredPackages count]);
     if ([startupPackage length]) {
         StorePackage *pkg = [packagesByName objectForKey:startupPackage];
         replace(&startupPackage, nil);
@@ -2971,7 +2994,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             return F(@"%@ currently holds the Debian package database lock. Store will continue automatically if it finishes within 30 seconds, or you can inspect running processes in Activity Monitor.",
                      [txLockHolder length] ? txLockHolder : @"Another package manager");
         case StoreTxPhaseVerifying:
-            return @"Administrator authorization succeeded. Re-verifying the exact reviewed package versions and checksums under a clean root environment before committing.";
+            return F(@"%@Re-verifying the exact reviewed package versions and checksums under a clean root environment before committing.",
+                     [backend authorizationRoute] == StoreAuthRoutePolkit ? @"Administrator authorization succeeded. " : @"");
         case StoreTxPhaseDownloading:
             return F(@"%@\nOpen Activity to follow live APT download lines.",
                      [txStep length] ? txStep : @"Downloading signed packages from your configured repositories.");
@@ -2993,8 +3017,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (NSString *)livePipelineText {
     BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
     BOOL repoJob = [[pending action] isEqual:@"add-repo"] || [[pending action] isEqual:@"remove-repo"];
+    StoreAuthRoute route = [backend authorizationRoute];
     NSString *s2 = (txPhase == StoreTxPhaseAuthorizing)
         ? @"●  2. Administrator authorization (waiting for Polkit password)"
+        : route == StoreAuthRouteSudo ? @"✓  2. No password needed: sudo lets this account make system changes"
+        : route == StoreAuthRouteRoot ? @"✓  2. Running as root"
         : @"✓  2. Administrator authorization confirmed";
     if (fwJob) {
         NSString *s3 = (txPhase < StoreTxPhaseApplying)
@@ -3143,10 +3170,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
     NSString *summary = job ? liveJobSummary :
         loading ? @"Reading local APT indexes…" :
+        refreshing ? F(@"%@%@", listCount ? @"Checking for updates…" : @"Downloading the software catalog…",
+            refreshPercent > 0 ? F(@" %ld%%", (long)refreshPercent) : @"") :
         (firmwareLoading && activeCategory == StoreCategoryFirmware) ? @"Checking firmware devices…" :
-        catalogError ?: outcome ?:
-        (getenv("LUMEN_STORE_PREVIEW") ? @"Preview only · No system changes" :
-         geteuid() == 0 ? @"Running as root · Changes apply here" : @"System packages · Administrator approval required");
+        catalogError ?: outcome ?: [self idleStatus];
     BOOL warnIdleAuth = (job && applying && txPhase == StoreTxPhaseAuthorizing &&
                          txStartedAt > 0 && (LMMotionNow() - txStartedAt) >= 12.0);
     BOOL warnLock = (job && applying && txPhase == StoreTxPhaseWaitingLock);
@@ -3158,7 +3185,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [NSDictionary dictionaryWithObject:[status font] forKey:NSFontAttributeName])];
     [cancel setHidden:![job canStop]];
 
-    BOOL barActive = (job && showProgress) || (loading && catalogProgressVisible);
+    BOOL barActive = (job && showProgress) || (loading && catalogProgressVisible) ||
+        (refreshing && refreshProgressVisible);
     BOOL awaitingExternal = (job && applying &&
         (txPhase == StoreTxPhaseAuthorizing || txPhase == StoreTxPhaseWaitingLock));
     NSUInteger doneUnits = 0;
@@ -3166,6 +3194,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (job && applying && !awaitingExternal && txTotal > 0) {
         doneUnits = (NSUInteger)MAX(0, MIN(txCompleted, txTotal));
         totalUnits = (NSUInteger)txTotal;
+    } else if (!job && !loading && refreshing && refreshPercent > 0) {
+        doneUnits = (NSUInteger)MIN(refreshPercent, 100);
+        totalUnits = 100;
     }
     BOOL waveWorking = barActive && !canceling && !cancelingAuth && !awaitingExternal;
     for (LMProgress *indicator in [NSArray arrayWithObjects:progress, activityProgress, nil]) {
@@ -3374,7 +3405,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [panel setCanChooseDirectories:NO];
     if ([panel runModal] == NSOKButton) [[form fieldForKey:@"key"] setStringValue:[[panel filenames] firstObject]];
 }
-- (BOOL)canPlan { return [self canNavigate] && !loading && !catalogError && !needsReload && catalogLoaded; }
+- (BOOL)canPlan { return [self canNavigate] && !loading && !refreshing && !catalogError && !needsReload && catalogLoaded; }
 - (BOOL)canPlanFirmware { return [self canNavigate] && !firmwareLoading && !needsReload && firmwareInstalled; }
 - (void)installFwupd:(id)sender {
     if (![self canPlan] || ![packagesByName objectForKey:@"fwupd"]) return;
@@ -3460,9 +3491,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
     }
     BOOL simulation = getenv("LUMEN_STORE_PREVIEW") != NULL;
-    NSString *scope = simulation ? @"Preview only. Nothing will be changed." :
-        geteuid() == 0 ? @"Running as root. This changes the entire current system." :
-        @"For all users on this computer. Administrator authorization is required.";
+    NSString *scope = [self authorizationScopeFor:action];
     NSString *verb = @"Install";
     NSMutableString *body = [NSMutableString stringWithString:scope];
     if ([action isEqual:@"add-repo"]) {
@@ -3563,7 +3592,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [sheet setConstructive:![verb hasPrefix:@"Remove"]];
     [sheet setTextScale:scale touch:touch rightToLeft:rtl];
     if (!sheet) replace(&pending, nil);
-    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@", action, [preview targetName]);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@ route=%@", action,
+        [preview targetName], [self authorizationRouteName]);
 }
 - (void)reviewed:(LMReview *)review {
     BOOL isFwupdAction = [[pending action] hasPrefix:@"fwupd-"];
@@ -3668,11 +3698,16 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         LMAnnounce(status, outcome);
         return;
     }
-    if (usesPolkit && !helperStarted && code != 0) {
+    // sudo or polkit said no before the helper ran. Ask sudo again next time: its rule may have changed.
+    BOOL viaSudo = [backend authorizationRoute] == StoreAuthRouteSudo;
+    if ((usesPolkit || viaSudo) && !helperStarted && code != 0) {
         [self saveCheckpointForPreview:nil issue:nil];
         failed = YES;
         needsReload = NO;
-        replace(&outcome, @"Administrator authorization failed or no authentication agent responded. No changes were made.");
+        if (viaSudo) [backend forgetAuthorizationRoute];
+        replace(&outcome, viaSudo
+            ? @"sudo no longer lets this account make changes without a password. No changes were made. Review again to authorize with a password."
+            : @"Administrator authorization failed or no authentication agent responded. No changes were made.");
         replace(&diagnostic, output);
         replace(&pending, nil);
         [self finishJob];
@@ -3774,3 +3809,5 @@ static NSDictionary *bridgeError(NSString *text) {
     return [self bridgeContext];
 }
 @end
+
+#include "StoreCatalogRefresh.inc"

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Scoped privileged helper for LumenStore APT package and repository changes.
-// Invoked via pkexec (Polkit) on a desktop session, or directly only as UID 0
-// inside a disposable test container. Never uses a shell or allows unsigned repos.
+// Three routes reach it, and all three arrive with real and effective UID 0:
+// pkexec after polkit authorized the action for the command's class, sudo when
+// the system's own sudo rules let the account run it without a password, and
+// root itself in a disposable test container. It never uses a shell, never
+// allows an unsigned repository and repeats every check on each route.
 #define _GNU_SOURCE
 #include <ctype.h>
 #include "StorePlan.h"
@@ -16,6 +19,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <syslog.h>
 #include <unistd.h>
 
 #define KEYRING_DIR "/etc/apt/keyrings"
@@ -1204,23 +1208,66 @@ static int cmd_fwupd_update_all(const char *plan) {
     return first_error;
 }
 
-int main(int argc, char **argv) {
-    ensure_standard_fds();
-    if (argc < 2) {
-        fprintf(stderr, "Usage: lumen-store-helper <check-policy|refresh|install-pkg|remove-pkg|upgrade-pkg|install-deb|add-repo|remove-repo|fwupd-refresh|fwupd-update|fwupd-update-all> ...\n");
-        return 2;
+// One polkit action per class. pkexec chooses the action from this path and
+// the first argument (org.freedesktop.policykit.exec.argv1), so the class is
+// what decides whether a password is asked and whether it is remembered. A
+// command runs only under its own class. Without that, "catalog install-pkg"
+// would install with the authorization meant for reading package lists.
+static const struct { const char *class, *command; int argc; } COMMANDS[] = {
+    { "catalog", "refresh", 3 },
+    { "packages", "install-pkg", 5 },
+    { "packages", "remove-pkg", 5 },
+    { "packages", "upgrade-pkg", 5 },
+    { "firmware", "fwupd-refresh", 3 },
+    { "firmware", "fwupd-update", 6 },
+    { "firmware", "fwupd-update-all", 4 },
+    { "sources", "install-deb", 6 },
+    { "sources", "add-repo", 9 },
+    { "sources", "remove-repo", 5 },
+};
+
+static bool command_in_class(int argc, char **argv) {
+    if (argc < 3) return false;
+    for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(*COMMANDS); i++)
+        if (!strcmp(argv[1], COMMANDS[i].class) && !strcmp(argv[2], COMMANDS[i].command))
+            return argc == COMMANDS[i].argc;
+    return false;
+}
+
+// Who asked. pkexec and sudo each name the requesting account in a variable
+// that only root can have set here, because this program refuses to run unless
+// its real UID is 0 too. The answer goes to the audit log and to Store's
+// Activity. No check is skipped or relaxed because of it.
+struct caller {
+    const char *route;
+    long uid;
+};
+
+static bool parse_uid(const char *text, long *uid) {
+    if (!text || !isdigit((unsigned char)*text)) return false;
+    char *end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (errno || *end || value < 0 || value >= (long)UINT_MAX) return false;
+    *uid = value;
+    return true;
+}
+
+static struct caller identify_caller(void) {
+    struct caller who = { "root", 0 };
+    if (geteuid() != 0 || getuid() != 0) {
+        who.route = "none";
+        who.uid = (long)getuid();
+    } else if (parse_uid(getenv("PKEXEC_UID"), &who.uid)) {
+        who.route = "polkit";
+    } else if (parse_uid(getenv("SUDO_UID"), &who.uid)) {
+        who.route = "sudo";
     }
+    return who;
+}
+
+static int run_command(int argc, char **argv) {
     const char *cmd = argv[1];
-    if (strcmp(cmd, "check-policy") == 0) {
-        printf("OK uid=%ld euid=%ld file_repos=%d\n",
-               (long)getuid(), (long)geteuid(), file_repos_permitted() ? 1 : 0);
-        return 0;
-    }
-    if (geteuid() != 0) {
-        fprintf(stderr, "lumen-store-helper requires administrator privileges via Polkit (pkexec).\n");
-        return 126;
-    }
-    emit_stage("verifying");
     if (strcmp(cmd, "refresh") == 0 && argc == 2) {
         return run_apt_update();
     }
@@ -1248,6 +1295,47 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "fwupd-update-all") == 0 && argc == 3) {
         return cmd_fwupd_update_all(argv[2]);
     }
-    fprintf(stderr, "Invalid subcommand or argument count for lumen-store-helper.\n");
     return 2;
+}
+
+int main(int argc, char **argv) {
+    ensure_standard_fds();
+    if (argc < 2) {
+        fprintf(stderr, "Usage: lumen-store-helper check-policy | <catalog|packages|firmware|sources> <command> ...\n");
+        return 2;
+    }
+    struct caller who = identify_caller();
+    if (strcmp(argv[1], "check-policy") == 0) {
+        printf("OK uid=%ld euid=%ld file_repos=%d caller=%s:%ld\n",
+               (long)getuid(), (long)geteuid(), file_repos_permitted() ? 1 : 0, who.route, who.uid);
+        return 0;
+    }
+    // The real UID must be root as well. If this file were ever installed
+    // setuid, an ordinary account could otherwise reach it with an
+    // environment of its own choosing.
+    if (geteuid() != 0 || getuid() != 0) {
+        fprintf(stderr, "lumen-store-helper needs administrator privileges through polkit (pkexec) or sudo.\n");
+        return 126;
+    }
+    if (!command_in_class(argc, argv)) {
+        fprintf(stderr, "Invalid subcommand, class or argument count for lumen-store-helper.\n");
+        return 2;
+    }
+    // pkexec keeps the caller's file mode mask and sudo keeps its directory.
+    // Package scripts and the files written here must not inherit either.
+    umask(022);
+    if (chdir("/") != 0) return 126;
+
+    // Package names are checked before use and are the only argument logged.
+    bool named = !strcmp(argv[1], "packages") && valid_pkg_name(argv[3]);
+    const char *subject = named ? argv[3] : "", *space = named ? " " : "";
+    openlog("lumen-store-helper", LOG_PID, LOG_AUTHPRIV);
+    syslog(LOG_NOTICE, "uid %ld through %s: %s %s%s%s", who.uid, who.route, argv[1], argv[2], space, subject);
+    fprintf(stderr, "@@LUMEN_STORE:CALLER:%s:%ld\n", who.route, who.uid);
+    emit_stage("verifying");
+    int rc = run_command(argc - 1, argv + 1);
+    syslog(rc ? LOG_WARNING : LOG_NOTICE, "uid %ld through %s: %s %s%s%s ended with status %d",
+           who.uid, who.route, argv[1], argv[2], space, subject, rc);
+    closelog();
+    return rc;
 }

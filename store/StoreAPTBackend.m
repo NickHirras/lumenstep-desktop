@@ -450,7 +450,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
 - (NSString *)helperPath { return helperPath; }
 
 - (BOOL)requiresPolkitAuthorization {
-    return geteuid() != 0 && getenv("LUMEN_STORE_PREVIEW") == NULL;
+    return [self authorizationRoute] == StoreAuthRoutePolkit;
 }
 
 - (BOOL)canCancelPendingAuthorization {
@@ -802,9 +802,12 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         }
     }
 
-    if ([dpkgRes status] || ![availData length] || [upRes status]) {
+    // A new installation has no lists at all. That is a catalog still to be
+    // downloaded, with the installed packages already known, and not a failure.
+    BOOL unreadable = [pkgListPaths count] && ![availData length];
+    if ([dpkgRes status] || unreadable || [upRes status]) {
         NSString *reason = [dpkgRes status] ? @"Could not read installed packages." :
-            (![availData length] ? @"No package indexes available." : @"Could not check for upgrades.");
+            (unreadable ? @"No package indexes available." : @"Could not check for upgrades.");
         [self performSelectorOnMainThread:@selector(catalogFailed:) withObject:reason waitUntilDone:NO];
         [pool drain];
         return;
@@ -1923,25 +1926,24 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
         if ([preview digest]) [helperArgs addObject:[preview digest]];
         if ([preview plan]) [helperArgs addObject:[preview plan]];
     }
-    NSString *execPath = nil;
-    NSMutableArray *execArgs = [NSMutableArray array];
-    BOOL usesPolkit = NO;
-
-    // Privilege boundary:
-    // 1. Inside a disposable container already running as UID 0, invoke scoped helper directly.
-    // 2. On an unprivileged desktop session, invoke through Polkit (pkexec).
-    // Never invoke sudo or bypass Polkit.
-    if (getenv("LUMEN_STORE_PREVIEW") || ![preview isOk]) {
-        [helperArgs removeAllObjects];
-    } else if (geteuid() == 0) {
-        execPath = helperPath;
-        [execArgs addObjectsFromArray:helperArgs];
-    } else if ([[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/pkexec"]) {
-        execPath = @"/usr/bin/pkexec";
-        [execArgs addObject:helperPath];
-        [execArgs addObjectsFromArray:helperArgs];
-        usesPolkit = YES;
+    // Privilege boundary. The helper is the only program that runs as root,
+    // and the route only decides who vouches for the request:
+    // 1. Store is root already, in a disposable container: run it directly.
+    // 2. sudo's own rules let this account be root without a password: sudo -n.
+    // 3. Otherwise pkexec, where polkit decides and asks when it must.
+    // The helper's first argument is the class that selects the polkit action.
+    StoreAuthRoute route = [self authorizationRoute];
+    NSString *helperClass = [StoreAPTBackend helperClassForAction:action];
+    NSArray *command = nil;
+    if (helperClass && [preview isOk] && [helperArgs count]) {
+        [helperArgs insertObject:helperClass atIndex:0];
+        command = [self helperCommand:helperArgs route:route];
     }
+    NSString *execPath = [command firstObject];
+    NSArray *execArgs = [command count] ? [command subarrayWithRange:NSMakeRange(1, [command count] - 1)] : nil;
+    BOOL usesPolkit = command && route == StoreAuthRoutePolkit;
+    // sudo and pkexec may still refuse, so the helper has started only once it says so.
+    BOOL direct = route == StoreAuthRouteRoot;
 
     [txLock lock];
     activeTxTask = nil;
@@ -1974,7 +1976,7 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
 
         NSMutableDictionary *telemetry = [NSMutableDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithInt:usesPolkit ? StoreTxPhaseAuthorizing : StoreTxPhaseVerifying], @"phase",
-            [NSNumber numberWithBool:!usesPolkit], @"helperStarted",
+            [NSNumber numberWithBool:direct], @"helperStarted",
             [NSNumber numberWithBool:NO], @"committed",
             [NSNumber numberWithInteger:0], @"completed",
             [NSNumber numberWithInteger:0], @"total",

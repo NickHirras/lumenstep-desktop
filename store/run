@@ -8,9 +8,9 @@ cd "$(dirname "$0")/.."
 mode=${1:-live}
 shift || true
 case "$mode" in
-    build|test|live|live-offline|sandbox) ;;
+    build|test|auth-test|live|live-offline|sandbox) ;;
     *)
-        echo "Usage: store/run [build|test|live|live-offline|sandbox] [extra LumenStore args...]" >&2
+        echo "Usage: store/run [build|test|auth-test|live|live-offline|sandbox] [extra LumenStore args...]" >&2
         exit 2
         ;;
 esac
@@ -19,7 +19,8 @@ if ! podman image exists localhost/lumen-dev; then
     podman build -t localhost/lumen-dev .
 fi
 
-image=localhost/lumen-store
+# A second session can test under its own tag without replacing this one.
+image=${LUMEN_STORE_IMAGE:-localhost/lumen-store}
 podman build -q -f store/Containerfile -t "$image" . >/dev/null
 
 if [[ ! -f build/Lumen.theme/Lumen ]]; then
@@ -72,6 +73,15 @@ if [[ $mode == test ]]; then
         -e LUMEN_STORE_TEST=1 \
         -v "$PWD/build/store:/out" \
         "$image" xvfb-run -a -s '-screen 0 1440x960x24' bash /demo/test.sh
+fi
+
+if [[ $mode == auth-test ]]; then
+    # Made-up accounts, an archive made on the spot and a real polkit, with no
+    # network at all. See store/auth-test.
+    exec podman run "${opts[@]}" --network=none \
+        -e LUMEN_STORE_TEST=1 \
+        -v "$PWD/build/store:/out" \
+        "$image" bash /demo/auth-test
 fi
 
 : "${DISPLAY:?Run from a graphical X11 or XWayland session}"

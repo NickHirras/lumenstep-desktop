@@ -25,7 +25,7 @@ flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall"
 libs="$(gnustep-config --gui-libs)"
 
 gcc $flags -o "$app/LumenStore" \
-    store/main.m store/StoreModels.m store/StoreAPTBackend.m store/StoreViews.m \
+    store/main.m store/StoreModels.m store/StoreAPTBackend.m store/StoreAuthorization.m store/StoreViews.m \
     $libs
 
 gcc -std=gnu11 -O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 \

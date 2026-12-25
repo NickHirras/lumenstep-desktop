@@ -88,31 +88,31 @@ key_digest=$(digest "$work/fixture-repo.asc")
 "$helper" check-policy | grep -q 'OK '
 
 # Unprivileged user cannot run mutating commands directly
-if su -s /bin/bash lumen -c "$helper refresh" 2>/dev/null; then
+if su -s /bin/bash lumen -c "$helper catalog refresh" 2>/dev/null; then
     echo "FAIL: unprivileged user should not execute helper directly" >&2
     exit 1
 fi
 
 # Reject invalid package names / shell injection attempts
 for bad in ';id' '../etc/passwd' 'foo bar' '-oAPT::Get::AllowUnauthenticated=true' 'UPPER' 'a'; do
-    if "$helper" install-pkg "$bad" "invalid plan" 2>/dev/null; then
+    if "$helper" packages install-pkg "$bad" "invalid plan" 2>/dev/null; then
         echo "FAIL: helper accepted bad package name: $bad" >&2
         exit 1
     fi
 done
 
 # Reject HTTP (non-HTTPS) repos, file:// when marker absent, invalid keys, and non-.deb files
-if "$helper" add-repo badhttp "http://example.invalid/debian" trixie main "$work/fixture-repo.asc" "$key_digest" 2>/dev/null; then
+if "$helper" sources add-repo badhttp "http://example.invalid/debian" trixie main "$work/fixture-repo.asc" "$key_digest" 2>/dev/null; then
     echo "FAIL: helper accepted insecure http:// repository" >&2; exit 1
 fi
-if "$helper" add-repo badfile "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>/dev/null; then
+if "$helper" sources add-repo badfile "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>/dev/null; then
     echo "FAIL: helper accepted file:// repo without root marker" >&2; exit 1
 fi
 echo "not a gpg key" > "$work/fake.gpg"
-if "$helper" add-repo badkey "https://example.invalid/debian" trixie main "$work/fake.gpg" "$(digest "$work/fake.gpg")" 2>/dev/null; then
+if "$helper" sources add-repo badkey "https://example.invalid/debian" trixie main "$work/fake.gpg" "$(digest "$work/fake.gpg")" 2>/dev/null; then
     echo "FAIL: helper accepted non-OpenPGP keyring file" >&2; exit 1
 fi
-if "$helper" install-deb "$work/fake.gpg" "$(digest "$work/fake.gpg")" "invalid plan" 2>/dev/null; then
+if "$helper" sources install-deb "$work/fake.gpg" "$(digest "$work/fake.gpg")" "invalid plan" 2>/dev/null; then
     echo "FAIL: helper accepted non-.deb file" >&2; exit 1
 fi
 
@@ -122,15 +122,15 @@ touch /etc/lumen-store/allow-file-repos
 chmod 644 /etc/lumen-store/allow-file-repos
 
 # Unsigned repo MUST fail and roll back cleanly!
-if "$helper" add-repo unsigned-test "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then
+if "$helper" sources add-repo unsigned-test "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then
     echo "FAIL: helper accepted unsigned repository" >&2; exit 1
 fi
 test ! -e /etc/apt/sources.list.d/lumen-store-unsigned-test.sources
 test ! -e /etc/apt/keyrings/lumen-store-unsigned-test.gpg
 
 # Signed fixture repo MUST succeed, expose lumen-repo-widget, install & remove it, and remove repo cleanly!
-"$helper" add-repo fixture-repo "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" >>helper-tests.log 2>&1
-if "$helper" add-repo fixture-repo "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then
+"$helper" sources add-repo fixture-repo "file://$work/repo" trixie main "$work/fixture-repo.asc" "$key_digest" >>helper-tests.log 2>&1
+if "$helper" sources add-repo fixture-repo "file://$work/badrepo" trixie main "$work/fixture-repo.asc" "$key_digest" 2>>helper-tests.log; then
     echo "Duplicate repository ID was accepted" >&2; exit 1
 fi
 test -f /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
@@ -139,7 +139,7 @@ grep -Fq 'Signed-By: /etc/apt/keyrings/lumen-store-fixture-repo.gpg' /etc/apt/so
 ! grep -qi 'trusted' /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
 apt-cache show lumen-repo-widget | grep -Fq 'Package: lumen-repo-widget'
 
-if "$helper" install-pkg lumen-repo-widget "stale plan" 2>>helper-tests.log; then
+if "$helper" packages install-pkg lumen-repo-widget "stale plan" 2>>helper-tests.log; then
     echo "Stale simulation was accepted" >&2; exit 1
 else
     test "$?" = 42
@@ -153,7 +153,7 @@ import fcntl, os, subprocess, sys
 helper, plan = sys.argv[1], sys.argv[2]
 r, w = os.pipe()
 fcntl.fcntl(r, fcntl.F_SETFL, os.O_NONBLOCK)
-res = subprocess.run([helper, "install-pkg", "lumen-repo-widget", plan],
+res = subprocess.run([helper, "packages", "install-pkg", "lumen-repo-widget", plan],
                      stdin=r, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 flags_after = fcntl.fcntl(r, fcntl.F_GETFL)
 os.close(r)
@@ -166,24 +166,24 @@ assert "@@LUMEN_STORE:APT_STATUS:pmstatus:" in res.stderr, f"missing APT_STATUS 
 PYTEST
 cat >>helper-tests.log <<<"Verified O_NONBLOCK preservation and APT_STATUS telemetry on install-pkg."
 dpkg-query -W -f='${Status}\n' lumen-repo-widget | grep -Fq 'install ok installed'
-"$helper" remove-pkg lumen-repo-widget "$(review_plan remove lumen-repo-widget)"$'\n' 0<&- >>helper-tests.log 2>&1
+"$helper" packages remove-pkg lumen-repo-widget "$(review_plan remove lumen-repo-widget)"$'\n' 0<&- >>helper-tests.log 2>&1
 ! dpkg-query -W -f='${Status}\n' lumen-repo-widget 2>/dev/null | grep -Fq 'install ok installed'
 
 # Firmware helper security & argument-injection checks (with disposable container mock /usr/bin/fwupdmgr)
-if su -s /bin/bash lumen -c "$helper fwupd-refresh" 2>/dev/null; then
+if su -s /bin/bash lumen -c "$helper firmware fwupd-refresh" 2>/dev/null; then
     echo "FAIL: unprivileged user should not execute helper fwupd-refresh" >&2; exit 1
 fi
 for bad_id in ';id' '--force-1234567890abcdef' '../etc/passwd1234' 'short' 'UPPER0123456789abcdef' '2e5dfda6--06db5951d9defd894a45dc737a76da7'; do
-    if "$helper" fwupd-update "$bad_id" "0.1.70" "0.1.72" 2>/dev/null; then
+    if "$helper" firmware fwupd-update "$bad_id" "0.1.70" "0.1.72" 2>/dev/null; then
         echo "FAIL: helper accepted bad firmware device ID: $bad_id" >&2; exit 1
     fi
 done
 for bad_ver in '-y' '--allow-older' '1..2' '1.0;id' '1.0 2.0' ''; do
-    if "$helper" fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "$bad_ver" 2>/dev/null; then
+    if "$helper" firmware fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "$bad_ver" 2>/dev/null; then
         echo "FAIL: helper accepted bad firmware version: $bad_ver" >&2; exit 1
     fi
 done
-if "$helper" fwupd-update-all "Inst 2e5dfda6e06db5951d9defd894a45dc737a76da7 0.1.70 0.1.72"$'\n' 2>/dev/null; then
+if "$helper" firmware fwupd-update-all "Inst 2e5dfda6e06db5951d9defd894a45dc737a76da7 0.1.70 0.1.72"$'\n' 2>/dev/null; then
     echo "FAIL: helper accepted invalid fwupd-update-all plan" >&2; exit 1
 fi
 
@@ -235,21 +235,21 @@ esac
 MOCKBIN
 chmod 755 /usr/bin/fwupdmgr
 
-"$helper" fwupd-refresh >>helper-tests.log 2>&1
-if "$helper" fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "0.1.99" 2>>helper-tests.log; then
+"$helper" firmware fwupd-refresh >>helper-tests.log 2>&1
+if "$helper" firmware fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "0.1.99" 2>>helper-tests.log; then
     echo "FAIL: stale firmware target version was accepted" >&2; exit 1
 else
     test "$?" = 42
 fi
-"$helper" fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "0.1.72" >>helper-tests.log 2>&1
+"$helper" firmware fwupd-update "2e5dfda6e06db5951d9defd894a45dc737a76da7" "0.1.70" "0.1.72" >>helper-tests.log 2>&1
 grep -Fqx "2e5dfda6e06db5951d9defd894a45dc737a76da7" "$fw_state"
 
-if "$helper" fwupd-update-all "Fwupd 2e5dfda6e06db5951d9defd894a45dc737a76da7 0.1.70 0.1.72"$'\n' 2>>helper-tests.log; then
+if "$helper" firmware fwupd-update-all "Fwupd 2e5dfda6e06db5951d9defd894a45dc737a76da7 0.1.70 0.1.72"$'\n' 2>>helper-tests.log; then
     echo "FAIL: stale fwupd-update-all plan was accepted" >&2; exit 1
 else
     test "$?" = 42
 fi
-"$helper" fwupd-update-all "Fwupd b7787ed5-7008-4da9-8475-b8779d835882 31.00 33.00"$'\n' >>helper-tests.log 2>&1
+"$helper" firmware fwupd-update-all "Fwupd b7787ed5-7008-4da9-8475-b8779d835882 31.00 33.00"$'\n' >>helper-tests.log 2>&1
 grep -Fqx "b7787ed5-7008-4da9-8475-b8779d835882" "$fw_state"
 
 # Reset mock firmware state so the GUI run sees live firmware devices and updates
@@ -258,6 +258,9 @@ rm -f "$fw_state"
 echo "Helper security, firmware & signed-repo transaction tests PASSED."
 
 echo "=== [3/4] Launching LumenStore GUI on Xvfb & exercising all App Store flows ==="
+# The image's package lists may be days old. This suite is not about bringing
+# them up to date (store/auth-test is), so mark them as just checked.
+touch /var/lib/apt/lists
 bash /demo/start >run.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -363,7 +366,7 @@ dpkg-query -W -f='${Status}\n' lumen-fixture-demo | grep -Fq 'install ok install
 test -f /usr/share/lumen-fixture-demo/README.txt
 
 # Cleanly remove fixture repo via helper as final check
-"$helper" remove-repo fixture-repo "$(digest /etc/apt/sources.list.d/lumen-store-fixture-repo.sources)" >>helper-tests.log 2>&1
+"$helper" sources remove-repo fixture-repo "$(digest /etc/apt/sources.list.d/lumen-store-fixture-repo.sources)" >>helper-tests.log 2>&1
 test ! -e /etc/apt/sources.list.d/lumen-store-fixture-repo.sources
 test ! -e /etc/apt/keyrings/lumen-store-fixture-repo.gpg
 

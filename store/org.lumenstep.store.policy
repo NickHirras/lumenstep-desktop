@@ -3,18 +3,66 @@
  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!--
+  pkexec picks the action whose path and first argument match, and takes the
+  first match it finds. Every action below therefore names an argv1, and the
+  helper refuses a command given under another class. An argument that matches
+  none falls back to polkit's own org.freedesktop.policykit.exec, which asks for
+  an administrator every time.
+
+  auth_admin_keep is polkit's own keeping: five minutes from the password, for
+  the one Store process that asked and this one action. Only allow_active has
+  it or anything looser. See store/README.md before changing a default.
+-->
 <policyconfig>
   <vendor>LumenStep Desktop</vendor>
   <vendor_url>https://github.com/NickHirras/lumenstep-desktop</vendor_url>
 
+  <action id="org.lumenstep.store.refresh-catalog">
+    <description>Download the list of available software</description>
+    <message>Authentication is required to download the list of available software.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lumen-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">catalog</annotate>
+  </action>
+
   <action id="org.lumenstep.store.manage-packages">
-    <description>Manage Debian software packages, signed repositories, and device firmware</description>
-    <message>Authentication is required to install, remove, or update packages, APT repositories, or device firmware.</message>
+    <description>Install, update or remove software from this computer's sources</description>
+    <message>Authentication is required to install, update or remove software.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lumen-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">packages</annotate>
+  </action>
+
+  <action id="org.lumenstep.store.update-firmware">
+    <description>Check for and install device firmware</description>
+    <message>Authentication is required to check for or install device firmware.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lumen-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">firmware</annotate>
+  </action>
+
+  <action id="org.lumenstep.store.change-sources">
+    <description>Install a package file or change where software comes from</description>
+    <message>Authentication is required to install a package file or change where software comes from.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lumen-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">sources</annotate>
   </action>
 </policyconfig>

@@ -67,6 +67,14 @@
     NSString *outcome, *diagnostic;
     LMCheckpoint *checkpoint;
     BOOL failed;
+
+    // StoreCatalogRefresh.inc: the package lists and their download.
+    LMBarButton *checkButton;
+    BOOL refreshing, refreshConsidered, refreshProgressVisible;
+    NSInteger refreshPercent;
+    NSUInteger listCount;
+    NSDate *listsRefreshed;
+    NSString *refreshOutcome;
 }
 - (StoreAPTBackend *)newBackend;
 - (BOOL)saveIssue:(NSString *)issue;
@@ -110,4 +118,19 @@
 // Assistant bridge. It navigates and searches. Every package change stays behind a click in this window.
 - (NSDictionary *)bridgeContext;
 - (NSDictionary *)bridgePerform:(NSString *)op arguments:(NSDictionary *)args;
+@end
+
+// StoreCatalogRefresh.inc: the package lists, their download, and what a review says will be asked.
+@interface StoreAppController (CatalogRefresh)
+- (void)checkForUpdates:(id)sender;
+- (BOOL)canCheckForUpdates;
+- (void)considerListRefresh;
+- (BOOL)catalogMissing;
+- (BOOL)showsCheckButton;
+- (NSString *)missingCatalogHeading;
+- (NSString *)missingCatalogDetail;
+- (NSString *)listsHint;
+- (NSString *)authorizationScopeFor:(NSString *)action;
+- (NSString *)idleStatus;
+- (NSString *)authorizationRouteName;
 @end

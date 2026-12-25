@@ -13,6 +13,15 @@ typedef enum {
     StoreTxPhaseApplying
 } StoreTxPhase;
 
+// How a reviewed change reaches the root helper. See store/README.md.
+typedef enum {
+    StoreAuthRouteUnknown = 0,
+    StoreAuthRoutePreview,  // sample data: nothing is ever dispatched
+    StoreAuthRouteRoot,     // Store is root already, in a disposable container
+    StoreAuthRouteSudo,     // sudo's own rules let this account be root unasked
+    StoreAuthRoutePolkit    // pkexec: polkit decides, and asks when it must
+} StoreAuthRoute;
+
 @protocol StoreAPTBackendDelegate <NSObject>
 - (void)backend:(StoreAPTBackend *)backend didLoadCatalog:(NSDictionary *)catalog;
 - (void)backend:(StoreAPTBackend *)backend didFailCatalog:(NSString *)error;
@@ -31,6 +40,9 @@ typedef enum {
 @optional
 - (void)backend:(StoreAPTBackend *)backend didUpdateTransaction:(StoreTransactionPreview *)preview
            info:(NSDictionary *)info;
+// A download of the package lists. Nothing is installed by it.
+- (void)backend:(StoreAPTBackend *)backend didUpdateListRefresh:(NSDictionary *)info;
+- (void)backend:(StoreAPTBackend *)backend didFinishListRefresh:(NSDictionary *)result;
 @end
 
 @interface StoreAPTBackend : NSObject {
@@ -46,6 +58,8 @@ typedef enum {
     BOOL lastTxHelperStarted;
     BOOL lastTxCommitted;
     BOOL lastTxAuthCanceled;
+    StoreAuthRoute authRoute;
+    BOOL refreshingLists;
 }
 + (BOOL)parseTelemetryLine:(NSString *)rawLine intoState:(NSMutableDictionary *)state;
 - (id)initWithDelegate:(id <StoreAPTBackendDelegate>)del;
@@ -77,4 +91,28 @@ typedef enum {
 - (void)previewFirmwareUpdateAllAsync:(NSArray *)devices;
 - (void)checkTransactionAsync:(StoreTransactionPreview *)preview;
 - (void)executeTransactionAsync:(StoreTransactionPreview *)preview;
+@end
+
+// StoreAuthorization.m
+extern NSString *const StoreRefreshOK, *const StoreRefreshOffline, *const StoreRefreshPartial,
+    *const StoreRefreshFailed, *const StoreRefreshBusy, *const StoreRefreshDenied, *const StoreRefreshSkipped;
+
+@interface StoreAPTBackend (Authorization)
+// The helper's first argument: it selects the polkit action, so it decides
+// how often a password is asked. Nil for an action the helper does not have.
++ (NSString *)helperClassForAction:(NSString *)action;
++ (NSString *)refreshOutcomeForStatus:(int)status helperStarted:(BOOL)started output:(NSString *)output;
+// Asks sudo once, the first time it is needed, and only for an account in
+// the sudo group. Call on the main thread.
+- (StoreAuthRoute)authorizationRoute;
+// The same without asking anything: unknown until a change has been reviewed.
+- (StoreAuthRoute)authorizationRouteIfKnown;
+- (void)forgetAuthorizationRoute;
+// The program and arguments that run the helper on a route, or nil.
+- (NSArray *)helperCommand:(NSArray *)helperArgs route:(StoreAuthRoute)route;
+// Package lists on this computer: "count" of lists and "refreshed", an NSDate or absent.
+- (NSDictionary *)listState;
+// An automatic refresh never raises a prompt and never asks sudo. It is
+// skipped unless polkit already allows it for this session.
+- (void)refreshListsAsync:(BOOL)automatic;
 @end

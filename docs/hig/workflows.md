@@ -37,7 +37,7 @@ Recheck identity, permissions and effects at dispatch, including after authentic
 | --- | --- |
 | Paste into a command session | Reject embedded escape and unsafe control bytes that could execute hidden sequences or escape paste mode. Send plain single-line, tab and multiline text directly by default using bracketed paste, without appending Return or logging the payload. Offer an optional **Confirm Multiline Paste** preference (off by default); when enabled, review pastes with line breaks (including a trailing return, never plain tabs alone) in a non-destructive sheet with **Paste** as the safe default (**Return**), **Always Paste** to turn the prompt off, and **Cancel** (**Escape**), naming only present tab or split context, spotlighting the destination split pane, freezing the reviewed payload and revalidating the live target at dispatch. |
 | End a process | Show the process name, owner and PID. Bind the action to that process instance, including its start time. **Quit** requests orderly exit. Offer **Force Quit** separately with an explicit loss warning. Never escalate on a timeout. Recheck the instance even when sampling is paused. |
-| Apply software changes | Inspection, search and dropping a package have no installation side effects. Review the destination system, package origin, versions and added or removed dependencies. Surface removals before approval. Distinguish an offline preview from a change to the installed system. Request system authorization only for the approved plan. A canceled prompt makes no changes. |
+| Apply software changes | Inspection, search and dropping a package have no installation side effects. Review the destination system, package origin, versions and added or removed dependencies. Surface removals before approval. Distinguish an offline preview from a change to the installed system. Request [system authorization](#accounts-and-permissions) only for the approved plan, and as seldom as is safe. A canceled prompt makes no changes. |
 
 After dispatch, distinguish an accepted request from a verified result. If contact with a worker is lost, reconcile actual state before offering another attempt. Keep the next safe action in the owning view. Only offer Undo when the app can really reverse the change.
 
@@ -151,6 +151,22 @@ Open **System Settings → Online Accounts** for shared account setup and repair
 **External links.** Open ordinary web links in the default browser without a chooser. For untrusted content that displays one destination but targets another, or invokes an unexpected external handler, use an owner-bound review sheet. Show the actual destination as selectable text, name the handler and default to Cancel. Escape restores the source link. Block unsupported or unsafe actions. Apply the same review to outbound links in messages and embedded documents.
 
 **Site access.** Present a request in trusted app controls only for the active requesting document. Name the requesting origin, embedding site when different, and capability. Default to no grant. **Allow Once** ends with that document's use. Only an explicit remembered permission survives, scoped to site, embedding context, capability and profile, revocable in Settings. Private sessions never persist grants. Discard pending decisions on navigation, tab closure or loss of active context. Verify the same document again when an asynchronous result arrives. A service-owned picker remains authoritative. Show ongoing use and a keyboard-accessible Stop even after switching tabs.
+
+**System authorization.** Ask for an administrator’s password as seldom as the system itself would, and never let that replace the review. The person sees what will be installed, removed and changed every time. Only the password comes less often.
+
+| Case | What is asked |
+| --- | --- |
+| The account may already act as root without a password | Nothing. Say so in the review, in one sentence |
+| An administrator repeats one kind of change | Once, then the system’s own keeping: a few minutes, the app that asked, that kind of change |
+| A standard account | An administrator’s password, kept the same way. Never unasked |
+| A change to what the computer trusts, such as a package file or a software source | Every time |
+| Reading for news, such as checking for updates | Nothing at the computer |
+
+Use the system’s keeping (polkit `auth_admin_keep`). Never store a password, a ticket or a timer in the app, and never ship a rule that grants an account more than its owner configured. Say in the review what will be asked before it is asked. A refused, dismissed or wrong password changes nothing and returns to the work with the review’s target still selected. When several changes are offered together, one review and one authorization cover the set, and progress and failure are reported per item as in [Jobs and partial completion](#jobs-and-partial-completion). Work an app starts by itself never raises a password prompt: it runs only if the system would allow it unasked, and otherwise waits for the person to ask.
+
+**Acceptance.** In Store with made-up accounts: an account with passwordless sudo installs two packages and sees two reviews and no prompt. An administrator installs two in a row and types one password, then is asked again after quitting Store and again five minutes after the password. A standard account sees the administrators offered in the prompt and never its own name; a wrong or dismissed password installs nothing. Adding a software source asks each time. Opening Store with no package lists downloads them without a prompt.
+
+**Rejected** — A longer or app-held memory of the password. It would outlive the window that asked and turn one approval into standing access.
 
 ## Outbox and delivery
 
