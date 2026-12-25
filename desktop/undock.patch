@@ -1,0 +1,67 @@
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -352,4 +352,6 @@ struct server {
+ 	 */
+ 	int pending_output_layout_change;
++	/* A layout change left a view waiting for a sleeping output. */
++	bool lumen_arrange_on_wake;
+ 
+ 	struct wl_listener renderer_lost;
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -33,4 +33,5 @@ desktop_arrange_all_views(struct server *server)
+ 	 */
+ 	struct view *view;
++	server->lumen_arrange_on_wake = false;
+ 	wl_list_for_each(view, &server->views, link) {
+ 		if (!wlr_box_empty(&view->pending)) {
+--- a/src/output.c
++++ b/src/output.c
+@@ -1099,5 +1099,5 @@ handle_output_power_manager_set_mode(struct wl_listener *listener, void *data)
+ 		}
+ 		wlr_output_state_set_enabled(&output->pending, true);
+-		if (!event->output->current_mode) {
++		if (!event->output->current_mode && wlr_output_is_drm(event->output)) {
+ 			/*
+ 			 * This output uses a custom mode, due to a wlroots DRM
+@@ -1122,4 +1122,8 @@ handle_output_power_manager_set_mode(struct wl_listener *listener, void *data)
+ 		}
+ 		output_state_commit(output);
++		/* Waking is not a layout change, so finish one that had to wait. */
++		if (server->lumen_arrange_on_wake) {
++			desktop_arrange_all_views(server);
++		}
+ 		/*
+ 		 * Re-set the cursor image so that the cursor
+--- a/src/view.c
++++ b/src/view.c
+@@ -1977,11 +1977,24 @@ view_adjust_for_layout_change(struct view *view)
+ 	if (is_floating || last_geometry || !output_is_usable(view->output)) {
+ 		/* Move the view to an appropriate output, if needed */
+-		bool output_changed;
++		struct wlr_box *box = last_geometry ? last_geometry : &view->current;
++		struct output *target = output_nearest_to(view->server,
++			box->x + box->width / 2, box->y + box->height / 2);
+ 		if (view->tile.group && view->displaced.width && !output_is_usable(view->output)
+ 				&& output_is_usable(output_nearest_to_cursor(view->server))) {
+-			view_set_output(view, output_nearest_to_cursor(view->server));
+-			output_changed = true;
+-		} else {
+-			output_changed = view_discover_output(view, last_geometry);
++			target = output_nearest_to_cursor(view->server);
++		}
++		if (!output_is_usable(target)) {
++			/*
++			 * The display is asleep, such as when a dock is unplugged
++			 * behind the lock screen. It cannot take windows yet. Keep
++			 * the saved geometry and adjust this view when it wakes.
++			 */
++			view->server->lumen_arrange_on_wake = true;
++			view_update_outputs(view);
++			return;
++		}
++		bool output_changed = target != view->output;
++		if (output_changed) {
++			view_set_output(view, target);
+ 		}
+ 

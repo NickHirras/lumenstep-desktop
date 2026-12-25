@@ -47,11 +47,12 @@ Run these checks from the project root. The native desktop tests require the hel
 ./lumen capture-test
 bash desktop/displays-test
 bash desktop/restore-test
+bash desktop/undock-test
 ./lumen session-test
 LUMEN_TEST_FRESH=1 ./lumen session-test
 ```
 
-The desktop test exercises GNUstep, GTK and Qt actions, live Editor checkmarks and clipboard transfers. Display tests cover hotplug, rotation, mixed scales, exclusive zones, drag cancellation, search, pinning and renderer recovery. The VM checks cover a packaged shell on the login seat.
+The desktop test exercises GNUstep, GTK and Qt actions, live Editor checkmarks and clipboard transfers. Display tests cover hotplug, rotation, mixed scales, exclusive zones, drag cancellation, search, pinning and renderer recovery. The undock test unplugs a display behind the lock screen, both awake and asleep. The VM checks cover a packaged shell on the login seat.
 
 ### Hardware and accessibility checks
 

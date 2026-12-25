@@ -1443,6 +1443,7 @@ lumen_pip_on_layout_change(struct view *view)
 	}
 	struct output *out = lumen_pip_output(view);
 	if (!out) {
+		view->server->lumen_arrange_on_wake = true;
 		return;
 	}
 	view_set_output(view, out);

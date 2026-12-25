@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Unplug a display while every display sleeps behind the lock screen.
+# Run from a checkout with a built desktop image. Never use the host seat.
+set -euo pipefail
+if [[ ${1:-} == session ]]; then
+    trap '"$COMPOSITOR" --exit' EXIT
+    wlr-randr --output HEADLESS-1 --custom-mode 1600x1000 --pos 0,0 \
+        --output HEADLESS-2 --custom-mode 1920x1080 --pos 1600,0
+    python3 -Bu /desktop/test_undock.py
+    touch /out/passed
+    exit
+fi
+cd "$(dirname "$0")/.."
+check() {
+    local mode=$1 out
+    out=$PWD/build/undock-$mode
+    mkdir -p "$out"
+    rm -f "$out/passed"
+    podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=2 \
+        -e COMPOSITOR=/opt/lumen/labwc-$mode -e LUMEN_SESSION=1 -e NO_AT_BRIDGE=1 \
+        -v "$PWD/desktop:/desktop:ro" -v "$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        # Destroying the output is what a real unplug does. wlr-randr --off keeps it.
+        sed -i "/<keyboard>/a<keybind key=\"F10\" allowWhenLocked=\"yes\"><action name=\"VirtualOutputRemove\" output_name=\"HEADLESS-2\"/></keybind><keybind key=\"F8\"><action name=\"MoveTo\" x=\"-200\" y=\"300\"/></keybind><keybind key=\"F9\"><action name=\"VirtualOutputAdd\" output_name=\"HEADLESS-2\"/></keybind>" /tmp/config/rc.xml
+        sed -i "/<windowRules>/a<windowRule title=\"Dock*\"><action name=\"MoveToOutput\" output=\"HEADLESS-2\"/></windowRule><windowRule title=\"Picture-in-Picture\"><action name=\"MoveToOutput\" output=\"HEADLESS-2\"/></windowRule><windowRule title=\"Laptop\"><action name=\"MoveToOutput\" output=\"HEADLESS-1\"/></windowRule>" /tmp/config/rc.xml
+        sed -i "/<theme>/i<margin top=\"32\" bottom=\"68\"/>" /tmp/config/rc.xml
+        LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- "$COMPOSITOR" -C /tmp/config \
+            -S "bash /desktop/undock-test session" 2>/out/labwc.log'
+    test -f "$out/passed" || { tail -30 "$out/labwc.log"; return 1; }
+}
+# Each mode has its own container and output folder.
+check native & native=$!
+check xwayland & xwayland=$!
+status=0
+wait "$native" || status=1
+wait "$xwayland" || status=1
+exit "$status"

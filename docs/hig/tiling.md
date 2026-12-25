@@ -74,7 +74,7 @@ Give feedback on the next frame. Use the [shared tokens](tokens.json). Activatio
 
 ## Displays and recovery
 
-Keep groups on one output and workspace. Recompute boundaries from fractions when scaling, rotating or changing reservations. If constraints conflict, preserve valid members and float only the windows that cannot fit, with reachable headers. When an output disappears, move the group to the active remaining output and retain the original placement. On reconnect, restore only members the user has left untouched. A user move, resize, close or new arrangement wins over replay.
+Keep groups on one output and workspace. Recompute boundaries from fractions when scaling, rotating or changing reservations. If constraints conflict, preserve valid members and float only the windows that cannot fit, with reachable headers. When an output disappears, move the group to the active remaining output and retain the original placement. If every remaining output is asleep, wait and move the windows when one wakes. Waking alone never moves a window. On reconnect, restore only members the user has left untouched. A user move, resize, close or new arrangement wins over replay.
 
 Follow [session restoration](README.md#shell-responsibilities). Persist group geometry only with eligible windows, scoped opaque IDs and restore enabled. Skip ambiguous matches. Never save titles, thumbnails or live handles. A shell restart reads the compositor's live groups without repositioning them.
 
