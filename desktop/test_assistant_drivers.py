@@ -2320,7 +2320,8 @@ def check_composer_workflows(desktop, harness, ctx, perform, selected, save_shot
     harness.pump(0.4)
     panel = next(w for w in json.loads((run_dir / 'lumen-windows').read_text(encoding='utf-8'))
                  if w['app_id'] == 'LumenAssistant' and 'Attach' in w['title'])
-    for x, y in ((517, 165), (619, 420)):  # tide-table.pdf in the last column, then Open
+    # tide-table.pdf in the last column, then Open, which keeps its distance from the panel's bottom right corner.
+    for x, y in ((517, 165), (panel['width'] - 61, panel['height'] - 21)):
         move(panel['x'] + x, panel['y'] + y)
         point('down')
         point('up')
