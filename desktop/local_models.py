@@ -67,6 +67,8 @@ _stop = threading.Event()
 _connecting = set()
 _in_use = {}
 _verified = {}
+_trial = {}
+TRIAL_SECONDS = 60
 
 
 def _root():
@@ -544,13 +546,96 @@ def action(command, item_id, changed=lambda: None):
     changed()
 
 
+def dashboard():
+    """Local metadata only. Keep file identities inside the shell."""
+    if 'LUMEN_PERSONAL' not in os.environ:
+        return {}
+    runtime = local_runtime.status(resources=True)
+    installed = {}
+    for key, spec in CATALOG.items():
+        info = _fingerprint(_file(key))
+        if info and info[0] == spec.size:
+            installed[key] = info
+    with _lock:
+        trial = _trial.copy()
+        if trial.get('running') and _stop.is_set():
+            trial.update(stopping=True, status='Stopping…')
+        return dict(runtime=runtime, default=_default(), installed=installed, performance=performance(),
+                    busy=bool(_active or _in_use or runtime['busy']), trial=trial)
+
+
+def _exercise(command, key, fingerprint, instance, stop, changed):
+    global _active, _status
+    deadline = time.monotonic() + TRIAL_SECONDS
+
+    def cancelled():
+        return stop.is_set() or time.monotonic() >= deadline
+
+    message = 'Could not run the model. Check storage and memory.'
+    try:
+        path = _file(key)
+        if not _verify(path, CATALOG[key], cancelled) or _fingerprint(path) != fingerprint:
+            raise ValueError('Model changed or verification failed. Check Actions & AI.')
+        if cancelled():
+            raise _Paused
+        result = local_runtime.exercise(path, instance, command == 'benchmark', cancelled)
+        message = ('Loaded · ' if command == 'load' else 'Benchmark · ') + result
+    except _Paused:
+        pass
+    except (RuntimeError, ValueError) as exc:
+        message = str(exc)
+    except OSError:
+        pass
+    finally:
+        with _lock:
+            if cancelled():
+                message = 'Stopped.' if stop.is_set() else 'Time limit reached. Try a smaller model.'
+            _status = _title(key) + ' · ' + message
+            _trial.update(running=False, status=_status)
+            _active = ''
+        changed()
+
+
+def start_trial(command, key, fingerprint, instance, changed):
+    """Share Settings' single job slot, cancellation and Live Activities."""
+    global _active, _stop, _progress, _status, _trial
+    with _lock:
+        runtime = local_runtime.status()
+        if ('LUMEN_PERSONAL' not in os.environ or command not in ('load', 'benchmark')
+                or key not in CATALOG or not _installed(key) or _fingerprint(_file(key)) != fingerprint
+                or _active or _in_use or not runtime['available'] or runtime['busy']
+                or runtime['instance'] != instance
+                or instance and (command == 'load' or runtime['loaded'] != _file(key).name)):
+            raise ValueError('Model changed or busy. Refresh and review again.')
+        _active, _stop, _progress = key, threading.Event(), 0.0
+        _status = ('Loading ' if command == 'load' else 'Benchmarking ') + _title(key) + '…'
+        _trial = dict(id=time.monotonic_ns(), running=True, status=_status)
+        try:
+            threading.Thread(target=_exercise, daemon=True,
+                             args=(command, key, fingerprint, instance, _stop, changed)).start()
+        except RuntimeError:
+            _active, _trial, _status = '', {}, 'Could not start the model job.'
+            raise
+    changed()
+
+
+def stop_trial(job):
+    global _status
+    with _lock:
+        if not _trial.get('running') or _trial['id'] != job or _stop.is_set():
+            raise ValueError('Job ended. Refresh to see the result.')
+        _stop.set()
+        _status = _trial['status'] = 'Stopping…'
+
+
 def update_activity(desktop):
-    """Publish one download, with Stop bound to this exact job."""
+    """Publish the active model job, with Stop bound to this exact job."""
     activities = getattr(desktop, 'activities', None)
     if not hasattr(activities, 'set_local'):
         return
     with _lock:
         key, stopped, progress, status = _active, _stop, _progress, _status
+        total = 0 if _trial.get('running') else 100
     if not key:
         activities.drop_local('model-download')
         return
@@ -567,7 +652,7 @@ def update_activity(desktop):
 
     activities.set_local('model-download', app_key='org.lumenstep.settings.desktop',
                          app_id='org.lumenstep.settings', app_name='System Settings', icon_key='LumenSettings',
-                         label=_title(key), status=status, completed=round(progress * 100), total=100,
+                         label=_title(key), status=status, completed=round(progress * total), total=total,
                          can_stop=True, stopping=stopped.is_set(), command=control)
 
 

@@ -164,6 +164,32 @@ class Worker(unittest.TestCase):
         self.assertEqual(runtime.status()['loaded'], self.path.name)
         self.assertTrue(runtime.unload())
 
+    def test_explicit_load_and_short_benchmark_reuse_the_sampled_worker(self):
+        def run(instance, benchmark):
+            return runtime.exercise(self.path, instance, benchmark, lambda: False)
+
+        self.assertEqual(run('', False), 'CPU')
+        first = runtime.status(resources=True)
+        self.assertEqual(first['requests'], 0)
+        self.assertTrue(first['instance'])
+        with self.assertRaisesRegex(RuntimeError, 'changed'):
+            run('', True)
+        with runtime._gate, self.assertRaisesRegex(RuntimeError, 'busy'):
+            run(first['instance'], True)
+        with patch.object(runtime._Worker, '_stream', autospec=True,
+                          side_effect=runtime._Worker._stream) as stream:
+            self.assertIn('5 characters', run(first['instance'], True))
+            self.assertEqual(stream.call_count, 1)
+            self.assertEqual(stream.call_args.args[1], [dict(role='user', content=runtime.SAMPLE)])
+            self.assertEqual(stream.call_args.args[3], 32)
+        final = runtime.status(resources=True)
+        self.assertEqual(final['instance'], first['instance'])
+        self.assertEqual(final['requests'], 1)
+        self.assertGreater(final['chars_per_second'], 0)
+        self.assertNotIn('tokens_per_second', final)
+        self.assertNotIn('context', final)
+        self.assertFalse(final['streaming'])
+
     def test_pressure_saver_and_cancellation(self):
         self.ask()
         worker = runtime._worker

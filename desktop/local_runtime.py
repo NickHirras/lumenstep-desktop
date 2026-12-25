@@ -25,6 +25,9 @@ if not _RUNTIME.exists() and Path(__file__).parent == Path('/desktop'):
     _RUNTIME = Path('/opt/inference')
 
 _MIB = 1024 * 1024
+CONTEXT = 4096
+SAMPLE = 'Count from 1 to 20 in digits, separated by spaces.'
+SAMPLE_LIMIT = 32
 _AC, _BATTERY = 300, 60
 _idle = _AC
 _gate = Lock()
@@ -104,6 +107,11 @@ def _profile(path, devices):
     return cache/'lumenstep/inference'/sha256(repr(signature).encode()).hexdigest()
 
 
+def processors(path=None):
+    # An empty path excludes model-specific NPUs when nothing is installed.
+    return [d.label for d in _devices(path or Path())] if _available() else []
+
+
 def benchmarks(path):
     devices = _devices(path)
     rows = policy.results(_profile(path, devices), devices)
@@ -132,7 +140,7 @@ def _command(path, directory, device):
     args.extend(['--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf'])
     threads = str(max(1, min(6, len(os.sched_getaffinity(0)) // 2)))
     args.extend(['/runtime/' + backends.SERVER, '--model', '/model.gguf', '--host', '/ipc/ai.sock',
-                 '--offline', '--no-ui', '--jinja', '--parallel', '1', '--ctx-size', '4096',
+                 '--offline', '--no-ui', '--jinja', '--parallel', '1', '--ctx-size', str(CONTEXT),
                  '--cache-ram', '0', '--no-context-shift', '--reasoning', 'off',
                  '--threads', threads, '--threads-batch', threads, '--threads-http', '2'])
     args.extend(device.options)
@@ -209,6 +217,10 @@ def read_stream(response, on_text, cancelled, limit=1024, stats=None):
                 timings = item.get('timings')
                 usage = item.get('usage')
                 if isinstance(timings, dict):
+                    prompt, output = timings.get('prompt_n'), timings.get('predicted_n')
+                    if (type(prompt) is int and type(output) is int and
+                            0 <= prompt <= CONTEXT and 0 <= output <= min(limit, CONTEXT - prompt)):
+                        stats['context'] = prompt + output
                     speed = timings.get('predicted_per_second')
                     if type(speed) in (int, float) and 0 < speed < 1e6:
                         stats['tokens_per_second'] = speed
@@ -216,6 +228,9 @@ def read_stream(response, on_text, cancelled, limit=1024, stats=None):
                     tokens = usage.get('completion_tokens')
                     if type(tokens) is int and 0 < tokens <= limit:
                         stats['tokens'] = tokens
+                        prompt = usage.get('prompt_tokens')
+                        if type(prompt) is int and 0 <= prompt <= CONTEXT - tokens:
+                            stats['context'] = prompt + tokens
             if item.get('choices') == []:  # Optional usage-only event
                 continue
             choice = item['choices'][0]
@@ -323,12 +338,13 @@ class _Worker:
         return False
 
     def complete(self, messages, on_text, limit=1024, grammar=None):
-        self.stats = {}
         start = time.monotonic()
+        self.stats = dict(start=start, chars=0)
 
         def delta(text):
             if 'first' not in self.stats:
                 self.stats['first'] = time.monotonic() - start
+            self.stats['chars'] += len(text)
             on_text(text)
 
         answer = self._stream(messages, delta, limit, grammar)
@@ -381,9 +397,15 @@ def status(*, resources=False):
         result.update(local_metrics.memory(worker.pid), requests=worker.requests)
         if worker.requests:
             result['last_used'] = max(0, int(time.monotonic() - worker.last))
-        speed = worker.stats.get('tokens_per_second')
-        if speed:
-            result['tokens_per_second'] = speed
+        stats = worker.stats.copy()
+        for field in ('tokens_per_second', 'context'):
+            if field in stats:
+                result[field] = stats[field]
+        if 'start' in stats:
+            result['streaming'] = 'total' not in stats
+            elapsed = stats.get('total', time.monotonic() - stats['start'])
+            if elapsed > 0 and stats['chars']:
+                result['chars_per_second'] = stats['chars'] / elapsed
         if worker.fallback:
             result['fallback'] = worker.fallback
     return result
@@ -424,11 +446,19 @@ def _check(cancelled):
 
 
 @contextmanager
-def _turn(path, cancelled):
+def _turn(path, cancelled, expected=None):
     if not _available():
         raise RuntimeError('Install lumenstep-inference to run models on this computer.')
-    while not _gate.acquire(timeout=.1):
-        _check(cancelled)
+    if expected is None:
+        while not _gate.acquire(timeout=.1):
+            _check(cancelled)
+    else:
+        # Reject before ordinary error cleanup so a replacement survives.
+        if not _gate.acquire(blocking=False):
+            raise RuntimeError('Model busy. Review again when idle.')
+        if status()['instance'] != expected or (expected and _worker.path != path):
+            _gate.release()
+            raise RuntimeError('Model changed. Review again.')
     try:
         _check(cancelled)
         if not path.is_absolute() or path.is_symlink() or not path.is_file():
@@ -469,34 +499,56 @@ def _start(path, device, cancelled):
     return False
 
 
+def _prepare(model_path, cancelled, grammar=None):
+    # Re-evaluate even a warm worker, after waiting for the preceding turn.
+    devices = _devices(model_path)
+    profile = _profile(model_path, devices)
+    rows = policy.results(profile, devices)
+    free = _free_ram()
+    choices = policy.candidates(devices, rows, policy.preference(model_path.parent),
+                                on_ac=_idle == _AC, saver=_idle == 0,
+                                pressure=free is not None and free < model_path.stat().st_size // _MIB + 1536,
+                                grammar=grammar)
+    # Keep a warm fallback while the order is unchanged. A broken driver
+    # must not make every turn wait through the same startup timeout.
+    order = tuple(d.id for d in choices)
+    warm = (_worker and _worker.profile == profile and not _worker.dead.is_set()
+            and not _worker.stop.is_set())
+    if not (warm and _worker.order == order):
+        for device in choices:
+            if warm and _worker.device == device:
+                break
+            warm = False
+            if _start(model_path, device, cancelled):
+                break
+        else:
+            raise RuntimeError('Could not start the isolated model. Check Bubblewrap and graphics drivers.')
+        _worker.profile, _worker.order = profile, order
+        _worker.fallback = f'{choices[0].label} unavailable' if device != choices[0] else ''
+
+
+def exercise(path, expected, benchmark, cancelled):
+    """Warm an empty slot or measure a single synthetic request on the reviewed worker."""
+    with _turn(path, cancelled, expected):
+        if not expected:
+            _prepare(path, cancelled)
+        _check(cancelled)
+        if not benchmark:
+            return _worker.device.label
+        _worker.deadline = time.monotonic() + 60
+        _worker.cancelled = cancelled
+        answer = _worker.complete([dict(role='user', content=SAMPLE)], lambda _: None, limit=SAMPLE_LIMIT)
+        _check(cancelled)
+        if not answer:
+            raise RuntimeError('The model returned no text.')
+        _worker.requests += 1
+        return f"{_worker.device.label} · {len(answer)} characters in {_worker.stats['total']:.2f} s"
+
+
 def generate(model_path, messages, on_text, cancelled, *, grammar=None):
     need_llama = bool(grammar or getattr(_tools, 'session', None))
     with _turn(model_path, cancelled):
-        # Re-evaluate even a warm worker, after waiting for the preceding turn.
-        devices = _devices(model_path)
-        profile = _profile(model_path, devices)
-        rows = policy.results(profile, devices)
-        free = _free_ram()
-        choices = policy.candidates(devices, rows, policy.preference(model_path.parent),
-                                    on_ac=_idle == _AC, saver=_idle == 0,
-                                    pressure=free is not None and free < model_path.stat().st_size // _MIB + 1536,
-                                    grammar=need_llama)
-        # Keep a warm fallback while the order is unchanged. A broken driver
-        # must not make every turn wait through the same startup timeout.
-        order = tuple(d.id for d in choices)
-        warm = (_worker and _worker.profile == profile and not _worker.dead.is_set()
-                and not _worker.stop.is_set())
-        if not (warm and _worker.order == order):
-            for device in choices:
-                if warm and _worker.device == device:
-                    break
-                warm = False
-                if _start(model_path, device, cancelled):
-                    break
-            else:
-                raise RuntimeError('Could not start the isolated model. Check Bubblewrap and graphics drivers.')
-            _worker.profile, _worker.order = profile, order
-            _worker.fallback = f'{choices[0].label} unavailable' if device != choices[0] else ''
+        _prepare(model_path, cancelled, need_llama)
         _worker.deadline = time.monotonic() + 300
         _worker.cancelled = cancelled
         while True:
@@ -526,8 +578,7 @@ def _trial(path, device, cancelled):
     for phase in ('cold', 'warm'):
         _check(cancelled)
         _worker.deadline = time.monotonic() + 120
-        prompt = 'Count from 1 to 20 in digits, separated by spaces.'
-        answer = _worker.complete([dict(role='user', content=prompt)], lambda _: None, limit=32)
+        answer = _worker.complete([dict(role='user', content=SAMPLE)], lambda _: None, limit=SAMPLE_LIMIT)
         if not all(digit in answer for digit in '123'):
             return {}
         stats = _worker.stats
