@@ -159,6 +159,7 @@ class Store:
         self.owned = False
         self._quiet_context = ('quiet', '')
         self._quiet_arrivals = {}  # entry ID -> (entry, quiet reason, Focus title)
+        self._last_quiet_ids = set()
         self._digest = None  # (created_at, arrivals) of the last quiet period
         if profile:
             try:
@@ -244,8 +245,17 @@ class Store:
 
     def _end_quiet(self):
         arrivals, self._quiet_arrivals = self._missed(self._quiet_arrivals.values()), {}
+        # A single arrival belongs in catch-up even when the bell keeps an
+        # older digest card. Keep no additional copies of notification text.
+        self._last_quiet_ids = {entry.id for entry, _, _ in arrivals}
         if len(arrivals) >= DIGEST_MINIMUM:
             self._digest = (time.time(), arrivals)
+
+    def quiet_entries(self):
+        """Unseen arrivals from this quiet period, or the last completed one."""
+        ids = self._quiet_arrivals if self.dnd else self._last_quiet_ids
+        return [entry for entry in self.entries.values()
+                if entry.id in ids and not entry.seen and not entry.snoozed_until]
 
     @property
     def quiet_digest(self):
@@ -317,6 +327,7 @@ class Store:
         """Dismiss everything that is not waiting on an unresolved problem."""
         self._digest = None
         self._quiet_arrivals = {}
+        self._last_quiet_ids.clear()
         for entry in [e for e in self.entries.values() if not e.attention]:
             self.close(entry)
         self.changed()
@@ -652,6 +663,7 @@ class Store:
             entry.timer = 0
         del self.entries[entry.id]
         self._quiet_arrivals.pop(entry.id, None)
+        self._last_quiet_ids.discard(entry.id)
         if entry.snoozed_until:
             self._schedule_wake()
 
