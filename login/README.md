@@ -224,7 +224,7 @@ sudo apt install ./lumenstep-{session,compositor,shell,runtime,theme}_*.deb
 # Desktop with standard applications
 # On a minimal Debian system, include ./lumenstep-greeter_*.deb
 # in the same command below if you need a graphical login.
-sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal,welcome}_*.deb
+sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal,welcome,inference}_*.deb
 
 # Optional tools after installing the desktop
 sudo apt install ./lumenstep-{developer,projectcenter,interface-builder,kit-dev}_*.deb
@@ -251,6 +251,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-boot` | GRUB menu and Plymouth startup, restart and shutdown screens required by the full desktop |
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-restore` | Optional [saved copies of the system](../restore/README.md) with snapper, and Restore LumenStep in the desktop and the GRUB menu. Installed by the [ISO](../docs/installer.md). Does nothing unless `/` is the `@rootfs` subvolume of a Btrfs drive with `@snapshots` at `/.snapshots` |
+| `lumenstep-inference` | Recommended CPU and Vulkan runtime for [on-device models](../docs/local-models.md). No weights are bundled. |
 | `lumenstep-welcome` | [Welcome](../docs/welcome.md), offered once at an account's first sign-in: a picture, online accounts and the assistant. Every step can be skipped and lives in System Settings |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |

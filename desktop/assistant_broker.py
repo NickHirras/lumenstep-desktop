@@ -44,6 +44,7 @@ except ImportError:  # pragma: no cover
 import assistant_drivers
 from assistant_drivers import (
     BUILTIN_PROVIDERS,
+    INFERENCE_PROVIDERS,
     BaseTurnHandle,
     TurnCallbacks,
     TurnRequest,
@@ -415,6 +416,12 @@ def starter_prompts_for_thread(
     """Compute 3 deterministic, zero-token starter prompts from local thread & desktop context."""
     atts = thread.get('attachments') if isinstance(thread, dict) else None
     folders = [str(f).strip() for f in (thread.get('attached_folders') or ()) if str(f).strip()] if isinstance(thread, dict) else []
+
+    if isinstance(thread, dict) and thread.get('provider') in INFERENCE_PROVIDERS:
+        if atts:
+            return ['Summarize the attached text', 'List key details and action items',
+                    'Explain this in plain language']
+        return ['Help me draft a message', 'Explain a topic step by step', 'Make a checklist for a project']
 
     if isinstance(atts, list) and atts:
         first = atts[0] if isinstance(atts[0], dict) else {}
@@ -858,8 +865,35 @@ class AssistantBroker:
     def all_provider_specs(self) -> list[dict]:
         return [*BUILTIN_PROVIDERS, *self.config.custom_agents]
 
+    def _inference_rows(self) -> list[dict]:
+        if not self.personal:
+            return []
+        import local_models
+        rows = list(local_models.providers())
+        # Keep the destination visible even if a model was removed between turns.
+        with self._lock:
+            pinned = {'local', self.config.default_provider, *(t.get('provider') for t in self.threads)}
+        available = {p['id'] for p in rows}
+        for pid, name in INFERENCE_PROVIDERS.items():
+            if pid in pinned and pid not in available:
+                rows.append(dict(id=pid, name=name, protocol='inference', installed=False,
+                                 authState='unavailable', statusLabel='Unavailable', models=[],
+                                 summarySubtitle='Check System Settings → Actions & AI.'))
+        return rows
+
+    def refresh_inference(self) -> None:
+        rows = self._inference_rows()
+        with self._lock:
+            updated = [p for p in self.providers_snapshot() if p['id'] not in INFERENCE_PROVIDERS] + rows
+            if self._provider_cache == updated:
+                return
+            self._provider_cache = updated
+            self._ensure_thread_models_locked()
+        self._emit_change()
+
     def refresh_providers(self) -> list[dict]:
         rows = [probe_provider_status(spec, home=self.home_dir) for spec in self.all_provider_specs()]
+        rows.extend(self._inference_rows())
         with self._lock:
             self._provider_cache = rows
             self._ensure_thread_models_locked()
@@ -872,15 +906,10 @@ class AssistantBroker:
         return self.refresh_providers()
 
     def _provider_status_locked(self, provider_id: str) -> dict:
-        provs = self._provider_cache if self._provider_cache is not None else [
-            probe_provider_status(spec, home=self.home_dir) for spec in self.all_provider_specs()
-        ]
-        if self._provider_cache is None:
-            self._provider_cache = provs
-        for p in provs:
+        for p in self.providers_snapshot():
             if p['id'] == provider_id:
                 return p
-        return provs[0] if provs else {}
+        return {}
 
     def _resolve_model_and_effort_locked(
         self,
@@ -890,6 +919,9 @@ class AssistantBroker:
     ) -> tuple[str, str, str]:
         p = self._provider_status_locked(provider_id)
         models = p.get('models') or []
+        if provider_id in INFERENCE_PROVIDERS and requested_model and not any(
+                m['id'] == requested_model for m in models):
+            return requested_model, requested_model + ' (unavailable)', ''
         if not models:
             return '', '', ''
         model_obj = next((m for m in models if m['id'] == requested_model), None)
@@ -920,6 +952,8 @@ class AssistantBroker:
             t['effort'] = eff
 
     def _provider_spec(self, provider_id: str) -> dict:
+        if provider_id in INFERENCE_PROVIDERS:
+            return dict(id=provider_id, name=INFERENCE_PROVIDERS[provider_id], protocol='inference')
         specs = self.all_provider_specs()
         for s in specs:
             if s['id'] == provider_id:
@@ -1147,7 +1181,14 @@ class AssistantBroker:
             chosen = id_or_index
         else:
             raise ValueError('Unknown Assistant provider')
-        self.config.default_provider = chosen
+        with self._lock:
+            self.config.default_provider = chosen
+            active = self._find_thread_locked(self.active_thread_id)
+            if (chosen in INFERENCE_PROVIDERS and active and not active.get('messages')
+                    and not active.get('attachments') and not active.get('draft_text')
+                    and not active.get('running') and not active.get('attached_folders')):
+                self._choose_provider_locked(active, chosen)
+                self._save_threads_locked()
         self.config.save(self.pref_path, personal=self.personal)
         self._emit_change()
 
@@ -1667,14 +1708,15 @@ class AssistantBroker:
         initial: dict | None = None,
     ) -> dict:
         tid = f't-{uuid.uuid4().hex[:8]}'
-        full_acc = not scratch and bool(self.config.full_access_default)
-        if scratch:
+        prov = provider or self.config.default_provider or 'claude'
+        inference = prov in INFERENCE_PROVIDERS
+        full_acc = not scratch and not inference and bool(self.config.full_access_default)
+        if scratch or inference:
             path = self._scratch_root() / tid
             path.mkdir(parents=True, exist_ok=True)
             cwd, attached = str(path), []
         else:
             cwd, attached = self._default_thread_cwd_and_folders(tid, full_acc)
-        prov = provider or self.config.default_provider or 'claude'
         mid, mlabel, eff = self._resolve_model_and_effort_locked(prov)
         t = {
             'id': tid,
@@ -1921,6 +1963,38 @@ class AssistantBroker:
 
     # --- Agent Turn Execution & Inline Approvals ---
 
+    def _choose_provider_locked(self, thread, provider):
+        if thread.get('running'):
+            raise ValueError('Wait for the current reply before switching providers.')
+        if not self._provider_status_locked(provider):
+            raise ValueError('Provider unavailable. Check System Settings → Actions & AI.')
+        if (thread['provider'] != provider and thread.get('messages')
+                and (thread['provider'] in INFERENCE_PROVIDERS or provider in INFERENCE_PROVIDERS)):
+            raise ValueError('Start a new conversation to change providers without sharing this history.')
+        if provider in INFERENCE_PROVIDERS:
+            thread.update(mode='safe', attached_folders=[], cwd=str(self._scratch_root() / thread['id']))
+        model, label, effort = self._resolve_model_and_effort_locked(provider)
+        thread.update(provider=provider, model=model, model_label=label, effort=effort,
+                      remote_session_id='', status='')
+
+    @staticmethod
+    def _inference_history(messages):
+        # Only completed text pairs. Never replay tools, hidden reasoning,
+        # staged file content or failed/cancelled responses on the next turn.
+        history = []
+        budget = MAX_HISTORY_BYTES
+        for i in range(len(messages) - 1, 0, -1):
+            user, reply = messages[i-1], messages[i]
+            if (user.get('role') != 'user' or reply.get('role') != 'assistant'
+                    or reply.get('error') or reply.get('stopped') or not reply.get('text')):
+                continue
+            pair = [dict(role=m['role'], content=m['text']) for m in (user, reply)]
+            budget -= sum(len(m['content'].encode()) for m in pair)
+            if budget < 0:
+                break
+            history.append(pair)
+        return [m for pair in reversed(history) for m in pair]
+
     def _console_scope_locked(self, thread):
         """Bind a terminal review to this exact thread, provider, context and grants."""
         provider = thread['provider']
@@ -1941,20 +2015,25 @@ class AssistantBroker:
         elif (spec.get('id') != provider or status.get('id') != provider
               or status.get('authState') != 'signed_in'):
             problem = 'Connect this provider in System Settings → Actions & AI.'
-        ext_mcp = self.active_external_mcp_servers()
+        inference = provider in INFERENCE_PROVIDERS
+        if inference and not problem and not any(m['id'] == model for m in status.get('models', [])):
+            problem = 'Choose an installed model.'
+        ext_mcp = [] if inference else self.active_external_mcp_servers()
         ext_names = [s['name'] for s in ext_mcp]
         ext_ids = [s['id'] for s in ext_mcp]
         scope = dict(id=thread['id'], title=thread['title'], provider=provider,
                      name=spec['name'] if spec.get('id') == provider else provider,
                      model=model, label=label, effort=effort, mode=thread.get('mode'),
                      vision=spec.get('protocol') in ('claude_stream', 'codex_app_server', 'acp'),
-                     folders=self._get_thread_allowed_folders(thread['id']),
-                     mcp=bool(mcp and mcp.config.enabled),
+                     folders=[] if inference else self._get_thread_allowed_folders(thread['id']),
+                     mcp=bool(not inference and mcp and mcp.config.enabled),
                      external_mcp_count=len(ext_mcp),
                      external_mcp_names=ext_names,
                      external_mcp_ids=ext_ids,
                      problem=problem,
-                     location='On this device · test agent' if assistant_drivers.test_mode_enabled() else 'Online',
+                     location=('On this device' if provider == 'local' else
+                               'External service' if inference else
+                               'On this device · test agent' if assistant_drivers.test_mode_enabled() else 'Online'),
                      last=messages[-1]['id'] if messages else '')
         context = [scope, spec, thread.get('remote_session_id'), thread.get('cwd'),
                    thread.get('attached_folders'), status.get('binaryPath'),
@@ -2187,7 +2266,7 @@ class AssistantBroker:
             if current['revision'] != revision or not self._console_has_model(current, pid, model, effort):
                 raise ValueError('Conversation or available agents changed. Choose again.')
             if thread['provider'] != pid:
-                thread['remote_session_id'] = ''
+                self._choose_provider_locked(thread, pid)
             _, label, _ = self._resolve_model_and_effort_locked(pid, model, effort)
             thread.update(provider=pid, model=model, model_label=label, effort=effort)
             self._save_threads_locked()
@@ -2195,7 +2274,7 @@ class AssistantBroker:
         return dict(ok=True)
 
     def send_prompt(self, thread_id: str, prompt_text: str, *, console_revision=None,
-                    console_attachment=None, console_image=None) -> dict:
+                    console_attachment=None, console_image=None, target=None) -> dict:
         if console_image is not None and (console_revision is None or console_attachment is not None):
             raise ValueError('Review a single image before sending.')
         if self.lock_path.exists():
@@ -2217,8 +2296,10 @@ class AssistantBroker:
                 if not scope['mcp']:
                     mcp = None
             elif thread is None:
-                thread = self.threads[0] if self.threads else self._create_thread_locked()
+                raise ValueError('Conversation closed. Nothing sent.')
             tid = thread['id']
+            if target is not None and target != [thread['provider'], thread.get('model', '')]:
+                raise ValueError('The destination changed. Check the provider and model before sending.')
             if thread.get('running'):
                 raise RuntimeError('This thread is already running a turn.')
             clean_prompt = (prompt_text or '').strip()
@@ -2229,8 +2310,22 @@ class AssistantBroker:
             if not clean_prompt and not attachments:
                 raise ValueError('Enter a prompt first.')
 
+            prov_spec = self._provider_spec(thread['provider'])
+            if prov_spec['id'] != thread['provider']:
+                raise ValueError('Provider unavailable. Nothing sent.')
+            inference = thread['provider'] in INFERENCE_PROVIDERS
             full_prompt_parts = []
-            if thread.get('carry_history') and not thread.get('remote_session_id'):
+            messages = []
+            if inference:
+                status = self._provider_status_locked(thread['provider'])
+                if (not self.personal or status.get('authState') != 'signed_in'
+                        or not any(m['id'] == thread.get('model') for m in status.get('models', []))):
+                    raise ValueError('Model unavailable. Choose an installed model in System Settings → Actions & AI.')
+                mcp = None
+                messages = self._inference_history(thread['messages'])
+                if console_image or any(a.get('kind') == 'image' for a in attachments):
+                    raise ValueError('This model accepts text only. Remove the image and attach text instead.')
+            elif thread.get('carry_history') and not thread.get('remote_session_id'):
                 history = self._history_block(thread['messages'])
                 if history:
                     full_prompt_parts.append(history)
@@ -2277,7 +2372,6 @@ class AssistantBroker:
             elif any(isinstance(a, dict) and a.get('kind') == 'file' for a in attachments):
                 full_prompt_parts.append('Review the attached file and help with what it contains.')
             full_prompt = '\n\n'.join(full_prompt_parts)
-            prov_spec = self._provider_spec(thread['provider'])
             prov_name = prov_spec.get('name', 'Assistant')
             limit = prompt_byte_limit(str(prov_spec.get('protocol') or ''))
             if limit and len(full_prompt.encode('utf-8')) > limit:
@@ -2302,6 +2396,8 @@ class AssistantBroker:
                 if first_title:
                     fallback_user_label = f'({first_title})'
 
+            if inference:
+                thread.pop('carry_history', None)
             thread['attachments'] = []
             thread['draft_text'] = ''
             thread['messages'].append(
@@ -2338,6 +2434,10 @@ class AssistantBroker:
                 'error': '',
             }
             thread['messages'].append(asst_msg)
+            # Retain only the composer draft for a possible size rejection.
+            # Console attachments have a separate lifetime and review flow.
+            if thread['provider'] == 'local' and console_revision is None:
+                thread['_retry_draft'] = (prompt_text, attachments)
             thread['running'] = True
             thread['status'] = 'Starting…'
             thread['updated_at'] = time.time()
@@ -2366,7 +2466,7 @@ class AssistantBroker:
                 )
                 self._mcp_tokens[tid] = mcp_token
 
-            full_acc = (thread.get('mode') == 'full_access')
+            full_acc = not inference and thread.get('mode') == 'full_access'
             cwd = str(self.home_dir) if full_acc else str(thread.get('cwd') or (self._scratch_root() / tid))
             Path(cwd).mkdir(parents=True, exist_ok=True)
             attached_dirs = list(thread.get('attached_folders') or ())
@@ -2380,16 +2480,17 @@ class AssistantBroker:
                 if img_dir and img_dir not in staged_dirs:
                     staged_dirs.append(img_dir)
 
-            ext_servers = self.active_external_mcp_servers()
+            ext_servers = [] if inference else self.active_external_mcp_servers()
             if ext_servers:
                 asst_msg['external_mcp_ids'] = [s['id'] for s in ext_servers]
             turn_req = TurnRequest(
                 prompt=full_prompt,
                 image=console_image or b'',
                 cwd=cwd,
-                attached_folders=attached_dirs,
+                history=messages,
+                attached_folders=[] if inference else attached_dirs,
                 full_access=full_acc,
-                mcp_command=resolve_lumen_mcp_command(),
+                mcp_command='' if inference else resolve_lumen_mcp_command(),
                 mcp_session_token=mcp_token,
                 mcp_socket_path=mcp_sock,
                 remote_session_id=str(thread.get('remote_session_id') or ''),
@@ -3228,10 +3329,14 @@ class AssistantBroker:
         )
 
         err_msg = ''
+        too_long = False
         try:
             execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)
         except Exception as exc:
             if not handle._cancel_event.is_set():
+                if prov_spec['id'] == 'local':
+                    from local_runtime import ContextTooLong
+                    too_long = isinstance(exc, ContextTooLong)
                 if turn_req.image:
                     # A provider error can echo the request body.
                     err_msg = f'{prov_name} could not process this image. Check image support or use local OCR.'
@@ -3248,6 +3353,9 @@ class AssistantBroker:
                     t['pending_approval'] = None
                     t['pending_question'] = None
                     t['status'] = ''
+                    draft = t.pop('_retry_draft', None)
+                    if too_long and draft and not t.get('draft_text') and not t.get('attachments'):
+                        t['draft_text'], t['attachments'] = draft
                     for m in reversed(t['messages']):
                         if m['id'] == msg_id:
                             if err_msg:
@@ -3523,8 +3631,9 @@ class AssistantBroker:
             for t in self.threads:
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
                 pub_t['starters'] = starter_prompts_for_thread(pub_t, open_apps, home_dir=self.home_dir)
-                pub_t['external_mcp_count'] = len(active_ext)
-                pub_t['external_mcp_names'] = list(ext_names)
+                names = [] if t.get('provider') in INFERENCE_PROVIDERS else list(ext_names)
+                pub_t['external_mcp_count'] = len(names)
+                pub_t['external_mcp_names'] = names
                 threads_out.append(pub_t)
             active_id = self.active_thread_id or (threads_out[0]['id'] if threads_out else '')
         return {
@@ -3726,13 +3835,11 @@ class AssistantBroker:
             with self._lock:
                 t = self._find_thread_locked(tid)
                 if t is not None and prov:
-                    t['provider'] = prov
-                    mid, mlabel, eff = self._resolve_model_and_effort_locked(prov)
-                    t['model'] = mid
-                    t['model_label'] = mlabel
-                    t['effort'] = eff
-                    t['remote_session_id'] = ''
-                    self._save_threads_locked()
+                    try:
+                        self._choose_provider_locked(t, prov)
+                        self._save_threads_locked()
+                    except ValueError as exc:
+                        t['status'] = str(exc)
             self._broadcast_state()
         elif op == 'set_model':
             model_req = str(msg.get('model') or '')
@@ -3768,7 +3875,7 @@ class AssistantBroker:
             mode = 'full_access' if msg.get('mode') == 'full_access' else 'safe'
             with self._lock:
                 t = self._find_thread_locked(tid)
-                if t is not None:
+                if t is not None and t['provider'] not in INFERENCE_PROVIDERS:
                     t['mode'] = mode
                     self._save_threads_locked()
             self._broadcast_state()
@@ -3779,7 +3886,9 @@ class AssistantBroker:
                 if os.path.isdir(resolved):
                     with self._lock:
                         t = self._find_thread_locked(tid)
-                        if t is not None and resolved not in t['attached_folders']:
+                        if t is not None and t['provider'] in INFERENCE_PROVIDERS:
+                            t['status'] = 'Attach a text file instead. This model cannot read folders.'
+                        elif t is not None and resolved not in t['attached_folders']:
                             t['attached_folders'].append(resolved)
                             if len(t['attached_folders']) == 1:
                                 t['cwd'] = resolved
@@ -3843,7 +3952,7 @@ class AssistantBroker:
         elif op == 'export_thread':
             self._report_failure(tid, lambda: self.export_thread_markdown(tid))
         elif op == 'send':
-            self._report_failure(tid, lambda: self.send_prompt(tid, str(msg.get('text') or '')))
+            self._report_failure(tid, lambda: self.send_prompt(tid, str(msg.get('text') or ''), target=msg.get('target')))
         elif op == 'stop':
             self.stop_turn(tid)
         elif op == 'stop_all_and_quit':

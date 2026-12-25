@@ -206,6 +206,9 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
+    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma ai inference llama gguf unload gpu"},
+    {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
+    {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect"},
     {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok acp subscription model effort"},
     {17,@"assistant.open",@"Open Assistant (Super+A)",@"assistant super a chat threads"},
     {17,@"mcp.enabled",@"Work with open apps & windows",@"mcp lumen-mcp desktop tools server assistant access"},
@@ -1311,18 +1314,19 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     NSString *name=text(provider,@"name");
     NSString *statusLbl=text(provider,@"statusLabel");
     NSString *sub=text(provider,@"summarySubtitle");
-    return [NSString stringWithFormat:@"%@, %@, %@",name ?: @"",statusLbl ?: @"",sub ?: @""];
+    return [statusLbl length] ? [NSString stringWithFormat:@"%@, %@, %@",name,statusLbl,sub]
+        : [NSString stringWithFormat:@"%@, %@",name,sub];
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
     CGFloat sc=MAX(1.0,s);
-    if (width<430) return ceil(92.0*sc);
+    if (width<430*sc) return ceil(92.0*sc);
     return ceil(58.0*sc);
 }
 - (void)layoutControls {
     NSRect b=[self bounds];
     CGFloat w=NSWidth(b), h=NSHeight(b);
     if (w<10) return;
-    BOOL compact=(w<430);
+    BOOL compact=(w<430*textScale);
     CGFloat pad=LMSpace3;
     CGFloat btnH=MAX(LMSizeControl,round(30.0*textScale));
     NSFont *btnFont=LMFont(LMTypeLabelSize*textScale,NO);
@@ -1364,10 +1368,10 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     LMPalette p=LMPaletteCurrent();
     NSRect b=[self bounds];
     CGFloat w=NSWidth(b), h=NSHeight(b);
-    BOOL compact=(w<430);
+    BOOL compact=(w<430*textScale);
     BOOL installed=number(provider,@"installed");
     NSString *auth=text(provider,@"authState");
-    BOOL connected=(installed && [auth isEqual:@"signed_in"]);
+    BOOL connected=number(provider,@"ready") || (installed && [auth isEqual:@"signed_in"]);
     BOOL needsLogin=(installed && !connected);
 
     NSRect card=NSInsetRect(b,0.5,0.5);
@@ -1400,13 +1404,12 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
         if (primaryBtn) reserveRight+=MAX(88.0,ceil([btnFont widthOfString:[primaryBtn title]])+LMSpace6)+LMSpace2;
     }
 
-    // Calm green "Connected" status label beside the quiet Switch Account… button
-    if (connected && !compact) {
+    NSString *badgeStr=field(provider,@"badge") ?: (connected ? @"Connected" : @"");
+    if ([badgeStr length] && !compact) {
         NSFont *badgeFont=LMFont(LMTypeCaptionSize*textScale,YES);
-        NSString *badgeStr=@"Connected";
         NSDictionary *badgeAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
             badgeFont, NSFontAttributeName,
-            LMRawColor(p.success), NSForegroundColorAttributeName, nil];
+            LMRawColor(connected ? p.success : p.accentText), NSForegroundColorAttributeName, nil];
         CGFloat bw=ceil([badgeStr sizeWithAttributes:badgeAttrs].width)+4.0;
         CGFloat bh=ceil([badgeFont defaultLineHeightForFont]);
         CGFloat bx=w-reserveRight-bw-LMSpace2;
@@ -1419,7 +1422,10 @@ static void drawBluetoothCategoryIcon(NSString *cat, NSRect box, NSColor *color)
     CGFloat tw=MAX(40,w-tx-reserveRight);
     NSDictionary *nameAttrs=[NSDictionary dictionaryWithObjectsAndKeys:
         nameFont, NSFontAttributeName, LMRawColor(p.ink), NSForegroundColorAttributeName, nil];
-    [LMFit(text(provider,@"name"),tw,nameAttrs)
+    NSString *name=text(provider,@"name");
+    if (compact && [text(provider,@"badge") length])
+        name=[NSString stringWithFormat:@"%@ · %@",name,badgeStr];
+    [LMFit(name,tw,nameAttrs)
         drawInRect:LMLogicalRect(b,NSMakeRect(tx,ty,tw,nameH+2),rtl)
         withAttributes:nameAttrs];
 
@@ -2918,6 +2924,19 @@ enum { PrinterRowCompact = 440 };
     if (!v && d && [d->key isEqual:@"continuity.nearby"]) {
         v=[controls objectForKey:@"continuity.scan"] ?: [controls objectForKey:@"continuity.enabled"];
     }
+    if (!v && d && ([d->key isEqual:@"assistant.models"] || [d->key isEqual:@"assistant.defaultModel"] || [d->key isEqual:@"assistant.services"])) {
+        BOOL models=![d->key isEqual:@"assistant.services"];
+        NSDictionary *info=field(state,@"localModels");
+        for (NSDictionary *item in field(info,models ? @"models" : @"services")) {
+            NSButton *button=[controls objectForKey:[@"model." stringByAppendingString:text(item,@"id")]];
+            if (![button isEnabled]) continue;
+            if (!v) v=button;
+            if (models && (number(item,@"recommended") || [text(item,@"id") isEqual:text(info,@"active")])) {
+                v=button;
+                if ([text(item,@"id") isEqual:text(info,@"active")]) break;
+            }
+        }
+    }
     if (!v && d && [d->key isEqual:@"assistant.externalMcp"]) {
         v=[controls objectForKey:@"assistant.mcpSrvName"]
             ?: ([controls objectForKey:@"assistant.mcpImportClipboard"] ?: [controls objectForKey:@"assistant.open"]);
@@ -3297,7 +3316,7 @@ enum { PrinterRowCompact = 440 };
             [self send:key value:value];
         } else if ([key isEqual:@"continuity.unpair"]) {
             [self send:key value:value];
-        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"]) {
+        } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"]) {
             [self send:key value:value];
         } else [self send:key value:nil];
     }
@@ -3311,7 +3330,8 @@ enum { PrinterRowCompact = 440 };
         decision=[request copy];
         // Suspending and granting consent lose nothing. Every other request here forgets or removes something.
         NSString *key=[request objectAtIndex:0];
-        [review setConstructive:[key isEqual:@"suspend"] || [key isEqual:@"assistant.fullAccessDefault"]];
+        [review setConstructive:[key isEqual:@"suspend"] || [key isEqual:@"assistant.fullAccessDefault"]
+            || ([key isEqual:@"assistant.model"] && [[[request lastObject] firstObject] isEqual:@"install"])];
         [review setTextScale:scale touch:NO rightToLeft:rtl];
     }
 }
@@ -3519,6 +3539,41 @@ enum { PrinterRowCompact = 440 };
             NSString *oid=[tail substringToIndex:sep.location];
             NSString *act=[tail substringFromIndex:sep.location+1];
             [self send:@"continuity.drop.intake" value:[NSArray arrayWithObjects:oid,act,nil]];
+        }
+        return;
+    }
+    if ([key hasPrefix:@"model."] || [key hasPrefix:@"modelAlt."]) {
+        NSDictionary *info=field(state,@"localModels");
+        if (!number(info,@"allowed")) return;
+        NSString *itemID=[key substringFromIndex:[key rangeOfString:@"."].location+1];
+        BOOL secondary=[key hasPrefix:@"modelAlt."];
+        if ([itemID isEqual:@"unload"] || [itemID isEqual:@"terms"]) {
+            NSString *instance=[itemID isEqual:@"unload"] ? text(info,@"instance") : @"";
+            [self send:@"assistant.model" value:[NSArray arrayWithObjects:itemID,instance,nil]];
+            return;
+        }
+        for (NSDictionary *service in field(info,@"services")) {
+            if (![text(service,@"id") isEqual:itemID]) continue;
+            NSString *command=number(service,@"connected") && !secondary ? @"disconnect" : @"connect";
+            [self send:@"assistant.model" value:[NSArray arrayWithObjects:command,itemID,nil]];
+            return;
+        }
+        for (NSDictionary *model in field(info,@"models")) {
+            if (![text(model,@"id") isEqual:itemID]) continue;
+            BOOL active=[itemID isEqual:text(info,@"active")];
+            NSString *command=active ? @"cancel" : secondary ? @"remove"
+                : number(model,@"installed") ? @"optimize" : @"install";
+            NSArray *args=[NSArray arrayWithObjects:command,itemID,nil];
+            if ([command isEqual:@"remove"]) {
+                [self review:[NSString stringWithFormat:@"Remove %@?",text(model,@"name")]
+                      reason:@"Delete the downloaded model data from this account. Your conversations will stay on this computer."
+                     confirm:@"Remove" request:[NSArray arrayWithObjects:@"assistant.model",args,nil]];
+            } else if ([command isEqual:@"install"] && [text(model,@"terms") length]) {
+                [self review:[NSString stringWithFormat:@"Download %@?",text(model,@"name")]
+                      reason:[NSString stringWithFormat:@"Use of this model is subject to the Gemma Terms of Use. To review them, cancel and choose Read Gemma Terms of Use.\n\n%@",text(model,@"terms")]
+                     confirm:@"Agree and Download" request:[NSArray arrayWithObjects:@"assistant.model",args,nil]];
+            } else [self send:@"assistant.model" value:args];
+            return;
         }
         return;
     }
@@ -3737,7 +3792,10 @@ enum { PrinterRowCompact = 440 };
             NSDictionary *entry=field(field(state,@"defaults"),key);
             if (i>=(NSInteger)[field(entry,@"names") count]) return;
         }
-        if ([key hasSuffix:@".device"]) {
+        if ([key isEqual:@"assistant.defaultProvider"] || [key isEqual:@"assistant.defaultModel"]) {
+            value=[[(NSPopUpButton *)sender selectedItem] representedObject];
+            if (![value length]) return;
+        } else if ([key hasSuffix:@".device"]) {
             NSDictionary *group=field(state,[[key componentsSeparatedByString:@"."] objectAtIndex:0]);
             value=field([field(group,@"devices") objectAtIndex:i],@"id");
         } else value=[NSNumber numberWithInteger:i];
@@ -5077,6 +5135,101 @@ enum { PrinterRowCompact = 440 };
         }
     }
 }
+- (void)assistantRow:(NSDictionary *)pr primary:(NSButton *)pBtn secondary:(NSButton *)sBtn {
+    NSString *rowKey=[@"assistant.row." stringByAppendingString:text(pr,@"id")];
+    AssistantAccountRow *rowView=[controls objectForKey:rowKey];
+    if (![rowView isKindOfClass:[AssistantAccountRow class]])
+        rowView=[[[AssistantAccountRow alloc] initWithFrame:NSZeroRect] autorelease];
+    [nextControls setObject:rowView forKey:rowKey];
+    [rowView configure:pr primary:pBtn secondary:sBtn scale:scale rtl:rtl];
+    LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+    row->gap=LMSpace2;
+    [cardRows addObject:row];
+}
+
+- (NSButton *)modelButton:(NSString *)title item:(NSDictionary *)item secondary:(BOOL)secondary {
+    NSString *key=[(secondary ? @"modelAlt." : @"model.") stringByAppendingString:text(item,@"id")];
+    NSButton *button=[self control:[SettingsObjectButton class] key:key];
+    [button setTitle:title];
+    [button setToolTip:[NSString stringWithFormat:@"%@ %@",[title stringByReplacingOccurrencesOfString:@"…" withString:@""],text(item,@"name")]];
+    return button;
+}
+- (void)modelRow:(NSDictionary *)item detail:(NSString *)subtitle badge:(NSString *)badge ready:(BOOL)ready
+         primary:(NSButton *)main secondary:(NSButton *)other {
+    NSDictionary *row=[NSDictionary dictionaryWithObjectsAndKeys:text(item,@"id"),@"id",text(item,@"name"),@"name",
+        subtitle,@"summarySubtitle",badge,@"badge",badge,@"statusLabel",[NSNumber numberWithBool:ready],@"ready",nil];
+    [self assistantRow:row primary:main secondary:other];
+}
+- (void)localModelsPage:(NSDictionary *)info {
+    if (!info) return;
+    [self heading:@"On-Device Models"];
+    if (!number(info,@"allowed")) {
+        [self help:@"Sign in to your personal desktop to download models or connect other services."];
+        return;
+    }
+    BOOL available=number(info,@"available"), busy=number(info,@"busy"), hasTerms=NO;
+    NSString *active=text(info,@"active"), *loaded=text(info,@"loaded");
+    [self help:available ? @"Download a text model from Hugging Face, then choose On This Device in Assistant. Your conversations stay on this computer."
+        : @"Install lumenstep-inference through APT to run models on this computer."];
+    NSMutableArray *models=[NSMutableArray array];
+    for (NSDictionary *item in field(info,@"models")) if (number(item,@"installed")) [models addObject:item];
+    if ([models count]>1) {
+        NSArray *ids=[models valueForKey:@"id"];
+        NSUInteger preferred=[ids indexOfObject:text(info,@"defaultModel")];
+        NSPopUpButton *choice=[self choice:@"Default Local Model" key:@"assistant.defaultModel"
+            items:[models valueForKey:@"name"] index:preferred==NSNotFound ? 0 : (int)preferred];
+        for (NSUInteger i=0;i<[ids count];i++) [[choice itemAtIndex:i] setRepresentedObject:[ids objectAtIndex:i]];
+        [self help:@"Used for new on-device conversations, local writing tools and console plans."];
+    }
+    if ([loaded length]) {
+        NSString *summary=[NSString stringWithFormat:@"%@ · %@",loaded,text(info,@"device")];
+        NSButton *unload=[self button:@"Unload Now" key:@"model.unload"];
+        [unload setEnabled:!busy];
+        [form addRow:summary controls:[NSArray arrayWithObject:unload]];
+    }
+    for (NSDictionary *model in field(info,@"models")) {
+        BOOL installed=number(model,@"installed"), partial=number(model,@"partial");
+        BOOL working=[text(model,@"id") isEqual:active], terms=[text(model,@"terms") length]>0;
+        hasTerms|=terms;
+        NSString *label=working ? @"Cancel" : installed ? @"Optimize" : partial ? (terms ? @"Resume…" : @"Resume")
+            : terms ? @"Download…" : @"Download";
+        NSButton *main=[self modelButton:label item:model secondary:NO];
+        [main setEnabled:working || (available && ![active length] && !(installed && busy))];
+        NSButton *remove=nil;
+        if ((installed || partial) && !working) {
+            remove=[self modelButton:@"Remove…" item:model secondary:YES];
+            [remove setEnabled:!busy && ![active length]];
+        }
+        NSString *subtitle=[NSString stringWithFormat:@"%@ · %@",text(model,@"size"),text(model,@"detail")];
+        NSString *badge=installed ? @"Installed" : partial ? @"Paused" : number(model,@"recommended") ? @"Recommended" : @"";
+        NSUInteger progress=MIN(100,MAX(0,floor([field(info,@"progress") doubleValue]*100)));
+        if (working) badge=installed ? @"Optimizing…" : pct(progress);
+        [self modelRow:model detail:subtitle badge:badge ready:installed primary:main secondary:remove];
+        if (working) {
+            LMProgress *bar=[controls objectForKey:@"modelProgress"];
+            if (!bar) bar=[[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+            [nextControls setObject:bar forKey:@"modelProgress"];
+            [bar setCompleted:progress total:100 label:text(model,@"name")];
+            [form addRow:nil controls:[NSArray arrayWithObject:bar]]->height=LMSizeProgressHeight;
+        }
+    }
+    if ([models count] && available)
+        [self help:@"Models unload automatically when idle. Optimize compares processors for up to two minutes while Assistant waits."];
+    if (hasTerms)
+        [self buttons:[NSArray arrayWithObject:[self button:@"Read Gemma Terms of Use…" key:@"model.terms"]]];
+
+    if (![field(info,@"services") count]) return;
+    [self heading:@"Other Model Services"];
+    [self help:@"Connect a service already running on this computer. It may send messages online. Disconnecting leaves the service running."];
+    for (NSDictionary *service in field(info,@"services")) {
+        BOOL connected=number(service,@"connected");
+        NSButton *main=[self modelButton:connected ? @"Disconnect" : @"Connect" item:service secondary:NO];
+        NSButton *refresh=connected ? [self modelButton:@"Refresh" item:service secondary:YES] : nil;
+        [self modelRow:service detail:text(service,@"detail") badge:connected ? @"Connected" : @""
+                 ready:connected primary:main secondary:refresh];
+    }
+}
+
 - (void)actionsAndAIPage {
     NSDictionary *asst=field(state,@"assistant");
     NSDictionary *mcp=field(state,@"mcp");
@@ -5085,18 +5238,23 @@ enum { PrinterRowCompact = 440 };
     [openBtn setToolTip:@"Launch or focus Assistant (Super+A)"];
     [self buttons:[NSArray arrayWithObject:openBtn]];
 
-    [self heading:@"AI Accounts"];
-    [self help:@"Detected automatically · uses your existing subscription through official browser sign-in, with no API keys required. Install runs the agent’s own installer in Terminal for your account only."];
-
     NSArray *provNames=[field(asst,@"providerNames") count]
         ? field(asst,@"providerNames")
         : words(@"Claude Code|OpenAI Codex|Google Antigravity|Grok Build");
     int defProvIdx=number(asst,@"defaultProviderIndex");
     if (defProvIdx<0 || defProvIdx>=(int)[provNames count]) defProvIdx=0;
-    [self choice:@"Default Assistant" key:@"assistant.defaultProvider" items:provNames index:defProvIdx];
-
+    NSPopUpButton *defaults=[self choice:@"Default Assistant" key:@"assistant.defaultProvider" items:provNames index:defProvIdx];
     NSArray *provList=field(asst,@"providers");
+    for (NSUInteger i=0;i<MIN([provList count],[provNames count]);i++)
+        [[defaults itemAtIndex:i] setRepresentedObject:text([provList objectAtIndex:i],@"id")];
+
+    [self localModelsPage:field(state,@"localModels")];
+
+    [self heading:@"AI Accounts"];
+    [self help:@"Detected automatically · uses your existing subscription through official browser sign-in, with no API keys required. Install runs the agent’s own installer in Terminal for your account only."];
+
     for (NSDictionary *pr in provList) {
+        if ([text(pr,@"protocol") isEqual:@"inference"]) continue;
         NSString *pid=text(pr,@"id");
         NSString *pName=text(pr,@"name");
         NSString *auth=text(pr,@"authState");
@@ -5120,15 +5278,7 @@ enum { PrinterRowCompact = 440 };
             ? [self button:@"Remove…" key:[@"assistant.remove." stringByAppendingString:pid]]
             : nil;
 
-        NSString *rowKey=[@"assistant.row." stringByAppendingString:pid];
-        AssistantAccountRow *rowView=[controls objectForKey:rowKey];
-        if (![rowView isKindOfClass:[AssistantAccountRow class]])
-            rowView=[[[AssistantAccountRow alloc] initWithFrame:NSZeroRect] autorelease];
-        [nextControls setObject:rowView forKey:rowKey];
-        [rowView configure:pr primary:pBtn secondary:sBtn scale:scale rtl:rtl];
-        LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
-        row->gap=LMSpace2;
-        [cardRows addObject:row];
+        [self assistantRow:pr primary:pBtn secondary:sBtn];
     }
 
     if (!addingCustomAgent) {
@@ -5610,6 +5760,8 @@ enum { PrinterRowCompact = 440 };
         NSString *mErr=text(field(state,@"mcp"),@"error");
         if ([mErr length]) return mErr;
         if (number(state,@"notePage")==17 && [text(state,@"note") length]) return text(state,@"note");
+        NSString *modelNote=text(field(state,@"localModels"),@"status");
+        if ([modelNote length]) return modelNote;
         NSString *aNote=text(field(state,@"assistant"),@"note");
         if ([aNote length]) return aNote;
         NSString *mNote=text(field(state,@"mcp"),@"note");

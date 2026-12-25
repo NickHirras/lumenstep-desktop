@@ -174,6 +174,36 @@ class AuthorError(Exception):
     """The assistant's answer could not be used. The message is written for the person at the keyboard."""
 
 
+def compact_guide(time_hint: str) -> str:
+    """Leave room for the current draft, a correction and a reply in 4096 tokens."""
+    return '''Write a LumenStep desktop widget. You have no tools. Return only one complete JSON object.
+Adapt this example to the request. Keep all required fields and use short text.
+{"bundle":{"widget":1,"name":"Focus","description":"Shows a reminder.","sizes":["small"],
+"source":{"type":"none"},"grants":{},"settings":{},"sample":{},"empty":"No reminder",
+"view":{"type":"text","text":"One thing at a time","role":"heading","maxLines":3}},
+"source_py":null,"summary":"Shows a short reminder on your desktop."}
+
+Use source type none for static content. Never invent live data or present examples as real.
+If a request needs a login, payment or a source you cannot verify, instead return
+{"cannot":"Explain in one sentence what is missing."} Never ask for passwords or keys in chat.
+The summary explains what the widget shows and where its data comes from.
+
+Sizes are small (140x140), wide (332x140), large (332x332). Use a single view node.
+For several lines use {"type":"column","gap":4,"children":[...]} with text nodes (role heading,
+body or caption), number (value), countdown (target ISO date), or progress (value and max).
+Bind data with "$field" and include preview values in sample. Bind "$settings.title" with
+"settings":{"title":{"type":"text","label":"Title","default":"My title"}}.
+%(time_hint)s
+
+For calculations, use "source":{"type":"python","file":"source.py"} and source_py as a JSON
+string defining Python 3 def load(ctx) returning a dict of view fields or None for empty.
+Use ctx.settings and ctx.now_iso. No tools, files or direct network access.
+For a known public HTTPS JSON API only, declare source.urls and source.refresh_seconds (60..86400),
+list each host in grants.hosts and use ctx.http_json(url) with the exact declared URL.
+Never combine private data with network hosts. Never grant owner approval.
+''' % {'time_hint': time_hint}
+
+
 def guide(catalog: dict[str, Any], symbols: list[str], time_hint: str) -> str:
     example = json.dumps({'bundle': EXAMPLE_BUNDLE, 'source_py': EXAMPLE_SOURCE,
                           'summary': 'Shows how many euros one US dollar buys, from the European Central '

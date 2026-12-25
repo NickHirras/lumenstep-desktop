@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Zero-API-key Subscription CLI Agent Drivers for LumenStep Assistant.
+"""LumenStep Assistant drivers for subscription agents and text inference.
 
 Supported protocols:
 1. Agent Client Protocol (ACP) JSON-RPC 2.0 over stdio:
@@ -8,7 +8,8 @@ Supported protocols:
 2. Claude Code Streaming JSON (`claude -p --input-format stream-json --output-format stream-json`)
 3. OpenAI Codex App Server JSON-RPC 2.0 over stdio (`codex app-server`)
 4. Grok Build Streaming JSON (`grok -p --output-format stream-json`)
-5. Offline deterministic `FixtureAgentDriver` (`LUMEN_ASSISTANT_TEST=1`)
+5. Managed offline inference or explicitly connected model services.
+6. Offline deterministic `FixtureAgentDriver` (`LUMEN_ASSISTANT_TEST=1`)
 """
 from __future__ import annotations
 
@@ -892,6 +893,7 @@ class TurnRequest:
     image: bytes = field(default=b'', repr=False)
     image_paths: list[str] = field(default_factory=list)
     external_mcp_servers: list[dict] = field(default_factory=list)
+    history: list[dict] = field(default_factory=list, repr=False)
 
 
 _EXT_MCP_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
@@ -1966,6 +1968,14 @@ def run_fixture_turn(
     return ''.join(out_parts)
 
 
+# Stable identities even when a model is removed or a service is disabled.
+# Only the managed worker is guaranteed to run without network access.
+INFERENCE_PROVIDERS = {
+    'local': 'On This Device', 'ollama': 'Ollama',
+    'snap-gemma3': 'Gemma 3 (Snap)', 'snap-qwen3': 'Qwen 3 (Snap)',
+}
+
+
 def connected_provider(assistant) -> dict | None:
     """The signed-in provider a desktop feature may ask, the owner's default first, or None.
 
@@ -1980,7 +1990,14 @@ def connected_provider(assistant) -> dict | None:
         if not signed_in:
             return None
         def_id = getattr(getattr(assistant, 'config', None), 'default_provider', 'claude')
-        chosen = next((p for p in signed_in if p.get('id') == def_id), signed_in[0])
+        chosen = next((p for p in signed_in if p.get('id') == def_id), None)
+        if chosen is None:
+            # A missing local default must never forward selections to an account.
+            if def_id in INFERENCE_PROVIDERS:
+                return None
+            chosen = next((p for p in signed_in if p.get('id') not in INFERENCE_PROVIDERS), None)
+            if chosen is None:
+                return None
         pid = str(chosen.get('id') or 'claude')
         pname = str(chosen.get('name') or pid)
         mid = str(chosen.get('defaultModel') or '')
@@ -2003,8 +2020,12 @@ def connected_provider(assistant) -> dict | None:
                 {'id': pid, 'name': pname, 'binary': pid, 'protocol': 'claude_stream'},
             )
         )
+    if pid in INFERENCE_PROVIDERS:
+        on_device = pid == 'local'
     location = 'local' if on_device else 'online'
-    if on_device:
+    if pid == 'local':
+        badge = destination = f'{pname} · {mlabel}'
+    elif on_device:
         badge = f'{pname} · {mlabel} · On this device'
         destination = f'{pname} · {mlabel} · On this device'
     else:
@@ -2031,6 +2052,15 @@ def execute_provider_turn(
     handle: BaseTurnHandle,
     runtime_dir: Path,
 ) -> str:
+    if provider_spec.get('protocol') == 'inference':
+        if req.image or req.image_paths:
+            raise ValueError('This model accepts text only. Attach text or use OCR.')
+        if req.full_access or req.mcp_command or req.mcp_session_token or req.external_mcp_servers:
+            raise ValueError('This model cannot use desktop tools or Full Access.')
+        import local_models
+        messages = [*req.history, {'role': 'user', 'content': req.prompt}]
+        return local_models.generate(provider_spec['id'], req.model, messages,
+                                     cb.on_text_delta or (lambda _: None), handle._cancel_event.is_set)
     if test_mode_enabled():
         return run_fixture_turn(req, cb, handle, runtime_dir)
     protocol = str(provider_spec.get('protocol') or 'acp')

@@ -33,6 +33,36 @@ class SettingsAccountsTest(unittest.TestCase):
         stub.process.poll.return_value = None
         return stub
 
+    def test_default_model_reaches_writing_tools_and_console_and_can_be_undone(self):
+        import assistant_drivers
+        import console_inference
+        import local_models
+        stub = self.stub()
+        assistant = stub.desktop.assistant
+        assistant.config.default_provider = 'local'
+        assistant.providers_snapshot.side_effect = local_models.providers
+        keys = ['qwen3-4b', 'gemma3-1b']
+        with (tempfile.TemporaryDirectory() as home,
+              patch.dict(os.environ, HOME=home, LUMEN_PERSONAL='1', XDG_DATA_HOME=home),
+              patch.object(settings, 'PERSONAL', True),
+              patch.object(local_models, '_installed', side_effect=keys.__contains__),
+              patch.object(local_models, '_recommendation', return_value=keys[0]),
+              patch.object(settings.local_runtime, 'status', return_value=dict(available=True))):
+            for request, expected in ((['assistant.defaultModel', keys[1]], keys[1]),
+                                      (['undo', ''], keys[0]), (['redo', ''], keys[1])):
+                stub.dispatch(stub.channel, request)
+                self.assertEqual(console_inference.managed_id(), expected)
+                self.assertEqual(assistant_drivers.connected_provider(assistant)['model'], expected)
+            self.assertEqual(assistant.refresh_inference.call_count, 3)
+
+    def test_preview_does_not_connect_or_download_models(self):
+        stub = self.stub()
+        with patch.object(settings, 'PERSONAL', False), patch.object(settings.local_models, 'action') as action:
+            stub.dispatch(stub.channel, ['assistant.model', ['connect', 'ollama']])
+            stub.dispatch(stub.channel, ['assistant.model', ['install', 'qwen3-4b']])
+            stub.dispatch(stub.channel, ['assistant.defaultModel', 'qwen3-4b'])
+            action.assert_not_called()
+
     def test_notifications_use_sender_identity_and_preserve_external_changes(self):
         stub = self.stub()
         host = stub.desktop.notifications

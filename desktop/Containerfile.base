@@ -97,6 +97,26 @@ RUN g++ -O3 -std=c++17 -fopenmp -Wall -Wextra \
         -o build/bin/lumen-whisper-stream && \
     strip build/bin/lumen-whisper-stream
 
+# One portable runtime with dynamically selected CPU kernels and Vulkan.
+FROM docker.io/library/debian:trixie-slim AS inference
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates cmake curl g++ glslc libvulkan-dev ninja-build pkg-config spirv-headers && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /llama
+RUN curl -fsSL https://github.com/ggml-org/llama.cpp/archive/refs/tags/v1.2.0.tar.gz -o source.tar.gz && \
+    echo '37b7738ab4410424bc0534720c39b9cfd0157f2ee99f971b2428f512c386f895  source.tar.gz' | sha256sum -c - && \
+    tar xzf source.tar.gz --strip-components=1 && rm source.tar.gz
+RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+        -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON \
+        -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF && \
+    jobs=$(awk '/MemAvailable/ {j=int($2/1400000); print (j<1?1:(j>6?6:j))}' /proc/meminfo) && \
+    CMAKE_BUILD_PARALLEL_LEVEL=2 nice -n 15 cmake --build build -j "$jobs" --target llama-server && \
+    mkdir /inference && cp -a build/bin/llama-server build/bin/*.so* /inference/ && \
+    find /inference -type f -exec strip --strip-unneeded {} + && \
+    cp LICENSE /inference/llama.cpp-LICENSE && cp -r licenses /inference/
+
 FROM localhost/lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
 # Keep /var/lib/apt/lists populated so offline LumenStore and drag-test have
@@ -127,6 +147,7 @@ COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so
 COPY --from=screencopy /tmp/lumen-screencopy /opt/lumen/lumen-screencopy
 COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
 COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whisper-stream
+COPY --from=inference /inference /opt/inference
 COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
 RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
     chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE /opt/lumen/whisper.cpp-LICENSE

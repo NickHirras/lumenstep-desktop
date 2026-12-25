@@ -26,6 +26,22 @@ else
     app="/work/build/activity/LumenActivity.app/LumenActivity"
 fi
 
+# Reuse the seat guard and socket derivation from the desktop. The monitor
+# also runs standalone, where the shell and this endpoint are optional.
+unset LUMEN_MONITOR_SOCKET
+if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    lib=/desktop
+    if [[ -n ${LUMEN_INSTALLED:-} ]]; then lib=/usr/lib/lumenstep/desktop; fi
+    if [[ -r "$lib/capture_cli.py" ]]; then
+        LUMEN_MONITOR_SOCKET=$(python3 -IB -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from capture_cli import endpoint
+print(endpoint("console"))' "$lib" 2>/dev/null) || LUMEN_MONITOR_SOCKET=
+        export LUMEN_MONITOR_SOCKET
+    fi
+fi
+
 exec "$app" \
     -GSTheme "$theme" \
     -GSSuppressAppIcon YES \

@@ -22,6 +22,8 @@ from demo_mode import CHOICES as DEMO_CHOICES
 import status_controls
 from tray import Indicator
 import input_devices
+import local_models
+import local_runtime
 import user_profile
 import system_info
 from online_accounts import OnlineAccounts
@@ -965,6 +967,8 @@ class Settings:
             state, self.power_profiles, can_edit=can_power,
             agents=self._running_agents(data), ssh_sessions=data.get('ssh_sessions', 0),
             locked=(RUNTIME / 'locked').exists())
+        local_runtime.set_power(on_ac=power.on_external_power(battery),
+                                saver=self.battery_saver.saver_active or self.power_profiles.get('active') == 'power-saver')
         if self.battery_saver.saver_active != was_saver or self.battery_saver.alert_stage != prev_stage:
             GLib.timeout_add(450, self.refresh_once)
         self.sync_power_indicator(battery)
@@ -1462,6 +1466,7 @@ class Settings:
                     terminalFace=self.terminal['face'], terminalIndex=list(self.monospace).index(self.terminal['face']),
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     dictation=dictation.snapshot() if dictation is not None else {},
+                    localModels=local_models.snapshot(),
                     assistant=self.desktop.assistant.snapshot() if getattr(self.desktop, 'assistant', None) is not None else {},
                     mcp=self.desktop.mcp.snapshot() if getattr(self.desktop, 'mcp', None) is not None else {},
                     actionsProviders=(
@@ -1854,13 +1859,15 @@ class Settings:
             if key == 'dictation.cleanSpeech':
                 return {key: int(bool(snap['cleanSpeech']))}
             return {key: snap['modelIndex']}
+        if key == 'assistant.defaultModel':
+            return {key: local_models.snapshot()['defaultModel']}
         if key in ('assistant.defaultProvider', 'assistant.defaultFolderMode', 'assistant.fullAccessDefault'):
             assistant = getattr(self.desktop, 'assistant', None)
             if assistant is None:
                 return None
             snap = assistant.snapshot()
             if key == 'assistant.defaultProvider':
-                return {key: snap['defaultProviderIndex']}
+                return {key: snap['defaultProvider']}
             if key == 'assistant.defaultFolderMode':
                 return {key: snap['defaultFolderModeIndex']}
             return {key: int(bool(snap['fullAccessDefault']))}
@@ -1943,6 +1950,10 @@ class Settings:
             if dictation is None:
                 raise ValueError()
             dictation.set_model(value)
+        elif key == 'assistant.defaultModel':
+            if not PERSONAL or not isinstance(value, str):
+                raise ValueError()
+            local_models.action('default', value, self._models_changed)
         elif key == 'assistant.defaultProvider':
             assistant = getattr(self.desktop, 'assistant', None)
             if assistant is None:
@@ -2116,6 +2127,15 @@ class Settings:
             after = [path for path in before if path != folder]
         self.edit('recent.excluded', after, {'recent.excluded': before})
 
+    def _models_changed(self):
+        # Worker callbacks may arrive after Settings has closed. Live Activities
+        # and open conversations still need the new inventory.
+        local_models.update_activity(self.desktop)
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is not None:
+            assistant.refresh_inference()
+        self.publish()
+
     def dispatch(self, channel, message):
         if channel is not self.channel:
             return
@@ -2188,6 +2208,17 @@ class Settings:
                 dictation = getattr(self.desktop, 'dictation', None)
                 if dictation is not None:
                     dictation.toggle()
+            elif key == 'assistant.model':
+                if (PERSONAL and isinstance(value, list) and len(value) == 2
+                        and all(isinstance(item, str) for item in value)
+                        and local_models.snapshot()['allowed']):
+                    command, item_id = value
+                    if command == 'terms':
+                        # The UI never supplies a URL or command line.
+                        subprocess.Popen(['xdg-open', 'https://ai.google.dev/gemma/terms'],
+                                         start_new_session=True)
+                    else:
+                        local_models.action(command, item_id, lambda: GLib.idle_add(self._models_changed))
             elif key == 'assistant.open':
                 assistant = getattr(self.desktop, 'assistant', None)
                 if assistant is not None:

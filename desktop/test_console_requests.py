@@ -3,6 +3,7 @@
 import curses
 import os
 import sys
+import socket
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -188,6 +189,30 @@ class Inference(unittest.TestCase):
             with self.subTest(reply=reply), self.assertRaises(ValueError):
                 self.run_model(request, reply+b'\n```')
         self.assertEqual(self.run_model('Make the desktop darker', b'/theme dark\n```'), [['theme', 'dark']])
+
+    def test_managed_worker_plan_is_constrained_and_reviewed(self):
+        import local_models
+        with patch.object(model, 'managed_id', return_value='local-qwen'), \
+                patch.object(local_models, 'generate', return_value='answer') as generate:
+            self.assertEqual(model.propose('local-qwen', 'Make the desktop darker', lambda: False), 'answer')
+            self.assertEqual(generate.call_args.args[:2], ('local', 'local-qwen'))
+            self.assertIn('theme', generate.call_args.kwargs['grammar'])
+            with self.assertRaises(ValueError):
+                model.propose('other', 'Make the desktop darker', lambda: False)
+            generate.assert_called_once()
+        for command in ('/theme dark', '/theme light'):
+            client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with client, server, patch.object(model, '_start', return_value=client):
+                job = model.Generation('Make the desktop darker')
+                self.assertIsNone(job.poll())
+                server.send(b'{"result":"```lumen\\n' + command.encode() + b'\\n```"}')
+                if command.endswith('dark'):
+                    self.assertEqual(job.poll(), [['theme', 'dark']])
+                else:
+                    with self.assertRaises(ValueError):
+                        job.poll()
+                job.close()
+                self.assertEqual(server.recv(1), b'')
 
     def test_sandbox_and_cancellation(self):
         with patch.object(model, 'paths', return_value=('/test/runtime', '/test/model')), \

@@ -349,6 +349,31 @@ grep -q 'Select a process first' tree-empty
 wtype -k Escape -s 350
 shortcut r
 
+# A real seat socket with a synthetic model and no inference or model downloads.
+PYTHONPATH=/desktop python3 -B - <<'PYMODEL' &
+import json, socket
+from pathlib import Path
+from capture_cli import endpoint
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+listener.bind(str(endpoint('console')))
+listener.listen()
+while True:
+    client, _ = listener.accept()
+    with client:
+        command = json.loads(client.recv(4096))['argv']
+        result = {}
+        if command == ['_model_status']:
+            if not Path('/tmp/model-released').exists():
+                result = dict(name='Qwen 3 · 4B', device='Vulkan · renderD128', remaining=212,
+                              busy=Path('/tmp/model-busy').exists(), instance='test-worker')
+        elif command == ['_model_unload', 'test-worker']:
+            assert not Path('/tmp/model-busy').exists()
+            Path('/tmp/model-released').touch()
+            result = dict(unloaded=True)
+        client.send(json.dumps(dict(result=result)).encode())
+PYMODEL
+model_service=$!
+touch /tmp/model-busy
 # Switch to Resources via tab click and verify GPU, Thermals, Fans, Disk, Network, Power, PSI
 click 500 226 .4
 probe tree-resources
@@ -359,6 +384,17 @@ grep -q 'Disk I/O' tree-resources
 grep -q 'Network' tree-resources
 grep -q 'Power: Battery 74%' tree-resources
 grep -q 'Pressure Normal:' tree-resources
+grep -q 'Qwen 3 .*4B .*In use' tree-resources
+rm /tmp/model-busy
+sleep .6
+probe tree-model
+grep -q 'Qwen 3 .*4B .*Idle .*3:32' tree-model
+grep -q 'button Unload Model' tree-model
+shot model
+wtype -M ctrl -M shift -k m -m shift -m ctrl -s 500
+test -e /tmp/model-released
+probe tree-unloaded
+! grep -q 'button Unload Model' tree-unloaded || exit 1
 shot resources
 wtype -k Page_Down -s 350
 shot resources-thermals
@@ -447,7 +483,15 @@ grim -g '100,100 320x540' compact-detail.png
 wtype -k Escape -s 250
 probe tree-back
 grep -q "^list item .*SELECTED FOCUSED" tree-back
+rm /tmp/model-released
 shortcut 3
+probe tree-paused-model
+! grep -q "button Unload Model" tree-paused-model || exit 1
+shortcut p
+sleep .5
+grim -g '100,100 320x540' compact-model.png
+click 345 226 .6
+test -e /tmp/model-released
 wtype -k Home -k Page_Down -k Down -k Down -s 450
 grim -g '100,100 320x540' compact-gpu.png
 shortcut w
@@ -478,5 +522,6 @@ grep -q '^entry Find processes .*FOCUSED' tree-overview-return
 shot scaled
 shortcut w
 wait "$pid"
+kill "$model_service"
 ! grep -iE 'exception|unrecognized selector' activity.log || exit 1
 echo 'Verified native Wayland, telemetry, Flight Recorder, Tree, Grouping, Services, exports, accessibility, review and clean exit' >passed

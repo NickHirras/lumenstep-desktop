@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Offline native Settings walkthrough. All actions terminate in a private socketpair.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out="$PWD/build/models-ui"
+mkdir -p "$out"
+theme=${LUMEN_TEST_THEME:-$PWD/build/Lumen.theme}
+if [[ ! -d "$theme" ]]; then ./lumen build; fi
+podman run --rm --init --network=none --cpus=2 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=0 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/kit:/kit:ro" -v "$theme:/work/build/Lumen.theme:ro" \
+    -v "$out:/out" "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+        mkdir -m700 "$XDG_RUNTIME_DIR"
+        cd /tmp
+        cp -r /desktop /kit .
+        nice -n 15 bash desktop/build-settings /out/LumenSettings.app
+        OUT=/out nice -n 15 bash desktop/build-accessibility
+        export GNUSTEP_USER_ROOT=/tmp/gs
+        defaults write NSGlobalDomain NSInterfaceStyleDefault NSWindows95InterfaceStyle
+        MAGICK_THREAD_LIMIT=2 timeout 120 xvfb-run -a -s "-screen 0 1440x1300x24" dbus-run-session -- \
+            python3 -Bu /desktop/test_models_ui.py /out/LumenSettings.app /work/build/Lumen.theme /out
+    '

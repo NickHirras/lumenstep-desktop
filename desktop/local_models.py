@@ -1,0 +1,553 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Per-user text models and explicitly connected, externally managed services.
+
+Discovery only reads local metadata. Downloading, probing a service and sending
+a prompt are separate actions. A local turn can never select an HTTP service.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import stat
+import tempfile
+import threading
+import time
+import urllib.request
+
+import local_runtime
+
+
+@dataclass(frozen=True)
+class Model:
+    name: str
+    source: str
+    size: int
+    digest: str
+    terms: str = ''
+
+
+# Pinned Hugging Face commit, LFS object size and SHA-256. Never run code from a repository.
+_GEMMA = 'https://ai.google.dev/gemma/terms'
+CATALOG = {
+    'qwen3-0.6b': Model('Qwen 3 · 0.6B',
+        'Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf',
+        639446688, '9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031'),
+    'qwen3-1.7b': Model('Qwen 3 · 1.7B',
+        'Qwen/Qwen3-1.7B-GGUF/resolve/90862c4b9d2787eaed51d12237eafdfe7c5f6077/Qwen3-1.7B-Q8_0.gguf',
+        1834426016, '061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a'),
+    'qwen3-4b': Model('Qwen 3 · 4B',
+        'Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf',
+        2497280256, '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5'),
+    'gemma3-1b': Model('Gemma 3 · 1B',
+        'ggml-org/gemma-3-1b-it-GGUF/resolve/f9c28bcd85737ffc5aef028638d3341d49869c27/gemma-3-1b-it-Q4_K_M.gguf',
+        806058240, '8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135', _GEMMA),
+    'gemma3-4b': Model('Gemma 3 · 4B',
+        'ggml-org/gemma-3-4b-it-GGUF/resolve/d0976223747697cb51e056d85c532013931fe52e/gemma-3-4b-it-Q4_K_M.gguf',
+        2489757856, '882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863', _GEMMA),
+}
+SERVICES = {
+    'ollama': ('Ollama', 11434),
+    'snap-gemma3': ('Gemma 3 (Snap)', 8328),
+    'snap-qwen3': ('Qwen 3 (Snap)', 8338),
+}
+
+_lock = threading.RLock()
+_active = ''
+_progress = 0.0
+_status = ''
+_stop = threading.Event()
+_connecting = set()
+_in_use = {}
+_verified = {}
+
+
+def _root():
+    base = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
+    if not base.is_absolute():
+        base = Path.home() / '.local/share'
+    return base / 'lumenstep/models'
+
+
+def _ensure_root():
+    root = _root()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise ValueError('Choose a private data directory for models.')
+    return root
+
+
+def _file(key):
+    return _root() / (key + '.gguf')
+
+
+def _fingerprint(path):
+    try:
+        info = path.lstat()
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and not info.st_mode & 0o022):
+            return info.st_size, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+    except OSError:
+        pass
+    return None
+
+
+def _installed(key):
+    info = _fingerprint(_file(key))
+    return bool(info and info[0] == CATALOG[key].size)
+
+
+def _recommendation():
+    # Conservative starting point. The runtime chooses placement at load.
+    ram = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    return 'qwen3-4b' if ram >= 10 << 30 else 'qwen3-1.7b' if ram >= 6 << 30 else 'qwen3-0.6b'
+
+
+def _default():
+    path = _root() / 'preferred'
+    try:
+        info = _fingerprint(path)
+        if info and info[0] <= 128:
+            preferred = path.read_text().strip()
+            if preferred in CATALOG and _installed(preferred):
+                return preferred
+    except (OSError, ValueError):
+        pass
+    recommended = _recommendation()
+    if recommended in CATALOG and _installed(recommended):
+        return recommended
+    return next((k for k in CATALOG if _installed(k)), '')
+
+
+def _valid_id(name):
+    return isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}', name)
+
+
+def _services():
+    path = _root() / 'services.json'
+    try:
+        info = _fingerprint(path)
+        if not info or info[0] > 131072:
+            return {}
+        data = json.loads(path.read_text())
+        if isinstance(data, dict):
+            return {k: names for k, names in data.items() if k in SERVICES
+                    and isinstance(names, list) and 0 < len(names) <= 128 and all(map(_valid_id, names))}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_services(services):
+    root = _ensure_root()
+    with tempfile.NamedTemporaryFile('w', dir=root, delete=False) as out:
+        path = Path(out.name)
+        try:
+            json.dump(services, out)
+            out.flush()
+            path.replace(root / 'services.json')
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def monitor(instance=None):
+    """Minimal Activity Monitor reply. Recheck the sampled worker on Unload."""
+    if 'LUMEN_PERSONAL' not in os.environ:
+        return {}
+    with _lock:
+        if instance is not None:
+            if not instance or _in_use or not local_runtime.unload(expected=instance):
+                raise ValueError('The model changed or is busy. Refresh and try again.')
+            return {'unloaded': True}
+        runtime = local_runtime.status()
+        for key, spec in CATALOG.items():
+            if runtime.get('loaded') == key + '.gguf' and runtime.get('instance'):
+                return dict(name=spec.name, device=runtime['device'], busy=bool(runtime['busy'] or _in_use),
+                            remaining=runtime['remaining'], instance=runtime['instance'])
+    return {}
+
+
+def snapshot():
+    allowed = 'LUMEN_PERSONAL' in os.environ
+    runtime = local_runtime.status() if allowed else {}
+    recommended = _recommendation()
+    models = []
+    for key, spec in CATALOG.items():
+        installed = allowed and _installed(key)
+        path = _file(key)
+        partial = allowed and (path.with_suffix('.part').is_file() or (not installed and path.is_file()))
+        models.append(dict(id=key, name=spec.name, terms=spec.terms, recommended=key == recommended,
+                           detail='ggml-org · Gemma terms' if spec.terms else 'Qwen · Apache 2.0',
+                           size=f'{spec.size / 1e9:.2f} GB', installed=installed, partial=partial))
+    models.sort(key=lambda row: not row['recommended'])
+    connected = _services() if allowed else {}
+    loaded = next((spec.name for key, spec in CATALOG.items() if key + '.gguf' == runtime.get('loaded')), '')
+    with _lock:
+        services = [dict(id=key, name=name, connected=key in connected,
+                         detail='Connecting…' if key in _connecting else
+                         f'127.0.0.1:{port} · May use online services')
+                    for key, (name, port) in SERVICES.items()]
+        return dict(defaultModel=_default() if allowed else '', allowed=allowed, available=bool(runtime.get('available')), loaded=loaded,
+                    device=runtime.get('device', ''), instance=runtime.get('instance', ''),
+                    busy=bool(runtime.get('busy')), models=models,
+                    services=services, active=_active, progress=_progress, status=_status)
+
+
+def providers():
+    """Never contact a provider to refresh the Assistant or Settings UI."""
+    if 'LUMEN_PERSONAL' not in os.environ:
+        return []
+    rows = []
+
+    def add(pid, name, models, subtitle):
+        if models:
+            rows.append(dict(id=pid, name=name, protocol='inference', installed=True,
+                             authState='signed_in', statusLabel='Ready', summarySubtitle=subtitle,
+                             models=models, defaultModel=models[0]['id'], defaultModelLabel=models[0]['label'],
+                             defaultEffort='', isCustom=False))
+
+    if local_runtime.status()['available']:
+        preferred = _default()
+        models = [dict(id=k, label=m.name, efforts=[]) for k, m in CATALOG.items() if _installed(k)]
+        models.sort(key=lambda m: m['id'] != preferred)
+        add('local', 'On This Device', models, 'Offline · Text only')
+    for key, names in _services().items():
+        add(key, SERVICES[key][0], [dict(id=n, label=n, efforts=[]) for n in names],
+            'External service · May send data online')
+    return rows
+
+
+class _Paused(Exception):
+    pass
+
+
+def _verify(path, spec, cancelled):
+    fingerprint = _fingerprint(path)
+    if not fingerprint or fingerprint[0] != spec.size:
+        return False
+    if _verified.get(path) == (fingerprint, spec.digest):
+        return True
+    digest = hashlib.sha256()
+    with open(path, 'rb', opener=_no_follow) as source:
+        while chunk := source.read(1024 * 1024):
+            if cancelled():
+                raise _Paused
+            digest.update(chunk)
+    if digest.hexdigest() != spec.digest or _fingerprint(path) != fingerprint:
+        return False
+    # Some filesystems report identical timestamps for writes in the same tick.
+    # Only cache a verification once the last change predates that window.
+    if path.suffix == '.gguf' and fingerprint[-1] < time.time_ns() - 1_000_000_000:
+        _verified[path] = fingerprint, spec.digest
+    return True
+
+
+def _no_follow(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+
+
+def _download(key, stopped, changed):
+    global _progress, _status
+    spec = CATALOG[key]
+    root = _ensure_root()
+    path = _file(key)
+    partial = path.with_suffix('.part')
+    if path.is_symlink() or path.exists():
+        raise ValueError('Remove the existing file before downloading again.')
+    info = _fingerprint(partial)
+    if not info and (partial.is_symlink() or partial.exists()):
+        raise ValueError('The partial download is not a private file.')
+    offset = info[0] if info else 0
+    if offset > spec.size:
+        partial.unlink()
+        offset = 0
+    if shutil.disk_usage(root).free < spec.size - offset + (64 << 20):
+        raise ValueError('Free up storage and try downloading again.')
+    if stopped.is_set():
+        raise _Paused
+    if offset < spec.size:
+        request = urllib.request.Request('https://huggingface.co/' + spec.source)
+        if offset:
+            request.add_header('Range', f'bytes={offset}-')
+        with urllib.request.urlopen(request, timeout=20) as response:
+            if stopped.is_set():
+                raise _Paused
+            if response.status == 200:
+                offset = 0  # The server ignored the range. Start from the beginning.
+            elif response.status != 206 or response.headers.get('Content-Range') != (
+                    f'bytes {offset}-{spec.size - 1}/{spec.size}'):
+                raise ValueError('Unexpected download range. Try again.')
+            last_update = 0
+            with open(partial, 'ab' if offset else 'wb', opener=_no_follow) as dest:
+                while offset < spec.size:
+                    if stopped.is_set():
+                        raise _Paused
+                    # Read at most one socket buffer before checking Stop again.
+                    chunk = response.read1(min(512 * 1024, spec.size - offset))
+                    if not chunk:
+                        raise ValueError('Download interrupted. Choose Resume to continue.')
+                    dest.write(chunk)
+                    offset += len(chunk)
+                    now = time.monotonic()
+                    if now - last_update >= 1:
+                        with _lock:
+                            _progress = offset / spec.size
+                        changed()
+                        last_update = now
+                dest.flush()
+                os.fsync(dest.fileno())
+    with _lock:
+        _progress, _status = 1.0, f'Verifying {spec.name}…'
+    changed()
+    if not _verify(partial, spec, stopped.is_set):
+        partial.unlink(missing_ok=True)
+        raise ValueError('Verification failed. Download the model again.')
+    with _lock:
+        if stopped.is_set():
+            raise _Paused
+        partial.replace(path)
+        _status = f'{spec.name} is ready in Assistant.'
+
+
+def _discover(key):
+    # HTTPConnection never follows redirects or reads proxy settings.
+    conn = http.client.HTTPConnection('127.0.0.1', SERVICES[key][1], timeout=5)
+    try:
+        conn.request('GET', '/v1/models')
+        response = conn.getresponse()
+        data = json.loads(response.read(512 * 1024)) if response.status == 200 else {}
+        rows = data.get('data') if isinstance(data, dict) else None
+        if isinstance(rows, list):
+            names = [m['id'] for m in rows if isinstance(m, dict) and _valid_id(m.get('id'))]
+            if names:
+                return list(dict.fromkeys(names))[:128]
+    except (ValueError, OSError, RecursionError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    raise ValueError(f'No models found. Check that {SERVICES[key][0]} is running and has a model.')
+
+
+def _optimize(key, stopped, changed):
+    global _status
+    path = _file(key)
+
+    def progress(fraction):
+        global _progress
+        with _lock:
+            _progress = max(0.0, min(1.0, fraction))
+        changed()
+
+    if not _verify(path, CATALOG[key], stopped.is_set):
+        raise ValueError('Verification failed. Remove and download this model again.')
+    summary = local_runtime.optimize(path, progress, stopped.is_set)
+    if stopped.is_set():
+        raise _Paused
+    with _lock:
+        _status = summary
+
+
+def _job(command, key, stopped, changed):
+    global _status, _active
+    try:
+        if command == 'install':
+            _download(key, stopped, changed)
+        elif command == 'optimize':
+            _optimize(key, stopped, changed)
+        else:
+            names = _discover(key)
+            with _lock:
+                _save_services({**_services(), key: names})
+                _status = f'{SERVICES[key][0]} connected.'
+    except _Paused:
+        with _lock:
+            _status = ('Download stopped. Choose Resume to continue.' if command == 'install'
+                       else 'Optimization stopped.')
+    except (ValueError, RuntimeError) as exc:
+        with _lock:
+            _status = str(exc)
+    except (OSError, http.client.HTTPException):
+        with _lock:
+            _status = 'Check your connection and storage, then try again.'
+    finally:
+        with _lock:
+            if command in ('install', 'optimize'):
+                _active = ''
+            else:
+                _connecting.discard(key)
+        changed()
+
+
+def action(command, item_id, changed=lambda: None):
+    """Accept only a known catalog or service ID from the Settings bridge."""
+    global _active, _stop, _progress, _status
+    with _lock:
+        try:
+            if 'LUMEN_PERSONAL' not in os.environ:
+                raise ValueError('Models are available in a personal session.')
+            if not isinstance(item_id, str):
+                raise ValueError('Choose a model or service.')
+            if command in ('connect', 'disconnect') and item_id in SERVICES:
+                if item_id in _connecting:
+                    raise ValueError('Wait for the service check to finish.')
+                if command == 'disconnect':
+                    services = _services()
+                    services.pop(item_id, None)
+                    _save_services(services)
+                    _status = f'{SERVICES[item_id][0]} disconnected.'
+                else:
+                    _connecting.add(item_id)
+                    _status = f'Connecting to {SERVICES[item_id][0]}…'
+            elif command == 'unload':
+                monitor(item_id)
+                _status = 'Model unloaded.'
+            elif item_id not in CATALOG:
+                raise ValueError('Choose a model.')
+            elif command == 'default':
+                if not _installed(item_id):
+                    raise ValueError('Download the model first.')
+                root = _ensure_root()
+                with tempfile.NamedTemporaryFile('w', dir=root, delete=False) as out:
+                    out.write(item_id)
+                os.replace(out.name, root/'preferred')
+                _status = f'{CATALOG[item_id].name} is the default on this device.'
+            elif command == 'cancel' and item_id == _active:
+                _stop.set()
+                _status = 'Stopping…'
+            elif command in ('install', 'optimize'):
+                if _active:
+                    raise ValueError('Finish or stop the current job first.')
+                if not local_runtime.status()['available']:
+                    raise ValueError('Install the LumenStep inference runtime first.')
+                if command == 'optimize' and not _installed(item_id):
+                    raise ValueError('Download the model first.')
+                _active, _progress, _stop = item_id, 0.0, threading.Event()
+                _status = ('Optimizing ' if command == 'optimize' else 'Downloading ') + CATALOG[item_id].name + '…'
+            elif command == 'remove':
+                path = _file(item_id)
+                if item_id == _active or item_id in _in_use:
+                    raise ValueError('Stop the current job before removing the model.')
+                runtime = local_runtime.status()
+                if runtime['loaded'] == path.name and not local_runtime.unload(expected=runtime['instance']):
+                    raise ValueError('Wait for the current response before removing the model.')
+                _ensure_root()
+                path.unlink(missing_ok=True)
+                path.with_suffix('.part').unlink(missing_ok=True)
+                _verified.pop(path, None)
+                _status = f'{CATALOG[item_id].name} removed.'
+            else:
+                raise ValueError('The model or service changed. Check its status.')
+            if command in ('install', 'connect', 'optimize'):
+                threading.Thread(target=_job, args=(command, item_id, _stop, changed), daemon=True).start()
+        except ValueError as exc:
+            _status = str(exc)
+        except OSError:
+            _status = 'Check your storage and permissions, then try again.'
+    changed()
+
+
+def update_activity(desktop):
+    """Publish one download, with Stop bound to this exact job."""
+    activities = getattr(desktop, 'activities', None)
+    if not hasattr(activities, 'set_local'):
+        return
+    with _lock:
+        key, stopped, progress, status = _active, _stop, _progress, _status
+    if not key:
+        activities.drop_local('model-download')
+        return
+
+    def control(command, _item):
+        if command == 'show':
+            desktop.settings.show(17)
+            return True
+        if command == 'stop':
+            stopped.set()
+            update_activity(desktop)
+            return True
+        return False
+
+    activities.set_local('model-download', app_key='org.lumenstep.settings.desktop',
+                         app_id='org.lumenstep.settings', app_name='System Settings', icon_key='LumenSettings',
+                         label=CATALOG[key].name, status=status, completed=round(progress * 100), total=100,
+                         can_stop=True, stopping=stopped.is_set(), command=control)
+
+
+def shutdown():
+    """Leave an interrupted download resumable at next sign-in."""
+    with _lock:
+        _stop.set()
+
+
+def _external(key, model, messages, on_text, cancelled):
+    # No service discovery on send, no environment proxy, redirects or caller-supplied URLs.
+    name, port = SERVICES[key]
+    payload = json.dumps(dict(model=model, messages=messages, stream=True, max_tokens=1024)).encode()
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    done = threading.Event()
+
+    def interrupt(sock):
+        while not done.wait(0.1):
+            if cancelled():
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+
+    try:
+        conn.connect()
+        conn.sock.settimeout(120)
+        threading.Thread(target=interrupt, args=(conn.sock,), daemon=True).start()
+        if cancelled():
+            return ''
+        conn.request('POST', '/v1/chat/completions', payload, {'Content-Type': 'application/json'})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise ValueError(f'{name} could not answer. Check the selected model and message size.')
+            return local_runtime.read_stream(response, on_text, cancelled)
+    except (OSError, http.client.HTTPException):
+        if cancelled():
+            return ''
+        raise ValueError(f'Could not reach {name}. Start the service and try again.') from None
+    finally:
+        done.set()
+        conn.close()
+
+
+def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None):
+    if 'LUMEN_PERSONAL' not in os.environ:
+        raise ValueError('Models are available in a personal session.')
+    if cancelled():
+        return ''
+    if provider_id != 'local':
+        if model not in _services().get(provider_id, ()):
+            raise ValueError('Connect to this service and select a model first.')
+        return _external(provider_id, model, messages, on_text, cancelled)
+    with _lock:
+        if model not in CATALOG or not _installed(model):
+            raise ValueError('Download this model in Actions & AI before sending.')
+        _in_use[model] = _in_use.get(model, 0) + 1
+    try:
+        path = _file(model)
+        if not _verify(path, CATALOG[model], cancelled):
+            raise ValueError('Verification failed. Remove and download this model again.')
+        if cancelled():
+            return ''
+        return local_runtime.generate(path, messages, on_text, cancelled, grammar=grammar)
+    except _Paused:
+        return ''
+    except OSError:
+        raise ValueError('Could not open this model. Check storage and permissions.') from None
+    finally:
+        with _lock:
+            _in_use[model] -= 1
+            if not _in_use[model]:
+                del _in_use[model]

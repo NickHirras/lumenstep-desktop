@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#define _GNU_SOURCE
 #import "ActivityViews.h"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenMenu.h"
@@ -9,6 +10,10 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import <GNUstepGUI/GSTheme.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <time.h>
@@ -65,7 +70,10 @@ enum { ColumnCount = 8 };
     LAProcessList *list;
     LAServiceList *serviceList;
     LAServiceHeader *serviceHeader;
-    NSTextField *status;
+    NSTextField *status, *modelLabel;
+    LABarButton *unload;
+    NSDictionary *model;
+    BOOL readingModel, unloading;
     NSString *message;
     BOOL problem;
     NSRect pane;
@@ -80,6 +88,8 @@ enum { ColumnCount = 8 };
 - (void)selectionChanged;
 - (void)requestDetail;
 - (void)requestServices;
+- (void)requestModel:(NSString *)instance;
+- (void)unloadModel:(id)sender;
 - (void)openDetail;
 - (void)copyInfo:(id)sender;
 - (void)copyReport:(id)sender;
@@ -863,7 +873,7 @@ enum { ColumnCount = 8 };
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [sample release]; [detail release]; [detailKey release];
-    [recorder release]; [services release];
+    [recorder release]; [services release]; [model release];
     [worker release]; [review release]; [receipt release]; [message release];
     [super dealloc];
 }
@@ -937,6 +947,7 @@ enum { ColumnCount = 8 };
     [self add:@"Celsius (°C)" to:tempUnit action:@selector(temperatureUnit:) key:@"" tag:0];
     [self add:@"Fahrenheit (°F)" to:tempUnit action:@selector(temperatureUnit:) key:@"" tag:1];
     [view addItem:[NSMenuItem separatorItem]];
+    [self add:@"Unload Model" to:view action:@selector(unloadModel:) key:@"M" tag:0];
     [self add:@"Refresh Now" to:view action:@selector(refresh:) key:@"r" tag:0];
     [self add:@"Pause Updates" to:view action:@selector(pause:) key:@"p" tag:0];
     NSMenu *recMenu = LMSubmenu(view,@"Flight Recorder");
@@ -979,6 +990,7 @@ enum { ColumnCount = 8 };
     if (action==@selector(temperatureUnit:)) [item setState:([item tag]==1)==useFahrenheit];
     if (action==@selector(toggleTree:)) { [item setState:displayMode==LAProcessListTree]; return mode!=Services; }
     if (action==@selector(toggleGroup:)) { [item setState:displayMode==LAProcessListGrouped]; return mode!=Services; }
+    if (action==@selector(unloadModel:)) return ![unload isHidden] && [unload isEnabled];
     if (action==@selector(pause:)) [item setTitle:paused ? @"Resume Updates" : @"Pause Updates"];
     if (action==@selector(stepBack:)) return [recorder count] > 1 && (recorderIndex == NSNotFound || recorderIndex > 0);
     if (action==@selector(stepForward:)) return [self isViewingHistory];
@@ -1097,6 +1109,13 @@ enum { ColumnCount = 8 };
     [stepFwdBtn setOutlined:YES];
     liveBtn = [self button:@"Live" action:@selector(jumpToLive:) tag:0];
     [liveBtn setOutlined:YES];
+    unload = [self button:@"Unload Model" action:@selector(unloadModel:) tag:0];
+    [unload setOutlined:YES];
+    modelLabel = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    [modelLabel setEditable:NO]; [modelLabel setBezeled:NO]; [modelLabel setBordered:NO];
+    [modelLabel setDrawsBackground:NO];
+    [[modelLabel cell] setWraps:YES];
+    [self addSubview:modelLabel];
     status = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [status setEditable:NO]; [status setBezeled:NO]; [status setBordered:NO];
     [[status cell] setWraps:NO];
@@ -1130,6 +1149,8 @@ enum { ColumnCount = 8 };
     [search setBackgroundColor:LMRawColor(p.canvas)];
     LMSyncTextFieldEditor(search);
     [status setFont:LMFont(LMTypeCaptionSize*scale,NO)];
+    [modelLabel setFont:LMFont(LMTypeLabelSize*scale,NO)];
+    [modelLabel setTextColor:LMRawColor(p.ink)];
     for (NSView *view in [self subviews]) {
         if ([view isKindOfClass:[LMBarButton class]]) {
             LMBarButton *button = (LMBarButton *)view;
@@ -1305,6 +1326,24 @@ enum { ColumnCount = 8 };
     BOOL procUI = !stats && !isServices;
     [resourcesScroll setHidden:!stats];
     [overview setHidden:mode!=Overview];
+    BOOL visible = stats && !paused && model;
+    [modelLabel setHidden:!visible];
+    [unload setHidden:!visible];
+    if (visible) {
+        CGFloat buttonW = ceil([@"Unload Model" sizeWithAttributes:
+            [NSDictionary dictionaryWithObject:[unload font] forKey:NSFontAttributeName]].width) + LMSpace6;
+        [unload configure:@"Unload Model (Ctrl+Shift+M)" label:unloading ? @"Unloading…" : @"Unload Model"
+                selected:NO palette:p];
+        [unload setEnabled:!unloading && ![[model objectForKey:@"busy"] boolValue]];
+        CGFloat labelW = w-2*inset-gap-buttonW;
+        CGFloat lines = labelW < LMLayoutNavigationMin*scale ? 3 : labelW < LMLayoutListMax*scale ? 2 : 1;
+        CGFloat textH = ceil(LMTypeLabelHeight*scale)*lines;
+        CGFloat strip = MAX(textH,target);
+        [modelLabel setFrame:LMLogicalRect([self bounds],NSMakeRect(inset,y+gap+floor((strip-textH)/2),
+            labelW,textH),rtl)];
+        [self place:unload x:w-inset-buttonW y:y+gap+floor((strip-target)/2) width:buttonW];
+        y += strip + 2*gap;
+    }
     if (stats) [self fit:resourcesScroll frame:NSMakeRect(0,y,w,bottom-y)];
     if (mode==Overview) {
         CGFloat height = [overview heightForWidth:w];
@@ -1506,6 +1545,8 @@ enum { ColumnCount = 8 };
     if (review || [sender tag]==mode) return;
     if (message && !problem) { [message release]; message = nil; }
     mode = [sender tag];
+    [model release]; model = nil;
+    if (mode==Resources) [self requestModel:nil];
     if (sender != tabs[mode] && ![tabs[mode] isHidden]) [tabs[mode] acknowledgePress];
     animatingMark = YES;
     [self layout];
@@ -1828,6 +1869,7 @@ enum { ColumnCount = 8 };
     if (message && !problem) { [message release]; message = nil; }
     if (sender != pause && ![pause isHidden]) [pause acknowledgePress];
     paused = !paused;
+    [model release]; model = nil;
     manualPending = NO;
     if (!paused) {
         restartSeries = YES;
@@ -1886,6 +1928,95 @@ enum { ColumnCount = 8 };
     [self rebuildServices:NO];
     [self status];
 }
+// The process sampler queue keeps local IPC away from the UI thread. There is
+// no model history in the recorder or reports, and no connection on other tabs.
+static NSDictionary *modelRequest(NSString *instance) {
+    const char *path = getenv("LUMEN_MONITOR_SOCKET");
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    if (!path || path[0] != '/' || strlen(path) >= sizeof(addr.sun_path)) return nil;
+    strcpy(addr.sun_path,path);
+    int fd = socket(AF_UNIX,SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK,0);
+    if (fd < 0) return nil;
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    NSDictionary *result = nil;
+    if (connect(fd,(struct sockaddr *)&addr,sizeof(addr)) == 0 &&
+        getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&peer,&size) == 0 && peer.uid == getuid()) {
+        NSArray *argv = instance ? [NSArray arrayWithObjects:@"_model_unload",instance,nil] :
+            [NSArray arrayWithObject:@"_model_status"];
+        NSData *payload = [NSJSONSerialization dataWithJSONObject:
+            [NSDictionary dictionaryWithObject:argv forKey:@"argv"] options:0 error:NULL];
+        struct pollfd pollfd = { .fd = fd, .events = POLLIN };
+        if (send(fd,[payload bytes],[payload length],MSG_NOSIGNAL) == (ssize_t)[payload length] &&
+            poll(&pollfd,1,instance ? 4000 : 200)>0) {
+            char buf[2048];
+            ssize_t n = recv(fd,buf,sizeof(buf),MSG_TRUNC);
+            if (n>0 && n<=(ssize_t)sizeof(buf)) {
+                id reply = [NSJSONSerialization JSONObjectWithData:
+                    [NSData dataWithBytes:buf length:n] options:0 error:NULL];
+                if ([reply isKindOfClass:[NSDictionary class]]) result = [reply objectForKey:@"result"];
+            }
+        }
+    }
+    close(fd);
+    return [result isKindOfClass:[NSDictionary class]] ? result : nil;
+}
+- (void)readModel:(NSString *)instance {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSDictionary *info = modelRequest(instance);
+    [self performSelectorOnMainThread:instance ? @selector(didUnload:) : @selector(publishModel:)
+        withObject:info waitUntilDone:NO];
+    [pool drain];
+}
+- (void)requestModel:(NSString *)instance {
+    if (closed || paused || unloading || !getenv("LUMEN_MONITOR_SOCKET")) return;
+    if (instance) unloading = YES;
+    else if (readingModel) return;
+    else readingModel = YES;
+    [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(readModel:)
+        object:instance] autorelease]];
+}
+- (void)publishModel:(NSDictionary *)info {
+    readingModel = NO;
+    if (closed || paused || mode!=Resources || unloading || review || popup) return;
+    if (![[info objectForKey:@"name"] isKindOfClass:[NSString class]] ||
+        ![[info objectForKey:@"device"] isKindOfClass:[NSString class]] ||
+        ![[info objectForKey:@"instance"] isKindOfClass:[NSString class]] ||
+        ![[info objectForKey:@"remaining"] isKindOfClass:[NSNumber class]] ||
+        ![[info objectForKey:@"busy"] isKindOfClass:[NSNumber class]]) info = nil;
+    if (!info && !model) return;
+    BOOL layout = !info || !model || ![[model objectForKey:@"busy"] isEqual:[info objectForKey:@"busy"]];
+    [model release]; model = [info retain];
+    if (model) {
+        NSInteger seconds = [[model objectForKey:@"remaining"] integerValue];
+        NSString *state = [[model objectForKey:@"busy"] boolValue] ? @"In use" :
+            [NSString stringWithFormat:@"Idle · Unloads in %ld:%02ld",(long)(seconds/60),(long)(seconds%60)];
+        NSString *label = [NSString stringWithFormat:@"%@  ·  %@  ·  %@",[model objectForKey:@"name"],
+            [model objectForKey:@"device"],state];
+        [modelLabel setStringValue:label];
+        [modelLabel setToolTip:label];
+    }
+    if (layout) [self layout];
+    if (([unload isHidden] || ![unload isEnabled]) && [[self window] firstResponder]==unload)
+        [[self window] makeFirstResponder:resources];
+}
+- (void)unloadModel:(id)sender {
+    if (review || !model || ![unload isEnabled] || [unload isHidden]) return;
+    [self requestModel:[model objectForKey:@"instance"]];
+    [self layout];
+}
+- (void)didUnload:(NSDictionary *)info {
+    unloading = NO;
+    if (closed) return;
+    BOOL success = [[info objectForKey:@"unloaded"] isEqual:[NSNumber numberWithBool:YES]];
+    [model release]; model = nil;
+    [self layout];
+    if (mode==Resources) {
+        if ([[self window] firstResponder]==unload) [[self window] makeFirstResponder:resources];
+        [self feedback:success ? @"Model unloaded." : @"Could not confirm unloading. Check the current model." error:!success];
+        [self requestModel:nil];
+    }
+}
 - (void)readSample:(LAProcSampler *)previous {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     LAProcSampler *next = [[LAProcSampler alloc] initWithPrevious:previous];
@@ -1901,6 +2032,7 @@ enum { ColumnCount = 8 };
         [self feedback:nil error:NO];
         if (mode==Services) [self requestServices];
     }
+    if (mode==Resources) [self requestModel:nil];
     if (sampling) return;
     sampling = YES;
     // Start with a clean CPU baseline. Keep the old snapshot visible until
@@ -2036,6 +2168,10 @@ NSDictionary *LAMonitorPerform(NSString *op, NSDictionary *args) {
     if ((flags & (NSCommandKeyMask|NSControlKeyMask)) && [key isEqual:@"k"]) {
         if (![event isARepeat]) [(LAMonitor *)[self contentView] requestSignal:
             (flags & NSShiftKeyMask) ? SIGKILL : SIGTERM];
+        return YES;
+    }
+    if ((flags & (NSCommandKeyMask|NSControlKeyMask)) && (flags & NSShiftKeyMask) && [key isEqual:@"m"]) {
+        if (![event isARepeat]) [(LAMonitor *)[self contentView] unloadModel:nil];
         return YES;
     }
     if ((flags & (NSCommandKeyMask|NSControlKeyMask)) && (flags & NSShiftKeyMask) && [key isEqual:@"c"]) {

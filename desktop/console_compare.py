@@ -23,7 +23,7 @@ def _digest(value):
 
 
 def _catalog(broker):
-    from assistant_drivers import test_mode_enabled
+    from assistant_drivers import INFERENCE_PROVIDERS, test_mode_enabled
 
     catalog = broker._console_choices_locked()
     mcp = getattr(broker.desktop, 'mcp', None)
@@ -39,7 +39,11 @@ def _catalog(broker):
                 continue
             seen.add((pid, mid))
             options.append(dict(provider=pid, model=mid, effort=effort, name=agent['name'],
-                                label=label, default=mid == agent['default']))
+                                label=label, default=mid == agent['default'],
+                                inference=pid in INFERENCE_PROVIDERS, location=(
+                                    'On this device' if pid == 'local' else
+                                    'External service' if pid in INFERENCE_PROVIDERS else
+                                    'On this device · test agents' if test_mode_enabled() else 'Online')))
     if len(options) < 2:
         raise ValueError('Connect at least two models in System Settings → Actions & AI.')
     options.sort(key=lambda o: not o['default'])
@@ -100,7 +104,9 @@ def _start(broker, selected, question, mcp, *, prompts=None, roles=None):
                 title = roles[i] + ' · ' + question.splitlines()[0][:28]
             thread = broker._create_thread_locked(scratch=True, title=title, provider=row['provider'], initial=initial)
             scope = broker._console_scope_locked(thread)
-            if (scope['problem'] or scope['mcp'] != mcp or scope['folders'] != [thread['cwd']]
+            inference = row.get('inference', False)
+            if (scope['problem'] or scope['mcp'] != (mcp and not inference)
+                    or scope['folders'] != ([] if inference else [thread['cwd']])
                     or thread['remote_session_id'] or thread['messages'] or thread['attached_folders']
                     or any(scope[k] != row[k] for k in ('provider', 'model', 'effort'))):
                 raise ValueError(_CHANGED)
@@ -523,9 +529,12 @@ class Compare:
             data = self.synthesis
             o = data['destination']
             yield 'title', 'Send all quoted replies to ' + _label(o)
-            yield 'muted', o['provider'] + ' / ' + o['model'] + '   ·   ' + data['location']
-            yield 'warning', 'New Safe Mode chat and scratch folder   ·   Desktop MCP ' + ('on' if data['mcp'] else 'off')
-            if data.get('external'):
+            yield 'muted', o['provider'] + ' / ' + o['model'] + '   ·   ' + o.get('location', data['location'])
+            if o.get('inference'):
+                yield 'warning', 'New Safe Mode chat   ·   No tools or folders'
+            else:
+                yield 'warning', 'New Safe Mode chat and scratch folder   ·   Desktop MCP ' + ('on' if data['mcp'] else 'off')
+            if not o.get('inference') and data.get('external'):
                 yield 'warning', 'External MCP · ' + ', '.join(data['external'])
             yield 'text', 'This extra request may use your quota. Review the complete message below.'
             yield 'text', ''
@@ -538,20 +547,25 @@ class Compare:
             yield 'accent', 'Each member gets only their own previous reply.'
         elif self.disclosure:
             yield 'warning', self.disclosure
+        has_agents = False
         for slot, index in enumerate(self.picks):
             o = catalog['options'][slot if self.followup else index]
             yield 'title', _label(o)
-            yield 'muted', o['provider'] + ' / ' + o['model']
+            yield 'muted', o['provider'] + ' / ' + o['model'] + '   ·   ' + o.get('location', catalog['location'])
+            if o.get('inference'):
+                yield 'warning', 'Safe Mode   ·   No tools or folders'
+            else:
+                has_agents = True
             if prompts:
                 for line in prompts[slot].split('\n'):
                     yield 'text', line
                 yield 'text', ''
         yield 'text', ''
-        yield 'warning', f"Safe Mode   ·   {catalog['location']}   ·   Desktop MCP " + (
-            'on' if catalog['mcp'] else 'off')
-        if catalog.get('external'):
-            yield 'warning', 'External MCP · ' + ', '.join(catalog['external'])
-        yield 'text', 'Each model gets a new chat and scratch folder. Each request may use your quota.'
+        if has_agents:
+            yield 'warning', 'Agents in Safe Mode   ·   Desktop MCP ' + ('on' if catalog['mcp'] else 'off')
+            if catalog.get('external'):
+                yield 'warning', 'External MCP · ' + ', '.join(catalog['external'])
+        yield 'text', 'Each model gets a new chat. Online requests may use your quota.'
         if prompts:
             return
         yield 'text', ''

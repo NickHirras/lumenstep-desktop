@@ -7080,8 +7080,11 @@ class WidgetBroker:
     def _draft_author(self, job: DraftJob, prompt: str, base: dict[str, Any] | None,
                       base_source: str | None, author: dict[str, Any]) -> dict[str, Any]:
         """Ask for the widget, check it, try it out, and send any problem back once for a correction."""
-        guide = widget_author.guide({item['template_id']: item['bundle'] for item in builtin_catalog()},
-                                    sorted(ALLOWED_SYMBOLS), TIME_FORMAT_HINT)
+        if author['provider_id'] == 'local':
+            guide = widget_author.compact_guide(TIME_FORMAT_HINT)
+        else:
+            guide = widget_author.guide({item['template_id']: item['bundle'] for item in builtin_catalog()},
+                                        sorted(ALLOWED_SYMBOLS), TIME_FORMAT_HINT)
         attempt: dict[str, Any] | None = None
         problems: list[str] = []
         for correcting in (False, True):

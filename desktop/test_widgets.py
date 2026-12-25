@@ -2550,6 +2550,38 @@ def load(ctx):
         self.assertEqual(w.last_good_data['rate'], '0.9365')
         self.assertEqual(broker._refresh_interval(w.bundle), 3600)
 
+    def test_56_local_model_gets_a_short_guide_and_the_same_widget_checks(self) -> None:
+        assistant = SimpleNamespace(
+            config=SimpleNamespace(default_provider='local'),
+            providers_snapshot=lambda: [dict(id='local', name='On this device', authState='signed_in',
+                                             defaultModel='qwen', defaultModelLabel='Qwen', protocol='inference')])
+        broker, _root = self._widget_broker(SimpleNamespace(settings=None, assistant=assistant))
+        self.enterContext(patch.object(widgets, 'GLib', None))
+        broker._studio_open = True
+        prompt = 'Make a small reminder that says Take a walk'
+        bundle = {'widget': 1, 'name': 'Walk', 'sizes': ['small'], 'source': {'type': 'none'},
+                  'grants': {'cross_taint_owner_approved': True}, 'sample': {}, 'empty': 'No reminder',
+                  'view': {'type': 'text', 'text': 'Take a walk'}}
+        bad = dict(bundle, view={'type': 'marquee'})
+        replies = [json.dumps(dict(bundle=item, source_py=None, summary='A reminder.')) for item in (bad, bundle)]
+        with patch('local_models.generate', side_effect=replies) as generate:
+            self.assertTrue(broker.start_studio_draft(prompt)['working'])
+            _wait_until(lambda: not self._draft(broker)['working'], timeout=5, step=0.02)
+        self.assertEqual(generate.call_count, 2)
+        for call in generate.call_args_list:
+            self.assertEqual(call.args[:2], ('local', 'qwen'))
+            message, = call.args[2]
+            self.assertEqual(message['role'], 'user')
+            self.assertLess(len(message['content'].encode()), 3072)  # leave space for a 1024-token answer
+            self.assertIn(widgets.TIME_FORMAT_HINT, message['content'])
+            self.assertTrue(message['content'].endswith(prompt))
+        correction = generate.call_args.args[2][0]['content']
+        self.assertIn('marquee', correction.partition('Problems:')[2])
+        draft = self._draft(broker)
+        self.assertEqual((draft['name'], draft['stamp']), ('Walk', 'On this device · Qwen'))
+        self.assertNotIn('cross_taint_owner_approved', broker._draft_bundle['grants'])
+        self.assertFalse(broker._placed)
+
     def test_57_a_bad_answer_is_sent_back_once_then_reported(self) -> None:
         good = {'bundle': widget_author.EXAMPLE_BUNDLE, 'source_py': widget_author.EXAMPLE_SOURCE, 'summary': 'Rates.'}
         marquee = json.loads(json.dumps(good))

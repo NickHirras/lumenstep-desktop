@@ -1372,7 +1372,8 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
         aiSourceText ?: @"", @"text",
         inst, @"instruction",
         [NSNumber numberWithUnsignedLongLong:aiRevision], @"revision",
-        [NSNumber numberWithBool:YES], @"confirmed_transfer",
+        [NSNumber numberWithBool:aiIsOnline], @"confirmed_transfer",
+        [aiActionItem objectForKey:@"target"] ?: [NSArray array], @"target",
         aiRequestId, @"request_id", nil]);
 }
 - (void)aiApplyEditOperation:(NSString *)editOp {

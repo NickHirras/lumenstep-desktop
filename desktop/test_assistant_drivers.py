@@ -919,6 +919,126 @@ for line in sys.stdin:
         path.write_bytes(data if isinstance(data, bytes) else data.encode('utf-8'))
         return path
 
+    def test_managed_inference_offline_history_and_revocation(self):
+        from unittest.mock import Mock
+        desk = Mock()
+        desk.mcp.config.enabled = False
+        desk.mcp.snapshot.return_value = {'enabled': False}
+        row = dict(id='local', name='On This Device', protocol='inference', installed=True,
+                   authState='signed_in', models=[dict(id='qwen', label='Qwen', efforts=[])],
+                   defaultModel='qwen', defaultModelLabel='Qwen')
+        inventory = self.enterContext(patch('local_models.providers', return_value=[row]))
+        broker = self._broker(desktop=desk)
+        broker.config.full_access_default = True
+        broker.config.external_mcp_servers = [dict(id='ext', name='External', command='never', args=[])]
+        broker.set_default_provider('local')
+        self.assertEqual(broker.snapshot()['defaultProvider'], 'local')
+        info = assistant_drivers.connected_provider(broker)
+        self.assertEqual((info['provider_id'], info['location']), ('local', 'local'))
+        tid = broker.active_thread_id
+        thread = broker._find_thread_locked(tid)
+        broker._dispatch_ui_op(dict(op='set_mode', thread_id=tid, mode='full_access'))
+        scope = broker._console_scope_locked(thread)
+        self.assertEqual(scope['location'], 'On this device')
+        self.assertEqual(scope['mode'], 'safe')
+        self.assertFalse(scope['folders'] or scope['mcp'] or scope['external_mcp_count'] or scope['vision'])
+        calls = []
+
+        def generate(pid, model, messages, on_text, cancelled):
+            self.assertEqual((pid, model), ('local', 'qwen'))
+            calls.append(messages)
+            self.assertFalse(cancelled())
+            on_text('First ')
+            on_text('answer')
+            return 'First answer'
+
+        with patch('local_models.generate', generate), patch('assistant_drivers.run_fixture_turn') as cloud:
+            with self.assertRaisesRegex(ValueError, 'destination changed'):
+                broker.send_prompt(tid, 'private', target=['ollama', 'qwen'])
+            broker.stage_file_attachment(self._file('memo.md', 'Private attachment.'), thread_id=tid)
+            broker.send_prompt(tid, 'Summarize')
+            self._wait_idle(broker, tid)
+            self.assertEqual(thread['messages'][-1]['text'], 'First answer')
+            self.assertIn('Private attachment.', calls[0][-1]['content'])
+            thread['messages'][-1]['thinking'] = 'never replay'
+            broker.send_prompt(tid, 'Shorter')
+            self._wait_idle(broker, tid)
+            self.assertEqual(calls[1], [dict(role='user', content='Summarize'),
+                                       dict(role='assistant', content='First answer'),
+                                       dict(role='user', content='Shorter')])
+            desk.mcp.set_enabled.assert_not_called()
+            desk.mcp.register_session.assert_not_called()
+            broker._dispatch_ui_op(dict(op='set_provider', thread_id=tid, provider='claude'))
+            self.assertEqual(thread['provider'], 'local')
+            self.assertIn('new conversation', thread['status'])
+            branch = broker.branch_thread(tid)
+            fork = broker._find_thread_locked(branch['thread_id'])
+            broker._dispatch_ui_op(dict(op='set_provider', thread_id=fork['id'], provider='claude'))
+            self.assertEqual(fork['provider'], 'local')
+            fork['draft_text'] = 'private draft'
+            fork['attachments'] = [{'kind': 'image', 'title': 'Photo'}]
+            with self.assertRaisesRegex(ValueError, 'text only'):
+                broker.send_prompt(fork['id'], 'private draft')
+            self.assertTrue(fork['attachments'])
+            inventory.return_value = []
+            broker.refresh_inference()
+            self.assertIsNone(assistant_drivers.connected_provider(broker))
+            self.assertEqual(broker.snapshot()['defaultProvider'], 'local')
+            with self.assertRaisesRegex(ValueError, 'unavailable'):
+                broker.send_prompt(fork['id'], 'private draft')
+            self.assertEqual(fork['draft_text'], 'private draft')
+            self.assertEqual(len(calls), 2)
+            cloud.assert_not_called()
+
+    def test_offline_context_rejection_preserves_work_and_console_scope(self):
+        from local_runtime import ContextTooLong
+        row = dict(id='local', name='On This Device', protocol='inference', installed=True,
+                   authState='signed_in', models=[dict(id='qwen', label='Qwen', efforts=[])],
+                   defaultModel='qwen', defaultModelLabel='Qwen')
+        with patch('local_models.providers', return_value=[row]):
+            broker = self._broker()
+            broker.set_default_provider('local')
+        tid = broker.active_thread_id
+        thread = broker._find_thread_locked(tid)
+        broker.stage_file_attachment(self._file('memo.md', 'A long memo'), thread_id=tid)
+        attachment = thread['attachments'][0]
+        with patch('local_models.generate', side_effect=ContextTooLong('Shorten the request.')):
+            broker.send_prompt(tid, 'Summarize the memo.')
+            self._wait_idle(broker, tid)
+        self.assertEqual(thread['draft_text'], 'Summarize the memo.')
+        self.assertEqual(thread['attachments'], [attachment])
+        self.assertEqual(thread['messages'][-1]['error'], 'Shorten the request.')
+        self.assertNotIn('_retry_draft', thread)
+
+        def new_draft(*args):
+            broker._dispatch_ui_op(dict(op='save_draft', thread_id=tid, text='Next question'))
+            raise ContextTooLong('Shorten the request.')
+
+        with patch('local_models.generate', new_draft):
+            broker.send_prompt(tid, 'Retry')
+            self._wait_idle(broker, tid)
+        self.assertEqual(thread['draft_text'], 'Next question')
+        self.assertEqual(thread['attachments'], [])
+        broker._dispatch_ui_op(dict(op='save_draft', thread_id=tid, text=''))
+        with patch('local_models.generate', side_effect=ContextTooLong('Shorten the request.')):
+            revision = broker._console_scope_locked(thread)['revision']
+            broker.send_prompt(tid, 'From the console', console_revision=revision)
+            self._wait_idle(broker, tid)
+        self.assertEqual(thread['draft_text'], '')
+        self.assertEqual(thread['attachments'], [])
+
+    def test_external_model_requires_transfer_review(self):
+        row = dict(id='ollama', name='Ollama', protocol='inference', installed=True,
+                   authState='signed_in', models=[dict(id='model', label='Model', efforts=[])],
+                   defaultModel='model', defaultModelLabel='Model')
+        with patch('local_models.providers', return_value=[row]):
+            broker = self._broker()
+            broker.set_default_provider('ollama')
+            info = assistant_drivers.connected_provider(broker)
+            self.assertEqual((info['provider_id'], info['location']), ('ollama', 'online'))
+            self.assertFalse(info['on_device'])
+            self.assertEqual(broker._console_scope_locked(broker.threads[0])['location'], 'External service')
+
     def test_stage_files_chips_and_attached_file_blocks(self):
         broker = self._broker()
         tid = broker.active_thread_id
@@ -1870,7 +1990,7 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         harness.pump(0.35)
         save_shot(f'{name}-light')
         desktop.settings.appearance.set_mode('dark')
-        harness.pump(0.5)
+        harness.pump(1.5 if "on-device" in name else 0.5)
         save_shot(f'{name}-dark')
         desktop.settings.appearance.set_mode('light')
         harness.pump(0.4)
@@ -2333,6 +2453,57 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         # 7. Dropped & Pasted Files, Playbooks, Branching & Markdown Export
         # ----------------------------------------------------------------
         composer_workflows()
+
+        # 8. Exercise the real composer, broker and writing review with only
+        # the model inventory and response stream replaced by sample data.
+        model = dict(id='qwen', label='Qwen 3 · 4B', efforts=[])
+        local = dict(id='local', name='On This Device', protocol='inference', installed=True,
+                     authState='signed_in', models=[model], defaultModel='qwen', defaultModelLabel=model['label'])
+        calls = []
+
+        def offline(provider, chosen, messages, on_text, cancelled):
+            assert (provider, chosen) == ('local', 'qwen')
+            calls.append(messages)
+            reply = ('The ferry departs at noon after the fog clears.' if len(calls) == 1 else
+                     'Pack a **rain jacket**, water, and your ticket. Arrive at the dock by **11:45** for the noon ferry.')
+            on_text(reply)
+            return reply
+
+        broker = desktop.assistant
+        with patch.object(broker, 'personal', True), patch('local_models.providers', return_value=[local]), \
+                patch('local_models.generate', offline):
+            broker.refresh_inference()
+            broker.set_default_provider('local')
+            keys = lambda *args: harness.Session.keys(None, *args)
+            keys('-M', 'ctrl', '-k', 'n', '-m', 'ctrl')
+            harness.pump(.5)
+            keys('The ferry will be leaving at noon after the fog has cleared up.')
+            harness.pump(.3)
+            keys('-M', 'ctrl', '-k', 'a', '-m', 'ctrl')
+            harness.pump(.2)
+            keys('-M', 'logo', '-k', 'slash', '-m', 'logo')
+            harness.wait(lambda: selected('LumenActions'), timeout=6)
+            harness.pump(.35)
+            keys('Tighten')
+            harness.pump(.3)
+            keys('-k', 'Return')
+            harness.wait(lambda: len(calls) == 1, timeout=5)
+            assert 'ferry' in calls[0][-1]['content']
+            audit = desktop.clipboard.actions.ai_transform_history[-1]
+            assert audit['location'] == 'local' and not audit['confirmed_transfer'], audit
+            both_shots('actions-on-device')
+            keys('-k', 'Escape')
+            harness.pump(.3)
+            broker.show(new_thread=True)
+            harness.wait(lambda: selected('LumenAssistant') and assistant_ui_ctx().get('model') == 'qwen', timeout=8)
+            assert assistant_ui_ctx().get('mode') == 'safe'
+            both_shots('assistant-on-device-start')
+            assistant_ui_perform('set_composer', {'text': 'What should I bring for a rainy day on the noon ferry?'})
+            harness.pump(.2)
+            keys('-M', 'ctrl', '-k', 'Return', '-m', 'ctrl')
+            harness.wait(lambda: 'rain jacket' in assistant_ui_ctx().get('transcript_text', ''), timeout=8)
+            assert len(calls) == 2 and not broker._mcp_tokens
+            both_shots('assistant-on-device')
 
     finally:
         desktop.assistant.shutdown()

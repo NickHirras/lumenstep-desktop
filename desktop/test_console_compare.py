@@ -99,6 +99,27 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(previous['attachments'], [dict(text='private')])
         self.assertEqual(p.key('\x1b'), 'back')
 
+    def test_mixed_destinations_grant_mcp_only_to_agent(self):
+        b = self.broker
+        b.desktop.mcp.config.enabled = True
+        b.desktop.mcp.register_session.return_value = 'token'
+        row = dict(id='local', name='On This Device', protocol='inference', installed=True,
+                   authState='signed_in', models=[dict(id='qwen', label='Qwen', efforts=[])],
+                   defaultModel='qwen', defaultModelLabel='Qwen')
+        with patch('local_models.providers', return_value=[row]):
+            b.refresh_inference()
+        self.p = p = Compare(self.prompt, self.rpc)
+        local = next(i for i, o in enumerate(p.catalog['options']) if o['provider'] == 'local')
+        p.picks = [0, local]
+        p.key('\n')
+        self.assertEqual(p.phase, 'review', p.note)
+        self.assertIn('No tools or folders', self.draw(100))
+        p.key('y')
+        self.assertEqual(len(p.refs), 2, p.note)
+        b.desktop.mcp.register_session.assert_called_once()
+        req = self.submit.call_args_list[-1].args[3]
+        self.assertFalse(req.mcp_command or req.mcp_session_token or req.attached_folders)
+
     def test_selection_review_cancel_and_invalid_parameters(self):
         b, p = self.broker, self.p
         rev = p.catalog['revision']

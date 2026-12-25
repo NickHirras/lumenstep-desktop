@@ -30,11 +30,15 @@ Models can miss part of a request, choose the wrong action or get a number wrong
 
 ## Set up the optional offline model
 
-Lumen downloads nothing. You need Bubblewrap (`/usr/bin/bwrap`), a Linux CPU build of llama.cpp with `llama-completion` and a ChatML instruction model in GGUF format. Use trusted sources and check the downloads. We tested [llama.cpp b13706](https://github.com/ggml-org/llama.cpp/releases/tag/b13706) with [Qwen2.5-1.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).
+Download a [text model](local-models.md) in **System Settings → Actions & AI**. The console shares the desktop's offline worker and default local model. Try steps 3 and 4 below. The console never downloads a model on its own.
+
+### Optional manual override
+
+For a separate single-use setup you need Bubblewrap (`/usr/bin/bwrap`), a Linux CPU build of llama.cpp with `llama-completion` and a ChatML instruction model in GGUF format. Use trusted sources and check the downloads. We tested [llama.cpp b13706](https://github.com/ggml-org/llama.cpp/releases/tag/b13706) with [Qwen2.5-1.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).
 
 1. Create `~/.local/share/lumenstep/console`. If you set `XDG_DATA_HOME`, use `$XDG_DATA_HOME/lumenstep/console` instead.
 2. Put the extracted runtime in a folder named `llama.cpp` there. Keep `llama.cpp/llama-completion` executable alongside its shared libraries. Place the model beside that folder as `model.gguf`. Use a real directory and model file. Lumen rejects symbolic links for those two paths.
 3. In Lumen, try `/plan local Could we have the brightness at 47 percent?`. Check the proposal. Press **Esc** to leave brightness unchanged.
 4. To try the model automatically on eligible unmatched requests, open `/preferences`, choose **Local model → Try on no match** and press **s** to save. The default is **Ask each time**.
 
-Each local attempt runs in a separate sandbox with no network, home directory or desktop connection. It uses four CPU threads and stops after one minute. Use short, direct requests with explicit names and amounts. The local model can suggest up to eight commands. If the runtime is unavailable or the answer is incomplete, use **e** to rephrase or **x** to browse the built-in examples.
+Each manual attempt runs in a separate sandbox with no network, home directory or desktop connection. It uses four CPU threads and stops after one minute. Use short, direct requests with explicit names and amounts. The local model can suggest up to eight commands. If the runtime is unavailable or the answer is incomplete, use **e** to rephrase or **x** to browse the built-in examples.

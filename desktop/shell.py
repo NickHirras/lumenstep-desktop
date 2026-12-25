@@ -527,6 +527,10 @@ class Desktop:
             self.captions.shutdown()
         if getattr(self, 'assistant', None):
             self.assistant.shutdown()
+        import local_models
+        import local_runtime
+        local_models.shutdown()
+        local_runtime.shutdown()
         if getattr(self, 'widgets', None):
             self.widgets.shutdown()
         if getattr(self, 'mcp', None):

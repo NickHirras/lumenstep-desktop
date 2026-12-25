@@ -1776,7 +1776,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         providerChoice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
         [providerChoice setAutoenablesItems:NO];
         [[providerChoice menu] setAutoenablesItems:NO];
-        [providerChoice setToolTip:@"Choose AI subscription agent"];
+        [providerChoice setToolTip:@"Choose where to send this message"];
         [providerChoice setTarget:self];
         [providerChoice setAction:@selector(providerSelectionChanged:)];
         [composerArea addSubview:providerChoice];
@@ -2034,8 +2034,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     if ([LMReview activeIn:window]) return;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Attach"] autorelease];
     [[menu addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@"o"] setTarget:self];
-    [[menu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"O"] setTarget:self];
-    [[menu addItemWithTitle:@"Paste Image" action:@selector(pasteImage:) keyEquivalent:@""] setTarget:self];
+    if (![dictStr([self providerForID:dictStr([self currentThread], @"provider")], @"protocol") isEqual:@"inference"]) {
+        [[menu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"O"] setTarget:self];
+        [[menu addItemWithTitle:@"Paste Image" action:@selector(pasteImage:) keyEquivalent:@""] setTarget:self];
+    }
     [attachBtn showMenu:menu];
 }
 
@@ -2120,6 +2122,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
 - (void)requestEnableFullAccess:(id)sender {
     if ([LMReview activeIn:window]) return;
+    if ([dictStr([self providerForID:dictStr([self currentThread], @"provider")], @"protocol") isEqual:@"inference"]) {
+        [self setNotice:@"This model cannot use Full Access."];
+        return;
+    }
     // Consent that one click on Full Access · Lock takes back, so it is not red.
     [[LMReview presentIn:window
                  header:[self headerInset]
@@ -2156,6 +2162,10 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 }
 
 - (void)mcpChipClicked:(id)sender {
+    if ([dictStr([self providerForID:dictStr([self currentThread], @"provider")], @"protocol") isEqual:@"inference"]) {
+        [(AssistantAppDelegate *)[NSApp delegate] openSettingsActions:sender];
+        return;
+    }
     BOOL enabled = dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled");
     if (!enabled) {
         [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"enable_mcp" forKey:@"op"]];
@@ -2675,6 +2685,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
         @"send", @"op",
         tid, @"thread_id",
+        [NSArray arrayWithObjects:dictStr(t, @"provider"), dictStr(t, @"model"), nil], @"target",
         prompt ?: @"", @"text", nil]];
     [self updateSuggestions];
 }
@@ -3014,12 +3025,21 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSDictionary *prov = [self providerForID:dictStr(t, @"provider")];
     NSString *provName = dictStr(prov, @"name");
     NSString *authState = dictStr(prov, @"authState");
+    BOOL inference = [dictStr(prov, @"protocol") isEqual:@"inference"];
+    BOOL offline = [dictStr(prov, @"id") isEqual:@"local"];
     BOOL isTestEnv = (getenv("LUMEN_ASSISTANT_TEST") != NULL);
 
     if (![messages count]) {
         NSArray *atts = dictArr(t, @"attachments");
         NSArray *folders = dictArr(t, @"attached_folders");
-        if ([atts count] > 0) {
+        if (inference) {
+            BOOL available = [authState isEqual:@"signed_in"];
+            feedDoc->emptyHeading = [(available ? (offline ? @"Ask a question on this device" : @"Ask an external service")
+                : (offline ? @"Set up a model on this device" : @"Reconnect this service")) copy];
+            feedDoc->emptySubtitle = [(!available ? @"Choose Models to open System Settings → Actions & AI."
+                : offline ? @"Messages and attached text stay on this computer. This model cannot use desktop tools or read folders."
+                : @"This service may send messages and attached text online. Desktop tools and folders are unavailable.") copy];
+        } else if ([atts count] > 0) {
             NSDictionary *firstAtt = [atts objectAtIndex:0];
             NSString *attKind = dictStr(firstAtt, @"kind");
             NSString *attTitle = dictStr(firstAtt, @"title");
@@ -3055,7 +3075,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         y = 116.0;
 
         BOOL notInst = !dictBool(prov, @"installed") || [authState isEqualToString:@"not_installed"] || [authState isEqualToString:@"missing"];
-        if (!isTestEnv && ([authState isEqualToString:@"needs_login"] || notInst)) {
+        if (!inference && !isTestEnv && ([authState isEqualToString:@"needs_login"] || notInst)) {
             BOOL missing = notInst;
             AssistantFeedCard *card = [[AssistantFeedCard new] autorelease];
             card->isOnboarding = YES;
@@ -3499,7 +3519,8 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [pIDs addObject:pid];
         [providerChoice addItemWithTitle:[pname length] ? pname : pid];
         NSMenuItem *item = [providerChoice itemAtIndex:(NSInteger)i];
-        if ([auth isEqualToString:@"needs_login"]) [item setRepresentedObject:@"Sign in"];
+        if ([auth isEqualToString:@"unavailable"]) [item setRepresentedObject:@"Set Up"];
+        else if ([auth isEqualToString:@"needs_login"]) [item setRepresentedObject:@"Sign in"];
         else if (!dictBool(pr, @"installed") || [auth isEqualToString:@"not_installed"]) [item setRepresentedObject:@"Install"];
         if ([pid isEqualToString:curProv]) selIdx = (NSInteger)i;
     }
@@ -3557,6 +3578,14 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
             }
         }
     }
+    BOOL inference = [dictStr(selProv, @"protocol") isEqual:@"inference"];
+    if (inference && [curModel length] && ![mIDs containsObject:curModel]) {
+        [modelChoice addItemWithTitle:dictStr(cur, @"model_label")];
+        selMenuIdx = [mIDs count];
+        [mIDs addObject:@""];
+    }
+    [providerChoice setEnabled:!dictBool(cur, @"running")];
+    [modelChoice setEnabled:!dictBool(cur, @"running")];
     [modelIDs release];
     modelIDs = [mIDs retain];
     if (selMenuIdx >= 0 && selMenuIdx < [modelChoice numberOfItems]) {
@@ -3597,15 +3626,16 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
     // Update MCP Chip & Safety Mode Button
     BOOL mcpEnabled = dictBool(state, @"mcp_enabled");
-    [mcpStatusBtn setPrimary:!mcpEnabled];
-    [mcpStatusBtn setOutlined:mcpEnabled];
-    [mcpStatusBtn setTonal:mcpEnabled];
-    [mcpStatusBtn configure:mcpEnabled ? @"Open Desktop MCP settings" : @"Enable Desktop MCP"
-                      label:mcpEnabled ? @"MCP · Ready" : @"Enable MCP"
+    [mcpStatusBtn setPrimary:!inference && !mcpEnabled];
+    [mcpStatusBtn setOutlined:inference || mcpEnabled];
+    [mcpStatusBtn setTonal:inference || mcpEnabled];
+    [mcpStatusBtn configure:inference ? @"Manage models and services" : mcpEnabled ? @"Open Desktop MCP settings" : @"Enable Desktop MCP"
+                      label:inference ? @"Models…" : mcpEnabled ? @"MCP · Ready" : @"Enable MCP"
                    selected:NO
                     palette:p];
 
     BOOL fullAcc = [dictStr(cur, @"mode") isEqualToString:@"full_access"];
+    [modeBtn setHidden:inference];
     [modeBtn setDestructive:fullAcc];
     [modeBtn setOutlined:YES];
     [modeBtn setTonal:!fullAcc];
@@ -3618,7 +3648,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     for (NSButton *b in folderButtons) [b removeFromSuperview];
     [folderButtons removeAllObjects];
     NSArray *folders = dictArr(cur, @"attached_folders");
-    if (![folders count] && !fullAcc) {
+    if (![folders count] && !fullAcc && !inference) {
         LMBarButton *scratchChip = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [scratchChip setIcon:LMIconFolder];
         [scratchChip setOutlined:YES];

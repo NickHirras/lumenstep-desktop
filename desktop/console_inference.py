@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Single-use, offline llama.cpp completion. No shell, server, saved prompt or downloads."""
+"""Offline plans via the session worker or a manually installed, single-use CPU model."""
 from contextlib import ExitStack
 import os
 from pathlib import Path
 import re
+import select
 import signal
+import socket
 import subprocess
 import time
 
 from console_intents import duration
-from console_plans import decode_proposal, instructions
+from console_plans import decode_proposal, instructions, prompt
 
 # This only constrains generation. All steps still go through the normal plan resolver.
 _GRAMMAR = r'''
@@ -28,7 +30,23 @@ side ::= "left" | "right" | "top" | "bottom"
 number ::= [0-9]{1,4}
 name ::= [a-zA-Z0-9] [a-zA-Z0-9._-]{0,45} | "\"" [^"\n\r]{1,64} "\""
 '''
-_SETUP = 'Install llama-completion and a ChatML model first. See /help plan.'
+_SETUP = 'Download a model in Actions & AI or see /help plan for manual setup.'
+
+
+def managed_id():
+    import local_models
+    return next((p['defaultModel'] for p in local_models.providers() if p['id'] == 'local'), '')
+
+
+def propose(model, request, cancelled):
+    import local_models
+    from console_intents import blocked
+    if (not model or model != managed_id() or not request.isprintable() or blocked(request)
+            or len(request.encode()) > 1200 or '<|' in request or '|>' in request):
+        raise ValueError('Check the selected local model and use a short, direct request.')
+    grammar = _GRAMMAR.replace('root ::= "?" | line', 'root ::= "?" | "```lumen\\n" line')
+    return local_models.generate('local', model, [dict(role='user', content=prompt(request))],
+                                 lambda _: None, cancelled, grammar=grammar)
 
 
 def paths():
@@ -37,6 +55,9 @@ def paths():
     model = root/'model.gguf'
     if (not root.is_absolute() or runtime.is_symlink() or model.is_symlink()
             or not model.is_file() or not os.access(runtime/'llama-completion', os.X_OK)):
+        managed = managed_id()
+        if managed:
+            return None, managed
         raise ValueError(_SETUP)
     return runtime, model
 
@@ -45,6 +66,12 @@ def _start(request):
     runtime, model = paths()
     if len(request.encode()) > 1200 or '<|' in request or '|>' in request:
         raise ValueError('Try a shorter request in plain language.')
+    if runtime is None:
+        from console_cli import connect
+        try:
+            return connect(['_local_plan', model, request])
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from None
     prompt = ('<|im_start|>system\n' + instructions() +
               '\nReturn one ```lumen fenced block with up to eight slash commands. Reply with ? if the request is ambiguous, conditional, too long or unsupported.<|im_end|>\n'
               '<|im_start|>user\nI prefer dark mode.<|im_end|>\n<|im_start|>assistant\n```lumen\n/theme dark\n```<|im_end|>\n'
@@ -131,9 +158,14 @@ class Generation:
         self.output = bytearray()
         self.end = time.monotonic() + 60
         self.proc = _start(request)
-        os.set_blocking(self.proc.stdout.fileno(), False)
+        self.managed = isinstance(self.proc, socket.socket)
+        if not self.managed:
+            os.set_blocking(self.proc.stdout.fileno(), False)
 
     def close(self):
+        if self.managed:
+            self.proc.close()
+            return
         if self.proc.poll() is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGKILL)
@@ -144,6 +176,17 @@ class Generation:
         self.output.clear()
 
     def poll(self):
+        if self.managed:
+            from console_cli import receive
+            if time.monotonic() >= self.end:
+                raise ValueError('Local model stopped at the time limit.')
+            if not select.select([self.proc], [], [], 0)[0]:
+                return
+            try:
+                reply = receive(self.proc)
+            except RuntimeError as exc:
+                raise ValueError(str(exc)) from None
+            return self._validate(reply)
         chunk = self.proc.stdout.read(8192)
         if chunk:
             self.output.extend(chunk)
@@ -153,9 +196,11 @@ class Generation:
             return
         if self.proc.returncode:
             raise ValueError('Local model failed. Check Bubblewrap, llama-completion and model.gguf.')
+        return self._validate('```lumen\n' + self.output.decode().strip().removesuffix(' [end of text]'))
+
+    def _validate(self, text):
         try:
-            # llama-completion adds an end-of-generation marker after the answer.
-            steps = decode_proposal('```lumen\n' + self.output.decode().strip().removesuffix(' [end of text]'))
+            steps = decode_proposal(text)
         except ValueError:
             raise ValueError('No complete local proposal. Try naming the app or setting.') from None
         if len(steps) > 8 or not all(_supported(step, self.request) for step in steps):

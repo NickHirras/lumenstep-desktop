@@ -75,6 +75,7 @@ class ConsoleServer(SeatServer):
         self.desktop = desktop
         self.programs = programs
         self.events = Subscriptions(self)
+        self.local_plans = {}
         super().__init__(glib, 'console')
         from console_automation import Scheduler
         self.scheduler = Scheduler(desktop)
@@ -85,6 +86,9 @@ class ConsoleServer(SeatServer):
         super().shutdown()
 
     def _close(self, peer):
+        cancel = self.local_plans.pop(peer, None)
+        if cancel:
+            cancel.set()
         self.events.remove(peer)
         super()._close(peer)
 
@@ -111,6 +115,20 @@ class ConsoleServer(SeatServer):
             if image is not None:
                 done(self.desktop.assistant.send_prompt(argv[2], argv[4], console_revision=argv[3],
                                                         console_image=image))
+            elif argv[0] == '_local_plan' and len(argv) == 3:
+                import threading
+                import console_inference
+                self.waiters.add(peer)
+                cancelled = self.local_plans[peer] = threading.Event()
+
+                def draft():
+                    try:
+                        text = console_inference.propose(argv[1], argv[2], cancelled.is_set)
+                        self.glib.idle_add(done, text)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        self.glib.idle_add(done, None, str(exc))
+
+                threading.Thread(target=draft, daemon=True).start()
             elif argv[0] == '_subscribe' and len(argv) == 2:
                 self.events.add(peer, argv[1])
             elif (argv[0] in ('windows', 'workspace', 'scene', 'undo', '_plan_scene') or
@@ -132,6 +150,9 @@ class ConsoleServer(SeatServer):
     def handle(self, argv):
         import console_services
         d = self.desktop
+        if argv == ['_model_status'] or (len(argv) == 2 and argv[0] == '_model_unload'):
+            import local_models
+            return local_models.monitor(argv[1] if len(argv) == 2 else None)
         if argv[0] in console_services.COMMAND_HELP:
             return console_services.handle(d, argv)
         if argv[0] in ('open', 'apps'):

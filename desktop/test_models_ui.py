@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Actions & AI in the native Settings window with a disposable model catalog."""
+import unittest
+
+if __name__ != '__main__':
+    raise unittest.SkipTest('run with desktop/models-ui-test')
+import testenv
+testenv.isolate(integration=True)
+
+from settings_ui_driver import Atspi, Driver, appearance, page
+
+QWEN = 'qwen3-4b'
+NAME = 'Qwen 3 · 4B'
+GEMMA = 'gemma3-1b'
+TERMS = 'https://ai.google.dev/gemma/terms'
+
+
+def push(d, installed=False, paused=False, connected=False, multiple=False, extra=None, **kw):
+    models = [dict(id=key, name=name, detail='ggml-org · Gemma terms' if key.startswith('gemma') else 'Qwen · Apache 2.0',
+                   size=size, installed=(installed and key == QWEN) or (multiple and key == GEMMA), partial=paused and key == QWEN,
+                   recommended=key == QWEN, terms=TERMS if key.startswith('gemma') else '') for key, name, size in (
+        (QWEN, NAME, '2.50 GB'), ('qwen3-0.6b', 'Qwen 3 · 0.6B', '0.64 GB'),
+        ('qwen3-1.7b', 'Qwen 3 · 1.7B', '1.83 GB'), (GEMMA, 'Gemma 3 · 1B', '0.81 GB'),
+        ('gemma3-4b', 'Gemma 3 · 4B', '2.49 GB'))]
+    services = [dict(id=key, name=name, connected=connected and key == 'ollama',
+                     detail=f'127.0.0.1:{port} · May use online services') for key, name, port in (
+        ('ollama', 'Ollama', 11434), ('snap-gemma3', 'Gemma 3 (Snap)', 8328), ('snap-qwen3', 'Qwen 3 (Snap)', 8338))]
+    info = dict(available=True, allowed=True, models=models, services=services, instance='sample')
+    info.update(kw)
+    assistant = dict(providers=[dict(protocol='inference', name='On This Device', id='local'),
+                                dict(protocol='claude_stream', name='Claude Code', id='claude')],
+                     providerNames=['On This Device', 'Claude Code'])
+    d.push({}, assistant=assistant, localModels=info, **(extra or {}))
+
+
+def commands(messages):
+    return [m for m in messages if m[0] != 'assistant.refresh']
+
+
+def click(d, name):
+    d.messages(0.1)
+    box = d.node(name).get_extents(Atspi.CoordType.SCREEN)
+    assert box.width > 0 and box.height > 0
+    d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2), 'sleep', '.2', 'click', '1')
+    return commands(d.messages())
+
+
+def action(d, command, key=QWEN):
+    assert commands(d.press('space')) == [['assistant.model', [command, key]]], d.last
+
+
+def check(d):
+    d.resize(980, 1070)
+    push(d, extra=dict(page=17))
+    assert page() == 'Actions & AI'
+    assert 'Sign In…' not in d.names()
+    d.shot('models')
+    for _ in range(2):
+        click(d, 'On-Device Models')
+    assert click(d, 'Download Qwen 3 · 0.6B') == [['assistant.model', ['install', 'qwen3-0.6b']]]
+    d.goto('default assistant')
+    d.focused('Default Assistant, On This Device')
+    assert commands(d.press('space', 'Down', 'Return')) == [['assistant.defaultProvider', 'claude']], d.last
+    d.goto('offline')
+    d.focused('Download ' + NAME)
+    action(d, 'install')
+    push(d, active=QWEN, progress=0.47, status='Downloading Qwen 3 · 4B…')
+    d.focused('Cancel ' + NAME)
+    assert not d.enabled('Download Qwen 3 · 0.6B')
+    d.shot('progress')
+    action(d, 'cancel')
+    push(d, paused=True, status='Download stopped. Choose Resume to continue.')
+    d.focused('Resume ' + NAME)
+    action(d, 'install')
+    push(d, installed=True)
+    d.focused('Optimize ' + NAME)
+    action(d, 'optimize')
+    push(d, installed=True, active=QWEN)
+    action(d, 'cancel')
+    push(d, installed=True, loaded=NAME, device='Radeon RX 6500M', busy=True)
+    assert not d.enabled('Unload Now')
+    push(d, installed=True, loaded=NAME, device='Radeon RX 6500M')
+    d.goto('gguf')
+    d.key('shift+Tab')
+    action(d, 'unload', 'sample')
+    push(d, installed=True)
+    d.goto('gguf')
+    d.key('Tab')
+    d.focused('Remove ' + NAME)
+    assert commands(d.press('space', 'Escape')) == []
+    assert commands(d.press('space', 'Tab', 'space')) == [['assistant.model', ['remove', QWEN]]], d.last
+    d.goto('gguf')
+    d.key('Tab', 'Tab', 'Tab', 'Tab')
+    d.focused('Download Gemma 3 · 1B')
+    assert commands(d.press('space')) == []
+    assert 'Agree and Download' in d.names()
+    d.shot('gemma-terms')
+    assert commands(d.press('Escape')) == []
+    assert commands(d.press('space', 'Tab', 'space')) == [['assistant.model', ['install', GEMMA]]], d.last
+    d.goto('ollama')
+    d.focused('Connect Ollama')
+    action(d, 'connect', 'ollama')
+    push(d, connected=True)
+    d.focused('Disconnect Ollama')
+    d.key('Tab')
+    action(d, 'connect', 'ollama')
+    d.key('shift+Tab')
+    action(d, 'disconnect', 'ollama')
+    appearance('dark')
+    push(d, installed=True, multiple=True, defaultModel=QWEN, loaded=NAME, device='Radeon RX 6500M')
+    d.goto('default local')
+    d.focused('Default Local Model, ' + NAME)
+    assert commands(d.press('space', 'Down', 'Return')) == [['assistant.defaultModel', GEMMA]], d.last
+    push(d, installed=True, multiple=True, defaultModel=GEMMA, loaded=NAME, device='Radeon RX 6500M')
+    d.focused('Default Local Model, Gemma 3 · 1B')
+    d.key('ctrl+f', 'ctrl+a', 'BackSpace')
+    d.shot('models-dark')
+    d.resize(380, 850)
+    d.goto('gguf')
+    d.shot('compact')
+    push(d, available=False, installed=True)
+    assert not d.enabled('Optimize ' + NAME) and d.enabled('Remove ' + NAME)
+    push(d, allowed=False)
+    assert 'Optimize ' + NAME not in d.names() and 'Connect Ollama' not in d.names()
+    print('Passed offline model management, review, focus, services and Preview.')
+
+
+appearance('light')
+driver = Driver(LUMEN_REDUCED_MOTION='YES')
+try:
+    check(driver)
+except AssertionError:
+    driver.shot('failure')
+    print(driver.names())
+    raise
+finally:
+    driver.close()

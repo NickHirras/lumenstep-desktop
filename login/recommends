@@ -7,6 +7,7 @@ session=pipewire-pulse | pulseaudio, wireplumber
 desktop=lumenstep-greeter | x-display-manager
 desktop=firefox-esr | chromium | www-browser
 desktop=pipewire-audio | pulseaudio, rtkit, alsa-utils, pavucontrol
+desktop=lumenstep-inference
 desktop=upower, power-profiles-daemon | tuned-ppd | tlp
 desktop=bluez, iw
 desktop=cups, ipp-usb, python3-cups, cups-pk-helper, avahi-daemon, libnss-mdns

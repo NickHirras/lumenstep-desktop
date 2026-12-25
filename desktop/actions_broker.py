@@ -1170,6 +1170,7 @@ class ProviderRegistry:
                     'provider': prov_badge,
                     'provider_name': str(ai_provider['provider_name']),
                     'model_label': str(ai_provider['model_label']),
+                    'target': [ai_provider[k] for k in ('provider_id', 'model', 'effort', 'location')],
                     'shortcut': '',
                     'enabled': True,
                     'disabled_reason': '',
@@ -2069,6 +2070,7 @@ class ActionsBroker:
         revision: int = 0,
         instruction: str = '',
         confirmed_transfer: bool = False,
+        target: list | None = None,
         request_id: str = '',
         wait: bool = False,
     ) -> dict:
@@ -2091,6 +2093,10 @@ class ActionsBroker:
             err = 'Connect an Assistant agent in System Settings → Actions & AI first.'
             self._deliver_ui_payload({'op': 'ai_transform_done', 'request_id': req_id, 'ok': False, 'error': err})
             return {'ok': False, 'error': err}
+        if target is not None and target != [ai_info[k] for k in ('provider_id', 'model', 'effort', 'location')]:
+            err = 'The Assistant destination changed. Open Actions again to review it.'
+            self._deliver_ui_payload({'op': 'ai_transform_done', 'request_id': req_id, 'ok': False, 'error': err})
+            return {'ok': False, 'error': err}
         if ai_info['location'] == 'online' and not confirmed_transfer:
             err = 'Online transfer review was not confirmed.'
             self._deliver_ui_payload({'op': 'ai_transform_done', 'request_id': req_id, 'ok': False, 'error': err})
@@ -2110,6 +2116,8 @@ class ActionsBroker:
             'revision': int(revision),
             'provider_id': ai_info['provider_id'],
             'model': ai_info['model'],
+            'model_label': ai_info['model_label'],
+            'effort': ai_info['effort'],
             'location': ai_info['location'],
             'confirmed_transfer': bool(confirmed_transfer),
             'mcp_command': '',
@@ -2233,7 +2241,13 @@ class ActionsBroker:
                     if clean_src
                     else None
                 )
-                thread = assistant._create_thread_locked(title=clean_title[:40], attachment=att)
+                # The default can change while the result card is open. Preserve the
+                # original destination and attribution, even for an unloaded model.
+                source = self.ai_transform_history[-1] if self.ai_transform_history else {}
+                thread = assistant._create_thread_locked(title=clean_title[:40], attachment=att,
+                                                         provider=source.get('provider_id'))
+                if source:
+                    thread.update({k: source[k] for k in ('model', 'model_label', 'effort')})
                 tid = thread['id']
                 user_header = clean_title + (f' ({clean_inst})' if clean_inst else '')
                 user_msg_txt = f'{user_header}\n\n{clean_src}' if clean_src else user_header
@@ -2304,6 +2318,7 @@ class ActionsBroker:
                 revision=int(msg.get('revision') or 0),
                 instruction=str(msg.get('instruction') or ''),
                 confirmed_transfer=bool(msg.get('confirmed_transfer')),
+                target=msg.get('target') or [],
                 request_id=str(msg.get('request_id') or ''),
             )
             return
