@@ -366,6 +366,9 @@ while True:
             if not Path('/tmp/model-released').exists():
                 result = dict(name='Qwen 3 · 4B', device='Vulkan · renderD128', remaining=212,
                               busy=Path('/tmp/model-busy').exists(), instance='test-worker')
+                if not Path('/tmp/model-missing').exists():
+                    result.update(ram_mib=1536.5, vram_mib=768, tokens_per_second=12.5,
+                                  requests=3, last_used=42, fallback='GPU 1 unavailable')
         elif command == ['_model_unload', 'test-worker']:
             assert not Path('/tmp/model-busy').exists()
             Path('/tmp/model-released').touch()
@@ -385,13 +388,40 @@ grep -q 'Network' tree-resources
 grep -q 'Power: Battery 74%' tree-resources
 grep -q 'Pressure Normal:' tree-resources
 grep -q 'Qwen 3 .*4B .*In use' tree-resources
+grep -q 'On-device AI .*Vulkan' tree-resources
+grep -q 'RAM 1536.5 MiB.*VRAM 768.0 MiB' tree-resources
+grep -q 'Speed 12.5 tokens/s' tree-resources
+grep -q '3 completed requests.*Last used 42 s ago' tree-resources
+grep -q 'Fallback: GPU 1 unavailable' tree-resources
+click 1300 285 .4
+test ! -e /tmp/model-released
 rm /tmp/model-busy
 sleep .6
 probe tree-model
 grep -q 'Qwen 3 .*4B .*Idle .*3:32' tree-model
 grep -q 'button Unload Model' tree-model
 shot model
-wtype -M ctrl -M shift -k m -m shift -m ctrl -s 500
+# Missing readings must not look like zero, and do not retain the previous values.
+touch /tmp/model-missing
+sleep .6
+probe tree-model-missing
+grep -q 'RAM Unavailable.*VRAM Unavailable' tree-model-missing
+grep -q 'Speed Unavailable' tree-model-missing
+grep -q 'Usage unavailable.*Last used Unavailable' tree-model-missing
+! grep -q 'Fallback: GPU 1 unavailable' tree-model-missing || exit 1
+rm /tmp/model-missing
+sleep .6
+# Paused samples and exports never include the live model's details.
+shortcut p
+probe tree-model-paused
+! grep -q 'Qwen 3' tree-model-paused || exit 1
+shortcut e
+sleep .35
+! grep -q 'Qwen 3\|GPU 1 unavailable' /tmp/exports/activity-snapshot-*.json || exit 1
+rm /tmp/exports/activity-snapshot-*.json
+shortcut p
+sleep .6
+click 1300 285 .6
 test -e /tmp/model-released
 probe tree-unloaded
 ! grep -q 'button Unload Model' tree-unloaded || exit 1
@@ -490,7 +520,7 @@ probe tree-paused-model
 shortcut p
 sleep .5
 grim -g '100,100 320x540' compact-model.png
-click 345 226 .6
+wtype -M ctrl -M shift -k m -m shift -m ctrl -s 600
 test -e /tmp/model-released
 wtype -k Home -k Page_Down -k Down -k Down -s 450
 grim -g '100,100 320x540' compact-gpu.png

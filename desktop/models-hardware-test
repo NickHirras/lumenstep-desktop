@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Opt-in smoke test of the packaged runtime with a pinned, already downloaded model."""
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -16,6 +17,7 @@ testenv.isolate()
 def exercise(path, model, all_devices, require_npu):
     import assistant_drivers as drivers
     import local_runtime
+    import local_policy
     import local_models
 
     def ask(messages, on_text=lambda _: None, handle=None):
@@ -37,35 +39,55 @@ def exercise(path, model, all_devices, require_npu):
         raise SystemExit(f'No compatible {name} NPU found. Check the model, drivers and device permissions.')
     profile = local_runtime._profile(path, devices)
     prompt = user('Reply with just the word Emerald.')
-    if all_devices or require_npu:
-        # Exercise the real preference and fallback path. A failed accelerator
-        # must not get credit for another device's successful response.
-        profile.parent.mkdir(parents=True, exist_ok=True)
-        for device in devices:
-            profile.write_text(device.id)
-            assert ask([prompt])
-            actual = local_runtime.status()['device_id']
-            assert actual == device.id, f'{device.id} fell back to {actual}'
-            print('Verified', device.label, device.id)
-            assert local_runtime.unload()
-        profile.unlink()
-
     print(local_runtime.optimize(path, lambda portion: print(f'Calibration {portion:.0%}'), lambda: False))
     assert not local_runtime.status()['loaded']
-    selected = profile.read_text().strip()
-    assert selected in {device.id for device in devices}
+    rows = local_policy.results(profile, devices)
+    assert local_policy.fastest(rows)
+    selected = local_policy.candidates(devices, rows, 'performance', on_ac=True, saver=False,
+                                       pressure=False, grammar=False)[0].id
+    for summary in local_runtime.benchmarks(path):
+        print(summary)
+    local_models.action('performance', 'performance')
+    if all_devices or require_npu:
+        # Give each successfully calibrated device its own turn, without
+        # inventing a successful trial or silently accepting a fallback.
+        try:
+            for device in devices:
+                assert rows[device.id], f'{device.id} failed calibration'
+                trial = {d.id: rows[d.id] if d == device else {} for d in devices}
+                local_policy.save(profile, json.dumps(trial))
+                assert ask([prompt])
+                actual = local_runtime.status()['device_id']
+                assert actual == device.id, f'{device.id} fell back to {actual}'
+                print('Verified', device.label, device.id)
+                assert local_runtime.unload()
+        finally:
+            local_policy.save(profile, json.dumps(rows))
+
     deltas = []
     answer = ask([prompt], deltas.append)
     assert answer == ''.join(deltas) and answer
     assert local_runtime.status()['device_id'] == selected
     sample = local_models.monitor()
-    print('Worker', sample['device'], sample['name'])
+    print('Best Performance selected', sample['device'])
+    print('Worker', sample['device'], sample['name'], 'completed', sample['requests'],
+          'RAM (MiB)', sample.get('ram_mib'), 'tokens/s', sample.get('tokens_per_second'))
+    assert sample['requests'] == 1 and 'last_used' in sample
     assert local_models.monitor(sample['instance'])['unloaded']
     assert not local_models.monitor()
     answer = ask([prompt, dict(role='assistant', content=answer), user('What color did I just ask for?')])
     assert local_runtime.status()['device_id'] == selected
     print('After unload:', answer[:80])
     assert answer and not local_runtime.unload(expected=sample['instance'])
+    local_models.action('performance', 'gpu-free')
+    assert ask([prompt]) and local_runtime.status()['device_id'] == 'cpu'
+    constrained = local_models.generate('local', model, [user('Name one color.')],
+                                        lambda _: None, lambda: False, grammar='root ::= "blue"')
+    assert constrained == 'blue' and local_runtime.status()['device_id'] == 'cpu'
+    local_models.action('performance', 'automatic')
+    local_runtime.set_power(on_ac=False, saver=False)
+    assert ask([prompt]) and local_runtime.status()['device_id'] == 'cpu'
+    local_runtime.set_power(on_ac=True, saver=False)
     handle = drivers.BaseTurnHandle()
     started = Event()
 
@@ -85,7 +107,7 @@ def exercise(path, model, all_devices, require_npu):
     while local_runtime.status()['loaded'] and time.monotonic() < deadline:
         time.sleep(.1)
     assert not local_runtime.status()['loaded']
-    print('Passed streaming, unload, cancellation, restart and Battery Saver.')
+    print('Passed streaming, unload, CPU-only grammar, power changes, cancellation, restart and Battery Saver.')
 
 
 def main():
@@ -94,7 +116,7 @@ def main():
     parser.add_argument('model_id')
     parser.add_argument('gguf', type=Path)
     parser.add_argument('--all-devices', action='store_true',
-                        help='Require each discovered processor to answer before calibration')
+                        help='Require each discovered processor to answer after calibration')
     addons = parser.add_mutually_exclusive_group()
     addons.add_argument('--ryzen-package', type=Path, metavar='DEB',
                         help='Require a Ryzen AI NPU and matching downloaded companion files beside the GGUF')

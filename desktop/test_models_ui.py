@@ -7,6 +7,9 @@ if __name__ != '__main__':
 import testenv
 testenv.isolate(integration=True)
 
+import local_models
+import local_policy
+from types import SimpleNamespace
 from settings_ui_driver import Atspi, Driver, appearance, page
 
 QWEN = 'qwen3-4b'
@@ -16,10 +19,22 @@ RYZEN = 'ryzen-' + QWEN
 TERMS = 'https://ai.google.dev/gemma/terms'
 
 
+SAMPLES = [
+    local_policy.describe(SimpleNamespace(label='GPU 0 · Vulkan'),
+                          dict(startup=.72, cold_first=.16, warm_first=.09, tokens_per_second=28,
+                               ram_mib=834, vram_mib=2976)),
+    local_policy.describe(SimpleNamespace(label='CPU'),
+                          dict(startup=.54, cold_first=.28, warm_first=.18, tokens_per_second=12,
+                               ram_mib=3016)),
+]
+
+
 def push(d, installed=False, paused=False, connected=False, multiple=False, ryzen=None, extra=None, **kw):
     models = [dict(id=key, name=name, detail='ggml-org · Gemma terms' if key.startswith('gemma') else 'Qwen · Apache 2.0',
                    size=size, installed=(installed and key == QWEN) or (multiple and key == GEMMA), partial=paused and key == QWEN,
-                   recommended=key == QWEN, terms=TERMS if key.startswith('gemma') else '') for key, name, size in (
+                   **local_models._guidance(local_models.CATALOG[key], key == QWEN, 16 << 30, 8),
+                   benchmarks=SAMPLES if installed and key == QWEN else [],
+                   terms=TERMS if key.startswith('gemma') else '') for key, name, size in (
         (QWEN, NAME, '2.50 GB'), ('qwen3-0.6b', 'Qwen 3 · 0.6B', '0.64 GB'),
         ('qwen3-1.7b', 'Qwen 3 · 1.7B', '1.83 GB'), (GEMMA, 'Gemma 3 · 1B', '0.81 GB'),
         ('gemma3-4b', 'Gemma 3 · 4B', '2.49 GB'))]
@@ -29,7 +44,7 @@ def push(d, installed=False, paused=False, connected=False, multiple=False, ryze
     services = [dict(id=key, name=name, connected=connected and key == 'ollama',
                      detail=f'127.0.0.1:{port} · May use online services') for key, name, port in (
         ('ollama', 'Ollama', 11434), ('snap-gemma3', 'Gemma 3 (Snap)', 8328), ('snap-qwen3', 'Qwen 3 (Snap)', 8338))]
-    info = dict(available=True, allowed=True, models=models, services=services, instance='sample')
+    info = dict(available=True, allowed=True, models=models, services=services, instance='sample', performance='automatic')
     info.update(kw)
     assistant = dict(providers=[dict(protocol='inference', name='On This Device', id='local'),
                                 dict(protocol='claude_stream', name='Claude Code', id='claude')],
@@ -59,6 +74,12 @@ def check(d):
     assert page() == 'Actions & AI'
     assert 'Sign In…' not in d.names()
     d.shot('models')
+    d.goto('local model performance')
+    d.focused('Local Model Performance, Automatic')
+    assert commands(d.press('space', 'Down', 'Return')) == [['localPerformance', 'performance']], d.last
+    push(d, performance='performance')
+    d.focused('Local Model Performance, Best Performance')
+    d.shot('performance')
     for _ in range(2):
         click(d, 'On-Device Models')
     assert click(d, 'Download Qwen 3 · 0.6B') == [['assistant.model', ['install', 'qwen3-0.6b']]]
@@ -78,6 +99,7 @@ def check(d):
     action(d, 'install')
     push(d, installed=True)
     d.focused('Optimize ' + NAME)
+    d.shot('calibration')
     action(d, 'optimize')
     push(d, installed=True, active=QWEN)
     action(d, 'cancel')

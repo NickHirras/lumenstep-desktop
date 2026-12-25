@@ -15,19 +15,43 @@ The desktop recommends the **lumenstep-inference** package. If you installed wit
 
 Keep requests short. The managed worker has room for 4,096 tokens including the model's chat format and answer. It uses recent completed exchanges, omits previous attachment bodies and drops older pairs when necessary. Attach the original again to ask about a detail. Select a shorter excerpt if the current request alone is too long. Check names, dates and amounts before using generated text.
 
+## Choosing a model and processor
+
+Before downloading, compare the disk size with the separate memory estimate. The estimate allows the size of the weights plus about 1 GiB for the runtime and context, as in the startup check. Actual residency depends on the processor and the request. **Recommended** is a starting point based on installed memory and available CPU threads. **Compatible** leaves room for a choice of model family or size. **Demanding** warns when memory headroom is small or the larger models may respond slowly. These are estimates. For a speed measurement on this computer, download a model and run **Optimize**.
+
+**Local Model Performance** applies to the next managed request, including Assistant, writing tools, console plans and widget creation. You can undo it in Settings. The preference survives signing out and removing models. It leaves connected services and manually configured console runtimes alone.
+
+| Setting | Processor choice |
+| --- | --- |
+| Automatic | On external power, start with the fastest tested processor. Avoid a busy GPU if the driver reports at least 80% use. On battery, favor the CPU. |
+| Best Performance | Prefer the highest warm generation speed, even on battery or when graphics are busy. Compare warm completion times if token counts are missing. |
+| Balanced | Avoid busy GPUs. Among processors within 25% of the fastest test time, prefer lower video memory use. Start with CPU before testing. |
+| Best Battery Life | Favor the CPU to avoid waking an accelerator. This is a precaution, with no guarantee of longer battery life. |
+| Keep GPU Free | Use only the CPU for ordinary requests. Running **Optimize** explicitly still tests the available accelerators. |
+
+Battery Saver favors CPU in every mode. When available RAM runs low, speed-oriented choices give priority to lower measured worker RAM. Missing graphics load readings leave the normal order in place. Before testing, the default on external power tries accessible Vulkan devices in order of reported video memory, then CPU. A failed startup can fall back to another eligible local processor. The selection is reconsidered between requests. A change never moves a running answer or replays already streamed text.
+
 ## Memory and battery
 
 Opening Assistant loads no weights. The first request starts a private worker and can take several seconds. Requests share one worker in the session and wait their turn. Switching models releases the previous one. Idle models unload after five minutes on AC power or one minute on battery, sooner under memory pressure. Battery Saver releases the worker after the request.
 
 Use **Unload Now** in Settings or **Activity Monitor → Resources → Unload Model** to release an idle model immediately. **Remove** deletes the download. Neither action erases Assistant's conversation history.
 
-The first load tries accessible Vulkan render devices in order of reported video memory, then the CPU if GPU startup fails. Use **Optimize** to compare a short sample on each available processor in turn. The test uses synthetic text, leaves no worker running and remembers the quickest successful completion for this model and hardware configuration. The result estimates response speed. It does not measure battery life, accuracy or the effect on other applications.
+Activity Monitor shows the processor actually in use, recent completed requests on this worker and the time since its last answer. Speed uses reported generation timings or the service's token count divided by elapsed request time. Without token accounting it is unavailable. RAM is sampled resident memory across the isolated worker processes and can count shared pages more than once. VRAM comes from per-client graphics driver accounting where available. Shared graphics memory may overlap with RAM. These samples can miss peaks. Paused samples and exports omit the model.
+
+## What Optimize measures
+
+The test starts each processor separately and asks it to count twice, without using any conversation. Startup includes loading or compiling the model. Cold time to first token includes startup up to the first visible text. Warm time starts with the second request on the same worker. Speed is from the warm request. For the short exchange used by Automatic, the test adds startup, the first completion and twice the second completion time to approximate a short exchange. The test leaves no worker running. Its result estimates performance on short requests and does not assess answer quality.
+
+Package energy covers startup and both requests when Linux exposes readable, comparable CPU package counters. It includes other work, can miss discrete graphics and cannot establish whole-computer efficiency. Missing, restricted or ambiguous readings are unavailable. The desktop never asks for extra access or changes permissions to obtain them.
+
+Only processor IDs and numerical results are saved under `$XDG_CACHE_HOME/lumenstep/inference` (normally `~/.cache/lumenstep/inference`). A changed model, processor inventory, driver fingerprint, kernel, CPU allocation or runtime can invalidate the comparison. Run **Optimize** again after an upgrade. A canceled test leaves the previous completed comparison intact. Old single-processor results are ignored. Experimental NPUs are eligible only after winning the current model’s comparison.
 
 ## Intel NPU (experimental)
 
 On an amd64 PC with a working Intel NPU, install the matching `lumenstep-inference-openvino` package alongside `lumenstep-inference`. From an amd64 build or release bundle, run `sudo apt install ./lumenstep-inference_*.deb ./lumenstep-inference-openvino_*.deb` in the package directory. Other PCs need only the standard package. The add-on reuses the existing model files.
 
-In **System Settings → Actions & AI**, choose **Optimize** for an installed Qwen 3 model or Gemma 3 · 4B. Gemma 3 · 1B stays on CPU or Vulkan. The NPU trial can take several minutes to compile the model. Stop the job in Activities if needed. If the NPU wins, the result says **Optimized for Intel NPU · OpenVINO** and Activity Monitor shows that processor while the model is loaded. The timings exclude startup, so the first request after an unload may still take longer. LumenStep keeps no persistent compiled model cache.
+In **System Settings → Actions & AI**, choose **Optimize** for an installed Qwen 3 model or Gemma 3 · 4B. Gemma 3 · 1B stays on CPU or Vulkan. The NPU trial can take several minutes to compile the model. Stop the job in Activities if needed. If the NPU wins, the result names **Intel NPU · OpenVINO**. Check Activity Monitor to see when it is actually used. LumenStep keeps no persistent compiled model cache.
 
 An ordinary request tries the NPU only after it wins **Optimize** for that model. If startup fails, the worker tries Vulkan and CPU locally. Run **Optimize** again after changes to the drivers, model or runtime. Idle unloading, cancellation and Battery Saver apply to all processors.
 
@@ -42,7 +66,7 @@ Check the [FastFlowLM Linux requirements](https://fastflowlm.com/docs/install_li
 1. In a matching amd64 package directory, run `sudo apt install ./lumenstep-inference_*.deb ./lumenstep-inference-ryzen_*.deb`.
 2. Download **Qwen 3** in **System Settings → Actions & AI → On-Device Models**. Keep this original GGUF for local fallback. Gemma stays on the standard runtime on these PCs.
 3. Under **Ryzen AI Acceleration**, download the extra files for the same model. Allow an additional 0.70 GB for 0.6B, 1.71 GB for 1.7B or 3.30 GB for 4B. The [pinned files](../desktop/local_ryzen.py) come from FastFlowLM on Hugging Face. The NPU uses a different quantization, so answers may differ. **Remove** in this section deletes only the extra files. You can remove them even after removing the original model or the add-on.
-4. Choose **Optimize** beside the original model. This compares a synthetic prompt on the available processors. If Ryzen AI wins, Activity Monitor shows **Ryzen AI · NPU** while it runs. Run **Optimize** again after changing the files, runtime or drivers.
+4. Choose **Optimize** beside the original model. This compares cold and warm requests on the available processors. If Ryzen AI wins, Activity Monitor shows **Ryzen AI · NPU** while it runs. Run **Optimize** again after changing the files, runtime or drivers.
 
 Keep choosing **On This Device** and the original model in Assistant. The worker verifies all four extra files before launch and checks the loaded model and processor before sending text. FastFlowLM's loopback server runs inside the worker's private network namespace. It opens no port on the host and exits with the worker on cancellation or unload. Startup failures fall back to Vulkan or CPU locally. Requests that need a grammar, including console plans, use llama.cpp.
 
@@ -62,9 +86,9 @@ The base `lumenstep-inference` package remains required for CPU fallback. Regist
 
 ## Verification
 
-Run `python3 -B desktop/test_local_backends.py`, `python3 -B desktop/test_local_models.py`, `python3 -B desktop/test_local_runtime.py` and `python3 -B desktop/test_runtime_isolation.py`. The runtime suite needs unprivileged user namespaces and Bubblewrap. Use `bash desktop/models-ui-test`, `bash desktop/assistant-test` and `bash activity/test.sh` for the native walkthroughs. These use disposable fixtures. For a hardware check use a disposable personal session, download a model, disconnect from the network, run Optimize, send two requests separated by an unload and check that GPU memory returns after unloading. Stop an active response and retry. Never use a real account as the test fixture.
+Run `python3 -B desktop/test_local_policy.py`, `python3 -B desktop/test_local_metrics.py`, `python3 -B desktop/test_local_backends.py`, `python3 -B desktop/test_local_models.py`, `python3 -B desktop/test_local_runtime.py` and `python3 -B desktop/test_runtime_isolation.py`. The runtime suite needs unprivileged user namespaces and Bubblewrap. Use `bash desktop/models-ui-test`, `bash desktop/assistant-test` and `bash activity/test.sh` for the native walkthroughs. These use disposable fixtures. For a hardware check use a disposable personal session, download a model, disconnect from the network, run Optimize, send two requests separated by an unload and check that GPU memory returns after unloading. Stop an active response and retry. Never use a real account as the test fixture.
 
-With a trusted local package and an already downloaded copy of the exact catalog weights, run `nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb qwen3-4b /path/to/Qwen3-4B-Q4_K_M.gguf`. Add `--all-devices` to exercise each discovered device individually and verify its stable device id before calibration. This unpacks the runtime and copies the model into a temporary profile. It runs calibration sequentially and exercises streaming through the Assistant driver, unloading from Activity Monitor's service, cancellation, restart and Battery Saver. The follow-up answer is printed for inspection.
+With a trusted local package and an already downloaded copy of the exact catalog weights, run `nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb qwen3-4b /path/to/Qwen3-4B-Q4_K_M.gguf`. Add `--all-devices` to exercise each discovered device individually and verify its stable device id after calibration. This unpacks the runtime and copies the model into a temporary profile. It runs calibration sequentially and exercises streaming through the Assistant driver, unloading from Activity Monitor's service, cancellation, restart and Battery Saver. The follow-up answer is printed for inspection.
 
 On a Ryzen AI machine, place the four matching `ryzen-<model-id>-*` files from the disposable download directory beside the GGUF. Run, for example, `nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb qwen3-0.6b /path/to/qwen3-0.6b.gguf --ryzen-package build/packages/lumenstep-inference-ryzen_*.deb`. The test requires a response from the selected NPU and fails if another processor answered in its place. Check Activity Monitor, idle unload and cancellation on that machine as well.
 

@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <time.h>
+#include <math.h>
 
 enum { Overview, Processes, Resources, Services, ModeCount };
 static NSString *modes[] = {@"Overview",@"Processes",@"Resources",@"Services"};
@@ -1335,14 +1336,14 @@ enum { ColumnCount = 8 };
         [unload configure:@"Unload Model (Ctrl+Shift+M)" label:unloading ? @"Unloading…" : @"Unload Model"
                 selected:NO palette:p];
         [unload setEnabled:!unloading && ![[model objectForKey:@"busy"] boolValue]];
-        CGFloat labelW = w-2*inset-gap-buttonW;
-        CGFloat lines = labelW < LMLayoutNavigationMin*scale ? 3 : labelW < LMLayoutListMax*scale ? 2 : 1;
-        CGFloat textH = ceil(LMTypeLabelHeight*scale)*lines;
-        CGFloat strip = MAX(textH,target);
-        [modelLabel setFrame:LMLogicalRect([self bounds],NSMakeRect(inset,y+gap+floor((strip-textH)/2),
-            labelW,textH),rtl)];
-        [self place:unload x:w-inset-buttonW y:y+gap+floor((strip-target)/2) width:buttonW];
-        y += strip + 2*gap;
+        BOOL stacked = w-2*inset-buttonW-gap < LMLayoutListMax*scale;
+        CGFloat labelW = w-2*inset-(stacked ? 0 : buttonW+gap);
+        CGFloat textH = LMTextHeight([modelLabel stringValue], [modelLabel font], labelW);
+        textH = MAX(ceil(LMTypeLabelHeight*scale),textH);
+        [modelLabel setFrame:LMLogicalRect([self bounds],NSMakeRect(inset,y+gap,labelW,textH),rtl)];
+        [self place:unload x:stacked ? inset : w-inset-buttonW
+            y:y+gap+(stacked ? textH+gap : floor((textH-target)/2)) width:buttonW];
+        y += textH + 2*gap + (stacked ? target+gap : 0);
     }
     if (stats) [self fit:resourcesScroll frame:NSMakeRect(0,y,w,bottom-y)];
     if (mode==Overview) {
@@ -1976,6 +1977,13 @@ static NSDictionary *modelRequest(NSString *instance) {
     [worker addOperation:[[[NSInvocationOperation alloc] initWithTarget:self selector:@selector(readModel:)
         object:instance] autorelease]];
 }
+// Missing measurements are distinct from a measured zero.
+static NSString *modelNumber(NSDictionary *info, NSString *key, NSString *unit) {
+    id value = [info objectForKey:key];
+    if (![value isKindOfClass:[NSNumber class]] || !isfinite([value doubleValue]) || [value doubleValue] < 0)
+        return @"Unavailable";
+    return [NSString stringWithFormat:@"%.1f %@",[value doubleValue],unit];
+}
 - (void)publishModel:(NSDictionary *)info {
     readingModel = NO;
     if (closed || paused || mode!=Resources || unloading || review || popup) return;
@@ -1985,18 +1993,30 @@ static NSDictionary *modelRequest(NSString *instance) {
         ![[info objectForKey:@"remaining"] isKindOfClass:[NSNumber class]] ||
         ![[info objectForKey:@"busy"] isKindOfClass:[NSNumber class]]) info = nil;
     if (!info && !model) return;
-    BOOL layout = !info || !model || ![[model objectForKey:@"busy"] isEqual:[info objectForKey:@"busy"]];
     [model release]; model = [info retain];
     if (model) {
-        NSInteger seconds = [[model objectForKey:@"remaining"] integerValue];
+        NSInteger seconds = MAX(0,[[model objectForKey:@"remaining"] integerValue]);
         NSString *state = [[model objectForKey:@"busy"] boolValue] ? @"In use" :
             [NSString stringWithFormat:@"Idle · Unloads in %ld:%02ld",(long)(seconds/60),(long)(seconds%60)];
-        NSString *label = [NSString stringWithFormat:@"%@  ·  %@  ·  %@",[model objectForKey:@"name"],
-            [model objectForKey:@"device"],state];
+        id requests = [model objectForKey:@"requests"], last = [model objectForKey:@"last_used"];
+        NSString *count = @"Usage unavailable";
+        if ([requests isKindOfClass:[NSNumber class]] && [requests doubleValue] >= 0 && isfinite([requests doubleValue]))
+            count = [requests longLongValue]==1 ? @"1 completed request" :
+                [NSString stringWithFormat:@"%lld completed requests",[requests longLongValue]];
+        NSString *recent = [last isKindOfClass:[NSNumber class]] && [last doubleValue] >= 0 &&
+            isfinite([last doubleValue]) ? [NSString stringWithFormat:@"%lld s ago",[last longLongValue]] : @"Unavailable";
+        id fallback = [model objectForKey:@"fallback"];
+        NSString *reason = [fallback isKindOfClass:[NSString class]] && [fallback length] ?
+            [NSString stringWithFormat:@" · Fallback: %@",fallback] : @"";
+        NSString *label = [NSString stringWithFormat:
+            @"On-device AI · %@ · %@ · %@\nRAM %@ · VRAM %@ · Speed %@\n%@ · Last used %@%@",
+            [model objectForKey:@"name"],[model objectForKey:@"device"],state,
+            modelNumber(model,@"ram_mib",@"MiB"),modelNumber(model,@"vram_mib",@"MiB"),
+            modelNumber(model,@"tokens_per_second",@"tokens/s"),count,recent,reason];
         [modelLabel setStringValue:label];
         [modelLabel setToolTip:label];
     }
-    if (layout) [self layout];
+    [self layout];
     if (([unload isHidden] || ![unload isEnabled]) && [[self window] firstResponder]==unload)
         [[self window] makeFirstResponder:resources];
 }

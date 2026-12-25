@@ -55,6 +55,19 @@ class SettingsAccountsTest(unittest.TestCase):
                 self.assertEqual(assistant_drivers.connected_provider(assistant)['model'], expected)
             self.assertEqual(assistant.refresh_inference.call_count, 3)
 
+    def test_local_performance_undo_and_preview(self):
+        stub = self.stub()
+        with (tempfile.TemporaryDirectory() as home,
+              patch.dict(os.environ, HOME=home, LUMEN_PERSONAL='1', XDG_DATA_HOME=home),
+              patch.object(settings, 'PERSONAL', True)):
+            for message, expected in ((['localPerformance', 'gpu-free'], 'gpu-free'),
+                                      (['undo', ''], 'automatic'), (['redo', ''], 'gpu-free')):
+                stub.dispatch(stub.channel, message)
+                self.assertEqual(settings.local_models.snapshot()['performance'], expected)
+            with patch.object(settings, 'PERSONAL', False):
+                stub.dispatch(stub.channel, ['localPerformance', 'battery'])
+                self.assertEqual(settings.local_models.snapshot()['performance'], 'gpu-free')
+
     def test_preview_does_not_connect_or_download_models(self):
         stub = self.stub()
         with patch.object(settings, 'PERSONAL', False), patch.object(settings.local_models, 'action') as action:

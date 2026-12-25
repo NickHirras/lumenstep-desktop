@@ -209,6 +209,7 @@ static const Destination destinations[]={
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
     {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm"},
+    {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor"},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
     {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect"},
     {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok acp subscription model effort"},
@@ -3796,7 +3797,7 @@ enum { PrinterRowCompact = 440 };
             NSDictionary *entry=field(field(state,@"defaults"),key);
             if (i>=(NSInteger)[field(entry,@"names") count]) return;
         }
-        if ([key isEqual:@"assistant.defaultProvider"] || [key isEqual:@"assistant.defaultModel"]) {
+        if ([key isEqual:@"assistant.defaultProvider"] || [key isEqual:@"assistant.defaultModel"] || [key isEqual:@"localPerformance"]) {
             value=[[(NSPopUpButton *)sender selectedItem] representedObject];
             if (![value length]) return;
         } else if ([key hasSuffix:@".device"]) {
@@ -5185,10 +5186,21 @@ enum { PrinterRowCompact = 440 };
         [remove setEnabled:!busy && ![active length]];
     }
     NSString *subtitle=[NSString stringWithFormat:@"%@ · %@",text(model,@"size"),text(model,@"detail")];
-    NSString *badge=installed ? @"Installed" : partial ? @"Paused" : number(model,@"recommended") ? @"Recommended" : @"";
+    NSString *badge=installed ? @"Installed" : partial ? @"Paused" : @"";
     NSUInteger progress=MIN(100,MAX(0,floor([field(info,@"progress") doubleValue]*100)));
     if (working) badge=installed && !companion ? @"Optimizing…" : pct(progress);
     [self modelRow:model detail:subtitle badge:badge ready:installed primary:main secondary:remove];
+    if (!companion) {
+        NSString *fit=text(model,@"fit"), *guidance=text(model,@"guidance");
+        if ([fit length] && [guidance length]) [self help:[NSString stringWithFormat:@"%@ · %@",fit,guidance]];
+        else if ([fit length]) [self help:fit];
+        else if ([guidance length]) [self help:guidance];
+        NSArray *benchmarks=field(model,@"benchmarks");
+        if ([benchmarks isKindOfClass:[NSArray class]] && [benchmarks count]) {
+            for (id result in benchmarks)
+                if ([result isKindOfClass:[NSString class]] && [result length]) [self help:result];
+        } else if (installed) [self help:@"No measurements available yet. Choose Optimize to compare processors."];
+    }
     if (working) {
         LMProgress *bar=[controls objectForKey:@"modelProgress"];
         if (!bar) bar=[[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
@@ -5208,6 +5220,15 @@ enum { PrinterRowCompact = 440 };
     NSString *loaded=text(info,@"loaded");
     [self help:available ? @"Download a text model from Hugging Face, then choose On This Device in Assistant. Your conversations stay on this computer."
         : @"Install lumenstep-inference through APT to run models on this computer."];
+    NSArray *performanceIDs=words(@"automatic|performance|balanced|battery|gpu-free");
+    NSArray *performanceNames=words(@"Automatic|Best Performance|Balanced|Best Battery Life|Keep GPU Free");
+    NSUInteger performanceIndex=[performanceIDs indexOfObject:text(info,@"performance")];
+    NSPopUpButton *performance=[self choice:@"Local Model Performance" key:@"localPerformance"
+        items:performanceNames index:performanceIndex==NSNotFound ? 0 : (int)performanceIndex];
+    for (NSUInteger i=0;i<[performanceIDs count];i++) [[performance itemAtIndex:i] setRepresentedObject:[performanceIDs objectAtIndex:i]];
+    NSArray *guides=words(@"Automatic adapts to power, memory and graphics use.|Favors faster replies once the model is loaded, even if startup takes longer. Battery Saver still favors the CPU.|Favors lower graphics memory use when response times are close.|Favors the CPU to avoid waking graphics hardware. Battery savings vary.|Uses only the CPU for local requests. Optimize still tests every available processor.");
+    [self help:[NSString stringWithFormat:@"%@ Changes apply to the next local request.",
+        [guides objectAtIndex:performanceIndex==NSNotFound ? 0 : performanceIndex]]];
     NSMutableArray *models=[NSMutableArray array];
     for (NSDictionary *item in field(info,@"models"))
         if (number(item,@"installed") && !number(item,@"companion")) [models addObject:item];
@@ -5235,7 +5256,7 @@ enum { PrinterRowCompact = 440 };
         [self localModelRow:model info:info];
     }
     if ([models count] && available)
-        [self help:@"Models unload automatically when idle. Optimize compares processors and can take several minutes. Local requests wait until it finishes."];
+        [self help:@"Models unload automatically when idle. Optimize uses sample text and can take several minutes. Local requests wait until it finishes. Package energy includes other CPU work and may exclude graphics."];
     if (hasTerms)
         [self buttons:[NSArray arrayWithObject:[self button:@"Read Gemma Terms of Use…" key:@"model.terms"]]];
 

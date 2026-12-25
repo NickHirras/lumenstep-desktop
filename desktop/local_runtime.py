@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Session-owned llama.cpp worker. Only the model manager may fetch weights."""
 from contextlib import contextmanager
+from functools import cache
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 import atexit
@@ -16,6 +17,8 @@ import time
 
 import local_backends as backends
 import local_ryzen as ryzen
+import local_metrics
+import local_policy as policy
 
 _RUNTIME = Path('/usr/lib/lumenstep/inference')
 if not _RUNTIME.exists() and Path(__file__).parent == Path('/desktop'):
@@ -60,11 +63,24 @@ def _devices(path):
     return backends.discover(_RUNTIME, path)
 
 
+@cache
+def _cpu():
+    return next((line for line in _read(Path('/proc/cpuinfo')).splitlines()
+                 if line.startswith(('model name', 'Hardware'))), '')
+
+
 def _profile(path, devices):
-    signature = (os.uname().machine, os.uname().release, backends.stamp(path),
+    signature = ('cold-warm-v1', os.uname().machine, os.uname().release, _cpu(),
+                 len(os.sched_getaffinity(0)), os.sysconf('SC_PHYS_PAGES'), backends.stamp(path),
                  tuple(d.signature() for d in devices))
     cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')
     return cache/'lumenstep/inference'/sha256(repr(signature).encode()).hexdigest()
+
+
+def benchmarks(path):
+    devices = _devices(path)
+    rows = policy.results(_profile(path, devices), devices)
+    return [policy.describe(d, rows[d.id]) for d in devices] if rows else []
 
 
 def _command(path, directory, device):
@@ -107,7 +123,7 @@ class _Connection(HTTPConnection):
         self.sock.connect(self.path)
 
 
-def read_stream(response, on_text, cancelled, limit=1024):
+def read_stream(response, on_text, cancelled, limit=1024, stats=None):
     """Read bounded text deltas only. Never forward reasoning, tool calls or error bodies."""
     chunks = []
     total = 0
@@ -126,6 +142,18 @@ def read_stream(response, on_text, cancelled, limit=1024):
             return ''.join(chunks)
         try:
             item = json.loads(data)
+            if stats is not None:
+                # A delta can contain any number of tokens, including zero.
+                timings = item.get('timings')
+                usage = item.get('usage')
+                if isinstance(timings, dict):
+                    speed = timings.get('predicted_per_second')
+                    if type(speed) in (int, float) and 0 < speed < 1e6:
+                        stats['tokens_per_second'] = speed
+                if isinstance(usage, dict):
+                    tokens = usage.get('completion_tokens')
+                    if type(tokens) is int and 0 < tokens <= limit:
+                        stats['tokens'] = tokens
             if item.get('choices') == []:  # Optional usage-only event
                 continue
             choice = item['choices'][0]
@@ -152,7 +180,12 @@ def read_stream(response, on_text, cancelled, limit=1024):
 class _Worker:
     def __init__(self, path, device, cancelled):
         self.path, self.device = path, device
-        self.grammar_only = False
+        self.pid = None
+        self.profile = None
+        self.order = ()
+        self.requests = 0
+        self.stats = {}
+        self.fallback = ''
         self.directory = tempfile.TemporaryDirectory(dir=os.environ['XDG_RUNTIME_DIR'], prefix='lm-')
         self.socket = self.directory.name + '/ai.sock'
         self.last = time.monotonic()
@@ -171,6 +204,7 @@ class _Worker:
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, start_new_session=True,
                                        env={'PATH': '/usr/bin:/bin', 'OMP_NUM_THREADS': '6'})
+            self.pid = process.pid
             try:
                 while process.poll() is None and not self.stop.wait(.15):
                     cancel = self.cancelled
@@ -219,13 +253,29 @@ class _Worker:
         return False
 
     def complete(self, messages, on_text, limit=1024, grammar=None):
+        self.stats = {}
+        start = time.monotonic()
+
+        def delta(text):
+            if 'first' not in self.stats:
+                self.stats['first'] = time.monotonic() - start
+            on_text(text)
+
+        answer = self._stream(messages, delta, limit, grammar)
+        elapsed = time.monotonic() - start
+        self.stats['total'] = elapsed
+        if 'tokens' in self.stats and elapsed > 0:
+            self.stats.setdefault('tokens_per_second', self.stats['tokens'] / elapsed)
+        return answer
+
+    def _stream(self, messages, on_text, limit, grammar):
         conn = _Connection(self.socket, 120)
         try:
             options = dict(messages=messages, stream=True, max_tokens=limit, temperature=0.3)
             if self.device.fastflow:
                 options.update(model=ryzen.tag(self.path.stem), chat_template_kwargs={'enable_thinking': False})
             else:
-                options['cache_prompt'] = False
+                options.update(cache_prompt=False, timings_per_token=True, stream_options={'include_usage': True})
                 if grammar:
                     options['grammar'] = grammar
             body = json.dumps(options).encode()
@@ -237,7 +287,7 @@ class _Worker:
                     raise ContextTooLong('This request does not fit the model. Shorten the message or attachment.')
             if response.status != 200:
                 raise RuntimeError('The local model could not answer. Try again.')
-            return read_stream(response, on_text, self.cancelled, limit)
+            return read_stream(response, on_text, self.cancelled, limit, self.stats)
         finally:
             conn.close()
 
@@ -247,14 +297,24 @@ def _available():
             and bool(os.getenv('XDG_RUNTIME_DIR')))
 
 
-def status():
+def status(*, resources=False):
     worker = _worker
     live = worker and not worker.dead.is_set() and not worker.stop.is_set()
     remaining = max(0, round(worker.last + _idle - time.monotonic())) if live and not _gate.locked() else 0
-    return dict(available=_available(), remaining=remaining,
-                instance=Path(worker.directory.name).name if live else '', loaded=worker.path.name if live else '',
-                device_id=worker.device.id if live else '', device=worker.device.label if live else '',
-                busy=_gate.locked())
+    result = dict(available=_available(), remaining=remaining,
+                  instance=Path(worker.directory.name).name if live else '', loaded=worker.path.name if live else '',
+                  device_id=worker.device.id if live else '', device=worker.device.label if live else '',
+                  busy=_gate.locked())
+    if live and resources:
+        result.update(local_metrics.memory(worker.pid), requests=worker.requests)
+        if worker.requests:
+            result['last_used'] = max(0, int(time.monotonic() - worker.last))
+        speed = worker.stats.get('tokens_per_second')
+        if speed:
+            result['tokens_per_second'] = speed
+        if worker.fallback:
+            result['fallback'] = worker.fallback
+    return result
 
 
 def _drop():
@@ -337,23 +397,31 @@ def _start(path, device, cancelled):
 
 def generate(model_path, messages, on_text, cancelled, *, grammar=None):
     with _turn(model_path, cancelled):
-        if not (_worker and _worker.path == model_path and not _worker.dead.is_set()
-                and not _worker.stop.is_set() and not (grammar and _worker.device.fastflow)
-                and not (_worker.grammar_only and not grammar)):
-            devices = _devices(model_path)
-            saved = _read(_profile(model_path, devices))
-            # An untested NPU can take minutes to compile. Only use it after
-            # Optimize has completed a real trial and chosen it for this model.
-            devices = [d for d in devices if not d.requires_optimization or d.id == saved]
-            # Keep llama.cpp's constrained decoding for console plans. Never
-            # silently drop a requested grammar or keep its fallback for chat.
-            grammar_only = bool(grammar and any(d.fastflow for d in devices))
-            if grammar_only:
-                devices = [d for d in devices if not d.fastflow]
-            devices.sort(key=lambda device: device.id != saved)
-            if not any(_start(model_path, device, cancelled) for device in devices):
+        # Re-evaluate even a warm worker, after waiting for the preceding turn.
+        devices = _devices(model_path)
+        profile = _profile(model_path, devices)
+        rows = policy.results(profile, devices)
+        free = _free_ram()
+        choices = policy.candidates(devices, rows, policy.preference(model_path.parent),
+                                    on_ac=_idle == _AC, saver=_idle == 0,
+                                    pressure=free is not None and free < model_path.stat().st_size // _MIB + 1536,
+                                    grammar=grammar)
+        # Keep a warm fallback while the order is unchanged. A broken driver
+        # must not make every turn wait through the same startup timeout.
+        order = tuple(d.id for d in choices)
+        warm = (_worker and _worker.profile == profile and not _worker.dead.is_set()
+                and not _worker.stop.is_set())
+        if not (warm and _worker.order == order):
+            for device in choices:
+                if warm and _worker.device == device:
+                    break
+                warm = False
+                if _start(model_path, device, cancelled):
+                    break
+            else:
                 raise RuntimeError('Could not start the isolated model. Check Bubblewrap and graphics drivers.')
-            _worker.grammar_only = grammar_only
+            _worker.profile, _worker.order = profile, order
+            _worker.fallback = f'{choices[0].label} unavailable' if device != choices[0] else ''
         _worker.deadline = time.monotonic() + 300
         _worker.cancelled = cancelled
         while True:
@@ -363,6 +431,7 @@ def generate(model_path, messages, on_text, cancelled, *, grammar=None):
                 if cancelled():
                     _drop()
                     return ''
+                _worker.requests += 1
                 return result
             except ContextTooLong:
                 # Only a rejected request can be retried. Keep the newest whole
@@ -372,45 +441,63 @@ def generate(model_path, messages, on_text, cancelled, *, grammar=None):
                 messages = messages[2:]
 
 
+def _trial(path, device, cancelled):
+    """Time one fresh launch and two uncached completions on the same worker."""
+    before = local_metrics.energy()
+    start = time.monotonic()
+    if not _start(path, device, cancelled):
+        return {}
+    row = dict(startup=time.monotonic() - start)
+    for phase in ('cold', 'warm'):
+        _check(cancelled)
+        _worker.deadline = time.monotonic() + 120
+        prompt = 'Count from 1 to 20 in digits, separated by spaces.'
+        answer = _worker.complete([dict(role='user', content=prompt)], lambda _: None, limit=32)
+        if not all(digit in answer for digit in '123'):
+            return {}
+        stats = _worker.stats
+        row[phase + '_first'] = stats['first']
+        row[phase + '_total'] = stats['total']
+    energy = local_metrics.joules(before, local_metrics.energy())
+    if energy is not None:
+        row['package_j'] = energy
+    if 'tokens_per_second' in stats:
+        row['tokens_per_second'] = stats['tokens_per_second']
+    row.update(local_metrics.memory(_worker.pid))
+    return row
+
+
 def optimize(path, progress, cancelled):
-    """Compare the same short, synthetic completion sequentially, never a user's draft."""
-    # The worker enforces a separate startup budget for each processor.
-    # A slow compiler must not consume the time reserved for Vulkan or CPU.
+    """Compare synthetic requests sequentially, never a user's draft."""
     with _turn(path, cancelled):
+        _drop()
         devices = _devices(path)
-        scores = []
+        profile = _profile(path, devices)
+        rows = {}
         for index, device in enumerate(devices):
             progress(index / len(devices))
-            if not _start(path, device, cancelled):
-                continue
             try:
-                start = time.monotonic()
-                _worker.deadline = start + 120
-                answer = _worker.complete([dict(role='user', content='Count from 1 to 20 in digits, separated by spaces.')],
-                                           lambda _: None, limit=24)
-                elapsed = time.monotonic() - start
-                if '1' in answer and '2' in answer and '3' in answer:
-                    scores.append((elapsed, device))
-            except (OSError, HTTPException, RuntimeError):
+                rows[device.id] = _trial(path, device, cancelled)
+            except (OSError, HTTPException, RuntimeError, ValueError):
                 _check(cancelled)
+                rows[device.id] = {}
             finally:
                 _drop()
         _check(cancelled)
-        if not scores:
+        winner = policy.fastest(rows)
+        if winner is None:
+            # Do not keep authorizing an experimental processor after a failed retest.
+            profile.unlink(missing_ok=True)
             raise RuntimeError('No processor completed the test. Try again with a smaller model.')
-        choice = min(scores, key=lambda entry: entry[0])[1]
-        profile = _profile(path, devices)
+        choice = next(d for d in devices if d.id == winner)
         try:
             profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with tempfile.TemporaryDirectory(dir=profile.parent) as temp:
-                staged = Path(temp)/'device'
-                staged.write_text(choice.id)
-                os.replace(staged, profile)
+            policy.save(profile, json.dumps(rows, allow_nan=False))
         except OSError:
             progress(1.0)
             return f'{choice.label} was fastest. Could not save the result.'
         progress(1.0)
-        result = f'Optimized for {choice.label}.'
-        if any(d.fastflow for d in devices) and not any(d.fastflow for _, d in scores):
+        result = f'Quickest short exchange: {choice.label}.'
+        if any(d.fastflow and not rows[d.id] for d in devices):
             result += ' Ryzen AI could not finish the test. Check the driver and model files.'
         return result

@@ -16,11 +16,11 @@ import re
 import shutil
 import socket
 import stat
-import tempfile
 import threading
 import time
 import urllib.request
 
+import local_policy as policy
 import local_runtime
 import local_ryzen as ryzen
 
@@ -130,10 +130,38 @@ def _companion_row(key, installed):
                 size=f'{sum(f[3] for f in files) / 1e9:.2f} GB')
 
 
-def _recommendation():
-    # Conservative starting point. The runtime chooses placement at load.
+def _capacity():
     ram = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
-    return 'qwen3-4b' if ram >= 10 << 30 else 'qwen3-1.7b' if ram >= 6 << 30 else 'qwen3-0.6b'
+    return ram, len(os.sched_getaffinity(0))
+
+
+def _recommendation():
+    # Stable across power changes and load spikes so the default never drifts.
+    ram, threads = _capacity()
+    if ram >= 10 << 30 and threads >= 6:
+        return 'qwen3-4b'
+    if ram >= 6 << 30 and threads >= 4:
+        return 'qwen3-1.7b'
+    return 'qwen3-0.6b'
+
+
+def _guidance(spec, preferred, ram, threads):
+    # Match the launch guard: weights plus room for context and the runtime.
+    need = spec.size + (1 << 30)
+    memory = f'Allow about {need / 1e9:.1f} GB of memory.'
+    if ram < need + (1 << 30):
+        fit, detail = 'Demanding', 'Little room for other apps. It may fail to load.'
+    elif spec.size > 2_000_000_000 and (threads < 4 or ram < 6 << 30):
+        fit, detail = 'Demanding', 'A smaller model may respond faster on this computer.'
+    elif preferred:
+        fit = 'Recommended'
+        detail = ('Leaves room for other apps on this computer.' if spec.size > 2_000_000_000
+                  else 'A lighter choice for this computer’s memory and processor.')
+    elif spec.size < 1_000_000_000:
+        fit, detail = 'Compatible', 'Small download. Expect quicker replies than with 4B models.'
+    else:
+        fit, detail = 'Compatible', 'Fits in memory. Larger models can take longer to reply.'
+    return dict(fit=fit, guidance=f'{memory} {detail}', recommended=fit == 'Recommended')
 
 
 def _default():
@@ -172,15 +200,7 @@ def _services():
 
 
 def _save_services(services):
-    root = _ensure_root()
-    with tempfile.NamedTemporaryFile('w', dir=root, delete=False) as out:
-        path = Path(out.name)
-        try:
-            json.dump(services, out)
-            out.flush()
-            path.replace(root / 'services.json')
-        finally:
-            path.unlink(missing_ok=True)
+    policy.save(_ensure_root()/'services.json', json.dumps(services))
 
 
 def monitor(instance=None):
@@ -192,24 +212,33 @@ def monitor(instance=None):
             if not instance or _in_use or not local_runtime.unload(expected=instance):
                 raise ValueError('The model changed or is busy. Refresh and try again.')
             return {'unloaded': True}
-        runtime = local_runtime.status()
+        runtime = local_runtime.status(resources=True)
+        fields = ('ram_mib', 'vram_mib', 'tokens_per_second', 'requests', 'last_used', 'fallback')
         for key, spec in CATALOG.items():
             if runtime.get('loaded') == key + '.gguf' and runtime.get('instance'):
                 return dict(name=spec.name, device=runtime['device'], busy=bool(runtime['busy'] or _in_use),
-                            remaining=runtime['remaining'], instance=runtime['instance'])
+                            remaining=runtime['remaining'], instance=runtime['instance'],
+                            **{k: runtime[k] for k in fields if k in runtime})
     return {}
+
+
+def performance():
+    return policy.preference(_root()) if 'LUMEN_PERSONAL' in os.environ else 'automatic'
 
 
 def snapshot():
     allowed = 'LUMEN_PERSONAL' in os.environ
     runtime = local_runtime.status() if allowed else {}
     recommended = _recommendation()
+    capacity = _capacity()
     models = []
     for key, spec in CATALOG.items():
         installed = allowed and _installed(key)
         path = _file(key)
         partial = allowed and (path.with_suffix('.part').is_file() or (not installed and path.is_file()))
-        models.append(dict(id=key, name=spec.name, terms=spec.terms, recommended=key == recommended,
+        models.append(dict(id=key, name=spec.name, terms=spec.terms,
+                           **_guidance(spec, key == recommended, *capacity),
+                           benchmarks=local_runtime.benchmarks(path) if installed and runtime.get('available') else [],
                            detail='ggml-org · Gemma terms' if spec.terms else 'Qwen · Apache 2.0',
                            size=f'{spec.size / 1e9:.2f} GB', installed=installed, partial=partial))
     models.sort(key=lambda row: not row['recommended'])
@@ -226,7 +255,8 @@ def snapshot():
                          detail='Connecting…' if key in _connecting else
                          f'127.0.0.1:{port} · May use online services')
                     for key, (name, port) in SERVICES.items()]
-        return dict(defaultModel=_default() if allowed else '', allowed=allowed, available=bool(runtime.get('available')), loaded=loaded,
+        return dict(defaultModel=_default() if allowed else '', allowed=allowed, performance=performance(),
+                    available=bool(runtime.get('available')), loaded=loaded,
                     device=runtime.get('device', ''), instance=runtime.get('instance', ''),
                     busy=bool(runtime.get('busy')), models=models,
                     services=services, active=_active, progress=_progress, status=_status)
@@ -459,6 +489,11 @@ def action(command, item_id, changed=lambda: None):
                 else:
                     _connecting.add(item_id)
                     _status = f'Connecting to {SERVICES[item_id][0]}…'
+            elif command == 'performance':
+                if item_id not in policy.MODES:
+                    raise ValueError('Choose a local model performance setting.')
+                policy.save(_ensure_root()/'performance', item_id)
+                _status = 'Performance setting saved for the next local request.'
             elif command == 'unload':
                 monitor(item_id)
                 _status = 'Model unloaded.'
@@ -467,10 +502,7 @@ def action(command, item_id, changed=lambda: None):
             elif command == 'default':
                 if not _installed(item_id):
                     raise ValueError('Download the model first.')
-                root = _ensure_root()
-                with tempfile.NamedTemporaryFile('w', dir=root, delete=False) as out:
-                    out.write(item_id)
-                os.replace(out.name, root/'preferred')
+                policy.save(_ensure_root()/'preferred', item_id)
                 _status = f'{CATALOG[item_id].name} is the default on this device.'
             elif command == 'cancel' and item_id == _active:
                 _stop.set()

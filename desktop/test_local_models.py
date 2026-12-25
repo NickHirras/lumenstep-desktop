@@ -55,6 +55,25 @@ class CatalogTest(unittest.TestCase):
         self.assertTrue(finished.wait(3))
         return models.snapshot()
 
+    def test_persistent_performance_and_bad_input(self):
+        self.assertEqual(models.snapshot()['performance'], 'automatic')
+        path = self.path.parent/'performance'
+        for mode in models.policy.MODES:
+            models.action('performance', mode)
+            self.assertEqual(path.read_text(), mode)
+            self.assertEqual(models.snapshot()['performance'], mode)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        models.action('performance', 'untrusted')
+        self.assertEqual(models.snapshot()['performance'], 'gpu-free')
+        with patch.dict(os.environ):
+            del os.environ['LUMEN_PERSONAL']
+            models.action('performance', 'performance')
+            self.assertEqual(models.snapshot()['performance'], 'automatic')
+        self.assertEqual(models.snapshot()['performance'], 'gpu-free')
+        path.write_text('untrusted')
+        self.assertEqual(models.snapshot()['performance'], 'automatic')
+        self.fetch.assert_not_called()
+
     def test_install_generate_unload_remove(self):
         state = self.run_job()
         self.assertTrue(state['models'][0]['installed'], state)
@@ -309,6 +328,12 @@ class CatalogTest(unittest.TestCase):
             loaded=KEY + '.gguf', device='CPU', instance='one', remaining=42, prompt='private')
         state = ConsoleServer.handle(server, ['_model_status'])
         self.assertEqual(state, dict(name='Tiny', device='CPU', instance='one', remaining=42, busy=False))
+        local_runtime.status.return_value.update(requests=2, last_used=1, ram_mib=30, tokens_per_second=12)
+        state = ConsoleServer.handle(server, ['_model_status'])
+        self.assertEqual(state['requests'], 2)
+        self.assertEqual(state['tokens_per_second'], 12)
+        self.assertNotIn('prompt', state)
+        self.assertNotIn('vram_mib', state)
         with patch.object(local_runtime, 'unload', side_effect=lambda expected: expected == 'one') as unload:
             with self.assertRaisesRegex(ValueError, 'changed'):
                 ConsoleServer.handle(server, ['_model_unload', 'old-worker'])
@@ -320,6 +345,20 @@ class CatalogTest(unittest.TestCase):
                 self.assertEqual(ConsoleServer.handle(server, ['_model_unload', 'one']), {})
                 self.assertEqual(unload.call_count, 2)
 
+    def test_stream_uses_reported_tokens_only(self):
+        stream = (b'data: {"choices":[{"delta":{"content":"several words "}}]}\n'
+                  b'data: {"choices":[{"delta":{"content":"together"}}],"timings":{"predicted_per_second":21.5}}\n'
+                  b'data: {"choices":[],"usage":{"completion_tokens":4}}\n'
+                  b'data: [DONE]\n')
+        stats = {}
+        result = local_runtime.read_stream(io.BytesIO(stream), lambda _: None, lambda: False, stats=stats)
+        self.assertEqual(result, 'several words together')
+        self.assertEqual(stats, dict(tokens_per_second=21.5, tokens=4))
+        invalid = stream.replace(b'21.5', b'NaN').replace(b'tokens":4', b'tokens":-1')
+        stats = {}
+        local_runtime.read_stream(io.BytesIO(invalid), lambda _: None, lambda: False, stats=stats)
+        self.assertFalse(stats)
+
     def test_stream_requires_bounded_complete_answer(self):
         for body in (b'data: {"error":"private"}\n', b'x' * 65537, b'data: [DONE]\n',
                      b'data: {"choices":[{"delta":{"content":"test"},"finish_reason":"length"}]}\n'):
@@ -327,6 +366,21 @@ class CatalogTest(unittest.TestCase):
                 local_runtime.read_stream(io.BytesIO(body), lambda _: None, lambda: False)
             self.assertNotIn('private', str(err.exception))
         self.assertEqual(local_runtime.read_stream(io.BytesIO(), print, lambda: True), '')
+
+
+class Recommendations(unittest.TestCase):
+    def test_before_download(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, LUMEN_PERSONAL='1',
+                                                                XDG_DATA_HOME=home):
+            for memory, cores, best in [(4, 2, 'qwen3-0.6b'), (8, 4, 'qwen3-1.7b'), (16, 8, 'qwen3-4b')]:
+                with patch.object(models, '_capacity', return_value=(memory << 30, cores)):
+                    rows = models.snapshot()['models']
+                    self.assertEqual([m['id'] for m in rows if m['fit'] == 'Recommended'], [best])
+                    self.assertTrue(all('GB' in m['guidance'] and m['size'] and not m['benchmarks'] for m in rows))
+                    if memory == 4:
+                        self.assertTrue(all(m['fit'] == 'Demanding' for m in rows if m['id'].endswith('-4b')))
+            with patch.object(models, '_capacity', return_value=(2 << 30, 2)):
+                self.assertTrue(all(m['fit'] == 'Demanding' for m in models.snapshot()['models']))
 
 
 if __name__ == '__main__':

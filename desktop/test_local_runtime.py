@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the real worker boundary without a model download or GPU."""
+import json
 import os
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +15,7 @@ import testenv
 testenv.isolate()
 import local_backends as backends
 import local_runtime as runtime
+import local_policy as policy
 import local_ryzen as ryzen
 
 # Same socket and protocol as the bundled binary. The assertions run *inside*
@@ -109,7 +111,7 @@ class Worker(unittest.TestCase):
         self.path.write_bytes(b'fixture')
         self.enterContext(patch.object(runtime, '_RUNTIME', self.package('runtime', SERVER)))
         self.enterContext(patch.object(backends, 'ACCELERATORS', ()))
-        self.enterContext(patch.object(runtime, '_idle', 60))
+        self.enterContext(patch.object(runtime, '_idle', runtime._AC))
         self.enterContext(patch.object(runtime, '_free_ram', return_value=4096))
         self.addCleanup(runtime.unload)
 
@@ -175,8 +177,68 @@ class Worker(unittest.TestCase):
         runtime.optimize(self.path, updates.append, lambda: False)
         self.assertEqual(updates, [0, 1])
         devices = runtime._devices(self.path)
-        self.assertEqual(runtime._profile(self.path, devices).read_text(), 'cpu')
+        self.assertEqual(policy.fastest(policy.results(runtime._profile(self.path, devices), devices)), 'cpu')
         self.assertFalse(runtime.status()['loaded'])
+
+    def test_calibration_records_two_trials_and_only_numeric_metrics(self):
+        with (patch.object(runtime._Worker, '_stream', autospec=True) as stream,
+              patch.object(runtime.local_metrics, 'memory', return_value=dict(ram_mib=512, vram_mib=256)),
+              patch.object(runtime.local_metrics, 'joules', return_value=2.75)):
+            def synthetic(worker, messages, delta, limit, grammar):
+                self.assertIn('Count from', messages[0]['content'])
+                delta('1 2 3')
+                worker.stats['tokens_per_second'] = 17.5
+                return '1 2 3'
+            stream.side_effect = synthetic
+            runtime.optimize(self.path, lambda _: None, lambda: False)
+            self.assertEqual(stream.call_count, 2)
+        devices = runtime._devices(self.path)
+        profile = runtime._profile(self.path, devices)
+        self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
+        row = policy.results(profile, devices)['cpu']
+        self.assertEqual(row['ram_mib'], 512)
+        self.assertEqual(row['package_j'], 2.75)
+        self.assertEqual(row['tokens_per_second'], 17.5)
+        for key in ('startup', 'cold_total', 'cold_first', 'warm_total', 'warm_first'):
+            self.assertGreater(row[key], 0)
+        self.assertTrue(all(type(v) in (float, int) for v in row.values()))
+        self.assertIn('2.75 J', runtime.benchmarks(self.path)[0])
+        self.path.write_bytes(b'changed')
+        self.assertFalse(runtime.benchmarks(self.path))
+
+    def test_cancel_between_trials_keeps_previous_profile(self):
+        runtime.optimize(self.path, lambda _: None, lambda: False)
+        profile = runtime._profile(self.path, runtime._devices(self.path))
+        before = profile.read_bytes()
+        stop = threading.Event()
+        def first(worker, messages, delta, limit, grammar):
+            delta('1 2 3')
+            stop.set()
+            return '1 2 3'
+        with patch.object(runtime._Worker, '_stream', first), self.assertRaisesRegex(RuntimeError, 'stopped'):
+            runtime.optimize(self.path, lambda _: None, stop.is_set)
+        self.assertEqual(before, profile.read_bytes())
+        self.assertFalse(runtime.status()['loaded'])
+
+    def test_power_and_preference_change_only_between_turns(self):
+        self.accelerator(SERVER.replace('1 2 3', 'accelerated'))
+        def change(_):
+            runtime.set_power(on_ac=False, saver=False)
+            self.assertTrue(runtime.status()['busy'])
+            self.assertFalse(runtime.unload())
+            self.assertEqual(runtime.status()['device_id'], 'fixture:0')
+        self.assertEqual(runtime.generate(self.path, [dict(role='user', content='hello')],
+                                          change, lambda: False), 'accelerated')
+        self.assertEqual(self.ask(), '1 2 3')
+        runtime.set_power(on_ac=True, saver=False)
+        self.assertEqual(self.ask(), 'accelerated')
+        policy.save(self.root/'performance', 'gpu-free')
+        self.assertEqual(self.ask(), '1 2 3')
+        self.assertEqual(self.ask(), '1 2 3')
+        sample = runtime.status(resources=True)
+        self.assertEqual(sample['requests'], 2)
+        self.assertEqual(sample['last_used'], 0)
+        self.assertNotIn('tokens_per_second', sample)
 
     def test_calibration_reports_unwritable_cache_and_generation_still_works(self):
         cache = self.root/'cache'
@@ -255,7 +317,8 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
         self.enterContext(patch.object(backends, 'ACCELERATORS', (lambda *_: (device,),)))
         profile = runtime._profile(self.path, runtime._devices(self.path))
         profile.parent.mkdir(parents=True)
-        profile.write_text(device.id)
+        trial = dict(startup=1, cold_first=1, cold_total=2, warm_first=.5, warm_total=1)
+        profile.write_text(json.dumps({device.id: trial, 'cpu': {}}))
         return payload
 
     def test_ryzen_private_stream_grammar_and_return_to_chat(self):
@@ -274,14 +337,15 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
         self.assertEqual(runtime.status()['device_id'], 'cpu')
 
         result = runtime.optimize(self.path, lambda _: None, lambda: False)
-        self.assertIn('Optimized for CPU. Ryzen AI could not finish', result)
+        self.assertIn('Quickest short exchange: CPU. Ryzen AI could not finish', result)
 
     def test_ryzen_releases_relay_and_server_on_battery_saver(self):
         self.ryzen_fixture()
         self.addCleanup(runtime.set_power, on_ac=True, saver=False)
-        runtime.set_power(on_ac=False, saver=True)
         self.assertEqual(self.ask(), 'Ryzen 1 2 3')
-        self.assertTrue(runtime._worker.dead.wait(3))
+        worker = runtime._worker
+        runtime.set_power(on_ac=False, saver=True)
+        self.assertTrue(worker.dead.wait(3))
         self.assertFalse(runtime.status()['loaded'])
 
     def test_ryzen_rechecks_bound_files_before_running(self):
@@ -291,7 +355,7 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
 
     def test_slow_accelerator_does_not_prevent_cpu_calibration(self):
         self.accelerator('#!/runtime/python -I\nimport time\ntime.sleep(30)\n', startup_seconds=.1)
-        self.assertEqual(runtime.optimize(self.path, lambda _: None, lambda: False), 'Optimized for CPU.')
+        self.assertEqual(runtime.optimize(self.path, lambda _: None, lambda: False), 'Quickest short exchange: CPU.')
         self.assertFalse(runtime.status()['loaded'])
 
     def test_unrecognized_profile_data_cannot_create_a_candidate(self):
@@ -311,13 +375,17 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
         self.assertEqual([call.args[1].id for call in start.call_args_list],
                          ['fixture:0', 'cpu'])
         self.assertEqual(runtime.status()['device'], 'CPU')
+        sample = runtime.status(resources=True)
+        self.assertIn('unavailable', sample['fallback'])
+        self.ask()
+        self.assertEqual(runtime.status()['instance'], sample['instance'])
 
     def test_calibration_selects_device_id_with_duplicate_labels(self):
         self.accelerator(SERVER.replace('1 2 3', '4 5 6'), label='CPU')
         self.assertEqual(self.ask(), '4 5 6')
         runtime.optimize(self.path, lambda _: None, lambda: False)
         devices = runtime._devices(self.path)
-        self.assertEqual(runtime._profile(self.path, devices).read_text(), 'cpu')
+        self.assertEqual(policy.fastest(policy.results(runtime._profile(self.path, devices), devices)), 'cpu')
         self.assertEqual(self.ask(), '1 2 3')
 
     def test_context_recovery_drops_only_old_pairs(self):

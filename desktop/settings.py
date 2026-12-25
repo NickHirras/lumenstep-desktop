@@ -23,6 +23,7 @@ import status_controls
 from tray import Indicator
 import input_devices
 import local_models
+import local_policy
 import local_runtime
 import user_profile
 import system_info
@@ -112,7 +113,7 @@ def setting_page(key):
         return PAGES['input']
     if prefix in ('recent', 'demo'):
         return PAGES['privacy']
-    if prefix in ('assistant', 'mcp', 'actions', 'ai'):
+    if prefix in ('assistant', 'mcp', 'actions', 'ai') or key == 'localPerformance':
         return PAGES['actions']
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
@@ -1861,6 +1862,8 @@ class Settings:
             return {key: snap['modelIndex']}
         if key == 'assistant.defaultModel':
             return {key: local_models.snapshot()['defaultModel']}
+        if key == 'localPerformance':
+            return {key: local_models.performance()}
         if key in ('assistant.defaultProvider', 'assistant.defaultFolderMode', 'assistant.fullAccessDefault'):
             assistant = getattr(self.desktop, 'assistant', None)
             if assistant is None:
@@ -1950,6 +1953,10 @@ class Settings:
             if dictation is None:
                 raise ValueError()
             dictation.set_model(value)
+        elif key == 'localPerformance':
+            if not PERSONAL or value not in local_policy.MODES:
+                raise ValueError()
+            local_models.action('performance', value, self._models_changed)
         elif key == 'assistant.defaultModel':
             if not PERSONAL or not isinstance(value, str):
                 raise ValueError()
