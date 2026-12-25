@@ -225,6 +225,11 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 @end
 
 // Page bodies. A page shows one of these, or a view of the app's own.
+//
+// In one column the page's symbol stays while the body has three rows of a
+// list. A body that needs more to do its job, such as a text to read, says so
+// through - (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width, and the
+// symbol gives way before the body gets less.
 
 typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupRole;
 
@@ -284,8 +289,10 @@ typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupR
 @end
 
 // Something to read in full before answering, such as exactly what would be
-// sent: plain text that scrolls in place, with the choice under it and a line
-// for what just happened. The text can be selected and copied, never edited.
+// sent: plain text that scrolls in place, with the choice under it and one
+// short line for what is happening, such as Sending…. The text can be selected
+// and copied, never edited. It asks the page for eight lines of the text, and
+// on a page too short for four the choice takes compact rows.
 @interface LMSetupDocument : LMSetupPane {
     LMScrollView *scroll;
     NSTextView *reader;
@@ -298,6 +305,7 @@ typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupR
 - (LMOptionList *)list;
 - (void)setOptions:(NSArray *)options selected:(NSString *)key;
 - (void)setCaption:(NSString *)text attention:(BOOL)attention;
+- (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width;
 @end
 
 // A statement: one or two paragraphs, and a line for something that just happened.

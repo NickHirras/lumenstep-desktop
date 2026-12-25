@@ -167,6 +167,14 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
     for (LMOption *option in options) y += [self lmRowHeight:option width:width] + gap;
     return y > 0 ? y - gap : 0;
 }
+// The same for the other kind of row, for a body that takes compact rows only when it is short of room.
+- (CGFloat)lmHeightForWidth:(CGFloat)width compact:(BOOL)rows {
+    BOOL now = compact;
+    compact = rows;
+    CGFloat height = [self heightForWidth:width];
+    compact = now;
+    return height;
+}
 - (CGFloat)fitWidth:(CGFloat)width {
     measuredWidth = width;
     [rowRects removeAllObjects];
@@ -1151,8 +1159,13 @@ typedef struct {
         g.body = NSMakeRect(x + LMLayoutSetupLead + gap, top, bodyWidth, MAX(1, available));
     } else {
         CGFloat leadHeight = [sheet leadHeightForWidth:groupWidth];
-        // A short window gives its height to the decision before the ornament.
-        BOOL showEmblem = available - leadHeight - LMSizeSetupEmblemCompact - LMSpace4 - LMSpace6 >= 3 * LMSizeOptionRow;
+        // A short window gives its height to the decision before the ornament:
+        // three rows of a list, or more where the body says what it needs.
+        CGFloat needed = 3 * LMSizeOptionRow;
+        NSView *body = sheet->page->body;
+        if ([body respondsToSelector:@selector(lumenSetupNeededHeightForWidth:)])
+            needed = MAX(needed, [(id)body lumenSetupNeededHeightForWidth:groupWidth]);
+        BOOL showEmblem = available - leadHeight - LMSizeSetupEmblemCompact - LMSpace4 - LMSpace6 >= needed;
         g.emblem = showEmblem ? NSMakeRect(x, top, LMSizeSetupEmblemCompact, LMSizeSetupEmblemCompact) : NSZeroRect;
         CGFloat y = showEmblem ? NSMaxY(g.emblem) + LMSpace4 : top;
         g.lead = NSMakeRect(x, y, groupWidth, leadHeight);
@@ -1637,12 +1650,26 @@ typedef struct {
     [LMRawColor(p.controlBg) setFill]; [shape fill];
     [LMRawColor(p.border) setStroke]; [shape setLineWidth:LMStrokeRule]; [shape stroke];
 }
+// The plate's height for a number of the text's lines.
+static CGFloat LMSetupDocumentRoom(int lines) { return 2 * LMSpace3 + lines * LMTypeLabelHeight; }
+// What sits under the text besides the choice: the gaps and the one-line caption.
+static const CGFloat LMSetupDocumentRest = LMSpace4 + LMSpace2 + LMTypeLabelHeight;
+// Eight lines of the text above the whole choice. Asked of the page, so the
+// symbol gives way in one column before the text is left with a line or two.
+- (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width {
+    return LMSetupDocumentRoom(8) + [list lmHeightForWidth:width compact:NO] + LMSetupDocumentRest;
+}
 - (void)arrange {
     NSRect b = [self bounds];
-    CGFloat width = NSWidth(b), captionHeight = 2 * LMTypeLabelHeight;
-    CGFloat choice = [list heightForWidth:width];
-    // The choice keeps its full height. The text scrolls in what is left.
-    CGFloat room = MAX(LMSizeOptionRow, NSHeight(b) - choice - LMSpace4 - LMSpace2 - captionHeight);
+    CGFloat width = NSWidth(b);
+    // The choice keeps its full height while the text has four lines. On a
+    // page too short for both, the choice takes compact rows. The text never
+    // has fewer than two lines, and scrolls in what it is given.
+    CGFloat choice = [list lmHeightForWidth:width compact:NO];
+    BOOL compact = NSHeight(b) - choice - LMSetupDocumentRest < LMSetupDocumentRoom(4);
+    if (compact) choice = [list lmHeightForWidth:width compact:YES];
+    [list setCompact:compact];
+    CGFloat room = MAX(LMSetupDocumentRoom(2), NSHeight(b) - choice - LMSetupDocumentRest);
     [scroll setFrame:NSMakeRect(0, 0, width, room)];
     NSSize content = [scroll contentSize];
     [reader setMinSize:NSMakeSize(content.width, content.height)];
@@ -1651,7 +1678,7 @@ typedef struct {
     [reader sizeToFit];
     [list setFrameOrigin:NSMakePoint(0, room + LMSpace4)];
     [list fitWidth:width];
-    [caption setFrame:NSMakeRect(0, room + LMSpace4 + choice + LMSpace2, width, captionHeight)];
+    [caption setFrame:NSMakeRect(0, room + LMSpace4 + choice + LMSpace2, width, LMTypeLabelHeight)];
     [self setNeedsDisplay:YES];
 }
 @end

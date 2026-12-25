@@ -429,6 +429,52 @@ int main(void) {
     [document setFrame:NSMakeRect(0, 0, 288, 300)];
     NSCAssert(NSMaxY([[document list] frame]) <= 300 && NSHeight([reading frame]) >= LMSizeOptionRow, @"both fit a narrow page");
 
+    // In one column a text to read asks for its room, and the symbol gives way
+    // to it. A list asks for nothing more, so its symbol stays.
+    NSString *asking = @"This report lists what this computer is made of and which parts LumenStep recognized, with no "
+        @"names or serial numbers. If you choose Send, it goes to the LumenStep project through a Google form.";
+    LMSetupPage *reportPage = [LMSetupPage pageWithIdentifier:@"report" title:@"Help LumenStep work on more computers"
+        message:asking];
+    reportPage->body = [document retain];
+    reportPage->primary = @"Continue"; reportPage->leading = @"Back";
+    LMSetupPage *listPage = [LMSetupPage pageWithIdentifier:@"list" title:@"Help LumenStep work on more computers"
+        message:asking];
+    listPage->body = [chooser retain];
+    listPage->primary = @"Continue"; listPage->leading = @"Back";
+    NSView *symbol = nil;
+    for (NSView *view in [flow subviews]) if ([view isKindOfClass:[LMSetupEmblem class]]) symbol = view;
+    NSTextView *words = [reading documentView];
+    CGFloat line = [[words layoutManager] defaultLineHeightForFont:[words font]];
+    [window setContentSize:NSMakeSize(360, 640)];
+    [flow setFrame:NSMakeRect(0, 0, 360, 640)];
+    [flow present:listPage forward:YES animated:NO];
+    NSCAssert(symbol && ![symbol isHidden], @"a list keeps the symbol at 360 by 640");
+    [flow present:reportPage forward:YES animated:NO];
+    CGFloat shown = [reading contentSize].height - 2 * LMSpace3;
+    NSCAssert([symbol isHidden] && shown >= 7 * line, @"a text has the symbol's room: seven lines at 360 by 640");
+    NSCAssert(NSHeight([[document list] frame]) >= 2 * LMSizeOptionRow, @"with its choice in full rows");
+    for (NSValue *size in [NSArray arrayWithObjects:[NSValue valueWithSize:NSMakeSize(360, 640)],
+            [NSValue valueWithSize:NSMakeSize(LMLayoutCompactMin, LMLayoutSetupMinHeight)], nil]) {
+        [window setContentSize:[size sizeValue]];
+        [flow setFrame:NSMakeRect(0, 0, [size sizeValue].width, [size sizeValue].height)];
+        [document setCaption:@"Sending…" attention:NO];
+        CGFloat floor = NSMinY([flow convertRect:[[flow buttonFor:LMSetupActionPrimary] bounds]
+            fromView:[flow buttonFor:LMSetupActionPrimary]]);
+        for (NSView *part in [document subviews]) {
+            NSRect placed = [flow convertRect:[part bounds] fromView:part];
+            BOOL inside = NSMaxY(placed) <= NSHeight([document frame]) + NSMinY([flow convertRect:[document bounds] fromView:document])
+                && NSMaxY(placed) <= floor && NSMinX(placed) >= 0 && NSMaxX(placed) <= [size sizeValue].width;
+            NSCAssert(inside, @"every part of the page is inside it, above the actions");
+        }
+        shown = [reading contentSize].height - 2 * LMSpace3;
+        NSCAssert(shown >= 2 * line, @"and the text keeps lines to read at the smallest window");
+    }
+    NSCAssert(NSHeight([[document list] frame]) == 2 * LMSizeOptionRowCompact, @"the choice takes compact rows when short of room");
+    [window setContentSize:NSMakeSize(360, 900)];
+    [flow setFrame:NSMakeRect(0, 0, 360, 900)];
+    NSCAssert(![symbol isHidden] && NSHeight([[document list] frame]) >= 2 * LMSizeOptionRow,
+        @"with room for both, the symbol and the full rows are back");
+
     // A helper's reports arrive whole and in order. Anything that is not a report is ignored.
     Listener *listener = [[Listener new] autorelease];
     runHelper(listener, @"printf '{\"event\":\"one\"}\\nnot a report\\n[1]\\n{\"event\":'; sleep 0.2; "
