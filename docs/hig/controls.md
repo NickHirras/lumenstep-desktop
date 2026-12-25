@@ -261,6 +261,12 @@ Find, Replace and Go to Line share one disclosure below the document bars. Use `
 
 Allow remapping of navigation shortcuts from an empty command prompt. An active draft, picker or review owns its keys. Keep focus and status legible without color. Theme previews and streamed highlights must respect the terminal palette and Reduce Motion. File drops into a local Terminal pane follow the same input path as paste. Accept one local path without control characters, quote it and omit Return.
 
+An empty prompt can show favorite commands and activity counts. Use the same assignments for pointer and keyboard actions. A result heading can fold its output without changing history or transcript content. Keep editing keys available while the prompt has text.
+
+A sample desktop owns the entire terminal. Keep personal panes and tab titles out of view. Ignore pasted content and confirm before returning to a personal view. Starting directly in samples skips personal preferences and desktop queries.
+
+**Acceptance.** Fold and expand a result by keyboard and pointer, then use the same key to move to the end of a draft. Start a sample from a split with a private draft on the other side. Resize, paste a path, try the tab shortcuts and cancel the exit. Only fictional data appears. Confirm exit and verify the draft is intact.
+
 A global shortcut that summons a terminal must identify its own window and leave ordinary terminals alone. Hide and restore the same process, preserve drafts and restore focus only to an eligible window on the same workspace. Honor Reduce Motion and provide a menu action when the shortcut is disabled.
 
 **Acceptance.** Summon from Editor, type half a command, hide and check Editor has focus. Restore and finish the command without opening another terminal. Lock the sample session and check the shortcut cannot raise the window.

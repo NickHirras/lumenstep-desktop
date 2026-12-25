@@ -161,7 +161,93 @@ class SidebarTests(unittest.TestCase):
 
     def test_private_endpoints_are_not_cli_verbs(self):
         with patch('console_cli.rpc') as rpc:
-            for verb in ('_today', '_inbox', '_summon_target'):
+            for verb in ('_today', '_inbox', '_summon_target', '_selection', '_models'):
                 with self.assertRaises(ValueError):
                     console_cli.execute([verb])
             rpc.assert_not_called()
+
+    def test_favorites_bar_and_jobs_respect_drafts(self):
+        v = self.view
+        v.sidebar.update(dict(sharing=False, job_count=2))
+        v.prefs['shortcuts'][0] = '/themes'
+        v.draw()
+        self.assertIn('/jobs', v.footer_keys.values())
+        self.assertIn(curses.KEY_F2, v.footer_keys.values())
+        x, y = next(cell for cell, key in v.footer_keys.items() if key == '/favorites')
+        self.click(y, x)
+        self.assertEqual(v.preferences.row, 4)
+        v.key('\x1b')
+        v.set_line('keep me')
+        self.click(y, x)
+        v.draw()
+        self.assertEqual(v.line, 'keep me')
+        self.assertNotIn('/favorites', v.footer_keys.values())
+        v.set_line('')
+        v.draw()
+        x, y = next(cell for cell, key in v.footer_keys.items() if key == curses.KEY_F2)
+        self.click(y, x)
+        self.assertTrue(v.preferences.gallery)
+
+    def test_standalone_sample_starts_without_desktop_or_preferences(self):
+        for command in ('demo', 'tour'):
+            with patch('console_tui.execute', side_effect=AssertionError), \
+                    patch('console_tui.prefs.load', side_effect=AssertionError), \
+                    patch('console_cli.rpc', side_effect=AssertionError):
+                v = tui.Console(self.screen, sample=command)
+                w = console_tabs.Workspace(v)
+                w.draw_frame()
+                v.advance()
+                self.assertFalse(v.prompt_active)
+                self.assertTrue(v.in_demo)
+                self.assertTrue(w.dispatch('\x03'))
+                w.stop()
+            with patch('sys.stdin.isatty', return_value=True), patch('sys.stdout.isatty', return_value=True), \
+                    patch('console_tui.run') as run:
+                console_cli.main([command])
+                run.assert_called_once_with(sample=command)
+
+    def test_samples_own_whole_split_and_discard_paste(self):
+        v = self.view
+        w = console_tabs.Workspace(v)
+        other = tui.Console(self.screen)
+        other.set_line('secret draft')
+        w.tab.panes.append(other)
+        w.notice = 'secret notice'
+        self.submit('/demo')
+        with patch.object(other, 'draw', side_effect=AssertionError):
+            w.draw_frame()
+            for key in console_tabs.KEYS:
+                w.dispatch(key)
+            self.screen.get_wch.side_effect = list('[200~secret paste\x1b[201~')
+            w.dispatch('\x1b')
+            self.assertFalse(v.panel.browser.query)
+            self.assertFalse(v.panel.leaving)
+            v.error(RuntimeError('secret error'))
+            w.draw_frame()
+            self.assertNotIn('secret', str(self.screen.addstr.call_args_list))
+            self.assertIs(w.tab.current, v)
+            w.dispatch('\x03')
+            self.assertTrue(v.panel.leaving)
+            w.dispatch('y')
+        self.assertFalse(v.in_demo)
+        self.assertEqual(other.line, 'secret draft')
+        self.assertFalse(v.history)
+        w.stop()
+
+    def test_result_click_and_ctrl_e_leave_transcript_and_prompt_editing_intact(self):
+        v = self.view
+        v.output.begin('/help')
+        v.append(['Details'])
+        v.draw()
+        y = next(y for y, hit in v.picks.items() if isinstance(hit, tuple) and hit[0] == 'result')
+        self.click(y, 4)
+        self.assertTrue(v.output.folded)
+        v.draw()
+        v.key('\x05')
+        self.assertFalse(v.output.folded)
+        v.set_line('draft')
+        v.pos = 1
+        v.key('\x05')
+        self.assertEqual(v.pos, len(v.line))
+        self.assertFalse(v.output.folded)
+        self.assertIn('Details', str(v.rows))

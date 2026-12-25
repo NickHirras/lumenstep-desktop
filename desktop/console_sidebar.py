@@ -12,10 +12,44 @@ _LINKS = (
     ('Center', 'center'), ('Windows', 'windows'), ('Files', 'files'),
     ('Find', 'find'), ('Context', 'context'), ('Chats', 'chats'),
     ('Developer', 'dev'), ('Build queue', 'dev queue'), ('Activity', 'activity'),
-    ('Themes', 'themes'),
+    ('App selection', 'selection'), ('Models', 'models'), ('Automate', 'automate'),
+    ('Tour', 'tour'), ('Sample desktop', 'demo'), ('Favorites', 'favorites'), ('Themes', 'themes'),
 )
-_GROUPS = {0: 'Overview', 3: 'Desktop', 7: 'Assistant', 9: 'Tools'}
+_GROUPS = {0: 'Overview', 3: 'Desktop', 7: 'Assistant', 9: 'Tools', 15: 'Explore'}
 _COLUMNS = 25
+
+
+def draw_bar(view, put, y, w):
+    """Use existing snapshots and pane state, with no extra polls at an idle prompt."""
+    import console_tabs
+
+    def button(x, label, key, style):
+        put(y, x, label, style)
+        for col in range(x, x+width(label)):
+            view.footer_keys[col, y] = key
+
+    right = w-2
+    jobs = view.sidebar.counts.get('center')
+    running = sum(console_tabs.busy(p) for p in view.workspace.views()) if view.workspace else 0
+    for count, label, action in ((jobs, 'job', '/jobs'), (running, 'busy pane', '/tabs')):
+        if count:
+            text = f'{count} {label}' + ('s' if int(count) != 1 else '')
+            if right-width(text) >= 8:
+                right -= width(text)
+                button(right, text, action, 'accent')
+                right -= 2
+    button(2, '★', '/favorites', 'accent')
+    x = 5
+    for i, action in enumerate(view.prefs['shortcuts'], 2):
+        if not action:
+            continue
+        label = 'New chat' if action == '/chat new' else action[1:].capitalize()
+        if x+width(label)+3 > right:
+            break
+        key = curses.KEY_F0 + i
+        button(x, f'F{i} ', key, view.palette.ink((i-2)/4))
+        button(x+3, label, key, 'muted')
+        x += width(label)+5
 
 
 class Sidebar:
@@ -30,7 +64,7 @@ class Sidebar:
 
     def update(self, state):
         self.counts = {}
-        if state.get('sharing') is not False or state.get('redacted') or state.get('locked'):
+        if state.get('sharing') is not False or state.get('redacted') or state.get('locked') or state.get('protected'):
             self.origin = ''
             return
         for name, key in (('windows', 'window_count'), ('inbox', 'new'), ('center', 'job_count')):
@@ -80,7 +114,7 @@ class Sidebar:
             put(0, w-5, ' › ', 'accent')
         for col in range(cells):
             put(1, x+col, '─', palette.ink(col/cells, console_art.glow(age, col/cells)))
-        groups = h >= 25
+        groups = h >= len(_LINKS) + len(_GROUPS) + 6
         page = min(len(_LINKS), h-6-(len(_GROUPS) if groups else 0))
         self.first = max(0, min(max(self.first, self.index-page+1), self.index, len(_LINKS)-page))
         y = 2
@@ -100,6 +134,9 @@ class Sidebar:
             put(y, x, (mark+label).ljust(cells-width(count))+count, style)
             self.hits[y] = i
             y += 1
+        if page < len(_LINKS) and h >= 9:
+            arrows = ('↑' if self.first else '') + ('↓' if self.first+page < len(_LINKS) else '')
+            put(h-4, x, f'{arrows}  {self.first+1}–{self.first+page} of {len(_LINKS)}', 'muted')
         if self.focus:
             put(h-2, x, clip('↑↓ Move  Enter Open', cells), 'accent')
             put(h-1, x, 'Esc Back', 'muted')

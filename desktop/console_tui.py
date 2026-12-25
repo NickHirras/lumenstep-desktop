@@ -39,6 +39,11 @@ import console_delivery
 import console_queue
 import console_explorer
 import console_followup
+import console_find
+import console_models
+import console_builder
+import console_selection_context
+import console_demo
 from console_find import Find
 import console_troubleshoot
 import console_edit
@@ -66,7 +71,8 @@ from console_art import FRAME_MS, WIDE_COLUMNS, PICTURE_WIDTH, Light, Palette, g
 ERRORS = (OSError, RuntimeError, ValueError)
 DEV_PANELS = (console_developer.Developer, console_git.Git, console_delivery.Delivery, console_queue.Queue,
               console_failures.Failures, console_readiness.Readiness)
-PERSONAL_PANELS = (console_today.Today, console_inbox.Inbox, console_pins.Pins)
+PERSONAL_PANELS = (console_today.Today, console_inbox.Inbox, console_pins.Pins,
+                   console_models.Models, console_builder.Builder, console_selection_context.Selection)
 PRIVATE_PANELS = PERSONAL_PANELS + (console_archives.Archives, console_tabs.Check, console_requests.Request, console_followup.Review,
                   console_desk.Desk, console_activity.Activity, console_explorer.Explorer,
                   console_troubleshoot.Troubleshoot)
@@ -237,6 +243,12 @@ class Shortcuts:
             yield '/context', 'Manage pins, compare or summarize'
             yield '/today', 'Calendar, tasks, mail and focus'
             yield '/inbox', 'Read notifications · /inbox missed for quiet time'
+            yield '/favorites', 'Change the F2–F6 commands'
+            yield 'Ctrl+E', 'Fold or expand the last visible result at an empty prompt'
+            yield '/selection', 'Review selected content after Super+F12'
+            yield '/models', 'Manage local models and Local Only'
+            yield '/automate', 'Build and test an automation'
+            yield '/tour', 'Learn with fictional data · /demo to explore'
             yield '/themes', 'Preview and choose a theme'
             yield '', 'Workspaces and files'
             yield '/desk', 'Save or restore a workspace'
@@ -313,7 +325,8 @@ class Shortcuts:
 
 
 class Console:
-    def __init__(self, screen):
+    def __init__(self, screen, *, sample=None):
+        self.demo_only = bool(sample)
         self.screen = screen
         self.quicklook = self.workspace = None
         self.private_check = 0
@@ -326,7 +339,7 @@ class Console:
         self.last = self.last_result = None
         self.panel = self.picker = self.project_root = self.browser = None
         self.sidebar = console_sidebar.Sidebar()
-        self.summoned = os.getenv('LUMEN_SUMMON') == '1'
+        self.summoned = not self.demo_only and os.getenv('LUMEN_SUMMON') == '1'
         self.navigation = console_navigation.Trail()
         self.matches = self.file_context = None
         self.remotes = None
@@ -340,7 +353,7 @@ class Console:
         self.chat = None
         self.shortcuts = self.image_view = self.results = self.compare = None
         self.library = self.preferences = None
-        self.prefs = prefs.load()
+        self.prefs = prefs.defaults() if self.demo_only else prefs.load()
         self.pending = None
         self.planner = None
         self.plan_undo = []
@@ -351,8 +364,15 @@ class Console:
         self.sweep = Light(self.palette.rich)
         self.focus = Light(self.palette.rich, travel=.18)
         self.highlight = None
-        self.status()
+        if sample:
+            self.panel = console_demo.Demo(self, [], tour=sample == 'tour')
+        else:
+            self.status()
         self.sweep.trigger()
+
+    @property
+    def in_demo(self):
+        return isinstance(self.panel, console_demo.Demo)
 
     @property
     def history(self):
@@ -393,7 +413,7 @@ class Console:
         # losing its privacy signal must never unhide personal suggestions.
         self.sidebar.update(state)
         if (self.summoned and state.get('sharing') is False
-                and not (state.get('locked') or state.get('redacted'))):
+                and not (state.get('locked') or state.get('redacted') or state.get('protected'))):
             try:
                 self.sidebar.origin = clean(rpc(['_summon_target']).get('app', ''))[:48]
             except ERRORS:
@@ -401,7 +421,7 @@ class Console:
         self.check_sharing |= 'sharing' in state
         self.check_at = time.monotonic() + 1
         hidden = (self.check_sharing and state.get('sharing') is not False
-                  or state.get('locked') or state.get('redacted'))
+                  or state.get('locked') or state.get('redacted') or state.get('protected'))
         if bool(hidden) != self.hide_suggestions:
             self.cache.clear()
             self.corrections = []
@@ -418,6 +438,8 @@ class Console:
     def forget_context(self):
         console_pins.clear(self)
         self.navigation.clear()
+        if hasattr(self, 'find_recent'):
+            self.find_recent.clear()
         self.matches = self.file_context = None
 
     def refresh_completion_privacy(self):
@@ -675,7 +697,7 @@ class Console:
         if os.getenv('SSH_CONNECTION'):
             context = f'SSH · {socket.gethostname()}   /   {context}'
         if self.sidebar.origin and not self.chat:
-            context = self.sidebar.origin + '   /   ' + context
+            context = self.sidebar.origin + ' · /selection   /   ' + context
         label = f'lumen   /   {context}'
         state = f'REC  {self.record} · {len(self.steps)}' if self.record else self.session
         if self.sessions.name and not self.record:
@@ -693,6 +715,11 @@ class Console:
                 'muted' if self.session == 'Offline' else 'good')
             put(0, w-width(state)-2, state, 'warning' if self.record else 'muted')
         if not (self.line or reviewing or self.chat or self.live or self.browsing):
+            if self.sidebar.origin and '/selection' in label and self.sidebar.available(self):
+                left = width(label.partition('/selection')[0])+2
+                put(0, left, '/selection', 'accent')
+                for col in range(left, left+10):
+                    self.footer_keys[col, 0] = '/selection'
             x = width(label) + 4
             if self.sidebar.left is None and self.sidebar.available(self) and x+14 < w-width(state)-5:
                 put(0, x, 'F11 Navigate', 'accent')
@@ -755,18 +782,8 @@ class Console:
                 elif w >= 26:
                     put(y, x+14, '→', 'muted')
                 self.picks.setdefault(y, []).append((x, '/' + cmd))
-            if top >= start+len(shortcuts)+2 and not self.line and not self.record:
-                x = 4
-                for i, action in enumerate(self.prefs['shortcuts'], 2):
-                    if not action:
-                        continue
-                    label = action[1:].capitalize()
-                    if x+width(label)+4 >= w-2:
-                        break
-                    put(top-2, x, f'F{i}', palette.ink((i-2)/4))
-                    put(top-2, x+3, label, 'muted')
-                    self.picks.setdefault(top-2, []).append((x, action))
-                    x += width(label)+6
+        elif not (self.chat or reviewing or self.live):
+            self.output.draw(self, put, top, w, age)
         else:
             lines = []
             source = self.chat.rows(motion=self.sweep.enabled, cells=w-6) if self.chat else self.rows
@@ -897,7 +914,10 @@ class Console:
         if guide:
             put(h-1, w-9, 'F1 Help', 'accent')
             self.picks[h-1] = ('help', w-9)
-        put(h-2, 1, '─' * (w-3), 'rule')
+        if self.sidebar.available(self):
+            console_sidebar.draw_bar(self, put, h-2, w)
+        else:
+            put(h-2, 1, '─' * (w-3), 'rule')
         put(h-1, 1, hint, 'muted')
         if hint.startswith((' ↑ ', ' Return ', ' Ctrl+', ' / commands', ' Tab actions', ' ↑↓', ' Esc ')):
             for key in ('Return', 'Shift+Return', 'Ctrl+O', 'Ctrl+X', 'Ctrl+R', 'Ctrl+K', 'Ctrl+T', 'Ctrl+P', 'Ctrl+G', 'Ctrl+Y', 'Ctrl+V',
@@ -1183,13 +1203,16 @@ class Console:
         self.diagnosis = None
         if console_pins.route(self, raw):
             return
+        if console_selection_context.route(self, raw) or console_builder.route(self, raw):
+            self.file_context = self.matches = None
+            return
         if console_today.route(self, raw) or console_inbox.route(self, raw) or console_failures.route(self, raw):
             self.file_context = self.matches = None
             return
         if console_file_requests.route(self, raw):
             return
         self.file_context = None
-        if console_followup.route(self, raw):
+        if console_find.route(self, raw) or console_followup.route(self, raw):
             return
         self.matches = None
         if raw.removeprefix('/').startswith('recipe save ') and '\n' in raw:
@@ -1231,7 +1254,7 @@ class Console:
         if not argv:
             self.set_line('/')
             return
-        if argv[0] in ('inbox', 'today', 'context'):
+        if argv[0] in ('inbox', 'today', 'context', 'selection', 'models', 'ai', 'automate', 'demo', 'tour', 'find'):
             self.set_line('')
             return self._submit_command(raw, argv)
         if argv[0] in HELP or argv[0] in INTERACTIVE:
@@ -1263,7 +1286,15 @@ class Console:
             self.sidebar.configure(args)
             self.sweep.trigger()
             return
-        panels = {'center': console_center.Center, 'today': console_today.Today,
+        if verb in ('tour', 'demo'):
+            if self.record or args:
+                raise ValueError(f'Use /{verb} without arguments outside a recording.')
+            self.panel = console_demo.Demo(self, [], tour=verb == 'tour')
+            self.sweep.trigger()
+            return
+        panels = {'selection': console_selection_context.Selection, 'automate': console_builder.Builder,
+                  'models': console_models.Models, 'ai': console_models.Models,
+                  'center': console_center.Center, 'today': console_today.Today,
                   'inbox': console_inbox.Inbox, 'context': console_pins.Pins}
         if verb in panels or verb == 'dev' and (not args or args[0] in console_developer.TOOLS):
             if self.record:
@@ -1432,13 +1463,13 @@ class Console:
             return
         self.actions = []
         self.set_line('')
-        if verb in ('chats', 'agents', 'preferences', 'themes'):
+        if verb in ('chats', 'agents', 'preferences', 'themes', 'favorites'):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')
-            if verb in ('preferences', 'themes'):
+            if verb in ('preferences', 'themes', 'favorites'):
                 if args:
                     raise ValueError(f'Use /{verb} without arguments.')
-                self.preferences = prefs.Preferences(rpc, gallery=True) if verb == 'themes' else prefs.Preferences(rpc)
+                self.preferences = prefs.Preferences(rpc, gallery=verb == 'themes', favorites=verb == 'favorites')
             else:
                 self.library = Library(verb, rpc, ' '.join(args))
             self.offset = 0
@@ -1594,8 +1625,11 @@ class Console:
     def mouse(self, click=None):
         _, x, y, _, event = click or curses.getmouse()
         if event & curses.BUTTON1_CLICKED and (x, y) in self.footer_keys:
-            if self.footer_keys[x, y] == '/context' and self.sidebar.available(self):
-                return self.open_destination('context')
+            code = self.footer_keys[x, y]
+            if isinstance(code, str) and code.startswith('/') and len(code) > 1:
+                if self.sidebar.available(self):
+                    return self.open_destination(code[1:])
+                return
             return self.key(self.footer_keys[x, y])
         if event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED) and (self.options or self.list_owner()):
             return self.key(curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN)
@@ -1605,7 +1639,9 @@ class Console:
             self.offset -= 3
         elif event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.picks:
             item = self.picks[y]
-            if isinstance(item, tuple) and item[0] == 'help':
+            if isinstance(item, tuple) and item[0] == 'result':
+                self.output.toggle(self, item[1])
+            elif isinstance(item, tuple) and item[0] == 'help':
                 if item[1] <= x < item[1]+7:
                     self.key(curses.KEY_F1)
             elif isinstance(item, tuple) and item[0] in ('menu', 'picker'):
@@ -1631,7 +1667,7 @@ class Console:
     def sensitive(self):
         return (getattr(self.chat, 'handoff', False)
                 or isinstance(self.panel, PRIVATE_PANELS)
-                or self.check_sharing and isinstance(self.panel, DEV_PANELS)
+                or self.check_sharing and isinstance(self.panel, DEV_PANELS + (Find,))
                 or getattr(self.planner, 'private', False)
                 or getattr(self.chat, 'planning', False) is True)
 
@@ -1639,7 +1675,7 @@ class Console:
         try:
             state = execute(['status'])
             return (state.get('sharing') is False and not any(
-                state.get(k) for k in ('locked', 'redacted', 'offline', 'unavailable', 'error')))
+                state.get(k) for k in ('locked', 'protected', 'redacted', 'offline', 'unavailable', 'error')))
         except ERRORS:
             return False
 
@@ -1907,6 +1943,13 @@ class Console:
             self.edits.typing = None
         if getattr(self, 'compact', False) and key not in ('\x1b', '\x03', '\x04', curses.KEY_RESIZE):
             return
+        if self.in_demo:
+            if self.panel.key(self, key) == 'back':
+                self.panel.close()
+                self.panel = None
+                self.sweep.trigger()
+                return self.demo_only
+            return
         if self.quicklook:
             return self.preview_key(key)
         if self.sidebar.key(self, key):
@@ -1999,6 +2042,8 @@ class Console:
                 self.sweep.trigger()
             elif target:
                 self.open_chat(target)
+            return
+        if key == '\x05' and self.output.toggle(self):
             return
         if key == '\x14' and not (self.chat or self.line or self.live or self.pending or self.record
                                   or self.browsing or self.search is not None):
@@ -2294,11 +2339,12 @@ class Console:
         return delay
 
     def background_privacy(self):
-        return bool(console_pins.hint(self) or isinstance(self.panel, PERSONAL_PANELS))
+        return bool(console_pins.hint(self) or isinstance(self.panel, PERSONAL_PANELS + (Find, console_followup.Review)))
 
     def needs_privacy_check(self):
         return (bool(console_pins.hint(self) or self.summoned)
                 or self.prompt_active and (self.history_ghost or self.options or self.recall or self.matches
+                                           or getattr(self, 'find_recent', None)
                                            or self.file_context or self.navigation.past or self.navigation.future))
 
     def advance(self):
@@ -2320,10 +2366,13 @@ class Console:
             if self.masked:
                 self.sidebar.update({})
                 self.forget_context()
-            if self.masked and isinstance(self.panel, PERSONAL_PANELS + (console_requests.Request, console_followup.Review,
+            if self.masked and isinstance(self.panel, PERSONAL_PANELS + (Find, console_requests.Request, console_followup.Review,
                                                        console_file_requests.FileRequest)):
                 self.panel.close()
                 self.panel = None
+                self.browser = self.quicklook = None
+                self.masked = False
+                self.private_check = 0
                 self.append(['Request cleared. Check screen sharing and desktop access.'], 'muted')
             if self.masked and self.chat:
                 self.chat.review = None
@@ -2360,6 +2409,10 @@ class Console:
             self.refresh()
 
     def error(self, exc):
+        if self.in_demo:
+            # A failed sample must never uncover a personal pane.
+            self.panel = console_demo.Demo(self, [])
+            return
         if self.chat:
             self.chat.note = str(exc)
         elif self.library:
@@ -2410,7 +2463,7 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
-        if self.sidebar.focus or self.quicklook or (self.masked and self.sensitive()):
+        if self.in_demo or self.sidebar.focus or self.quicklook or (self.masked and self.sensitive()):
             return True
         if self.browser:
             if not self.browser.stack:
@@ -2458,13 +2511,13 @@ def paste(enabled):
     sys.stdout.flush()
 
 
-def run(thread=None, *, request=None):
+def run(thread=None, *, request=None, sample=None):
     def start(screen):
         curses.set_escdelay(45)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
         paste(True)
         try:
-            view = Console(screen)
+            view = Console(screen, sample=sample) if sample else Console(screen)
             if thread is not None:
                 view.open_chat(thread)
             if request is not None:

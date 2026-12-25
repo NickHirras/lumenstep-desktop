@@ -30,11 +30,8 @@ launch_task() {
 }
 
 task_menus() {
-    mkdir -p /opt/LumenMenus.bundle/Resources /opt/lumen
-    echo '{ NSExecutable = LumenMenus; NSPrincipalClass = LumenMenus; }' >/opt/LumenMenus.bundle/Resources/Info-gnustep.plist
-    # shellcheck disable=SC2046
-    gcc $(gnustep-config --objc-flags) -std=gnu11 -shared -o /opt/LumenMenus.bundle/LumenMenus desktop/LumenMenus.m \
-        $(gnustep-config --gui-libs) $(pkg-config --cflags --libs dbusmenu-glib-0.4 gio-2.0)
+    mkdir -p /opt/lumen
+    bash desktop/build-menus
     # shellcheck disable=SC2046
     gcc -O2 -Wall -Wextra -std=gnu11 -o /opt/lumen/lumen-open-dispatch desktop/lumen-open-dispatch.c \
         $(pkg-config --cflags --libs gio-2.0)

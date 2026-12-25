@@ -67,7 +67,8 @@ def action_command(line):
               | 'chats' | 'agents' | 'health' | 'board' | 'home' | 'layout' | 'tabs' | 'split' | 'examples' | 'find' | 'transcript' | 'preferences' | 'widgets'
               | 'bluetooth' | 'remote' | 'vm' | 'comparisons' | 'schedule' | 'workflow' | 'recipe'
               | 'commands' | 'scene' | 'settings' | 'dev' | 'center'
-              | 'today' | 'inbox' | 'context' | 'sidebar' | 'themes',):
+              | 'today' | 'inbox' | 'context' | 'sidebar' | 'themes' | 'selection' | 'models'
+              | 'ai' | 'automate' | 'tour' | 'demo' | 'favorites',):
             return Command(argv)
         case ('dev', 'git' | 'queue' | 'ci' | 'debs' | 'failures' | 'release'):
             return Command(argv)

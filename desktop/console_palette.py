@@ -9,6 +9,7 @@ import time
 import console_cli as cli
 import console_composer as composer
 import console_find as find
+import console_search
 import console_lists as lists
 from console_art import glow
 from console_rich import clip, resize_split, width, wrap
@@ -17,7 +18,7 @@ from terminal_mcp import redact_terminal_scrollback
 
 _EXAMPLES = {
     'dev': '/dev git log', 'today': '/today tomorrow', 'inbox': '/inbox missed',
-    'context': '/context compare', 'sidebar': '/sidebar auto',
+    'automate': '/automate Morning', 'context': '/context compare', 'sidebar': '/sidebar auto',
     'examples': '/examples audio', 'theme': '/theme dark', 'doctor': '/doctor audio', 'explain': '/explain storage',
     'settings': '/settings set appearance.mode dark', 'audio': '/audio volume 40',
     'workspace': '/workspace create Studio', 'watch': '/watch jobs', 'help': '/help windows',
@@ -178,7 +179,7 @@ class CommandPalette:
                     ranked.append((rank, lists.Item(row.id, '/' + word, desc)))
         if not self.query.startswith('/'):
             for row in self.rows:
-                if find._matches_type(row, kind) and (score := find._score(row, words)) is not None:
+                if console_search.matches_type(row, kind) and (score := find._score(row, words)) is not None:
                     rank = (row.label.casefold() != query.casefold(), score, 1, 0, row.label != self.active)
                     ranked.append((rank, row))
         return [row for _, row in sorted(ranked, key=lambda pair: pair[0])]

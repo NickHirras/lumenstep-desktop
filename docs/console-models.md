@@ -11,6 +11,8 @@ Use **↑** and **↓** or the wheel to move. Type to filter. Select a model and
 * **Set local default** on an installed model changes which model new On This Device requests use. Existing conversations keep their model.
 * **Local Only** restricts new console AI sends to managed **On This Device** inference. Select the row, press **Return**, read the review and press **y**. Cloud agents and external services, including loopback servers, are blocked. A conflicting preference needs a new selection. If there is no usable local model, the request stops. Turning the setting off permits external sends again. Check the destination at send review.
 
+Local Only also turns off desktop tools for new console requests. When it is off, check the tool and folder access in the chat review. [See the scope of Local Only](console-policy.md).
+
 Local Only leaves running turns and the native Assistant app unchanged. A draft opened in Assistant follows Assistant's own controls when sent.
 
 ## Inspect the worker

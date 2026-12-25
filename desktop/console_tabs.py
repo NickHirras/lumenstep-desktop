@@ -233,6 +233,7 @@ class Workspace:
         match args:
             case []:
                 view.append([f'{i+1}  {t.label()}' + (' · split' if len(t.panes) == 2 else '')
+                             + (' · busy' if any(busy(p) for p in t.panes) else '')
                              for i, t in enumerate(self.tabs)] +
                             ['F7 New   F8 Next   F9 Split or switch pane   F10 Zoom   F12 Close',
                              '/tabs save NAME   /tabs list   /tabs open NAME   /tabs remove NAME'])
@@ -283,7 +284,7 @@ class Workspace:
         self.hits.clear()
         self.divider = None
         h, w = self.root.getmaxyx()
-        if h < 9 or w < 24 or (len(self.tabs) == len(tab.panes) == 1 and not self.notice):
+        if tab.current.in_demo or h < 9 or w < 24 or (len(self.tabs) == len(tab.panes) == 1 and not self.notice):
             tab.current.screen = self.root
             tab.current.draw()
             return
@@ -378,6 +379,11 @@ class Workspace:
 
     def dispatch(self, key):
         view = self.tab.current
+        # Sample data owns the entire terminal, including when opened from a split.
+        if view.in_demo:
+            if key == '\x1b' and view.read_paste():
+                return
+            return view.key(key)
         if key in KEYS:
             self.notice = ''
             try:

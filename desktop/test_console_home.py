@@ -397,6 +397,15 @@ class HomeTests(unittest.TestCase):
                 self.assertEqual(panel.key(self.view, curses.KEY_MOUSE), 'actions')
         self.fetch.assert_not_called()
 
+    def test_friday_after_work_shows_monday_and_power_guard(self):
+        with patch.object(automation, '_check_seat'):
+            automation.review('Morning', '09:00', True, True, [['quiet', '30m']], enable=True)['apply']()
+            automation.review('Weekend', '08:00', False, False, [['theme', 'light']], enable=True)['apply']()
+        with patch.object(home, 'datetime') as clock:
+            clock.now.return_value = datetime(2026, 12, 25, 17)
+            self.assertEqual(home._schedules(), [(1, '08:00', 'Weekend', 'Tomorrow 08:00'),
+                                                 (3, '09:00', 'Morning', 'Monday 09:00 · AC only')])
+
 
 if __name__ == '__main__':
     unittest.main()

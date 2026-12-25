@@ -33,8 +33,14 @@ if [[ -z ${LUMEN_TEST_IMAGE:-} ]]; then
     if ! podman image exists "$image"; then
         bash desktop/run build
     fi
-    podman run "${opts[@]}" -e HOME=/tmp -v "$PWD:/work" -w /work "$image" nice -n 15 bash terminal/build.sh
+    podman run "${opts[@]}" -e HOME=/tmp -v "$PWD:/work" -w /work "$image" nice -n 15 bash -ec '
+        bash terminal/build.sh
+        bash editor/build.sh
+        bash desktop/build-menus build/LumenMenus.bundle
+    '
     opts+=(-v "$PWD/login/org.lumenstep.lumen.svg:/usr/share/icons/hicolor/scalable/apps/org.lumenstep.lumen.svg:ro"
+           -v "$PWD/build/LumenMenus.bundle:/opt/LumenMenus.bundle:ro"
+           -v "$PWD/build/editor/LumenEditor.app:/opt/LumenEditor.app:ro"
            -v "$PWD/build/terminal/LumenTerminal.app:/opt/LumenTerminal.app:ro"
            -v "$PWD/desktop/lumen:/usr/bin/lumen:ro"
            -v "$PWD/desktop:/usr/lib/lumenstep/desktop:ro"
@@ -50,12 +56,13 @@ podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
     -v "$PWD/desktop:/desktop:ro" -w /desktop "$image" nice -n 15 bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         /usr/bin/lumen help dev
-        python3 -B -m unittest test_console_summon test_console_sidebar test_console_today test_console_inbox test_console_pins \
+        python3 -B -m unittest test_console_demo test_console_policy test_console_builder test_console_models \
+            test_console_summon test_console_selection_context test_console_sidebar test_console_today test_console_inbox test_console_pins \
             test_console_failures test_console_readiness test_console_navigation test_console_archives test_console_center test_console_delivery test_console_file_requests \
             test_console_git test_console_queue test_console_references test_console_selection \
             test_console_cli test_console_examples test_console_requests test_console_followup test_console_intents test_console_plan_targets test_console_plan_guard test_console_plans \
             test_console_art test_console_welcome test_console_composer test_console_dashboard test_console_diagnose test_console_troubleshoot test_console_sessions \
-            test_console_transcript test_console_edit test_console_find test_console_explorer test_console_recovery test_console_completion \
+            test_console_transcript test_console_edit test_console_find test_console_search test_console_explorer test_console_recovery test_console_completion \
             test_console_window_map test_console_quicklook test_console_handoff test_console_tabs test_console_desk test_console_activity \
             test_console_keyboard test_console_vm test_console_lists test_console_picker test_console_home test_console_health test_console_board test_console_project \
             test_console_remote test_console_layout test_console_team test_console_comparisons test_console_image_view \

@@ -3,7 +3,7 @@
 import curses
 from console_lists import Collection, Item
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import islice
 import json
 import os
@@ -82,16 +82,21 @@ def _schedules():
             try:
                 rule, _ = automation._load(fd, name)
             except ValueError:
-                rows.append((3, '', name, 'Unavailable'))
+                rows.append((5, '', name, 'Unavailable'))
                 continue
             when = rule['when']
+            condition = ' · AC only' if rule.get('ac') else ''
             if rule['state'] != 'armed':
-                rows.append((3, '', name, automation._STATES[rule['state']]))
+                rows.append((5, '', name, automation._STATES[rule['state']] + condition))
             elif when in automation.TOPICS:
-                rows.append((2, '', name, 'When ' + automation.CONDITIONS[when]))
+                rows.append((4, '', name, 'When ' + automation.CONDITIONS[when] + condition))
             else:
-                tomorrow = when <= minute or rule['day'] >= day
-                rows.append((int(tomorrow), when, name, ('Tomorrow ' if tomorrow else 'Today ') + when))
+                days = int(when <= minute or rule['day'] >= day)
+                if rule.get('weekdays'):
+                    while (now.weekday() + days) % 7 >= 5:
+                        days += 1
+                label = ('Today', 'Tomorrow')[days] if days < 2 else (now + timedelta(days=days)).strftime('%A')
+                rows.append((days, when, name, f'{label} {when}{condition}'))
     return sorted(rows)
 
 
@@ -262,7 +267,7 @@ def _snapshot(view, state, order, stars, samples=None):
                 schedules = _schedules()
                 label = _plural(len(schedules), 'schedule')
                 browse = 'All schedules' if schedules else label
-                if schedules and schedules[0][0] < 2:
+                if schedules and schedules[0][0] < 4:
                     label = schedules[0][3]
                 for _, _, name, when in schedules:
                     rows.append(Row(key, name, '/schedule show ' + shlex.quote(name), when))

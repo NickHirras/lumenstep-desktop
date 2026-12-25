@@ -115,6 +115,10 @@ class ConsoleServer(SeatServer):
             if image is not None:
                 done(self.desktop.assistant.send_prompt(argv[2], argv[4], console_revision=argv[3],
                                                         console_image=image))
+            elif argv[0] == '_selection':
+                import console_selection_context_service
+                self.waiters.add(peer)
+                console_selection_context_service.dispatch(self.desktop, peer, argv[1:], done)
             elif argv[0] == '_local_plan' and len(argv) == 3:
                 import threading
                 import console_inference
@@ -152,6 +156,9 @@ class ConsoleServer(SeatServer):
         d = self.desktop
         if argv == ['_summon_target']:
             return d.summon.target() if getattr(d, 'summon', None) and not d.notifications.private() else {}
+        if argv[0] == '_models':
+            import console_models_service
+            return console_models_service.handle(d, argv[1:])
         if argv[0] == '_inbox':
             import console_inbox_service
             return console_inbox_service.handle(d, argv[1:])

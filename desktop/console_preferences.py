@@ -16,7 +16,7 @@ MOTION = ('system', 'reduced')
 _DEFAULTS = ('/chats', '/agents', '/chat new', '/status', '/preferences')
 _ACTIONS = (*_DEFAULTS, '/windows', '/jobs', '/audio', '/network', '/layout', '/find', '/transcript',
             '/tabs new', '/split', '/today', '/inbox', '/context', '/sidebar', '/themes',
-            '/dev failures', '/dev release', '')
+            '/dev failures', '/dev release', '/models', '/selection', '/automate', '/tour', '/demo', '')
 _TONES = dict(system='Desktop accent', ocean='Mint to violet', violet='Sky to coral', amber='Rose to mint',
               aurora='Green to violet', ember='Gold to rose', lagoon='Blue to sea green',
               solstice='Indigo to gold', orchid='Blue to coral', meadow='Mint to lemon',
@@ -86,7 +86,7 @@ def load():
 
 class Preferences:
     """Edit a private draft. Capture a fresh catalog only when choosing a provider."""
-    def __init__(self, rpc, *, gallery=False):
+    def __init__(self, rpc, *, gallery=False, favorites=False):
         self.rpc = rpc
         with _directory() as fd:
             self.original, self.version = _read(fd)
@@ -100,6 +100,8 @@ class Preferences:
         self.menu = ''
         self.revision = None
         self.gallery = gallery
+        if favorites:
+            self.row = 4
         self.trail = console_art.SelectionTrail()
         if gallery:
             self._open()

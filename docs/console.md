@@ -6,18 +6,27 @@ Lumen lets you check what’s running, troubleshoot a problem and plan desktop c
 
 **On LumenStep**, choose **All Apps → Lumen** to open the console in your default terminal. You can also type `lumen` in Terminal and press **Return**. Press **F1** for help or [tour the console](https://lumenstep.org/apps/lumen/).
 
+**For a guided introduction**, run `lumen tour` from Terminal. Use `lumen demo` to explore the same [fictional desktop](console-demo.md) on your own. For a recording, start with either command in a fresh terminal. Inside Lumen, `/tour` and `/demo` cover all panes and ask before showing your regular console again.
+
 **Press Super+F12** to [summon Lumen](console-summon.md) over the app you’re using. Press it again to hide Lumen and return to that app. Your draft and running jobs stay open. Change the shortcut and window height in **System Settings → Input Devices → Keyboard**.
 
 **From a checkout**, run `./lumen console` in the project root. This starts the client in your current terminal without building or installing the desktop. Type `/doctor storage` and press **Return** to see how much space is free on the disk holding your home folder. Local checks also work on a text console. To quit, type `/exit` or `/quit`, or press **Ctrl+D** at an empty prompt.
 
 **To try a sample session**, start the [disposable desktop](../README.md#try-it-in-a-window) with `./lumen desktop`. Inside that window, choose **All Apps → Lumen**. Live commands need the LumenStep shell on the same Wayland display.
 
-1. Press **F5** or enter `/status`. In the demo the graphs show sample readings. Press **Esc** to return to the prompt.
+1. Press **F5** or enter `/status`. In the disposable desktop the graphs show sample readings. Press **Esc** to return to the prompt.
 2. Type `/wndws` and press **Tab**. Lumen fills in `/windows`. Press **Return** to see the windows on each workspace. Type part of a title, use **↑↓** to select a window and press **Return** to focus it. Try **→** for tiling or moving a window.
 3. Type `Switch to dark mode and silence notifications for 30 minutes` and press **Return**. Lumen turns the request into two editable steps locally. Press **Return** again to review them.
 4. Press **Esc** to return to the steps and **Esc** again to discard the plan. Only **y** at the plan review applies it. Direct commands such as `/theme dark` take effect on **Return**.
 
 ## Get around
+
+At an empty prompt, click **★** or enter `/favorites` to assign commands to **F2–F6**. Click a command on the bar or press its key. Jobs and busy panes appear on the right when space allows. Click a result heading to fold it, or press **Ctrl+E** to toggle the last visible result. While editing, **Ctrl+E** still moves to the end of the line.
+
+* After **Super+F12**, open [`/selection`](console-selection.md) to see what the app can share. Review the selected content before preparing an Assistant draft or moving files.
+* Ask “Find everything related to the December release”. Press **Esc**, ask “Just show me the documents”, then press **Esc** and ask “Open the two most recent ones side by side”. [Find](console-find.md) shows both paths before opening Quick Look.
+* Use [Models & AI](console-models.md) with `/models` or `/ai` to inspect a local model, run a benchmark or turn on [Local Only](console-policy.md) for console requests.
+* Start with `/automate` or type “Every weekday at 9am if on AC power silence notifications for 30 minutes”. Press **d** for a dry run before [enabling the automation](console-automation.md).
 
 From an empty prompt, press **F11** or enter `/sidebar`. Use **↑↓** and **Return** to open a view, or click a destination. **Esc** returns to the prompt. Navigation stays beside the prompt in wide terminals and fills a narrow pane while you choose. Use `/sidebar hide`, `/sidebar show` or `/sidebar auto` to change the layout in this pane.
 

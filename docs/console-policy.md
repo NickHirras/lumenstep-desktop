@@ -4,7 +4,7 @@ Open `/models` or `/ai` and turn on **Local Only** to keep new [console](console
 
 Use `/chat new` to start with **On This Device**. Check the model and message before confirming. If you pinned a different provider in **/preferences → New chats**, select an installed model there or clear the preference. Lumen keeps existing conversations with their original provider. You can read an online conversation or stop its current turn without sending another message.
 
-* **Chat and plans** use installed [on-device models](local-models.md). The console can attach text, including locally recognized text from an image. The managed worker cannot take a picture, use desktop tools or access attached folders.
+* **Chat and plans** use installed [on-device models](local-models.md). The console can attach text, including locally recognized text from an image. While Local Only is on, the console gives the worker no desktop tools or access to attached folders. You can still review and attach text yourself.
 * **Comparisons and teams** need at least two installed models. Each assignment, handoff, follow-up and synthesis goes through the same checks.
 * **Local planning** also supports a manually installed model in an offline sandbox. Ordinary desktop commands and rule-based plans work without a model.
 

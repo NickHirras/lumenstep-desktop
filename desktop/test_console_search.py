@@ -84,6 +84,20 @@ class SearchTests(unittest.TestCase):
         self.assertTrue(follow.route(self.view, 'Open the two most recent ones side by side.'))
         self.assertEqual([row.id[1] for row, _ in self.view.panel.targets], [str(self.first), str(self.second)])
 
+    def test_private_state_clears_pair_subset_and_ranking(self):
+        self.pair()
+        v = self.view
+        v.key('y')
+        v.find_recent.append(('files', str(self.first)))
+        self.state['protected'] = True
+        v.private_check = 0
+        v.advance()
+        self.assertIsNone(v.panel)
+        self.assertIsNone(v.matches)
+        self.assertFalse(v.find_recent)
+        self.assertFalse(v.navigation.past)
+        self.assertFalse(v.history)
+
     def test_scope_review_and_reader(self):
         v = self.view
         self.pair()

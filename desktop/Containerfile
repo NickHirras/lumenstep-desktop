@@ -52,7 +52,7 @@ RUN bash desktop/build-apps
 
 # Stage 2: Shell bundles, Settings, Greeter, Capture, Accessibility, and launchers.
 COPY wayland/wlr-data-control-unstable-v1.xml wayland/
-COPY desktop/LumenMenus.m desktop/lumen-open-dispatch.c \
+COPY desktop/LumenMenus.m desktop/build-menus desktop/lumen-open-dispatch.c \
      desktop/LumenHeader.m desktop/app-icons.h \
      desktop/LumenSettings.m desktop/build-settings \
      desktop/LumenCapture.m desktop/build-capture \

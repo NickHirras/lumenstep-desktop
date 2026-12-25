@@ -130,6 +130,26 @@ class ConsolePolicyTests(unittest.TestCase):
         self.external.assert_called_once()
         self.fixture.assert_called_once()
 
+    def test_local_only_restricts_desktop_tools_and_queued_preprocessing(self):
+        b = self.broker
+        b.desktop.mcp.config.enabled = True
+        b.desktop.mcp.socket_path = str(self.home/'mcp.sock')
+        service = self.rpc(['new', 'ollama', 'qwen', ''])
+        self.rpc(['send', service['id'], service['revision'], 'Reviewed'])
+        policy.set_local_only(True)
+        with patch.object(b, '_fit_inference_turn') as fit:
+            self.run_queued()
+            fit.assert_not_called()
+        chat = self.rpc(['new'])
+        self.assertFalse(chat['mcp'])
+        self.rpc(['send', chat['id'], chat['revision'], 'Use only the text'])
+        b.desktop.mcp.register_session.assert_not_called()
+        self.run_queued()
+        self.generate.assert_called_once()
+        req = drivers.TurnRequest('private', str(self.home), from_console=True, mcp_session_token='stale')
+        with self.assertRaisesRegex(ValueError, 'Local Only'):
+            drivers.check_console_route(dict(id='local', protocol='inference'), req)
+
     def test_console_plan_review_rechecks_on_confirmation_and_reopens_locally(self):
         with patch('console_chat.rpc', side_effect=lambda argv: self.rpc(argv[1:])):
             chat = Chat('new')

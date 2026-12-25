@@ -90,7 +90,9 @@ class Models:
             marks = [tag for tag in ('loaded', 'default') if model[tag]]
             state = ' · '.join([*marks, model['size'], 'text only'])
             row(model['id'], model['name'], state,
-                'On This Device · Chat, writing and local plans. No images, tools or network.',
+                'On This Device · Chat, writing and local plans. No images. Use OCR to attach text.',
+                'Local Only blocks desktop tools.' if data['only'] else
+                'Check desktop tool access and folder grants in the chat review.',
                 f"Context limit · {data['context']:,} tokens including the answer.",
                 'Candidates · ' + (', '.join(model['processors']) or 'unavailable'),
                 'Unload the current model first.' if loaded and not model['loaded'] else _SETUP)

@@ -850,7 +850,10 @@ def _status(desktop):
         metrics = dict(device=desktop.settings.data.get('device'),
                        battery=power.get('capacity') if has_battery(power) else None)
     account_socket = bool(installed and personal and runtime and (Path(runtime) / 'library.sock').is_socket())
-    return dict(lines=lines, workspace=workspace, window_count=windows, appearance=scheme,
+    actions = getattr(getattr(desktop, 'clipboard', None), 'actions', None)
+    meta = getattr(actions, 'selection_meta', None)
+    protected = isinstance(meta, dict) and bool(meta.get('protected'))
+    return dict(lines=lines, workspace=workspace, window_count=windows, appearance=scheme, protected=protected,
                 accent=desktop.settings.appearance.state.get('accent'),
                 reduced_motion=panel['reducedMotion'], installed=installed, personal=personal,
                 account_socket=account_socket, personal_login=personal_login, sharing=sharing, presentation=presentation, **metrics,

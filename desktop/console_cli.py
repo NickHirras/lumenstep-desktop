@@ -73,6 +73,8 @@ HELP = {
     **PROJECT_COMMANDS,
     'health': ('[list|save NAME|compare NAME [NEW]|remove NAME|export FILE]', 'Investigate heat and system load'),
     'board': ('[list|show NAME|NAME]', 'Organize tasks and agent teams'),
+    'tour': ('', 'Learn Lumen with a guided sample desktop'),
+    'demo': ('', 'Explore a fictional desktop without using personal data'),
     'help': ('[COMMAND]', 'Explore commands and options'),
 }
 
@@ -88,6 +90,11 @@ def _optional_commands():
 
 _optional_commands()
 INTERACTIVE = {
+    'selection': ('', 'Review what the app behind Lumen can share'),
+    'models': ('', 'Inspect local AI models, hardware and performance'),
+    'ai': ('', 'Choose how Lumen uses AI and manage local models'),
+    'automate': ('[NAME]', 'Build, test and manage automations'),
+    'favorites': ('', 'Choose the commands on your F2–F6 bar'),
     'sidebar': ('[show|hide|auto]', 'Navigate views or change the sidebar for this pane'),
     'themes': ('', 'Preview and choose a terminal theme'),
     'today': ('[tomorrow|prep|tasks|reminders|mail|focus]', 'Check your day, mail and reminders'),
@@ -111,7 +118,7 @@ INTERACTIVE = {
     'resume': ('', 'Return to the most recently saved session'),
     'pin': ('[/COMMAND|list|remove N]', 'Pin a command or workflow in this session'),
     'bookmark': ('[list|remove N]', 'Save the last query and available counts'),
-    'find': ('[QUERY]', 'Search files, desktop items and local Recall records'),
+    'find': ('[QUERY]', 'Search documents, apps, mail, contacts, calendars and conversations'),
     'transcript': ('[QUERY]', 'Browse, search and copy command output'),
     'history': ('[SEARCH]', 'Find commands from this session'),
     'record': ('NAME|stop|cancel', 'Record desktop actions as a workflow'),
@@ -423,6 +430,8 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
 
 def usage(args):
     _optional_commands()
+    if args in (['demo'], ['tour']):
+        return dict(lines=['lumen ' + args[0], HELP[args[0]][1], 'Requires an interactive terminal.'])
     if len(args) > 1 or args and args[0] not in HELP:
         raise ValueError('Unknown command. Use lumen help.')
     if args:
@@ -630,6 +639,8 @@ def execute(argv, *, interactive=False):
             syntax, purpose = INTERACTIVE[args[0]]
             return dict(lines=[f'/{args[0]} {syntax}'.rstrip(), purpose])
         return usage(args)
+    if verb in ('tour', 'demo'):
+        raise ValueError(f'Use lumen {verb} without arguments in an interactive terminal.')
     if verb not in HELP:
         raise ValueError('Unknown command. Use /help to browse or /ask to draft a question.')
     if verb == 'explain':
@@ -679,6 +690,11 @@ def main(args):
         args = args.copy()
         args.remove('--json')
     try:
+        if args in (['demo'], ['tour']) and not as_json:
+            if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                raise ValueError('The sample desktop needs an interactive terminal.')
+            from console_tui import run
+            return run(sample=args[0])
         if not args and not as_json and sys.stdin.isatty() and sys.stdout.isatty():
             from console_tui import run
             return run()

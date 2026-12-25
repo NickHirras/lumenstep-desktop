@@ -476,7 +476,10 @@ def _bwrap_ready() -> bool:
     import subprocess
     if not os.access('/usr/bin/bwrap', os.X_OK):
         return False
-    return subprocess.run(['/usr/bin/bwrap', '--unshare-all', '/usr/bin/true'],
+    # Bubblewrap starts with an empty root. Include the probe and its dynamic loader.
+    return subprocess.run(['/usr/bin/bwrap', '--unshare-all', '--ro-bind', '/usr/bin/true', '/true',
+                           '--ro-bind', '/usr/lib', '/usr/lib', '--symlink', 'usr/lib', '/lib',
+                           '--ro-bind-try', '/usr/lib64', '/lib64', '--proc', '/proc', '/true'],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
