@@ -55,6 +55,8 @@ static const SettingsPage settingsPages[] = {
      @"bluetooth headphones earbuds mouse keyboard pair connect battery speaker wireless audio adapter discoverable"},
     {16, Hardware, @"Continuity", @"Share files, hand off work and connect your phone",
      @"continuity phone quick share nearby send device pair hotspot handoff storage pixel android files visibility everyone drop ocr transcribe"},
+    {20, Hardware, @"Casting", @"Stream your screen, audio or media to Google Cast, AirPlay 2 and Miracast TVs",
+     @"cast casting chromecast google tv sony bravia airplay airplay 2 apple tv miracast wireless display screen mirroring wifi direct mice raop speaker tv"},
     {1, Hardware, @"Sound", @"Choose default audio and webcam devices and adjust levels",
      @"audio media volume mute unmute speakers input output device level microphone mic headphones webcam camera video"},
     {3, Hardware, @"Displays", @"Arrange your monitors and apply changes to preview them",
@@ -114,6 +116,11 @@ static const Destination destinations[]={
     {16,@"continuity.visibility",@"Visible to",@"continuity quick share nearby everyone hidden paired devices 10 minutes countdown"},
     {16,@"continuity.paired",@"Paired continuity devices",@"continuity phone storage mount hotspot pixel android unpair battery"},
     {16,@"continuity.nearby",@"Nearby continuity devices",@"continuity pair quick share discover scan nearby"},
+    {20,@"casting.defaultSource",@"Default cast source",@"cast casting screen window audio mirror google tv sony airplay miracast"},
+    {20,@"casting.includeAudio",@"Include computer audio",@"cast casting audio sound tv speaker airplay chromecast"},
+    {20,@"casting.quality",@"Stream quality",@"cast casting 1080p 720p 60fps 30fps vaapi encoder"},
+    {20,@"casting.scan",@"Scan for TVs",@"cast casting discover find google tv sony airplay 2 apple tv miracast"},
+    {20,@"casting.addAddress",@"Add TV by address",@"cast casting ip address host chromecast airplay miracast manual"},
     {1,@"sink.device",@"Output device",@"audio speakers headphones"},
     {1,@"sink.volume",@"Volume",@"output level"},
     {1,@"sink.mute",@"Mute sound",@"speakers output"},
@@ -408,6 +415,21 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path curveToPoint:NSMakePoint(10,18) controlPoint1:NSMakePoint(17,12) controlPoint2:NSMakePoint(15,15)];
             [path curveToPoint:NSMakePoint(3,5) controlPoint1:NSMakePoint(5,15) controlPoint2:NSMakePoint(3,12)];
             [path closePath];
+            break;
+        case 20:
+            [path setLineJoinStyle:NSRoundLineJoinStyle];
+            [path moveToPoint:NSMakePoint(2.5,6.0)]; [path lineToPoint:NSMakePoint(2.5,5.0)];
+            [path curveToPoint:NSMakePoint(4.0,3.5) controlPoint1:NSMakePoint(2.5,4.17) controlPoint2:NSMakePoint(3.17,3.5)];
+            [path lineToPoint:NSMakePoint(16.0,3.5)];
+            [path curveToPoint:NSMakePoint(17.5,5.0) controlPoint1:NSMakePoint(16.83,3.5) controlPoint2:NSMakePoint(17.5,4.17)];
+            [path lineToPoint:NSMakePoint(17.5,14.5)];
+            [path curveToPoint:NSMakePoint(16.0,16.0) controlPoint1:NSMakePoint(17.5,15.33) controlPoint2:NSMakePoint(16.83,16.0)];
+            [path lineToPoint:NSMakePoint(13.0,16.0)];
+            [path moveToPoint:NSMakePoint(3.0,7.9)];
+            [path appendBezierPathWithArcWithCenter:NSMakePoint(3.0,15.5) radius:7.6 startAngle:270 endAngle:360 clockwise:NO];
+            [path moveToPoint:NSMakePoint(3.0,11.3)];
+            [path appendBezierPathWithArcWithCenter:NSMakePoint(3.0,15.5) radius:4.2 startAngle:270 endAngle:360 clockwise:NO];
+            [path appendBezierPathWithOvalInRect:NSMakeRect(2.5,14.5,1.4,1.4)];
             break;
     }
     [path stroke]; [NSGraphicsContext restoreGraphicsState];
@@ -2475,6 +2497,7 @@ enum { PrinterRowCompact = 440 };
 }
 - (void)present:(SettingsView *)view request:(NSDictionary *)req;
 - (void)update:(NSDictionary *)req;
+- (BOOL)handleKeyEvent:(NSEvent *)event;
 @end
 
 @implementation BluetoothPairingSheet
@@ -2482,11 +2505,21 @@ enum { PrinterRowCompact = 440 };
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)dealloc {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    if (pinField) {
+        [pinField setDelegate:nil];
+        [pinField setTarget:nil];
+        [pinField release];
+        pinField=nil;
+    }
     [request release];
     [super dealloc];
 }
 - (void)removeFromSuperview {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    if (pinField) {
+        [pinField setDelegate:nil];
+        [pinField setTarget:nil];
+    }
     [super removeFromSuperview];
 }
 - (BOOL)needsInput {
@@ -2533,9 +2566,11 @@ enum { PrinterRowCompact = 440 };
     [self addSubview:cancelBtn];
     if (!displayOnly) [self addSubview:pairBtn];
     if ([self needsInput]) {
-        pinField=[[[NSSecureTextField alloc] initWithFrame:NSZeroRect] autorelease];
-        [[pinField cell] setPlaceholderString:[text(req,@"kind") isEqual:@"passkey"] ? @"6-digit passkey" : @"PIN code"];
+        pinField=[[LMLabeledField alloc] initWithFrame:NSMakeRect(0,0,200,32)];
+        [[pinField cell] setPlaceholderString:[text(req,@"source") isEqual:@"casting"] ? @"4-digit AirPlay code" : ([text(req,@"kind") isEqual:@"passkey"] ? @"6-digit passkey" : @"PIN code")];
         [pinField setDelegate:self];
+        [pinField setTarget:self];
+        [pinField setAction:@selector(submitPin:)];
         [self addSubview:pinField];
         pairFocused=YES;
         [[self window] makeFirstResponder:pinField];
@@ -2564,30 +2599,68 @@ enum { PrinterRowCompact = 440 };
     if (resolved) return;
     resolved=YES;
     BOOL accept=(sender==pairBtn);
-    NSString *secret=(accept && pinField) ? ([pinField stringValue] ?: @"") : @"";
+    NSString *secret=@"";
+    if (accept && pinField) {
+        NSText *ed=[[self window] fieldEditor:NO forObject:pinField];
+        if (ed && [[self window] firstResponder]==ed) secret=[[[ed string] copy] autorelease] ?: @"";
+        else secret=[pinField stringValue] ?: @"";
+    }
+    [[self window] makeFirstResponder:nil];
     if (pinField) [pinField setStringValue:@""];
     BOOL isContinuity=[text(request,@"source") isEqual:@"continuity"];
+    BOOL isCasting=[text(request,@"source") isEqual:@"casting"];
     NSArray *payload=isContinuity
         ? [NSArray arrayWithObjects:[NSNumber numberWithInt:number(request,@"id")],[NSNumber numberWithBool:accept],nil]
         : [NSArray arrayWithObjects:[NSNumber numberWithInt:number(request,@"id")],[NSNumber numberWithBool:accept],secret,nil];
-    [owner send:isContinuity ? @"continuity.pairing.reply" : @"bluetooth.pairing.reply" value:payload];
+    [owner send:isCasting ? @"casting.pairing.reply" : (isContinuity ? @"continuity.pairing.reply" : @"bluetooth.pairing.reply") value:payload];
 }
-- (void)keyDown:(NSEvent *)event {
+- (void)submitPin:(id)sender {
+    (void)sender;
+    [self resolve:pairBtn];
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
+    (void)control; (void)textView;
+    if (command==@selector(cancelOperation:)) { [self resolve:cancelBtn]; return YES; }
+    if (command==@selector(insertNewline:)) { [self resolve:pairBtn]; return YES; }
+    return NO;
+}
+- (BOOL)handleKeyEvent:(NSEvent *)event {
     NSString *key=[event charactersIgnoringModifiers];
-    if (![key length]) return;
+    if (![key length]) return NO;
     unichar ch=[key characterAtIndex:0];
-    if (ch==27) { [self resolve:cancelBtn]; return; }
+    if (ch==27) { [self resolve:cancelBtn]; return YES; }
     if (ch=='\t' || ch==NSBackTabCharacter) {
         pairFocused=!pairFocused;
         if ([self needsInput] && pinField) {
             [[self window] makeFirstResponder:pairFocused ? (NSView *)pinField : self];
         }
         [self setNeedsDisplay:YES];
-        return;
+        return YES;
     }
-    if (ch==' ' || ch=='\r' || ch=='\n' || ch==NSEnterCharacter) {
+    if (ch=='\r' || ch=='\n' || ch==NSEnterCharacter) {
         [self resolve:pairFocused ? pairBtn : cancelBtn];
+        return YES;
     }
+    if (![self needsInput] && ch==' ') {
+        [self resolve:pairFocused ? pairBtn : cancelBtn];
+        return YES;
+    }
+    if ([self needsInput] && pinField) {
+        if ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask)) {
+            NSString *lower=[key lowercaseString];
+            if (![lower isEqual:@"a"] && ![lower isEqual:@"c"] && ![lower isEqual:@"v"] && ![lower isEqual:@"x"]) return YES;
+        }
+        if (![[[self window] firstResponder] isKindOfClass:[NSText class]]) {
+            pairFocused=YES;
+            [[self window] makeFirstResponder:pinField];
+            [self setNeedsDisplay:YES];
+        }
+        return NO;
+    }
+    return YES;
+}
+- (void)keyDown:(NSEvent *)event {
+    [self handleKeyEvent:event];
 }
 - (void)scrollWheel:(NSEvent *)event {}
 - (void)mouseDown:(NSEvent *)event {}
@@ -2619,7 +2692,8 @@ enum { PrinterRowCompact = 440 };
 
     CGFloat pad=20;
     CGFloat x=NSMinX(box)+pad, inner=NSWidth(box)-pad*2, y=NSMinY(box)+pad;
-    drawCategory([text(request,@"source") isEqual:@"continuity"] ? 16 : 15,x,y+2,p.accentText);
+    int catIcon=[text(request,@"source") isEqual:@"casting"] ? 20 : ([text(request,@"source") isEqual:@"continuity"] ? 16 : 15);
+    drawCategory(catIcon,x,y+2,p.accentText);
     NSString *title=[NSString stringWithFormat:@"Pair with “%@”?",text(request,@"deviceName")];
     LMLabel(title,x+30,y,inner-30,16,YES,p.ink);
     NSString *desc=[self needsInput] ?
@@ -2692,7 +2766,10 @@ enum { PrinterRowCompact = 440 };
     }
     if ([[self firstResponder] isKindOfClass:[LMChoiceMenu class]]) { [super sendEvent:event]; return; }
     BluetoothPairingSheet *btSheet=[(SettingsView *)[self contentView] bluetoothPairingSheet];
-    if (btSheet && [event type]==NSKeyDown) { [btSheet keyDown:event]; return; }
+    if (btSheet && [event type]==NSKeyDown) {
+        if ([btSheet handleKeyEvent:event]) return;
+        [super sendEvent:event]; return;
+    }
     DisplaySheet *sheet=[(SettingsView *)[self contentView] displaySheet];
     if (sheet && [event type]==NSKeyDown) { [sheet keyDown:event]; return; }
     if ([event type]==NSKeyDown && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
@@ -3184,6 +3261,11 @@ enum { PrinterRowCompact = 440 };
     if (edited==mcpSrvArgsField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"mcpSrvArgs"]; return; }
     if (edited==assistantCustomFolderField) { [draft setObject:[edited stringValue] ?: @"" forKey:@"assistantCustomFolder"]; return; }
     if (edited==[controls objectForKey:@"printers.address"]) { [draft setObject:[edited stringValue] ?: @"" forKey:@"printerAddress"]; return; }
+    if (edited==[controls objectForKey:@"casting.address"]) {
+        NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
+        [draft setObject:[[[editor string] copy] autorelease] ?: [edited stringValue] ?: @"" forKey:@"castAddress"];
+        return;
+    }
     if (edited==[controls objectForKey:@"place.name"]) {
         // The field keeps its old value until editing ends, so read what is being typed from its editor.
         NSText *editor=[[note userInfo] objectForKey:@"NSFieldEditor"];
@@ -3214,6 +3296,38 @@ enum { PrinterRowCompact = 440 };
     if (![data length]) { [NSApp terminate:nil]; return; }
     [pending appendData:data];
     if (!waitingForMenu) [self applyUpdates];
+}
+- (void)syncPairingSheet:(NSDictionary *)next {
+    NSDictionary *btReq=field(field(next,@"bluetooth"),@"pairingRequest");
+    NSDictionary *contReq=field(field(next,@"continuity"),@"pairingRequest");
+    NSDictionary *castReq=field(field(next,@"casting"),@"pairingRequest");
+    NSDictionary *activeReq=(castReq && [castReq count]) ? castReq
+        : ((contReq && [contReq count]) ? contReq : ((btReq && [btReq count]) ? btReq : nil));
+    NSString *activeSource=(castReq && [castReq count]) ? @"casting"
+        : ((contReq && [contReq count]) ? @"continuity" : @"bluetooth");
+    if (activeReq) {
+        int rid=number(activeReq,@"id");
+        if (!pairingSheet || rid!=lastPairingId || ![activeSource isEqual:lastPairingSource]) {
+            if (pairingSheet) {
+                [[self window] endEditingFor:nil];
+                [[self window] makeFirstResponder:nil];
+                [pairingSheet removeFromSuperview];
+                pairingSheet=nil;
+            }
+            lastPairingId=rid;
+            [lastPairingSource release]; lastPairingSource=[activeSource copy];
+            pairingSheet=[[[BluetoothPairingSheet alloc] initWithFrame:NSZeroRect] autorelease];
+            [pairingSheet present:self request:activeReq];
+        } else {
+            [pairingSheet update:activeReq];
+        }
+    } else if (pairingSheet) {
+        [[self window] endEditingFor:nil];
+        [[self window] makeFirstResponder:nil];
+        [pairingSheet removeFromSuperview]; pairingSheet=nil;
+        lastPairingId=0;
+        [lastPairingSource release]; lastPairingSource=nil;
+    }
 }
 - (void)applyUpdates {
     // Don't replace the choice's target or action while its menu is open.
@@ -3249,27 +3363,6 @@ enum { PrinterRowCompact = 440 };
             [[self window] makeFirstResponder:nil];
             [sheet removeFromSuperview]; sheet=nil;
         }
-        NSDictionary *btReq=field(field(next,@"bluetooth"),@"pairingRequest");
-        NSDictionary *contReq=field(field(next,@"continuity"),@"pairingRequest");
-        NSDictionary *activeReq=(contReq && [contReq count]) ? contReq : ((btReq && [btReq count]) ? btReq : nil);
-        NSString *activeSource=(contReq && [contReq count]) ? @"continuity" : @"bluetooth";
-        if (activeReq) {
-            int rid=number(activeReq,@"id");
-            if (!pairingSheet || rid!=lastPairingId || ![activeSource isEqual:lastPairingSource]) {
-                if (pairingSheet) { [pairingSheet removeFromSuperview]; pairingSheet=nil; }
-                lastPairingId=rid;
-                [lastPairingSource release]; lastPairingSource=[activeSource copy];
-                pairingSheet=[[[BluetoothPairingSheet alloc] initWithFrame:NSZeroRect] autorelease];
-                [pairingSheet present:self request:activeReq];
-            } else {
-                [pairingSheet update:activeReq];
-            }
-        } else if (pairingSheet) {
-            [[self window] makeFirstResponder:nil];
-            [pairingSheet removeFromSuperview]; pairingSheet=nil;
-            lastPairingId=0;
-            [lastPairingSource release]; lastPairingSource=nil;
-        }
         BOOL select=field(next,@"page")!=nil;
         if (select) {
             if ([search currentEditor] || [[[self window] firstResponder] isKindOfClass:[NSText class]]) {
@@ -3303,12 +3396,13 @@ enum { PrinterRowCompact = 440 };
         int added=number(field(state,@"online"),@"added");
         if (added!=lastAdded) { lastAdded=added; adding=NO; [draft removeAllObjects]; [formError release]; formError=nil; }
         [self settleAddress];
-        if (unchanged) continue;
+        if (unchanged) { [self syncPairingSheet:next]; continue; }
         [self filterForSearchChange:select];
         if (draftName) [profileName setStringValue:draftName];
         if (draftEmail) [profileEmail setStringValue:draftEmail];
         if (select) [[self window] makeKeyAndOrderFront:nil];
         if (select && page==19) [self focusControl:[controls objectForKey:@"demo.history"]];
+        [self syncPairingSheet:next];
     }
 }
 - (void)send:(NSString *)key value:(id)value {
@@ -3346,7 +3440,7 @@ enum { PrinterRowCompact = 440 };
             if ([value isEqual:field(state,@"saved")]) [self send:key value:[decision objectAtIndex:1]];
         } else if ([key isEqual:@"bluetooth.forget"] || [key isEqual:@"printers.remove"]) {
             [self send:key value:value];
-        } else if ([key isEqual:@"continuity.unpair"]) {
+        } else if ([key isEqual:@"continuity.unpair"] || [key isEqual:@"casting.forget"]) {
             [self send:key value:value];
         } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"]) {
             [self send:key value:value];
@@ -3519,6 +3613,37 @@ enum { PrinterRowCompact = 440 };
         return;
     }
     if ([key hasPrefix:@"printers."]) { [self printerAction:key sender:sender]; return; }
+    if ([key isEqual:@"casting.scan"]) { [self send:@"casting.scan" value:[NSNumber numberWithBool:YES]]; return; }
+    if ([key isEqual:@"casting.stop"]) { [self send:@"casting.stop" value:nil]; return; }
+    if ([key isEqual:@"casting.playPause"]) { [self send:@"casting.playPause" value:nil]; return; }
+    if ([key isEqual:@"casting.address"] || [key isEqual:@"casting.addAddress"]) {
+        NSString *typed=text(draft,@"castAddress");
+        if (![[typed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
+            [status setStringValue:@"Enter a TV IP address or hostname."];
+        } else {
+            [self send:@"casting.addAddress" value:typed];
+        }
+        return;
+    }
+    if ([key hasPrefix:@"casting.cast."]) {
+        [self send:@"casting.cast" value:[key substringFromIndex:13]];
+        return;
+    }
+    if ([key hasPrefix:@"casting.pair."]) {
+        [self send:@"casting.pair" value:[key substringFromIndex:13]];
+        return;
+    }
+    if ([key hasPrefix:@"casting.forget."]) {
+        NSString *tid=[key substringFromIndex:15];
+        NSString *tName=@"this TV";
+        for (NSDictionary *dev in field(field(state,@"casting"),@"devices"))
+            if ([text(dev,@"id") isEqual:tid]) { tName=text(dev,@"name"); break; }
+        [self review:@"Forget TV?"
+              reason:[NSString stringWithFormat:@"Forget “%@”? Any saved pairing credentials for this TV will be removed.",tName]
+             confirm:@"Forget"
+             request:[NSArray arrayWithObjects:@"casting.forget",tid,nil]];
+        return;
+    }
     if ([key isEqual:@"continuity.scan"]) {
         BOOL scanning=number(field(state,@"continuity"),@"scanning");
         [self send:@"continuity.scan" value:[NSNumber numberWithBool:!scanning]];
@@ -5117,6 +5242,95 @@ enum { PrinterRowCompact = 440 };
         [form addRow:[path stringByAbbreviatingWithTildeInPath] controls:[NSArray arrayWithObject:remove]]->gap=LMSpace4;
     }
 }
+- (void)castingPage {
+    NSDictionary *info=field(state,@"casting");
+    BOOL enabled=number(info,@"enabled");
+    BOOL isolated=number(info,@"isolated");
+    BOOL scanning=number(info,@"scanning");
+    if (isolated) {
+        [self help:@"Preview and demo sessions keep Casting offline and isolated from your local network."];
+    }
+
+    NSDictionary *sess=field(info,@"session");
+    NSString *sState=text(sess,@"state");
+    if ([sState isEqual:@"connecting"] || [sState isEqual:@"pairing"] || [sState isEqual:@"casting"]) {
+        [self heading:@"Active Session"];
+        NSString *sLabel=[NSString stringWithFormat:@"%@ · %@ · %@",
+            text(sess,@"targetName"),text(sess,@"protocolLabel"),
+            [sState isEqual:@"casting"] ? @"Casting" : ([sState isEqual:@"pairing"] ? @"Waiting for PIN" : @"Connecting…")];
+        NSMutableArray *btns=[NSMutableArray array];
+        if ([text(sess,@"sourceMode") isEqual:@"media"]) {
+            [btns addObject:[self button:number(sess,@"paused") ? @"Play" : @"Pause" key:@"casting.playPause"]];
+        }
+        [btns addObject:[self button:@"Stop Casting" key:@"casting.stop"]];
+        LMPreferenceRow *sr=[form addRow:sLabel controls:btns];
+        sr->gap=LMSpace4; sr->stacked=YES;
+    }
+
+    [self heading:@"Defaults"];
+    [self choice:@"Default source" key:@"casting.defaultSource"
+           items:words(@"Screen|Window|Audio") index:number(info,@"defaultSourceIndex")];
+    [self check:@"Include computer audio" key:@"casting.includeAudio" on:number(info,@"includeAudio")];
+    [self check:@"Mute local speakers while casting" key:@"casting.muteLocal" on:number(info,@"muteLocal")];
+    [self choice:@"Stream quality" key:@"casting.quality"
+           items:words(@"1080p · 60 fps|1080p · 30 fps|720p · 30 fps") index:number(info,@"qualityIndex")];
+    if ([text(info,@"encoder") length]) [self row:@"Video encoder" detail:text(info,@"encoder")];
+
+    [self heading:@"Available Devices"];
+    NSButton *scanBtn=[self button:scanning ? @"Scanning…" : @"Scan for TVs" key:@"casting.scan"];
+    [scanBtn setEnabled:enabled && !scanning];
+    [self buttons:[NSArray arrayWithObject:scanBtn]];
+    NSArray *devs=field(info,@"devices");
+    if (![devs count]) {
+        [self help:scanning ? @"Looking for Google Cast, AirPlay 2 and Miracast TVs…" : @"Make sure your TV is turned on and connected to the same Wi-Fi network."];
+    } else {
+        for (NSDictionary *dev in devs) {
+            NSString *tid=text(dev,@"id");
+            BOOL online=number(dev,@"online");
+            BOOL active=number(dev,@"active");
+            BOOL paired=number(dev,@"paired");
+            BOOL isAirPlay=[text(dev,@"protocol") isEqual:@"airplay2"];
+            NSString *sub=text(dev,@"protocolLabel");
+            if ([text(dev,@"model") length]) sub=[NSString stringWithFormat:@"%@ · %@",sub,text(dev,@"model")];
+            if (active) sub=[NSString stringWithFormat:@"%@ · Casting",sub];
+            else if (!online) sub=[NSString stringWithFormat:@"%@ · Offline",sub];
+            else if (paired) sub=[NSString stringWithFormat:@"%@ · Paired",sub];
+            NSMutableDictionary *rowDict=[NSMutableDictionary dictionaryWithDictionary:dev];
+            [rowDict setObject:[NSNumber numberWithBool:active] forKey:@"connected"];
+            [rowDict setObject:[NSNumber numberWithBool:NO] forKey:@"connecting"];
+            [rowDict setObject:sub forKey:@"subtitle"];
+            [rowDict setObject:[text(dev,@"category") isEqual:@"speaker"] ? @"speaker" : @"computer" forKey:@"category"];
+            NSButton *pBtn=active
+                ? [self button:@"Stop" key:@"casting.stop"]
+                : [self button:@"Cast" key:[@"casting.cast." stringByAppendingString:tid]];
+            [pBtn setEnabled:enabled && (active || online)];
+            NSButton *sBtn=nil;
+            if (paired || number(dev,@"manual")) {
+                sBtn=[self button:@"Forget…" key:[@"casting.forget." stringByAppendingString:tid]];
+            } else if (isAirPlay && online) {
+                sBtn=[self button:@"Pair" key:[@"casting.pair." stringByAppendingString:tid]];
+            }
+            NSString *rowKey=[@"cast.row." stringByAppendingString:tid];
+            BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
+            if (![rowView isKindOfClass:[BluetoothDeviceRow class]])
+                rowView=[[[BluetoothDeviceRow alloc] initWithFrame:NSZeroRect] autorelease];
+            [nextControls setObject:rowView forKey:rowKey];
+            [rowView configure:rowDict primary:pBtn secondary:sBtn nearby:NO scale:scale rtl:rtl];
+            LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->gap=LMSpace2;
+            [cardRows addObject:row];
+        }
+    }
+
+    [self heading:@"Add TV by Address"];
+    NSTextField *addrField=[self input:text(draft,@"castAddress") key:@"casting.address"];
+    [[addrField cell] setPlaceholderString:@"192.168.1.45 or living-room.local"];
+    NSButton *addBtn=[self button:@"Add" key:@"casting.addAddress"];
+    [addBtn setEnabled:enabled];
+    LMPreferenceRow *arow=[form addRow:@"TV address" controls:[NSArray arrayWithObjects:addrField,addBtn,nil]];
+    arow->stacked=YES;
+    [self help:@"Checks Google Cast (port 8009), AirPlay 2 (port 7000) and Miracast over LAN (port 7250)."];
+}
 - (void)continuityPage {
     NSDictionary *cont=field(state,@"continuity");
     BOOL enabled=number(cont,@"enabled");
@@ -5680,6 +5894,8 @@ enum { PrinterRowCompact = 440 };
     if (visibleCount && page==17 && lastPage!=17) [self send:@"assistant.refresh" value:nil];
     BOOL printing=visibleCount && page==18;
     if (printing!=(lastPage==18)) [self send:@"printers.pageActive" value:[NSNumber numberWithBool:printing]];
+    BOOL castingPageOn=visibleCount && page==20;
+    if (castingPageOn!=(lastPage==20)) [self send:@"casting.pageActive" value:[NSNumber numberWithBool:castingPageOn]];
     lastPage=visibleCount ? page : -1; lastTab=tab; lastBrowsing=browsing;
     // State arrives without an input event. Tell the accessibility bridge the controls changed.
     [[self window] update];
@@ -5873,6 +6089,7 @@ enum { PrinterRowCompact = 440 };
         case 17: [self actionsAndAIPage]; break;
         case 18: [self printersPage]; break;
         case 19: [self privacyPage]; break;
+        case 20: [self castingPage]; break;
         case 12: [self notifications]; break;
         case 11: [self users]; break;
         case 10: [self inputDevices]; break;
@@ -5952,6 +6169,12 @@ enum { PrinterRowCompact = 440 };
         NSString *cErr=text(field(state,@"continuity"),@"error");
         if ([cErr length]) return cErr;
         NSString *cNote=text(field(state,@"continuity"),@"note");
+        if ([cNote length]) return cNote;
+    }
+    if (page==20) {
+        NSString *cErr=text(field(state,@"casting"),@"error");
+        if ([cErr length]) return cErr;
+        NSString *cNote=text(field(state,@"casting"),@"note");
         if ([cNote length]) return cNote;
     }
     if (page==17) {

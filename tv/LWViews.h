@@ -92,6 +92,11 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
     BOOL checkpointPending;
     NSTimeInterval lastInteractionTime;
     NSTimeInterval lastEPGTickTime;
+    NSTimeInterval lastCastCheckTime;
+    NSString *castTargetId;
+    NSString *castTargetName;
+    BOOL castPaused;
+    BOOL castSavedMuted;
     NSString *recordingsDirectory;
     NSString *stateDirectory;
 }
@@ -158,6 +163,12 @@ extern NSString *const LWMoviePresentationDidChangeNotification;
 - (void)toggleMute:(id)sender;
 - (void)showAudioTrackMenu:(id)sender;
 - (void)showSubtitleTrackMenu:(id)sender;
+- (void)showCastMenu:(id)sender;
+- (void)castToDeviceItem:(NSMenuItem *)sender;
+- (void)stopCasting:(id)sender;
+- (void)openCastingSettings:(id)sender;
+- (BOOL)isCastingActive;
+- (NSString *)castTargetName;
 
 - (void)toggleFavoriteSelected:(id)sender;
 - (void)moveFavoriteUp:(id)sender;

@@ -2650,6 +2650,88 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     }
 }
 
+static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSString **outContentType)
+{
+    NSString *e = [ext lowercaseString];
+    if (![e length]) return NO;
+    if ([e isEqual:@"mp4"] || [e isEqual:@"m4v"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"video/mp4"; return YES; }
+    if ([e isEqual:@"mkv"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"video/x-matroska"; return YES; }
+    if ([e isEqual:@"webm"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"video/webm"; return YES; }
+    if ([e isEqual:@"mov"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"video/quicktime"; return YES; }
+    if ([e isEqual:@"avi"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"video/x-msvideo"; return YES; }
+    if ([e isEqual:@"ts"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"video/mp2t"; return YES; }
+    if ([e isEqual:@"ogv"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"video/ogg"; return YES; }
+    if ([e isEqual:@"mp3"]) { if (outRequireVideo) *outRequireVideo = NO; if (outContentType) *outContentType = @"audio/mpeg"; return YES; }
+    if ([e isEqual:@"flac"]) { if (outRequireVideo) *outRequireVideo = NO; if (outContentType) *outContentType = @"audio/flac"; return YES; }
+    if ([e isEqual:@"m4a"] || [e isEqual:@"m4b"]) { if (outRequireVideo) *outRequireVideo = NO; if (outContentType) *outContentType = @"audio/mp4"; return YES; }
+    if ([e isEqual:@"wav"]) { if (outRequireVideo) *outRequireVideo = NO; if (outContentType) *outContentType = @"audio/wav"; return YES; }
+    if ([e isEqual:@"ogg"]) { if (outRequireVideo) *outRequireVideo = NO; if (outContentType) *outContentType = @"audio/ogg"; return YES; }
+    if ([e isEqual:@"opus"]) { if (outRequireVideo) *outRequireVideo = NO; if (outContentType) *outContentType = @"audio/opus"; return YES; }
+    if ([e isEqual:@"jpg"] || [e isEqual:@"jpeg"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"image/jpeg"; return YES; }
+    if ([e isEqual:@"png"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"image/png"; return YES; }
+    if ([e isEqual:@"webp"]) { if (outRequireVideo) *outRequireVideo = YES; if (outContentType) *outContentType = @"image/webp"; return YES; }
+    return NO;
+}
+
+- (void)castSelectedToDevice:(NSMenuItem *)sender
+{
+    NSDictionary *dev = [sender representedObject];
+    if (![dev isKindOfClass:[NSDictionary class]]) return;
+    NSArray *sel = [self selectedNodes];
+    if ([sel count] != 1) return;
+    FSNode *node = [sel objectAtIndex:0];
+    if ([node isDirectory] || [node isLink]) return;
+    BOOL reqVideo = NO;
+    NSString *ctype = nil;
+    if (!filesIsCastableExtension(extension(node), &reqVideo, &ctype)) return;
+    NSString *resolved = [[node path] stringByResolvingSymlinksInPath];
+    NSString *tid = [dev objectForKey:@"id"];
+    NSString *tName = [dev objectForKey:@"name"] ?: @"Device";
+    if (LMCastStartMedia(tid, resolved, ctype, [node name], @"Files", NO, 0.0)) {
+        [self showStatus:[NSString stringWithFormat:@"Casting %@ to %@", [node name], tName]];
+    } else {
+        [self showStatus:[NSString stringWithFormat:@"Could not cast to %@", tName]];
+    }
+}
+
+- (void)stopCastingFromFiles:(id)sender
+{
+    (void)sender;
+    LMCastStop();
+    [self showStatus:@"Stopped casting"];
+}
+
+- (void)openCastingSettingsFromFiles:(id)sender
+{
+    (void)sender;
+    LMCastOpenSettings();
+}
+
+- (void)castSelectedFromFileMenu:(id)sender
+{
+    (void)sender;
+    NSArray *sel = [self selectedNodes];
+    BOOL inTrash = isTrashDirectory([self currentPath]);
+    BOOL inArchive = [self isBrowsingArchive];
+    BOOL reqVideo = NO;
+    if ([sel count] == 1 && !inTrash && !inArchive && LMCastRuntimeDir() != nil) {
+        FSNode *node = [sel objectAtIndex:0];
+        if (![node isDirectory] && ![node isLink] && filesIsCastableExtension(extension(node), &reqVideo, NULL)) {
+            NSMenu *castMenu = [[[NSMenu alloc] initWithTitle:@"Cast to Device"] autorelease];
+            LMCastPopulateMenu(castMenu, reqVideo, self,
+                               @selector(castSelectedToDevice:),
+                               @selector(stopCastingFromFiles:),
+                               @selector(openCastingSettingsFromFiles:));
+            NSEvent *ev = [NSApp currentEvent];
+            if (ev && [self window]) {
+                [NSMenu popUpContextMenu:castMenu withEvent:ev forView:self];
+                return;
+            }
+        }
+    }
+    LMCastOpenSettings();
+}
+
 - (void)sendSelectedToNearbyDevice:(id)sender
 {
     (void)sender;
@@ -5781,6 +5863,19 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             [sendRoot setEnabled:YES];
             [self addContextSeparatorTo:entries];
         }
+        BOOL castRequireVideo = NO;
+        if (single && !inTrash && !inArchive && lead && ![lead isDirectory] && ![lead isLink] &&
+            filesIsCastableExtension(extension(lead), &castRequireVideo, NULL) && LMCastRuntimeDir() != nil) {
+            NSMenu *castMenu = [[[NSMenu alloc] initWithTitle:@"Cast to Device"] autorelease];
+            LMCastPopulateMenu(castMenu, castRequireVideo, self,
+                               @selector(castSelectedToDevice:),
+                               @selector(stopCastingFromFiles:),
+                               @selector(openCastingSettingsFromFiles:));
+            NSMenuItem *castRoot = [entries addItemWithTitle:@"Cast to Device" action:NULL keyEquivalent:@""];
+            [castRoot setSubmenu:castMenu];
+            [castRoot setEnabled:YES];
+            [self addContextSeparatorTo:entries];
+        }
         if (inTrash) {
             [self addContextItemTo:entries title:@"Restore from Trash" shortcut:@"" action:@selector(restoreSelectedFromTrash:) enabled:anyModifiable checked:NO destructive:NO];
         } else {
@@ -7836,6 +7931,14 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if (sel_isEqual(action, @selector(sendSelectedToNearbyDevice:))) {
         return hasSel && !inTrash && !inArchive && continuityBaseDir() != nil;
     }
+    if (sel_isEqual(action, @selector(castSelectedFromFileMenu:))) {
+        if ([sel count] == 1 && !inTrash && !inArchive && LMCastRuntimeDir() != nil) {
+            FSNode *node = [sel objectAtIndex:0];
+            BOOL reqVideo = NO;
+            return ![node isDirectory] && ![node isLink] && filesIsCastableExtension(extension(node), &reqVideo, NULL);
+        }
+        return NO;
+    }
     if (sel_isEqual(action, @selector(openSelected:))) {
         BOOL audioBatch = !inTrash && filesAreBatchAudioNodes(sel);
         [item setTitle:audioBatch ? [NSString stringWithFormat:@"Open %lu Items", (unsigned long)[sel count]] : @"Open Selection"];
@@ -7970,6 +8073,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Pin to Dock" action:@selector(togglePinDock:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Keep on Desktop" action:@selector(keepOnDesktop:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Send to Device…" action:@selector(sendSelectedToNearbyDevice:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Cast to Device\u2026" action:@selector(castSelectedFromFileMenu:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Eject" action:@selector(ejectCurrentVolume:) keyEquivalent:@"e"];
             [menu addItemWithTitle:@"Move Favorite Up" action:@selector(raiseCurrentFavorite:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move Favorite Down" action:@selector(lowerCurrentFavorite:) keyEquivalent:@""];

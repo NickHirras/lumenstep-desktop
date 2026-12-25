@@ -74,6 +74,53 @@ class RuntimeIsolationTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError, msg=f'something connected to {path}'):
                     server.accept()
 
+    def test_casting_service_stays_out_of_an_inherited_login(self):
+        child_src = '''
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import testenv
+testenv.isolate()
+import casting
+svc = casting.CastingService(enabled=True)
+try:
+    print(json.dumps({
+        'runtime': os.environ['XDG_RUNTIME_DIR'],
+        'socket': str(svc.socket_path),
+        'exists': svc.socket_path.is_socket(),
+    }))
+finally:
+    svc.shutdown()
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            xdg = Path(tmp) / 'xdg'
+            run = xdg / 'lumenstep.fake'
+            live = {}
+            for base in (xdg, run):
+                cast_dir = base / 'lumenstep-casting'
+                cast_dir.mkdir(parents=True, mode=0o700)
+                sock_path = cast_dir / 'control.sock'
+                server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.addCleanup(server.close)
+                server.bind(str(sock_path))
+                server.listen()
+                server.setblocking(False)
+                live[sock_path] = (server, sock_path.stat().st_ino)
+            env = dict(os.environ, HOME=str(Path(tmp) / 'home'), XDG_RUNTIME_DIR=str(xdg),
+                       LUMEN_RUN=str(run), LUMEN_OUT=str(run / 'out'), LUMEN_PERSONAL='1')
+            for name in testenv.HARNESS:
+                env.pop(name, None)
+            result = subprocess.run([sys.executable, '-B', '-c', child_src, str(DESKTOP)], env=env,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            child = json.loads(result.stdout.splitlines()[-1])
+            self.assertNotIn(tmp, child['runtime'])
+            self.assertTrue(child['exists'])
+            self.assertEqual(child['socket'], str(Path(child['runtime']) / 'lumenstep-casting' / 'control.sock'))
+            for sock_path, (server, inode) in live.items():
+                self.assertEqual(sock_path.stat().st_ino, inode, sock_path)
+                with self.assertRaises(BlockingIOError, msg=f'something connected to {sock_path}'):
+                    server.accept()
+
     def test_every_module_isolates_before_importing_desktop_code_or_gi(self):
         # gi counts: GLib caches XDG_RUNTIME_DIR the first time it is asked.
         local = {path.stem for path in DESKTOP.rglob('*.py')} - {'testenv'} | {'gi'}

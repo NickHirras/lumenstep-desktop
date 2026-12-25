@@ -236,6 +236,7 @@ static void LWDrawChannelBadgeArt(NSRect rect, LWChannel *channel, CGFloat radiu
     LMLevelSlider *volSlider;
     LMBarButton *audioBtn;
     LMBarButton *ccBtn;
+    LMBarButton *castBtn;
     LMBarButton *recordBtn;
     LMBarButton *theatreBtn;
     LWPipIconButton *pipBtn;
@@ -1736,6 +1737,14 @@ static const CGFloat kLWChannelRowHeight = 52.0;
         [ccBtn setOutlined:YES];
         [self addSubview:ccBtn];
 
+        castBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [castBtn setTarget:ctrl];
+        [castBtn setAction:@selector(showCastMenu:)];
+        [castBtn setOutlined:YES];
+        [castBtn setIcon:LMIconCast];
+        [castBtn setToolTip:@"Cast to Device\u2026"];
+        [self addSubview:castBtn];
+
         if (!movieTransport) {
             prevBtn = [[[LMTransportButton alloc] initWithFrame:NSZeroRect] autorelease];
             [prevBtn setSymbol:LMTransportPrevious name:@"Previous Channel"];
@@ -1792,7 +1801,8 @@ static const CGFloat kLWChannelRowHeight = 52.0;
             [muteBtn setNextKeyView:volSlider];
             [volSlider setNextKeyView:audioBtn];
             [audioBtn setNextKeyView:ccBtn];
-            [ccBtn setNextKeyView:pipBtn];
+            [ccBtn setNextKeyView:castBtn];
+            [castBtn setNextKeyView:pipBtn];
             [pipBtn setNextKeyView:fullScreenBtn];
             [fullScreenBtn setNextKeyView:showWatchBtn];
         }
@@ -1819,7 +1829,7 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     CGFloat showWatchWidth = 68.0;
     right -= showWatchWidth;
     [showWatchBtn setFrame:NSMakeRect(right, y, showWatchWidth, side)];
-    for (LMBarButton *button in [NSArray arrayWithObjects:fullScreenBtn, pipBtn, ccBtn, audioBtn, nil]) {
+    for (LMBarButton *button in [NSArray arrayWithObjects:fullScreenBtn, pipBtn, castBtn, ccBtn, audioBtn, nil]) {
         right -= side + LMSpace1;
         [button setFrame:NSMakeRect(right, y, side, side)];
     }
@@ -1846,16 +1856,24 @@ static const CGFloat kLWChannelRowHeight = 52.0;
 
     CGFloat rx = w - LMSpace2;
     BOOL showPip = (!compactMini && w >= 440.0);
-    BOOL showTheatre = (!compactMini && w >= 516.0);
-    BOOL showRecord = (w >= 470.0);
-    BOOL showTracks = (!compactMini && w >= 560.0);
-    BOOL showVol = (w >= 610.0);
+    BOOL showCast = (!compactMini && w >= 480.0);
+    BOOL showTheatre = (!compactMini && w >= 556.0);
+    BOOL showRecord = (w >= 510.0);
+    BOOL showTracks = (!compactMini && w >= 600.0);
+    BOOL showVol = (w >= 650.0);
     BOOL showMute = (w >= 390.0);
 
     [pipBtn setHidden:!showPip];
     if (showPip) {
         rx -= 32.0;
         [pipBtn setFrame:NSMakeRect(rx, y, 32.0, 32.0)];
+        rx -= LMSpace1;
+    }
+
+    [castBtn setHidden:!showCast];
+    if (showCast) {
+        rx -= 32.0;
+        [castBtn setFrame:NSMakeRect(rx, y, 32.0, 32.0)];
         rx -= LMSpace1;
     }
 
@@ -1957,6 +1975,15 @@ static const CGFloat kLWChannelRowHeight = 52.0;
     [ccBtn setEnabled:hasStream && [[engine subtitleTracks] count] > 0];
     [ccBtn configure:@"Subtitles and closed captions" label:@"CC"
               selected:([engine currentSubtitleTrack] >= 0) palette:p];
+    if (castBtn) {
+        BOOL casting = [controller isCastingActive];
+        NSString *castTip = casting
+            ? [NSString stringWithFormat:@"Casting to %@", [controller castTargetName] ?: @"Device"]
+            : @"Cast to Device\u2026";
+        [castBtn setToolTip:castTip];
+        [castBtn setEnabled:(LMCastRuntimeDir() != nil) || casting];
+        [castBtn configure:castTip label:@"" selected:casting palette:p];
+    }
 
     BOOL isRec = [controller->recorder isRecording];
     LWRecording *activeRec = [controller->recorder activeRecording];
@@ -3644,6 +3671,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
             [self flushCheckpointSilently];
         }
     }
+    if (castTargetId) {
+        LMCastStop();
+        [castTargetId release]; castTargetId = nil;
+        [castTargetName release]; castTargetName = nil;
+        castPaused = NO;
+    }
     [engine stop];
     if (playActivity) {
         [playActivity finish];
@@ -3679,6 +3712,12 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [fetcher setDelegate:nil];
     [fetcher cancelAll];
     [fetcher release];
+    if (castTargetId) {
+        LMCastStop();
+        [castTargetId release]; castTargetId = nil;
+        [castTargetName release]; castTargetName = nil;
+        castPaused = NO;
+    }
     [engine stop];
     [engine release];
     if ([recorder isRecording]) [recorder stopRecordingCanceled:NO];
@@ -3692,6 +3731,8 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [playingRecordingId release];
     [playingMoviePath release];
     [playingMovieRevision release];
+    [castTargetId release];
+    [castTargetName release];
     [moviePositions release];
     [searchQuery release];
     [preSearchChannelId release];
@@ -4507,6 +4548,9 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     } else if (movieName) {
         title = [NSString stringWithFormat:@"Watch — %@", movieName];
     }
+    if (castTargetName) {
+        title = [NSString stringWithFormat:@"%@ · Casting to %@", title, castTargetName];
+    }
     [mainWindow setTitle:title];
 }
 
@@ -4657,6 +4701,12 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     [self clearMoviePlayback];
     [self cancelPendingChannelOpen];
     // Silence and detach any prior stream immediately (< 0.2 ms non-blocking).
+    if (castTargetId) {
+        LMCastStop();
+        [castTargetId release]; castTargetId = nil;
+        [castTargetName release]; castTargetName = nil;
+        castPaused = NO;
+    }
     [engine stop];
 
     loadGeneration++;
@@ -4758,6 +4808,16 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 }
 
 - (void)togglePlayPause:(id)sender {
+    if (castTargetId) {
+        if (LMCastControlPlayback(@"toggle", 0.0)) {
+            castPaused = !castPaused;
+            [self updateTransportAndEPG];
+            [self showToast:castPaused
+                ? [NSString stringWithFormat:@"Paused on %@", castTargetName ?: @"Device"]
+                : [NSString stringWithFormat:@"Casting to %@", castTargetName ?: @"Device"]];
+        }
+        return;
+    }
     if (playingMoviePath && ([engine state] == LWPlayerStopped || [engine state] == LWPlayerError)) {
         [self retryCurrentStream:sender];
         return;
@@ -4792,6 +4852,9 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 
 - (void)stopPlayback:(id)sender {
     (void)sender;
+    if (castTargetId) {
+        [self stopCasting:sender];
+    }
     [self rememberMoviePosition];
     pendingMoviePosition = 0.0;
     if (playingMoviePath) [self checkpointSoon];
@@ -4851,6 +4914,9 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
 }
 
 - (BOOL)seekMovieOrStreamToSeconds:(double)seconds {
+    if (castTargetId) {
+        return LMCastControlPlayback(@"seek", MAX(0.0, seconds));
+    }
     if (![engine isSeekable]) return NO;
     pendingMoviePosition = 0.0;
     BOOL moved = playingMoviePath ? [engine seekAccuratelyToSeconds:seconds] : [engine seekToSeconds:seconds];
@@ -4963,6 +5029,144 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
         [item setState:([t index] == cur) ? NSOnState : NSOffState];
     }
     [self showTrackMenu:menu from:sender subtitles:YES];
+}
+
+static NSString *LMCastContentTypeForPath(NSString *pathOrURL) {
+    NSString *lower = [[pathOrURL lowercaseString] pathExtension];
+    if ([lower isEqual:@"m3u8"]) return @"application/vnd.apple.mpegurl";
+    if ([lower isEqual:@"ts"] || [lower isEqual:@"m2ts"] || [lower isEqual:@"mts"]) return @"video/mp2t";
+    if ([lower isEqual:@"webm"]) return @"video/webm";
+    if ([lower isEqual:@"mkv"]) return @"video/x-matroska";
+    if ([lower isEqual:@"mov"] || [lower isEqual:@"qt"]) return @"video/quicktime";
+    if ([lower isEqual:@"avi"]) return @"video/x-msvideo";
+    if ([lower isEqual:@"ogv"]) return @"video/ogg";
+    return @"video/mp4";
+}
+
+- (BOOL)isCastingActive {
+    return [castTargetId length] > 0;
+}
+
+- (NSString *)castTargetName {
+    return castTargetName;
+}
+
+- (BOOL)resolveCastSource:(NSString **)outSource
+              contentType:(NSString **)outType
+                    title:(NSString **)outTitle
+                 subtitle:(NSString **)outSubtitle
+                   isLive:(BOOL *)outLive
+             startSeconds:(double *)outStart {
+    if (playingMoviePath && [[NSFileManager defaultManager] fileExistsAtPath:playingMoviePath]) {
+        if (outSource) *outSource = playingMoviePath;
+        if (outType) *outType = LMCastContentTypeForPath(playingMoviePath);
+        if (outTitle) *outTitle = [playingMoviePath lastPathComponent];
+        if (outSubtitle) *outSubtitle = @"Watch";
+        if (outLive) *outLive = NO;
+        if (outStart) *outStart = [engine positionSeconds];
+        return YES;
+    }
+    LWRecording *rec = [self playingRecording];
+    if (rec && [[rec filePath] length]) {
+        if (outSource) *outSource = [rec filePath];
+        if (outType) *outType = @"video/mp2t";
+        if (outTitle) *outTitle = [[rec programTitle] length] ? [rec programTitle] : ([rec channelName] ?: @"Recording");
+        if (outSubtitle) *outSubtitle = [rec channelName] ?: @"Recording";
+        if (outLive) *outLive = NO;
+        if (outStart) *outStart = [engine positionSeconds];
+        return YES;
+    }
+    LWChannel *ch = [self playingChannel] ?: [self selectedChannel];
+    if (ch && [[ch streamURI] length]) {
+        if (outSource) *outSource = [ch streamURI];
+        if (outType) *outType = LMCastContentTypeForPath([ch streamURI]);
+        if (outTitle) *outTitle = [ch name] ?: @"Live Channel";
+        if (outSubtitle) *outSubtitle = [ch groupTitle] ?: @"Live TV";
+        if (outLive) *outLive = YES;
+        if (outStart) *outStart = 0.0;
+        return YES;
+    }
+    return NO;
+}
+
+- (void)showCastMenu:(id)sender {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Cast to Device"] autorelease];
+    LMCastPopulateMenu(menu, YES, self,
+                       @selector(castToDeviceItem:),
+                       @selector(stopCasting:),
+                       @selector(openCastingSettings:));
+    LMBarButton *anchor = [sender isKindOfClass:[LMBarButton class]] ? sender : nil;
+    if (!anchor && [self isMovieWindowVisible]) {
+        [movieWindow->movieView revealControls];
+        anchor = movieWindow->movieView->transport->castBtn;
+    }
+    LWRootView *root = [self rootView];
+    if (!anchor && root && [mainWindow isVisible]) {
+        anchor = root->transportBar->castBtn;
+    }
+    if (anchor && ![anchor isHidden]) {
+        [anchor showMenu:menu];
+    } else if ([NSApp currentEvent] && [NSApp keyWindow]) {
+        [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:[[NSApp keyWindow] contentView]];
+    }
+}
+
+- (void)castToDeviceItem:(NSMenuItem *)sender {
+    NSDictionary *dev = [sender representedObject];
+    if (![dev isKindOfClass:[NSDictionary class]]) return;
+    NSString *tid = [dev objectForKey:@"id"];
+    NSString *tName = [dev objectForKey:@"name"] ?: @"Device";
+    NSString *source = nil, *ctype = nil, *title = nil, *subtitle = nil;
+    BOOL isLive = NO;
+    double startSec = 0.0;
+    if (![self resolveCastSource:&source contentType:&ctype title:&title subtitle:&subtitle isLive:&isLive startSeconds:&startSec]) {
+        [self showToast:@"Select a channel, recording or video to cast"];
+        return;
+    }
+    if (LMCastStartMedia(tid, source, ctype, title, subtitle, isLive, startSec)) {
+        [castTargetId release]; castTargetId = [tid copy];
+        [castTargetName release]; castTargetName = [tName copy];
+        castPaused = NO;
+        castSavedMuted = [engine isMuted];
+        [engine setMuted:YES];
+        if ([engine isPlaying]) [engine togglePlayPause];
+        [self updateHeaderTitle];
+        [self updateTransportAndEPG];
+        [self showToast:[NSString stringWithFormat:@"Casting to %@", tName]];
+    } else {
+        [self showToast:[NSString stringWithFormat:@"Could not cast to %@", tName]];
+    }
+}
+
+- (void)stopCasting:(id)sender {
+    (void)sender;
+    if (castTargetId) {
+        LMCastStop();
+        [castTargetId release]; castTargetId = nil;
+        [castTargetName release]; castTargetName = nil;
+        castPaused = NO;
+        [engine setMuted:castSavedMuted];
+        if ([engine isPaused]) [engine togglePlayPause];
+        [self updateHeaderTitle];
+        [self updateTransportAndEPG];
+        [self showToast:@"Stopped casting"];
+    } else {
+        LMCastStop();
+    }
+}
+
+- (void)openCastingSettings:(id)sender {
+    (void)sender;
+    LMCastOpenSettings();
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if ([[menu title] isEqual:@"Cast to Device"]) {
+        LMCastPopulateMenu(menu, YES, self,
+                           @selector(castToDeviceItem:),
+                           @selector(stopCasting:),
+                           @selector(openCastingSettings:));
+    }
 }
 
 - (void)selectSubtitleTrackItem:(NSMenuItem *)item {
@@ -5150,6 +5354,24 @@ static const NSTimeInterval kLWChannelSwitchSettleSeconds = 0.10;
     if (root && (theatreMode || fullScreenMode) && root->theatreHoverVisible) {
         if (LMMotionNow() - root->lastTheatreHoverTime > 2.5) {
             [self setTheatreToolbarHover:NO];
+        }
+    }
+
+    if (castTargetId) {
+        NSTimeInterval now = LMMotionNow();
+        if (now - lastCastCheckTime >= 1.0) {
+            lastCastCheckTime = now;
+            NSDictionary *active = LMCastActiveSession();
+            if (!active || ![[active objectForKey:@"targetId"] isEqual:castTargetId]) {
+                [castTargetId release]; castTargetId = nil;
+                [castTargetName release]; castTargetName = nil;
+                castPaused = NO;
+                [engine setMuted:castSavedMuted];
+                [self updateHeaderTitle];
+                [self updateTransportAndEPG];
+            } else {
+                castPaused = [[active objectForKey:@"paused"] boolValue];
+            }
         }
     }
 }

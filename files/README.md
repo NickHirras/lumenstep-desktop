@@ -111,3 +111,7 @@ Search filters the open folder. Select a file to inspect its metadata, then open
 When **System Settings → Continuity** is enabled in a personal session and a paired phone exposes shared storage (via KDE Connect `sftp` or the Continuity bridge under `$XDG_RUNTIME_DIR/lumenstep-continuity/mounts/<device>`), Files lists **`<Phone Name>`** under **Locations** so photos and downloads can be browsed and previewed with `Space` Quick Look. Disconnecting or unpairing the device removes the location immediately and returns open views to Home.
 
 Secondary-click selected files (or use **File → Send to Device…**) to send files to an online paired peer via **Send to Device → `<Peer Name>`**, or open Continuity settings via **Send to Nearby Device…**. Preview and demo sessions keep Continuity isolated.
+
+## Wireless Casting
+
+Secondary-click a single video, audio or image file outside Trash and archives (or use **File → Cast to Device**) to stream it directly to a discovered Google Cast or AirPlay 2 TV or speaker via shared `LumenCast.h` and `LMIconCast`. Files sends only the resolved path over the private casting control socket; the shell serves it via a per-session IP-allowlisted, capability-token HTTP URL.

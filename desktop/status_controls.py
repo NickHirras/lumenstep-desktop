@@ -325,7 +325,7 @@ class _ConnectivityPopoverBase:
                 pc.output = None
                 if layers is not None:
                     layers.send('powerControls', present=False, serial=pc.serial)
-        for attr in ('bluetooth_controls', 'network_controls'):
+        for attr in ('casting_controls', 'bluetooth_controls', 'network_controls'):
             other = getattr(self.settings, attr, None)
             if other is not None and other is not self and other.is_open():
                 other.hide()
@@ -463,6 +463,189 @@ class BluetoothControls(_ConnectivityPopoverBase):
             self.disconnect_device(message.get('path'))
         elif action == 'openSettings':
             self.open_settings()
+
+
+class CastingControls(_ConnectivityPopoverBase):
+    """Native popover controller for Google Cast, AirPlay 2 and Miracast."""
+    _name = 'cast'
+    _is_casting_controls = True
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.source_mode = 'screen'
+        self.include_audio = True
+        self.selected_output = ''
+        self.selected_window = None
+        self._outputs = []
+        self._windows = []
+
+    def _native_kind(self):
+        return 'castingControls'
+
+    def _indicator_attr(self):
+        return 'cast_indicator'
+
+    def _title(self):
+        return 'Cast'
+
+    def _service(self):
+        svc = getattr(self.settings, 'casting_service', None)
+        return svc if getattr(svc, '_is_casting_service', False) is True else None
+
+    def _refresh_sources(self):
+        desktop = getattr(self.settings, 'desktop', None)
+        layers = getattr(desktop, 'layers', None) if desktop is not None else None
+        if layers is not None and isinstance(getattr(layers, 'sizes', None), dict):
+            self._outputs = list(layers.sizes.keys())
+        else:
+            self._outputs = []
+        if self._outputs and self.selected_output not in self._outputs:
+            self.selected_output = self._outputs[0]
+        win_path = Path(os.getenv('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR') or '/tmp') / 'lumen-windows.json'
+        wins = []
+        try:
+            import capture
+            wins = capture.parse_windows_snapshot(win_path)
+        except Exception:
+            wins = []
+        self._windows = wins
+        if self.selected_window is not None:
+            titles = {(w.get('app_id'), w.get('title')) for w in wins}
+            if (self.selected_window.get('app_id'), self.selected_window.get('title')) not in titles:
+                self.selected_window = None
+
+    def popover_state(self):
+        svc = self._service()
+        snap = svc.snapshot() if svc is not None else {
+            'enabled': False, 'scanning': False, 'devices': [], 'session': {'state': 'idle'},
+            'defaultSource': self.source_mode, 'includeAudio': self.include_audio, 'error': '',
+        }
+        return dict(
+            present=bool(snap.get('enabled', False) or True),
+            enabled=bool(snap.get('enabled', False)),
+            scanning=bool(snap.get('scanning', False)),
+            sourceMode=str(self.source_mode or snap.get('defaultSource') or 'screen'),
+            includeAudio=bool(self.include_audio),
+            outputs=list(self._outputs),
+            selectedOutput=str(self.selected_output or ''),
+            windowLabel=(self.selected_window.get('label') if isinstance(self.selected_window, dict) else ''),
+            session=dict(snap.get('session') or {'state': 'idle'}),
+            devices=list(snap.get('devices') or ()),
+            error=str(snap.get('error') or ''),
+            reducedMotion=self._is_reduced(),
+        )
+
+    def _on_open(self):
+        svc = self._service()
+        if svc is not None:
+            self.source_mode = svc.default_source
+            self.include_audio = svc.include_audio
+            svc.scan(timeout=1.0)
+        self._refresh_sources()
+
+    def on_state_changed(self):
+        if self.native_output is not None:
+            self._send_native(present=True)
+
+    def open_settings(self):
+        self.hide()
+        self.settings.show('casting')
+
+    def _pick_window(self):
+        desktop = getattr(self.settings, 'desktop', None)
+        layers = getattr(desktop, 'layers', None) if desktop is not None else None
+        if layers is None or not hasattr(layers, 'controls'):
+            return
+        self._refresh_sources()
+        try:
+            import capture
+            outputs = capture.discover_outputs()
+        except Exception:
+            outputs = []
+        if not outputs:
+            outputs = [dict(name=name, x=0, y=0, width=sz[0], height=sz[1])
+                       for name, sz in (getattr(layers, 'sizes', {}) or {}).items()]
+        if not self._windows or not outputs:
+            return
+        prev_output = self.native_output
+        prev_anchor = self.native_anchor
+        self.hide()
+
+        def picked(win):
+            if isinstance(win, dict):
+                self.selected_window = win
+                self.source_mode = 'window'
+            if prev_output and prev_output in (getattr(layers, 'sizes', {}) or {}):
+                self.serial += 1
+                self.native_output = prev_output
+                self.native_anchor = prev_anchor
+                self._send_native(present=True)
+
+        layers.controls.start_pick('window', self._windows, outputs, picked)
+
+    def dispatch_native(self, message):
+        if message.get('serial') != self.serial:
+            return
+        action = message.get('action')
+        if action == 'dismiss':
+            if self.native_output is not None:
+                self.native_output = None
+                layers = getattr(getattr(self.settings, 'desktop', None), 'layers', None)
+                if layers is not None:
+                    layers.panel.redraw()
+            return
+        svc = self._service()
+        if action == 'openSettings':
+            self.open_settings()
+        elif action == 'setMode':
+            mode = message.get('mode')
+            if mode in ('screen', 'window', 'audio'):
+                self.source_mode = mode
+                if svc is not None:
+                    svc.set_preference('defaultSource', mode)
+                if mode == 'window' and self.selected_window is None:
+                    self._pick_window()
+                    return
+                self._send_native(present=True)
+        elif action == 'toggleAudio':
+            self.include_audio = bool(message.get('enabled'))
+            if svc is not None:
+                svc.set_preference('includeAudio', self.include_audio)
+            self._send_native(present=True)
+        elif action == 'pickWindow':
+            self._pick_window()
+        elif action == 'cycleOutput':
+            self._refresh_sources()
+            if len(self._outputs) > 1:
+                idx = self._outputs.index(self.selected_output) if self.selected_output in self._outputs else 0
+                self.selected_output = self._outputs[(idx + 1) % len(self._outputs)]
+                self._send_native(present=True)
+        elif action == 'cast' and svc is not None:
+            target_id = str(message.get('targetId') or '')
+            region = None
+            wtitle = ''
+            if self.source_mode == 'window' and isinstance(self.selected_window, dict):
+                w = self.selected_window
+                region = (int(w['x']), int(w['y']), int(w['width']), int(w['height']))
+                wtitle = str(w.get('title') or w.get('label') or 'Window')
+            svc.start_screen_cast(
+                target_id,
+                source_mode=self.source_mode,
+                output_name=self.selected_output or str(self.native_output or ''),
+                region=region,
+                window_title=wtitle,
+                include_audio=self.include_audio,
+            )
+            self._send_native(present=True)
+        elif action == 'stop' and svc is not None:
+            svc.stop()
+            self._send_native(present=True)
+        elif action == 'mediaPlayPause' and svc is not None:
+            svc.media_control('toggle')
+            self._send_native(present=True)
+        elif action == 'scan' and svc is not None:
+            svc.scan(timeout=1.2)
+            self._send_native(present=True)
 
 class NetworkControls(_ConnectivityPopoverBase):
     """Native popover controller replacing nm-applet menu."""
@@ -817,3 +1000,186 @@ class NetworkControls(_ConnectivityPopoverBase):
             self.toggle_vpn(message.get('uuid'), bool(message.get('active')))
         elif action == 'openSettings':
             self.open_settings()
+
+
+class CastingControls(_ConnectivityPopoverBase):
+    """Native popover controller for Google Cast, AirPlay 2 and Miracast."""
+    _name = 'cast'
+    _is_casting_controls = True
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.source_mode = 'screen'
+        self.include_audio = True
+        self.selected_output = ''
+        self.selected_window = None
+        self._outputs = []
+        self._windows = []
+
+    def _native_kind(self):
+        return 'castingControls'
+
+    def _indicator_attr(self):
+        return 'cast_indicator'
+
+    def _title(self):
+        return 'Cast'
+
+    def _service(self):
+        svc = getattr(self.settings, 'casting_service', None)
+        return svc if getattr(svc, '_is_casting_service', False) is True else None
+
+    def _refresh_sources(self):
+        desktop = getattr(self.settings, 'desktop', None)
+        layers = getattr(desktop, 'layers', None) if desktop is not None else None
+        if layers is not None and isinstance(getattr(layers, 'sizes', None), dict):
+            self._outputs = list(layers.sizes.keys())
+        else:
+            self._outputs = []
+        if self._outputs and self.selected_output not in self._outputs:
+            self.selected_output = self._outputs[0]
+        win_path = Path(os.getenv('LUMEN_RUN') or os.environ.get('XDG_RUNTIME_DIR') or '/tmp') / 'lumen-windows.json'
+        wins = []
+        try:
+            import capture
+            wins = capture.parse_windows_snapshot(win_path)
+        except Exception:
+            wins = []
+        self._windows = wins
+        if self.selected_window is not None:
+            titles = {(w.get('app_id'), w.get('title')) for w in wins}
+            if (self.selected_window.get('app_id'), self.selected_window.get('title')) not in titles:
+                self.selected_window = None
+
+    def popover_state(self):
+        svc = self._service()
+        snap = svc.snapshot() if svc is not None else {
+            'enabled': False, 'scanning': False, 'devices': [], 'session': {'state': 'idle'},
+            'defaultSource': self.source_mode, 'includeAudio': self.include_audio, 'error': '',
+        }
+        return dict(
+            present=bool(snap.get('enabled', False) or True),
+            enabled=bool(snap.get('enabled', False)),
+            scanning=bool(snap.get('scanning', False)),
+            sourceMode=str(self.source_mode or snap.get('defaultSource') or 'screen'),
+            includeAudio=bool(self.include_audio),
+            outputs=list(self._outputs),
+            selectedOutput=str(self.selected_output or ''),
+            windowLabel=(self.selected_window.get('label') if isinstance(self.selected_window, dict) else ''),
+            session=dict(snap.get('session') or {'state': 'idle'}),
+            devices=list(snap.get('devices') or ()),
+            error=str(snap.get('error') or ''),
+            reducedMotion=self._is_reduced(),
+        )
+
+    def _on_open(self):
+        svc = self._service()
+        if svc is not None:
+            self.source_mode = svc.default_source
+            self.include_audio = svc.include_audio
+            svc.scan(timeout=1.0)
+        self._refresh_sources()
+
+    def on_state_changed(self):
+        if self.native_output is not None:
+            self._send_native(present=True)
+
+    def open_settings(self):
+        self.hide()
+        self.settings.show('casting')
+
+    def _pick_window(self):
+        desktop = getattr(self.settings, 'desktop', None)
+        layers = getattr(desktop, 'layers', None) if desktop is not None else None
+        if layers is None or not hasattr(layers, 'controls'):
+            return
+        self._refresh_sources()
+        try:
+            import capture
+            outputs = capture.discover_outputs()
+        except Exception:
+            outputs = []
+        if not outputs:
+            outputs = [dict(name=name, x=0, y=0, width=sz[0], height=sz[1])
+                       for name, sz in (getattr(layers, 'sizes', {}) or {}).items()]
+        if not self._windows or not outputs:
+            return
+        prev_output = self.native_output
+        prev_anchor = self.native_anchor
+        self.hide()
+
+        def picked(win):
+            if isinstance(win, dict):
+                self.selected_window = win
+                self.source_mode = 'window'
+            if prev_output and prev_output in (getattr(layers, 'sizes', {}) or {}):
+                self.serial += 1
+                self.native_output = prev_output
+                self.native_anchor = prev_anchor
+                self._send_native(present=True)
+
+        layers.controls.start_pick('window', self._windows, outputs, picked)
+
+    def dispatch_native(self, message):
+        if message.get('serial') != self.serial:
+            return
+        action = message.get('action')
+        if action == 'dismiss':
+            if self.native_output is not None:
+                self.native_output = None
+                layers = getattr(getattr(self.settings, 'desktop', None), 'layers', None)
+                if layers is not None:
+                    layers.panel.redraw()
+            return
+        svc = self._service()
+        if action == 'openSettings':
+            self.open_settings()
+        elif action == 'setMode':
+            mode = message.get('mode')
+            if mode in ('screen', 'window', 'audio'):
+                self.source_mode = mode
+                if svc is not None:
+                    svc.set_preference('defaultSource', mode)
+                if mode == 'window' and self.selected_window is None:
+                    self._pick_window()
+                    return
+                self._send_native(present=True)
+        elif action == 'toggleAudio':
+            self.include_audio = bool(message.get('enabled'))
+            if svc is not None:
+                svc.set_preference('includeAudio', self.include_audio)
+            self._send_native(present=True)
+        elif action == 'pickWindow':
+            self._pick_window()
+        elif action == 'cycleOutput':
+            self._refresh_sources()
+            if len(self._outputs) > 1:
+                idx = self._outputs.index(self.selected_output) if self.selected_output in self._outputs else 0
+                self.selected_output = self._outputs[(idx + 1) % len(self._outputs)]
+                self._send_native(present=True)
+        elif action == 'cast' and svc is not None:
+            target_id = str(message.get('targetId') or '')
+            region = None
+            wtitle = ''
+            if self.source_mode == 'window' and isinstance(self.selected_window, dict):
+                w = self.selected_window
+                region = (int(w['x']), int(w['y']), int(w['width']), int(w['height']))
+                wtitle = str(w.get('title') or w.get('label') or 'Window')
+            svc.start_screen_cast(
+                target_id,
+                source_mode=self.source_mode,
+                output_name=self.selected_output or str(self.native_output or ''),
+                region=region,
+                window_title=wtitle,
+                include_audio=self.include_audio,
+            )
+            self._send_native(present=True)
+        elif action == 'stop' and svc is not None:
+            svc.stop()
+            self._send_native(present=True)
+        elif action == 'mediaPlayPause' and svc is not None:
+            svc.media_control('toggle')
+            self._send_native(present=True)
+        elif action == 'scan' and svc is not None:
+            svc.scan(timeout=1.2)
+            self._send_native(present=True)

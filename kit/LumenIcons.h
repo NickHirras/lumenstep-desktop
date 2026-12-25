@@ -15,7 +15,7 @@ typedef enum {
     LMIconPlay, LMIconStop, LMIconMinus, LMIconInfo,
     LMIconSliders, LMIconDrive, LMIconEject, LMIconPrinter, LMIconHistory,
     LMIconStar, LMIconKeyboard, LMIconWifi, LMIconPerson, LMIconLock,
-    LMIconClock, LMIconWarning, LMIconComputer
+    LMIconClock, LMIconWarning, LMIconComputer, LMIconCast
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -171,6 +171,21 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
             LM_MOVE(10,8); LM_LINE(10,11.6); LM_MOVE(10,14); LM_LINE(10,14.1); break;
         case LMIconComputer:
             LM_BOX(4,4,12,9,1.5); LM_MOVE(2,16); LM_LINE(18,16); break;
+        case LMIconCast:
+            LM_MOVE(2.5,6.0); LM_LINE(2.5,5.0);
+            LM_CURVE(4.0,3.5, 2.5,4.17, 3.17,3.5);
+            LM_LINE(16.0,3.5);
+            LM_CURVE(17.5,5.0, 16.83,3.5, 17.5,4.17);
+            LM_LINE(17.5,14.5);
+            LM_CURVE(16.0,16.0, 17.5,15.33, 16.83,16.0);
+            LM_LINE(13.0,16.0);
+            LM_MOVE(3.0,7.9);
+            [path appendBezierPathWithArcWithCenter:NSMakePoint(3.0,15.5) radius:7.6
+                startAngle:270 endAngle:360 clockwise:NO];
+            LM_MOVE(3.0,11.3);
+            [path appendBezierPathWithArcWithCenter:NSMakePoint(3.0,15.5) radius:4.2
+                startAngle:270 endAngle:360 clockwise:NO];
+            LM_OVAL(2.5,14.5,1.4,1.4); break;
     }
 #undef LM_MOVE
 #undef LM_LINE

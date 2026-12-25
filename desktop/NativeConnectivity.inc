@@ -1142,3 +1142,479 @@ static void connDrawTabular(NSString *str, NSRect box, NSFont *font, NSColor *co
     [footLbl drawAtPoint:NSMakePoint(round(NSMidX(footerRect) - fs.width * 0.5), round(NSMidY(footerRect) - fs.height * 0.5)) withAttributes:ff];
 }
 @end
+
+// ---------------------------------------------------------------------------
+// Native Casting Popover (Google Cast, AirPlay 2 & Miracast)
+// ---------------------------------------------------------------------------
+
+static void connDrawCastGlyph(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
+    NSRect box = NSMakeRect(cx - size * 0.5, cy - size * 0.5, size, size);
+    LMDrawIcon(LMIconCast, box, color, NO);
+}
+
+@interface CastControls : NSObject {
+    LayerWindow *window;
+    int serial;
+}
+- (void)receive:(NSDictionary *)message;
+- (void)close:(NSString *)action;
+- (void)syncOutputs:(NSDictionary *)walls;
+@end
+
+@interface CastCard : NSView {
+    CastControls *owner;
+    NSDictionary *state;
+    NSRect card, segRects[3], pickerRect, audioSwitchRect, footerRect;
+    NSRect activePauseRect, activeStopRect;
+    NSRect rowRects[12], btnRects[12];
+    NSString *rowIds[12];
+    BOOL rowActive[12];
+    BOOL rowOnline[12];
+    BOOL hasPicker, hasActiveSession, activeCanPause;
+    int rowCount, focusedStop, hoveredStop;
+    LMSpring revealSpring, audioSpring;
+    NSTimeInterval animRequested;
+    BOOL revealReady, audioReady;
+}
+- (id)initWithCastOwner:(CastControls *)controls;
+- (void)update:(NSDictionary *)message;
+@end
+
+@implementation CastControls
+- (void)close:(NSString *)action {
+    if (!window) return;
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
+        @"castingControls", @"kind",
+        action, @"action",
+        [NSNumber numberWithInt:serial], @"serial", nil]);
+    [window setKeyboardActive:NO];
+    [window close];
+    [window autorelease];
+    window = nil;
+}
+- (void)syncOutputs:(NSDictionary *)walls {
+    if (window && ![walls objectForKey:[window output]]) [self close:@"dismiss"];
+}
+- (void)receive:(NSDictionary *)message {
+    int next = number(message, @"serial");
+    if (!number(message, @"present")) { [self close:@"dismiss"]; return; }
+    if (window && serial == next) {
+        [(CastCard *)[window contentView] update:message];
+        return;
+    }
+    [self close:@"dismiss"];
+    serial = next;
+    NSString *output = [message objectForKey:@"output"];
+    if (![[GSCurrentServer() desktopOutputs] containsObject:output]) return;
+    CastCard *view = [[CastCard alloc] initWithCastOwner:self];
+    [view update:message];
+    window = [[LayerWindow alloc] initOn:output view:view role:@"lumenstep-menu"
+        layer:Overlay anchors:AllEdges zone:-1 bottom:0];
+    [window setKeyboardActive:YES];
+    [window makeKeyWindow];
+    [window setAcceptsMouseMovedEvents:YES];
+    [window makeFirstResponder:view];
+    [view release];
+}
+@end
+
+@implementation CastCard
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (NSString *)accessibilityLabel { return @"Cast"; }
+- (id)initWithCastOwner:(CastControls *)controls {
+    self = [super initWithFrame:NSMakeRect(0, 0, 2, 2)];
+    owner = controls;
+    hoveredStop = -1;
+    return self;
+}
+- (void)dealloc {
+    for (int i = 0; i < 12; i++) [rowIds[i] release];
+    [state release];
+    [super dealloc];
+}
+- (void)sendMsg:(NSDictionary *)extra {
+    NSMutableDictionary *msg = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        @"castingControls", @"kind",
+        [NSNumber numberWithInt:number(state, @"serial")], @"serial", nil];
+    [msg addEntriesFromDictionary:extra];
+    sendEvent(msg);
+}
+- (int)totalStops {
+    return 3 + (hasPicker ? 1 : 0) + 1 + (hasActiveSession ? (activeCanPause ? 2 : 1) : 0) + rowCount + 1;
+}
+- (void)place {
+    for (int i = 0; i < 12; i++) { [rowIds[i] release]; rowIds[i] = nil; }
+    rowCount = 0;
+    CGFloat w = MIN(LMSizePopover, MAX(240, NSWidth([self bounds]) - 24));
+    CGFloat anchor = [state objectForKey:@"x"] ? number(state, @"x") : (NSWidth([self bounds]) - w / 2 - 12);
+    CGFloat x = MAX(12, MIN(NSWidth([self bounds]) - w - 12, round(anchor - w / 2)));
+    BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+    CGFloat slide = reduced ? 0.0 : (CGFloat)((1.0 - revealSpring.value) * -8.0);
+    CGFloat y = LMSizePanel + 6 + slide;
+    CGFloat left = x + 12, inner = w - 24, top = y + 12;
+
+    top += 24 + 10; // Header
+    CGFloat segW = floor((inner - 4) / 3.0);
+    for (int i = 0; i < 3; i++) {
+        segRects[i] = NSMakeRect(left + i * (segW + 2), top, segW, 30);
+    }
+    top += 30 + 10;
+
+    NSString *mode = [state objectForKey:@"sourceMode"] ?: @"screen";
+    NSArray *outputs = [state objectForKey:@"outputs"];
+    hasPicker = [mode isEqual:@"window"] || ([mode isEqual:@"screen"] && [outputs count] > 1);
+    pickerRect = hasPicker ? NSMakeRect(left, top, inner, 30) : NSZeroRect;
+    if (hasPicker) top += 30 + 8;
+
+    audioSwitchRect = NSMakeRect(left + inner - 38, top, 38, 24);
+    top += 24 + 10 + 1 + 8;
+
+    NSDictionary *sess = [state objectForKey:@"session"];
+    NSString *sessState = [sess isKindOfClass:[NSDictionary class]] ? ([sess objectForKey:@"state"] ?: @"idle") : @"idle";
+    hasActiveSession = [sessState isEqual:@"connecting"] || [sessState isEqual:@"pairing"] || [sessState isEqual:@"casting"];
+    activeCanPause = hasActiveSession && [[sess objectForKey:@"sourceMode"] isEqual:@"media"];
+    activePauseRect = NSZeroRect;
+    activeStopRect = NSZeroRect;
+    if (hasActiveSession) {
+        if (activeCanPause) {
+            activeStopRect = NSMakeRect(left + inner - 56, top + 8, 52, 28);
+            activePauseRect = NSMakeRect(NSMinX(activeStopRect) - 58, top + 8, 52, 28);
+        } else {
+            activeStopRect = NSMakeRect(left + inner - 58, top + 8, 54, 28);
+        }
+        top += 48 + 8;
+    }
+
+    top += 18; // DEVICES heading
+    NSArray *devs = [state objectForKey:@"devices"];
+    for (NSDictionary *dev in devs) {
+        if (rowCount >= 12) break;
+        rowRects[rowCount] = NSMakeRect(left, top, inner, 44);
+        btnRects[rowCount] = NSMakeRect(left + inner - 64, top + 8, 60, 28);
+        rowIds[rowCount] = [[dev objectForKey:@"id"] copy];
+        rowActive[rowCount] = number(dev, @"active") != 0;
+        rowOnline[rowCount] = number(dev, @"online") != 0;
+        rowCount++;
+        top += 48;
+    }
+    if (!rowCount) top += 32;
+    if ([[state objectForKey:@"error"] length]) top += 22;
+    top += 1 + 8;
+    footerRect = NSMakeRect(left, top, inner, 32);
+    top += 32 + 12;
+    card = NSMakeRect(x, y, w, top - y);
+    int total = [self totalStops];
+    if (focusedStop >= total) focusedStop = total - 1;
+    if (focusedStop < 0) focusedStop = 0;
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)size { [self place]; }
+- (void)update:(NSDictionary *)message {
+    [state release];
+    state = [message retain];
+    BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+    double now = LMMotionNow();
+    if (!revealReady) {
+        LMSpringTargetSpatial(&revealSpring, 1.0, now, LMSpringSpatialFast, 0.004, reduced);
+        if (!reduced) { revealSpring.value = 0.0; revealSpring.velocity = 0.0; }
+        revealReady = YES;
+    }
+    double aDest = number(state, @"includeAudio") ? 1.0 : 0.0;
+    if (!audioReady || audioSpring.destination != aDest || reduced) {
+        LMSpringTargetSpatial(&audioSpring, aDest, now, LMSpringSpatialFast, 0.004, !audioReady || reduced);
+        audioReady = YES;
+    }
+    [self place];
+    [self setNeedsDisplay:YES];
+}
+- (void)activateStop:(int)stop {
+    int cur = 0;
+    if (stop < 3) {
+        static NSString *const modes[] = { @"screen", @"window", @"audio" };
+        [self sendMsg:[NSDictionary dictionaryWithObjectsAndKeys:@"setMode", @"action", modes[stop], @"mode", nil]];
+        return;
+    }
+    cur = 3;
+    if (hasPicker) {
+        if (stop == cur) {
+            NSString *mode = [state objectForKey:@"sourceMode"] ?: @"screen";
+            [self sendMsg:[NSDictionary dictionaryWithObject:[mode isEqual:@"window"] ? @"pickWindow" : @"cycleOutput" forKey:@"action"]];
+            return;
+        }
+        cur++;
+    }
+    if (stop == cur) {
+        BOOL next = !number(state, @"includeAudio");
+        [self sendMsg:[NSDictionary dictionaryWithObjectsAndKeys:
+            @"toggleAudio", @"action", [NSNumber numberWithBool:next], @"enabled", nil]];
+        return;
+    }
+    cur++;
+    if (hasActiveSession) {
+        if (activeCanPause) {
+            if (stop == cur) { [self sendMsg:[NSDictionary dictionaryWithObject:@"mediaPlayPause" forKey:@"action"]]; return; }
+            cur++;
+        }
+        if (stop == cur) { [self sendMsg:[NSDictionary dictionaryWithObject:@"stop" forKey:@"action"]]; return; }
+        cur++;
+    }
+    if (stop < cur + rowCount) {
+        int idx = stop - cur;
+        if (rowActive[idx]) [self sendMsg:[NSDictionary dictionaryWithObject:@"stop" forKey:@"action"]];
+        else if (rowOnline[idx] && rowIds[idx]) {
+            [self sendMsg:[NSDictionary dictionaryWithObjectsAndKeys:@"cast", @"action", rowIds[idx], @"targetId", nil]];
+        }
+        return;
+    }
+    [owner close:@"openSettings"];
+}
+- (int)hitStop:(NSPoint)pt {
+    int cur = 0;
+    for (int i = 0; i < 3; i++) if (NSPointInRect(pt, segRects[i])) return i;
+    cur = 3;
+    if (hasPicker) { if (NSPointInRect(pt, pickerRect)) return cur; cur++; }
+    if (NSPointInRect(pt, audioSwitchRect)) return cur;
+    cur++;
+    if (hasActiveSession) {
+        if (activeCanPause) { if (NSPointInRect(pt, activePauseRect)) return cur; cur++; }
+        if (NSPointInRect(pt, activeStopRect)) return cur;
+        cur++;
+    }
+    for (int i = 0; i < rowCount; i++) {
+        if (NSPointInRect(pt, btnRects[i]) || NSPointInRect(pt, rowRects[i])) return cur + i;
+    }
+    cur += rowCount;
+    if (NSPointInRect(pt, footerRect)) return cur;
+    return -1;
+}
+- (BOOL)consumeLayerEvent:(NSEvent *)event {
+    NSEventType type = [event type];
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    int total = [self totalStops];
+    if (type == NSLeftMouseDown || type == NSRightMouseDown) {
+        if (!NSPointInRect(pt, card)) { [owner close:@"dismiss"]; return YES; }
+        if (type == NSRightMouseDown) return YES;
+        int hit = [self hitStop:pt];
+        if (hit >= 0) { focusedStop = hit; [self activateStop:hit]; }
+        return YES;
+    }
+    if (type == NSMouseMoved) {
+        int h = [self hitStop:pt];
+        if (h != hoveredStop) { hoveredStop = h; [self setNeedsDisplay:YES]; }
+        return YES;
+    }
+    if (type == NSKeyDown) {
+        NSString *raw = [event charactersIgnoringModifiers];
+        if (![raw length]) return NO;
+        unichar key = [raw characterAtIndex:0];
+        if (key == 27) { [owner close:@"dismiss"]; return YES; }
+        if (key == NSDownArrowFunctionKey || key == '\t') {
+            focusedStop = (focusedStop + 1) % total;
+            [self setNeedsDisplay:YES]; return YES;
+        }
+        if (key == NSUpArrowFunctionKey || key == NSBackTabCharacter) {
+            focusedStop = (focusedStop + total - 1) % total;
+            [self setNeedsDisplay:YES]; return YES;
+        }
+        if ((key == '\r' || key == '\n' || key == ' ') && ![event isARepeat]) {
+            [self activateStop:focusedStop]; return YES;
+        }
+    }
+    return NO;
+}
+- (void)drawRect:(NSRect)dirty {
+    if (!state) return;
+    double now = LMMotionNow();
+    BOOL reduced = LMReducedMotion() || number(state, @"reducedMotion");
+    BOOL anim = NO;
+    if (reduced) {
+        revealSpring.value = 1.0; revealSpring.end = 0.0;
+        audioSpring.value = number(state, @"includeAudio") ? 1.0 : 0.0; audioSpring.end = 0.0;
+    } else {
+        anim |= LMSpringAdvance(&revealSpring, now);
+        anim |= LMSpringAdvance(&audioSpring, now);
+    }
+    if (anim) LMRequestFrame(self, &animRequested);
+    [self place];
+
+    double alpha = reduced ? 1.0 : lmClamp01(revealSpring.value);
+    LMPalette pal = LMPaletteCurrent();
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:card xRadius:14 yRadius:14];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [[[NSShadow alloc] init] autorelease];
+    [shadow setShadowColor:[NSColor colorWithCalibratedWhite:0 alpha:(pal.dark ? 0.42 : 0.22) * alpha]];
+    [shadow setShadowOffset:NSMakeSize(0, -12)];
+    [shadow setShadowBlurRadius:32];
+    [shadow set];
+    [[LMColorSurfaceBg() colorWithAlphaComponent:alpha] setFill];
+    [body fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setStroke];
+    [body setLineWidth:1.0];
+    [body stroke];
+
+    NSColor *ink = [LMRawColor(pal.ink) colorWithAlphaComponent:alpha];
+    NSColor *muted = [LMRawColor(pal.muted) colorWithAlphaComponent:alpha];
+    NSColor *accentText = [LMRawColor(pal.accentText) colorWithAlphaComponent:alpha];
+    NSColor *hoverFill = [ink colorWithAlphaComponent:(pal.dark ? 0.09 : 0.06) * alpha];
+    CGFloat left = NSMinX(card) + 12, inner = NSWidth(card) - 24, top = NSMinY(card) + 12;
+
+    connDrawCastGlyph(left + 10, top + 12, 18.0, hasActiveSession ? accentText : ink);
+    shellText(@"Cast", NSMakeRect(left + 26, top + 1, inner - 110, 22), shellFont(14, YES, ink));
+    if (number(state, @"scanning")) {
+        shellText(@"Scanning…", NSMakeRect(left + inner - 80, top + 3, 80, 18), shellFont(11.5, NO, muted));
+    }
+    top += 34;
+
+    NSString *mode = [state objectForKey:@"sourceMode"] ?: @"screen";
+    NSString *segLabels[3] = { @"Screen", @"Window", @"Audio" };
+    NSString *segModes[3] = { @"screen", @"window", @"audio" };
+    NSRect track = NSMakeRect(left, top, inner, 30);
+    [[LMRawColor(pal.segmentedBg) colorWithAlphaComponent:alpha] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:8 yRadius:8] fill];
+    for (int i = 0; i < 3; i++) {
+        NSRect sr = segRects[i];
+        BOOL sel = [mode isEqual:segModes[i]];
+        if (sel) {
+            [[LMRawColor(pal.segmentedSelectedBg) colorWithAlphaComponent:alpha] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(sr, 2, 2) xRadius:6 yRadius:6] fill];
+        } else if (hoveredStop == i) {
+            [hoverFill setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(sr, 2, 2) xRadius:6 yRadius:6] fill];
+        }
+        if (focusedStop == i) {
+            connDrawRoundedStroke(NSInsetRect(sr, 1, 1), 7, 2.0, [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha]);
+        }
+        NSDictionary *sf = shellFont(12, sel, sel ? ink : muted);
+        NSSize ss = [segLabels[i] sizeWithAttributes:sf];
+        [segLabels[i] drawAtPoint:NSMakePoint(round(NSMidX(sr) - ss.width * 0.5), round(NSMidY(sr) - ss.height * 0.5)) withAttributes:sf];
+    }
+    top += 40;
+
+    int stopIdx = 3;
+    if (hasPicker) {
+        NSBezierPath *pp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pickerRect, 0.5, 0.5) xRadius:8 yRadius:8];
+        if (hoveredStop == stopIdx) { [hoverFill setFill]; [pp fill]; }
+        [(focusedStop == stopIdx ? [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha] : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]) setStroke];
+        [pp setLineWidth:(focusedStop == stopIdx) ? 2.0 : 1.0];
+        [pp stroke];
+        NSString *plbl = [mode isEqual:@"window"]
+            ? ([[state objectForKey:@"windowLabel"] length] ? [state objectForKey:@"windowLabel"] : @"Choose Window…")
+            : ([state objectForKey:@"selectedOutput"] ?: @"Display");
+        shellText(plbl, NSMakeRect(NSMinX(pickerRect) + 10, NSMinY(pickerRect) + 5, NSWidth(pickerRect) - 20, 20), shellFont(12, NO, ink));
+        top += 38;
+        stopIdx++;
+    }
+
+    shellText(@"Computer audio", NSMakeRect(left, top + 2, inner - 48, 20), shellFont(12.5, NO, ink));
+    connDrawSwitch(audioSwitchRect, audioSpring.value, YES, focusedStop == stopIdx, &pal, alpha);
+    stopIdx++;
+    top += 34;
+    [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setFill];
+    NSRectFill(NSMakeRect(left, top, inner, 1));
+    top += 9;
+
+    if (hasActiveSession) {
+        NSDictionary *sess = [state objectForKey:@"session"];
+        NSRect box = NSMakeRect(left, top, inner, 44);
+        [[LMRawColor(pal.accentSoft) colorWithAlphaComponent:alpha] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:10 yRadius:10] fill];
+        NSString *tName = [sess objectForKey:@"targetName"] ?: @"TV";
+        NSString *sState = [sess objectForKey:@"state"] ?: @"casting";
+        NSString *sub = [sState isEqual:@"casting"]
+            ? ([sess objectForKey:@"protocolLabel"] ?: @"Casting")
+            : @"Connecting…";
+        CGFloat textMax = (activeCanPause ? NSMinX(activePauseRect) : NSMinX(activeStopRect)) - left - 16;
+        shellText(tName, NSMakeRect(left + 10, top + 5, MAX(40, textMax), 17), shellFont(12.5, YES, ink));
+        shellText(sub, NSMakeRect(left + 10, top + 22, MAX(40, textMax), 15), shellFont(11, NO, accentText));
+
+        if (activeCanPause) {
+            NSBezierPath *pb = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(activePauseRect, 0.5, 0.5) xRadius:7 yRadius:7];
+            [(focusedStop == stopIdx ? [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha] : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]) setStroke];
+            [pb setLineWidth:(focusedStop == stopIdx) ? 2.0 : 1.0];
+            [pb stroke];
+            NSString *pTxt = number(sess, @"paused") ? @"Play" : @"Pause";
+            NSDictionary *pf = shellFont(11, YES, ink);
+            NSSize ps = [pTxt sizeWithAttributes:pf];
+            [pTxt drawAtPoint:NSMakePoint(round(NSMidX(activePauseRect) - ps.width * 0.5), round(NSMidY(activePauseRect) - ps.height * 0.5)) withAttributes:pf];
+            stopIdx++;
+        }
+        NSBezierPath *sb = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(activeStopRect, 0.5, 0.5) xRadius:7 yRadius:7];
+        [[LMColorSurfaceBg() colorWithAlphaComponent:alpha] setFill];
+        [sb fill];
+        [(focusedStop == stopIdx ? [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha] : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]) setStroke];
+        [sb setLineWidth:(focusedStop == stopIdx) ? 2.0 : 1.0];
+        [sb stroke];
+        NSDictionary *stf = shellFont(11, YES, ink);
+        NSSize sts = [@"Stop" sizeWithAttributes:stf];
+        [@"Stop" drawAtPoint:NSMakePoint(round(NSMidX(activeStopRect) - sts.width * 0.5), round(NSMidY(activeStopRect) - sts.height * 0.5)) withAttributes:stf];
+        stopIdx++;
+        top += 56;
+    }
+
+    shellText(@"DEVICES", NSMakeRect(left, top, inner, 16), shellFont(11, YES, muted));
+    top += 18;
+    NSArray *devs = [state objectForKey:@"devices"];
+    if (rowCount) {
+        for (int i = 0; i < rowCount; i++) {
+            NSDictionary *d = [devs objectAtIndex:i];
+            NSRect rr = rowRects[i];
+            NSRect br = btnRects[i];
+            BOOL isAct = rowActive[i];
+            BOOL online = rowOnline[i];
+            if (hoveredStop == stopIdx + i) {
+                [hoverFill setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:rr xRadius:8 yRadius:8] fill];
+            }
+            NSString *cat = [d objectForKey:@"category"] ?: @"tv";
+            connDrawBtCategory([cat isEqual:@"speaker"] ? @"speaker" : @"computer",
+                               NSMinX(rr) + 12, NSMidY(rr), 15.0, isAct ? accentText : muted);
+            CGFloat textW = MAX(40, NSMinX(br) - (NSMinX(rr) + 30) - 6);
+            shellText([d objectForKey:@"name"] ?: @"TV", NSMakeRect(NSMinX(rr) + 30, NSMinY(rr) + 4, textW, 17), shellFont(12.5, YES, online ? ink : muted));
+            NSString *proto = [d objectForKey:@"protocolLabel"] ?: @"Cast";
+            NSString *sub = online ? proto : [NSString stringWithFormat:@"%@ · Offline", proto];
+            shellText(sub, NSMakeRect(NSMinX(rr) + 30, NSMinY(rr) + 21, textW, 15), shellFont(11, NO, isAct ? accentText : muted));
+
+            NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(br, 0.5, 0.5) xRadius:7 yRadius:7];
+            if (!isAct && online) {
+                [[LMRawColor(pal.accentFill) colorWithAlphaComponent:alpha] setFill];
+                [bp fill];
+            }
+            [(focusedStop == stopIdx + i ? [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha] :
+              (!isAct && online ? [LMRawColor(pal.accentFill) colorWithAlphaComponent:alpha] : [LMRawColor(pal.border) colorWithAlphaComponent:alpha])) setStroke];
+            [bp setLineWidth:(focusedStop == stopIdx + i) ? 2.0 : 1.0];
+            [bp stroke];
+            NSString *verb = isAct ? @"Stop" : @"Cast";
+            NSColor *vc = (!isAct && online) ? [[NSColor whiteColor] colorWithAlphaComponent:alpha] : (online ? ink : muted);
+            NSDictionary *vf = shellFont(11.5, YES, vc);
+            NSSize vs = [verb sizeWithAttributes:vf];
+            [verb drawAtPoint:NSMakePoint(round(NSMidX(br) - vs.width * 0.5), round(NSMidY(br) - vs.height * 0.5)) withAttributes:vf];
+            top += 48;
+        }
+        stopIdx += rowCount;
+    } else {
+        NSString *empty = number(state, @"enabled")
+            ? (number(state, @"scanning") ? @"Looking for TVs and speakers…" : @"No TVs or speakers found nearby.")
+            : @"Casting is unavailable in Preview.";
+        shellText(empty, NSMakeRect(left, top + 4, inner, 20), shellFont(12, NO, muted));
+        top += 32;
+    }
+
+    NSString *err = [state objectForKey:@"error"];
+    if ([err length]) {
+        shellText(err, NSMakeRect(left, top, inner, 18), shellFont(11, NO, [LMRawColor(pal.critical) colorWithAlphaComponent:alpha]));
+    }
+    [[LMRawColor(pal.border) colorWithAlphaComponent:alpha] setFill];
+    NSRectFill(NSMakeRect(left, NSMinY(footerRect) - 9, inner, 1));
+
+    NSBezierPath *fp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(footerRect, 0.5, 0.5) xRadius:8 yRadius:8];
+    if (hoveredStop == stopIdx) { [hoverFill setFill]; [fp fill]; }
+    [(focusedStop == stopIdx ? [LMRawColor(pal.accentBorder) colorWithAlphaComponent:alpha] : [LMRawColor(pal.border) colorWithAlphaComponent:alpha]) setStroke];
+    [fp setLineWidth:(focusedStop == stopIdx) ? 2.0 : 1.0];
+    [fp stroke];
+    NSString *footLbl = @"Casting Settings…";
+    NSDictionary *ff = shellFont(13, YES, ink);
+    NSSize fs = [footLbl sizeWithAttributes:ff];
+    [footLbl drawAtPoint:NSMakePoint(round(NSMidX(footerRect) - fs.width * 0.5), round(NSMidY(footerRect) - fs.height * 0.5)) withAttributes:ff];
+}
+@end

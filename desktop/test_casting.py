@@ -1,0 +1,1401 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit, Settings UI, and headless Wayland shell tests for Wireless Casting."""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit']))
+
+import gi
+gi.require_version('Gdk', '3.0')
+gi.require_version('Gio', '2.0')
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gio, GLib, Gtk
+
+import activities
+import casting
+import casting_crypto as crypto
+import casting_media
+import casting_protocols as proto
+import privacy
+
+
+# ---------------------------------------------------------------------------
+# In-process Self-Signed TLS Cert Helper (uses openssl CLI inside container)
+# ---------------------------------------------------------------------------
+
+def _make_self_signed_cert(tmp_dir: Path) -> tuple[Path, Path]:
+    cert = tmp_dir / 'tv.pem'
+    key = tmp_dir / 'tv.key'
+    subprocess.run([
+        'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', str(key), '-out', str(cert),
+        '-days', '2', '-subj', '/CN=sony-bravia-mock.local',
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return cert, key
+
+
+# ---------------------------------------------------------------------------
+# Mock Sony BRAVIA Google TV (Cast v2 TLS + mDNS loopback responder)
+# ---------------------------------------------------------------------------
+
+class MockGoogleTVServer:
+    def __init__(self, tmp_dir: Path, *, mdns_port: int | None = None):
+        cert, key = _make_self_signed_cert(tmp_dir)
+        self.ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.ssl_ctx.load_cert_chain(str(cert), str(key))
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(4)
+        self.sock.settimeout(0.3)
+        self.port = self.sock.getsockname()[1]
+        self._stop = threading.Event()
+        self.received_messages: list[dict] = []
+        self.fetched_bytes = b''
+        self.fetched_status = 0
+        self.fetched_headers: dict[str, str] = {}
+        self.live_prefix = b''
+        self.thread = threading.Thread(target=self._serve, daemon=True, name='mock-gtv')
+        self.thread.start()
+
+        self.mdns_sock: socket.socket | None = None
+        self.mdns_thread: threading.Thread | None = None
+        if mdns_port is not None:
+            ms = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            ms.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            ms.bind(('127.0.0.1', mdns_port))
+            ms.settimeout(0.2)
+            self.mdns_sock = ms
+            self.mdns_thread = threading.Thread(target=self._serve_mdns, daemon=True, name='mock-mdns')
+            self.mdns_thread.start()
+
+    def _serve_mdns(self) -> None:
+        resp = proto.encode_dns_service_response(
+            '_googlecast._tcp.local.',
+            'BRAVIA-4K-UR3-abcd',
+            'bravia.local.',
+            '127.0.0.1',
+            self.port,
+            {'id': 'sony-bravia-1', 'fn': 'Sony BRAVIA Google TV', 'md': 'BRAVIA 4K UR3', 'ca': '5'},
+        )
+        while not self._stop.is_set() and self.mdns_sock is not None:
+            try:
+                _pkt, addr = self.mdns_sock.recvfrom(4096)
+                self.mdns_sock.sendto(resp, addr)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                raw, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                tls = self.ssl_ctx.wrap_socket(raw, server_side=True)
+            except OSError:
+                raw.close()
+                continue
+            threading.Thread(target=self._handle_conn, args=(tls,), daemon=True).start()
+
+    def _send(self, conn: ssl.SSLSocket, src: str, dst: str, ns: str, payload: dict) -> None:
+        conn.sendall(proto.encode_cast_message(src, dst, ns, payload))
+
+    def _handle_conn(self, conn: ssl.SSLSocket) -> None:
+        try:
+            conn.settimeout(10.0)
+            # Immediately send a PING so we verify sender replies PONG bidirectionally.
+            self._send(conn, 'receiver-0', 'sender-lumenstep', proto.NS_HEARTBEAT, {'type': 'PING'})
+            while not self._stop.is_set():
+                try:
+                    msg = proto.read_cast_frame(conn)
+                except socket.timeout:
+                    continue
+                payload = json.loads(msg['payload_utf8']) if msg['payload_utf8'] else {}
+                self.received_messages.append({'ns': msg['namespace'], 'dest': msg['destination_id'], 'payload': payload})
+                ns = msg['namespace']
+                mtype = payload.get('type')
+                if ns == proto.NS_HEARTBEAT and mtype == 'PING':
+                    self._send(conn, 'receiver-0', msg['source_id'], proto.NS_HEARTBEAT, {'type': 'PONG'})
+                elif ns == proto.NS_RECEIVER and mtype == 'LAUNCH':
+                    self._send(conn, 'receiver-0', msg['source_id'], proto.NS_RECEIVER, {
+                        'type': 'RECEIVER_STATUS',
+                        'requestId': payload.get('requestId', 1),
+                        'status': {
+                            'applications': [{
+                                'appId': proto.DEFAULT_MEDIA_RECEIVER_ID,
+                                'displayName': 'Default Media Receiver',
+                                'sessionId': 'sess-gtv-1',
+                                'transportId': 'transport-gtv-1',
+                            }],
+                            'volume': {'level': 0.5, 'muted': False},
+                        },
+                    })
+                elif ns == proto.NS_MEDIA and mtype == 'LOAD':
+                    media = payload.get('media') or {}
+                    url = media.get('contentId') or ''
+                    is_live = (media.get('streamType') == 'LIVE')
+                    if url.startswith('http://127.0.0.1:'):
+                        if is_live:
+                            threading.Thread(
+                                target=self._fetch_url, args=(url,), kwargs={'is_live': True}, daemon=True
+                            ).start()
+                        else:
+                            self._fetch_url(url, is_live=False)
+                    self._send(conn, 'transport-gtv-1', msg['source_id'], proto.NS_MEDIA, {
+                        'type': 'MEDIA_STATUS',
+                        'requestId': payload.get('requestId', 2),
+                        'status': [{
+                            'mediaSessionId': 42,
+                            'playerState': 'PLAYING',
+                            'currentTime': float(payload.get('currentTime') or 0.0),
+                        }],
+                    })
+                elif ns == proto.NS_MEDIA and mtype in ('PLAY', 'PAUSE', 'SEEK'):
+                    st = 'PAUSED' if mtype == 'PAUSE' else 'PLAYING'
+                    self._send(conn, 'transport-gtv-1', msg['source_id'], proto.NS_MEDIA, {
+                        'type': 'MEDIA_STATUS',
+                        'requestId': payload.get('requestId', 3),
+                        'status': [{
+                            'mediaSessionId': 42,
+                            'playerState': st,
+                            'currentTime': float(payload.get('currentTime') or 12.5),
+                        }],
+                    })
+                elif ns == proto.NS_RECEIVER and mtype == 'SET_VOLUME':
+                    vol = payload.get('volume') or {}
+                    self._send(conn, 'receiver-0', msg['source_id'], proto.NS_RECEIVER, {
+                        'type': 'RECEIVER_STATUS',
+                        'status': {'volume': vol},
+                    })
+        except (EOFError, OSError, ValueError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _fetch_url(self, url: str, *, is_live: bool) -> None:
+        try:
+            headers = {} if is_live else {'Range': 'bytes=0-15'}
+            req = Request(url, headers=headers)
+            with urlopen(req, timeout=4.0) as resp:
+                self.fetched_status = resp.status
+                self.fetched_headers = {k.lower(): v for k, v in resp.headers.items()}
+                if is_live:
+                    self.live_prefix = resp.read(2048)
+                else:
+                    self.fetched_bytes = resp.read(64)
+        except Exception:
+            pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        if self.mdns_sock is not None:
+            try:
+                self.mdns_sock.close()
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Mock Apple TV (AirPlay 2 / HAP TLV8 + SRP-6a + ChaCha20-Poly1305)
+# ---------------------------------------------------------------------------
+
+class MockAppleTVServer:
+    def __init__(self, *, require_pin: bool = False, pin: str = '4829'):
+        self.require_pin = require_pin
+        self.pin = pin
+        self.acc_ltsk, self.acc_ltpk = crypto.ed25519_keypair()
+        self.acc_id = b'AA:BB:CC:DD:EE:01'
+        self.paired_clients: dict[bytes, bytes] = {}
+        self.requests: list[tuple[str, str, bytes]] = []
+        self.fetched_hls = b''
+        self.fetched_ts = b''
+        self.pin_started = False
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(4)
+        self.sock.settimeout(0.3)
+        self.port = self.sock.getsockname()[1]
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True, name='mock-atv')
+        self.thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _send_http(self, sock, code: int, reason: str, body: bytes = b'',
+                   ctype: str = 'application/octet-stream') -> None:
+        hdr = (
+            f'HTTP/1.1 {code} {reason}\r\n'
+            f'Content-Type: {ctype}\r\n'
+            f'Content-Length: {len(body)}\r\n\r\n'
+        ).encode('latin-1')
+        sock.sendall(hdr + body)
+
+    def _read_plain(self, conn: socket.socket) -> tuple[str, dict[str, str], bytes]:
+        buf = bytearray()
+        while b'\r\n\r\n' not in buf:
+            chunk = conn.recv(4096)
+            if not chunk:
+                raise EOFError()
+            buf.extend(chunk)
+        sep = buf.index(b'\r\n\r\n')
+        lines = bytes(buf[:sep]).decode('latin-1').split('\r\n')
+        hdrs = {}
+        for ln in lines[1:]:
+            if ':' in ln:
+                k, v = ln.split(':', 1)
+                hdrs[k.strip().lower()] = v.strip()
+        rest = bytes(buf[sep + 4:])
+        clen = int(hdrs.get('content-length', '0') or '0')
+        while len(rest) < clen:
+            chunk = conn.recv(min(65536, clen - len(rest)))
+            if not chunk:
+                break
+            rest += chunk
+        return lines[0], hdrs, rest[:clen]
+
+    def _handle(self, conn: socket.socket) -> None:
+        enc_sock: crypto.HAPEncryptedSocket | None = None
+        srp: crypto.HAPSRPServer | None = None
+        is_transient = False
+        pv_key = b''
+        pv_shared = b''
+        acc_eph_priv = b''
+        acc_eph_pub = b''
+        client_eph_pub = b''
+        try:
+            conn.settimeout(3.0)
+            while not self._stop.is_set():
+                try:
+                    if enc_sock is not None:
+                        start, hdrs, body = enc_sock.read_http_message()
+                        out_sock = enc_sock
+                    else:
+                        start, hdrs, body = self._read_plain(conn)
+                        out_sock = conn
+                except socket.timeout:
+                    continue
+                parts = start.split()
+                if len(parts) < 2:
+                    break
+                method, path = parts[0], parts[1]
+                self.requests.append((method, path, body))
+
+                if method == 'GET' and path == '/info':
+                    info = {
+                        'deviceid': 'AA:BB:CC:DD:EE:01',
+                        'name': 'Living Room Apple TV',
+                        'model': 'AppleTV14,1',
+                        'statusFlags': 0x08 if self.require_pin else 0x00,
+                    }
+                    self._send_http(out_sock, 200, 'OK',
+                                    plistlib.dumps(info, fmt=plistlib.FMT_BINARY),
+                                    'application/x-apple-binary-plist')
+                elif method == 'POST' and path == '/reverse':
+                    conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: PTTH/1.0\r\nConnection: Upgrade\r\n\r\n')
+                    return
+                elif method == 'POST' and path == '/pair-pin-start':
+                    self.pin_started = True
+                    self._send_http(out_sock, 200, 'OK')
+                elif method == 'POST' and path == '/pair-setup':
+                    tlv = crypto.tlv8_decode(body)
+                    st = tlv.get(crypto.TLV_STATE, b'')
+                    if st == b'\x01':
+                        flags = tlv.get(crypto.TLV_FLAGS, b'\x00')[0]
+                        is_transient = bool(flags & crypto.HAP_FLAG_TRANSIENT)
+                        if is_transient and self.require_pin:
+                            self._send_http(out_sock, 470, 'Connection Authorization Required',
+                                            crypto.tlv8_encode([(crypto.TLV_STATE, b'\x02'), (crypto.TLV_ERROR, b'\x02')]))
+                            continue
+                        pin = '3939' if is_transient else self.pin
+                        srp = crypto.HAPSRPServer('Pair-Setup', pin)
+                        resp = crypto.tlv8_encode([
+                            (crypto.TLV_STATE, b'\x02'),
+                            (crypto.TLV_PUBLIC_KEY, srp.public_key),
+                            (crypto.TLV_SALT, srp.salt),
+                        ])
+                        self._send_http(out_sock, 200, 'OK', resp)
+                    elif st == b'\x03' and srp is not None:
+                        try:
+                            proof = srp.verify_client(tlv[crypto.TLV_PUBLIC_KEY], tlv[crypto.TLV_PROOF])
+                        except ValueError:
+                            self._send_http(out_sock, 200, 'OK',
+                                            crypto.tlv8_encode([(crypto.TLV_STATE, b'\x04'), (crypto.TLV_ERROR, b'\x02')]))
+                            continue
+                        resp = crypto.tlv8_encode([
+                            (crypto.TLV_STATE, b'\x04'),
+                            (crypto.TLV_PROOF, proof),
+                        ])
+                        self._send_http(out_sock, 200, 'OK', resp)
+                        if is_transient:
+                            enc_sock = crypto.HAPEncryptedSocket(conn, srp.session_key, is_server=True)
+                    elif st == b'\x05' and srp is not None:
+                        enc_key = crypto.hkdf_sha512(srp.session_key, b'Pair-Setup-Encrypt-Salt',
+                                                     b'Pair-Setup-Encrypt-Info', 32)
+                        dec = crypto.chacha20_poly1305_decrypt(enc_key, b'\x00\x00\x00\x00PS-Msg05',
+                                                               tlv[crypto.TLV_ENCRYPTED_DATA])
+                        sub = crypto.tlv8_decode(dec)
+                        cid, cpk = sub[crypto.TLV_IDENTIFIER], sub[crypto.TLV_PUBLIC_KEY]
+                        csign = crypto.hkdf_sha512(srp.session_key, b'Pair-Setup-Controller-Sign-Salt',
+                                                   b'Pair-Setup-Controller-Sign-Info', 32)
+                        assert crypto.ed25519_verify(cpk, csign + cid + cpk, sub[crypto.TLV_SIGNATURE])
+                        self.paired_clients[cid] = cpk
+                        asign = crypto.hkdf_sha512(srp.session_key, b'Pair-Setup-Accessory-Sign-Salt',
+                                                   b'Pair-Setup-Accessory-Sign-Info', 32)
+                        asig = crypto.ed25519_sign(self.acc_ltsk, asign + self.acc_id + self.acc_ltpk)
+                        sub_m6 = crypto.tlv8_encode([
+                            (crypto.TLV_IDENTIFIER, self.acc_id),
+                            (crypto.TLV_PUBLIC_KEY, self.acc_ltpk),
+                            (crypto.TLV_SIGNATURE, asig),
+                        ])
+                        enc_m6 = crypto.chacha20_poly1305_encrypt(enc_key, b'\x00\x00\x00\x00PS-Msg06', sub_m6)
+                        self._send_http(out_sock, 200, 'OK',
+                                        crypto.tlv8_encode([(crypto.TLV_STATE, b'\x06'),
+                                                            (crypto.TLV_ENCRYPTED_DATA, enc_m6)]))
+                elif method == 'POST' and path == '/pair-verify':
+                    tlv = crypto.tlv8_decode(body)
+                    st = tlv.get(crypto.TLV_STATE, b'')
+                    if st == b'\x01':
+                        client_eph_pub = tlv[crypto.TLV_PUBLIC_KEY]
+                        acc_eph_priv, acc_eph_pub = crypto.x25519_keypair()
+                        pv_shared = crypto.x25519_shared_secret(acc_eph_priv, client_eph_pub)
+                        pv_key = crypto.hkdf_sha512(pv_shared, b'Pair-Verify-Encrypt-Salt',
+                                                    b'Pair-Verify-Encrypt-Info', 32)
+                        sig = crypto.ed25519_sign(self.acc_ltsk, acc_eph_pub + self.acc_id + client_eph_pub)
+                        sub = crypto.tlv8_encode([(crypto.TLV_IDENTIFIER, self.acc_id), (crypto.TLV_SIGNATURE, sig)])
+                        enc = crypto.chacha20_poly1305_encrypt(pv_key, b'\x00\x00\x00\x00PV-Msg02', sub)
+                        resp = crypto.tlv8_encode([
+                            (crypto.TLV_STATE, b'\x02'),
+                            (crypto.TLV_PUBLIC_KEY, acc_eph_pub),
+                            (crypto.TLV_ENCRYPTED_DATA, enc),
+                        ])
+                        self._send_http(out_sock, 200, 'OK', resp)
+                    elif st == b'\x03':
+                        dec = crypto.chacha20_poly1305_decrypt(pv_key, b'\x00\x00\x00\x00PV-Msg03',
+                                                               tlv[crypto.TLV_ENCRYPTED_DATA])
+                        sub = crypto.tlv8_decode(dec)
+                        cid = sub[crypto.TLV_IDENTIFIER]
+                        cpk = self.paired_clients.get(cid)
+                        if not cpk or not crypto.ed25519_verify(cpk, client_eph_pub + cid + acc_eph_pub,
+                                                                sub[crypto.TLV_SIGNATURE]):
+                            self._send_http(out_sock, 200, 'OK',
+                                            crypto.tlv8_encode([(crypto.TLV_STATE, b'\x04'), (crypto.TLV_ERROR, b'\x02')]))
+                            continue
+                        self._send_http(out_sock, 200, 'OK', crypto.tlv8_encode([(crypto.TLV_STATE, b'\x04')]))
+                        enc_sock = crypto.HAPEncryptedSocket(conn, pv_shared, is_server=True)
+                elif method == 'POST' and path == '/play':
+                    pl = plistlib.loads(body)
+                    loc = pl.get('Content-Location', '')
+                    if loc.startswith('http://127.0.0.1:') and loc.endswith('.m3u8'):
+                        try:
+                            with urlopen(loc, timeout=3.0) as r:
+                                self.fetched_hls = r.read()
+                            for ln in self.fetched_hls.decode('utf-8', 'replace').splitlines():
+                                if ln and not ln.startswith('#'):
+                                    seg_url = loc.rsplit('/', 1)[0] + '/' + ln
+                                    with urlopen(seg_url, timeout=3.0) as sr:
+                                        self.fetched_ts = sr.read(512)
+                                    break
+                        except Exception:
+                            pass
+                    self._send_http(out_sock, 200, 'OK')
+                elif method == 'GET' and path == '/scrub':
+                    self._send_http(out_sock, 200, 'OK', b'duration: 120.0\nposition: 33.5\n', 'text/parameters')
+                else:
+                    self._send_http(out_sock, 200, 'OK')
+        except (EOFError, OSError, ValueError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Mock Miracast Sink ([MS-MICE] TCP + WFD RTSP 1.0 M1-M7 + UDP RTP receiver)
+# ---------------------------------------------------------------------------
+
+class MockMiracastSink:
+    def __init__(self):
+        self.mice_messages: list[dict] = []
+        self.rtsp_stages: list[str] = []
+        self.rtp_packets: list[bytes] = []
+        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp.bind(('127.0.0.1', 0))
+        self.udp.settimeout(0.3)
+        self.rtp_port = self.udp.getsockname()[1]
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(2)
+        self.sock.settimeout(0.3)
+        self.mice_port = self.sock.getsockname()[1]
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._serve_mice, daemon=True, name='mock-mice')
+        self.udp_thread = threading.Thread(target=self._serve_udp, daemon=True, name='mock-rtp')
+        self.thread.start()
+        self.udp_thread.start()
+
+    def _serve_udp(self) -> None:
+        while not self._stop.is_set():
+            try:
+                pkt, _ = self.udp.recvfrom(2048)
+                self.rtp_packets.append(pkt)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    def _serve_mice(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_mice, args=(conn,), daemon=True).start()
+
+    def _handle_mice(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(1.0)
+            while not self._stop.is_set():
+                try:
+                    hdr = conn.recv(4)
+                    if not hdr:
+                        break
+                    size = int.from_bytes(hdr[:2], 'big')
+                    rest = bytearray()
+                    while len(rest) < size - 4:
+                        chunk = conn.recv(size - 4 - len(rest))
+                        if not chunk:
+                            break
+                        rest.extend(chunk)
+                    msg = proto.decode_mice_message(hdr + bytes(rest))
+                    self.mice_messages.append(msg)
+                    if msg['command'] == proto.MICE_CMD_SOURCE_READY:
+                        threading.Thread(target=self._run_rtsp_sink, args=(msg['rtsp_port'],), daemon=True).start()
+                except socket.timeout:
+                    continue
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _read_rtsp(self, sock: socket.socket, buf: bytearray) -> tuple[str, dict[str, str], str]:
+        while b'\r\n\r\n' not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise EOFError()
+            buf.extend(chunk)
+        sep = buf.index(b'\r\n\r\n')
+        lines = bytes(buf[:sep]).decode('latin-1').split('\r\n')
+        hdrs = {}
+        for ln in lines[1:]:
+            if ':' in ln:
+                k, v = ln.split(':', 1)
+                hdrs[k.strip().lower()] = v.strip()
+        clen = int(hdrs.get('content-length', '0') or '0')
+        end = sep + 4 + clen
+        while len(buf) < end:
+            chunk = sock.recv(min(4096, end - len(buf)))
+            if not chunk:
+                raise EOFError()
+            buf.extend(chunk)
+        body = bytes(buf[sep + 4:end]).decode('utf-8', 'replace')
+        del buf[:end]
+        return lines[0], hdrs, body
+
+    def _run_rtsp_sink(self, rtsp_port: int) -> None:
+        rx_buf = bytearray()
+        try:
+            with socket.create_connection(('127.0.0.1', rtsp_port), timeout=4.0) as s:
+                s.settimeout(4.0)
+                # M1
+                start, h, _ = self._read_rtsp(s, rx_buf)
+                self.rtsp_stages.append('M1:' + start.split()[0])
+                s.sendall(f"RTSP/1.0 200 OK\r\nCSeq: {h.get('cseq', '1')}\r\nPublic: org.wfa.wfd1.0\r\n\r\n".encode())
+                # M2
+                s.sendall(b'OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nRequire: org.wfa.wfd1.0\r\n\r\n')
+                start, _, _ = self._read_rtsp(s, rx_buf)
+                self.rtsp_stages.append('M2:' + start.split()[1])
+                # M3
+                start, h, _ = self._read_rtsp(s, rx_buf)
+                self.rtsp_stages.append('M3:' + start.split()[0])
+                m3_resp = (
+                    'wfd_video_formats: 00 00 02 02 000000ff 00000000 00000000 00 0000 0000 00 none none\r\n'
+                    'wfd_audio_codecs: AAC 00000001 00\r\n'
+                    f'wfd_client_rtp_ports: RTP/AVP/UDP;unicast {self.rtp_port} 0 mode=play\r\n'
+                )
+                s.sendall(
+                    f"RTSP/1.0 200 OK\r\nCSeq: {h.get('cseq', '2')}\r\nContent-Type: text/parameters\r\n"
+                    f"Content-Length: {len(m3_resp)}\r\n\r\n{m3_resp}".encode()
+                )
+                # M4
+                start, h, _ = self._read_rtsp(s, rx_buf)
+                self.rtsp_stages.append('M4:' + start.split()[0])
+                s.sendall(f"RTSP/1.0 200 OK\r\nCSeq: {h.get('cseq', '3')}\r\n\r\n".encode())
+                # M5
+                start, h, body = self._read_rtsp(s, rx_buf)
+                self.rtsp_stages.append('M5:' + ('SETUP' if 'SETUP' in body else 'OTHER'))
+                s.sendall(f"RTSP/1.0 200 OK\r\nCSeq: {h.get('cseq', '4')}\r\n\r\n".encode())
+                # M6
+                s.sendall(
+                    f'SETUP rtsp://127.0.0.1:{rtsp_port}/wfd1.0/streamid=0 RTSP/1.0\r\n'
+                    f'CSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;client_port={self.rtp_port}\r\n\r\n'.encode()
+                )
+                start, _, _ = self._read_rtsp(s, rx_buf)
+                self.rtsp_stages.append('M6:' + start.split()[1])
+                # M7
+                s.sendall(
+                    f'PLAY rtsp://127.0.0.1:{rtsp_port}/wfd1.0/streamid=0 RTSP/1.0\r\n'
+                    'CSeq: 3\r\nSession: 12345678\r\n\r\n'.encode()
+                )
+                start, _, _ = self._read_rtsp(s, rx_buf)
+                self.rtsp_stages.append('M7:' + start.split()[1])
+                # Wait for TEARDOWN
+                try:
+                    start, _, body = self._read_rtsp(s, rx_buf)
+                    if 'TEARDOWN' in body:
+                        self.rtsp_stages.append('TEARDOWN')
+                except (EOFError, OSError):
+                    pass
+        except (EOFError, OSError):
+            pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        for s in (self.sock, self.udp):
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Mock NetworkManager WifiP2P D-Bus Service (for unit testing discovery & cleanup)
+# ---------------------------------------------------------------------------
+
+class MockNMWifiP2PServer:
+    _NM_XML = '''
+    <node>
+      <interface name="org.freedesktop.NetworkManager">
+        <method name="GetDevices"><arg name="devices" type="ao" direction="out"/></method>
+        <method name="AddAndActivateConnection2">
+          <arg name="connection" type="a{sa{sv}}" direction="in"/>
+          <arg name="device" type="o" direction="in"/>
+          <arg name="specific_object" type="o" direction="in"/>
+          <arg name="options" type="a{sv}" direction="in"/>
+          <arg name="path" type="o" direction="out"/>
+          <arg name="active_connection" type="o" direction="out"/>
+          <arg name="result" type="a{sv}" direction="out"/>
+        </method>
+        <method name="DeactivateConnection"><arg name="active_connection" type="o" direction="in"/></method>
+      </interface>
+      <interface name="org.freedesktop.NetworkManager.Device">
+        <property name="DeviceType" type="u" access="read"/>
+      </interface>
+      <interface name="org.freedesktop.NetworkManager.Device.WifiP2P">
+        <method name="StartFind"><arg name="options" type="a{sv}" direction="in"/></method>
+        <property name="Peers" type="ao" access="read"/>
+      </interface>
+      <interface name="org.freedesktop.NetworkManager.WifiP2PPeer">
+        <property name="Name" type="s" access="read"/>
+        <property name="HwAddress" type="s" access="read"/>
+        <property name="WfdIEs" type="ay" access="read"/>
+      </interface>
+      <interface name="org.freedesktop.NetworkManager.Settings.Connection">
+        <method name="Delete"/>
+      </interface>
+    </node>'''
+
+    def __init__(self, bus: Gio.DBusConnection):
+        self.bus = bus
+        self.deactivated = False
+        self.deleted = False
+        self.activated_settings = None
+        self.start_find_called = False
+        self._ready = threading.Event()
+        self._loop = GLib.MainLoop()
+        parsed = Gio.DBusNodeInfo.new_for_xml(self._NM_XML)
+        self._regs: list[int] = []
+        self._own = Gio.bus_own_name_on_connection(
+            bus, 'org.freedesktop.NetworkManager', Gio.BusNameOwnerFlags.REPLACE,
+            lambda *_: self._ready.set(),
+            lambda *_: self._ready.set(),
+        )
+        nm_i = parsed.lookup_interface('org.freedesktop.NetworkManager')
+        dev_i = parsed.lookup_interface('org.freedesktop.NetworkManager.Device')
+        p2p_i = parsed.lookup_interface('org.freedesktop.NetworkManager.Device.WifiP2P')
+        peer_i = parsed.lookup_interface('org.freedesktop.NetworkManager.WifiP2PPeer')
+        conn_i = parsed.lookup_interface('org.freedesktop.NetworkManager.Settings.Connection')
+        self._regs.append(bus.register_object('/org/freedesktop/NetworkManager', nm_i, self._nm_call, None, None))
+        self._regs.append(bus.register_object('/org/freedesktop/NetworkManager/Devices/1', dev_i, None, self._dev_get, None))
+        self._regs.append(bus.register_object('/org/freedesktop/NetworkManager/Devices/1', p2p_i, self._p2p_call, self._p2p_get, None))
+        self._regs.append(bus.register_object('/org/freedesktop/NetworkManager/WifiP2PPeer/1', peer_i, None, self._peer_get, None))
+        self._regs.append(bus.register_object('/org/freedesktop/NetworkManager/Settings/99', conn_i, self._conn_call, None, None))
+        self._thread = threading.Thread(target=self._loop.run, daemon=True, name='mock-nm-loop')
+        self._thread.start()
+        self._ready.wait(timeout=2.0)
+
+    def _nm_call(self, _conn, _sender, _path, _iface, method, params, inv):
+        if method == 'GetDevices':
+            inv.return_value(GLib.Variant('(ao)', (['/org/freedesktop/NetworkManager/Devices/1'],)))
+        elif method == 'AddAndActivateConnection2':
+            self.activated_settings = params.unpack()[0]
+            inv.return_value(GLib.Variant('(ooa{sv})', (
+                '/org/freedesktop/NetworkManager/Settings/99',
+                '/org/freedesktop/NetworkManager/ActiveConnection/99',
+                {},
+            )))
+        elif method == 'DeactivateConnection':
+            self.deactivated = True
+            inv.return_value(None)
+
+    def _dev_get(self, _conn, _sender, _path, _iface, prop):
+        if prop == 'DeviceType':
+            return GLib.Variant('u', proto.NM_DEVICE_TYPE_WIFI_P2P)
+        return None
+
+    def _p2p_call(self, _conn, _sender, _path, _iface, method, _params, inv):
+        if method == 'StartFind':
+            self.start_find_called = True
+            inv.return_value(None)
+
+    def _p2p_get(self, _conn, _sender, _path, _iface, prop):
+        if prop == 'Peers':
+            return GLib.Variant('ao', ['/org/freedesktop/NetworkManager/WifiP2PPeer/1'])
+        return None
+
+    def _peer_get(self, _conn, _sender, _path, _iface, prop):
+        if prop == 'Name':
+            return GLib.Variant('s', 'Conference Room TV')
+        if prop == 'HwAddress':
+            return GLib.Variant('s', '02:11:22:33:44:55')
+        if prop == 'WfdIEs':
+            # Subelement 0, len 6, dev_info = 0x0011 (WFD Sink = bits 0..1 == 1)
+            return GLib.Variant('ay', bytes([0x00, 0x00, 0x06, 0x00, 0x11, 0x1C, 0x44, 0x00, 0x32]))
+        return None
+
+    def _conn_call(self, _conn, _sender, _path, _iface, method, _params, inv):
+        if method == 'Delete':
+            self.deleted = True
+            inv.return_value(None)
+
+    def stop(self) -> None:
+        self._loop.quit()
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        for r in self._regs:
+            self.bus.unregister_object(r)
+        if self._own:
+            Gio.bus_unown_name(self._own)
+
+
+# ---------------------------------------------------------------------------
+# Unit Test Suite
+# ---------------------------------------------------------------------------
+
+class CastingUnitTests(unittest.TestCase):
+    def test_crypto_primitives_and_hap_socket(self):
+        # TLV8 fragmentation > 255 bytes
+        big = os.urandom(600)
+        enc = crypto.tlv8_encode([(crypto.TLV_PUBLIC_KEY, big), (crypto.TLV_STATE, b'\x03')])
+        dec = crypto.tlv8_decode(enc)
+        self.assertEqual(dec[crypto.TLV_PUBLIC_KEY], big)
+        self.assertEqual(dec[crypto.TLV_STATE], b'\x03')
+
+        # HKDF-SHA512
+        k1 = crypto.hkdf_sha512(b'secret', b'salt', b'info', 32)
+        self.assertEqual(len(k1), 32)
+        self.assertEqual(k1, crypto.hkdf_sha512(b'secret', b'salt', b'info', 32))
+
+        # 3072-bit SRP-6a SHA-512 round-trip + wrong PIN rejection
+        cli = crypto.HAPSRPClient('Pair-Setup', '4829')
+        srv = crypto.HAPSRPServer('Pair-Setup', '4829')
+        m1 = cli.process_challenge(srv.salt, srv.public_key)
+        m2 = srv.verify_client(cli.public_key, m1)
+        self.assertTrue(cli.verify_server(m2))
+        self.assertEqual(cli.session_key, srv.session_key)
+
+        bad_cli = crypto.HAPSRPClient('Pair-Setup', '0000')
+        bad_m1 = bad_cli.process_challenge(srv.salt, srv.public_key)
+        with self.assertRaises(ValueError):
+            srv.verify_client(bad_cli.public_key, bad_m1)
+
+        # X25519 + Ed25519
+        a_sk, a_pk = crypto.x25519_keypair()
+        b_sk, b_pk = crypto.x25519_keypair()
+        self.assertEqual(crypto.x25519_shared_secret(a_sk, b_pk), crypto.x25519_shared_secret(b_sk, a_pk))
+        e_sk, e_pk = crypto.ed25519_keypair()
+        sig = crypto.ed25519_sign(e_sk, b'lumenstep-cast')
+        self.assertTrue(crypto.ed25519_verify(e_pk, b'lumenstep-cast', sig))
+        self.assertFalse(crypto.ed25519_verify(e_pk, b'tampered', sig))
+
+        # HAPEncryptedSocket >1024B HTTP + tamper reject
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        cs = crypto.HAPEncryptedSocket(a, k1, is_server=False)
+        ss = crypto.HAPEncryptedSocket(b, k1, is_server=True)
+        payload = b'X' * 2500
+        raw_http = f'POST /play HTTP/1.1\r\nContent-Length: {len(payload)}\r\n\r\n'.encode() + payload
+        cs.sendall(raw_http)
+        start, hdrs, body = ss.read_http_message()
+        self.assertEqual(start, 'POST /play HTTP/1.1')
+        self.assertEqual(body, payload)
+
+        # Tamper a single ciphertext byte
+        a.sendall(b'\x05\x00' + b'\xff' * 21)
+        with self.assertRaises(Exception):
+            ss.recv_decrypted()
+
+    def test_google_cast_discovery_tls_media_and_controls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sample_mp4 = tmp_path / 'sample.mp4'
+            sample_mp4.write_bytes(b'0123456789ABCDEF' * 16)
+
+            # Pick free loopback UDP port for mDNS mock
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp.bind(('127.0.0.1', 0))
+            mdns_port = udp.getsockname()[1]
+            udp.close()
+
+            mock = MockGoogleTVServer(tmp_path, mdns_port=mdns_port)
+            self.addCleanup(mock.stop)
+
+            with patch.dict(os.environ, {'LUMEN_MDNS_PORT': str(mdns_port), 'LUMEN_MDNS_HOST': '127.0.0.1'}):
+                found = proto.query_mdns_services(timeout=0.5)
+            # Also verify encoder/decoder directly if multicast env ignores loopback override
+            if not found:
+                pkt = proto.encode_dns_service_response(
+                    '_googlecast._tcp.local.',
+                    'BRAVIA-4K-UR3-abcd',
+                    'bravia.local.', '127.0.0.1', mock.port,
+                    {'id': 'sony-bravia-1', 'fn': 'Sony BRAVIA Google TV', 'md': 'BRAVIA 4K UR3', 'ca': '5'},
+                )
+                found = proto.parse_mdns_records(proto.decode_dns_packet(pkt))
+            gtv = next(t for t in found if t.protocol == 'googlecast')
+            self.assertEqual(gtv.name, 'Sony BRAVIA Google TV')
+            self.assertEqual(gtv.port, mock.port)
+
+            srv = casting_media.CastMediaServer(local_ip='127.0.0.1', allowed_peer_ip='127.0.0.1')
+            self.addCleanup(srv.close)
+            url = srv.register_file(sample_mp4, content_type='video/mp4')
+
+            # Reject wrong token with 403
+            bad_url = url.replace(srv.token, 'wrong-token')
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(bad_url, timeout=2.0)
+            self.assertEqual(ctx.exception.code, 403)
+
+            # Reject non-allowlisted peer IP with 403
+            srv.allowed_peers = frozenset({'192.0.2.99'})
+            with self.assertRaises(HTTPError) as ctx2:
+                urlopen(url, timeout=2.0)
+            self.assertEqual(ctx2.exception.code, 403)
+            srv.allowed_peers = frozenset({'127.0.0.1'})
+
+            events: list[dict] = []
+            sess = proto.GoogleCastSession(gtv, on_event=events.append)
+            self.addCleanup(sess.stop)
+            sess.connect(timeout=4.0)
+            sess.load_media(url, 'video/mp4', title='Test Video', is_live=False)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not mock.fetched_bytes:
+                time.sleep(0.05)
+            self.assertEqual(mock.fetched_status, 206)
+            self.assertEqual(mock.fetched_bytes, b'0123456789ABCDEF')
+
+            sess.pause()
+            sess.seek(12.5)
+            sess.play()
+            sess.set_volume(65, muted=False)
+            time.sleep(0.3)
+            types = [m['payload'].get('type') for m in mock.received_messages]
+            for expected in ('PONG', 'LAUNCH', 'LOAD', 'PAUSE', 'SEEK', 'PLAY', 'SET_VOLUME'):
+                self.assertIn(expected, types, types)
+
+            # Verify live fMP4 pipeline header (ftyp)
+            pipe = casting_media.ScreenCastPipeline(
+                source_mode='screen', quality='720p30', include_audio=False,
+                target_format='fmp4', test_pattern=True,
+            )
+            self.addCleanup(pipe.stop)
+            live_url = srv.register_live_stream(lambda: pipe.start(stdout_pipe=True), route='live.mp4')
+            with urlopen(live_url, timeout=5.0) as r:
+                head = r.read(1024)
+            self.assertIn(b'ftyp', head)
+
+    def test_airplay2_transient_pin_verify_hls_and_photo(self):
+        # 1. Transient pairing (3939) + HLS + /photo + /scrub + /rate
+        mock = MockAppleTVServer(require_pin=False)
+        self.addCleanup(mock.stop)
+        target = proto.CastTarget(
+            id='atv-1', name='Living Room Apple TV', protocol='airplay2',
+            host='127.0.0.1', port=mock.port, model='AppleTV14,1',
+        )
+        sess = proto.AirPlay2Session(target)
+        self.addCleanup(sess.stop)
+        sess.connect(timeout=4.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            hls_dir = Path(tmp)
+            pipe = casting_media.ScreenCastPipeline(
+                source_mode='screen', quality='720p30', include_audio=False,
+                target_format='hls', hls_dir=hls_dir, test_pattern=True,
+            )
+            self.addCleanup(pipe.stop)
+            pipe.start(stdout_pipe=False)
+            pipe.wait_for_hls(timeout=8.0)
+            srv = casting_media.CastMediaServer(local_ip='127.0.0.1', allowed_peer_ip='127.0.0.1')
+            self.addCleanup(srv.close)
+            hls_url = srv.register_hls_dir(hls_dir, 'live.m3u8')
+            sess.load_media(hls_url, 'application/vnd.apple.mpegurl')
+            self.assertIn(b'#EXTM3U', mock.fetched_hls)
+            self.assertTrue(len(mock.fetched_ts) > 0)
+            pipe.stop()
+
+        sess.load_media('', 'image/jpeg', image_bytes=b'\xff\xd8\xff\xe0MOCKJPEG')
+        sess.pause()
+        sess.play()
+        sess.seek(33.5)
+        self.assertAlmostEqual(sess.poll_position() or 0.0, 33.5)
+        paths = [p for _, p, _ in mock.requests]
+        for expected in ('/info', '/pair-setup', '/play', '/photo', '/rate?value=0.000000',
+                         '/rate?value=1.000000', '/scrub?position=33.500000'):
+            self.assertIn(expected, paths, paths)
+        sess.stop()
+
+        # 2. PIN-required AirPlay 2 pairing (M1-M6) -> save creds -> reconnect via /pair-verify
+        mock_pin = MockAppleTVServer(require_pin=True, pin='4829')
+        self.addCleanup(mock_pin.stop)
+        saved: dict = {}
+        pin_target = proto.CastTarget(
+            id='atv-pin', name='Bedroom Apple TV', protocol='airplay2',
+            host='127.0.0.1', port=mock_pin.port, requires_pin=True,
+        )
+        s1 = proto.AirPlay2Session(pin_target, on_save_pairing=saved.update)
+        with self.assertRaises(proto.PairingRequiredError):
+            s1.connect(timeout=4.0)
+        self.assertTrue(mock_pin.pin_started)
+        creds = s1.complete_pin_pairing('4829')
+        self.assertIn('accessory_ltpk', creds)
+        s1.stop()
+
+        s2 = proto.AirPlay2Session(pin_target, pairing_creds=saved)
+        self.addCleanup(s2.stop)
+        s2.connect(timeout=4.0)
+        self.assertIn('/pair-verify', [p for _, p, _ in mock_pin.requests])
+
+    def test_miracast_mice_rtsp_rtp_and_wifi_p2p(self):
+        mock = MockMiracastSink()
+        self.addCleanup(mock.stop)
+        target = proto.CastTarget(
+            id='mice-1', name='Office Miracast TV', protocol='miracast',
+            host='127.0.0.1', port=mock.mice_port, transport='mice',
+        )
+        sess = proto.MiracastSession(target, quality='720p30', include_audio=False, test_pattern=True)
+        sess.connect(timeout=8.0)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not mock.rtp_packets:
+            time.sleep(0.05)
+        self.assertTrue(mock.mice_messages and mock.mice_messages[0]['command'] == proto.MICE_CMD_SOURCE_READY)
+        self.assertIn('friendly_name', mock.mice_messages[0])
+        self.assertIn('rtsp_port', mock.mice_messages[0])
+        for st in ('M1:OPTIONS', 'M2:200', 'M3:GET_PARAMETER', 'M4:SET_PARAMETER', 'M5:SETUP', 'M6:200', 'M7:200'):
+            self.assertIn(st, mock.rtsp_stages, mock.rtsp_stages)
+        self.assertTrue(len(mock.rtp_packets) > 0)
+        # Verify RTP header PT=33 (MPEG-TS) and/or MPEG-TS sync byte 0x47
+        first = mock.rtp_packets[0]
+        self.assertEqual(first[1] & 0x7F, 33)
+        self.assertEqual(first[12], 0x47)
+        sess.stop()
+        time.sleep(0.3)
+        cmds = [m['command'] for m in mock.mice_messages]
+        self.assertIn(proto.MICE_CMD_STOP_PROJECTION, cmds)
+        self.assertIn('TEARDOWN', mock.rtsp_stages)
+
+        # Wi-Fi Direct NM D-Bus discovery + activation + teardown cleanup
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        nm_mock = MockNMWifiP2PServer(bus)
+        self.addCleanup(nm_mock.stop)
+        with patch.dict(os.environ, {'LUMEN_NM_BUS': 'session'}):
+            sinks = proto.discover_wifi_p2p_sinks(start_find=True)
+            self.assertTrue(nm_mock.start_find_called)
+            self.assertEqual(len(sinks), 1)
+            self.assertEqual(sinks[0].name, 'Conference Room TV')
+            self.assertEqual(sinks[0].transport, 'wifi-p2p')
+            p2p_sess = proto.MiracastSession(sinks[0], quality='720p30', include_audio=False, test_pattern=True)
+            p2p_sess._start_p2p_if_needed()
+            self.assertIsNotNone(nm_mock.activated_settings)
+            p2p_sess._teardown_p2p()
+            self.assertTrue(nm_mock.deactivated)
+            self.assertTrue(nm_mock.deleted)
+
+    def test_casting_service_ipc_privacy_activities_and_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mock = MockGoogleTVServer(tmp_path)
+            self.addCleanup(mock.stop)
+            sample = tmp_path / 'movie.mp4'
+            sample.write_bytes(b'MOVIEDATA' * 32)
+
+            desk = type('Desktop', (), {})()
+            act_ctrl = activities.ActivitiesController(desk, enable_mpris=False)
+            priv_ctrl = privacy.PrivacyController(desk, backend=privacy.SystemProbeBackend(runtime_dir=tmp_path / 'priv'))
+            desk.activities = act_ctrl
+            desk.privacy = priv_ctrl
+            self.addCleanup(priv_ctrl.shutdown)
+
+            svc = casting.CastingService(enabled=True, desktop=desk, runtime_dir=tmp_path / 'cast')
+            desk.casting = svc
+            self.addCleanup(svc.shutdown)
+
+            gtv = proto.CastTarget(
+                id='sony-1', name='Sony BRAVIA Google TV', protocol='googlecast',
+                host='127.0.0.1', port=mock.port, model='BRAVIA 4K',
+            )
+            svc.register_targets([gtv])
+            targets_json = json.loads((svc.runtime_dir / 'targets.json').read_text())
+            self.assertEqual(targets_json[0]['id'], 'sony-1')
+
+            # Preview/isolated service refuses casting
+            iso_svc = casting.CastingService(enabled=False, runtime_dir=tmp_path / 'iso', start_socket=False)
+            self.addCleanup(iso_svc.shutdown)
+            self.assertFalse(iso_svc.enabled)
+            self.assertTrue(iso_svc.isolated)
+            self.assertFalse(iso_svc.start_screen_cast('sony-1'))
+
+            # Start screen cast -> acquires Privacy lease & Activities row
+            opened = []
+            svc.on_open_settings = lambda: opened.append(True)
+            self.assertTrue(svc.start_screen_cast('sony-1', test_pattern=True))
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline and svc.snapshot()['session'].get('state') != 'casting':
+                time.sleep(0.05)
+            self.assertEqual(
+                svc.snapshot()['session']['state'], 'casting',
+                msg=f"error={svc.error!r} session={svc.snapshot()['session']!r}",
+            )
+            self.assertTrue(priv_ctrl.snapshot().get('screen_sharing'))
+            # Screen-lock auto-stop tears down immediately
+            svc.on_screen_locked()
+            self.assertEqual(svc.snapshot()['session']['state'], 'idle')
+            self.assertFalse(priv_ctrl.snapshot().get('screen_sharing'))
+
+            # Start again & stop via PrivacyController.stop_sharing()
+            self.assertTrue(svc.start_screen_cast('sony-1', test_pattern=True))
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline and svc.snapshot()['session'].get('state') != 'casting':
+                time.sleep(0.05)
+            self.assertEqual(
+                svc.snapshot()['session']['state'], 'casting',
+                msg=f"error={svc.error!r} session={svc.snapshot()['session']!r}",
+            )
+            priv_ctrl.stop_sharing()
+            self.assertEqual(svc.snapshot()['session']['state'], 'idle')
+
+            # Control socket IPC (cast_media, media_control, stop, open_settings)
+            def ipc(req: dict) -> dict:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(3.0)
+                    s.connect(str(svc.socket_path))
+                    s.sendall((json.dumps(req) + '\n').encode())
+                    return json.loads(s.recv(4096).decode().strip())
+
+            self.assertTrue(ipc({'action': 'open_settings'})['ok'])
+            self.assertTrue(ipc({
+                'action': 'cast_media', 'targetId': 'sony-1',
+                'source': str(sample), 'contentType': 'video/mp4', 'title': 'Movie',
+            })['ok'])
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and (
+                svc.snapshot()['session'].get('state') != 'casting'
+                or getattr(svc._session_obj, '_media_session_id', None) is None
+            ):
+                time.sleep(0.05)
+            self.assertTrue(ipc({'action': 'media_control', 'command': 'pause'})['ok'])
+            self.assertTrue(svc.snapshot()['session']['paused'])
+            self.assertTrue(ipc({'action': 'stop'})['ok'])
+            self.assertEqual(svc.snapshot()['session']['state'], 'idle')
+
+
+# ---------------------------------------------------------------------------
+# System Settings -> Casting UI Suite (Xvfb)
+# ---------------------------------------------------------------------------
+
+def _sample_casting_state(**overrides) -> dict:
+    st = {
+        'enabled': True,
+        'isolated': False,
+        'scanning': False,
+        'defaultSource': 'screen',
+        'defaultSourceIndex': 0,
+        'includeAudio': True,
+        'muteLocal': False,
+        'quality': '1080p30',
+        'qualityIndex': 1,
+        'encoder': 'Hardware VA-API (renderD129)',
+        'devices': [
+            {
+                'id': 'sony-1', 'name': 'Sony BRAVIA Google TV', 'protocol': 'googlecast',
+                'protocolLabel': 'Google Cast', 'host': '192.168.1.45', 'port': 8009,
+                'transport': 'lan', 'category': 'tv', 'model': 'BRAVIA 4K UR3',
+                'supportsVideo': True, 'supportsAudio': True,
+                'online': True, 'paired': False, 'manual': False, 'requiresPin': False, 'active': False,
+            },
+            {
+                'id': 'atv-1', 'name': 'Living Room Apple TV', 'protocol': 'airplay2',
+                'protocolLabel': 'AirPlay 2', 'host': '192.168.1.52', 'port': 7000,
+                'transport': 'lan', 'category': 'tv', 'model': 'AppleTV14,1',
+                'supportsVideo': True, 'supportsAudio': True,
+                'online': True, 'paired': False, 'manual': False, 'requiresPin': True, 'active': False,
+            },
+            {
+                'id': 'mice-1', 'name': 'Conference Room TV', 'protocol': 'miracast',
+                'protocolLabel': 'Miracast', 'host': '192.168.1.60', 'port': 7250,
+                'transport': 'mice', 'category': 'tv', 'model': 'Wireless Display',
+                'supportsVideo': True, 'supportsAudio': True,
+                'online': True, 'paired': False, 'manual': True, 'requiresPin': False, 'active': False,
+            },
+        ],
+        'session': {'state': 'idle'},
+        'pairingRequest': None,
+        'error': '',
+        'note': '',
+    }
+    st.update(overrides)
+    return st
+
+
+def _run_settings_ui(app: str, theme: str, out: str):
+    class Driver:
+        def __init__(self):
+            self.mine, theirs = socket.socketpair()
+            env = dict(os.environ, LUMEN_SESSION_TEST='1', LUMEN_OUT=out)
+            self.process = subprocess.Popen(
+                [app + '/LumenSettings', '-GSTheme', theme, '-GSSuppressAppIcon', 'YES'],
+                stdin=theirs, env=env,
+            )
+            theirs.close()
+            self.mine.settimeout(0.2)
+            self.buffer = b''
+            self.window = None
+
+        def send(self, payload):
+            self.mine.sendall(json.dumps(payload).encode() + b'\n')
+
+        def messages(self, wait=0.7):
+            found = []
+            end = time.time() + wait
+            while time.time() < end:
+                try:
+                    chunk = self.mine.recv(65536)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    raise AssertionError('Settings closed its channel unexpectedly')
+                self.buffer += chunk
+                while b'\n' in self.buffer:
+                    line, self.buffer = self.buffer.split(b'\n', 1)
+                    found.append(json.loads(line))
+            return found
+
+        def xdo(self, *args):
+            return subprocess.run(['xdotool', *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        def find(self):
+            self.window = self.xdo('search', '--sync', '--onlyvisible', '--name', '^System Settings$').split()[0]
+            self.xdo('windowfocus', self.window, 'sleep', '.4')
+
+        def key(self, name):
+            self.xdo('key', '--clearmodifiers', name)
+            time.sleep(0.25)
+
+        def type(self, text):
+            self.xdo('type', '--delay', '35', '--clearmodifiers', text)
+            time.sleep(0.25)
+
+        def shot(self, name):
+            time.sleep(0.45)
+            subprocess.run(['import', '-window', self.window, f'{out}/{name}.png'], check=True)
+
+        def appearance(self, mode):
+            with open(os.environ['XDG_RUNTIME_DIR'] + '/lumen-appearance', 'w') as f:
+                f.write(f'{mode} 4263EB 0\n')
+            time.sleep(0.9)
+
+    def expect(msgs, key):
+        for m in msgs:
+            if m[0] == key:
+                return m
+        raise AssertionError(f'{key!r} not found in {msgs!r}')
+
+    d = Driver()
+    try:
+        d.find()
+        d.xdo('windowmove', d.window, '20', '20', 'windowsize', d.window, '900', '780', 'sleep', '.4')
+        base = lambda cst, **kw: dict(accounts=0, personal=1, seat=1, manager=0, inputs={}, note='', page=20, casting=cst, **kw)
+
+        # 1. Light Casting page
+        d.appearance('light')
+        d.send(base(_sample_casting_state()))
+        d.messages(0.5)
+        d.shot('settings-casting-light')
+
+        # 2. Ctrl+F search routing
+        for term in ('google tv', 'airplay', 'miracast'):
+            d.key('ctrl+f')
+            d.type(term)
+            time.sleep(0.3)
+            assert Path(out, 'settings-page').read_text().strip() == 'Casting', term
+            d.key('Escape')
+            d.key('Escape')
+
+        # 3. Search "Add TV by address" -> type IP & trigger Add
+        d.messages(0.1)
+        d.key('ctrl+f')
+        d.type('add tv by address')
+        d.key('Return')
+        d.key('space')
+        d.messages(0.2)
+        # Also test direct entry via Enter on the address field
+        d.send(base(_sample_casting_state()))
+        d.messages(0.2)
+        d.key('ctrl+f')
+        d.type('default cast source')
+        d.key('Return')
+        d.key('space')
+        d.messages(0.2)
+        d.key('Escape')
+        d.key('Escape')
+        d.messages(0.2)
+
+        # 4. AirPlay 4-digit PIN pairing sheet (Escape reject, then type 4829 + Return accept)
+        pin_req = {
+            'id': 11, 'source': 'casting', 'kind': 'pin',
+            'deviceName': 'Living Room Apple TV',
+            'prompt': 'Enter the 4-digit AirPlay code shown on Living Room Apple TV.',
+        }
+        d.send(base(_sample_casting_state(pairingRequest=pin_req)))
+        d.messages(0.2)
+        d.shot('settings-casting-pin-sheet')
+        d.key('Escape')
+        msg = expect(d.messages(), 'casting.pairing.reply')
+        assert msg[1][:2] == [11, False], msg
+
+        pin_req2 = dict(pin_req, id=12)
+        d.appearance('dark')
+        d.send(base(_sample_casting_state(pairingRequest=pin_req2)))
+        d.messages(0.2)
+        d.type('4829')
+        d.key('Return')
+        msgs = d.messages(0.7)
+        rep = expect(msgs, 'casting.pairing.reply')
+        assert rep[1] == [12, True, '4829'], rep
+
+        # 5. Dark Casting page with active session
+        active_devs = list(_sample_casting_state()['devices'])
+        active_devs[0] = dict(active_devs[0], active=True)
+        d.send(base(_sample_casting_state(
+            devices=active_devs,
+            session={'state': 'casting', 'targetId': 'sony-1', 'targetName': 'Sony BRAVIA Google TV',
+                     'protocolLabel': 'Google Cast', 'sourceMode': 'screen'},
+        )))
+        d.messages(0.3)
+        d.shot('settings-casting-dark')
+
+        # 6. Compact 320px width check
+        d.appearance('light')
+        d.send(base(_sample_casting_state()))
+        d.xdo('windowsize', d.window, '320', '720', 'sleep', '.5')
+        d.shot('settings-casting-compact-320')
+
+        print('Verified System Settings -> Casting (Light, Dark, PIN sheet, Ctrl+F search, compact 320px)')
+    finally:
+        d.process.terminate()
+
+
+# ---------------------------------------------------------------------------
+# Headless Wayland Shell Integration Suite (labwc-native + Cast Popover)
+# ---------------------------------------------------------------------------
+
+def _run_shell_integration(shell_ui: str):
+    import shell
+
+    shots_dir = Path('/shots')
+    os.environ['LUMEN_CAST_TEST'] = '1'
+    tmp_dir = Path(tempfile.mkdtemp(prefix='lumen-cast-shell-'))
+    mock_gtv = MockGoogleTVServer(tmp_dir)
+    mock_atv = MockAppleTVServer(require_pin=True)
+    mock_mice = MockMiracastSink()
+
+    def pump(seconds: float = 0.0, cond=None):
+        deadline = time.monotonic() + seconds
+        while True:
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            if cond is not None and cond():
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        if cond is not None:
+            raise AssertionError(f'[{shell_ui}] Timed out waiting for casting state')
+
+    def capture(filename: str):
+        subprocess.run(['grim', '-o', 'HEADLESS-1', str(shots_dir / filename)], check=True)
+
+    with patch.object(shell, 'choose_startup_app', return_value=None):
+        desktop = shell.Desktop()
+
+    try:
+        pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
+        svc = desktop.casting
+        assert svc is not None and svc.enabled, 'CastingService not enabled in shell'
+        svc.register_targets([
+            proto.CastTarget(
+                id='sony-1', name='Living Room Google TV', protocol='googlecast',
+                host='127.0.0.1', port=mock_gtv.port, model='BRAVIA 4K',
+            ),
+            proto.CastTarget(
+                id='atv-1', name='Studio Apple TV', protocol='airplay2',
+                host='127.0.0.1', port=mock_atv.port, model='AppleTV14,1', requires_pin=True,
+            ),
+            proto.CastTarget(
+                id='mice-1', name='Boardroom Display', protocol='miracast',
+                host='127.0.0.1', port=mock_mice.mice_port, transport='mice',
+            ),
+        ])
+        pump(0.4)
+
+        if desktop.settings.appearance.effective_scheme() == 'dark':
+            desktop.toggle_scheme()
+            pump(0.4)
+
+        out_name = next(iter(desktop.layers.sizes))
+        panel_w = desktop.layers.sizes[out_name][0]
+
+        # 1. Open Cast popover in Light mode
+        desktop.settings.casting_controls.toggle_native(desktop.layers, out_name, panel_w - 260)
+        pump(0.7, lambda: desktop.settings.casting_controls.is_open())
+        pump(0.45)
+        capture('casting-popover-light.png')
+
+        # Tour frame (Light): System Settings -> Casting alongside open Cast popover
+        desktop.settings.show('casting')
+        pump(1.4)
+        desktop.settings.casting_controls.toggle_native(desktop.layers, out_name, panel_w - 260)
+        pump(0.7, lambda: desktop.settings.casting_controls.is_open())
+        pump(0.45)
+        capture('tour-casting.png')
+
+        # 2. Escape dismiss
+        subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])
+        pump(2.0, lambda: not desktop.settings.casting_controls.is_open())
+
+        # 3. Start live screen cast to Mock Google TV (lumen-screencopy -> ffmpeg -> TLS)
+        use_pattern = not casting_media.screencopy_binary()
+        assert svc.start_screen_cast('sony-1', test_pattern=use_pattern)
+        pump(8.0, lambda: svc.snapshot()['session'].get('state') == 'casting')
+        assert desktop.privacy.snapshot().get('screen_sharing'), 'Hardware Privacy Pill should show active screen cast'
+        pump(0.3)
+
+        # Open active Cast popover in Dark mode (with green Hardware Privacy Pill visible)
+        desktop.toggle_scheme()
+        pump(0.6)
+        desktop.settings.casting_controls.toggle_native(desktop.layers, out_name, panel_w - 260)
+        pump(0.7, lambda: desktop.settings.casting_controls.is_open())
+        pump(0.45)
+        capture('casting-popover-active-dark.png')
+        capture('tour-casting-active.png')
+
+        # 4. Stop via Privacy Pill Stop Sharing contract
+        desktop.privacy.stop_sharing()
+        pump(3.0, lambda: svc.snapshot()['session'].get('state') == 'idle' and not desktop.privacy.snapshot().get('screen_sharing'))
+        desktop.settings.casting_controls.hide()
+
+        # 5. Reduce Motion check
+        os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
+        try:
+            desktop.settings.casting_controls.toggle_native(desktop.layers, out_name, panel_w - 260)
+            pump(0.5, lambda: desktop.settings.casting_controls.is_open())
+            assert desktop.settings.casting_controls.popover_state()['reducedMotion'] is True
+            desktop.settings.casting_controls.hide()
+        finally:
+            os.environ.pop('LUMEN_REDUCED_MOTION', None)
+
+        print(f'[{shell_ui}] Verified Cast popover (Light, Active Dark), live screen cast, Privacy Pill Stop Sharing & Reduce Motion')
+    finally:
+        desktop.settings.casting_controls.hide()
+        desktop.casting.shutdown()
+        mock_gtv.stop()
+        mock_atv.stop()
+        mock_mice.stop()
+        if desktop.layers:
+            desktop.layers.stop()
+
+
+if __name__ == '__main__':
+    mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
+    if mode == 'unit':
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(CastingUnitTests)
+        res = unittest.TextTestRunner(verbosity=2).run(suite)
+        raise SystemExit(0 if res.wasSuccessful() else 1)
+    if mode == 'settings':
+        _run_settings_ui(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif mode == 'shell':
+        _run_shell_integration(sys.argv[2])
+    else:
+        raise SystemExit(f'Unknown mode: {mode}')

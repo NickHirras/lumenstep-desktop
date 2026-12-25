@@ -5,7 +5,7 @@ T := build/Lumen.theme
 A := build/Gallery.app
 .PHONY: build test kit-test run clean
 build: $(T)/Lumen $(A)/Gallery
-$(T)/Lumen: theme/Lumen.m theme/Info-gnustep.plist theme/images.sh kit/LumenKit.h kit/LumenAccessibleCollection.h kit/LumenTokens.h kit/LumenWidgetPin.h kit/LumenFling.h kit/LumenScroll.h kit/LumenMotion.h
+$(T)/Lumen: theme/Lumen.m theme/Info-gnustep.plist theme/images.sh kit/LumenKit.h kit/LumenAccessibleCollection.h kit/LumenTokens.h kit/LumenWidgetPin.h kit/LumenCast.h kit/LumenFling.h kit/LumenScroll.h kit/LumenMotion.h
 	mkdir -p $(T)/Resources/ThemeImages
 	cp theme/Info-gnustep.plist $(T)/Resources/
 	sh theme/images.sh $(T)/Resources/ThemeImages

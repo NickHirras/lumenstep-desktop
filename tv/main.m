@@ -177,8 +177,17 @@
     }
     [self addItemTo:playMenu title:@"Audio Track…" action:@selector(showAudioTrackMenu:) target:controller
       keyEquivalent:@"" modifierMask:0];
-    [self addItemTo:playMenu title:@"Subtitles / CC…" action:@selector(showSubtitleTrackMenu:) target:controller
+    [self addItemTo:playMenu title:@"Subtitles / CC\u2026" action:@selector(showSubtitleTrackMenu:) target:controller
       keyEquivalent:@"" modifierMask:0];
+    NSMenu *castMenu = [[[NSMenu alloc] initWithTitle:@"Cast to Device"] autorelease];
+    [castMenu setDelegate:(id)controller];
+    LMCastPopulateMenu(castMenu, YES, controller,
+                       @selector(castToDeviceItem:),
+                       @selector(stopCasting:),
+                       @selector(openCastingSettings:));
+    NSMenuItem *castRoot = [playMenu addItemWithTitle:@"Cast to Device" action:NULL keyEquivalent:@""];
+    [castRoot setSubmenu:castMenu];
+    [castRoot setEnabled:YES];
     [playMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:playMenu title:@"Volume Up" action:@selector(volumeUp:) target:controller
       keyEquivalent:@"+" modifierMask:NSCommandKeyMask];

@@ -86,7 +86,8 @@ POWER_CHOICES = ('autoSaverLevel', 'batterySaver', 'criticalAction', 'agentKeepA
 # Names accepted by show() and by the show-settings request file.
 PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5, power=6,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
-             about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19)
+             about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19,
+             casting=20, cast=20)
 RECENT_SETTINGS = {'recent.enabled': 'enabled', 'recent.days': 'days', 'recent.excluded': 'excluded'}
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
@@ -137,6 +138,8 @@ def setting_page(key):
         return PAGES['bluetooth']
     if key.startswith('continuity'):
         return PAGES['continuity']
+    if key.startswith('casting'):
+        return PAGES['casting']
     if is_default_setting_key(key):
         return PAGES['defaults']
     return PAGES['network']
@@ -337,6 +340,8 @@ class Settings:
         self._bt_active_page = False
         self.continuity_service = None
         self._continuity_timer = 0
+        self.casting_service = None
+        self.cast_indicator = None
         bt_enabled = bool((PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ)
                           or os.getenv('LUMEN_BLUEZ_BUS', '').strip().lower() == 'session')
         self.bluetooth_service = bluetooth.BluetoothService(
@@ -350,6 +355,7 @@ class Settings:
         )
         self.bluetooth_controls = status_controls.BluetoothControls(self)
         self.network_controls = status_controls.NetworkControls(self)
+        self.casting_controls = status_controls.CastingControls(self)
         self._sync_bluetooth_indicator(self.bluetooth_service.state)
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh, True)
@@ -410,6 +416,30 @@ class Settings:
     def on_continuity_pairing(self, req):
         if req and self.channel:
             self.publish(PAGES['continuity'])
+            if self.process and self.process.poll() is None:
+                subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
+        elif self.channel:
+            self.publish()
+
+    def attach_casting(self, service):
+        self.casting_service = service
+        self.cast_indicator = getattr(service, 'indicator', None)
+
+    def on_casting_changed(self):
+        svc = getattr(self, 'casting_service', None)
+        self.cast_indicator = getattr(svc, 'indicator', None) if svc is not None else None
+        cast_ctrl = getattr(self, 'casting_controls', None)
+        if cast_ctrl is not None:
+            cast_ctrl.on_state_changed()
+        layers = getattr(self.desktop, 'layers', None)
+        if layers is not None:
+            layers.panel.redraw()
+        if self.channel:
+            self.publish()
+
+    def on_casting_pairing(self, req):
+        if req and self.channel:
+            self.publish(PAGES['casting'])
             if self.process and self.process.poll() is None:
                 subprocess.Popen(['wlrctl', 'toplevel', 'focus', 'app_id:LumenSettings'])
         elif self.channel:
@@ -1023,6 +1053,9 @@ class Settings:
         net = getattr(self, 'network_controls', None)
         if net is not None:
             net.hide()
+        cast_ctrl = getattr(self, 'casting_controls', None)
+        if cast_ctrl is not None:
+            cast_ctrl.hide()
         if page == PAGES['accounts']:
             self.online.refresh()
         if page == PAGES['about']:
@@ -1042,6 +1075,9 @@ class Settings:
         printer_svc = getattr(self, 'printer_service', None)
         if printer_svc is not None:
             printer_svc.set_active(page == PAGES['printers'])
+        cast_svc = getattr(self, 'casting_service', None)
+        if cast_svc is not None:
+            cast_svc.set_page_active(page == PAGES['casting'])
         workspace = getattr(self.desktop, 'workspace', None)
         if workspace is not None:
             workspace.skip_prompt()
@@ -1508,6 +1544,9 @@ class Settings:
         net = getattr(self, 'network_controls', None)
         if net is not None:
             net.sync_appearance()
+        cast_ctrl = getattr(self, 'casting_controls', None)
+        if cast_ctrl is not None:
+            cast_ctrl.sync_appearance()
         if not self.channel:
             return
         prefs = self.desktop.preferences
@@ -1585,6 +1624,7 @@ class Settings:
                     recent=recent_settings,
                     demo=sorted(self.desktop.capture.demo.selected),
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
+                    casting=self.casting_service.snapshot() if getattr(self, 'casting_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
                     **self.widget_state(), **self.place_state(), **self.time_zone_state(),
                     **self.hardware_report_state())
@@ -1901,6 +1941,10 @@ class Settings:
             return {key: int(bool(self.continuity_service.enabled))}
         if key == 'continuity.visibility' and getattr(self, 'continuity_service', None) is not None:
             return {key: self.continuity_service.visibility}
+        if key in ('casting.defaultSource', 'casting.includeAudio', 'casting.muteLocal', 'casting.quality') and getattr(self, 'casting_service', None) is not None:
+            sub = key.split('.', 1)[1]
+            snap = self.casting_service.snapshot()
+            return {key: snap.get(sub)}
         if key == 'clock.format':
             return {key: clock_format.VALID_CLOCK_FORMATS.index(clock_format.read_clock_format_pref())}
         if key in ('size', 'dodge', 'startup'):
@@ -2109,6 +2153,15 @@ class Settings:
             from continuity import VISIBILITY_MODES
             mode = VISIBILITY_MODES[value] if type(value) is int and 0 <= value < len(VISIBILITY_MODES) else value
             self.continuity_service.set_visibility(mode)
+        elif key in ('casting.defaultSource', 'casting.includeAudio', 'casting.muteLocal', 'casting.quality') and getattr(self, 'casting_service', None) is not None:
+            from casting import QUALITY_ORDER, SOURCE_MODES
+            sub = key.split('.', 1)[1]
+            if sub == 'defaultSource' and type(value) is int and 0 <= value < len(SOURCE_MODES):
+                value = SOURCE_MODES[value]
+            elif sub == 'quality' and type(value) is int and 0 <= value < len(QUALITY_ORDER):
+                value = QUALITY_ORDER[value]
+            if not self.casting_service.set_preference(sub, value):
+                raise ValueError()
         elif key == 'mode':
             a.set_mode(A.VALID_MODES[value])
         elif key == 'schedule':
@@ -2518,6 +2571,32 @@ class Settings:
                     except ValueError as err:
                         svc.error = str(err)
                         self.publish()
+                return
+            elif key.startswith('casting.') and getattr(self, 'casting_service', None) is not None:
+                svc = self.casting_service
+                if key == 'casting.pageActive':
+                    svc.set_page_active(bool(value))
+                elif key == 'casting.scan':
+                    svc.scan(timeout=1.2)
+                elif key == 'casting.addAddress' and isinstance(value, str):
+                    svc.add_address(value)
+                elif key == 'casting.forget' and isinstance(value, str):
+                    svc.forget_target(value)
+                elif key == 'casting.cast' and isinstance(value, str):
+                    svc.start_screen_cast(value)
+                elif key == 'casting.stop':
+                    svc.stop()
+                elif key == 'casting.pair' and isinstance(value, str):
+                    svc.pair_target(value)
+                elif key == 'casting.pairing.reply' and isinstance(value, list) and len(value) >= 2:
+                    pin = str(value[2]) if len(value) >= 3 and value[2] is not None else ''
+                    svc.reply_pairing(int(value[0]), bool(value[1]), pin=pin)
+                elif key == 'casting.playPause':
+                    svc.media_control('toggle')
+                elif key == 'casting.volume':
+                    svc.media_control('volume', float(value))
+                elif key == 'casting.mute':
+                    svc.media_control('mute', 1.0 if value else 0.0)
                 return
             elif key == 'display.identify':
                 self.desktop.identify(self.displays.live_outputs)

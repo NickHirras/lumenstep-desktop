@@ -264,6 +264,8 @@ class NativeLayers:
             self.desktop.dictation.dispatch_native(message)
         elif kind == 'captionsBar':
             self.desktop.captions.dispatch_native(message)
+        elif kind == 'castingControls':
+            self.desktop.settings.casting_controls.dispatch_native(message)
         elif kind == 'bluetoothControls':
             self.desktop.settings.bluetooth_controls.dispatch_native(message)
         elif kind == 'networkControls':
@@ -413,6 +415,7 @@ class NativeLayers:
                 controller.on_native_reset()
         settings = self.desktop.settings
         settings.power_controls.output = None
+        settings.casting_controls.hide()
         settings.bluetooth_controls.hide()
         settings.network_controls.hide()
 

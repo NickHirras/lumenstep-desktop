@@ -36,6 +36,7 @@ from focus_session import FocusSessionController
 import printers
 from update_notice import UpdateNotice
 from continuity import ContinuityService
+from casting import CastingService
 from dictation import DictationController
 from captions import CaptionsController
 from lumen_mcp import MCPController, default_runtime_dir
@@ -344,6 +345,14 @@ class Desktop:
             on_pairing=self._on_continuity_pairing,
         )
         self.settings.attach_continuity(self.continuity)
+        self.casting = CastingService(
+            enabled=PERSONAL,
+            desktop=self,
+            on_change=self._on_casting_changed,
+            on_pairing=self._on_casting_pairing,
+            on_open_settings=lambda: self.settings.show('casting'),
+        )
+        self.settings.attach_casting(self.casting)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.file_manager = FileManagerBridge(self, PROGRAMS)
         self.summon = Summon(self, launch_summon)
@@ -493,6 +502,8 @@ class Desktop:
             self.widgets.sync_appearance()
         self.settings.bluetooth_controls.sync_appearance()
         self.settings.network_controls.sync_appearance()
+        if getattr(self.settings, 'casting_controls', None):
+            self.settings.casting_controls.sync_appearance()
 
     def _running_windows(self, ident):
         target = (ident or '').strip().casefold()
@@ -586,6 +597,12 @@ class Desktop:
         if launcher.search is not None:
             launcher.toggle()
 
+    def _on_casting_changed(self):
+        self.settings.on_casting_changed()
+
+    def _on_casting_pairing(self, req):
+        self.settings.on_casting_pairing(req)
+
     def end_session(self):
         self.ambient.shutdown()
         self.capture.restore_privacy()
@@ -615,6 +632,8 @@ class Desktop:
             self.mcp.shutdown()
         if getattr(self, 'continuity', None):
             self.continuity.shutdown()
+        if getattr(self, 'casting', None):
+            self.casting.shutdown()
         if getattr(self, 'focus_session', None):
             self.focus_session.shutdown()
         if getattr(self, 'activities', None):
@@ -625,6 +644,8 @@ class Desktop:
             self.launcher.shutdown()
         self.settings.bluetooth_controls.hide()
         self.settings.network_controls.hide()
+        if getattr(self.settings, 'casting_controls', None):
+            self.settings.casting_controls.hide()
         self.clipboard.dismiss_quick_insert()
         self.clipboard.actions.dismiss()
         self.settings.bluetooth_service.shutdown()
@@ -723,6 +744,8 @@ class Desktop:
             if locked_now and not prev_locked:
                 self.assistant.on_lock()
                 self.summon.forget()
+                if getattr(self, 'casting', None):
+                    self.casting.on_screen_locked()
             private = locked_now or self.notifications.private()
             if private and not self._was_private:
                 self.ambient_changed()

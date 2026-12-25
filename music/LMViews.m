@@ -725,7 +725,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
 @public
     LMMusicController *c;
     LMTransportButton *play, *prev, *next;
-    LMBarButton *shuffle, *repeat, *mute, *show, *transcript;
+    LMBarButton *shuffle, *repeat, *mute, *show, *transcript, *castButton;
     LMPlaybackTime *time;
     NSSlider *volume;
     LMBarField *percent;
@@ -754,6 +754,9 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     mute=button(self,c,@selector(toggleMute:),@"Mute");
     show=button(self,c,@selector(raisePlayer:),@"Library");
     transcript=button(self,c,@selector(toggleTranscript:),@"Transcript");
+    castButton=button(self,c,@selector(showCastMenu:),@"");
+    [castButton setIcon:LMIconCast];
+    [castButton setToolTip:@"Cast Audio to Device\u2026"];
     time=[[[LMPlaybackTime alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
     [time setToggleAction:@selector(togglePlayPause:)];
     [time setTarget:self]; [time setAction:@selector(seek:)]; [self addSubview:time];
@@ -809,6 +812,13 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     }
     [time setHidden:[track isStation] || ([track isEpisode] && ![track duration])];
     [c configureTranscriptButton:transcript label:@"Transcript"];
+    BOOL casting=[c isCastingActive];
+    NSString *castTip=casting
+        ? [NSString stringWithFormat:@"Casting to %@", c->castTargetName ?: @"Device"]
+        : @"Cast Audio to Device\u2026";
+    [castButton setToolTip:castTip];
+    [castButton setEnabled:(LMCastRuntimeDir()!=nil) || casting];
+    [castButton configure:castTip label:@"" selected:casting palette:p];
     NSString *sound=[c->engine isMuted]?@"Unmute":@"Mute";
     [mute configure:sound label:sound selected:[c->engine isMuted] palette:p];
     int v=round([c->engine volume]*100);
@@ -832,6 +842,7 @@ static void sleeve(NSRect rect, LMTrack *t, CGFloat radius) {
     BOOL mini=[self window]==c->mini && c->mini;
     place(show,mini?NSMakeRect(w-90,8,80,32):NSZeroRect);
     place(transcript,mini?NSZeroRect:small?NSMakeRect(w-96,8,88,32):NSMakeRect(mid+164,y+6,88,32));
+    place(castButton,mini?NSZeroRect:small?NSMakeRect(w-138,8,36,32):NSMakeRect(w-286,12,36,32));
 }
 - (void)drawRect:(NSRect)dirty {
     LMPalette p=LMPaletteCurrent();
@@ -1082,6 +1093,12 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [stager abandon:NO]; [stager release]; stager=nil;
     [transcribing finish]; transcribing=nil;
     [filePlayer clearArtwork];
+    if (castTargetId) {
+        LMCastStop();
+        [castTargetId release]; castTargetId=nil;
+        [castTargetName release]; castTargetName=nil;
+        castPaused=NO;
+    }
     [engine shutdown]; [activity finish]; activity=nil;
 }
 - (void)dealloc {
@@ -1098,6 +1115,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [selectedAlbumFilter release]; [selectedArtistFilter release]; [searchQuery release];
     [editing release]; [tagRevision release]; [statusToast release]; [sectionName release]; [returnKey release]; [searchKey release]; [error release];
     [transcript release]; [phrases release]; [transcriptNote release]; [stagerReport release]; [drawer release];
+    [castTargetId release]; [castTargetName release];
     [tracks release]; [visibleIDs release]; [bar release];
     [window setDelegate:nil]; [mini setDelegate:nil]; [fileWindow setDelegate:nil];
     [fileWindow release]; [mini release]; [window release]; [super dealloc];
@@ -1278,7 +1296,24 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     if ([engine isPlaying] && [fileWindow isVisible] && ![fileWindow isMiniaturized]) [filePlayer refreshClock];
 }
 - (void)updateStatus {
+    if (castTargetId) {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - lastCastCheckTime >= 1.0) {
+            lastCastCheckTime = now;
+            NSDictionary *active = LMCastActiveSession();
+            if (!active || ![[active objectForKey:@"targetId"] isEqual:castTargetId]) {
+                [castTargetId release]; castTargetId=nil;
+                [castTargetName release]; castTargetName=nil;
+                castPaused=NO;
+                [engine setMuted:castSavedMuted];
+            } else {
+                castPaused = [[active objectForKey:@"paused"] boolValue];
+            }
+        }
+    }
     NSString *text=taskTitle?:error?:sourceError?:statusToast;
+    if (![text length] && castTargetName)
+        text=[NSString stringWithFormat:@"Casting to %@",castTargetName];
     if (![text length] && dirtyTags) text=[NSString stringWithFormat:@"Editing tags for %@",[editing title]];
     if (![text length] && [engine isPlaying] && [engine liveTitle])
         text=[NSString stringWithFormat:@"%@ · %@",[[engine currentTrack] title],[engine liveTitle]];
@@ -1466,7 +1501,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         words?drawer->search:nil,words?drawer->list:nil,words?drawer->stop:nil,words?drawer->quote:nil,
         words?drawer->summary:nil,words?drawer->close:nil,fields[0],fields[1],fields[2],fields[3],
         fields[4],fields[5],[[inspectorView subviews] objectAtIndex:6],[[inspectorView subviews] objectAtIndex:7],
-        bar->shuffle,bar->prev,bar->play,bar->next,bar->repeat,bar->transcript,bar->time,bar->mute,bar->volume,bar->percent};
+        bar->shuffle,bar->prev,bar->play,bar->next,bar->repeat,bar->transcript,bar->castButton,bar->time,bar->mute,bar->volume,bar->percent};
     linkKeyViews(order,sizeof(order)/sizeof(*order),surface);
 }
 - (void)windowDidResize:(NSNotification *)note { if (!restoring) [self layoutViews]; }
@@ -2011,6 +2046,15 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
 }
 - (void)togglePlayPause:(id)sender {
     [error release]; error=nil;
+    if (castTargetId) {
+        if (LMCastControlPlayback(@"toggle",0.0)) {
+            castPaused=!castPaused;
+            [self showToast:castPaused
+                ? [NSString stringWithFormat:@"Paused on %@", castTargetName ?: @"Device"]
+                : [NSString stringWithFormat:@"Casting to %@", castTargetName ?: @"Device"]];
+        }
+        return;
+    }
     if (![engine currentTrack] && queueIndex>=0) [self loadIndex:queueIndex context:nil play:YES];
     else if (![engine currentTrack] && activeSection<LMViewAllSongs) { if (![selectedTrack isNavigation] && ![selectedTrack isShow]) [self openSelection:sender]; }
     else if (![engine currentTrack]) [self playAllVisible:sender];
@@ -2023,7 +2067,10 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
         [engine togglePlayPause];
     }
 }
-- (void)stopPlayback:(id)sender { [self rememberProgress]; [engine stop]; }
+- (void)stopPlayback:(id)sender {
+    if (castTargetId) [self stopCasting:sender];
+    [self rememberProgress]; [engine stop];
+}
 - (void)previousTrack:(id)sender {
     LMTrack *book=[engine currentTrack];
     if ([book isBook]) {
@@ -2050,8 +2097,90 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     }
     [self advance:[engine isPlaying]];
 }
-- (void)seekForward:(id)sender { [engine seekByDelta:LMMediaSeekStepMs/1000.]; [bar refresh]; [filePlayer refreshClock]; }
-- (void)seekBackward:(id)sender { [engine seekByDelta:-LMMediaSeekStepMs/1000.]; [bar refresh]; [filePlayer refreshClock]; }
+- (void)seekForward:(id)sender {
+    if (castTargetId) { LMCastControlPlayback(@"seek",MAX(0.0,[engine positionSeconds]+LMMediaSeekStepMs/1000.)); return; }
+    [engine seekByDelta:LMMediaSeekStepMs/1000.]; [bar refresh]; [filePlayer refreshClock];
+}
+- (void)seekBackward:(id)sender {
+    if (castTargetId) { LMCastControlPlayback(@"seek",MAX(0.0,[engine positionSeconds]-LMMediaSeekStepMs/1000.)); return; }
+    [engine seekByDelta:-LMMediaSeekStepMs/1000.]; [bar refresh]; [filePlayer refreshClock];
+}
+static NSString *LMAudioCastContentType(NSString *pathOrURL) {
+    NSString *ext = [[pathOrURL lowercaseString] pathExtension];
+    if ([ext isEqual:@"flac"]) return @"audio/flac";
+    if ([ext isEqual:@"m4a"] || [ext isEqual:@"m4b"]) return @"audio/mp4";
+    if ([ext isEqual:@"wav"]) return @"audio/wav";
+    if ([ext isEqual:@"ogg"] || [ext isEqual:@"oga"]) return @"audio/ogg";
+    if ([ext isEqual:@"opus"]) return @"audio/opus";
+    if ([ext isEqual:@"m3u8"]) return @"application/vnd.apple.mpegurl";
+    return @"audio/mpeg";
+}
+- (BOOL)isCastingActive { return [castTargetId length] > 0; }
+- (void)showCastMenu:(id)sender {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Cast Audio to Device"] autorelease];
+    LMCastPopulateMenu(menu, NO, self,
+                       @selector(castToDeviceItem:),
+                       @selector(stopCasting:),
+                       @selector(openCastingSettings:));
+    if ([sender isKindOfClass:[LMBarButton class]] && ![sender isHidden]) {
+        [(LMBarButton *)sender showMenu:menu];
+    } else if ([NSApp currentEvent] && [NSApp keyWindow]) {
+        [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:[[NSApp keyWindow] contentView]];
+    }
+}
+- (void)castToDeviceItem:(NSMenuItem *)sender {
+    NSDictionary *dev = [sender representedObject];
+    if (![dev isKindOfClass:[NSDictionary class]]) return;
+    LMTrack *track = [engine currentTrack] ?: selectedTrack;
+    if (!track) { [self showToast:@"Select a song, podcast, audiobook or station to cast"]; return; }
+    NSString *source = ([track downloaded] && [[track downloadPath] length]) ? [track downloadPath] : [track path];
+    if (![source length]) { [self showToast:@"That track has no playable source"]; return; }
+    NSString *tid = [dev objectForKey:@"id"];
+    NSString *tName = [dev objectForKey:@"name"] ?: @"Device";
+    double startSec = [track isStation] ? 0.0 : [engine positionSeconds];
+    if (LMCastStartMedia(tid, source, LMAudioCastContentType(source),
+                         [track title] ?: @"Listen",
+                         [track artist] ?: @"",
+                         [track isStation],
+                         startSec)) {
+        [castTargetId release]; castTargetId=[tid copy];
+        [castTargetName release]; castTargetName=[tName copy];
+        castPaused=NO;
+        castSavedMuted=[engine isMuted];
+        [engine setMuted:YES];
+        if ([engine isPlaying]) [engine pause];
+        [bar refresh];
+        [self showToast:[NSString stringWithFormat:@"Casting to %@", tName]];
+    } else {
+        [self showToast:[NSString stringWithFormat:@"Could not cast to %@", tName]];
+    }
+}
+- (void)stopCasting:(id)sender {
+    (void)sender;
+    if (castTargetId) {
+        LMCastStop();
+        [castTargetId release]; castTargetId=nil;
+        [castTargetName release]; castTargetName=nil;
+        castPaused=NO;
+        [engine setMuted:castSavedMuted];
+        [bar refresh];
+        [self showToast:@"Stopped casting"];
+    } else {
+        LMCastStop();
+    }
+}
+- (void)openCastingSettings:(id)sender {
+    (void)sender;
+    LMCastOpenSettings();
+}
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if ([[menu title] isEqual:@"Cast Audio to Device"]) {
+        LMCastPopulateMenu(menu, NO, self,
+                           @selector(castToDeviceItem:),
+                           @selector(stopCasting:),
+                           @selector(openCastingSettings:));
+    }
+}
 - (void)toggleShuffle:(id)sender { if (!suspendedQueue) { shuffleEnabled=!shuffleEnabled; [bar refresh]; } }
 - (void)cycleRepeatMode:(id)sender { if (!suspendedQueue) { repeatMode=(repeatMode+1)%3; [bar refresh]; } }
 - (void)setVolumeLevel:(float)v {

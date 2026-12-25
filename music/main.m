@@ -112,6 +112,16 @@
       keyEquivalent:@"-" modifierMask:NSCommandKeyMask];
     [self addItemTo:playMenu title:@"Mute" action:@selector(toggleMute:) target:controller
       keyEquivalent:@"m" modifierMask:NSCommandKeyMask];
+    [playMenu addItem:[NSMenuItem separatorItem]];
+    NSMenu *castMenu = [[[NSMenu alloc] initWithTitle:@"Cast Audio to Device"] autorelease];
+    [castMenu setDelegate:(id)controller];
+    LMCastPopulateMenu(castMenu, NO, controller,
+                       @selector(castToDeviceItem:),
+                       @selector(stopCasting:),
+                       @selector(openCastingSettings:));
+    NSMenuItem *castRoot = [playMenu addItemWithTitle:@"Cast Audio to Device" action:NULL keyEquivalent:@""];
+    [castRoot setSubmenu:castMenu];
+    [castRoot setEnabled:YES];
 
     // Library menu
     NSMenu *libMenu = [[[NSMenu alloc] initWithTitle:@"Library"] autorelease];

@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import "LumenTokens.h"
 #import "LumenWidgetPin.h"
+#import "LumenCast.h"
 #include <ctype.h>
 #include <fcntl.h>
 #include <math.h>

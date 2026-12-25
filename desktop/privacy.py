@@ -62,6 +62,7 @@ _BUILTIN_NAMES = {
     'lumencapture': 'Screenshot & Recording',
     'lumen-screencopy': 'Screenshot & Recording',
     'org.lumenstep.capture': 'Screenshot & Recording',
+    'org.lumenstep.casting': 'Screen Cast',
     'org.lumenstep.captions': 'Live Captions',
     'live-captions': 'Live Captions',
     'org.lumenstep.dictation': 'Voice Dictation',
@@ -1307,7 +1308,12 @@ class SystemProbeBackend:
         for item in streams:
             if item.capability != CAP_SCREEN or not item.controllable:
                 continue
-            if item.stop_kind == 'pipewire' and item.stop_target and shutil.which('pw-cli'):
+            if item.stop_kind == 'casting':
+                casting = getattr(desktop, 'casting', None)
+                if casting is not None and hasattr(casting, 'stop'):
+                    casting.stop()
+                    stopped_any = True
+            elif item.stop_kind == 'pipewire' and item.stop_target and shutil.which('pw-cli'):
                 try:
                     subprocess.Popen(
                         ['pw-cli', 'destroy', item.stop_target],
@@ -1544,8 +1550,11 @@ class PrivacyController:
         app_id: str = 'org.lumenstep.captions',
         app_name: str = 'Live Captions',
         icon_name: str = '',
+        controllable: bool = False,
+        stop_kind: str = '',
+        stop_target: str = '',
     ) -> PrivacyAccess:
-        """Register an in-process hardware capture lease (e.g. Live Captions microphone mode)."""
+        """Register an in-process hardware capture lease (e.g. Live Captions, Screen Cast)."""
         if capability not in CAP_ORDER:
             raise ValueError(f'Unsupported privacy capability: {capability!r}')
         key = str(lease_id or '').strip()
@@ -1558,7 +1567,9 @@ class PrivacyController:
             icon_name=_sanitize_label(icon_name, '', limit=128),
             pid=os.getpid(),
             stream_id=f'lease:{key}',
-            controllable=False,
+            controllable=bool(controllable),
+            stop_kind=str(stop_kind or ''),
+            stop_target=str(stop_target or ''),
         )
         with self._leases_lock:
             self._leases[key] = access

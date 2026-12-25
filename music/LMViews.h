@@ -119,6 +119,11 @@ typedef enum {
     BOOL transcriptOpen, transcriptCanceled;
     NSUInteger pickedAt;            // The generation in which a row was last chosen
     double requestedSeek;           // Applied once the audio has loaded, or -1
+    NSString *castTargetId;
+    NSString *castTargetName;
+    BOOL castPaused;
+    BOOL castSavedMuted;
+    NSTimeInterval lastCastCheckTime;
 }
 
 - (void)startApplicationWithFiles:(NSArray *)files;
@@ -198,6 +203,11 @@ typedef enum {
 - (void)updateStatus;
 - (void)checkpointSoon;
 - (void)focusRegion:(BOOL)reverse;
+- (void)showCastMenu:(id)sender;
+- (void)castToDeviceItem:(NSMenuItem *)sender;
+- (void)stopCasting:(id)sender;
+- (void)openCastingSettings:(id)sender;
+- (BOOL)isCastingActive;
 - (void)escape;
 @end
 

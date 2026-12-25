@@ -438,6 +438,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     NativeControls *controls;
     PowerControls *power;
     CalendarControls *calendar;
+    CastControls *casting;
     BluetoothControls *bluetooth;
     NetworkControls *network;
     WorkspaceControls *workspaces;
@@ -638,6 +639,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
         [controls close:@"dismiss"];
         [power close:@"dismiss"];
         [calendar close:@"dismiss"];
+        [casting close:@"dismiss"];
         [bluetooth close:@"dismiss"];
         [network close:@"dismiss"];
         [workspaces close:@"dismiss"];
@@ -649,6 +651,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [panel close];
             [controls close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
             [workspaces close:@"dismiss"];
@@ -661,6 +664,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [panel close];
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
+            [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
             [workspaces close:@"dismiss"];
@@ -668,12 +672,26 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
         }
         if (!calendar) calendar = [CalendarControls new];
         [calendar receive:message];
+    } else if ([kind isEqual:@"castingControls"]) {
+        if (number(message, @"present")) {
+            [panel close];
+            [controls close:@"dismiss"];
+            [power close:@"dismiss"];
+            [calendar close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [network close:@"dismiss"];
+            [workspaces close:@"dismiss"];
+            [privacy close:@"dismiss"];
+        }
+        if (!casting) casting = [CastControls new];
+        [casting receive:message];
     } else if ([kind isEqual:@"bluetoothControls"]) {
         if (number(message, @"present")) {
             [panel close];
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [casting close:@"dismiss"];
             [network close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
@@ -686,6 +704,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
@@ -698,6 +717,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
             [privacy close:@"dismiss"];
@@ -710,6 +730,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [controls close:@"dismiss"];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
             [workspaces close:@"dismiss"];
@@ -727,6 +748,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [panel hideHints];
             [power close:@"dismiss"];
             [calendar close:@"dismiss"];
+            [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
             [workspaces close:@"dismiss"];

@@ -109,6 +109,7 @@ Listen accepts RSS feeds with audio enclosures and keeps up to 100 episodes per 
 * **Ctrl+N** creates a playlist with the selected song. **Ctrl+L** offers a playlist destination. Adding to an imported list creates a private copy. Listen imports and exports M3U and PLS. **Ctrl+D** toggles a favorite.
 * **Ctrl+I** opens Track Tags. Save Tags (Ctrl+S) writes through TagLib. A pending edit stays bound to its file as you browse. Revert discards that edit. Listen refuses to save over a changed file.
 * Closing the library during playback keeps a small Activity window with transport and Library controls. Reopening Listen raises the same player. Pause there to save and exit. Ctrl+Q ends playback and exits. Listen stores private recovery state in `~/.local/share/lumen-music/player.plist` and keeps existing playlists under `playlists/`. Restart always opens paused.
+* Choose the transport bar **Cast** icon or **Playback → Cast Audio to Device** to stream the active song, downloaded podcast episode, audiobook chapter or live radio URL to a Google Cast or AirPlay 2 TV or speaker via shared `LumenCast.h`. Local audio mutes and pauses while casting, Play/Pause/Seek/Stop forward to the receiver, and local mute restores when casting stops.
 
 ## Output and media keys
 

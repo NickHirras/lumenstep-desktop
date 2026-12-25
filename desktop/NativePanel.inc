@@ -276,7 +276,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *demoMode, *captureMic, *captureCam, *capturePause, *clipboardButton, *bluetooth, *network, *sound, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
+    PanelButton *bell, *star, *camera, *demoMode, *captureMic, *captureCam, *capturePause, *clipboardButton, *castButton, *bluetooth, *network, *sound, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -328,6 +328,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [self addSubview:captureCam];
         [self addSubview:capturePause];
         [self addSubview:clipboardButton];
+        castButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         bluetooth = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         network = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         sound = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -340,6 +341,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [privacyButton setHidden:YES];
         activityButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [activityButton setHidden:YES];
+        [self addSubview:castButton];
         [self addSubview:bluetooth];
         [self addSubview:network];
         [self addSubview:sound];
@@ -513,7 +515,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     }
     CGFloat reserved = LMSizeControl;
     BOOL hasDemo = NO, hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
-    BOOL hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO;
+    BOOL hasCast = NO, hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
         if ([[item objectForKey:@"key"] isEqual:@"demoMode"]) {
             NSString *label = compact ? @"Demo Mode" : [item objectForKey:@"title"];
@@ -563,6 +565,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             if (icon) [icons setObject:icon forKey:data];
         }
         PanelButton *button = [key isEqual:@"notifications"] ? bell :
+            [key isEqual:@"cast"] ? castButton :
             [key isEqual:@"bluetooth"] ? bluetooth :
             [key isEqual:@"network"] ? network : [key isEqual:@"sound"] ? sound :
             [key isEqual:@"battery"] ? battery :
@@ -577,6 +580,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
             hasCaptureCam |= button == captureCam;
             hasCapturePause |= button == capturePause;
             hasClipboard |= button == clipboardButton;
+            hasCast |= button == castButton;
             hasBluetooth |= button == bluetooth;
             hasNetwork |= button == network;
             hasSound |= button == sound;
@@ -870,6 +874,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         ([captureCam isHidden] == hasCaptureCam) ||
         ([capturePause isHidden] == hasCapturePause) ||
         ([clipboardButton isHidden] == hasClipboard) ||
+        ([castButton isHidden] == hasCast) ||
         ([bluetooth isHidden] == hasBluetooth) ||
         ([sound isHidden] == hasSound) || ([bell isHidden] == hasBell) ||
         ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery) ||
@@ -884,6 +889,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [captureCam setHidden:!hasCaptureCam];
     [capturePause setHidden:!hasCapturePause];
     [clipboardButton setHidden:!hasClipboard];
+    [castButton setHidden:!hasCast];
     [bluetooth setHidden:!hasBluetooth];
     [network setHidden:!hasNetwork]; [battery setHidden:!hasBattery];
     [workspaceButton setHidden:!hasWorkspaces];

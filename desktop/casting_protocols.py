@@ -1,0 +1,1715 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Discovery and protocol drivers for Google Cast v2, AirPlay 2 / HAP, and Miracast (MICE + WifiP2P)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import ipaddress
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import secrets
+import select
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import threading
+import time
+from typing import Callable
+from urllib.parse import quote, urlsplit
+import uuid
+
+import casting_crypto as crypto
+from casting_media import QUALITY_PRESETS, ScreenCastPipeline, route_local_ip
+
+MDNS_GROUP = '224.0.0.251'
+MDNS_PORT = 5353
+MDNS_SERVICES = (
+    '_googlecast._tcp.local.',
+    '_airplay._tcp.local.',
+    '_raop._tcp.local.',
+    '_display._tcp.local.',
+)
+
+# Google Cast Default Media Receiver app ID.
+DEFAULT_MEDIA_RECEIVER_ID = 'CC1AD845'
+NS_CONNECTION = 'urn:x-cast:com.google.cast.tp.connection'
+NS_HEARTBEAT = 'urn:x-cast:com.google.cast.tp.heartbeat'
+NS_RECEIVER = 'urn:x-cast:com.google.cast.receiver'
+NS_MEDIA = 'urn:x-cast:com.google.cast.media'
+
+# Wi-Fi Display Source Information Element (subelement 0: device info, session mgmt port 7236, max throughput).
+WFD_SOURCE_IE = bytes([0x00, 0x00, 0x06, 0x00, 0x10, 0x1C, 0x44, 0x00, 0x32])
+NM_DEVICE_TYPE_WIFI_P2P = 30
+MICE_CMD_SOURCE_READY = 0x01
+MICE_CMD_STOP_PROJECTION = 0x02
+MICE_TLV_FRIENDLY_NAME = 0x00
+MICE_TLV_RTSP_PORT = 0x02
+MICE_TLV_SOURCE_ID = 0x03
+
+PROTOCOL_LABELS = {
+    'googlecast': 'Google Cast',
+    'airplay2': 'AirPlay 2',
+    'miracast': 'Miracast',
+}
+
+
+class PairingRequiredError(RuntimeError):
+    """Raised when an AirPlay 2 receiver requires a 4-digit PIN pairing flow."""
+
+
+@dataclass
+class CastTarget:
+    id: str
+    name: str
+    protocol: str  # 'googlecast' | 'airplay2' | 'miracast'
+    host: str
+    port: int
+    transport: str = 'lan'  # 'lan' | 'raop' | 'mice' | 'wifi-p2p'
+    category: str = 'tv'  # 'tv' | 'speaker'
+    model: str = ''
+    supports_video: bool = True
+    supports_audio: bool = True
+    online: bool = True
+    paired: bool = False
+    manual: bool = False
+    requires_pin: bool = False
+    features: int = 0
+    txt: dict[str, str] = field(default_factory=dict)
+    p2p_device_path: str = ''
+    p2p_peer_path: str = ''
+    hw_address: str = ''
+
+    def to_dict(self, *, active: bool = False) -> dict:
+        return {
+            'id': self.id,
+            'name': self.name,
+            'protocol': self.protocol,
+            'protocolLabel': PROTOCOL_LABELS.get(self.protocol, self.protocol),
+            'host': self.host,
+            'port': int(self.port),
+            'transport': self.transport,
+            'category': self.category,
+            'model': self.model,
+            'supportsVideo': bool(self.supports_video),
+            'supportsAudio': bool(self.supports_audio),
+            'online': bool(self.online),
+            'paired': bool(self.paired),
+            'manual': bool(self.manual),
+            'requiresPin': bool(self.requires_pin),
+            'active': bool(active),
+        }
+
+
+def _clean_label(raw: object, fallback: str = 'TV', limit: int = 80) -> str:
+    text = str(raw or '')
+    cleaned = ' '.join(''.join(ch for ch in text if ch.isprintable()).split())
+    return cleaned[:limit] or fallback
+
+
+# --- Pure-stdlib mDNS / DNS-SD codec ---
+
+def _encode_dns_name(name: str) -> bytes:
+    out = bytearray()
+    for part in name.strip('.').split('.'):
+        raw = part.encode('utf-8')
+        if not raw or len(raw) > 63:
+            raise ValueError(f'Invalid DNS label: {part!r}')
+        out.append(len(raw))
+        out.extend(raw)
+    out.append(0)
+    return bytes(out)
+
+
+def _decode_dns_name(packet: bytes, offset: int) -> tuple[str, int]:
+    labels: list[str] = []
+    pos = offset
+    jumped = False
+    end_pos = offset
+    seen: set[int] = set()
+    while pos < len(packet):
+        if pos in seen:
+            break
+        seen.add(pos)
+        length = packet[pos]
+        if length == 0:
+            if not jumped:
+                end_pos = pos + 1
+            break
+        if (length & 0xC0) == 0xC0:
+            if pos + 1 >= len(packet):
+                break
+            ptr = ((length & 0x3F) << 8) | packet[pos + 1]
+            if not jumped:
+                end_pos = pos + 2
+            pos = ptr
+            jumped = True
+            continue
+        pos += 1
+        if pos + length > len(packet):
+            break
+        labels.append(packet[pos:pos + length].decode('utf-8', 'replace'))
+        pos += length
+    return '.'.join(labels) + ('.' if labels else ''), end_pos
+
+
+def encode_ptr_query(services: tuple[str, ...] = MDNS_SERVICES) -> bytes:
+    """Build a DNS-SD PTR query packet for the requested service types."""
+    header = struct.pack('!HHHHHH', 0, 0x0000, len(services), 0, 0, 0)
+    body = bytearray()
+    for svc in services:
+        body.extend(_encode_dns_name(svc))
+        body.extend(struct.pack('!HH', 12, 0x0001))  # QTYPE=PTR, QCLASS=IN
+    return header + bytes(body)
+
+
+def encode_dns_service_response(
+    service_type: str,
+    instance_name: str,
+    host_name: str,
+    ipv4: str,
+    port: int,
+    txt: dict[str, str],
+) -> bytes:
+    """Build an mDNS response packet advertising one service (used by loopback discovery tests)."""
+    full_instance = f'{instance_name}.{service_type.strip(".")}.'
+    svc_norm = service_type.strip('.') + '.'
+    host_norm = host_name.strip('.') + '.'
+    header = struct.pack('!HHHHHH', 0, 0x8400, 0, 1, 0, 3)
+
+    def rr(name: str, rtype: int, rdata: bytes) -> bytes:
+        return _encode_dns_name(name) + struct.pack('!HHIH', rtype, 0x0001, 120, len(rdata)) + rdata
+
+    txt_raw = bytearray()
+    for k, v in txt.items():
+        entry = f'{k}={v}'.encode('utf-8')[:255]
+        txt_raw.append(len(entry))
+        txt_raw.extend(entry)
+    if not txt_raw:
+        txt_raw.append(0)
+
+    answers = bytearray()
+    answers.extend(rr(svc_norm, 12, _encode_dns_name(full_instance)))  # PTR
+    answers.extend(rr(full_instance, 33, struct.pack('!HHH', 0, 0, port) + _encode_dns_name(host_norm)))  # SRV
+    answers.extend(rr(full_instance, 16, bytes(txt_raw)))  # TXT
+    answers.extend(rr(host_norm, 1, socket.inet_aton(ipv4)))  # A
+    return header + bytes(answers)
+
+
+def decode_dns_packet(packet: bytes) -> list[dict]:
+    """Decode DNS resource records (PTR, TXT, SRV, A, AAAA) from a raw mDNS packet."""
+    if len(packet) < 12:
+        return []
+    _, _, qdcount, ancount, nscount, arcount = struct.unpack('!HHHHHH', packet[:12])
+    pos = 12
+    for _ in range(qdcount):
+        _, pos = _decode_dns_name(packet, pos)
+        pos += 4
+        if pos > len(packet):
+            return []
+    records: list[dict] = []
+    for _ in range(ancount + nscount + arcount):
+        if pos >= len(packet):
+            break
+        name, pos = _decode_dns_name(packet, pos)
+        if pos + 10 > len(packet):
+            break
+        rtype, _, _, rdlen = struct.unpack('!HHIH', packet[pos:pos + 10])
+        pos += 10
+        if pos + rdlen > len(packet):
+            break
+        rdata = packet[pos:pos + rdlen]
+        rdata_start = pos
+        pos += rdlen
+        if rtype == 12:  # PTR
+            target, _ = _decode_dns_name(packet, rdata_start)
+            records.append({'type': 'PTR', 'name': name.lower(), 'target': target})
+        elif rtype == 16:  # TXT
+            kv: dict[str, str] = {}
+            tpos = 0
+            while tpos < len(rdata):
+                ln = rdata[tpos]
+                tpos += 1
+                if tpos + ln > len(rdata):
+                    break
+                item = rdata[tpos:tpos + ln].decode('utf-8', 'replace')
+                tpos += ln
+                if '=' in item:
+                    k, v = item.split('=', 1)
+                    kv[k] = v
+                elif item:
+                    kv[item] = ''
+            records.append({'type': 'TXT', 'name': name.lower(), 'txt': kv})
+        elif rtype == 33 and len(rdata) >= 6:  # SRV
+            _, _, srv_port = struct.unpack('!HHH', rdata[:6])
+            srv_host, _ = _decode_dns_name(packet, rdata_start + 6)
+            records.append({'type': 'SRV', 'name': name.lower(), 'host': srv_host.lower(), 'port': srv_port})
+        elif rtype == 1 and len(rdata) == 4:  # A
+            records.append({'type': 'A', 'name': name.lower(), 'ip': socket.inet_ntoa(rdata)})
+        elif rtype == 28 and len(rdata) == 16:  # AAAA
+            records.append({'type': 'AAAA', 'name': name.lower(), 'ip': socket.inet_ntop(socket.AF_INET6, rdata)})
+    return records
+
+
+def _parse_airplay_features(raw: str) -> int:
+    if not raw:
+        return 0
+    parts = [p.strip() for p in raw.split(',')]
+    try:
+        if len(parts) == 2:
+            low = int(parts[0], 0) & 0xFFFFFFFF
+            high = int(parts[1], 0) & 0xFFFFFFFF
+            return low | (high << 32)
+        return int(parts[0], 0)
+    except ValueError:
+        return 0
+
+
+def parse_mdns_records(records: list[dict]) -> list[CastTarget]:
+    """Assemble discovered CastTarget objects from decoded DNS-SD records."""
+    ptrs: dict[str, set[str]] = {}
+    srvs: dict[str, tuple[str, int]] = {}
+    txts: dict[str, dict[str, str]] = {}
+    addrs: dict[str, str] = {}
+    for rec in records:
+        rtype = rec['type']
+        if rtype == 'PTR':
+            ptrs.setdefault(rec['name'], set()).add(rec['target'])
+        elif rtype == 'SRV':
+            srvs[rec['name']] = (rec['host'], int(rec['port']))
+        elif rtype == 'TXT':
+            txts.setdefault(rec['name'], {}).update(rec['txt'])
+        elif rtype == 'A':
+            addrs[rec['name']] = rec['ip']
+        elif rtype == 'AAAA' and rec['name'] not in addrs:
+            addrs[rec['name']] = rec['ip']
+
+    targets: dict[str, CastTarget] = {}
+    for svc_type, instances in ptrs.items():
+        for inst in instances:
+            key = inst.lower()
+            if key not in srvs:
+                continue
+            host_name, port = srvs[key]
+            ip = addrs.get(host_name, '')
+            if not ip:
+                continue
+            txt = txts.get(key, {})
+            short = inst.split('.' + svc_type.rstrip('.'), 1)[0].rstrip('.')
+            if svc_type.startswith('_googlecast._tcp'):
+                tid = f"cast:{txt.get('id') or f'{ip}:{port}'}"
+                name = _clean_label(txt.get('fn') or short)
+                model = _clean_label(txt.get('md') or '', fallback='')
+                ca = 0
+                try:
+                    ca = int(txt.get('ca', '0'), 0)
+                except ValueError:
+                    ca = 0
+                supports_video = bool(ca & 0x01) if ca else ('audio' not in model.lower() and 'mini' not in model.lower())
+                targets[tid] = CastTarget(
+                    id=tid,
+                    name=name,
+                    protocol='googlecast',
+                    host=ip,
+                    port=port or 8009,
+                    transport='lan',
+                    category='tv' if supports_video else 'speaker',
+                    model=model,
+                    supports_video=supports_video,
+                    supports_audio=True,
+                    txt=txt,
+                )
+            elif svc_type.startswith('_airplay._tcp'):
+                dev_id = txt.get('deviceid') or f'{ip}:{port}'
+                tid = f'airplay:{dev_id}'
+                feat = _parse_airplay_features(txt.get('features', ''))
+                flags = 0
+                try:
+                    flags = int(txt.get('flags', '0'), 0)
+                except ValueError:
+                    flags = 0
+                model = _clean_label(txt.get('model') or '', fallback='')
+                supports_video = True if not feat else bool(feat & ((1 << 0) | (1 << 7)))
+                targets[tid] = CastTarget(
+                    id=tid,
+                    name=_clean_label(short),
+                    protocol='airplay2',
+                    host=ip,
+                    port=port or 7000,
+                    transport='lan',
+                    category='tv' if supports_video else 'speaker',
+                    model=model,
+                    supports_video=supports_video,
+                    supports_audio=True,
+                    requires_pin=bool(flags & 0x08),
+                    features=feat,
+                    txt=txt,
+                )
+            elif svc_type.startswith('_raop._tcp'):
+                dev_id = short.split('@', 1)[0] if '@' in short else f'{ip}:{port}'
+                raop_name = short.split('@', 1)[1] if '@' in short else short
+                if f'airplay:{dev_id}' in targets:
+                    continue
+                tid = f'raop:{dev_id}'
+                targets[tid] = CastTarget(
+                    id=tid,
+                    name=_clean_label(raop_name),
+                    protocol='airplay2',
+                    host=ip,
+                    port=port or 7000,
+                    transport='raop',
+                    category='speaker',
+                    model=_clean_label(txt.get('am') or '', fallback=''),
+                    supports_video=False,
+                    supports_audio=True,
+                    txt=txt,
+                )
+            elif svc_type.startswith('_display._tcp'):
+                tid = f'mice:{ip}:{port}'
+                targets[tid] = CastTarget(
+                    id=tid,
+                    name=_clean_label(txt.get('fn') or short),
+                    protocol='miracast',
+                    host=ip,
+                    port=port or 7250,
+                    transport='mice',
+                    category='tv',
+                    model='Miracast over LAN',
+                    supports_video=True,
+                    supports_audio=True,
+                    txt=txt,
+                )
+    return list(targets.values())
+
+
+def query_mdns_services(
+    timeout: float = 1.2,
+    *,
+    group: str | None = None,
+    port: int | None = None,
+    unicast_target: tuple[str, int] | None = None,
+) -> list[CastTarget]:
+    """Query DNS-SD services via UDP multicast (or loopback unicast during offline tests)."""
+    test_port = os.getenv('LUMEN_MDNS_PORT', '').strip()
+    if test_port and test_port.isdigit() and unicast_target is None:
+        unicast_target = ('127.0.0.1', int(test_port))
+    target_addr = unicast_target or (group or MDNS_GROUP, port or MDNS_PORT)
+    packet = encode_ptr_query(MDNS_SERVICES)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    records: list[dict] = []
+    try:
+        if unicast_target is None:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        sock.settimeout(0.2)
+        sock.sendto(packet, target_addr)
+        deadline = time.monotonic() + max(0.2, timeout)
+        while time.monotonic() < deadline:
+            try:
+                data, _ = sock.recvfrom(65535)
+                records.extend(decode_dns_packet(data))
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+    except OSError:
+        return []
+    finally:
+        sock.close()
+    return parse_mdns_records(records)
+
+
+def parse_wfd_sink_ie(ie_bytes: bytes | bytearray | list[int]) -> bool:
+    """Return True if WFD Information Element subelement 0 declares a Sink or Dual-Role device."""
+    raw = bytes(ie_bytes)
+    pos = 0
+    while pos + 3 <= len(raw):
+        sub_id = raw[pos]
+        sub_len = struct.unpack('>H', raw[pos + 1:pos + 3])[0]
+        pos += 3
+        if pos + sub_len > len(raw):
+            break
+        payload = raw[pos:pos + sub_len]
+        pos += sub_len
+        if sub_id == 0 and len(payload) >= 2:
+            dev_info = struct.unpack('>H', payload[:2])[0]
+            return (dev_info & 0x03) in (1, 3)
+    return False
+
+
+def _nm_bus():
+    try:
+        from gi.repository import Gio
+        if os.getenv('LUMEN_NM_BUS', '').strip().lower() == 'session':
+            return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        return Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    except Exception:
+        return None
+
+
+def _nm_service() -> str:
+    return os.getenv('LUMEN_NM_SERVICE') or 'org.freedesktop.NetworkManager'
+
+
+def discover_wifi_p2p_sinks(start_find: bool = False) -> list[CastTarget]:
+    """Enumerate Miracast Wi-Fi Direct peers exposed by NetworkManager WifiP2P devices."""
+    try:
+        from gi.repository import Gio, GLib
+    except (ImportError, ValueError):
+        return []
+    bus = _nm_bus()
+    if bus is None:
+        return []
+    svc = _nm_service()
+    results: list[CastTarget] = []
+    try:
+        res = bus.call_sync(
+            svc, '/org/freedesktop/NetworkManager',
+            'org.freedesktop.NetworkManager', 'GetDevices',
+            None, GLib.VariantType('(ao)'), Gio.DBusCallFlags.NONE, 1500, None,
+        )
+        dev_paths = res.unpack()[0]
+    except Exception:
+        return []
+
+    for dpath in dev_paths:
+        try:
+            dt = bus.call_sync(
+                svc, dpath, 'org.freedesktop.DBus.Properties', 'Get',
+                GLib.Variant('(ss)', ('org.freedesktop.NetworkManager.Device', 'DeviceType')),
+                GLib.VariantType('(v)'), Gio.DBusCallFlags.NONE, 1000, None,
+            ).unpack()[0]
+            if int(dt) != NM_DEVICE_TYPE_WIFI_P2P:
+                continue
+            if start_find:
+                try:
+                    bus.call_sync(
+                        svc, dpath, 'org.freedesktop.NetworkManager.Device.WifiP2P', 'StartFind',
+                        GLib.Variant('(a{sv})', ({'wfd-ies': GLib.Variant('ay', WFD_SOURCE_IE)},)),
+                        None, Gio.DBusCallFlags.NONE, 1500, None,
+                    )
+                except Exception:
+                    pass
+            peers_var = bus.call_sync(
+                svc, dpath, 'org.freedesktop.DBus.Properties', 'Get',
+                GLib.Variant('(ss)', ('org.freedesktop.NetworkManager.Device.WifiP2P', 'Peers')),
+                GLib.VariantType('(v)'), Gio.DBusCallFlags.NONE, 1000, None,
+            ).unpack()[0]
+        except Exception:
+            continue
+        for ppath in peers_var:
+            try:
+                props = bus.call_sync(
+                    svc, ppath, 'org.freedesktop.DBus.Properties', 'GetAll',
+                    GLib.Variant('(s)', ('org.freedesktop.NetworkManager.WifiP2PPeer',)),
+                    GLib.VariantType('(a{sv})'), Gio.DBusCallFlags.NONE, 1000, None,
+                ).unpack()[0]
+            except Exception:
+                continue
+            wfd_ies = props.get('WfdIEs') or b''
+            if not parse_wfd_sink_ie(wfd_ies):
+                continue
+            hw = str(props.get('HwAddress') or '').strip()
+            name = _clean_label(props.get('Name') or hw or 'Miracast Display')
+            tid = f'p2p:{hw or ppath}'
+            results.append(CastTarget(
+                id=tid,
+                name=name,
+                protocol='miracast',
+                host=hw,
+                port=7236,
+                transport='wifi-p2p',
+                category='tv',
+                model='Wi-Fi Direct Display',
+                supports_video=True,
+                supports_audio=True,
+                p2p_device_path=dpath,
+                p2p_peer_path=ppath,
+                hw_address=hw,
+            ))
+    return results
+
+
+def validate_cast_address(raw: str) -> tuple[str, int | None]:
+    """Validate a manually entered TV hostname or IPv4 address (with optional :port)."""
+    text = (raw or '').strip()
+    if not text or any(ch.isspace() for ch in text) or '://' in text or '@' in text or '/' in text:
+        raise ValueError('Enter a TV IP address or hostname, such as 192.168.1.45.')
+    host, port = text, None
+    if ':' in text:
+        h, p_str = text.rsplit(':', 1)
+        if not p_str.isdigit():
+            raise ValueError('Port must be a number between 1 and 65535.')
+        port = int(p_str)
+        if not 1 <= port <= 65535:
+            raise ValueError('Port must be a number between 1 and 65535.')
+        host = h
+    if not host:
+        raise ValueError('Enter a TV IP address or hostname.')
+    allow_local = os.getenv('LUMEN_CAST_ALLOW_LOCALHOST') == '1' or os.getenv('LUMEN_CAST_TEST') == '1'
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback and not allow_local:
+            raise ValueError('Loopback addresses are not valid casting targets.')
+    except ValueError as err:
+        if 'Loopback' in str(err):
+            raise
+        if not re.match(r'^[A-Za-z0-9.-]{1,253}$', host):
+            raise ValueError('Enter a valid IP address or hostname.')
+        if host.lower() == 'localhost' and not allow_local:
+            raise ValueError('Loopback addresses are not valid casting targets.')
+    return host, port
+
+
+def probe_address(raw: str, timeout: float = 1.2) -> CastTarget | None:
+    """Probe a host/IP across Google Cast (8009), AirPlay 2 (7000) and Miracast MICE (7250)."""
+    host, explicit_port = validate_cast_address(raw)
+    try:
+        resolved_ip = socket.gethostbyname(host)
+    except OSError:
+        raise ValueError('Could not resolve that TV address.')
+
+    def tcp_open(p: int) -> bool:
+        try:
+            with socket.create_connection((resolved_ip, p), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    cast_port = explicit_port if explicit_port else 8009
+    if tcp_open(cast_port) and (explicit_port is None or explicit_port == 8009):
+        return CastTarget(
+            id=f'cast:{resolved_ip}:{cast_port}',
+            name=host,
+            protocol='googlecast',
+            host=resolved_ip,
+            port=cast_port,
+            transport='lan',
+            category='tv',
+            model='Google Cast',
+            supports_video=True,
+            supports_audio=True,
+            manual=True,
+        )
+    airplay_port = explicit_port if explicit_port else 7000
+    if tcp_open(airplay_port) and (explicit_port is None or explicit_port == 7000):
+        info = fetch_airplay_info(resolved_ip, airplay_port, timeout=timeout)
+        name = _clean_label((info or {}).get('name') or host)
+        flags = int((info or {}).get('statusFlags', 0) or 0)
+        return CastTarget(
+            id=f"airplay:{(info or {}).get('deviceID') or f'{resolved_ip}:{airplay_port}'}",
+            name=name,
+            protocol='airplay2',
+            host=resolved_ip,
+            port=airplay_port,
+            transport='lan',
+            category='tv',
+            model=_clean_label((info or {}).get('model') or 'AirPlay 2', fallback='AirPlay 2'),
+            supports_video=True,
+            supports_audio=True,
+            manual=True,
+            requires_pin=bool(flags & 0x08),
+        )
+    mice_port = explicit_port if explicit_port else 7250
+    if tcp_open(mice_port):
+        return CastTarget(
+            id=f'mice:{resolved_ip}:{mice_port}',
+            name=host,
+            protocol='miracast',
+            host=resolved_ip,
+            port=mice_port,
+            transport='mice',
+            category='tv',
+            model='Miracast over LAN',
+            supports_video=True,
+            supports_audio=True,
+            manual=True,
+        )
+    return None
+
+
+# --- Google Cast v2 Protobuf & Session ---
+
+def _pb_varint(val: int) -> bytes:
+    v = int(val) & ((1 << 64) - 1)
+    out = bytearray()
+    while True:
+        byte = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            break
+    return bytes(out)
+
+
+def _pb_read_varint(data: bytes, pos: int) -> tuple[int, int]:
+    shift = 0
+    val = 0
+    while pos < len(data):
+        b = data[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+    raise ValueError('Truncated protobuf varint')
+
+
+def encode_cast_message(
+    source_id: str,
+    destination_id: str,
+    namespace: str,
+    payload: dict | str | bytes,
+) -> bytes:
+    """Encode a Google Cast v2 CastMessage protobuf with 4-byte BE length prefix."""
+    out = bytearray()
+    # field 1: protocol_version = 0 (CASTV2_1_0)
+    out.append((1 << 3) | 0)
+    out.extend(_pb_varint(0))
+    for fnum, val in ((2, source_id), (3, destination_id), (4, namespace)):
+        raw = val.encode('utf-8')
+        out.append((fnum << 3) | 2)
+        out.extend(_pb_varint(len(raw)))
+        out.extend(raw)
+    if isinstance(payload, bytes):
+        out.append((5 << 3) | 0)
+        out.extend(_pb_varint(1))
+        out.append((7 << 3) | 2)
+        out.extend(_pb_varint(len(payload)))
+        out.extend(payload)
+    else:
+        raw = (payload if isinstance(payload, str) else json.dumps(payload)).encode('utf-8')
+        out.append((5 << 3) | 0)
+        out.extend(_pb_varint(0))
+        out.append((6 << 3) | 2)
+        out.extend(_pb_varint(len(raw)))
+        out.extend(raw)
+    return struct.pack('>I', len(out)) + bytes(out)
+
+
+def decode_cast_message(data: bytes) -> dict:
+    """Decode one raw CastMessage protobuf payload (without the 4-byte length prefix)."""
+    pos = 0
+    fields: dict = {'protocol_version': 0, 'source_id': '', 'destination_id': '',
+                    'namespace': '', 'payload_type': 0, 'payload_utf8': '', 'payload_binary': b''}
+    while pos < len(data):
+        key, pos = _pb_read_varint(data, pos)
+        fnum = key >> 3
+        wire = key & 0x07
+        if wire == 0:
+            val, pos = _pb_read_varint(data, pos)
+            if fnum == 1:
+                fields['protocol_version'] = val
+            elif fnum == 5:
+                fields['payload_type'] = val
+        elif wire == 2:
+            ln, pos = _pb_read_varint(data, pos)
+            raw = data[pos:pos + ln]
+            pos += ln
+            if fnum == 2:
+                fields['source_id'] = raw.decode('utf-8', 'replace')
+            elif fnum == 3:
+                fields['destination_id'] = raw.decode('utf-8', 'replace')
+            elif fnum == 4:
+                fields['namespace'] = raw.decode('utf-8', 'replace')
+            elif fnum == 6:
+                fields['payload_utf8'] = raw.decode('utf-8', 'replace')
+            elif fnum == 7:
+                fields['payload_binary'] = raw
+        else:
+            break
+    return fields
+
+
+def _recv_all(sock: socket.socket, count: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = sock.recv(count - len(buf))
+        if not chunk:
+            raise EOFError('Connection closed')
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def read_cast_frame(sock: socket.socket) -> dict:
+    hdr = _recv_all(sock, 4)
+    (size,) = struct.unpack('>I', hdr)
+    if size <= 0 or size > 4 * 1024 * 1024:
+        raise ValueError(f'Invalid Cast frame size: {size}')
+    body = _recv_all(sock, size)
+    return decode_cast_message(body)
+
+
+class GoogleCastSession:
+    """Google Cast v2 TLS sender supporting Sony Google TV, Chromecast and Nest speakers."""
+
+    def __init__(self, target: CastTarget, *, on_event: Callable[[dict], None] | None = None):
+        self.target = target
+        self.on_event = on_event
+        self.source_id = 'sender-lumenstep'
+        self._sock: ssl.SSLSocket | None = None
+        self._send_lock = threading.Lock()
+        self._req_id = 0
+        self._stop_event = threading.Event()
+        self._reader: threading.Thread | None = None
+        self._heartbeat: threading.Thread | None = None
+        self._transport_id = ''
+        self._session_id = ''
+        self._media_session_id: int | None = None
+        self._ready = threading.Event()
+        self._error = ''
+
+    def _next_req(self) -> int:
+        self._req_id += 1
+        return self._req_id
+
+    def _send(self, dest: str, ns: str, payload: dict) -> None:
+        packet = encode_cast_message(self.source_id, dest, ns, payload)
+        with self._send_lock:
+            sock = self._sock
+            if sock is None:
+                raise ConnectionError('Google Cast socket closed')
+            sock.sendall(packet)
+
+    def _wait_readable(self, sock: ssl.SSLSocket) -> bool:
+        try:
+            if sock.pending() > 0:
+                return True
+            readable, _, _ = select.select([sock], [], [], 0.05)
+            return bool(readable)
+        except (OSError, ValueError):
+            return False
+
+    def connect(self, timeout: float = 6.0) -> None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        raw = socket.create_connection((self.target.host, self.target.port), timeout=timeout)
+        raw.settimeout(timeout)
+        self._sock = ctx.wrap_socket(raw, server_hostname=self.target.host)
+        self._sock.settimeout(0.5)
+        self._stop_event.clear()
+        self._reader = threading.Thread(target=self._read_loop, daemon=True, name='cast-v2-reader')
+        self._reader.start()
+        self._heartbeat = threading.Thread(target=self._heartbeat_loop, daemon=True, name='cast-v2-hb')
+        self._heartbeat.start()
+
+        self._send('receiver-0', NS_CONNECTION, {'type': 'CONNECT'})
+        self._send('receiver-0', NS_RECEIVER, {'type': 'LAUNCH', 'appId': DEFAULT_MEDIA_RECEIVER_ID,
+                                                'requestId': self._next_req()})
+        if not self._ready.wait(timeout=timeout):
+            self.stop()
+            raise TimeoutError(self._error or f'{self.target.name} did not launch the Cast receiver.')
+        self._send(self._transport_id, NS_CONNECTION, {'type': 'CONNECT'})
+
+    def load_media(
+        self,
+        url: str,
+        content_type: str = 'video/mp4',
+        *,
+        title: str = 'LumenStep Cast',
+        subtitle: str = '',
+        is_live: bool = False,
+        start_seconds: float = 0.0,
+    ) -> None:
+        meta: dict = {'metadataType': 0, 'title': title}
+        if subtitle:
+            meta['subtitle'] = subtitle
+        payload = {
+            'type': 'LOAD',
+            'requestId': self._next_req(),
+            'autoplay': True,
+            'currentTime': max(0.0, float(start_seconds)),
+            'media': {
+                'contentId': url,
+                'contentType': content_type,
+                'streamType': 'LIVE' if is_live else 'BUFFERED',
+                'metadata': meta,
+            },
+        }
+        self._send(self._transport_id, NS_MEDIA, payload)
+
+    def play(self) -> None:
+        if self._media_session_id is not None:
+            self._send(self._transport_id, NS_MEDIA, {
+                'type': 'PLAY', 'requestId': self._next_req(),
+                'mediaSessionId': self._media_session_id,
+            })
+
+    def pause(self) -> None:
+        if self._media_session_id is not None:
+            self._send(self._transport_id, NS_MEDIA, {
+                'type': 'PAUSE', 'requestId': self._next_req(),
+                'mediaSessionId': self._media_session_id,
+            })
+
+    def seek(self, seconds: float) -> None:
+        if self._media_session_id is not None:
+            self._send(self._transport_id, NS_MEDIA, {
+                'type': 'SEEK', 'requestId': self._next_req(),
+                'mediaSessionId': self._media_session_id,
+                'currentTime': max(0.0, float(seconds)),
+            })
+
+    def set_volume(self, level_pct: int, muted: bool | None = None) -> None:
+        vol: dict = {'level': max(0.0, min(1.0, float(level_pct) / 100.0))}
+        if muted is not None:
+            vol['muted'] = bool(muted)
+        self._send('receiver-0', NS_RECEIVER, {
+            'type': 'SET_VOLUME', 'requestId': self._next_req(), 'volume': vol,
+        })
+
+    def stop(self) -> None:
+        if self._stop_event.is_set():
+            return
+        self._stop_event.set()
+        try:
+            if self._media_session_id is not None and self._transport_id:
+                self._send(self._transport_id, NS_MEDIA, {
+                    'type': 'STOP', 'requestId': self._next_req(),
+                    'mediaSessionId': self._media_session_id,
+                })
+            if self._session_id:
+                self._send('receiver-0', NS_RECEIVER, {
+                    'type': 'STOP', 'requestId': self._next_req(),
+                    'sessionId': self._session_id,
+                })
+        except OSError:
+            pass
+        with self._send_lock:
+            sock, self._sock = self._sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if self._reader is not None and self._reader.is_alive() and threading.current_thread() != self._reader:
+            self._reader.join(timeout=1.5)
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop_event.wait(5.0):
+            try:
+                self._send('receiver-0', NS_HEARTBEAT, {'type': 'PING'})
+            except OSError:
+                break
+
+    def _read_loop(self) -> None:
+        while not self._stop_event.is_set():
+            sock = self._sock
+            if sock is None:
+                break
+            if not self._wait_readable(sock):
+                if self._stop_event.is_set() or self._sock is None:
+                    break
+                continue
+            try:
+                with self._send_lock:
+                    if self._sock is not sock:
+                        break
+                    msg = read_cast_frame(sock)
+            except socket.timeout:
+                continue
+            except (EOFError, OSError, ValueError):
+                break
+            ns = msg['namespace']
+            raw = msg['payload_utf8']
+            if not raw:
+                continue
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+            if ns == NS_HEARTBEAT and data.get('type') == 'PING':
+                try:
+                    self._send(msg['source_id'] or 'receiver-0', NS_HEARTBEAT, {'type': 'PONG'})
+                except OSError:
+                    break
+            elif ns == NS_RECEIVER and data.get('type') == 'RECEIVER_STATUS':
+                status = data.get('status') or {}
+                apps = status.get('applications') or []
+                for app in apps:
+                    if app.get('appId') == DEFAULT_MEDIA_RECEIVER_ID and app.get('transportId'):
+                        self._transport_id = str(app['transportId'])
+                        self._session_id = str(app.get('sessionId') or '')
+                        self._ready.set()
+                        break
+                vol = status.get('volume') or {}
+                if self.on_event and 'level' in vol:
+                    self.on_event({
+                        'event': 'volume',
+                        'volume': int(round(float(vol['level']) * 100)),
+                        'muted': bool(vol.get('muted', False)),
+                    })
+            elif ns == NS_MEDIA and data.get('type') == 'MEDIA_STATUS':
+                statuses = data.get('status') or []
+                if statuses:
+                    st = statuses[0]
+                    if 'mediaSessionId' in st:
+                        self._media_session_id = int(st['mediaSessionId'])
+                    if self.on_event:
+                        self.on_event({
+                            'event': 'media',
+                            'playerState': str(st.get('playerState') or ''),
+                            'position': float(st.get('currentTime') or 0.0),
+                        })
+        if not self._stop_event.is_set():
+            self._error = 'Disconnected from TV.'
+            if self.on_event:
+                self.on_event({'event': 'closed'})
+
+
+# --- AirPlay 2 / HAP Session ---
+
+def _http_request(
+    sock: socket.socket | crypto.HAPEncryptedSocket,
+    method: str,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes = b'',
+    encrypted: bool = False,
+) -> tuple[int, dict[str, str], bytes]:
+    hdrs = {'User-Agent': 'AirPlay/550.10', 'CSeq': '1'}
+    if headers:
+        hdrs.update(headers)
+    if body and 'Content-Length' not in hdrs:
+        hdrs['Content-Length'] = str(len(body))
+    lines = [f'{method} {path} HTTP/1.1']
+    for k, v in hdrs.items():
+        lines.append(f'{k}: {v}')
+    raw = ('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1') + body
+    sock.sendall(raw)
+    if encrypted:
+        assert isinstance(sock, crypto.HAPEncryptedSocket)
+        start, resp_hdrs, resp_body = sock.read_http_message()
+        code = int(start.split()[1])
+        return code, resp_hdrs, resp_body
+    assert isinstance(sock, socket.socket)
+    buf = bytearray()
+    while b'\r\n\r\n' not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise EOFError('AirPlay socket closed')
+        buf.extend(chunk)
+    sep = buf.index(b'\r\n\r\n')
+    head = bytes(buf[:sep]).decode('latin-1').split('\r\n')
+    code = int(head[0].split()[1])
+    resp_hdrs = {}
+    for line in head[1:]:
+        if ':' in line:
+            k, v = line.split(':', 1)
+            resp_hdrs[k.strip().lower()] = v.strip()
+    rest = bytes(buf[sep + 4:])
+    clen = int(resp_hdrs.get('content-length', '0') or '0')
+    while len(rest) < clen:
+        chunk = sock.recv(min(65536, clen - len(rest)))
+        if not chunk:
+            break
+        rest += chunk
+    return code, resp_hdrs, rest[:clen]
+
+
+def fetch_airplay_info(host: str, port: int = 7000, timeout: float = 2.0) -> dict | None:
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            code, _, body = _http_request(sock, 'GET', '/info')
+            if code == 200 and body:
+                try:
+                    data = plistlib.loads(body)
+                    return data if isinstance(data, dict) else None
+                except Exception:
+                    return None
+    except OSError:
+        return None
+    return None
+
+
+class AirPlay2Session:
+    """AirPlay 2 sender supporting HAP transient/PIN pairing, /pair-verify, /play, /photo, and RAOP audio."""
+
+    def __init__(
+        self,
+        target: CastTarget,
+        *,
+        pairing_creds: dict | None = None,
+        on_save_pairing: Callable[[dict], None] | None = None,
+        on_event: Callable[[dict], None] | None = None,
+    ):
+        self.target = target
+        self.pairing_creds = dict(pairing_creds) if pairing_creds else None
+        self.on_save_pairing = on_save_pairing
+        self.on_event = on_event
+        self._raw_sock: socket.socket | None = None
+        self._enc_sock: crypto.HAPEncryptedSocket | None = None
+        self._rev_sock: socket.socket | None = None
+        self._raop_module_id: str | None = None
+        self._session_id = str(uuid.uuid4())
+        self._client_id = str(uuid.uuid4())
+        self._active = False
+        self._pending_srp: crypto.HAPSRPClient | None = None
+
+    def _conn(self) -> tuple[socket.socket | crypto.HAPEncryptedSocket, bool]:
+        if self._enc_sock is not None:
+            return self._enc_sock, True
+        if self._raw_sock is None:
+            raise ConnectionError('AirPlay socket closed')
+        return self._raw_sock, False
+
+    def _req(self, method: str, path: str, *, headers: dict[str, str] | None = None,
+             body: bytes = b'') -> tuple[int, dict[str, str], bytes]:
+        sock, enc = self._conn()
+        hdrs = {'X-Apple-Session-ID': self._session_id}
+        if headers:
+            hdrs.update(headers)
+        return _http_request(sock, method, path, headers=hdrs, body=body, encrypted=enc)
+
+    def connect(self, timeout: float = 6.0) -> None:
+        if self.target.transport == 'raop':
+            self._start_raop_sink()
+            self._active = True
+            return
+
+        self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=timeout)
+        info = None
+        try:
+            code, _, body = self._req('GET', '/info')
+            if code == 200 and body:
+                info = plistlib.loads(body)
+        except Exception:
+            info = None
+
+        flags = int((info or {}).get('statusFlags', 0) or 0)
+        requires_pin = self.target.requires_pin or bool(flags & 0x08)
+
+        if self.pairing_creds:
+            try:
+                self._pair_verify(self.pairing_creds)
+                self._open_reverse()
+                self._active = True
+                return
+            except Exception:
+                self.pairing_creds = None
+
+        if requires_pin:
+            self.begin_pin_pairing()
+            raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
+
+        try:
+            self._pair_setup_transient()
+            self._open_reverse()
+            self._active = True
+        except PairingRequiredError:
+            raise
+        except Exception:
+            # Receiver declined transient pairing; initiate on-screen PIN pairing.
+            self.begin_pin_pairing()
+            raise PairingRequiredError(f'Enter the 4-digit AirPlay code shown on {self.target.name}.')
+
+    def begin_pin_pairing(self) -> None:
+        if self._raw_sock is None:
+            self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=5.0)
+        try:
+            self._req('POST', '/pair-pin-start')
+        except Exception:
+            pass
+        self._pending_srp = None
+
+    def complete_pin_pairing(self, pin: str) -> dict:
+        clean_pin = (pin or '').strip()
+        if not re.match(r'^\d{4,8}$', clean_pin):
+            raise ValueError('Enter the pairing code displayed on the TV.')
+        if self._raw_sock is None:
+            self._raw_sock = socket.create_connection((self.target.host, self.target.port), timeout=5.0)
+
+        # M1: Client Start Request
+        m1 = crypto.tlv8_encode([(crypto.TLV_METHOD, b'\x00'), (crypto.TLV_STATE, b'\x01')])
+        code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m1)
+        if code != 200:
+            raise ValueError('AirPlay pairing was rejected by the TV.')
+        m2 = crypto.tlv8_decode(body)
+        if crypto.TLV_ERROR in m2:
+            raise ValueError('Incorrect pairing code or pairing locked.')
+
+        srp = crypto.HAPSRPClient('Pair-Setup', clean_pin)
+        m1_proof = srp.process_challenge(m2[crypto.TLV_SALT], m2[crypto.TLV_PUBLIC_KEY])
+
+        # M3: SRP Verify Request
+        m3 = crypto.tlv8_encode([
+            (crypto.TLV_STATE, b'\x03'),
+            (crypto.TLV_PUBLIC_KEY, srp.public_key),
+            (crypto.TLV_PROOF, m1_proof),
+        ])
+        code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m3)
+        if code != 200:
+            raise ValueError('Incorrect AirPlay pairing code.')
+        m4 = crypto.tlv8_decode(body)
+        if crypto.TLV_ERROR in m4 or not srp.verify_server(m4.get(crypto.TLV_PROOF, b'')):
+            raise ValueError('AirPlay pairing verification failed.')
+
+        # M5: Exchange long-term Ed25519 identity keys encrypted under SRP session key.
+        enc_key = crypto.hkdf_sha512(srp.session_key, b'Pair-Setup-Encrypt-Salt', b'Pair-Setup-Encrypt-Info', 32)
+        sign_key = crypto.hkdf_sha512(srp.session_key, b'Pair-Setup-Controller-Sign-Salt', b'Pair-Setup-Controller-Sign-Info', 32)
+        client_ltsk, client_ltpk = crypto.ed25519_keypair()
+        cid_bytes = self._client_id.encode('utf-8')
+        info = sign_key + cid_bytes + client_ltpk
+        sig = crypto.ed25519_sign(client_ltsk, info)
+        sub_m5 = crypto.tlv8_encode([
+            (crypto.TLV_IDENTIFIER, cid_bytes),
+            (crypto.TLV_PUBLIC_KEY, client_ltpk),
+            (crypto.TLV_SIGNATURE, sig),
+        ])
+        enc_m5 = crypto.chacha20_poly1305_encrypt(enc_key, b'\x00\x00\x00\x00PS-Msg05', sub_m5)
+        m5 = crypto.tlv8_encode([(crypto.TLV_STATE, b'\x05'), (crypto.TLV_ENCRYPTED_DATA, enc_m5)])
+        code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m5)
+        if code != 200:
+            raise ValueError('AirPlay key exchange failed.')
+        m6 = crypto.tlv8_decode(body)
+        if crypto.TLV_ERROR in m6:
+            raise ValueError('AirPlay key exchange rejected.')
+        dec_m6 = crypto.chacha20_poly1305_decrypt(enc_key, b'\x00\x00\x00\x00PS-Msg06', m6[crypto.TLV_ENCRYPTED_DATA])
+        sub_m6 = crypto.tlv8_decode(dec_m6)
+        acc_id = sub_m6[crypto.TLV_IDENTIFIER]
+        acc_ltpk = sub_m6[crypto.TLV_PUBLIC_KEY]
+        acc_sig = sub_m6[crypto.TLV_SIGNATURE]
+        acc_sign_key = crypto.hkdf_sha512(srp.session_key, b'Pair-Setup-Accessory-Sign-Salt', b'Pair-Setup-Accessory-Sign-Info', 32)
+        if not crypto.ed25519_verify(acc_ltpk, acc_sign_key + acc_id + acc_ltpk, acc_sig):
+            raise ValueError('AirPlay accessory signature verification failed.')
+
+        creds = {
+            'client_id': self._client_id,
+            'client_ltsk': client_ltsk.hex(),
+            'client_ltpk': client_ltpk.hex(),
+            'accessory_id': acc_id.decode('utf-8', 'replace'),
+            'accessory_ltpk': acc_ltpk.hex(),
+        }
+        self.pairing_creds = creds
+        if self.on_save_pairing:
+            self.on_save_pairing(creds)
+        self._pair_verify(creds)
+        self._open_reverse()
+        self._active = True
+        return creds
+
+    def _pair_setup_transient(self) -> None:
+        m1 = crypto.tlv8_encode([
+            (crypto.TLV_METHOD, b'\x00'),
+            (crypto.TLV_STATE, b'\x01'),
+            (crypto.TLV_FLAGS, bytes([crypto.HAP_FLAG_TRANSIENT])),
+        ])
+        code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m1)
+        if code in (401, 403, 470):
+            raise PairingRequiredError('PIN required')
+        if code != 200:
+            raise RuntimeError(f'Transient pair-setup failed (HTTP {code})')
+        m2 = crypto.tlv8_decode(body)
+        if crypto.TLV_ERROR in m2:
+            raise PairingRequiredError('PIN required')
+        srp = crypto.HAPSRPClient('Pair-Setup', '3939')
+        m1_proof = srp.process_challenge(m2[crypto.TLV_SALT], m2[crypto.TLV_PUBLIC_KEY])
+        m3 = crypto.tlv8_encode([
+            (crypto.TLV_STATE, b'\x03'),
+            (crypto.TLV_PUBLIC_KEY, srp.public_key),
+            (crypto.TLV_PROOF, m1_proof),
+        ])
+        code, _, body = self._req('POST', '/pair-setup', headers={'Content-Type': 'application/octet-stream'}, body=m3)
+        if code != 200:
+            raise RuntimeError(f'Transient pair-setup M3 failed (HTTP {code})')
+        m4 = crypto.tlv8_decode(body)
+        if crypto.TLV_ERROR in m4 or not srp.verify_server(m4.get(crypto.TLV_PROOF, b'')):
+            raise RuntimeError('Transient SRP server verification failed')
+        self._enc_sock = crypto.HAPEncryptedSocket(self._raw_sock, srp.session_key, is_server=False)
+
+    def _pair_verify(self, creds: dict) -> None:
+        client_ltsk = bytes.fromhex(creds['client_ltsk'])
+        client_id = str(creds['client_id']).encode('utf-8')
+        acc_ltpk = bytes.fromhex(creds['accessory_ltpk'])
+        eph_priv, eph_pub = crypto.x25519_keypair()
+
+        m1 = crypto.tlv8_encode([(crypto.TLV_STATE, b'\x01'), (crypto.TLV_PUBLIC_KEY, eph_pub)])
+        code, _, body = self._req('POST', '/pair-verify', headers={'Content-Type': 'application/octet-stream'}, body=m1)
+        if code != 200:
+            raise RuntimeError('pair-verify M1 failed')
+        m2 = crypto.tlv8_decode(body)
+        acc_eph_pub = m2[crypto.TLV_PUBLIC_KEY]
+        shared = crypto.x25519_shared_secret(eph_priv, acc_eph_pub)
+        session_key = crypto.hkdf_sha512(shared, b'Pair-Verify-Encrypt-Salt', b'Pair-Verify-Encrypt-Info', 32)
+        dec_m2 = crypto.chacha20_poly1305_decrypt(session_key, b'\x00\x00\x00\x00PV-Msg02', m2[crypto.TLV_ENCRYPTED_DATA])
+        sub_m2 = crypto.tlv8_decode(dec_m2)
+        acc_id = sub_m2[crypto.TLV_IDENTIFIER]
+        if not crypto.ed25519_verify(acc_ltpk, acc_eph_pub + acc_id + eph_pub, sub_m2[crypto.TLV_SIGNATURE]):
+            raise ValueError('Accessory pair-verify signature mismatch')
+
+        sig = crypto.ed25519_sign(client_ltsk, eph_pub + client_id + acc_eph_pub)
+        sub_m3 = crypto.tlv8_encode([(crypto.TLV_IDENTIFIER, client_id), (crypto.TLV_SIGNATURE, sig)])
+        enc_m3 = crypto.chacha20_poly1305_encrypt(session_key, b'\x00\x00\x00\x00PV-Msg03', sub_m3)
+        m3 = crypto.tlv8_encode([(crypto.TLV_STATE, b'\x03'), (crypto.TLV_ENCRYPTED_DATA, enc_m3)])
+        code, _, body = self._req('POST', '/pair-verify', headers={'Content-Type': 'application/octet-stream'}, body=m3)
+        if code != 200 or crypto.TLV_ERROR in crypto.tlv8_decode(body):
+            raise RuntimeError('pair-verify M3 failed')
+        self._enc_sock = crypto.HAPEncryptedSocket(self._raw_sock, shared, is_server=False)
+
+    def _open_reverse(self) -> None:
+        try:
+            self._rev_sock = socket.create_connection((self.target.host, self.target.port), timeout=2.0)
+            req = (
+                'POST /reverse HTTP/1.1\r\n'
+                'Upgrade: PTTH/1.0\r\n'
+                'Connection: Upgrade\r\n'
+                f'X-Apple-Purpose: event\r\n'
+                f'X-Apple-Session-ID: {self._session_id}\r\n'
+                'Content-Length: 0\r\n\r\n'
+            ).encode('latin-1')
+            self._rev_sock.sendall(req)
+        except OSError:
+            self._rev_sock = None
+
+    def _start_raop_sink(self) -> None:
+        if not shutil.which('pactl'):
+            raise RuntimeError('Audio routing (pactl) is unavailable for AirPlay speaker output.')
+        out = subprocess.check_output([
+            'pactl', 'load-module', 'module-raop-sink',
+            f'server={self.target.host}:{self.target.port}',
+            f'sink_name=lumen_raop_{secrets.token_hex(4)}',
+        ], text=True, stderr=subprocess.DEVNULL, timeout=5.0).strip()
+        self._raop_module_id = out if out.isdigit() else None
+
+    def load_media(self, url: str, content_type: str = 'video/mp4', *,
+                   start_seconds: float = 0.0, image_bytes: bytes | None = None, **_) -> None:
+        if self.target.transport == 'raop':
+            return
+        if image_bytes is not None:
+            code, _, _ = self._req('PUT', '/photo', headers={'Content-Type': content_type}, body=image_bytes)
+            if code >= 400:
+                raise RuntimeError(f'AirPlay photo failed (HTTP {code})')
+            return
+        plist_body = plistlib.dumps({
+            'Content-Location': url,
+            'Start-Position': max(0.0, float(start_seconds)),
+        }, fmt=plistlib.FMT_BINARY)
+        code, _, _ = self._req(
+            'POST', '/play',
+            headers={'Content-Type': 'application/x-apple-binary-plist'},
+            body=plist_body,
+        )
+        if code >= 400:
+            raise RuntimeError(f'AirPlay play failed (HTTP {code})')
+
+    def play(self) -> None:
+        if self._active and self.target.transport != 'raop':
+            self._req('POST', '/rate?value=1.000000')
+
+    def pause(self) -> None:
+        if self._active and self.target.transport != 'raop':
+            self._req('POST', '/rate?value=0.000000')
+
+    def seek(self, seconds: float) -> None:
+        if self._active and self.target.transport != 'raop':
+            self._req('POST', f'/scrub?position={max(0.0, float(seconds)):.6f}')
+
+    def poll_position(self) -> float | None:
+        if not self._active or self.target.transport == 'raop':
+            return None
+        try:
+            code, _, body = self._req('GET', '/scrub')
+            if code == 200:
+                m = re.search(r'position:\s*([0-9.]+)', body.decode('latin-1', 'replace'))
+                if m:
+                    return float(m.group(1))
+        except Exception:
+            pass
+        return None
+
+    def set_volume(self, level_pct: int, muted: bool | None = None) -> None:
+        if not self._active or self.target.transport == 'raop':
+            return
+        vol_db = -144.0 if (muted or level_pct <= 0) else (-30.0 + (float(level_pct) / 100.0) * 30.0)
+        try:
+            self._req('POST', f'/volume?volume={vol_db:.2f}')
+        except Exception:
+            pass
+
+    def stop(self) -> None:
+        if self._raop_module_id and shutil.which('pactl'):
+            try:
+                subprocess.run(['pactl', 'unload-module', self._raop_module_id],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+            except OSError:
+                pass
+            self._raop_module_id = None
+        if self._active and self.target.transport != 'raop':
+            try:
+                self._req('POST', '/stop')
+            except Exception:
+                pass
+        self._active = False
+        for attr in ('_enc_sock', '_raw_sock', '_rev_sock'):
+            obj = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if obj is not None:
+                try:
+                    obj.close()
+                except OSError:
+                    pass
+
+
+# --- Miracast (MICE TCP 7250 + WifiP2P + WFD RTSP 1.0 M1-M7) ---
+
+def encode_mice_message(command: int, *, friendly_name: str = 'LumenStep',
+                        rtsp_port: int = 7236, source_id: bytes | None = None) -> bytes:
+    """Encode an [MS-MICE] SOURCE_READY (0x01) or STOP_PROJECTION (0x02) binary frame."""
+    tlvs = bytearray()
+    if command == MICE_CMD_SOURCE_READY:
+        name_bytes = friendly_name.encode('utf-16-le')
+        tlvs.extend(struct.pack('>BH', MICE_TLV_FRIENDLY_NAME, len(name_bytes)) + name_bytes)
+        port_bytes = struct.pack('>H', int(rtsp_port))
+        tlvs.extend(struct.pack('>BH', MICE_TLV_RTSP_PORT, len(port_bytes)) + port_bytes)
+    sid = source_id if (source_id and len(source_id) == 16) else uuid.uuid4().bytes
+    tlvs.extend(struct.pack('>BH', MICE_TLV_SOURCE_ID, len(sid)) + sid)
+    total_size = 4 + len(tlvs)
+    return struct.pack('>HBB', total_size, 0x01, command) + bytes(tlvs)
+
+
+def decode_mice_message(frame: bytes) -> dict:
+    if len(frame) < 4:
+        raise ValueError('Truncated MICE frame')
+    size, version, command = struct.unpack('>HBB', frame[:4])
+    if size > len(frame):
+        raise ValueError('Incomplete MICE frame')
+    result: dict = {'size': size, 'version': version, 'command': command}
+    pos = 4
+    while pos + 3 <= size:
+        tlv_type, tlv_len = struct.unpack('>BH', frame[pos:pos + 3])
+        pos += 3
+        val = frame[pos:pos + tlv_len]
+        pos += tlv_len
+        if tlv_type == MICE_TLV_FRIENDLY_NAME:
+            result['friendly_name'] = val.decode('utf-16-le', 'replace')
+        elif tlv_type == MICE_TLV_RTSP_PORT and len(val) == 2:
+            result['rtsp_port'] = struct.unpack('>H', val)[0]
+        elif tlv_type == MICE_TLV_SOURCE_ID:
+            result['source_id'] = val
+    return result
+
+
+class MiracastSession:
+    """Miracast WFD Source supporting MS-MICE over LAN (TCP 7250) and NetworkManager WifiP2P."""
+
+    def __init__(
+        self,
+        target: CastTarget,
+        *,
+        quality: str = '1080p30',
+        source_mode: str = 'screen',
+        output_name: str = '',
+        region: tuple[int, int, int, int] | None = None,
+        include_audio: bool = True,
+        test_pattern: bool = False,
+        on_event: Callable[[dict], None] | None = None,
+    ):
+        self.target = target
+        self.quality = quality if quality in QUALITY_PRESETS else '1080p30'
+        self.source_mode = source_mode
+        self.output_name = output_name
+        self.region = region
+        self.include_audio = include_audio
+        self.test_pattern = test_pattern
+        self.on_event = on_event
+        self.source_guid = uuid.uuid4().bytes
+        self._rtsp_server: socket.socket | None = None
+        self._rtsp_conn: socket.socket | None = None
+        self._rtsp_buf = bytearray()
+        self._mice_sock: socket.socket | None = None
+        self._rtsp_port = 0
+        self._sink_rtp_port = 1028
+        self._sink_ip = target.host
+        self._local_ip = '127.0.0.1'
+        self._cseq = 0
+        self._pipeline: ScreenCastPipeline | None = None
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._playing = threading.Event()
+        self._p2p_active_path = ''
+        self._p2p_conn_path = ''
+
+    def _next_cseq(self) -> int:
+        self._cseq += 1
+        return self._cseq
+
+    def _negotiate_video_format(self, sink_formats: str) -> str:
+        if self.quality == '1080p60' and '01' in sink_formats:
+            return '00 00 02 02 00000080 00000000 00000000 00 0000 0000 00 none none'
+        if self.quality == '720p30':
+            return '00 00 02 02 00000020 00000000 00000000 00 0000 0000 00 none none'
+        return '00 00 02 02 00000040 00000000 00000000 00 0000 0000 00 none none'
+
+    def _start_p2p_if_needed(self) -> None:
+        if self.target.transport != 'wifi-p2p':
+            return
+        from gi.repository import Gio, GLib
+        bus = _nm_bus()
+        if bus is None:
+            raise RuntimeError('NetworkManager is unavailable for Wi-Fi Direct Miracast.')
+        svc = _nm_service()
+        settings = {
+            'connection': {
+                'id': GLib.Variant('s', f'LumenCast-{self.target.name[:24]}'),
+                'type': GLib.Variant('s', 'wifi-p2p'),
+                'autoconnect': GLib.Variant('b', False),
+            },
+            'wifi-p2p': {
+                'peer': GLib.Variant('s', self.target.hw_address),
+                'wfd-ies': GLib.Variant('ay', WFD_SOURCE_IE),
+            },
+        }
+        res = bus.call_sync(
+            svc, '/org/freedesktop/NetworkManager',
+            'org.freedesktop.NetworkManager', 'AddAndActivateConnection2',
+            GLib.Variant('(a{sa{sv}}ooa{sv})', (
+                settings, self.target.p2p_device_path, self.target.p2p_peer_path or '/',
+                {'persist': GLib.Variant('s', 'volatile')},
+            )),
+            GLib.VariantType('(ooa{sv})'), Gio.DBusCallFlags.NONE, 10000, None,
+        )
+        conn_path, active_path, _ = res.unpack()
+        self._p2p_conn_path = conn_path
+        self._p2p_active_path = active_path
+        self._sink_ip = self.target.host or '192.168.49.1'
+
+    def _teardown_p2p(self) -> None:
+        if not self._p2p_active_path and not self._p2p_conn_path:
+            return
+        try:
+            from gi.repository import Gio, GLib
+            bus = _nm_bus()
+            if bus is not None:
+                svc = _nm_service()
+                if self._p2p_active_path:
+                    bus.call_sync(
+                        svc, '/org/freedesktop/NetworkManager',
+                        'org.freedesktop.NetworkManager', 'DeactivateConnection',
+                        GLib.Variant('(o)', (self._p2p_active_path,)),
+                        None, Gio.DBusCallFlags.NONE, 2000, None,
+                    )
+                if self._p2p_conn_path:
+                    bus.call_sync(
+                        svc, self._p2p_conn_path,
+                        'org.freedesktop.NetworkManager.Settings.Connection', 'Delete',
+                        None, None, Gio.DBusCallFlags.NONE, 2000, None,
+                    )
+        except Exception:
+            pass
+        self._p2p_active_path = ''
+        self._p2p_conn_path = ''
+
+    def connect(self, timeout: float = 8.0) -> None:
+        self._stop_event.clear()
+        self._playing.clear()
+        if self.target.transport == 'wifi-p2p':
+            self._start_p2p_if_needed()
+        self._local_ip = route_local_ip(self._sink_ip)
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            srv.bind((self._local_ip, 7236))
+        except OSError:
+            srv.bind((self._local_ip, 0))
+        srv.listen(1)
+        srv.settimeout(timeout)
+        self._rtsp_server = srv
+        self._rtsp_port = srv.getsockname()[1]
+
+        self._thread = threading.Thread(target=self._run_rtsp_server, daemon=True, name='miracast-rtsp')
+        self._thread.start()
+
+        if self.target.transport == 'mice':
+            hostname = socket.gethostname() or 'LumenStep'
+            self._mice_sock = socket.create_connection((self.target.host, self.target.port), timeout=timeout)
+            self._mice_sock.sendall(encode_mice_message(
+                MICE_CMD_SOURCE_READY,
+                friendly_name=hostname,
+                rtsp_port=self._rtsp_port,
+                source_id=self.source_guid,
+            ))
+
+        if not self._playing.wait(timeout=timeout):
+            self.stop()
+            raise TimeoutError(f'{self.target.name} did not complete Miracast RTSP setup.')
+
+    def _read_rtsp_msg(self, sock: socket.socket) -> tuple[str, dict[str, str], str]:
+        buf = self._rtsp_buf
+        while b'\r\n\r\n' not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise EOFError('RTSP closed')
+            buf.extend(chunk)
+        sep = buf.index(b'\r\n\r\n')
+        lines = bytes(buf[:sep]).decode('latin-1').split('\r\n')
+        hdrs: dict[str, str] = {}
+        for ln in lines[1:]:
+            if ':' in ln:
+                k, v = ln.split(':', 1)
+                hdrs[k.strip().lower()] = v.strip()
+        clen = int(hdrs.get('content-length', '0') or '0')
+        end = sep + 4 + clen
+        while len(buf) < end:
+            chunk = sock.recv(min(4096, end - len(buf)))
+            if not chunk:
+                raise EOFError('RTSP closed mid-body')
+            buf.extend(chunk)
+        body = bytes(buf[sep + 4:end]).decode('utf-8', 'replace')
+        del buf[:end]
+        return lines[0], hdrs, body
+
+    def _send_rtsp(self, sock: socket.socket, start: str, headers: dict[str, str], body: str = '') -> None:
+        raw_body = body.encode('utf-8')
+        hdrs = dict(headers)
+        if raw_body:
+            hdrs['Content-Length'] = str(len(raw_body))
+        lines = [start] + [f'{k}: {v}' for k, v in hdrs.items()]
+        sock.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1') + raw_body)
+
+    def _run_rtsp_server(self) -> None:
+        srv = self._rtsp_server
+        if srv is None:
+            return
+        self._rtsp_buf.clear()
+        try:
+            conn, peer = srv.accept()
+            self._rtsp_conn = conn
+            self._sink_ip = peer[0]
+            conn.settimeout(5.0)
+
+            # M1: Source -> Sink OPTIONS
+            self._send_rtsp(conn, 'OPTIONS * RTSP/1.0', {
+                'CSeq': str(self._next_cseq()),
+                'Require': 'org.wfa.wfd1.0',
+            })
+            self._read_rtsp_msg(conn)
+
+            # M2: Sink -> Source OPTIONS
+            start, hdrs, _ = self._read_rtsp_msg(conn)
+            self._send_rtsp(conn, 'RTSP/1.0 200 OK', {
+                'CSeq': hdrs.get('cseq', '1'),
+                'Public': 'org.wfa.wfd1.0, GET_PARAMETER, SET_PARAMETER',
+            })
+
+            # M3: Source -> Sink GET_PARAMETER
+            m3_body = 'wfd_video_formats\r\nwfd_audio_codecs\r\nwfd_client_rtp_ports\r\n'
+            self._send_rtsp(conn, 'GET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0', {
+                'CSeq': str(self._next_cseq()),
+                'Content-Type': 'text/parameters',
+            }, m3_body)
+            _, _, sink_caps = self._read_rtsp_msg(conn)
+            m_port = re.search(r'RTP/AVP/UDP;unicast\s+(\d+)', sink_caps)
+            if m_port:
+                self._sink_rtp_port = int(m_port.group(1))
+            chosen_video = self._negotiate_video_format(sink_caps)
+            chosen_audio = 'AAC 00000001 00' if 'AAC' in sink_caps else 'LPCM 00000002 00'
+
+            # M4: Source -> Sink SET_PARAMETER
+            m4_body = (
+                f'wfd_video_formats: {chosen_video}\r\n'
+                f'wfd_audio_codecs: {chosen_audio}\r\n'
+                f'wfd_presentation_URL: rtsp://{self._local_ip}/wfd1.0/streamid=0 none\r\n'
+                f'wfd_client_rtp_ports: RTP/AVP/UDP;unicast {self._sink_rtp_port} 0 mode=play\r\n'
+            )
+            self._send_rtsp(conn, 'SET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0', {
+                'CSeq': str(self._next_cseq()),
+                'Content-Type': 'text/parameters',
+            }, m4_body)
+            self._read_rtsp_msg(conn)
+
+            # M5: Source -> Sink trigger SETUP
+            self._send_rtsp(conn, 'SET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0', {
+                'CSeq': str(self._next_cseq()),
+                'Content-Type': 'text/parameters',
+            }, 'wfd_trigger_method: SETUP\r\n')
+            self._read_rtsp_msg(conn)
+
+            # M6: Sink -> Source SETUP
+            _, hdrs, _ = self._read_rtsp_msg(conn)
+            self._send_rtsp(conn, 'RTSP/1.0 200 OK', {
+                'CSeq': hdrs.get('cseq', '2'),
+                'Session': '12345678;timeout=30',
+                'Transport': f'RTP/AVP/UDP;unicast;client_port={self._sink_rtp_port}-{self._sink_rtp_port + 1}',
+            })
+
+            # M7: Sink -> Source PLAY
+            _, hdrs, _ = self._read_rtsp_msg(conn)
+            self._send_rtsp(conn, 'RTSP/1.0 200 OK', {
+                'CSeq': hdrs.get('cseq', '3'),
+                'Session': '12345678',
+            })
+
+            rtp_url = f'rtp://{self._sink_ip}:{self._sink_rtp_port}?pkt_size=1316'
+            self._pipeline = ScreenCastPipeline(
+                source_mode=self.source_mode,
+                output_name=self.output_name,
+                region=self.region,
+                quality=self.quality,
+                include_audio=self.include_audio,
+                target_format='rtp_mpegts',
+                rtp_url=rtp_url,
+                test_pattern=self.test_pattern,
+            )
+            self._pipeline.start(stdout_pipe=False)
+            self._playing.set()
+
+            # M16 keepalive loop
+            while not self._stop_event.wait(15.0):
+                try:
+                    self._send_rtsp(conn, 'GET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0', {
+                        'CSeq': str(self._next_cseq()),
+                        'Session': '12345678',
+                    })
+                    self._read_rtsp_msg(conn)
+                except OSError:
+                    break
+        except (EOFError, OSError, ValueError):
+            pass
+        finally:
+            if not self._stop_event.is_set() and self.on_event:
+                self.on_event({'event': 'closed'})
+
+    def stop(self) -> None:
+        if self._stop_event.is_set():
+            return
+        self._stop_event.set()
+        if self._pipeline is not None:
+            self._pipeline.stop()
+            self._pipeline = None
+        if self._rtsp_conn is not None:
+            try:
+                self._send_rtsp(self._rtsp_conn, 'SET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0', {
+                    'CSeq': str(self._next_cseq()),
+                    'Content-Type': 'text/parameters',
+                }, 'wfd_trigger_method: TEARDOWN\r\n')
+            except OSError:
+                pass
+            try:
+                self._rtsp_conn.close()
+            except OSError:
+                pass
+            self._rtsp_conn = None
+        if self._mice_sock is not None:
+            try:
+                self._mice_sock.sendall(encode_mice_message(MICE_CMD_STOP_PROJECTION, source_id=self.source_guid))
+            except OSError:
+                pass
+            try:
+                self._mice_sock.close()
+            except OSError:
+                pass
+            self._mice_sock = None
+        if self._rtsp_server is not None:
+            try:
+                self._rtsp_server.close()
+            except OSError:
+                pass
+            self._rtsp_server = None
+        self._teardown_p2p()
