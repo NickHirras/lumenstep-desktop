@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Welcome's checks that need no display: its decisions (tests.m), its words
 # (kit/copy-lint.py), the hardware report against a made-up computer, and its
-# helper against stand-ins for every service it would reach. Nothing here
-# touches a real account. welcome/app/ui-test drives the pages themselves.
+# helper and report sender against stand-ins for every service they would
+# reach. Nothing here touches a real account or leaves this computer.
+# welcome/app/ui-test drives the pages themselves.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
@@ -18,6 +19,6 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
         --jargon driver daemon OAuth token API CLI telemetry config package repository username hostname login \
             D-Bus GNOME PCI USB firmware "Secure Boot"
     cd welcome
-    python3 -B -m unittest -q test_report test_helper
+    python3 -B -m unittest -q test_report test_send_report test_helper
     cd ../desktop
     python3 -B -m unittest -q test_first_sign_in'

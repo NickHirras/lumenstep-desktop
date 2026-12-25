@@ -1,0 +1,88 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Send the hardware report given on standard input to the form that collects them.
+
+Exits 0 when the form took it and 1 when it did not, whatever the reason. It
+prints nothing, keeps nothing and never tries twice: a report that could not
+be sent is not sent, and Welcome carries on either way.
+
+What goes out is one web form post with three answers: the report, whole, and
+the two of its own lines the form lists reports by, the computer and the
+LumenStep version. Nothing is added that the person did not read on the page
+that asked: no name, no number for this computer, no cookie. The form's host
+sees the internet address the post comes from and notes the time, as any web
+server does, and that page says so.
+
+Where reports go is written in report-form.json beside this file and nowhere
+else: the address that takes the post, and what the form calls each answer.
+The form is an ordinary public one, so both can change with it.
+"""
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+FORM = Path(__file__).resolve().parent / 'report-form.json'
+ANSWERS = dict(computer='Computer', version='LumenStep')
+HEADING = 'LumenStep hardware report '
+# A report is about a kilobyte. Something far longer is not one.
+LIMIT = 16 * 1024
+TIMEOUT = 10
+AGENT = 'LumenStep-hardware-report/1'
+# A stand-in for the form, in a test, is on this computer.
+LOCAL = ('127.0.0.1', '::1', 'localhost')
+
+
+class _NowhereElse(urllib.request.HTTPRedirectHandler):
+    """The report goes to the address it was written for, or nowhere."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+def form(path):
+    """The address that takes the post, and the form's name for each answer."""
+    known = json.loads(Path(path).read_text(encoding='utf-8'))
+    url, fields = known['url'], known['fields']
+    address = urllib.parse.urlsplit(url)
+    if address.scheme != 'https' and not (address.scheme == 'http' and address.hostname in LOCAL):
+        raise ValueError('reports travel only over a connection nobody can read')
+    if set(fields) != {*ANSWERS, 'report'} or not all(isinstance(name, str) and name for name in fields.values()):
+        raise ValueError('the form needs a name for each of the three answers')
+    return url, fields
+
+
+def answers(text):
+    """The report, and the lines of it the form lists reports by."""
+    lines = {}
+    for line in text.splitlines():
+        label, found, value = line.partition(': ')
+        if found:
+            lines.setdefault(label, value)
+    return dict(report=text, **{answer: lines.get(label, '') for answer, label in ANSWERS.items()})
+
+
+def post(url, fields, text):
+    body = urllib.parse.urlencode({fields[answer]: value for answer, value in answers(text).items()})
+    request = urllib.request.Request(url, data=body.encode(), headers={
+        'User-Agent': AGENT, 'Content-Type': 'application/x-www-form-urlencoded'})
+    with urllib.request.build_opener(_NowhereElse).open(request, timeout=TIMEOUT) as reply:
+        return reply.status == 200
+
+
+def main():
+    try:
+        given = sys.stdin.buffer.read(LIMIT + 1)
+        text = given.decode('utf-8')
+        if len(given) > LIMIT or not text.startswith(HEADING):
+            return 1
+        url, fields = form(os.environ.get('LUMEN_WELCOME_FORM') or FORM)
+        return 0 if post(url, fields, text) else 1
+    except Exception:  # noqa: BLE001 - offline, refused, changed or slow: all mean not sent
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

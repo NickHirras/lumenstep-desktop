@@ -371,9 +371,12 @@ cp -r /opt/LumenWelcome.app "$root/opt/"
 install -Dm755 welcome/start "$root/work/welcome/start"
 install -m755 welcome/helper "$root/welcome/helper"
 install -m644 welcome/report.py "$root/welcome/report.py"
+# The report step is offered because its sender is here. Where reports go is in the file beside it.
+install -m755 welcome/send-report "$root/welcome/send-report"
+install -m644 welcome/report-form.json "$root/welcome/report-form.json"
 install -m644 welcome/pictures/README.md "$doc/pictures.md"
 install -m644 docs/welcome.md "$doc/README.md"
-finish 'A welcome at the first sign-in: a picture, accounts and the assistant' runtime shell
+finish 'A welcome at the first sign-in: a picture, accounts, the assistant and a hardware report' runtime shell
 
 if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     # Live session and installer, for the USB drive only: the installer removes

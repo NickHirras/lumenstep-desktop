@@ -252,7 +252,7 @@ Select **LumenStep** for a personal login or **LumenStep (Preview)** to explore 
 | `lumenstep-greeter` | GNUstep login on Wayland using greetd and the system PAM policy |
 | `lumenstep-restore` | Optional [saved copies of the system](../restore/README.md) with snapper, and Restore LumenStep in the desktop and the GRUB menu. Installed by the [ISO](../docs/installer.md). Does nothing unless `/` is the `@rootfs` subvolume of a Btrfs drive with `@snapshots` at `/.snapshots` |
 | `lumenstep-inference` | Recommended CPU and Vulkan runtime for [on-device models](../docs/local-models.md). No weights are bundled. |
-| `lumenstep-welcome` | [Welcome](../docs/welcome.md), offered once at an account's first sign-in: a picture, online accounts and the assistant. Every step can be skipped and lives in System Settings |
+| `lumenstep-welcome` | [Welcome](../docs/welcome.md), offered once at an account's first sign-in: a picture, online accounts, the assistant and an offer to send a hardware report, shown whole first. Every step can be skipped and lives in System Settings or in Welcome |
 | `lumenstep-sddm-theme` | Optional SDDM greeter with Dusk artwork, keyboard and session selectors |
 | `lumenstep-desktop` | Metapackage for the session, GNUstep applications, and Qt/GTK Wayland integration |
 | `lumenstep-terminal` | Terminal using the session’s home and shell, included in both metapackages |

@@ -133,6 +133,9 @@ static NSString *LWString(id value) {
         [lines addObject:[LWLine line:@"done.later.accounts" argument:nil count:0]];
     if ([self offers:LWAssistant] && !assistantOpened)
         [lines addObject:[LWLine line:@"done.later.assistant" argument:nil count:0]];
+    // Declined or not delivered, the report reads the same: it is still on offer.
+    if ([self offers:LWReport] && !reportSent)
+        [lines addObject:[LWLine line:@"done.later.report" argument:nil count:0]];
     return lines;
 }
 @end

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Welcome. Every word the app shows. It is for someone using a computer, not
    setting one up: say what a step gives them, never how it works. A step left
-   for later is named by the page of System Settings that has it. */
+   for later is named by the page of System Settings that has it, and the
+   report by Welcome itself, which is where it stays. */
 
 "app.name" = "Welcome";
 "action.continue" = "Continue";
@@ -63,7 +64,7 @@
 "assistant.problem" = "System Settings couldn't be opened. You can set up Assistant later in System Settings → Actions & AI.";
 
 "report.title" = "Help LumenStep work on more computers";
-"report.message" = "This report says what this computer is made of and what worked. Nothing is sent unless you choose Send. The service that receives it can see your internet address.";
+"report.message" = "This report lists what this computer is made of and what worked, with no names or serial numbers. If you choose Send, it goes to the LumenStep project through a Google form.";
 "report.list" = "Send the report";
 "report.no" = "Don't send";
 "report.yes" = "Send this report";
@@ -79,3 +80,4 @@
 "done.later.picture" = "Add a picture any time in System Settings → Users.";
 "done.later.accounts" = "Add accounts any time in System Settings → Online Accounts.";
 "done.later.assistant" = "Set up Assistant any time in System Settings → Actions & AI.";
+"done.later.report" = "Send a hardware report any time by opening Welcome from All Apps.";

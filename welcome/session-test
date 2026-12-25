@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Sign a made-up person in to the packaged session, in a throwaway container:
 # Welcome opens at the first sign-in, sets a picture through a stand-in for the
-# account service, hands Assistant over to System Settings, and stays closed at
-# every later sign-in. An account that has used LumenStep before never sees it,
+# account service, hands Assistant over to System Settings, sends the hardware
+# report to a stand-in for the form, and stays closed at every later sign-in. An account that has used LumenStep before never sees it,
 # and a Welcome that never managed to appear is offered again.
 # Run after packaging. Captures go to build/welcome-session.
 set -euo pipefail
@@ -30,7 +30,7 @@ if [[ $stage == container ]]; then
     chown lumen "$runtime"
     # The person reads these whatever the checkout's permissions are.
     install -D -m755 "$0" /opt/welcome-test/session-test
-    install -m755 /src/welcome/test/fake-accounts-service /opt/welcome-test/
+    install -m755 /src/welcome/test/fake-accounts-service /src/welcome/test/fake-form /opt/welcome-test/
     status=0
     runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \
         WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 240 dbus-run-session -- \
@@ -92,6 +92,12 @@ await 10 grep -qx ready "$run/accounts-service.log" || fail 'the stand-in accoun
 printf 'import sys\nprint(%s)\n' "'{\"accounts\": []}'" >"$run/hub.py"
 printf '#!/bin/sh\nexit 0\n' >"$run/sign-in" && chmod 755 "$run/sign-in"
 export LUMEN_WELCOME_HUB="$run/hub.py" LUMEN_WELCOME_CONSENT="$run/sign-in"
+# The packaged sender posts to a form on this computer. The container has no network besides.
+mkdir "$run/form"
+python3 -IB /opt/welcome-test/fake-form "$run/form" >"$run/form.log" 2>&1 &
+await 10 grep -qx ready "$run/form.log" || fail 'the stand-in form did not start'
+export LUMEN_WELCOME_FORM="$run/form/form.json"
+test -x "$root/welcome/send-report" && test -s "$root/welcome/report-form.json"
 
 session=
 sign_in() {
@@ -131,10 +137,29 @@ test -s "$run/icons/alex" || fail 'the account service was not given the picture
 # Skip is the answer Return gives.
 go assistant Return || fail 'Skip did not reach Assistant'
 key Down
-go done Return || fail 'Assistant did not continue'
+go report Return || fail 'Assistant did not continue'
 await 20 window LumenSettings || fail 'System Settings did not open for Assistant'
 sleep 1.5
 grim "$run/2-assistant-in-settings.png"
+
+# The report is shown whole and nothing has gone anywhere. Choosing Send posts it once, as shown.
+wlrctl toplevel focus app_id:LumenWelcome
+sleep 1
+grim "$run/3-report.png"
+test ! -e "$run/form/posts" || fail "a report was sent without being asked for: $(cat "$run/form/posts")"
+key Down
+go done Return || fail 'Send did not continue'
+python3 - "$run/form/posts" <<'CHECK' || fail "the form was not given the report as shown: $(cat "$run/form/posts" 2>&1)"
+import json, sys
+(post,) = [json.loads(line) for line in open(sys.argv[1])]
+report = post['answers']['entry.303'][0]
+lines = dict(line.split(': ', 1) for line in report.splitlines() if ': ' in line)
+assert report.startswith('LumenStep hardware report 1\n\nComputer: '), report
+assert post['answers'] == {'entry.101': [lines['Computer']], 'entry.202': [lines['LumenStep']], 'entry.303': [report]}
+assert 'lumen' not in report.replace('LumenStep', '').lower(), report
+CHECK
+sleep .8
+grim "$run/4-done-sent.png"
 key Return
 await 10 bash -c '! wlrctl toplevel list | grep -q "^LumenWelcome:"' || fail 'Done did not close Welcome'
 recorded seen
@@ -145,7 +170,7 @@ sign_in 2
 sleep 4
 window LumenWelcome && fail 'Welcome came back at the second sign-in'
 recorded seen
-grim "$run/3-second-sign-in.png"
+grim "$run/5-second-sign-in.png"
 sign_out
 
 # An account that used LumenStep before the welcome existed: its record is
@@ -162,5 +187,12 @@ printf '{"version": 1, "state": "pending"}\n' >"$record"
 sign_in 4
 await 20 window LumenWelcome || fail 'a Welcome that never appeared was not offered again'
 await 10 recorded seen || fail "the record says $(state)"
+# Return on every page changes nothing, and sends nothing: the form has the one report it was sent.
+await 10 on_page welcome || fail 'Welcome did not start on its first page'
+for page in picture accounts assistant report done; do
+    go "$page" Return || fail "Return did not reach $page"
+done
+[[ $(wc -l <"$run/form/posts") == 1 ]] || fail "Return sent a report: $(cat "$run/form/posts")"
+grim "$run/6-done-not-sent.png"
 sign_out
 touch "$run/passed"

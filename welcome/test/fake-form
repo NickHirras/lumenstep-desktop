@@ -1,0 +1,63 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Stands in for the form that collects hardware reports. Nothing leaves this computer.
+
+    fake-form FOLDER
+
+It listens on this computer alone, writes FOLDER/form.json for
+LUMEN_WELCOME_FORM to name, then says `ready`. Every post it is given is added
+to FOLDER/posts as one line of JSON: the path, the headers and the answers.
+FOLDER/answer, read at each post, says what to do with the next one:
+
+    ok        take it, as the real form does (the default)
+    refuse    answer 404, as a form that has gone away does
+    elsewhere answer with a redirect to /elsewhere on this server
+    slow N    wait N seconds before answering
+"""
+import json
+import sys
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+FOLDER = Path(sys.argv[1])
+FIELDS = dict(computer='entry.101', version='entry.202', report='entry.303')
+TAKEN = b'<html><body>Your response has been recorded.</body></html>'
+
+
+class Form(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode()
+        with open(FOLDER / 'posts', 'a', encoding='utf-8') as posts:
+            posts.write(json.dumps(dict(path=self.path, headers=dict(self.headers.items()),
+                                        answers=urllib.parse.parse_qs(body, keep_blank_values=True))) + '\n')
+        try:
+            answer = (FOLDER / 'answer').read_text().split()
+        except OSError:
+            answer = ['ok']
+        if answer[0] == 'slow':
+            time.sleep(float(answer[1]))
+        if answer[0] == 'refuse':
+            self.send_error(404)
+        elif answer[0] == 'elsewhere' and self.path != '/elsewhere':
+            self.send_response(302)
+            self.send_header('Location', '/elsewhere')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        else:
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(TAKEN)))
+            self.end_headers()
+            self.wfile.write(TAKEN)
+
+    def log_message(self, *_):
+        pass
+
+
+server = ThreadingHTTPServer(('127.0.0.1', 0), Form)
+(FOLDER / 'form.json').write_text(json.dumps(dict(
+    url=f'http://127.0.0.1:{server.server_address[1]}/forms/d/e/made-up/formResponse', fields=FIELDS)))
+print('ready', flush=True)
+server.serve_forever()

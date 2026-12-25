@@ -81,7 +81,7 @@ int main(void) {
     [model takeState:State(all, @"Alex", NO)];
     SAME([model takeAccounts:Accounts([NSArray array])], [NSArray array]);
     SAME(Lines([model did]), @"");
-    SAME(Lines([model later]), @"done.later.picture done.later.accounts done.later.assistant");
+    SAME(Lines([model later]), @"done.later.picture done.later.accounts done.later.assistant done.later.report");
 
     // Doing everything.
     model->pictureSet = model->assistantOpened = model->reportSent = YES;
@@ -103,6 +103,9 @@ int main(void) {
     SAME([model takeAccounts:Accounts([NSArray arrayWithObject:@"alex@example.com"])], [NSArray array]);
     SAME([model accountsAdded], [NSArray array]);
     SAME(Lines([model did]), @"");
+    SAME(Lines([model later]), @"done.later.assistant done.later.report");
+    // A step this computer does not offer is not left for later either.
+    [model withdraw:LWReport];
     SAME(Lines([model later]), @"done.later.assistant");
     // An account with no address is listed by its service, once.
     NSDictionary *unnamed = [NSDictionary dictionaryWithObjectsAndKeys:@"accounts", @"event",

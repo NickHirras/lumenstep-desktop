@@ -308,7 +308,7 @@ def refusals():
     app.key('Down')
     app.go('done')
     assert app.calls('send') == ['send'] and app.sent() is None
-    # A report that was not sent is not thanked for, and nothing asks for another try.
+    # A report that was not sent is not thanked for. The page says where it can be sent from, as if it had been declined.
     app.shot('41-done-report-not-sent')
     app.close()
 

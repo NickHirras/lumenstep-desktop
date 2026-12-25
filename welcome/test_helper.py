@@ -2,8 +2,8 @@
 """Welcome's helper, against stand-ins for everything it would reach.
 
 Each run gets a home, a system bus, an account service, an account hub, a
-sign-in window, a sender and a Settings opener of its own, in a temporary
-folder. Nothing here can reach a real account, bus or service.
+sign-in window, a sender, a form for reports and a Settings opener of its own,
+in a temporary folder. Nothing here can reach a real account, bus or service.
 """
 import json
 import os
@@ -79,6 +79,8 @@ class Helper(unittest.TestCase):
                         XDG_RUNTIME_DIR=str(self.work), GSETTINGS_BACKEND='memory', GIO_USE_VFS='local',
                         LUMEN_WELCOME_HUB=self.hub, LUMEN_WELCOME_CONSENT=tool, LUMEN_WELCOME_SETTINGS=opener,
                         LUMEN_WELCOME_SENDER=str(self.work / 'sender'),
+                        # No test's report can go to the real form, whichever sender runs.
+                        LUMEN_WELCOME_FORM=str(self.work / 'form.json'),
                         LUMEN_WELCOME_ASSISTANT=str(self.work / 'assistant'),
                         LUMEN_WELCOME_ROOT=str(self.work / 'computer'))
 
@@ -182,6 +184,25 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.ask('send', text=' \n', status=1), dict(event='problem', code='send'))
         script(self.work / 'sender', '#!/bin/sh\ncat >/dev/null\nexit 7\n')
         self.assertEqual(self.ask('send', text=text, status=1), dict(event='problem', code='send'))
+
+    def test_the_sender_that_ships_posts_the_report_to_the_form(self):
+        form = subprocess.Popen([sys.executable, '-IB', str(HERE / 'test/fake-form'), str(self.work)],
+                                stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, form)
+        self.assertEqual(form.stdout.readline().strip(), 'ready')
+        (self.work / 'computer/proc/sys/kernel').mkdir(parents=True)
+        (self.work / 'computer/proc/sys/kernel/osrelease').write_text('6.12.0-test\n')
+        env = dict(self.env, LUMEN_WELCOME_SENDER=str(HERE / 'send-report'))
+        self.assertIn('report', self.ask('state', env=env)['pages'])
+        text = self.ask('report', env=env)['text']
+        self.assertEqual(self.ask('send', text=text, env=env), dict(event='sent'))
+        (post,) = [json.loads(line) for line in (self.work / 'posts').read_text().splitlines()]
+        lines = dict(line.split(': ', 1) for line in text.splitlines() if ': ' in line)
+        self.assertEqual(post['answers'], {'entry.101': [lines['Computer']], 'entry.202': [lines['LumenStep']],
+                                           'entry.303': [text]})
+        # A form that has gone away is a report not sent, and nothing more.
+        (self.work / 'answer').write_text('refuse')
+        self.assertEqual(self.ask('send', text=text, env=env, status=1), dict(event='problem', code='send'))
 
     def test_settings_opens_only_the_pages_welcome_names(self):
         self.assertEqual(self.ask('settings', 'ai'), dict(event='opened', page='ai'))

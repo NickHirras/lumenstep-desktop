@@ -18,8 +18,8 @@ code, and the app owns the words for it. Nothing here keeps a password: the
 sign-in window belongs to the account service, and the picture goes through
 the system's account service as it does from System Settings.
 
-Sending is one program, named below. LumenStep ships none yet, so no step
-offers to send anything until one is installed.
+Sending is one program, send-report, named below. It alone knows where reports
+go. Where it is not installed, no step offers to send anything.
 """
 import json
 import os

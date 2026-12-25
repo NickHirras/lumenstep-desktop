@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Welcome. Opens once, the first time an account signs in, and offers a few
-// optional things: a picture, online accounts, the assistant and, when
-// LumenStep has somewhere to send it, a hardware report. Every step can be
-// skipped and done later in System Settings, and the last page says where.
+// optional things: a picture, online accounts, the assistant and a hardware
+// report to send, shown whole first. Every step can be skipped and done
+// later, and the last page says where.
 // The app changes nothing itself: welcome/helper does, through the same
 // services System Settings uses. See docs/welcome.md.
 #import <AppKit/AppKit.h>

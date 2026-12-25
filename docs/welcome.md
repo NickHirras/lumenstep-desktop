@@ -1,6 +1,6 @@
 # Welcome at the first sign-in
 
-The installer asks only what it needs to install. What makes the computer someone's own comes after the first sign-in, in **Welcome**: a picture, online accounts and the assistant. It asks for nothing the computer needs. Every step can be skipped and done later from System Settings, and the last page says where.
+The installer asks only what it needs to install. What makes the computer someone's own comes after the first sign-in, in **Welcome**: a picture, online accounts, the assistant and an offer to send a hardware report. It asks for nothing the computer needs. Every step can be skipped and done later, and the last page says where.
 
 This page is for people working on it. [Setup flows](hig/workflows.md#setup-flows) in the HIG is the standard the screens follow, including the rules for an optional step, for a flow that opens unasked and for asking before anything is sent.
 
@@ -24,10 +24,10 @@ Welcome stays in All Apps and in search for anyone who wants it again. It is not
 | Choose a picture | Twelve pictures and the account's initial, or **Choose a File…**. It arrives on the picture in use, so Return changes nothing | Users |
 | Add your accounts | **Add an Account…** opens the usual sign-in window. The primary is **Skip** until an account is connected, then **Continue** | Online Accounts |
 | Do you use an AI assistant? | **Not now**, or **Yes, set it up**, which opens System Settings on Actions & AI | Actions & AI |
-| Help LumenStep work on more computers | The whole report, then **Don't send** or **Send this report**. Not shown yet, see below | |
+| Help LumenStep work on more computers | The whole report, then **Don't send** or **Send this report**. See below | Welcome, in All Apps |
 | You're all set | What was set up, and where each skipped step lives | |
 
-A page whose service is missing is left out: no picture page without AccountsService, no accounts page without the accounts hub, no assistant page without Assistant. With nothing to offer, the first page says the computer is ready and has only **Done**.
+A page whose service is missing is left out: no picture page without AccountsService, no accounts page without the accounts hub, no assistant page without Assistant, no report page without its sender. With nothing to offer, the first page says the computer is ready and has only **Done**.
 
 The picture page arrives on the picture the sign-in screen shows now. For a new account that is the initial: the `~/.face` Debian gives every new account is not a picture anyone chose, and the sign-in screen does not show it.
 
@@ -38,19 +38,26 @@ The pictures in `welcome/pictures` were made for LumenStep. `welcome/pictures/RE
 - `welcome/app` is the app, built on LumenKit's [setup flow](../kit/README.md#build-a-setup-flow). `LWModel` holds the order of the steps and what was done. `main.m` builds each page from it. Every word is in `English.lproj/Localizable.strings`.
 - `welcome/helper` does everything outside the window and reports JSON lines: what this computer can offer, the picture (through AccountsService, as the account itself), the list of online accounts and the sign-in window (through the accounts hub), whether the computer is online, the report, and opening a System Settings page. It runs as the person and needs no password.
 - `welcome/report.py` writes the hardware report.
+- `welcome/send-report` sends it, and `welcome/report-form.json` says where.
 - `desktop/first_sign_in.py` is the rule above, and `desktop/shell.py` asks it once at startup.
 
 Welcome is registered only in an installed session. It changes the real account, so Preview and the nested desktop do not offer it.
 
 ## The hardware report
 
-The report page is built and tested, and **hidden until there is somewhere to send to**. The helper offers the step only when `/usr/lib/lumenstep/welcome/send-report` exists, and no package ships that file yet. Where reports go is still to be decided. The sender is that one program: it reads the report on its standard input and exits 0 when it was delivered.
+The report helps LumenStep find out which computers it works on and which parts do not work yet. Reports go to a Google form that the project reads. The person decides, on a page that shows the report whole.
 
-Fixed whatever the destination:
+`welcome/send-report` reads the report on its standard input, sends one web form post and exits 0 when the form took it. The post has three answers: **Report** is the text, whole, and **Computer** and **LumenStep version** are that text's own two lines, repeated so the answers can be sorted. Nothing else is in it: no cookie, no identifier, and a plain name for the program in place of a browser's. It follows no redirect, gives up after ten seconds, never tries again and prints nothing. The helper offers the report step only where the sender is installed.
+
+**Where reports go is in `welcome/report-form.json` and nowhere else**: the address that takes the post, and the form's name for each answer. This is an ordinary public form, not an interface Google promises to keep, so both can change. If the form is replaced, open the new one's pre-filled link to read its `entry.` numbers, change that file and nothing else. The sender refuses any address that is not `https`. `LUMEN_WELCOME_FORM` names another such file, which is how the tests point it at a stand-in on the same computer.
+
+The page says who reads the report, the LumenStep project, and how it gets there, through a Google form. It does not present Google as a second reader, because the report says nothing about the person. What Google learns in passing is what any website learns: the internet address the post came from, and the time. That is written here and not on the page. The project sees the three answers and the time, not the address. Anyone can post to a public form, so answers are read with that in mind.
+
+Fixed wherever reports go:
 
 - It is opt-in. The page arrives on **Don't send**.
 - The page shows the exact text, whole and selectable. What is sent is that text and nothing else.
-- A send that fails says nothing and holds nothing up.
+- A send that fails says nothing and holds nothing up. The last page then reads as it does for someone who chose not to send: the report can be sent any time by opening Welcome again.
 - The report carries no serial numbers, hardware addresses, computer name, account name or network names.
 
 The last rule holds by construction, not by filtering. `report.py` reads only the maker's name and model, the processor, the amount of memory, the numeric identifiers of each part and the name of the driver bound to it, screen sizes, whether Secure Boot is on, and the LumenStep and kernel versions. It never reads a field that can hold a serial number, an address or a name someone typed. Before the text is shown, anything shaped like a hardware address and the account's own names are removed all the same.
@@ -67,22 +74,23 @@ bash welcome/app/ui-test compact # one scenario
 bash welcome/session-test        # after packaging: the packaged session, signed in to four times
 ```
 
-Nothing here touches a real account, a real accounts service or the network.
+Nothing here touches a real account, a real accounts service or the network. **No test posts to the real form.** Every one that sends names a stand-in, `welcome/test/fake-form`, on the same computer.
 
 - `welcome/app/tests.m` covers the order of the steps, leaving one out, going back and what the last page lists.
 - `kit/copy-lint.py` reads the catalog: no technical words and no key missing or unused.
 - `welcome/test_report.py` builds a made-up computer with planted serial numbers, addresses and names, and checks that the report describes the computer and carries none of them.
-- `welcome/test_helper.py` runs the real helper against stand-ins on a private bus: an accounts service, an accounts hub, a sender and System Settings.
+- `welcome/test_send_report.py` runs the sender against the stand-in form: one post with the three answers and nothing that tells computers apart, a form that refuses, redirects, is slow or is not there, text that is not a report, and an address that is not `https`. It reads the real form's address from its file and connects to nothing.
+- `welcome/test_helper.py` runs the real helper against stand-ins on a private bus: an accounts service, an accounts hub, a sender, the form and System Settings.
 - `desktop/test_first_sign_in.py` covers the once-only rule, including an upgraded account, a live session and a record that cannot be written.
 - `welcome/app/ui-test.py` drives the real app under Xvfb against `welcome/app/test/fake-helper`: skipping everything with Return, doing everything, a refused picture and an unreadable file, a sign-in window that is closed, offline then online, a failed send, missing services, leaving by Not Now, Escape and closing the window, Tab and Shift+Tab around a page, and the regular, 360 × 640, dark and Reduce Motion variants.
-- `welcome/session-test` installs the built packages in a throwaway container and signs a made-up person with an empty home in to the real session, headless. Welcome opens by itself, a picture chosen with the arrow keys reaches a stand-in for the account service, **Yes, set it up** opens System Settings, and **Done** closes it. The next sign-in stays quiet, and so does one with the record removed, which is what an account from before Welcome looks like. A sign-in whose Welcome never appeared is offered it again.
-- `./lumen iso-test install` meets Welcome at the first sign-in of a newly installed system, chooses a picture through the real account service and checks that it is recorded. An ISO built before Welcome existed is noted and passed over.
+- `welcome/session-test` installs the built packages in a throwaway container and signs a made-up person with an empty home in to the real session, headless. Welcome opens by itself, a picture chosen with the arrow keys reaches a stand-in for the account service, **Yes, set it up** opens System Settings, **Send this report** posts the report once, as shown, to a stand-in form in the container, and **Done** closes it. The next sign-in stays quiet, and so does one with the record removed, which is what an account from before Welcome looks like. A sign-in whose Welcome never appeared is offered it again, and Return on every page of it sends nothing.
+- `./lumen iso-test install` meets Welcome at the first sign-in of a newly installed system, chooses a picture through the real account service and checks that it is recorded. It leaves the report on **Don't send**, so nothing is posted. An ISO built before Welcome existed is noted and passed over.
 
-Not covered by any of these: a real Google sign-in, the assistant vendors' own installers, a real send, and the report on hardware other than the sample and the computers it has been run on by hand.
+Not covered by any of these: a real Google sign-in, the assistant vendors' own installers, a post to the real form, and the report on hardware other than the sample and the computers it has been run on by hand. To check the real form, choose **Send this report** in a virtual machine and look for the row. Automated tests must not.
 
 ## Not done yet
 
 - **Setting a computer up for someone else**, who then makes the account at first start.
-- **Sending the report**, once a destination is chosen, and a way to send it later from System Settings.
+- **Sending a report from System Settings.** For now it is sent from Welcome, which stays in All Apps.
 - **A fingerprint, a PIN and taking a photo** for the picture.
 - **Translations.** The app picks up any `.lproj` it is given.

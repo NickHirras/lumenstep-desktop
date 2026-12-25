@@ -457,7 +457,7 @@ def welcomed(run, login=LOGIN):
     run.machine.key('right')
     time.sleep(0.5)
     run.shot('welcome-picture')
-    # Offline there is nobody to sign in to. Return is Skip, then Not now.
+    # Offline there is nobody to sign in to. Return is Skip, then Not now, then Don't send.
     for _ in range(8):
         if run.page('welcome') == 'done':
             break
