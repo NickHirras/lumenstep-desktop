@@ -4901,6 +4901,15 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
     }
 }
 
+- (NSDictionary *)lumenConsoleSelection {
+    if (operation || awaitingPassword || !document || [document isLocked] || [document isEncrypted] ||
+        [document kind] != LPDocumentKindPDF || currentPage >= [document pageCount]) return nil;
+    NSString *text = [document readableTextForPage:currentPage];
+    if (![text length] || [text length] > 12000) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:text, @"text", [document filePath], @"path",
+        [NSNumber numberWithUnsignedInteger:currentPage+1], @"page", nil];
+}
+
 - (NSDictionary *)lumenMCPContext {
     NSMutableArray *tabRows = [NSMutableArray arrayWithCapacity:[tabs count] + 1];
     for (NSUInteger idx = 0; idx < [tabs count]; idx++) {

@@ -4733,6 +4733,16 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     return menu;
 }
 
+- (NSDictionary *)lumenConsoleSelection {
+    if (phase != LMPhaseReady || bodyLoading || bodyError || [self isDraftView] || !selectedRow
+        || [[selectedRow objectForKey:@"restricted"] boolValue]
+        || ![linkSheet isHidden] || ![readingPanel isHidden] || [window firstResponder] == [searchField currentEditor]) return nil;
+    NSString *body = LMailString([selectedRow objectForKey:@"detail"]);
+    if (![body length] || [body length] > 12000) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:body, @"text", [self selectedSourceId], @"source",
+        [selectedRow objectForKey:@"id"], @"message", nil];
+}
+
 - (NSDictionary *)lumenMCPContext {
     NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         ([self selectedSourceId] ?: @""), @"folder_id",

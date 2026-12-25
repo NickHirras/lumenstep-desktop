@@ -158,6 +158,7 @@ static NSString *shortcutLabelForItem(NSMenuItem *item) {
 @end
 
 @interface NSObject (LumenSelectionDocument)
+- (NSDictionary *)lumenConsoleSelection;
 - (BOOL)lumenSelectableDocument;
 - (BOOL)lumenPrivate;
 @end
@@ -1301,6 +1302,55 @@ finish:
     return G_SOURCE_REMOVE;
 }
 
+// Only the launching shell can request a read-only console snapshot. An
+// ordinary Python process, a replacement shell or an Actions client cannot
+// opt into this path by supplying an operation name or a window number.
+static NSInteger lastSeatWindow;
+
+static BOOL consoleParent(pid_t pid) {
+    if (pid <= 1 || pid != getppid()) return NO;
+    char path[64];
+    struct stat actual, expected;
+    snprintf(path, sizeof(path), "/proc/%d/exe", pid);
+    if (stat(path, &actual) || stat("/usr/bin/python3", &expected) ||
+        actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino) return NO;
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
+    gchar *args = NULL;
+    gsize size = 0;
+    if (!g_file_get_contents(path, &args, &size, NULL)) return NO;
+    static const char installed[] = "/usr/bin/python3\0-B\0-E\0-s\0-u\0/usr/lib/lumenstep/desktop/shell.py";
+    static const char nested[] = "python3\0-u\0/desktop/shell.py";
+    static const char unbuffered[] = "python3\0-Bu\0/desktop/shell.py";
+    BOOL ok = (size == sizeof(installed) && !memcmp(args, installed, size)) ||
+              (size == sizeof(nested) && !memcmp(args, nested, size)) ||
+              (size == sizeof(unbuffered) && !memcmp(args, unbuffered, size));
+    g_free(args);
+    return ok;
+}
+
+static NSDictionary *consoleSnapshot(void) {
+    // AppKit can keep a key window after the seat moved to the console.
+    // Never fall back to mainWindow, another document or an arbitrary view.
+    const char *runtime = getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !*runtime) return nil;
+    NSString *directory = [NSString stringWithUTF8String:runtime];
+    for (NSString *name in [NSArray arrayWithObjects:@"locked", @"sharing", @"presenting", nil]) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:[directory stringByAppendingPathComponent:name]]) return nil;
+    }
+    NSWindow *w = lastSeatWindow ? [NSApp windowWithWindowNumber:lastSeatWindow] : nil;
+    id responder = unwrapSelectionResponder([w firstResponder]);
+    if (!w || keyboardFocus || ![w isVisible] || [w isMiniaturized] || [NSApp modalWindow] ||
+        [w attachedSheet] || privateSelectionContext(w, responder) ||
+        [NSClassFromString(@"LMReview") activeIn:w] || [NSClassFromString(@"LMPrintSheet") activeIn:w]) return nil;
+    id source = [responder respondsToSelector:@selector(lumenConsoleSelection)] ? responder : [w delegate];
+    if (![source respondsToSelector:@selector(lumenConsoleSelection)]) return nil;
+    NSDictionary *selection = [source lumenConsoleSelection];
+    if (!selection) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:selection, @"selection",
+        [NSNumber numberWithInteger:lastSeatWindow], @"window",
+        [NSNumber numberWithUnsignedLongLong:textRevision], @"revision", nil];
+}
+
 static gboolean captureActions(int listener, GIOCondition flags, gpointer unused) {
     int fd = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
     if (fd < 0) return G_SOURCE_CONTINUE;
@@ -1312,6 +1362,10 @@ static gboolean captureActions(int listener, GIOCondition flags, gpointer unused
         ? "/usr/lib/lumenstep/opt/LumenActions.app/LumenActions"
         : "/opt/LumenActions.app/LumenActions";
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) || peer.uid != getuid()) goto reject;
+    if (consoleParent(peer.pid)) {
+        sendJSONOnFD(fd, consoleSnapshot() ?: [NSDictionary dictionary]);
+        goto reject;
+    }
     snprintf(path, sizeof(path), "/proc/%d/exe", peer.pid);
     if (stat(path, &actual) || stat(binary, &expected) ||
         actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino) goto reject;
@@ -2158,7 +2212,10 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
 - (void)flushSelectionInvalidations {
     invalidateTrackedSelections(NO, nil);
 }
-- (void)focusChanged:(NSNotification *)notice { keyboardFocus=[[notice object] integerValue]; }
+- (void)focusChanged:(NSNotification *)notice {
+    keyboardFocus = [[notice object] integerValue];
+    if (keyboardFocus > 0) lastSeatWindow = keyboardFocus;
+}
 - (void)changedSelection:(NSNotification *)notice {
     textRevision++;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushSelectionInvalidations) object:nil];
@@ -2170,6 +2227,7 @@ static void handleApplicationCall(GDBusConnection *bus, const gchar *sender, con
     NSString *name = [notice name];
     if ([name isEqual:NSWindowWillCloseNotification]) {
         textRevision++;
+        if ([[notice object] windowNumber] == lastSeatWindow) lastSeatWindow = 0;
         invalidateTrackedSelections(NO, [notice object]);
     } else if ([name isEqual:NSWindowDidBecomeKeyNotification]) {
         NSWindow *w = [notice object];

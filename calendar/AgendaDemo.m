@@ -4112,6 +4112,24 @@ static NSString *agendaPercentDecode(NSString *raw) {
     return opened;
 }
 
+// The next row on the selected day. Never skip a restricted event and
+// silently describe a different one, or query an account for more events.
+- (NSDictionary *)consoleNextEvent {
+    if (!selectedDay || remindersOpen || [selectedEvent restricted]) return nil;
+    NSArray *events = [self eventsOn:selectedDay];
+    NSUInteger index = selectedEvent ? [events indexOfObject:selectedEvent] : 0;
+    if (index == NSNotFound) return nil;
+    if (selectedEvent) index++;
+    if (index >= [events count]) return nil;
+    AgendaItem *item = [events objectAtIndex:index];
+    if ([item restricted]) return nil;
+    int minute = [item startMinuteOnDay:selectedDay];
+    NSString *time = [item allDay] ? @"All day" : [NSString stringWithFormat:@"%02d:%02d", minute/60, minute%60];
+    NSString *text = [NSString stringWithFormat:@"%@  %@  %@", isoDay(selectedDay), time, [item summary]];
+    return [NSDictionary dictionaryWithObjectsAndKeys:text, @"text", [item itemKey], @"event",
+        (selectedEvent ? [selectedEvent itemKey] : @""), @"after", nil];
+}
+
 - (NSDictionary *)lumenMCPContext {
     NSString *modeName = (viewMode == AgendaWeekView) ? @"week"
         : (viewMode == AgendaDayView) ? @"day"
@@ -7471,6 +7489,10 @@ static NSString *liveFieldString(NSTextField *field) {
 
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options {
     return surface?[surface lumenActivateWithOptions:options]:NO;
+}
+
+- (NSDictionary *)lumenConsoleSelection {
+    return [surface consoleNextEvent];
 }
 
 - (NSDictionary *)lumenMCPContext {

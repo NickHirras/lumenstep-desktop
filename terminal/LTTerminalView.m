@@ -846,6 +846,17 @@ static BOOL persistentSessions;
 - (void)dismissProblem:(id)sender { (void)sender; }
 - (NSString *)accessibilityLabel { return [self terminalTitle]; }
 - (NSString *)accessibilityRole { return NSAccessibilityTextAreaRole; }
+- (NSDictionary *)lumenConsoleSelection {
+    if ([sessionHost length] || [self isElevated] || [self inputState] == LTInputHidden || !hasSelection) return nil;
+    NSDictionary *state = [self paneState];
+    NSString *text = [self accessibilitySelectedText];
+    if (![text length] || [text length] > 12000) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:text, @"text", [self paneIdentifier], @"pane",
+        [state objectForKey:@"cwd"], @"cwd", [state objectForKey:@"shell_cwd"], @"shell_cwd",
+        [NSNumber numberWithUnsignedInteger:inputRevision], @"input",
+        [NSString stringWithFormat:@"%ld,%d-%ld,%d", (long)selAnchorRow, (int)selAnchorCol,
+            (long)selEndRow, (int)selEndCol], @"range", nil];
+}
 - (NSString *)accessibilitySelectedText {
     NSUInteger a, b;
     int x, y;

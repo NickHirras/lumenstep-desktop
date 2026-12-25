@@ -3294,6 +3294,16 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return node && [[collection selectedKeys] containsObject:[node path]];
 }
 
+- (NSDictionary *)lumenConsoleSelection
+{
+    if ([self isBusyForExternalOpen] || [self isBrowsingArchive] || isTrashDirectory([self currentPath])) return nil;
+    NSArray *nodes = [self selectedNodes];
+    if (![nodes count] || [nodes count] > 64) return nil;
+    for (FSNode *node in nodes)
+        if ([node isDirectory] || [node isLink] || isProtectedItemPath([node path])) return nil;
+    return [NSDictionary dictionaryWithObject:[nodes valueForKey:@"path"] forKey:@"paths"];
+}
+
 - (NSArray *)selectedNodes
 {
     return [items objectsAtIndexes:[collection indexes]];

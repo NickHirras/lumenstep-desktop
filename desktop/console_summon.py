@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import secrets
 
 from gi.repository import Gio, GLib
 
@@ -52,6 +53,7 @@ class Summon:
         self.switcher = desktop.switcher
         self.launch = launch
         self.proc = self.view = self.previous = self.connection = None
+        self.revoke_selection()
         self.height = None
         self.starting = self.busy = self.pending = False
         self.switcher.add_windows_listener(self.changed)
@@ -59,6 +61,13 @@ class Summon:
     def watch(self, path):
         # Consume each file once, regardless of how many Gio events touch emits.
         self.trigger = path
+        # Revoke even if the marker disappears between two panel refreshes.
+        directory = Gio.File.new_for_path(str(self.desktop.notifications.runtime))
+        try:
+            self.privacy_monitor = directory.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self.privacy_monitor.connect('changed', self._privacy_changed)
+        except GLib.Error:
+            self.privacy_monitor = None
         try:
             self.monitor = Gio.File.new_for_path(str(path)).monitor_file(Gio.FileMonitorFlags.NONE, None)
             self.monitor.connect('changed', self._consume)
@@ -78,7 +87,16 @@ class Summon:
     def _blocked(self):
         return self.desktop.capture.locked() or self.desktop.file_manager._session_modal_blocking()
 
+    def _privacy_changed(self, monitor, file, other, event):
+        if any(f and f.get_basename() in ('locked', 'sharing', 'presenting') for f in (file, other)):
+            self.revoke_selection()
+
+    def revoke_selection(self):
+        self.selection_id = self.selection_review = None
+        self.selection_focused = False
+
     def forget(self):
+        self.revoke_selection()
         self.previous = None
 
     def menu_label(self):
@@ -115,8 +133,12 @@ class Summon:
             self.switcher.snapshot_session(self._mapped)
         elif self.view:
             current = next((w for w in windows if w.get('id') == self.view[0]), None)
-            if not current or current.get('minimized') or not self._prior(windows):
+            if not current or _identity(current) != self.view or current.get('minimized') or not self._prior(windows):
                 self.forget()
+            elif current.get('focused'):
+                self.selection_focused = True
+            elif self.selection_focused:
+                self.revoke_selection()
             if not current:
                 self.view = None
 
@@ -237,4 +259,7 @@ class Summon:
             x, y = (aw - width) // 2, (ah - height) // 6
             self.switcher.send_command(f'restore_view {wid} {output} {aw} {ah} {x} {y} {width} {height} 0 0 summon')
         self.view = _identity(win)
+        self.revoke_selection()
+        if prior and self.desktop.notifications.private() is False:
+            self.selection_id = secrets.token_urlsafe(16)
         self.switcher.focus_view(wid)

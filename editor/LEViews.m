@@ -1129,6 +1129,15 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
     return LMCopyPlainText(value,self,NSZeroRect);
 }
 - (void)copy:(id)sender { [self publishEditorSelection]; }
+- (NSDictionary *)lumenConsoleSelection {
+    if (!owner || owner->quitting || !owner->tab || owner->detached || owner->loading || [self hasMarkedText]) return nil;
+    NSRange range = [self selectedRange];
+    if (!range.length || range.length > 12000 || NSMaxRange(range) > [[self string] length]) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:[[self string] substringWithRange:range], @"text",
+        owner->tab->doc->identity ?: @"", @"document", owner->tab->doc->path ?: @"", @"path",
+        NSStringFromRange(range), @"range",
+        [NSNumber numberWithUnsignedInteger:owner->tab->doc->editRevision], @"edit", nil];
+}
 // A tab change can reuse the very same NSTextView and page-relative range.
 - (id)lumenInsertionIdentity {
     LETab *tab = owner->tab;
