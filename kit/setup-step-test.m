@@ -119,6 +119,11 @@ static BOOL shows(NSView *view, NSString *text) {
     for (NSView *inner in [view subviews]) if (shows(inner, text)) return YES;
     return NO;
 }
+static NSEvent *key(unichar c) {
+    NSString *s = [NSString stringWithCharacters:&c length:1];
+    return [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:0 context:nil characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:0];
+}
 static void spin(NSTimeInterval seconds) {
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
 }
@@ -273,9 +278,20 @@ static void testConnect(Owner *owner) {
     NSCAssert(staff->disabled && says(staff->detail, @"UNSUPPORTED"), @"a network this page cannot join");
     NSCAssert(says(shop->detail, @"detail WEAK | OPEN"), @"a weak network");
 
-    // Nothing chosen: nothing is joined.
+    // Nothing chosen: nothing is joined. The keyboard is in the list as a
+    // whole, which is where its ring is, and no row is marked for anyone.
+    LMOptionList *list = [[chooser(flow) picker] list];
+    NSCAssert([list holdsFocusWithoutRow] && ![list selectedKey] && [list lumenAccessibilityFocusIndex] == NSNotFound,
+              @"the list arrives with the keyboard and no row");
     [step perform:LMSetupActionPrimary];
     NSCAssert(says(at(flow), LMConnectPageList) && ![owner->outcomes count] && !got(@"request"), @"choose first");
+    NSCAssert([list holdsFocusWithoutRow], @"asking for a choice chooses nothing");
+    // The first arrow goes to the first row, and the ring with it.
+    [list keyDown:key(NSDownArrowFunctionKey)];
+    NSCAssert(says([list selectedKey], @"Harbor House") && [list lumenAccessibilityFocusIndex] == 0
+              && ![list holdsFocusWithoutRow], @"Down chooses the first network");
+    [list keyDown:key(NSDownArrowFunctionKey)];
+    NSCAssert(says([list selectedKey], ((LMOption *)[options objectAtIndex:1])->key), @"and then the next");
 
     // A secured network asks for its password.
     pick(flow, @"Harbor House");
@@ -293,6 +309,10 @@ static void testConnect(Owner *owner) {
         [[form fieldForKey:@"wifi"] setStringValue:bad];
         [step perform:LMSetupActionPrimary];
         NSCAssert(![flow isBusy] && !got(@"request"), @"“%@” is not sent", bad);
+        // Only one that is too short hears how long a password is.
+        BOOL brief = [bad length] < 8;
+        NSCAssert(shows(form, brief ? @"PASSWORDSHORT" : @"PASSWORDREMEDY")
+                  && !shows(form, brief ? @"PASSWORDREMEDY" : @"PASSWORDSHORT"), @"what is said about “%@”", bad);
     }
     // The wrong one: the form says so and keeps the page.
     [[form fieldForKey:@"wifi"] setStringValue:@"wrong battery staple"];
@@ -307,6 +327,14 @@ static void testConnect(Owner *owner) {
     NSCAssert([request isEqual:wanted], @"the request goes to the helper's input: %@", request);
     NSCAssert(says(at(flow), LMConnectPagePassword) && ![(LMSetupFormPane *)page->body isWaiting]
               && ![owner->outcomes count] && ![step isOnline], @"a wrong password stays on its page");
+    NSCAssert(shows(form, @"PASSWORDREMEDY") && !shows(form, @"PASSWORDSHORT"),
+              @"one the network refused was long enough, and is not told a length");
+    // Cut down to a few letters and tried again, it is the length that is wrong now.
+    [[form fieldForKey:@"wifi"] setStringValue:@"wrong"];
+    [step perform:LMSetupActionPrimary];
+    NSCAssert(![flow isBusy] && shows(form, @"PASSWORDSHORT") && !shows(form, @"PASSWORDREMEDY"),
+              @"the words follow what is wrong with the password now");
+    [[form fieldForKey:@"wifi"] setStringValue:@"wrong battery staple"];
     // The same one again is not worth another try.
     [[NSFileManager defaultManager] removeItemAtPath:[folder stringByAppendingPathComponent:@"request"] error:NULL];
     [step perform:LMSetupActionPrimary];

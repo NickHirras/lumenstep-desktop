@@ -38,7 +38,8 @@
 "internet.password.message" = "For the network “%@”.";
 "internet.password.label" = "Wi-Fi password";
 "internet.password.help" = "It's often printed on the router.";
-"internet.password.remedy" = "That password didn't work. Wi-Fi passwords have at least 8 characters. Check it and try again.";
+"internet.password.remedy" = "That password didn't work. Check it and try again.";
+"internet.password.short" = "Wi-Fi passwords have at least 8 characters. Check it and try again.";
 "internet.none.title" = "No internet connection";
 "internet.none.message" = "You can finish setting up without it and connect later from the top of the screen.";
 "internet.none.next" = "To connect now, plug in a network cable or check that the router is on, then try again.";

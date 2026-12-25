@@ -64,7 +64,7 @@ static NSDictionary *LWConnectWords(void) {
         LWText(@"internet.detail"), @"detail",
         LWText(@"internet.password.title"), @"passwordTitle", LWText(@"internet.password.message"), @"passwordMessage",
         LWText(@"internet.password.label"), @"passwordLabel", LWText(@"internet.password.help"), @"passwordHelp",
-        LWText(@"internet.password.remedy"), @"passwordRemedy",
+        LWText(@"internet.password.remedy"), @"passwordRemedy", LWText(@"internet.password.short"), @"passwordShort",
         LWText(@"internet.none.title"), @"offlineTitle", LWText(@"internet.none.message"), @"offlineMessage",
         LWText(@"internet.none.next"), @"offlineNext", LWText(@"action.skip"), @"offlineContinue",
         LWText(@"action.tryAgain"), @"offlineRetry", LWText(@"internet.none.checking"), @"offlineChecking",

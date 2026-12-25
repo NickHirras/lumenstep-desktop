@@ -265,7 +265,7 @@ A controller adopts `LMFormDelegate`. Give the delegate a lifetime at least as l
 }
 ```
 
-Use stable keys independent of translated labels. Empty required fields fail automatically. Blank optional fields skip the delegate. A changed field validates on exit. Submission checks every field, including the live editor, and reveals the first error. The hint reserves enough space for either help or remedy. Provide a representative longest localized result for the result area. Keep longer operations and their retry state in the app. See [New Project](../projectcenter/src/Welcome.m) for a leading choice and secondary actions. Route menu commands through the same `submit:` entry point.
+Use stable keys independent of translated labels. Empty required fields fail automatically. Blank optional fields skip the delegate. A changed field validates on exit. Submission checks every field, including the live editor, and reveals the first error. The hint reserves enough space for either help or remedy. When what is wrong depends on the value, as with a password that is too short and one that was refused, answer `form:remedyForKey:value:` with the sentence for that value. Nil shows the field's own remedy. Provide a representative longest localized result for the result area. Keep longer operations and their retry state in the app. See [New Project](../projectcenter/src/Welcome.m) for a leading choice and secondary actions. Route menu commands through the same `submit:` entry point.
 
 System Settings opens at 872 units and folds to one pane when the columns no longer fit. The [wide-window rule](../docs/hig/README.md#wide-windows) caps the centered content at 720 after margins. `LMFormWidth` and `LMReadingWidth` use the generated tokens. Supply an effective font and a stable localized sample for the 72-character prose measure.
 
@@ -386,7 +386,7 @@ static NSDictionary *MYConnectWords(void) {
 | `connecting`, `failed` | Formats with the network's name: while joining, and when it could not be joined |
 | `refused` | Optional, and not in `+roles`: one sentence for a join the system's rules refuse to this person, the helper's `refused`. Without it the page says `failed`. |
 | `detail`, `strong`, `good`, `weak`, `open`, `secured`, `connected`, `unsupported` | A network's row: `detail` is a format for signal and access, such as "%@ · %@". `unsupported` stands alone for a network that needs more than a password. |
-| `passwordTitle`, `passwordMessage`, `passwordLabel`, `passwordHelp`, `passwordRemedy` | The password page. `passwordMessage` is a format with the network's name. The remedy is shown for a password of the wrong length and for one the network refused. |
+| `passwordTitle`, `passwordMessage`, `passwordLabel`, `passwordHelp`, `passwordRemedy`, `passwordShort` | The password page. `passwordMessage` is a format with the network's name. `passwordRemedy` is shown for a password the network refused, and says nothing about length. `passwordShort` is shown for one too short to be tried, and is the only place the length belongs. |
 | `offlineTitle`, `offlineMessage`, `offlineNext` | The page that says there is no way to connect, and what to do about it |
 | `offlineContinue`, `offlineRetry`, `offlineChecking`, `offlineStill` | Its actions, the line while looking again, and the line when there is still no connection |
 

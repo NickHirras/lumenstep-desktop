@@ -70,7 +70,7 @@ static NSDictionary *LFConnectWords(void) {
         LFText(@"internet.detail"), @"detail",
         LFText(@"internet.password.title"), @"passwordTitle", LFText(@"internet.password.message"), @"passwordMessage",
         LFText(@"internet.password.label"), @"passwordLabel", LFText(@"internet.password.help"), @"passwordHelp",
-        LFText(@"internet.password.remedy"), @"passwordRemedy",
+        LFText(@"internet.password.remedy"), @"passwordRemedy", LFText(@"internet.password.short"), @"passwordShort",
         LFText(@"internet.none.title"), @"offlineTitle", LFText(@"internet.none.message"), @"offlineMessage",
         LFText(@"internet.none.next"), @"offlineNext", LFText(@"internet.none.offline"), @"offlineContinue",
         LFText(@"action.tryAgain"), @"offlineRetry", LFText(@"internet.none.checking"), @"offlineChecking",

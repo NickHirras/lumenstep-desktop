@@ -314,6 +314,12 @@ def wifi():
     app.shot('33-internet-chosen')
     app.go('internet.password')
     app.shot('34-wifi-password')
+    # Too short to be a Wi-Fi password: it is not tried, and it alone is told the length.
+    app.type('horse')
+    app.key('Return')
+    assert app.page() == 'internet.password' and not os.path.exists(f'{app.state}/join.json')
+    app.shot('34a-wifi-short')
+    app.key('ctrl+a')
     app.type('wrong horse')
     app.key('Return', pause=.25)
     app.shot('35-wifi-connecting', settle=0)

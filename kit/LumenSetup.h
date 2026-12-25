@@ -57,6 +57,10 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
 // A highlighted row that typing in a search field offers, before it is chosen.
 - (void)setCandidate:(NSUInteger)row;
 - (NSUInteger)candidate;
+// YES while the list has the keyboard and none of its rows does: it arrived
+// with nothing chosen and no arrow has been pressed. The focus ring is then
+// around the whole list, so no row looks chosen for the person.
+- (BOOL)holdsFocusWithoutRow;
 // The height every row needs at this width. A long title or detail wraps.
 - (CGFloat)heightForWidth:(CGFloat)width;
 // Sets that height. Call when the enclosing width changes.

@@ -24,7 +24,7 @@ enum { LMConnectPasswordMinimum = 8, LMConnectPasswordMaximum = 64 };
         @"title", @"message", @"list", @"connect", @"skip", @"continue", @"back",
         @"looking", @"choose", @"cable", @"online", @"connecting", @"failed",
         @"strong", @"good", @"weak", @"open", @"secured", @"connected", @"unsupported", @"detail",
-        @"passwordTitle", @"passwordMessage", @"passwordLabel", @"passwordHelp", @"passwordRemedy",
+        @"passwordTitle", @"passwordMessage", @"passwordLabel", @"passwordHelp", @"passwordRemedy", @"passwordShort",
         @"offlineTitle", @"offlineMessage", @"offlineNext", @"offlineContinue", @"offlineRetry",
         @"offlineChecking", @"offlineStill", nil];
 }
@@ -358,6 +358,12 @@ enum { LMConnectPasswordMinimum = 8, LMConnectPasswordMaximum = 64 };
     return [value length] >= LMConnectPasswordMinimum && [value length] <= LMConnectPasswordMaximum
         && ![value isEqual:rejected]
         && [value rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location == NSNotFound;
+}
+// A password too short for the network was never tried, so it alone hears
+// about the length. Every network that asks for one here takes the same kind:
+// the helper's "password". The others are open, or disabled in the list.
+- (NSString *)form:(LMForm *)sender remedyForKey:(NSString *)key value:(NSString *)value {
+    return [value length] < LMConnectPasswordMinimum ? [self lmWord:@"passwordShort"] : nil;
 }
 - (void)submitForm:(LMForm *)sender {
     [self lmJoin:[sender stringForKey:@"wifi"]];

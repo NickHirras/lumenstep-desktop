@@ -11,6 +11,9 @@
 - (void)submitForm:(LMForm *)form;
 @optional
 - (BOOL)form:(LMForm *)form acceptsValue:(NSString *)value forKey:(NSString *)key;
+// What to say about a value that was not accepted, where that depends on the
+// value. Nil or no answer shows the field's own remedy.
+- (NSString *)form:(LMForm *)form remedyForKey:(NSString *)key value:(NSString *)value;
 // Follows each edit, for help that depends on the value. Never validate here.
 - (void)form:(LMForm *)form didChangeValueForKey:(NSString *)key;
 @end

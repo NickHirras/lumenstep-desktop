@@ -478,6 +478,12 @@ def internet():
     assert not app.joins(), app.calls()
     app.go('internet.password')
     app.shot('94-internet-password')
+    # Too short to be a Wi-Fi password: it is not tried, and it alone is told the length.
+    app.type('horse')
+    app.stay('internet.password', 'Return')
+    assert not app.joins(), app.calls()
+    app.shot('94a-internet-password-short')
+    app.key('ctrl+a')
     app.type('wrong horse')
     app.key('Return', pause=.25)
     app.shot('95-internet-connecting', settle=0)

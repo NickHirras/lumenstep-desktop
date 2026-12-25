@@ -229,9 +229,16 @@ def tour(prefix, size=None, motion=True):
     app.go('internet')
     app.shot(f'{prefix}-02-internet-looking', settle=0)
     time.sleep(1.6)
+    # The list has the keyboard and no row has it: nothing is chosen for anyone.
+    app.shot(f'{prefix}-02a-internet-arrived')
     app.key('Down')
     app.shot(f'{prefix}-03-internet')
     app.go('internet.password')
+    # Too short to be a Wi-Fi password: it is not tried, and it alone is told the length.
+    app.type('horse')
+    app.stay('internet.password', 'Return')
+    app.shot(f'{prefix}-03a-wifi-short')
+    app.key('ctrl+a')
     app.type('wrong horse')
     app.key('Return', pause=.25)
     app.shot(f'{prefix}-04-wifi-connecting', settle=0)

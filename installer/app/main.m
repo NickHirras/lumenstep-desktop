@@ -63,7 +63,7 @@ static NSDictionary *LIConnectWords(void) {
         LIText(@"internet.detail"), @"detail",
         LIText(@"internet.password.title"), @"passwordTitle", LIText(@"internet.password.message"), @"passwordMessage",
         LIText(@"internet.password.label"), @"passwordLabel", LIText(@"internet.password.help"), @"passwordHelp",
-        LIText(@"internet.password.remedy"), @"passwordRemedy",
+        LIText(@"internet.password.remedy"), @"passwordRemedy", LIText(@"internet.password.short"), @"passwordShort",
         LIText(@"internet.none.title"), @"offlineTitle", LIText(@"internet.none.message"), @"offlineMessage",
         LIText(@"internet.none.next"), @"offlineNext", LIText(@"internet.none.offline"), @"offlineContinue",
         LIText(@"action.tryAgain"), @"offlineRetry", LIText(@"internet.none.checking"), @"offlineChecking",

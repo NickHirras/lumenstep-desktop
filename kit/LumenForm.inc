@@ -304,11 +304,21 @@ static void LMAnnounce(NSView *view, NSString *text) {
     BOOL valid = blank ? !input->required : (![formDelegate respondsToSelector:@selector(form:acceptsValue:forKey:)] ||
         [formDelegate form:self acceptsValue:value forKey:input->key]);
     input->changed = NO;
-    if (input->invalid != !valid) {
+    NSString *remedy = input->remedy;
+    if (!valid && [formDelegate respondsToSelector:@selector(form:remedyForKey:value:)]) {
+        NSString *own = [formDelegate form:self remedyForKey:input->key value:value];
+        if ([own length]) remedy = own;
+    }
+    NSString *hint = (valid ? input->help : remedy) ?: @"", *shown = [input->hint stringValue];
+    BOOL reworded = ![shown isEqual:hint];
+    if (input->invalid != !valid || reworded) {
         input->invalid = !valid;
-        [input->hint setStringValue:valid ? input->help : input->remedy];
+        [input->hint setStringValue:hint];
         [self refreshColors:nil];
-        if (!valid) LMAnnounce(input, input->remedy);
+        // Room is kept for the help and the field's own remedy. Other words are measured when they come and go.
+        if (reworded && (remedy != input->remedy || !([shown isEqual:input->help ?: @""] || [shown isEqual:input->remedy])))
+            [self resizeSubviewsWithOldSize:NSZeroSize];
+        if (!valid) LMAnnounce(input, remedy);
     }
     return valid;
 }

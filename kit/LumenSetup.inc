@@ -204,6 +204,10 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
     [self setNeedsDisplay:YES];
 }
 - (NSUInteger)candidate { return candidate; }
+- (BOOL)holdsFocusWithoutRow {
+    return [[self window] firstResponder] == self && [options count]
+        && [rowSelection focusIndex] == NSNotFound && candidate == NSNotFound;
+}
 - (BOOL)selectRow:(NSUInteger)i {
     if (i >= [options count]) return NO;
     LMOption *option = [options objectAtIndex:i];
@@ -356,6 +360,13 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
                 room, NSHeight(row) - 2 * LMSpace3 - titleHeight), rtl);
             [option->detail drawInRect:detailRect withAttributes:detailText];
         }
+    }
+    // The keyboard is here and in no row yet. Say so without picking one.
+    if (keyWindow && [self holdsFocusWithoutRow]) {
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:
+            NSInsetRect([self bounds], LMStrokeFocus / 2.0, LMStrokeFocus / 2.0)
+            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        [LMRawColor(p.accentFocus) setStroke]; [ring setLineWidth:LMStrokeFocus]; [ring stroke];
     }
 }
 @end
