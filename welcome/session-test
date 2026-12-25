@@ -45,7 +45,12 @@ if [[ $stage == container ]]; then
     exit
 fi
 unset LD_LIBRARY_PATH
-trap 'labwc -e' EXIT
+# A computer has a keyboard from before anyone signs in. This session has none
+# until a key is typed, and a window that opened before then hears only the key
+# coming up. So one keyboard stays for the whole session, and every key counts.
+wtype -s 86400000 -k Escape &
+keyboard=$!
+trap 'kill "$keyboard" 2>/dev/null; labwc -e' EXIT
 run=$XDG_RUNTIME_DIR
 record=$HOME/.config/lumenstep-welcome.json
 sent=$HOME/.config/lumenstep-hardware-report.json
@@ -94,14 +99,11 @@ find_report() {
 }
 posts() { wc -l <"$run/form/posts"; }
 sent_today() { "$root/welcome/helper" report | grep -q "\"sent\": \"$(date +%F)\""; }
-# go PAGE KEY: press the key and arrive on the page. A key lost while the session is busy is pressed again.
+# go PAGE KEY: press the key, once, and arrive on the page.
 go() {
-    local try
-    for try in 1 2 3; do
-        key "$2"
-        if await 5 on_page "$1"; then sleep .8; return 0; fi
-    done
-    return 1
+    key "$2"
+    await 15 on_page "$1" || return 1
+    sleep .8
 }
 
 # A bus of the test's own stands in for the system bus, with a made-up person
