@@ -45,7 +45,7 @@ Welcome is registered only in an installed session. It changes the real account,
 
 ## The hardware report
 
-The report helps LumenStep find out which computers it works on and which parts do not work yet. Reports go to a Google form that the project reads. The person decides, on a page that shows the report whole.
+The report helps LumenStep find out which computers it runs on and which parts it does not recognize yet. It says what was seen and never that a part works: nothing is played, opened, scanned or put to sleep to find out, and the person is asked nothing. Reports go to a Google form that the project reads. The person decides, on a page that shows the report whole.
 
 `welcome/send-report` reads the report on its standard input, sends one web form post and exits 0 when the form took it. The post has three answers: **Report** is the text, whole, and **Computer** and **LumenStep version** are that text's own two lines, repeated so the answers can be sorted. Nothing else is in it: no cookie, no identifier, and a plain name for the program in place of a browser's. It follows no redirect, gives up after ten seconds, never tries again and prints nothing. The helper offers the report step only where the sender is installed.
 
@@ -60,7 +60,23 @@ Fixed wherever reports go:
 - A send that fails says nothing and holds nothing up. The last page then reads as it does for someone who chose not to send: the report can be sent any time by opening Welcome again.
 - The report carries no serial numbers, hardware addresses, computer name, account name or network names.
 
-The last rule holds by construction, not by filtering. `report.py` reads only the maker's name and model, the processor, the amount of memory, the numeric identifiers of each part and the name of the driver bound to it, screen sizes, whether Secure Boot is on, and the LumenStep and kernel versions. It never reads a field that can hold a serial number, an address or a name someone typed. Before the text is shown, anything shaped like a hardware address and the account's own names are removed all the same.
+The last rule holds by construction, not by filtering. `report.py` reads only what the kernel shows an ordinary account, and only fields that cannot hold a serial number, an address or a name someone typed:
+
+- the maker's name and model, the processor and the amount of memory;
+- the numeric identifiers of each part and the name of the driver bound to it;
+- for graphics, whether the driver gave the chip a render device, and the sizes of the connected screens;
+- whether a brightness control is present;
+- for Wi-Fi and Bluetooth, whether an interface or an adapter appeared, and whether the radio is switched off, by the system or by a switch on the computer. A wireless interface's name can be its hardware address, so the name is used as a path and never written;
+- for sound, how many playback devices the cards have, and for the camera, whether a capture device is present. Cameras wired to an Intel image unit are listed beside the USB ones;
+- whether the built-in pointer was recognized as a touchpad;
+- a fingerprint reader, found by its USB numbers in the table udev ships (`60-autosuspend-fingerprint-reader.hwdb`), with the libfprint driver Debian has for it or the note that it has none;
+- whether the computer's own battery is present and reports its charge, never the charge itself;
+- the sleep modes the kernel offers;
+- whether Secure Boot is on, and the LumenStep and kernel versions.
+
+A file that could name someone often sits beside one the report needs: a battery's serial number beside its charge, an adapter's address beside its driver, a camera's name beside its entry. Only the second is ever opened. Before the text is shown, anything shaped like a hardware address and the account's own names are removed all the same.
+
+The heading carries the report's format, now 2. Format 1 said `works` for a touchpad and `accelerated` for graphics, which claimed more than was seen. The sender goes by the heading's first words and the Computer and LumenStep lines, which have not changed.
 
 `python3 welcome/report.py` prints the report for the computer it runs on and sends nothing.
 
@@ -78,7 +94,7 @@ Nothing here touches a real account, a real accounts service or the network. **N
 
 - `welcome/app/tests.m` covers the order of the steps, leaving one out, going back and what the last page lists.
 - `kit/copy-lint.py` reads the catalog: no technical words and no key missing or unused.
-- `welcome/test_report.py` builds a made-up computer with planted serial numbers, addresses and names, and checks that the report describes the computer and carries none of them.
+- `welcome/test_report.py` builds a made-up computer with planted serial numbers, addresses and names, and checks that the report describes the computer and carries none of them. It also lists every file the report may open and fails when another is opened, so reading a new field is a decision. A chip with a driver and nothing to show for it, a radio switched off either way, a battery that reports nothing and a reader Debian cannot run each say so.
 - `welcome/test_send_report.py` runs the sender against the stand-in form: one post with the three answers and nothing that tells computers apart, a form that refuses, redirects, is slow or is not there, text that is not a report, and an address that is not `https`. It reads the real form's address from its file and connects to nothing.
 - `welcome/test_helper.py` runs the real helper against stand-ins on a private bus: an accounts service, an accounts hub, a sender, the form and System Settings.
 - `desktop/test_first_sign_in.py` covers the once-only rule, including an upgraded account, a live session and a record that cannot be written.

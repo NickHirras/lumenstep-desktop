@@ -173,7 +173,7 @@ class Helper(unittest.TestCase):
         (self.work / 'computer/proc/sys/kernel').mkdir(parents=True)
         (self.work / 'computer/proc/sys/kernel/osrelease').write_text('6.12.0-test\n')
         text = self.ask('report')['text']
-        self.assertTrue(text.startswith('LumenStep hardware report 1\n\nComputer: unknown\n'))
+        self.assertTrue(text.startswith('LumenStep hardware report 2\n\nComputer: unknown\n'))
         self.assertIn('\nKernel: 6.12.0-test\n', text)
         # With no sender there is nothing to send with.
         self.assertEqual(self.ask('send', text=text, status=1), dict(event='problem', code='send'))

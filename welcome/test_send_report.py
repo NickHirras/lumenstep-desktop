@@ -17,11 +17,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SENDER = HERE / 'send-report'
-REPORT = '''LumenStep hardware report 1
+REPORT = '''LumenStep hardware report 2
 
 Computer: Northwind Aurora 14
 Processor: Northwind Cascade 7 1260 (4 cores, 8 threads)
-Wi-Fi: Intel Alder Lake-P PCH CNVi WiFi [8086:51f0], driver iwlwifi
+Wi-Fi: Intel Alder Lake-P PCH CNVi WiFi [8086:51f0], driver iwlwifi; interface present, switched on
 Screen: 2880 × 1800, built in
 LumenStep: 0.11.0
 Kernel: 6.12.122+deb13-amd64
@@ -90,7 +90,7 @@ class Sender(unittest.TestCase):
                                            'user-agent'])
 
     def test_a_report_without_those_lines_still_goes_whole(self):
-        text = 'LumenStep hardware report 1\n\nMemory: 16 GB usable\n'
+        text = 'LumenStep hardware report 2\n\nMemory: 16 GB usable\n'
         self.assertEqual(self.send(text), 0)
         self.assertEqual(self.posts()[0]['answers'], {'entry.101': [''], 'entry.202': [''], 'entry.303': [text]})
 

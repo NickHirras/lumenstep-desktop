@@ -182,7 +182,7 @@ def do_everything():
     app.shot('14-report-send')
     app.go('done')
     # What was sent is what the page showed, to the letter.
-    assert app.sent().startswith('LumenStep hardware report 1\n\nComputer: Northwind Aurora 14\n'), app.sent()
+    assert app.sent().startswith('LumenStep hardware report 2\n\nComputer: Northwind Aurora 14\n'), app.sent()
     assert app.sent().endswith('Kernel: 6.12.122+deb13-amd64\n')
     app.shot('15-done-everything')
     app.key('Return')

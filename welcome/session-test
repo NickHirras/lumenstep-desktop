@@ -154,7 +154,7 @@ import json, sys
 (post,) = [json.loads(line) for line in open(sys.argv[1])]
 report = post['answers']['entry.303'][0]
 lines = dict(line.split(': ', 1) for line in report.splitlines() if ': ' in line)
-assert report.startswith('LumenStep hardware report 1\n\nComputer: '), report
+assert report.startswith('LumenStep hardware report 2\n\nComputer: '), report
 assert post['answers'] == {'entry.101': [lines['Computer']], 'entry.202': [lines['LumenStep']], 'entry.303': [report]}
 assert 'lumen' not in report.replace('LumenStep', '').lower(), report
 CHECK

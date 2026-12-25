@@ -24,18 +24,23 @@ import sys
 import time
 
 STATE = os.environ['LW_FAKE_STATE']
-REPORT = '''LumenStep hardware report 1
+# The made-up laptop of welcome/test_report.py, which checks that the two stay the same.
+REPORT = '''LumenStep hardware report 2
 
 Computer: Northwind Aurora 14
 Processor: Northwind Cascade 7 1260 (4 cores, 8 threads)
 Memory: 16 GB usable
-Graphics: Intel Iris Xe Graphics [8086:46a6], driver i915, accelerated
+Graphics: Intel Iris Xe Graphics [8086:46a6], driver i915, render device present
 Screen: 2880 × 1800, built in
-Wi-Fi: Intel Alder Lake-P PCH CNVi WiFi [8086:51f0], driver iwlwifi
-Bluetooth: Intel Corp. AX211 Bluetooth [8087:0033], driver btusb
-Sound: Intel Alder Lake PCH-P High Definition Audio Controller [8086:51c8], driver snd_hda_intel
-Camera: Chicony Electronics Co., Ltd Integrated Camera [04f2:b76c], driver uvcvideo
-Touchpad: [04f3:3195], works
+Brightness: control present
+Wi-Fi: Intel Alder Lake-P PCH CNVi WiFi [8086:51f0], driver iwlwifi; interface present, switched on
+Bluetooth: Intel Corp. AX211 Bluetooth [8087:0033], driver btusb; adapter present, switched on
+Sound: Intel Alder Lake PCH-P High Definition Audio Controller [8086:51c8], driver snd_hda_intel; 2 playback devices
+Camera: Chicony Electronics Co., Ltd Integrated Camera [04f2:b76c], driver uvcvideo; capture device present
+Touchpad: [04f3:3195], recognized
+Fingerprint reader: Shenzhen Goodix Technology Co.,Ltd. Fingerprint Reader [27c6:658c], libfprint driver goodixmoc
+Battery: present, reporting its charge
+Sleep: s2idle, deep; deep in use
 Secure Boot: on
 LumenStep: 0.11.0
 Kernel: 6.12.122+deb13-amd64

@@ -64,7 +64,7 @@
 "assistant.problem" = "System Settings couldn't be opened. You can set up Assistant later in System Settings → Actions & AI.";
 
 "report.title" = "Help LumenStep work on more computers";
-"report.message" = "This report lists what this computer is made of and what worked, with no names or serial numbers. If you choose Send, it goes to the LumenStep project through a Google form.";
+"report.message" = "This report lists what this computer is made of and which parts LumenStep recognized, with no names or serial numbers. If you choose Send, it goes to the LumenStep project through a Google form.";
 "report.list" = "Send the report";
 "report.no" = "Don't send";
 "report.yes" = "Send this report";

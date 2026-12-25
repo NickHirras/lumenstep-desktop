@@ -1,17 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The hardware report Welcome offers to send: what this computer is made of
-and whether each part has something to run it.
+"""The hardware report LumenStep offers to send: what this computer is made
+of, whether each part has something to run it, and what the system made of it.
 
 The report is plain text, and the text is the whole report: what the person
 reads is what would be sent. It says the maker and model, the processor, the
 memory, the graphics and screen, the chips for Wi-Fi, Bluetooth, sound, the
-camera and the touchpad, Secure Boot, and the LumenStep and kernel versions.
+camera, the touchpad and a fingerprint reader, the battery, the sleep modes,
+Secure Boot, and the LumenStep and kernel versions.
+
+Every line says what was seen, never that something works. Looking is all it
+does: it reads what the kernel already shows an ordinary account, and plays,
+opens, scans and switches nothing.
 
 It never says who or which: no serial number, no hardware address, no name of
 the computer, the person or a network. That holds by construction, because
 every value comes from a file that carries none of those, and devices are
 named by their maker's numbers and the hardware-ID tables, never by a name
-someone could have typed. `scrub` is a second check on the finished text.
+someone could have typed. Where a file that could name someone sits beside
+one the report needs, such as a battery's serial number beside its charge,
+only the second is opened. `scrub` is a second check on the finished text.
 """
 import os
 import re
@@ -25,11 +32,11 @@ for _desktop in (HERE.parent / 'desktop', Path('/usr/lib/lumenstep/desktop')):
         break
 import system_info  # noqa: E402
 
-FORMAT = 1
+FORMAT = 2
 LEFT_OUT = '[left out]'
 SECURE_BOOT = 'firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c'
-# Drivers that only put a picture on the screen.
-BASIC_DISPLAY = ('simpledrm', 'simple-framebuffer', 'efifb', 'vesafb', 'vga16fb')
+# The fingerprint readers Debian knows, with the program that runs each: the table udev ships.
+FINGERPRINTS = '/usr/lib/udev/hwdb.d/60-autosuspend-fingerprint-reader.hwdb'
 BUILT_IN = ('eDP', 'LVDS', 'DSI')
 # Where an input device is attached: built into the computer, not paired or plugged in.
 INTERNAL_BUSES = ('0011', '0018', '001d')
@@ -79,10 +86,41 @@ def _usb_name(vendor, product, tables):
     return ''
 
 
+def _fingerprint_readers(table):
+    """Each reader in the table by its two USB numbers, with the libfprint driver that runs it, or ''."""
+    known, driver = {}, ''
+    try:
+        with open(table, encoding='utf-8', errors='replace') as lines:
+            for line in lines:
+                if line.startswith('#'):
+                    supported = re.match(r'# Supported by libfprint driver (\w+)', line)
+                    driver = supported.group(1) if supported else ''
+                    continue
+                reader = re.match(r'usb:v([0-9A-Fa-f]{4})p([0-9A-Fa-f]{4})', line)
+                if reader:
+                    known[reader.group(1).lower(), reader.group(2).lower()] = driver
+    except OSError:
+        pass
+    return known
+
+
+def _seen(found, *facts):
+    """A line's parts, then what the system made of them. A computer without the part says only that."""
+    facts = [fact for fact in facts if fact]
+    return f'{found}; {", ".join(facts)}' if facts else found
+
+
 class _Reader:
-    def __init__(self, root, pci_ids, usb_ids):
+    def __init__(self, root, pci_ids, usb_ids, fingerprints=FINGERPRINTS):
         self.sys, self.proc = Path(root) / 'sys', Path(root) / 'proc'
-        self.pci_ids, self.usb_ids = pci_ids, usb_ids
+        self.pci_ids, self.usb_ids, self.fingerprints = pci_ids, usb_ids, fingerprints
+
+    def entries(self, folder, pattern):
+        """The entries of a sysfs folder whose kernel-given names match. A name is only ever a path."""
+        try:
+            return sorted(entry for entry in (self.sys / folder).iterdir() if re.fullmatch(pattern, entry.name))
+        except OSError:
+            return []
 
     def describe(self, device):
         """A PCI device or USB function as 'Name [vendor:product]', and its driver."""
@@ -118,20 +156,12 @@ class _Reader:
         return '; '.join(found) if found else 'none found'
 
     def pci(self, *classes):
-        try:
-            devices = sorted((self.sys / 'bus/pci/devices').iterdir())
-        except OSError:
-            return []
-        return [device for device in devices
+        return [device for device in self.entries('bus/pci/devices', r'.+')
                 if _text(device / 'class').lower().removeprefix('0x')[:4] in classes]
 
     def usb(self, kind, sub=None, protocol=None):
         """USB functions of one kind, such as cameras."""
-        try:
-            functions = sorted((self.sys / 'bus/usb/devices').iterdir())
-        except OSError:
-            return []
-        return [function for function in functions
+        return [function for function in self.entries('bus/usb/devices', r'.+')
                 if _text(function / 'bInterfaceClass').lower() == kind
                 and (sub is None or _text(function / 'bInterfaceSubClass').lower() == sub)
                 and (protocol is None or _text(function / 'bInterfaceProtocol').lower() == protocol)]
@@ -159,31 +189,22 @@ class _Reader:
         return 'unknown'
 
     def graphics(self):
-        found = []
-        try:
-            cards = sorted(entry for entry in (self.sys / 'class/drm').iterdir() if re.fullmatch(r'card\d+', entry.name))
-        except OSError:
-            cards = []
-        seen = set()
-        for card in cards:
+        found, seen = [], set()
+        for card in self.entries('class/drm', r'card\d+'):
             device = (card / 'device').resolve()
             if device in seen or not device.is_dir():
                 continue
             seen.add(device)
             label, driver = self.describe(device)
-            renders = driver and driver not in BASIC_DISPLAY and any((device / 'drm').glob('renderD*'))
+            # A driver that can draw with the chip gives it a render device. One that only shows a picture does not.
+            renders = any((device / 'drm').glob('renderD*'))
             found.append(f'{label}, {"driver " + driver if driver else "no driver"}, '
-                         f'{"accelerated" if renders else "not accelerated"}')
+                         f'{"render device present" if renders else "no render device"}')
         return '; '.join(found) if found else 'none found'
 
     def screens(self):
         found = []
-        try:
-            outputs = sorted(entry for entry in (self.sys / 'class/drm').iterdir()
-                             if re.fullmatch(r'card\d+-.+', entry.name))
-        except OSError:
-            outputs = []
-        for output in outputs:
+        for output in self.entries('class/drm', r'card\d+-.+'):
             if _text(output / 'status') != 'connected':
                 continue
             size = re.fullmatch(r'(\d+)x(\d+)\w*', (_text(output / 'modes').splitlines() or [''])[0])
@@ -192,23 +213,82 @@ class _Reader:
             found.append(f'{size.group(1)} × {size.group(2)}, {where}' if size else where)
         return '; '.join(found) if found else 'none found'
 
+    def switched(self, kind):
+        """Whether the radios of one kind are switched off, by the system or by a switch on the computer."""
+        switches = [switch for switch in self.entries('class/rfkill', r'rfkill\d+') if _text(switch / 'type') == kind]
+        if not switches:
+            return ''
+        for name, words in (('hard', 'switched off in hardware'), ('soft', 'switched off')):
+            if any(_text(switch / name) == '1' for switch in switches):
+                return words
+        return 'switched on'
+
     def wifi(self):
-        radios = []
-        try:
-            radios = [entry / 'device' for entry in sorted((self.sys / 'class/net').iterdir())
-                      if (entry / 'wireless').is_dir() or (entry / 'phy80211').exists()]
-        except OSError:
-            pass
+        # An adapter's name can be its hardware address, so the name is used as a path and nothing more.
+        radios = [entry / 'device' for entry in self.entries('class/net', r'.+')
+                  if (entry / 'wireless').is_dir() or (entry / 'phy80211').exists()]
         # A chip nothing runs has no network entry, so look for the part as well.
-        return self.part([*radios, *self.pci('0280')])
+        found = self.part([*radios, *self.pci('0280')])
+        if not radios and found == 'none found':
+            return found
+        return _seen(found, 'interface present' if radios else 'no interface', self.switched('wlan'))
 
     def bluetooth(self):
-        try:
-            radios = [entry / 'device' for entry in sorted((self.sys / 'class/bluetooth').iterdir())
-                      if re.fullmatch(r'hci\d+', entry.name)]
-        except OSError:
-            radios = []
-        return self.part([*radios, *self.usb('e0', '01', '01')])
+        radios = [entry / 'device' for entry in self.entries('class/bluetooth', r'hci\d+')]
+        found = self.part([*radios, *self.usb('e0', '01', '01')])
+        if not radios and found == 'none found':
+            return found
+        return _seen(found, 'adapter present' if radios else 'no adapter', self.switched('bluetooth'))
+
+    def sound(self):
+        found = self.part(self.pci('0403', '0401'))
+        outputs = len(self.entries('class/sound', r'pcmC\d+D\d+p'))
+        if not outputs and found == 'none found':
+            return found
+        return _seen(found, f'{outputs} playback device{"" if outputs == 1 else "s"}' if outputs else 'no playback device')
+
+    def camera(self):
+        # A camera on USB, and the kind newer laptops wire to an Intel image unit, which is not on USB at all.
+        # Other makers use the same class for parts that are not cameras.
+        units = [unit for unit in self.pci('0480') if _hex(unit / 'vendor') == '8086']
+        found = self.part([*self.usb('0e', '01'), *units])
+        captures = bool(self.entries('class/video4linux', r'video\d+'))
+        if not captures and found == 'none found':
+            return found
+        return _seen(found, 'capture device present' if captures else 'no capture device')
+
+    def fingerprint(self):
+        known, found = _fingerprint_readers(self.fingerprints), []
+        for device in self.entries('bus/usb/devices', r'.+'):
+            numbers = _hex(device / 'idVendor'), _hex(device / 'idProduct')
+            if numbers not in known:
+                continue
+            label = f'{_usb_name(*numbers, self.usb_ids)} [{numbers[0]}:{numbers[1]}]'.strip()
+            found.append(f'{label}, libfprint driver {known[numbers]}' if known[numbers]
+                         else f'{label}, no libfprint driver')
+        return '; '.join(dict.fromkeys(found)) if found else 'none found'
+
+    def battery(self):
+        # A mouse or headset reports a battery too. The computer's own powers the system.
+        batteries = [supply for supply in self.entries('class/power_supply', r'.+')
+                     if _text(supply / 'type') == 'Battery' and _text(supply / 'scope') != 'Device'
+                     and _text(supply / 'present') != '0']
+        if not batteries:
+            return 'none found'
+        reporting = all(_text(battery / 'capacity').isdigit() for battery in batteries)
+        count = f'{len(batteries)} present' if len(batteries) > 1 else 'present'
+        return f'{count}, {"reporting its charge" if reporting else "not reporting its charge"}'
+
+    def brightness(self):
+        return 'control present' if self.entries('class/backlight', r'.+') else 'no control found'
+
+    def sleep(self):
+        modes = re.findall(r'\[?[a-z0-9]+\]?', _text(self.sys / 'power/mem_sleep'))
+        if not modes:
+            return 'none offered'
+        chosen = [mode.strip('[]') for mode in modes if mode.startswith('[')]
+        offered = ', '.join(mode.strip('[]') for mode in modes)
+        return f'{offered}; {chosen[0]} in use' if chosen and len(modes) > 1 else offered
 
     def touchpad(self):
         found = []
@@ -223,7 +303,7 @@ class _Reader:
             place = re.search(r'^B: ABS=(?:\w+ )*(\w+)$', block, flags=re.M)
             if (bits & 1 and not bits & 0x20 and place and int(place.group(1), 16) & 3 == 3
                     and re.search(r'^H: Handlers=.*\bmouse\d', block, flags=re.M)):
-                found.append(f'[{identity.group(2).lower()}:{identity.group(3).lower()}], works')
+                found.append(f'[{identity.group(2).lower()}:{identity.group(3).lower()}], recognized')
         return '; '.join(dict.fromkeys(found)) if found else 'none found'
 
     def secure_boot(self):
@@ -240,9 +320,10 @@ class _Reader:
 
 
 def collect(root='/', *, pci_ids=system_info.PCI_IDS_PATHS,
-            usb_ids=('/usr/share/misc/usb.ids', '/usr/share/hwdata/usb.ids'), version=None):
+            usb_ids=('/usr/share/misc/usb.ids', '/usr/share/hwdata/usb.ids'), fingerprints=FINGERPRINTS,
+            version=None):
     """The report's lines, in order, as (label, value)."""
-    reader = _Reader(root, pci_ids, usb_ids)
+    reader = _Reader(root, pci_ids, usb_ids, fingerprints)
     if version is None:
         version = system_info._read_lumenstep_version()
     processor = system_info._read_cpu(procfs=reader.proc, sysfs=reader.sys)
@@ -252,11 +333,15 @@ def collect(root='/', *, pci_ids=system_info.PCI_IDS_PATHS,
         ('Memory', reader.memory()),
         ('Graphics', reader.graphics()),
         ('Screen', reader.screens()),
+        ('Brightness', reader.brightness()),
         ('Wi-Fi', reader.wifi()),
         ('Bluetooth', reader.bluetooth()),
-        ('Sound', reader.part(reader.pci('0403', '0401'))),
-        ('Camera', reader.part(reader.usb('0e', '01'))),
+        ('Sound', reader.sound()),
+        ('Camera', reader.camera()),
         ('Touchpad', reader.touchpad()),
+        ('Fingerprint reader', reader.fingerprint()),
+        ('Battery', reader.battery()),
+        ('Sleep', reader.sleep()),
         ('Secure Boot', reader.secure_boot()),
         ('LumenStep', version or 'unknown'),
         ('Kernel', _text(reader.proc / 'sys/kernel/osrelease') or 'unknown'),

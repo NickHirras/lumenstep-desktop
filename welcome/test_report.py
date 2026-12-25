@@ -4,8 +4,11 @@
 The computer here is made up, in a temporary folder. It carries serial
 numbers, hardware addresses and the names of a person, a computer and a
 network in every place a real one keeps them, and none may reach the report.
+Looking is all the report does, and only at fields that cannot hold any of
+those. Every file it opens is on a list here, so a new one is a decision.
 """
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,7 +17,49 @@ import report
 
 PLANTED = ('PF4SERIAL77', 'BOARDSERIAL88', 'CHASSIS99', '4c4c4544-0042-4810-8052-b4c04f4e4e32',
            '00:13:ef:d0:12:34', '0013efd01234', 'a4:c3:f0:11:22:33', 'alexs-laptop', 'Alex', 'Rivera', 'arivera',
-           'Rivera Home Wi-Fi', 'EDIDSERIAL55', 'CAMSERIAL66')
+           'Rivera Home Wi-Fi', 'EDIDSERIAL55', 'CAMSERIAL66', 'BATSERIAL44', 'Desk Webcam', 'alexs-radio',
+           'a4:c3:f0:44:55:66', 'Pocket Speaker', 'FPSERIAL22')
+# Files that can say who or which. They sit beside the ones the report reads, and none is ever opened.
+TRAPS = ('product_serial', 'board_serial', 'chassis_serial', 'product_uuid', 'hostname', 'home.nmconnection',
+         'address', 'name', 'edid', 'product', 'serial', 'serial_number', 'manufacturer', 'model_name', 'id')
+# Every file the report may open. `devices` is the kernel's list of input devices, read for the lines that
+# carry numbers, never for the line that carries a name.
+READ = {'sys_vendor', 'product_name', 'product_version', 'cpuinfo', 'cpuinfo_max_freq', 'meminfo', 'osrelease',
+        'pci.ids', 'usb.ids', 'fingerprints.hwdb', 'class', 'vendor', 'device', 'idVendor', 'idProduct',
+        'bInterfaceClass', 'bInterfaceSubClass', 'bInterfaceProtocol', 'status', 'modes', 'type', 'soft', 'hard',
+        'scope', 'present', 'capacity', 'mem_sleep', 'devices', Path(report.SECURE_BOOT).name}
+_watching, _opened = [], []
+
+
+def _note(event, arguments):
+    if event == 'open' and _watching and isinstance(arguments[0], (str, bytes, os.PathLike)):
+        _opened.append(os.fsdecode(arguments[0]))
+
+
+sys.addaudithook(_note)
+
+
+# The made-up laptop's report. welcome/app/test/fake-helper gives the app's tests the same text.
+SAMPLE = '''LumenStep hardware report 2
+
+Computer: Northwind Aurora 14
+Processor: Northwind Cascade 7 1260 (4 cores, 8 threads)
+Memory: 16 GB usable
+Graphics: Intel Iris Xe Graphics [8086:46a6], driver i915, render device present
+Screen: 2880 × 1800, built in
+Brightness: control present
+Wi-Fi: Intel Alder Lake-P PCH CNVi WiFi [8086:51f0], driver iwlwifi; interface present, switched on
+Bluetooth: Intel Corp. AX211 Bluetooth [8087:0033], driver btusb; adapter present, switched on
+Sound: Intel Alder Lake PCH-P High Definition Audio Controller [8086:51c8], driver snd_hda_intel; 2 playback devices
+Camera: Chicony Electronics Co., Ltd Integrated Camera [04f2:b76c], driver uvcvideo; capture device present
+Touchpad: [04f3:3195], recognized
+Fingerprint reader: Shenzhen Goodix Technology Co.,Ltd. Fingerprint Reader [27c6:658c], libfprint driver goodixmoc
+Battery: present, reporting its charge
+Sleep: s2idle, deep; deep in use
+Secure Boot: on
+LumenStep: 0.11.0
+Kernel: 6.12.122+deb13-amd64
+'''
 
 
 def put(path, text):
@@ -48,7 +93,11 @@ class Computer:
                                    '\t51f0  Alder Lake-P PCH CNVi WiFi\n\t51c8  Alder Lake PCH-P High Definition Audio Controller\n'
                                    '14e4  Broadcom Inc.\n\t4433  BCM4387 Wireless\n')
         put(self.root / 'usb.ids', '8087  Intel Corp.\n\t0033  AX211 Bluetooth\n04f2  Chicony Electronics Co., Ltd\n'
-                                   '\tb76c  Integrated Camera\n')
+                                   '\tb76c  Integrated Camera\n27c6  Shenzhen Goodix Technology Co.,Ltd.\n'
+                                   '\t658c  Fingerprint Reader\n')
+        put(self.root / 'fingerprints.hwdb', '# Supported by libfprint driver goodixmoc\nusb:v27C6p658C*\n'
+                                             ' ID_AUTOSUSPEND=1\n ID_PERSIST=0\n\n# Known unsupported devices\n'
+                                             'usb:v138Ap0091*\n ID_AUTOSUSPEND=1\n ID_PERSIST=0\n')
 
     def pci(self, slot, kind, vendor, product, driver=None):
         device = self.sys / 'devices/pci0000:00' / slot
@@ -79,6 +128,19 @@ class Computer:
             link.symlink_to(entry)
         return function
 
+    def switch(self, number, kind, soft=0, hard=0):
+        """A radio's switch, as rfkill shows it. Its name can be the adapter's own."""
+        entry = self.sys / f'class/rfkill/rfkill{number}'
+        for name, value in dict(type=kind, soft=soft, hard=hard, name='alexs-radio').items():
+            put(entry / name, f'{value}\n')
+
+    def battery(self, name='BAT0', **fields):
+        entry = self.sys / 'class/power_supply' / name
+        for field, value in dict(dict(type='Battery', present=1, capacity=83, serial_number='BATSERIAL44',
+                                      manufacturer='Rivera Cells', model_name='BATSERIAL44-A'), **fields).items():
+            if value is not None:
+                put(entry / field, f'{value}\n')
+
     def laptop(self):
         graphics = self.pci('0000:00:02.0', '0x030000', '8086', '46a6', 'i915')
         (graphics / 'drm/card1').mkdir(parents=True)
@@ -98,7 +160,12 @@ class Computer:
         (radio / 'wireless').mkdir(parents=True)
         (radio / 'device').symlink_to(wifi)
         put(radio / 'address', '00:13:ef:d0:12:34\n')
+        self.switch(0, 'wlan')
         self.pci('0000:00:1f.3', '0x040300', '8086', '51c8', 'snd_hda_intel')
+        # Two outputs and a microphone. A card's name can be one someone gave a paired speaker.
+        for entry in ('pcmC0D0p', 'pcmC0D3p', 'pcmC0D0c', 'controlC0'):
+            (self.sys / 'class/sound' / entry).mkdir(parents=True)
+        put(self.sys / 'class/sound/card0/id', 'Pocket Speaker\n')
 
         bluetooth = self.usb('1-10', '8087', '0033', ('e0', '01', '01'), 'btusb')
         hci = self.sys / 'class/bluetooth/hci0'
@@ -106,7 +173,18 @@ class Computer:
         (hci / 'device').symlink_to(bluetooth)
         put(hci / 'address', 'a4:c3:f0:11:22:33\n')
         put(hci / 'name', 'alexs-laptop\n')
+        self.switch(1, 'bluetooth')
+        put(self.sys / 'class/rfkill/rfkill1/device/address', 'a4:c3:f0:44:55:66\n')
         self.usb('1-6', '04f2', 'b76c', ('0e', '01', '00'), 'uvcvideo')
+        put(self.sys / 'class/video4linux/video0/name', 'Desk Webcam\n')
+        reader = self.usb('1-9', '27c6', '658c', ('ff', '00', '00')).parent
+        put(reader / 'serial', 'FPSERIAL22\n')
+        self.battery()
+        # A wireless mouse reports a battery of its own.
+        self.battery('hidpp_battery_0', scope='Device', model_name="Alex's Mouse")
+        put(self.sys / 'class/power_supply/AC/type', 'Mains\n')
+        (self.sys / 'class/backlight/intel_backlight').mkdir(parents=True)
+        put(self.sys / 'power/mem_sleep', 's2idle [deep]\n')
 
         put(self.proc / 'bus/input/devices', '\n\n'.join((
             'I: Bus=0018 Vendor=04f3 Product=3195 Version=0100\nN: Name="ELAN0676:00 04F3:3195 Touchpad"\n'
@@ -126,7 +204,7 @@ class Computer:
 
     def report(self, private=('arivera', 'Alex', 'Rivera')):
         lines = report.collect(self.root, pci_ids=(self.root / 'pci.ids',), usb_ids=(self.root / 'usb.ids',),
-                               version='0.11.0')
+                               fingerprints=self.root / 'fingerprints.hwdb', version='0.11.0')
         return report.render(lines, private)
 
 
@@ -138,22 +216,9 @@ class Report(unittest.TestCase):
 
     def test_a_laptop_is_described_by_its_parts(self):
         self.computer.laptop()
-        self.assertEqual(self.computer.report(), '''LumenStep hardware report 1
-
-Computer: Northwind Aurora 14
-Processor: Northwind Cascade 7 1260 (4 cores, 8 threads)
-Memory: 16 GB usable
-Graphics: Intel Iris Xe Graphics [8086:46a6], driver i915, accelerated
-Screen: 2880 × 1800, built in
-Wi-Fi: Intel Alder Lake-P PCH CNVi WiFi [8086:51f0], driver iwlwifi
-Bluetooth: Intel Corp. AX211 Bluetooth [8087:0033], driver btusb
-Sound: Intel Alder Lake PCH-P High Definition Audio Controller [8086:51c8], driver snd_hda_intel
-Camera: Chicony Electronics Co., Ltd Integrated Camera [04f2:b76c], driver uvcvideo
-Touchpad: [04f3:3195], works
-Secure Boot: on
-LumenStep: 0.11.0
-Kernel: 6.12.122+deb13-amd64
-''')
+        self.assertEqual(self.computer.report(), SAMPLE)
+        # The app's tests show the same report.
+        self.assertIn(f"REPORT = '''{SAMPLE}'''", (Path(__file__).parent / 'app/test/fake-helper').read_text())
 
     def test_nothing_says_who_or_which(self):
         self.computer.laptop()
@@ -161,13 +226,89 @@ Kernel: 6.12.122+deb13-amd64
         for planted in PLANTED:
             self.assertNotIn(planted.lower(), text)
 
+    def test_only_fields_that_cannot_name_anyone_are_opened(self):
+        self.computer.laptop()
+        planted = [path for path in self.computer.root.rglob('*') if path.is_file() and path.name in TRAPS]
+        self.assertGreater(len(planted), 20)
+        del _opened[:]
+        _watching.append(True)
+        try:
+            self.computer.report()
+        finally:
+            _watching.pop()
+        root = os.path.realpath(self.computer.root)
+        inside = {os.path.realpath(path) for path in _opened if os.path.realpath(path).startswith(root + os.sep)}
+        self.assertGreater(len(inside), 30)
+        self.assertEqual({os.path.basename(path) for path in inside} - READ, set())
+        self.assertEqual(inside & {os.path.realpath(path) for path in planted}, set())
+
     def test_a_part_nothing_runs_is_still_named(self):
         self.computer.laptop()
         self.computer.pci('0000:02:00.0', '0x028000', '14e4', '4433')
         self.computer.usb('1-7', '0bda', '5411', ('0e', '01', '00'))
         text = self.computer.report()
-        self.assertIn('; Broadcom Inc. BCM4387 Wireless [14e4:4433], no driver\n', text)
-        self.assertIn('; [0bda:5411], no driver\n', text)
+        self.assertIn('; Broadcom Inc. BCM4387 Wireless [14e4:4433], no driver; interface present, switched on\n', text)
+        self.assertIn('; [0bda:5411], no driver; capture device present\n', text)
+
+    def test_a_chip_with_a_driver_and_nothing_to_show_for_it_says_so(self):
+        # Each has its driver, and none came up: no interface, no adapter, no output, no capture device.
+        self.computer.pci('0000:00:14.3', '0x028000', '8086', '51f0', 'iwlwifi')
+        self.computer.usb('1-10', '8087', '0033', ('e0', '01', '01'), 'btusb')
+        self.computer.pci('0000:00:1f.3', '0x040300', '8086', '51c8', 'snd_hda_intel')
+        (self.computer.sys / 'class/sound/pcmC0D0c').mkdir(parents=True)
+        self.computer.usb('1-6', '04f2', 'b76c', ('0e', '01', '00'), 'uvcvideo')
+        text = self.computer.report()
+        self.assertIn('Wi-Fi: Intel Alder Lake-P PCH CNVi WiFi [8086:51f0], driver iwlwifi; no interface\n', text)
+        self.assertIn('Bluetooth: Intel Corp. AX211 Bluetooth [8087:0033], driver btusb; no adapter\n', text)
+        self.assertIn('[8086:51c8], driver snd_hda_intel; no playback device\n', text)
+        self.assertIn('[04f2:b76c], driver uvcvideo; no capture device\n', text)
+
+    def test_a_radio_that_is_switched_off_says_how(self):
+        self.computer.laptop()
+        self.computer.switch(0, 'wlan', soft=1)
+        # One switch of two is enough to silence the radio, and a switch on the computer outranks the system's.
+        self.computer.switch(2, 'bluetooth', soft=1, hard=1)
+        text = self.computer.report()
+        self.assertIn('driver iwlwifi; interface present, switched off\n', text)
+        self.assertIn('driver btusb; adapter present, switched off in hardware\n', text)
+        # Another kind of radio says nothing about these two.
+        self.computer.switch(0, 'wwan', soft=1)
+        self.assertIn('driver iwlwifi; interface present\n', self.computer.report())
+
+    def test_a_camera_wired_to_the_processor_is_counted(self):
+        self.computer.pci('0000:00:05.0', '0x048000', '8086', 'a75d')
+        # Another maker's part of the same class is not a camera.
+        self.computer.pci('0000:04:00.5', '0x048000', '1022', '15e2', 'snd_pci_acp6x')
+        self.assertIn('Camera: Intel [8086:a75d], no driver; no capture device\n', self.computer.report())
+
+    def test_a_fingerprint_reader_says_whether_debian_runs_it(self):
+        self.assertIn('Fingerprint reader: none found\n', self.computer.report())
+        self.computer.usb('1-9', '27c6', '658c', ('ff', '00', '00'))
+        self.computer.usb('1-8', '138a', '0091', ('ff', '00', '00'))
+        self.assertIn('Fingerprint reader: [138a:0091], no libfprint driver; Shenzhen Goodix Technology Co.,Ltd. '
+                      'Fingerprint Reader [27c6:658c], libfprint driver goodixmoc\n', self.computer.report())
+        # Without the table there is no telling a reader from any other part.
+        (self.computer.root / 'fingerprints.hwdb').unlink()
+        self.assertIn('Fingerprint reader: none found\n', self.computer.report())
+
+    def test_a_battery_is_the_computers_own_and_says_whether_it_reports(self):
+        self.computer.battery('hidpp_battery_0', scope='Device')
+        self.assertIn('Battery: none found\n', self.computer.report())
+        self.computer.battery(capacity=None)
+        self.assertIn('Battery: present, not reporting its charge\n', self.computer.report())
+        self.computer.battery('BAT1')
+        self.computer.battery()
+        self.assertIn('Battery: 2 present, reporting its charge\n', self.computer.report())
+        # A bay with no battery in it.
+        self.computer.battery('BAT1', present=0)
+        self.assertIn('Battery: present, reporting its charge\n', self.computer.report())
+
+    def test_sleep_names_the_modes_on_offer(self):
+        self.assertIn('Sleep: none offered\n', self.computer.report())
+        put(self.computer.sys / 'power/mem_sleep', '[s2idle]\n')
+        self.assertIn('Sleep: s2idle\n', self.computer.report())
+        put(self.computer.sys / 'power/mem_sleep', 's2idle shallow [deep]\n')
+        self.assertIn('Sleep: s2idle, shallow, deep; deep in use\n', self.computer.report())
 
     def test_a_mouse_alone_is_not_a_touchpad(self):
         put(self.computer.proc / 'bus/input/devices',
@@ -189,7 +330,7 @@ Kernel: 6.12.122+deb13-amd64
         (variables / Path(report.SECURE_BOOT).name).write_bytes(bytes((6, 0, 0, 0, 1)))
         self.assertIn('Secure Boot: on\n', self.computer.report())
 
-    def test_basic_display_is_not_accelerated(self):
+    def test_a_driver_that_only_shows_a_picture_has_no_render_device(self):
         device = self.computer.sys / 'devices/platform/simple-framebuffer.0'
         (device / 'drm/card0').mkdir(parents=True)
         driven(device, 'simple-framebuffer')
@@ -197,17 +338,19 @@ Kernel: 6.12.122+deb13-amd64
         (self.computer.sys / 'class/drm/card0').symlink_to(device / 'drm/card0')
         (device / 'drm/card0/device').symlink_to(device)
         text = self.computer.report()
-        self.assertIn('Graphics: simple-framebuffer, driver simple-framebuffer, not accelerated\n', text)
+        self.assertIn('Graphics: simple-framebuffer, driver simple-framebuffer, no render device\n', text)
 
     def test_a_computer_with_nothing_to_read_still_reports(self):
         bare = Computer.__new__(Computer)
         with tempfile.TemporaryDirectory() as folder:
             bare.root = Path(folder)
-            text = report.render(report.collect(folder, pci_ids=(), usb_ids=(), version=''))
+            text = report.render(report.collect(folder, pci_ids=(), usb_ids=(), fingerprints=bare.root / 'none',
+                                                version=''))
         for line in ('Computer: unknown', 'Processor: unknown', 'Memory: unknown', 'Graphics: none found',
-                     'Screen: none found', 'Wi-Fi: none found', 'Bluetooth: none found', 'Sound: none found',
-                     'Camera: none found', 'Touchpad: none found', 'Secure Boot: not available',
-                     'LumenStep: unknown', 'Kernel: unknown'):
+                     'Screen: none found', 'Brightness: no control found', 'Wi-Fi: none found',
+                     'Bluetooth: none found', 'Sound: none found', 'Camera: none found', 'Touchpad: none found',
+                     'Fingerprint reader: none found', 'Battery: none found', 'Sleep: none offered',
+                     'Secure Boot: not available', 'LumenStep: unknown', 'Kernel: unknown'):
             self.assertIn(line + '\n', text)
 
     def test_the_second_check_takes_out_an_address_or_a_name_a_maker_wrote_in(self):
