@@ -2649,7 +2649,9 @@ class DisplaysPane:
         return hardware_signature(desired) == hardware_signature(live) and outputs_equivalent(desired, live)
 
     def _arm_rollback(self, snapshot, timeout):
-        if self._watchdog:
+        # With every display off there is nothing to go back to, and refusing
+        # would leave the only remaining display dark after an unplug.
+        if self._watchdog and any(o.enabled for o in snapshot):
             def command(modes):
                 return self.backend.build_apply_argv(snapshot, snapshot, include_modes=modes,
                                                      require_supported_modes=False)

@@ -1472,6 +1472,39 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         self.assertEqual((backend.outputs[0].x, backend.outputs[0].y), (0, 0))
         self.assertTrue(notifications)
 
+    def test_unplugging_the_only_lit_display_turns_the_laptop_panel_back_on(self):
+        import settings as S
+
+        mode = D.DisplayMode(1920, 1200, 60.0, preferred=True, current=True)
+        laptop = D.DisplayOutput(name='eDP-1', make='BOE', model='0x0A5E', modes=[mode],
+                                 current_mode=mode, scale_num=150)
+        external = D.parse_wlr_randr_json(SAMPLE_REAL_JSON)[0]
+        external.x = external.y = 0
+        D.DisplayConfigStore(self.cfg).save_confirmed([laptop], [laptop])
+        dark = laptop.clone()
+        dark.enabled, dark.current_mode, dark.scale_num = False, None, 120
+
+        class Watchdog:
+            armed = []
+
+            def arm(self, argv, timeout, fallback_argv=None): self.armed.append(argv)
+            def disarm(self): pass
+            def trigger_rollback(self): pass
+
+        backend = FakeBackend([dark, external])
+        bridge = S.Outputs(None, None, True, backend=backend, config_path=self.cfg,
+                           poll_interval_ms=0, use_watchdog=False)
+        bridge.changed = lambda: None
+        bridge._watchdog = Watchdog()
+        bridge._last_topology = D.topology_signature(backend.outputs)
+        backend.outputs = [dark.clone()]
+        bridge.connection_changed(hotplug=True)
+        _pump_gtk(0.22)
+
+        self.assertTrue(backend.outputs[0].enabled)
+        self.assertEqual(backend.outputs[0].scale_num, 150)
+        self.assertEqual(Watchdog.armed, [], 'every display was off, so there is no state to restore')
+
 
 # ---------------------------------------------------------------------------
 # Real Headless labwc + wlr-randr Integration Tests (inside Podman only)

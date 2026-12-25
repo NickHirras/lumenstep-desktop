@@ -17,14 +17,25 @@
  		if (!wlr_box_empty(&view->pending)) {
 --- a/src/output.c
 +++ b/src/output.c
-@@ -1099,5 +1099,5 @@ handle_output_power_manager_set_mode(struct wl_listener *listener, void *data)
+@@ -833,4 +833,10 @@ wlr_output_configuration_v1 *create_output_config(struct server *server)
+ 			head->state.x = box.x;
+ 			head->state.y = box.y;
++			/*
++			 * A sleeping output is still part of the desktop. Waking
++			 * publishes nothing, so calling it disabled would stick,
++			 * and the next client to configure outputs would remove it.
++			 */
++			head->state.enabled = true;
+ 		} else {
+ 			wlr_log(WLR_ERROR, "failed to get output layout box");
+@@ -1099,5 +1105,5 @@ handle_output_power_manager_set_mode(struct wl_listener *listener, void *data)
  		}
  		wlr_output_state_set_enabled(&output->pending, true);
 -		if (!event->output->current_mode) {
 +		if (!event->output->current_mode && wlr_output_is_drm(event->output)) {
  			/*
  			 * This output uses a custom mode, due to a wlroots DRM
-@@ -1122,4 +1122,8 @@ handle_output_power_manager_set_mode(struct wl_listener *listener, void *data)
+@@ -1122,4 +1128,8 @@ handle_output_power_manager_set_mode(struct wl_listener *listener, void *data)
  		}
  		output_state_commit(output);
 +		/* Waking is not a layout change, so finish one that had to wait. */

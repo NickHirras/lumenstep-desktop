@@ -67,6 +67,11 @@ def run():
         assert locker.wait(4) == 0
         time.sleep(.6)
 
+    def displays():
+        """What Settings, Capture and display restore see."""
+        heads = json.loads(subprocess.check_output(['wlr-randr', '--json'], text=True))
+        return {h['name']: h.get('position') if h['enabled'] else None for h in heads}
+
     def capture(name):
         subprocess.run(['grim', f'/out/{name}.png'], check=True)
 
@@ -106,8 +111,10 @@ def run():
         if sleeping:
             power('off')
         key('-k', 'F10')
+        assert displays() == {'HEADLESS-1': {'x': 0, 'y': 0}}, displays()
         if sleeping:
             power('on')
+            assert displays() == {'HEADLESS-1': {'x': 0, 'y': 0}}, displays()
         unlock(locker)
         capture('undocked-asleep' if sleeping else 'undocked-awake')
         undocked = state()
@@ -138,6 +145,17 @@ def run():
                 assert win['placement'] == docked[name]['placement'], (docked, back)
         assert back['Dock-Tile']['tile'][1:] == docked['Dock-Tile']['tile'][1:], (docked, back)
         docked = back
+
+        if sleeping:
+            # Arranging one display must not drop another that is asleep.
+            power('off')
+            key('-k', 'F10')
+            key('-k', 'F9')
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-2', '--pos', '1600,0'], check=True)
+            power('on')
+            assert displays() == {'HEADLESS-1': {'x': 0, 'y': 0}, 'HEADLESS-2': {'x': 1600, 'y': 0}}, displays()
+            time.sleep(.8)
+            on_laptop(state()['Laptop'])
         print('Undock and return passed', 'asleep' if sleeping else 'awake', flush=True)
 
     fixture.stdin.write('\n')
