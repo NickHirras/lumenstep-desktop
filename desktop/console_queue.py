@@ -51,6 +51,7 @@ class Job:
     lines: deque = field(default_factory=lambda: deque(maxlen=500))
     partial: bytes = b''
     dropped: int = 0
+    revision: str = ''
 
     @property
     def name(self):
@@ -91,16 +92,20 @@ class _Runner:
         self.due = 0
 
     def submit(self, view, target):
-        if len(self.pending) >= _LIMIT:
+        return self.submit_many(view, [target])[0]
+
+    def submit_many(self, view, targets):
+        # Validate the whole review before admitting even its first job.
+        if len(self.pending) + len(targets) > _LIMIT:
             raise ValueError('Queue full. Finish or cancel a job first.')
-        if _target(target.task, view.project_root) != target:
+        if any(_target(t.task, view.project_root) != t for t in targets):
             raise ValueError(_CHANGED)
-        self.counter += 1
-        job = Job(self.counter, target)
-        self.pending.append(job)
+        jobs = [Job(self.counter+i, t) for i, t in enumerate(targets, 1)]
+        self.counter += len(jobs)
+        self.pending.extend(jobs)
         if not self.proc:
             self.advance(view)
-        return job
+        return jobs
 
     def _finish(self, view, job, state, reason='', code=None):
         self.pending.remove(job)
@@ -124,6 +129,16 @@ class _Runner:
     def _launch(self, view, job):
         target = job.target
         try:
+            # Record HEAD at launch, never at enqueue time. A source archive or
+            # unsupported Git configuration can still run without a baseline.
+            if (target.root/'.git').exists():
+                if _target(target.task, target.root) != target:
+                    raise ValueError(_CHANGED)
+                try:
+                    console_project._check(target.root)
+                    job.revision = console_project._head(target.root)
+                except _ERRORS:
+                    pass
             if _target(target.task, target.root) != target:
                 raise ValueError(_CHANGED)
         except _ERRORS:
@@ -265,12 +280,14 @@ class Queue:
 
             def actions(i):
                 choices = [('Log', '\n'), ('Add job', 'a')]
+                if jobs[i].state == 'Failed':
+                    choices.insert(1, ('Investigate failure', 'f'))
                 if jobs[i].state in ('Queued', 'Running'):
                     choices.append(('Cancel job', 'x'))
                 return choices
 
             return lists.Collection('Build queue', rows, jobs.index(self.selected) if self.selected in jobs else -1,
-                                    actions, 'ax', select=lambda i: setattr(self, 'selected', jobs[i]))
+                                    actions, 'axf', select=lambda i: setattr(self, 'selected', jobs[i]))
 
     def _review(self, view, task):
         self.target = _target(task, view.project_root)
@@ -303,6 +320,9 @@ class Queue:
                         return 'actions'
                     if event & curses.BUTTON1_DOUBLE_CLICKED:
                         key = '\n'
+        if (key == 'f' and self.mode in ('jobs', 'log') and self.selected in self.runner.finished
+                and self.selected.state == 'Failed'):
+            return 'run', lists.Command(('dev', 'failures', str(self.selected.number)))
         if self.mode in ('tasks', 'jobs'):
             if spec:
                 i = spec.index
@@ -378,7 +398,7 @@ class Queue:
                 title = f'{mark} {lead.state}   ·   {count-1} waiting   ·   {len(self.runner.finished)} finished'
             job = self.selected
             hint = 'Select a job'
-            cancel = ''
+            extra = ''
             if job in self.jobs:
                 hint = job.progress if not job.reason else job.state + ' · ' + job.reason
                 if w >= 40:
@@ -386,10 +406,14 @@ class Queue:
                 elif w < 32:
                     hint = f'#{job.number}  ' + hint
                 if job.state in ('Queued', 'Running'):
-                    cancel = '   x Cancel'
-            controls = 'a Add   Enter Log' + cancel + '   → Actions   / Filter   Esc Back'
+                    extra = '   x Cancel'
+                elif job.state == 'Failed':
+                    extra = '   f Investigate'
+            controls = 'a Add   Enter Log' + extra + '   → Actions   / Filter   Esc Back'
             if width(controls) > w-4:
-                controls = 'a Add  Enter Log  Esc' if not cancel else 'a Add ↵ Log x Stop Esc'
+                controls = 'a Add  Enter Log  Esc' if not extra else 'a Add ↵ Log x Stop Esc'
+                if job in self.jobs and job.state == 'Failed':
+                    controls = '↵ Log  f Why  Esc'
         i = spec.index
         start = max(0, i-self.page+1)
         for pos, row in enumerate(spec.rows[start:start+self.page], start):
@@ -450,6 +474,8 @@ class Queue:
             controls = cancel + '↑↓ Scroll   End Follow   Esc Back'
             if width(controls) > cells:
                 controls = cancel + 'End ↧  Esc'
+            if job.state == 'Failed':
+                controls = 'f Investigate   ↑↓ Scroll   Esc Back' if cells >= 36 else 'f Why  ↑↓ Scroll Esc'
         else:
             if self.mode == 'review':
                 title = 'Run ./lumen ' + self.task if w >= 36 else self.task
