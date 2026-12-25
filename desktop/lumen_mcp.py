@@ -595,12 +595,14 @@ TOOL_DEFINITIONS: list[dict] = [
     {
         'name': 'preview_read_pdf_pages',
         'tier': TIER_READ,
-        'description': 'Read plain text per page with [Page N] citations from an allowed local PDF file (default pages 1..5, max 15 pages / 64 KiB per call; works even when LumenPreview is closed).',
+        'description': 'Read plain text per page with [Page N] citations from an allowed local PDF file (default pages 1..5, max 15 pages / 64 KiB per call; works even when LumenPreview is closed). Pass ocr_fallback=true to run offline Tesseract OCR on scanned pages whose embedded text layer is empty.',
         'inputSchema': _schema(
             {
                 'path': {'type': 'string', 'description': 'Local PDF file path inside allowed folders.'},
                 'start_page': {'type': 'integer', 'description': '1-based start page (default 1).'},
                 'end_page': {'type': 'integer', 'description': '1-based inclusive end page (default start_page + 4, max 15 pages per call).'},
+                'ocr_fallback': {'type': 'boolean', 'description': 'When true, recognize scanned pages without embedded selectable text offline via Tesseract (default false).'},
+                'language': {'type': 'string', 'description': 'Optional Tesseract language code such as "eng" or "eng+deu" when ocr_fallback is true (default "eng").'},
             },
             ['path'],
         ),
@@ -1456,6 +1458,8 @@ TOOL_DEFINITIONS: list[dict] = [
     },
     *__import__('terminal_mcp').TERMINAL_MCP_TOOLS,
     *__import__('camera_mcp').CAMERA_MCP_TOOLS,
+    *__import__('preview_ocr').PREVIEW_OCR_MCP_TOOLS,
+    *__import__('listen_mcp').LISTEN_MCP_TOOLS,
     *__import__('project_studio').GORM_STUDIO_MCP_TOOLS,
     *__import__('reference_mcp').REFERENCE_MCP_TOOLS,
     *vm_mcp.VM_MCP_TOOLS,
@@ -1680,6 +1684,16 @@ def outcomes_for_mcp_tool(name: str, args: dict, result: dict) -> list[dict]:
         import camera_mcp
 
         return camera_mcp.outcomes_for_camera_mcp_tool(name, args, result)
+
+    if name == 'preview_ocr_pdf_pages':
+        import preview_ocr
+
+        return preview_ocr.outcomes_for_preview_ocr_mcp_tool(name, args, result)
+
+    if name in ('listen_transcribe_media', 'listen_seek_seconds'):
+        import listen_mcp
+
+        return listen_mcp.outcomes_for_listen_mcp_tool(name, args, result)
 
     if name in ('projectcenter_compose_gorm', 'gorm_open_interface', 'gorm_get_active_window'):
         import project_studio
@@ -5030,6 +5044,17 @@ class MCPController:
                 req_end = req_start
             # Enforce max 15 pages per call
             req_end = min(req_end, req_start + 14)
+            if args.get('ocr_fallback') is True:
+                import preview_ocr
+
+                return preview_ocr.read_pdf_pages_with_ocr_fallback(
+                    target,
+                    start_page=req_start,
+                    end_page=req_end,
+                    ocr_fallback=True,
+                    language=str(args.get('language') or 'eng'),
+                    home_dir=self.home_dir,
+                )
             page_count, extracted = extract_pdf_pages_text(target, start_page=req_start, end_page=req_end)
             pages_out: list[dict] = []
             budget_left = 65536
@@ -5642,6 +5667,47 @@ class MCPController:
                 home_dir=self.home_dir,
                 allowed_roots=None if full_access else allowed_folders,
                 full_access=full_access,
+            )
+
+        # --- Preview Offline Scanned-PDF OCR & Listen Offline Transcripts ---
+        if name == 'preview_ocr_pdf_pages':
+            import preview_ocr
+
+            return preview_ocr.dispatch_preview_ocr_mcp_tool(
+                name,
+                args,
+                home_dir=self.home_dir,
+                check_path=lambda p: self._check_safe_path(
+                    p, full_access=full_access, allowed_folders=allowed_folders
+                ),
+                get_context=self._dbus_app_mcp_get_context,
+                is_locked=self.is_locked,
+            )
+
+        if name in ('listen_transcribe_media', 'listen_seek_seconds'):
+            import listen_mcp
+
+            listen_folders = None
+            if allowed_folders is not None:
+                xdg_data = Path(os.environ.get('XDG_DATA_HOME') or (self.home_dir / '.local' / 'share'))
+                listen_folders = [
+                    *allowed_folders,
+                    (xdg_data / 'lumen-music' / 'Downloads').resolve(),
+                    (self.home_dir / '.local' / 'share' / 'lumen-music' / 'Downloads').resolve(),
+                ]
+            return listen_mcp.dispatch_listen_mcp_tool(
+                name,
+                args,
+                home_dir=self.home_dir,
+                check_path=lambda p: self._check_safe_path(
+                    p, full_access=full_access, allowed_folders=listen_folders
+                ),
+                get_context=self._dbus_app_mcp_get_context,
+                perform=self._dbus_app_mcp_perform,
+                launch=lambda argv: self._launch_native_app(
+                    'Listen', argv, fallback_script='music/start'
+                ),
+                is_locked=self.is_locked,
             )
 
         # --- Camera Offline Photo Library, OCR & Loupe Navigation ---

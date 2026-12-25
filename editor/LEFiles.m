@@ -185,6 +185,13 @@ static BOOL LEHasSessionContent(NSArray *items) {
     [self restoreWindows:restored active:index];
     for (NSString *file in paths)
         [front open:file encoding:nil recordRecent:recordRecent];
+    NSInteger startupLine = [[NSUserDefaults standardUserDefaults] integerForKey:@"LumenLine"];
+    if (startupLine > 0 && front && front->tab && [paths count] > 0) {
+        NSUInteger maxLine = MAX((NSUInteger)1, [front->tab->doc->buffer lineCount]);
+        NSUInteger clamped = MIN((NSUInteger)startupLine, maxLine);
+        front->tab->selection = NSMakeRange([front->tab->doc->buffer startOfLine:clamped - 1], 0);
+        [front showSelection];
+    }
     NSString *welcome = [[NSUserDefaults standardUserDefaults] stringForKey:@"LumenWelcome"];
     if (!tab && [welcome isAbsolutePath]) [self open:welcome encoding:nil recordRecent:NO];
     if (!tab) [self command:@"New Tab"];
@@ -329,6 +336,55 @@ static BOOL LEHasSessionContent(NSArray *items) {
             [NSNumber numberWithBool:YES], @"ok",
             (t->viewID ?: @""), @"tab_id",
             ([t title] ?: @"Untitled"), @"title",
+            nil];
+    }
+    if ([op isEqualToString:@"open_file"]) {
+        NSString *rawPath = [[args objectForKey:@"path"] isKindOfClass:[NSString class]] ? [args objectForKey:@"path"] : @"";
+        NSString *path = LEDecodeLocalPath(rawPath);
+        if (![path length] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"File not found.", @"error", nil];
+        }
+        if ([[[path pathExtension] lowercaseString] isEqual:@"rtf"]) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Rich text files are read-only in Files.", @"error", nil];
+        }
+        LEEditor *target = [hub openTargetWindow];
+        if (!target) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Finish or dismiss the active sheet in Editor first.", @"error", nil];
+        }
+        [target open:path encoding:nil recordRecent:YES];
+        NSString *resolved = [path stringByResolvingSymlinksInPath];
+        LEEditor *ownerWin = nil;
+        LETab *found = nil;
+        for (LEEditor *peer in hub->windows) {
+            for (LETab *t in peer->tabs) {
+                if ([t->doc->path isEqualToString:resolved] || [t->doc->path isEqualToString:path]) {
+                    ownerWin = peer;
+                    found = t;
+                    break;
+                }
+            }
+            if (found) break;
+        }
+        if (!found || !ownerWin) {
+            return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"Could not open file in Editor.", @"error", nil];
+        }
+        id lineVal = [args objectForKey:@"line"];
+        NSInteger reqLine = [lineVal respondsToSelector:@selector(integerValue)] ? [lineVal integerValue] : 0;
+        NSUInteger jumpedLine = 0;
+        if (reqLine > 0) {
+            NSUInteger maxLine = MAX((NSUInteger)1, [found->doc->buffer lineCount]);
+            jumpedLine = MIN((NSUInteger)reqLine, maxLine);
+            found->selection = NSMakeRange([found->doc->buffer startOfLine:jumpedLine - 1], 0);
+            if (ownerWin->tab == found) [ownerWin showSelection];
+        }
+        if ([ownerWin->window isMiniaturized]) [ownerWin->window deminiaturize:nil];
+        [ownerWin->window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:YES], @"ok",
+            (found->viewID ?: @""), @"tab_id",
+            (found->doc->path ?: path), @"path",
+            [NSNumber numberWithUnsignedInteger:jumpedLine], @"line",
             nil];
     }
     if ([op isEqualToString:@"edit_tab"]) {

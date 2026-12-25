@@ -232,7 +232,11 @@ large.write_to_png(png_path.replace("CoastalStudio","Large"))
 PY
 
 # The scanned, blank and password-locked PDFs come from the recognizer's own tests.
-python3 -B /desktop/test_preview_ocr.py --fixtures "$FIX/scans"
+if [[ -f /work/desktop/test_preview_ocr.py ]]; then
+    python3 -B /work/desktop/test_preview_ocr.py --fixtures "$FIX/scans"
+else
+    python3 -B /desktop/test_preview_ocr.py --fixtures "$FIX/scans"
+fi
 
 echo "=== [2/4] Building Lumen Preview + Unit Tests (max 2 compile jobs) ==="
 LUMEN_JOBS=2 LUMEN_PREVIEW_BUILD_TESTS=1 bash /work/preview/build.sh

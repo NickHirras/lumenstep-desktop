@@ -193,7 +193,7 @@ Native order is **App · File · Edit · View · domain menus · Window · Help*
 
 Build one `NSMenu` command tree with target/action, responder-chain routing and validation. Reuse it for the toolbar and shortcuts. The panel renders the focused surface's commands. A single enabled Quit command is enough for a separate app menu. A panel popup borrows focus without changing its command owner. Starting Alt+Tab closes the popup and its submenus. Releasing Alt updates the panel to the chosen window. Escape keeps the original window and leaves the menu closed. On a real focus change, discard the old menu and cancel outstanding actions. Revalidate at dispatch. A disconnected bridge must never send a command to the previous window.
 
-**Super+/** opens [LumenStep Actions](actions.md). Use the same validated command tree for searchable commands and shortcut discovery. Offer typed selection services only for an explicit invocation. Keep All Apps dedicated to applications.
+**Super+/** opens [LumenStep Actions](actions.md). Use the same validated command tree for searchable commands and shortcut discovery. Offer typed selection services only for an explicit invocation. Keep **Super** ([All Apps](#launcher)) limited to applications and `< 10 ms` local-only answers, definitions, personal Recall and an unsent Assistant draft handoff—never menu commands or network search.
 
 **Rejected** — A fixed LumenStep wordmark beside every app name repeats the desktop identity. A menu row in every native window consumes a line of the document and duplicates the panel. Keep a local version for loss of service.
 
@@ -291,9 +291,14 @@ Let users keep everyday folders one click away and act directly on apps from the
 
 ### Launcher
 
-Tap Super on release without a chord to toggle **All Apps** on the active output. Focus local search. Start with an alphabetical app grid and categories. Use the XDG menu and visible GIO desktop entries. Rank exact name, prefix, word starts, then keyword and description matches, resolving ties by localized name. Keep category filters visible. An empty result offers **Show all apps**, clearing both query and category. Arrows navigate, Return launches or activates, Escape closes and returns focus. Ctrl+Left/Right changes category, Ctrl+P toggles a pin, Ctrl+Shift+Left/Right moves a pin. Launch through desktop entry activation with the initiating event's activation token where supported.
+Tap Super on release without a chord to toggle **All Apps** on the active output. Focus local search. Start with an alphabetical app grid and categories. Use the XDG menu and visible GIO desktop entries. Rank exact name, prefix, word starts, then keyword and description matches, resolving ties by localized name. Keep category filters visible. An empty result with no local answer offers **Show all apps**, clearing both query and category. Arrows navigate, Return launches or activates, Escape closes and returns focus. Ctrl+Left/Right changes category, Ctrl+P toggles a pin on a selected app, Ctrl+Shift+Left/Right moves a pin. Launch through desktop entry activation with the initiating event's activation token where supported.
 
-**Rejected** — A universal search field mixes apps with private files, shell commands and network results. A typed app name has one predictable destination.
+For non-empty queries, resolve local non-app rows in `< 10 ms` with zero network traffic:
+
+1. **Direct local answers first.** Place an inline math, number-base or unit-conversion result (`Return` copies the value with tabular numerals and closes) or an offline `define <word>` WordNet/GCIDE gloss (`Return` opens **Dictionary** to the headword) above matching applications so a direct query acts in one keystroke.
+2. **Matching applications next, then personal Recall and an unsent Assistant handoff.** When no direct math or definition row applies, matching applications take initial focus, followed by up to three on-device SQLite FTS5 [Local Recall](actions.md#local-recall) hits in unlocked personal sessions (`Return` opens the exact Editor note, Preview PDF page, Recorder timestamp, Reader article, Calendar event, Contact card or Mail message; run Recall off the main loop so slow disks never delay a keystroke and late rows never steal the highlight) and a quiet trailing **Ask Assistant…** (`Shift+Return`) row that opens `LumenAssistant` with the query pre-filled and unsent. Never query Recall in Preview sessions, and suppress definitions, Recall and Assistant handoffs while `$LUMEN_RUN/locked` exists.
+
+**Rejected** — Sending launcher keystrokes over the network, running background language-model inference while typing, executing shell commands directly from the search box, or surfacing Recall in Preview or locked sessions.
 
 ### Tray and notifications
 

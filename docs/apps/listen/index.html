@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Listen — LumenStep</title>
-<meta name="description" content="Play music, podcasts, audiobooks and live radio in Listen. Preview the searchable Program Guide for 37 US public radio streams across 17 states.">
+<meta name="description" content="Play music, podcasts, audiobooks and live radio in Listen. Transcribe downloaded episodes and audiobook chapters offline with Whisper to scrub by phrase, or browse the Program Guide for 37 US public radio streams.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -14,7 +14,7 @@
 <header>
 <h1>Listen</h1>
 <p>Pick up a book where you left off, download a podcast for the train or tune in to a radio station across the country.</p>
-<div class="links"><a href="#guide">Program Guide</a><a href="#radio">Live radio</a><a href="#library">Your library</a><a href="#services">Services</a></div>
+<div class="links"><a href="#guide">Program Guide</a><a href="#radio">Live radio</a><a href="#library">Your library</a><a href="#transcripts">Offline transcripts</a><a href="#services">Services</a></div>
 </header>
 <figure>
 <a class="shot" href="../../screenshots/tour/listen-guide.webp"><img src="../../screenshots/tour/listen-guide.webp" width="1600" height="1000" alt="Listen’s Program Guide showing the Stations and Program Guide switcher, All / On Now / Following filter, live shows with local end times and inline Listen and star controls"></a>
@@ -44,6 +44,12 @@
 <div><h2>Take an episode offline.</h2>
 <p>Press <kbd>Ctrl+5</kbd> to search Apple Podcasts or paste an RSS feed. Select an episode and press <kbd>Ctrl+E</kbd> to download it. Open Downloads with <kbd>Ctrl+7</kbd> when you’re away from Wi-Fi.</p></div>
 <a class="shot" href="../../screenshots/tour/listen-podcast.webp"><img loading="lazy" src="../../screenshots/tour/listen-podcast.webp" width="1600" height="1000" alt="A downloaded Night School episode playing at 1.25× speed with skip and sleep controls"></a>
+</section>
+<section id="transcripts">
+<div><h2>Search a podcast or chapter by the words spoken.</h2>
+<p>Press <kbd>Ctrl+T</kbd> (or click <b>Transcript</b> in the player bar) on any local track, downloaded podcast episode or DRM-free audiobook chapter to transcribe it completely offline using Vulkan-accelerated <code>whisper.cpp</code> or <code>int8</code> CPU Whisper—extracting audio into a temporary <code>0600</code> buffer that is unlinked immediately when finished or cancelled.</p>
+<p>Filter phrases live as you type, click or press <kbd>Enter</kbd> on any timestamped line to scrub playback straight to that moment, choose <b>Save Quote to Editor</b> to write a cited <code>0600</code> Markdown note, or choose <b>Summarize in Assistant…</b> to stage the transcript as an unsent draft in <a href="../assistant/">Assistant</a>.</p></div>
+<a class="shot" href="../../screenshots/tour/listen-transcript.webp"><img loading="lazy" src="../../screenshots/tour/listen-transcript.webp" width="1600" height="1000" alt="Listen showing the searchable timestamped offline Transcript drawer beside Listen Now with active phrase highlighting, Save Quote to Editor and Summarize in Assistant buttons"></a>
 </section>
 <section id="services">
 <div><h2>Connect your library.</h2>

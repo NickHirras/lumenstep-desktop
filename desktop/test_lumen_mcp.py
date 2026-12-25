@@ -1485,6 +1485,126 @@ class LumenMCPUnitTests(unittest.TestCase):
         finally:
             self.ctrl.desktop = None
 
+    def test_wave6_preview_ocr_and_listen_mcp_wiring(self):
+        import assistant_broker
+        import console_tools
+        import wave
+
+        recorded_outcomes: list[dict] = []
+        launched: list[tuple[str, list[str]]] = []
+
+        class _DesktopStub:
+            mcp = self.ctrl
+
+            def open(self, app_name, args=None):
+                launched.append((app_name, list(args or ())))
+
+        desktop_stub = _DesktopStub()
+        self.ctrl.desktop = desktop_stub
+        self.ctrl.set_enabled(True)
+        try:
+            tok = self.ctrl.register_session(
+                thread_id='thr-wave6',
+                mode_getter=lambda: 'safe',
+                folders_getter=lambda: [str(self.project)],
+                outcome_recorder=recorded_outcomes.append,
+            )
+
+            # 1. Listen Downloads folder allowed in Safe Mode + listen_transcribe_media & listen_seek_seconds
+            dl_dir = self.home / '.local/share/lumen-music/Downloads'
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            ep_wav = dl_dir / ('a' * 64 + '.wav')
+            with wave.open(str(ep_wav), 'wb') as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b'\x00\x00' * (16000 * 12))
+
+            with patch.dict(os.environ, {'LUMEN_LISTEN_TEST': '1'}), \
+                 patch.object(self.ctrl, '_dbus_app_mcp_get_context', return_value=None), \
+                 patch.object(self.ctrl, '_dbus_app_mcp_perform', return_value=None):
+                tx = self.ctrl.execute_tool(
+                    'listen_transcribe_media',
+                    {'path': str(ep_wav), 'query': 'water'},
+                    session_token=tok,
+                )
+                self.assertTrue(tx['ok'], tx)
+                self.assertGreaterEqual(len(recorded_outcomes), 1)
+                self.assertEqual(recorded_outcomes[-1]['action'], 'open_listen_timestamp')
+                self.assertTrue(console_tools._supported(recorded_outcomes[-1]), recorded_outcomes[-1])
+
+                seek_res = self.ctrl.execute_tool(
+                    'listen_seek_seconds',
+                    {'path': str(ep_wav), 'seconds': 65.0},
+                    session_token=tok,
+                )
+                self.assertTrue(seek_res['ok'], seek_res)
+                seek_chip = recorded_outcomes[-1]
+                self.assertEqual(seek_chip['label'], 'Open at 01:05 in Listen')
+                self.assertTrue(console_tools._supported(seek_chip), seek_chip)
+
+                # Verify multiple timestamp chips on the same file do not collapse in AssistantBroker
+                broker = assistant_broker.AssistantBroker(
+                    desktop_stub,
+                    home_dir=self.home,
+                    runtime_dir=self.runtime,
+                    personal=False,
+                )
+                try:
+                    tid = broker.threads[0]['id']
+                    msg = {'id': 'm-w6', 'role': 'assistant', 'text': 'Timestamps', 'tools': []}
+                    broker.threads[0]['messages'] = [msg]
+                    chip_a = {'action': 'open_listen_timestamp', 'app': 'Listen', 'label': 'Open at 00:03 in Listen',
+                              'timestamp': '00:03', 'seconds': 3.0, 'path': str(ep_wav)}
+                    chip_b = {'action': 'open_listen_timestamp', 'app': 'Listen', 'label': 'Open at 01:05 in Listen',
+                              'timestamp': '01:05', 'seconds': 65.0, 'path': str(ep_wav)}
+                    broker._record_turn_outcome(tid, 'm-w6', chip_a)
+                    broker._record_turn_outcome(tid, 'm-w6', chip_b)
+                    self.assertEqual([o['timestamp'] for o in msg['outcomes']], ['00:03', '01:05'])
+                    act = broker.activate_outcome(tid, chip_b)
+                    self.assertTrue(act['ok'], act)
+                    self.assertEqual(launched[-1][0], 'Listen')
+                    self.assertIn('-SeekSeconds', launched[-1][1])
+                finally:
+                    broker.shutdown()
+
+            # 2. Preview scanned-PDF OCR & preview_read_pdf_pages(ocr_fallback=True)
+            import test_preview_ocr
+            if test_preview_ocr.Image and test_preview_ocr.can_read_pdfs():
+                scanned_pdf = self.project / 'ScannedInvoice.pdf'
+                test_preview_ocr.write_pdf(scanned_pdf, ('scan', 'Harbor Dock 9'))
+                recorded_outcomes.clear()
+                with patch.dict(os.environ, {'LUMEN_PREVIEW_OCR_TEST_TEXT': 'Harbor Dock 9'}):
+                    no_ocr = self.ctrl.execute_tool(
+                        'preview_read_pdf_pages',
+                        {'path': str(scanned_pdf), 'ocr_fallback': False},
+                        session_token=tok,
+                    )
+                    self.assertTrue(no_ocr['ok'])
+                    self.assertNotIn('Harbor Dock 9', no_ocr['pages'][0]['text'])
+
+                    with_ocr = self.ctrl.execute_tool(
+                        'preview_read_pdf_pages',
+                        {'path': str(scanned_pdf), 'ocr_fallback': True},
+                        session_token=tok,
+                    )
+                    self.assertTrue(with_ocr['ok'])
+                    self.assertTrue(with_ocr.get('ocr_used'))
+                    self.assertIn('Harbor Dock 9', with_ocr['pages'][0]['text'])
+
+                    direct_ocr = self.ctrl.execute_tool(
+                        'preview_ocr_pdf_pages',
+                        {'path': str(scanned_pdf), 'start_page': 1, 'end_page': 1},
+                        session_token=tok,
+                    )
+                    self.assertTrue(direct_ocr['ok'])
+                    self.assertEqual(direct_ocr['ocr_pages_count'], 1)
+                    self.assertIn('Harbor Dock 9', direct_ocr['pages'][0]['text'])
+                    self.assertEqual(recorded_outcomes[-1]['label'], 'Open p. 1 in Preview')
+                    self.assertTrue(console_tools._supported(recorded_outcomes[-1]))
+        finally:
+            self.ctrl.desktop = None
+
 
 def run_live_wayland_bridge_test() -> None:
     """Exercise live D-Bus `org.lumenstep.MCP` against a real `LumenEditor` Wayland client."""

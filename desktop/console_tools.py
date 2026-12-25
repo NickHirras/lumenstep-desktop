@@ -113,6 +113,17 @@ def _supported(outcome):
     if action == 'open_settings_page':
         page = outcome.get('page', '')
         return label == 'System Settings' and isinstance(page, str) and bool(re.fullmatch('[a-z_]{0,40}', page))
+    if action == 'open_listen_timestamp':
+        ts = outcome.get('timestamp', '')
+        sec = outcome.get('seconds')
+        raw_p = outcome.get('path', '')
+        valid_ts = isinstance(ts, str) and bool(re.fullmatch(r'(?:\d+:)?\d{2}:\d{2}', ts))
+        valid_sec = isinstance(sec, (int, float)) and not isinstance(sec, bool) and 0 <= sec <= 86400
+        valid_path = (
+            raw_p == ''
+            or (isinstance(raw_p, str) and raw_p.startswith('/') and raw_p.isprintable() and raw_p == raw_p.strip() and Path(raw_p).name not in ('', '..'))
+        )
+        return bool(valid_ts and valid_sec and valid_path and label == f'Open at {ts} in Listen')
     raw = outcome.get('path')
     if not isinstance(raw, str) or not raw.startswith('/') or not raw.isprintable() or raw != raw.strip():
         return False

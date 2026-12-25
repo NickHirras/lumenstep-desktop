@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Assistant — LumenStep</title>
-<meta name="description" content="Work across open apps with your existing AI subscription. Drop files and images, expand /playbook routines, branch threads safely, jump straight to cited records, review Super+/ selection diffs and build native apps.">
+<meta name="description" content="Work across open apps with your existing AI subscription. Review and revert turn file diffs in one click, drop files and images, expand /playbook routines, branch threads safely, jump straight to cited records and build native apps.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -14,7 +14,7 @@
 <header>
 <h1>Assistant</h1>
 <p>Work across your open apps with the AI subscription you already have—with zero stored API keys, scoped folder grants and reviewable actions.</p>
-<div class="links"><a href="#starters">Context starters</a><a href="#playbooks">Files &amp; playbooks</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
+<div class="links"><a href="#starters">Context starters</a><a href="#playbooks">Files &amp; playbooks</a><a href="#checkpoints">Turn diffs &amp; revert</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
 </header>
 <a class="shot" href="../../screenshots/tour/assistant-outcomes.webp"><img src="../../screenshots/tour/assistant-outcomes.webp" width="1440" height="900" alt="Assistant completing an architecture note draft over Editor with verified tool badges and a one-click Show in Editor outcome chip"></a>
 <section id="starters">
@@ -29,6 +29,12 @@
 <p>Type <code>/</code> to expand built-in routines (<code>/briefing</code>, <code>/triage-mail</code>, <code>/meeting-notes</code>, <code>/fix-build</code>, <code>/summarize-doc</code>) or your own Markdown templates in <code>~/.config/lumenstep/playbooks/</code>, fork any turn into Safe Mode with <strong>Branch</strong> (<kbd>Ctrl+Shift+B</kbd>), or save clean notes to <strong>Editor</strong> with <strong>Export Markdown…</strong> (<kbd>Ctrl+Shift+E</kbd>).</p></div>
 <a class="shot" href="../../screenshots/tour/assistant-mentions.webp"><img loading="lazy" src="../../screenshots/tour/assistant-mentions.webp" width="1440" height="900" alt="Assistant showing the @ context mention picker listing recent files, an open Editor window, a Calendar event and a Recorder transcript above the composer with a Mic button"></a>
 </section>
+<section id="checkpoints">
+<div><h2>Inspect every changed line—and revert a turn in one click.</h2>
+<p>Before an agent touches attached workspace folders, Assistant captures private <code>0600</code> file snapshots—skipping symlinks and credential directories while respecting uncommitted work in Git repos and plain folders alike. Completed turns that edited files surface a compact, expandable <strong><code>+N / −M · K files changed</code></strong> summary card right below the reply.</p>
+<p>Expand the card to inspect per-file unified diffs, jump straight to the first changed line with <strong>Open in Editor</strong>, copy a clean <code>git apply</code> patch with <strong>Copy Patch</strong>, or click <strong>Revert Turn Changes…</strong> to restore your exact pre-turn files behind an owner-bound confirmation sheet that checks for post-turn edits outside Assistant first.</p></div>
+<a class="shot" href="../../screenshots/tour/assistant-checkpoints.webp"><img loading="lazy" src="../../screenshots/tour/assistant-checkpoints.webp" width="1440" height="900" alt="Assistant showing an expanded +6 / −4 · 3 files changed unified-diff checkpoint card with Open in Editor, Copy Patch and Revert Turn Changes actions"></a>
+</section>
 <section id="questions">
 <div><h2>Clarifying questions, not filler chat.</h2>
 <p>Completed replies stay quiet, without trailing “next prompt” clutter. When an agent genuinely needs a decision between concrete options mid-task, <code>ask_question</code> pauses the turn on an inline <strong>Clarification Needed</strong> card.</p>
@@ -37,8 +43,8 @@
 </section>
 <section id="read">
 <div><h2>Search locally and jump straight to the record.</h2>
-<p>Type three or more characters in <kbd>Super+/</kbd> <strong>Actions</strong>—or let an agent call <code>desktop_search</code>—to query an owner-only local SQLite FTS5 <strong>Recall</strong> index across notes, unlocked PDFs, <strong>Recorder</strong> transcripts, <strong>Reader</strong> articles, <strong>Calendar</strong>, <strong>Contacts</strong> and local <strong>Mail</strong> with zero cloud embeddings. Selecting a hit opens the exact event, contact card, email message, PDF page or spoken timestamp.</p>
-<p>Agents can also inspect archives or preview undoable batch renames in <strong>Files</strong>, read offline photo OCR and QR codes in <strong>Camera</strong>, look up offline WordNet and GCIDE definitions in <strong>Dictionary</strong> (or select any word and press <kbd>Super+/</kbd> for an instant 4 ms inline gloss), inspect local typefaces and open specimens in <strong>Fonts</strong>, inspect credential-scrubbed <strong>Terminal</strong> scrollback and type a proposed fix onto an idle prompt without pressing <kbd>Enter</kbd>, or check snapshots in <strong>Activity Monitor</strong> and <strong>Store</strong>.</p></div>
+<p>Type in <kbd>Super</kbd> <strong>All Apps</strong> (or <kbd>Super+/</kbd> <strong>Actions</strong>, or let an agent call <code>desktop_search</code>) to query an owner-only local SQLite FTS5 <strong>Recall</strong> index in under 10 ms across notes, unlocked PDFs, <strong>Recorder</strong> transcripts, <strong>Reader</strong> articles, <strong>Calendar</strong>, <strong>Contacts</strong> and local <strong>Mail</strong> with zero cloud embeddings—alongside instant math and unit conversions, offline <code>define &lt;word&gt;</code> glosses and a <kbd>Shift+Enter</kbd> unsent <strong>Ask Assistant…</strong> handoff. Selecting a hit opens the exact event, contact card, email message, PDF page or spoken timestamp.</p>
+<p>Agents can also recognize scanned, image-only PDFs offline via Tesseract (<code>preview_ocr_pdf_pages</code> and opt-in <code>ocr_fallback</code>, refusing password-locked PDFs), transcribe local tracks, downloaded podcast episodes and audiobook chapters offline via Whisper in <a href="../listen/#transcripts">Listen</a> (<code>listen_transcribe_media</code> and <code>Open at MM:SS in Listen</code> chips), inspect archives or preview undoable batch renames in <strong>Files</strong>, read offline photo OCR and QR codes in <strong>Camera</strong>, look up offline WordNet and GCIDE definitions in <strong>Dictionary</strong>, inspect typefaces in <strong>Fonts</strong>, or type a proposed fix onto an idle <strong>Terminal</strong> prompt without pressing <kbd>Enter</kbd>.</p></div>
 <a class="shot" href="../../screenshots/tour/assistant-preview.webp"><img loading="lazy" src="../../screenshots/tour/assistant-preview.webp" width="1440" height="900" alt="Assistant cross-checking an inspected chart against Page 14 of FieldManual.pdf tiled beside Preview in dark mode"></a>
 </section>
 <section id="write">

@@ -2733,6 +2733,7 @@ class AssistantBroker(CheckpointActions):
                         or outcome.get('session_id')
                         or outcome.get('word')
                         or outcome.get('family')
+                        or outcome.get('timestamp')
                         or outcome.get('package')
                         or outcome.get('query')
                         or ''
@@ -2993,6 +2994,33 @@ class AssistantBroker(CheckpointActions):
                 outcome,
                 desktop=_TerminalDesktopProxy(self) if self.desktop is not None else None,
                 mcp=mcp,
+            )
+            if not res.get('ok') and res.get('error'):
+                with self._lock:
+                    t = self._find_thread_locked(thread_id)
+                    if t is not None:
+                        t['status'] = str(res['error'])
+                self._broadcast_state()
+            return res
+
+        if action == 'open_listen_timestamp':
+            import listen_mcp
+            from lumen_mcp import is_protected_credential_path
+
+            if raw_path and is_protected_credential_path(raw_path, home=self.home_dir):
+                return {'ok': False, 'error': 'Access to credential directories is blocked.'}
+            mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+            res = listen_mcp.activate_listen_outcome(
+                outcome,
+                get_context=getattr(mcp, '_dbus_app_mcp_get_context', lambda _bus: None),
+                perform=getattr(mcp, '_dbus_app_mcp_perform', lambda *_a: None),
+                launch=lambda argv: self._run_on_desktop_main(
+                    lambda: self.desktop
+                    and hasattr(self.desktop, 'open')
+                    and self.desktop.open('Listen', args=argv)
+                ),
+                home_dir=self.home_dir,
+                is_locked=lambda: self.lock_path.exists(),
             )
             if not res.get('ok') and res.get('error'):
                 with self._lock:
