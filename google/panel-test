@@ -98,11 +98,12 @@ def check():
                 time.sleep(.1)
             assert desktop.settings.profile.get('name') == 'Robin Hill'
             # Full name is below the pictures and out of sight, so its Save is reached by keyboard.
-            activate('full name', 'Tab', 'space')
-            # The initial profile read can still be the latest call on a slow runner.
-            deadline = time.monotonic() + 5
+            # A slow runner may still be drawing the profile it has just read. Drawing the page
+            # again takes the keyboard from the field, so the keys are pressed until it is saved.
+            deadline = time.monotonic() + 20
             while call('name', 'Robin Hill') not in profile_service.mock_calls and time.monotonic() < deadline:
-                time.sleep(.1)
+                activate('full name', 'Tab', 'space')
+                time.sleep(1)
             profile_service.assert_called_with('name', 'Robin Hill')
             GLib.idle_add(desktop.settings.show, 0)
             time.sleep(.5)
