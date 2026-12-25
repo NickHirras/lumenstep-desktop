@@ -359,20 +359,26 @@ NSString *LICountryForKeyboard(LMPlaces *places, NSString *keyboard) {
 }
 - (NSDictionary *)request {
     NSString *full = LMAccountPlainName(name);
-    if (!drive || ![full length] || ![login length] || !LMAccountPasswordIsValid(password)
-        || ![place length] || ![keyboard length]) return nil;
+    BOOL account = [full length] && [login length] && LMAccountPasswordIsValid(password);
+    if (!drive || !(account || someoneElse) || ![place length] || ![keyboard length]) return nil;
     NSString *layout, *variant;
     LIKeyboardParts(keyboard, &layout, &variant);
+    // With nobody to name it after, the computer is named for what it runs.
+    NSString *named = [computer length] ? computer : LMAccountComputerName(someoneElse ? nil : login, nil);
+    NSDictionary *user = someoneElse ? [NSDictionary dictionaryWithObject:named forKey:@"computer"]
+        : [NSDictionary dictionaryWithObjectsAndKeys:full, @"name", login, @"login", named, @"computer",
+            password, @"password", nil];
     NSMutableDictionary *request = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"install", @"action",
         @"erase", @"mode",
         [drive identity], @"drive",
-        [NSDictionary dictionaryWithObjectsAndKeys:full, @"name", login, @"login",
-            [computer length] ? computer : LMAccountComputerName(login, nil), @"computer", password, @"password", nil], @"user",
+        user, @"user",
         place, @"timezone",
         [language length] ? language : @"en_US.UTF-8", @"language",
         [NSDictionary dictionaryWithObjectsAndKeys:layout, @"layout", variant, @"variant", nil], @"keyboard",
         nil];
+    // The engine then makes no account, and the owner makes one at first start.
+    if (someoneElse) [request setObject:@"first-start" forKey:@"account"];
     if (share) {
         // The engine checks the volume and the bounds again before it changes anything.
         if (![share->volume length] || share->keep < share->least || share->keep > share->most) return nil;

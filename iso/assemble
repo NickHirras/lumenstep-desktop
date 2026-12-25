@@ -48,6 +48,11 @@ ff02::1	ip6-allnodes
 ff02::2	ip6-allrouters
 HOSTS
 : >etc/resolv.conf
+# Podman left its own stand-ins for these three in the container, and its
+# /etc/hosts can be read by root alone. Writing into a file keeps its
+# permissions, and nothing but root could then look a name up in it: APT,
+# which fetches as another account, could not find the archive.
+chmod 644 etc/hostname etc/hosts etc/resolv.conf
 # The installed system follows Debian 13 and its security updates, not the
 # dated snapshot this image was built from.
 cat >etc/apt/sources.list.d/debian.sources <<'SOURCES'

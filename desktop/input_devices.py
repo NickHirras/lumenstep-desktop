@@ -3,12 +3,16 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import tempfile
 import xml.etree.ElementTree as ET
 
 TEMPLATE = Path(__file__).with_name('config')
+# The computer's own layout: the one the installer was told, which the sign-in
+# screen and first start read from the same file.
+SYSTEM = Path('/etc/default/keyboard')
 LAYOUTS = {'': 'System default', 'us': 'English (US)', 'gb': 'English (UK)',
            'ca': 'Canadian', 'au': 'Australian', 'fr': 'French', 'de': 'German',
            'es': 'Spanish', 'latam': 'Latin American', 'it': 'Italian', 'pt': 'Portuguese',
@@ -48,6 +52,19 @@ def write(path, data):
     os.replace(f.name, path)
 
 
+def system_layout(path):
+    """The computer's layout and variant, ('', '') when it names none.
+
+    Only the two identifiers are read. The file is shell, and is never run."""
+    try:
+        text = path.read_text(errors='replace')
+    except OSError:
+        return '', ''
+    found = [re.search(rf'^{key}="([a-zA-Z0-9_,+-]+)"$', text, re.M) for key in ('XKBLAYOUT', 'XKBVARIANT')]
+    layout, variant = (m.group(1) if m else '' for m in found)
+    return (layout, variant) if layout else ('', '')
+
+
 def reload_compositor():
     pid = int(os.environ.get('LABWC_PID', '0'))
     if pid <= 1 or Path(f'/proc/{pid}/exe').readlink().name not in ('labwc-native', 'labwc-xwayland', 'labwc'):
@@ -70,8 +87,9 @@ def set_dark(runtime, dark):
 
 
 class Profile:
-    def __init__(self, runtime, home):
+    def __init__(self, runtime, home, system=None):
         self.config = runtime / 'input-config'
+        self.system = system
         self.path = home / '.config/lumenstep-input.json'
         try:
             obj = json.loads(self.path.read_text())
@@ -99,6 +117,11 @@ class Profile:
                 primary += ',' + secondary
                 opts.append('grp:win_space_toggle')
             env.extend(['XKB_DEFAULT_LAYOUT=' + primary, 'XKB_DEFAULT_VARIANT='])
+        elif self.system:
+            # "System default" is the computer's layout, not the compositor's.
+            layout, variant = system_layout(self.system)
+            if layout:
+                env.extend(['XKB_DEFAULT_LAYOUT=' + layout, 'XKB_DEFAULT_VARIANT=' + variant])
         if self.values.get('compose'):
             opts.append(self.values['compose'])
         if opts:
@@ -158,4 +181,4 @@ class Profile:
 
 
 if __name__ == '__main__':
-    Profile(Path(os.environ['LUMEN_RUN']), Path.home()).start()
+    Profile(Path(os.environ['LUMEN_RUN']), Path.home(), SYSTEM).start()

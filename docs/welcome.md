@@ -8,7 +8,7 @@ This page is for people working on it. [Setup flows](hig/workflows.md#setup-flow
 
 The shell opens Welcome once, at an account's first sign-in to an installed LumenStep. `desktop/first_sign_in.py` decides, and keeps the answer in `~/.config/lumenstep-welcome.json`.
 
-- Every new account sees it, not only the one the installer made.
+- Every new account sees it, not only the one the installer made. On a computer that was [set up for someone else](installer.md#setting-up-for-someone-else), the owner makes the account at [first start](../first-start/README.md), is signed in, and is met by Welcome next.
 - An account that has used LumenStep before never does. Saved desktop settings, an imported profile or the log of an earlier session count as use, so an upgrade stays quiet. The record is written for it without opening anything.
 - It stays closed in a session started from the USB drive, in Preview, in the nested desktop, in a test session, when the shell restarts and when the session was started to open one app.
 - The record says `pending` once the shell has decided to open Welcome and `seen` once its window has appeared. Once seen it never opens again: closing the window, a crash or a power cut cannot bring it back. A Welcome that never managed to appear is offered at the next sign-in.
@@ -158,7 +158,6 @@ The network page was checked by hand against a real NetworkManager, in the sessi
 
 ## Not done yet
 
-- **Setting a computer up for someone else**, who then makes the account at first start. The first start itself is built: the session that takes the sign-in screen's place, the root helper that makes the one account and [the pages](../first-start/README.md#the-pages) the new owner answers, in [first-start/README.md](../first-start/README.md). Still to come is the installer's choice that leaves the marker. Until the installer writes one, no computer is affected.
 - **A fingerprint and a PIN.**
 - **A camera that is plugged in while Welcome is open.** The picture page offers a photo when Welcome starts with a camera present.
 - **Translations.** The app picks up any `.lproj` it is given.

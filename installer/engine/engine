@@ -11,6 +11,12 @@ Reports are JSON objects, one per line, on standard output. The request for
 "install" holds the new account's password, which is why it arrives on
 standard input and never in an argument, the environment or the log.
 
+A request with "account": "first-start" sets the computer up for someone
+else: no account is made and no password travels. The installed system then
+asks its owner for both at its first start (first-start/README.md). The
+engine offers this ("firstStart" in the probe) only when the system it copies
+to the drive holds the package that does the asking.
+
 A failed installation says what it knows about the drive: "untouched" when it
 stopped before anything was written, "changed" when writing had begun, and
 "unknown" when the engine cannot tell. Only "untouched" is a promise.
@@ -25,6 +31,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -39,6 +46,14 @@ SECRET = re.compile(r'\$(?:y|6|5|2[aby]|1)\$[./A-Za-z0-9$]{8,}')
 TOOLS = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'}
 HIBERNATION_HEADER = 4096
 LOOK_SECONDS = 60
+# The system that is copied to the drive, as live-boot holds it open. The
+# running system is that image with changes on top, and those are not copied.
+IMAGE = '/run/live/rootfs/filesystem.squashfs'
+FIRST_START = '/usr/lib/lumenstep/first-start/helper'
+# What Calamares' account step does, and what carries this session's networks
+# over. Neither runs for a computer that is set up for someone else.
+ACCOUNT_STEPS = ('users', 'networkcfg')
+COMPUTER = re.compile(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?')
 
 
 # Calamares words its progress for people who know how installing works. The
@@ -101,6 +116,69 @@ def memory():
             if line.startswith('MemTotal:'):
                 return int(line.split()[1]) * 1024
     return 0
+
+
+def first_start(image=IMAGE):
+    """Whether the system about to be installed can ask its owner for an
+    account at its first start. A USB drive made before that existed cannot,
+    whatever installer it has since updated itself to."""
+    return os.access(image + FIRST_START, os.X_OK) and os.path.isdir(image + '/var/lib/lumenstep-first-start')
+
+
+def account_for(request):
+    """When the account is made: "now", by this installation, or at the
+    "first-start" of a computer set up for someone else, with the name that
+    computer gets. Refuses a request it could not carry out."""
+    account = request.get('account', 'now')
+    if account == 'now':
+        return account, ''
+    user = request.get('user')
+    computer = user.get('computer') if isinstance(user, dict) else None
+    if account != 'first-start' or not isinstance(computer, str) or not COMPUTER.fullmatch(computer):
+        fail('bad-request', 'The request could not be read')
+    # Without an account and without first start, nobody could ever sign in.
+    if not first_start():
+        fail('no-first-start', 'This USB drive cannot set a computer up for someone else')
+    # Nobody's name or password belongs in this request. The computer's name
+    # is the one answer the account step held that is still needed.
+    request['user'] = {'computer': computer}
+    return account, computer
+
+
+def without_account(settings):
+    """Calamares' settings with the steps that make the account, and carry
+    the networks, left out. None unless exactly those were there to leave
+    out: a list that changed shape is not one to guess about."""
+    kept, dropped = [], []
+    for line in settings.splitlines(keepends=True):
+        step = line.strip()[1:].strip() if line.strip().startswith('-') else None
+        (dropped if step in ACCOUNT_STEPS else kept).append(line)
+    # The account step is both asked and run. The networks are only carried.
+    if sorted(line.split()[-1] for line in dropped) != ['networkcfg', 'users', 'users']:
+        return None
+    return ''.join(kept)
+
+
+def settings_for(account, home=HOME + '/calamares', state=STATE):
+    """The folder of settings Calamares is started with. For a computer that
+    is set up for someone else it is made here, from the usual one."""
+    if account != 'first-start':
+        return home
+    with open(home + '/settings.conf') as file:
+        settings = without_account(file.read())
+    if settings is None:
+        return None
+    own = state + '/calamares'
+    shutil.rmtree(own, ignore_errors=True)
+    os.makedirs(own, mode=0o755)
+    with open(own + '/settings.conf', 'w') as file:
+        file.write(settings)
+    # Everything else is the usual folder's: Calamares will not start
+    # without each part of it.
+    for shared in os.listdir(home):
+        if shared != 'settings.conf':
+            os.symlink(f'{home}/{shared}', f'{own}/{shared}')
+    return own
 
 
 def look(command, seconds=LOOK_SECONDS):
@@ -330,6 +408,7 @@ def main():
             assert request['action'] == 'install' and mode in ('erase', 'beside')
         except (ValueError, KeyError, AssertionError, TypeError):
             fail('bad-request', 'The request could not be read')
+        account, computer = account_for(request)
 
     os.makedirs(STATE + '/runtime', mode=0o700, exist_ok=True)
     os.chmod(STATE, 0o755)
@@ -343,9 +422,15 @@ def main():
         # shows the other's time hours out.
         clock = 'local' if windows_stays(request) else 'utc'
         # What the finishing script needs to know. Nothing secret.
-        for name, value in (('mode', mode), ('timezone', str(request.get('timezone', ''))), ('clock', clock)):
+        for name, value in (('mode', mode), ('timezone', str(request.get('timezone', ''))), ('clock', clock),
+                            ('account', account), ('computer', computer)):
             with open(f'{STATE}/{name}', 'w') as file:
                 file.write(value + '\n')
+        settings = settings_for(account)
+        if settings is None:
+            fail('engine', 'The settings for an installation without an account could not be made')
+    else:
+        settings = HOME + '/calamares'
 
     environment = {
         'PATH': '/usr/sbin:/usr/bin:/sbin:/bin',
@@ -362,7 +447,7 @@ def main():
         # Calamares must inherit the report channel, so nothing may stand
         # between it and this process.
         engine = subprocess.Popen(
-            ['calamares', '-c', HOME + '/calamares', '-D', '6'],
+            ['calamares', '-c', settings, '-D', '6'],
             stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, env=environment,
             cwd='/', preexec_fn=lambda: os.dup2(writer, 3), pass_fds=(3,), close_fds=True)
     os.close(writer)
@@ -394,7 +479,7 @@ def main():
                 continue
             last = report.get('event')
             if last == 'probe':
-                report.update(secureBoot=secure_boot(), memory=memory())
+                report.update(secureBoot=secure_boot(), memory=memory(), firstStart=first_start())
                 look_closer(report)
             elif last == 'started':
                 started = True

@@ -103,6 +103,9 @@
 "name.helpEmpty" = "For example, Maya Lin.";
 "name.remedy" = "Enter your name to continue.";
 "name.change" = "Change Sign-In Name";
+/* Offered when the system on the USB drive can ask its owner at first start. */
+"name.other" = "Set Up for Someone Else";
+"name.otherMessage" = "LumenStep uses it to greet you and to suggest a sign-in name. If this computer is for someone else, they can choose their own name and password when they first turn it on.";
 "login.label" = "Sign-in name";
 "login.help" = "A short name you'll use to sign in, such as maya.";
 "login.remedy" = "Use lowercase letters and numbers, starting with a letter. A few names are kept for the system.";
@@ -188,6 +191,7 @@
 "confirm.others" = "No other drive will be changed.";
 "confirm.erase" = "Erase and Install";
 "confirm.back" = "Go Back";
+"confirm.other" = "No account is made now. Its new owner makes one the first time it's turned on.";
 "confirm.card" = "The drive that will be erased";
 "confirm.beside.title" = "Make room and install LumenStep?";
 "confirm.beside.change" = "The space for %@ will shrink from %@ to %@. LumenStep will be installed in the %@ this frees.";
@@ -215,6 +219,10 @@
 "done.later" = "Shut Down Later";
 "done.beside" = "Each time this computer starts, you can choose LumenStep or %@.";
 "done.besideWindows" = "The first time Windows starts, it may check its drive. That's normal.";
+"done.otherMessage" = "Shut down, then remove the USB drive. The computer is then ready to hand over.";
+"done.otherMessage.disc" = "Shut down, then remove the disc. The computer is then ready to hand over.";
+"done.other" = "The first time it's turned on, it asks its new owner for a name and a password.";
+"done.otherWifi" = "The Wi-Fi network you joined here isn't saved on it.";
 "done.shutDownFailed" = "LumenStep is installed, but the computer couldn't shut down. Open the star menu at the top of the screen and choose Shut Down.";
 
 /* Stopped: what happened, then the next step */

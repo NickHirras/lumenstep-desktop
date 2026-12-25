@@ -241,6 +241,9 @@ static void TestAccount(void) {
     SAME(LMAccountComputerName(@"maya", @"3\n"), @"maya-desktop");
     SAME(LMAccountComputerName(@"maya", @"1"), @"maya-computer");
     SAME(LMAccountComputerName(@"", nil), @"lumenstep-computer");
+    // A computer nobody is named for yet, as when it is set up for someone else.
+    SAME(LMAccountComputerName(nil, @"10"), @"lumenstep-laptop");
+    SAME(LMAccountComputerName(nil, @"3"), @"lumenstep-desktop");
 
     CHECK(LMAccountPasswordIsValid(@"correct horse"));
     CHECK(!LMAccountPasswordIsValid(@"short"));
@@ -463,6 +466,41 @@ static void TestRequest(void) {
     answers = Answers(); answers->keyboard = nil; CHECK([answers request] == nil);
 }
 
+// A computer set up for someone else: no account is asked for, and nothing
+// typed for one before that was chosen is sent.
+static void TestSomeoneElse(void) {
+    LIAnswers *answers = Answers();
+    answers->someoneElse = YES;
+    NSDictionary *request = [answers request];
+    SAME([request objectForKey:@"account"], @"first-start");
+    SAME([request objectForKey:@"user"], [NSDictionary dictionaryWithObject:@"lumenstep-computer" forKey:@"computer"]);
+    SAME([request objectForKey:@"mode"], @"erase");
+    SAME([request objectForKey:@"timezone"], @"America/Chicago");
+    SAME([request objectForKey:@"keyboard"],
+        ([NSDictionary dictionaryWithObjectsAndKeys:@"us", @"layout", @"dvorak", @"variant", nil]));
+    NSData *sent = [NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
+    NSString *text = [[[NSString alloc] initWithData:sent encoding:NSUTF8StringEncoding] autorelease];
+    CHECK([text rangeOfString:@"correct horse"].location == NSNotFound);
+    CHECK([text rangeOfString:@"Maya"].location == NSNotFound && [text rangeOfString:@"maya"].location == NSNotFound);
+
+    // Nothing about a person is needed, and the name the page gave the computer is used.
+    answers = [[LIAnswers new] autorelease];
+    answers->drive = [Answers()->drive retain];
+    answers->place = @"Europe/Berlin";
+    answers->keyboard = @"de";
+    CHECK([answers request] == nil);
+    answers->someoneElse = YES;
+    answers->computer = @"lumenstep-laptop";
+    request = [answers request];
+    SAME([request objectForKey:@"user"], [NSDictionary dictionaryWithObject:@"lumenstep-laptop" forKey:@"computer"]);
+    CHECK([request objectForKey:@"account"] != nil);
+    // The other answers are still required.
+    answers->place = nil; CHECK([answers request] == nil);
+
+    // An ordinary request says nothing about when the account is made.
+    CHECK([[Answers() request] objectForKey:@"account"] == nil);
+}
+
 // Sharing a drive with the system already on it.
 
 static NSNumber *Number(long long value) { return [NSNumber numberWithLongLong:value]; }
@@ -584,6 +622,13 @@ static void TestSharing(void) {
     SAME([[request objectForKey:@"beside"] objectForKey:@"keep"], Number(284 * GB));
     SAME([[request objectForKey:@"drive"] objectForKey:@"path"], @"/dev/nvme0n1");
     CHECK([NSJSONSerialization isValidJSONObject:request]);
+    // A shared drive can be for someone else as well.
+    answers->someoneElse = YES;
+    request = [answers request];
+    SAME([request objectForKey:@"mode"], @"beside");
+    SAME([request objectForKey:@"account"], @"first-start");
+    CHECK([[request objectForKey:@"user"] count] == 1);
+    answers->someoneElse = NO;
     // A size outside what the engine allowed is never sent.
     share->keep = share->least - 1; CHECK([answers request] == nil);
     share->keep = share->most + 1; CHECK([answers request] == nil);
@@ -826,6 +871,7 @@ int main(int argc, char **argv) {
     TestMedium();
     TestPlaces();
     TestRequest();
+    TestSomeoneElse();
     TestSharing();
     TestDetails();
     TestLanguages([resources stringByAppendingPathComponent:@"English.lproj"]);

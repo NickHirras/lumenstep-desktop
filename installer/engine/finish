@@ -11,6 +11,9 @@ root=$1
 mode=$(</run/lumenstep-installer/mode)
 zone=$(</run/lumenstep-installer/timezone)
 clock=$(</run/lumenstep-installer/clock)
+# "first-start" when the computer is set up for someone else: no account was
+# made, and its owner makes one at the first start.
+account=$(</run/lumenstep-installer/account)
 inside() { chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive "$@"; }
 
 # Other systems on this computer stay reachable from the startup menu. Each
@@ -70,12 +73,53 @@ fi
 # A Wi-Fi network joined during setup comes along, so the new system starts
 # out connected. Only networks saved for every account are carried: one kept
 # for the live account alone would name an account that does not exist here.
+# None is carried to a computer that is set up for someone else: the network
+# and its password are the installing person's, not the owner's.
 for saved in /etc/NetworkManager/system-connections/*.nmconnection; do
-    [[ -f $saved ]] || continue
+    [[ $account != first-start && -f $saved ]] || continue
     grep -qx 'type=wifi' "$saved" || continue
     if grep -q '^permissions=.' "$saved"; then continue; fi
     install -Dm600 "$saved" "$root/etc/NetworkManager/system-connections/${saved##*/}"
 done
+
+if [[ $account == first-start ]]; then
+    # Set up for someone else. Calamares' account step did not run, so what it
+    # does besides making the account is done here, the way it does it: the
+    # computer's name, the names every computer knows itself by, and a root
+    # account nobody can sign in to. Members of the group sudo administer
+    # the computer by Debian's own rule, and the groups an account joins are
+    # all Debian's, so neither needs anything.
+    computer=$(</run/lumenstep-installer/computer)
+    [[ $computer =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+    echo "$computer" | install -m644 /dev/stdin "$root/etc/hostname"
+    install -m644 /dev/stdin "$root/etc/hosts" <<END
+# Standard host addresses
+127.0.0.1  localhost
+::1        localhost ip6-localhost ip6-loopback
+ff02::1    ip6-allnodes
+ff02::2    ip6-allrouters
+# This host address
+127.0.1.1  $computer
+END
+    inside usermod -p '!' root
+
+    # The marker that makes the next start a first start: this one line, in
+    # the folder the package made. See first-start/README.md. It comes before
+    # the first saved copy, so that going back to that copy leads to first
+    # start again and not to a sign-in screen nobody could pass.
+    state=$root/var/lib/lumenstep-first-start
+    helper=/usr/lib/lumenstep/first-start/helper
+    [[ -x $root$helper && -d $state && ! -L $state ]]
+    echo 'lumenstep-first-start 1' | install -m644 -o root -g root /dev/stdin "$state/pending"
+    # The package's own answer decides: the marker stands and nobody has an
+    # account. Anything else would be a computer nobody can sign in to, and
+    # the installation fails here and says so.
+    inside "$helper" armed
+fi
+# Everyone reads the names in /etc/hosts, and programs that look names up as
+# another account cannot do without it: APT is one. USB drives made before
+# this line carry the file readable by root alone, and Calamares keeps that.
+chmod 644 "$root/etc/hosts"
 
 # Debian's self-signed certificate, made here for this computer alone and
 # under its own name. The USB drive carries none: every computer installed

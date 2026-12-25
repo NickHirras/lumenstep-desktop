@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
-from input_devices import DEFAULTS, Profile, set_dark
+from input_devices import DEFAULTS, Profile, set_dark, system_layout
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -54,6 +54,43 @@ class InputTests(unittest.TestCase):
                                     ('touchpad','clickMethod','buttonAreas'),
                                     ('touchpad','sendEventsMode','disabledOnExternalMouse')]:
             self.assertEqual(tree.findtext(f'.//device[@category="{cat}"]/{name}'),expected)
+
+    def test_system_default_is_the_computers_layout(self):
+        system = self.home/'keyboard'
+        def environment(name, text=None):
+            if text is None:
+                system.unlink(missing_ok=True)
+            else:
+                system.write_text(text)
+            profile = Profile(self.home/name, self.home, system)
+            profile.start()
+            return (profile.config/'environment').read_text().split()
+        german = 'XKBMODEL="pc105"\nXKBLAYOUT="de"\nXKBVARIANT="nodeadkeys"\nXKBOPTIONS=""\n'
+        self.assertEqual(environment('german', german),
+                         ['XKB_DEFAULT_LAYOUT=de', 'XKB_DEFAULT_VARIANT=nodeadkeys'])
+        self.assertEqual(environment('plain', 'XKBLAYOUT="fr"\nXKBVARIANT=""\n'),
+                         ['XKB_DEFAULT_LAYOUT=fr', 'XKB_DEFAULT_VARIANT='])
+        # Nothing usable leaves the compositor's own default, and shell is never run.
+        self.assertEqual(environment('none'), [])
+        self.assertEqual(environment('empty', 'XKBLAYOUT=""\n'), [])
+        self.assertEqual(environment('shell', 'XKBLAYOUT="$(touch %s)"\nXKBVARIANT="x"\n' % (self.home/'ran')), [])
+        self.assertFalse((self.home/'ran').exists())
+        self.assertEqual(system_layout(self.home), ('', ''))
+        # A layout the account chose wins, and brings no variant with it.
+        system.write_text(german)
+        with patch.dict('os.environ', {'LABWC_PID': '0'}):
+            self.profile.change('layout', 1)
+            self.profile.change('compose', 1)
+        chosen = Profile(self.home/'chosen', self.home, system)
+        chosen.start()
+        self.assertEqual((chosen.config/'environment').read_text().split(),
+                         ['XKB_DEFAULT_LAYOUT=us', 'XKB_DEFAULT_VARIANT=', 'XKB_DEFAULT_OPTIONS=compose:menu'])
+        # Compose alone keeps the computer's layout.
+        (self.home/'.config/lumenstep-input.json').write_text('{"compose": "compose:menu"}')
+        compose = Profile(self.home/'compose', self.home, system)
+        compose.start()
+        self.assertEqual((compose.config/'environment').read_text().split(),
+                         ['XKB_DEFAULT_LAYOUT=de', 'XKB_DEFAULT_VARIANT=nodeadkeys', 'XKB_DEFAULT_OPTIONS=compose:menu'])
 
     @patch('input_devices.reload_compositor')
     def test_scrolling_is_natural_until_chosen(self, reload):

@@ -100,6 +100,10 @@ NSString *LICountryForKeyboard(LMPlaces *places, NSString *keyboard);
     NSString *language, *keyboard, *place, *name, *login, *computer, *password;   // place: a time zone name
     LIDrive *drive;
     LIShare *share;   // nil when LumenStep takes the whole drive.
+    // The computer is for someone else: no account is made, and its owner
+    // makes one at the first start. A name or password typed before that was
+    // chosen stays in its field and out of the request.
+    BOOL someoneElse;
 }
 // nil when an answer is missing. The password is in the result; never log it.
 - (NSDictionary *)request;

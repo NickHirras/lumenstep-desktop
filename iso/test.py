@@ -18,6 +18,11 @@ screen is kept as a screenshot under build/iso/test/<scenario>/shots.
                waits, the wait ends, and the right password still works.
     small      A drive too small to install on stops the flow, untouched.
     failure    The drive fails in the middle of an installation.
+    someone-else
+               Set Up for Someone Else, with a German keyboard: no account is
+               made and no network is carried over. The computer is shut down,
+               and at its first start its owner makes the account, is signed
+               in and is met by Welcome. From then on, the ordinary sign-in.
 
 The installer updating itself, against an archive that exists only inside the
 machine (installer/app/test/disposable_archive.py), run by name or with `updates`:
@@ -55,19 +60,28 @@ OUT = os.path.join(vm.BUILD, 'iso', 'test')
 SMALLEST = '20G'
 NAME, LOGIN, PASSWORD = 'Maya Okafor', 'maya', 'tide pool 42'
 DRIVE = 'Samsung SSD 870 EVO'
+# A check that something is not so. Under "set -e" a line that begins with "!"
+# never stops a script, whatever it finds.
+NEVER = 'never() { if "$@" >/dev/null 2>&1; then echo "should not hold: $*" >&2; exit 1; fi; }'
 # What every installed system must report, checked as root inside it.
 INSTALLED = r'''
 set -e
+''' + NEVER + r'''
 mokutil --sb-state | grep -qx 'SecureBoot enabled'
 [ "$(findmnt -n -o FSTYPE,FSROOT /)" = 'btrfs /@rootfs' ]
 [ "$(findmnt -n -o FSROOT /home)" = /@home ]
 [ "$(findmnt -n -o FSROOT /.snapshots)" = /@snapshots ]
 findmnt -n -o OPTIONS / | grep -q 'compress=zstd:1' && findmnt -n -o OPTIONS / | grep -q noatime
 swapon --noheadings | grep -q .
-! dpkg -l lumenstep-installer calamares live-boot 2>/dev/null | grep -q '^ii'
+[ -z "$(dpkg -l lumenstep-installer calamares live-boot 2>/dev/null | grep '^ii')" ]
 id -nG maya | tr ' ' '\n' | grep -qx sudo
 [ "$(passwd -S root | cut -d' ' -f2)" = L ]
 [ "$(hostname)" = maya-computer ]
+# Every account reads the names a computer knows itself by. APT looks them up as another.
+[ "$(stat -c '%a %U' /etc/hosts)" = '644 root' ]
+runuser -u nobody -- getent hosts "$(hostname)" >/dev/null
+# Nothing is waiting to make another account.
+never test -e /var/lib/lumenstep-first-start/pending
 openssl x509 -noout -subject -in /etc/ssl/certs/ssl-cert-snakeoil.pem | grep -q 'CN *= *maya-computer'
 [ "$(stat -c '%a %U:%G' /etc/ssl/private/ssl-cert-snakeoil.key)" = '640 root:ssl-cert' ]
 [ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/America/Chicago ]
@@ -77,7 +91,7 @@ systemctl is-active -q apt-daily.timer apt-daily-upgrade.timer
 grep -q 'pam_faillock.so preauth' /etc/pam.d/common-auth
 grep -q "Restore LumenStep" /boot/grub/grub.cfg
 grep -q "^menuentry 'LumenStep GNU/Linux' " /boot/grub/grub.cfg
-! grep -q "^menuentry 'Debian" /boot/grub/grub.cfg
+never grep -q "^menuentry 'Debian" /boot/grub/grub.cfg
 test -z "$(systemctl --failed --no-legend)"
 '''
 
@@ -532,11 +546,7 @@ def first_start(run, disk, model=DRIVE, started=False):
         assert not run.guest('ls /usr/lib/systemd/user/gnome-keyring-daemon.service.d/lumenstep-*.conf 2>/dev/null || true'), \
             f'programs cannot keep a secret in the Login keyring in this first session: {found}'
         run.note('this ISO was built before LumenStep had the keyring serve a first session, so nothing is kept until the next sign-in')
-    try:
-        run.guest(run.checks)
-    except vm.Failure:
-        run.note(run.guest('set -x;' + run.checks.replace('set -e', ''), check=False))
-        raise
+    checked(run, run.checks)
     facts = run.guest('''
         mokutil --sb-state
         echo "started by: $(efibootmgr | sed -n 's/^BootCurrent: //p') $(efibootmgr | grep -c shimx64) shim entries"
@@ -1327,8 +1337,223 @@ def update_offline(run):
     run.untouched('offline, up to the name')
 
 
+# A Wi-Fi network as joining one during setup leaves it: saved for every
+# account, password and all. The network does not exist.
+WIFI, WIFI_PASSWORD = 'Harbor Cafe', 'harbor light 7'
+JOINED = f"""set -e
+install -m600 /dev/stdin '/etc/NetworkManager/system-connections/{WIFI}.nmconnection' <<'END'
+[connection]
+id={WIFI}
+uuid=6d1f0c1e-5a4b-4b7e-9d53-0e2a8f1c7a11
+type=wifi
+
+[wifi]
+mode=infrastructure
+ssid={WIFI}
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk={WIFI_PASSWORD}
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+END
+nmcli connection reload
+nmcli -t -f NAME connection show | grep -qx '{WIFI}'"""
+FIRST_START = '/usr/lib/lumenstep/first-start'
+FIRST_START_STATE = '/var/lib/lumenstep-first-start'
+FIRST_START_ACCOUNT = '_lumenstep-first-start'
+PEOPLE = "awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' /etc/passwd | paste -sd,"
+# What a computer set up for someone else must report before its owner has
+# answered anything, checked as root inside it at its first start.
+HANDED_OVER = rf'''
+set -e
+{NEVER}
+# Nobody has an account, nobody can sign in as root, and no home was made.
+test -z "$({PEOPLE})"
+[ "$(passwd -S root | cut -d' ' -f2)" = L ]
+test -z "$(ls -A /home)"
+# The installer's marker, exactly as first start reads it, and first start is due.
+[ "$(cat {FIRST_START_STATE}/pending)" = 'lumenstep-first-start 1' ]
+[ "$(wc -l <{FIRST_START_STATE}/pending)" = 1 ]
+[ "$(stat -c '%a %U:%G' {FIRST_START_STATE}/pending)" = '644 root:root' ]
+[ "$(stat -c '%a %U:%G' {FIRST_START_STATE})" = '755 root:root' ]
+{FIRST_START}/helper armed
+# Named for the kind of computer it is, and for nobody.
+[ "$(hostname)" = lumenstep-computer ] && [ "$(cat /etc/hostname)" = lumenstep-computer ]
+[ "$(stat -c '%a %U' /etc/hosts)" = '644 root' ]
+grep -qx '127.0.1.1  lumenstep-computer' /etc/hosts
+runuser -u nobody -- getent hosts lumenstep-computer localhost >/dev/null
+# Administrators are the members of sudo, by Debian's own rule.
+grep -q '^%sudo[[:space:]]*ALL=(ALL:ALL) ALL$' /etc/sudoers && visudo -c >/dev/null
+# The installing person's network stayed with them.
+test -z "$(ls -A /etc/NetworkManager/system-connections 2>/dev/null)"
+never grep -rqF -e '{WIFI_PASSWORD}' -e '{WIFI}' /etc /var/lib/NetworkManager
+# The keyboard and the time zone are the installer's answers.
+grep -qx 'XKBLAYOUT="de"' /etc/default/keyboard
+[ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/Europe/Berlin ]
+[ -z "$(dpkg -l lumenstep-installer calamares live-boot 2>/dev/null | grep '^ii')" ]
+mokutil --sb-state | grep -qx 'SecureBoot enabled'
+test -z "$(systemctl --failed --no-legend)"
+'''
+
+
+def german(text):
+    """The keys that type a text on a German keyboard: Y and Z change places."""
+    return text.translate(str.maketrans('yzYZ', 'zyZY'))
+
+
+def copies(run, moment):
+    """Note the saved copies as snapper has them and as the startup menu
+    offers them, and return both."""
+    run.wait_for('! systemctl is-active -q lumenstep-restore-menu.service && test -s /boot/grub/grub-btrfs.cfg',
+                 120, 'the startup entries')
+    saved = run.guest("snapper --no-dbus -c root list --columns number,type,description | tail -n +3 | "
+                      "sed 's/ *| */, /g; s/^ *//; s/ *$//' | paste -sd';'")
+    titles = offered(run.guest('cat /boot/grub/grub-btrfs.cfg'))
+    run.note(f'{moment}, saved copies (number, type, description): {saved}')
+    run.note(f'{moment}, the startup menu offers: ' + ' | '.join(titles))
+    return saved, titles
+
+
+def checked(run, checks):
+    """Hold the system to a list of checks, and say which one failed."""
+    try:
+        run.guest(checks)
+    except vm.Failure:
+        run.note(run.guest('set -x;' + checks.replace('set -e', ''), check=False))
+        raise
+
+
+def someone_else(run):
+    """Set Up for Someone Else, from the USB drive to the owner's desktop."""
+    machine = live_desktop(run, network='none')
+    # The installing person had joined a network. It must not travel.
+    run.guest(JOINED)
+    assert run.page() == 'welcome', run.page()
+    machine.key('ret')
+    deadline = time.monotonic() + 60
+    while run.page() in ('welcome', 'checking'):
+        if time.monotonic() > deadline:
+            raise vm.Failure('the installer never finished looking at the drives')
+        time.sleep(0.4)
+    run.wait_page('keyboard')
+    # A German keyboard, tried in the field under the list: the Z key types a Y.
+    machine.type('germ')
+    time.sleep(0.6)
+    machine.key('ret')
+    time.sleep(0.6)
+    machine.key('tab')
+    machine.key('tab')
+    machine.type('zy')
+    run.shot('keyboard-german')
+    run.go('internet.none')
+    run.go('name')
+    run.shot('name')
+    # The other answer to the question: past the sign-in name's button and Back.
+    machine.key('tab')
+    machine.key('tab')
+    machine.key('tab')
+    time.sleep(0.4)
+    run.shot('name-for-someone-else')
+    # No password is asked. Germany keeps one time, so the zone is chosen already.
+    run.go('place', 'spc')
+    run.shot('place')
+    run.go('drive')
+    run.go('confirm')
+    run.shot('confirm')
+    run.untouched('before the confirmation was answered')
+    time.sleep(1.2)
+    machine.key('tab')
+    time.sleep(0.4)
+    machine.key('spc')
+    wait_installed(run)
+    machine.key('ret')
+    machine.wait_off(120)
+    run.stop()
+
+    # The computer is handed over, and its owner turns it on.
+    machine = run.start(disks=[(os.path.join(run.dir, 'drive.qcow2'), DRIVE)], network='none')
+    machine.wait_agent(240)
+    run.wait_for(f'pgrep -u {FIRST_START_ACCOUNT} -x LumenFirstStart >/dev/null', 180, 'the first start')
+    run.wait_page('hello', 60, 'first-start')
+    time.sleep(3)
+    run.shot('first-start')
+    checked(run, HANDED_OVER)
+    shown = run.guest(f"""pgrep -x LumenGreeter >/dev/null && echo 'sign-in screen' || echo 'no sign-in screen'
+        tr '\\0' '\\n' </proc/$(pgrep -u {FIRST_START_ACCOUNT} -x LumenFirstStart)/environ | grep '^XKB_DEFAULT_LAYOUT='""")
+    assert shown.splitlines() == ['no sign-in screen', 'XKB_DEFAULT_LAYOUT=de'], shown
+    run.note('before its owner answers anything: no account and no home, root locked, the marker as first start '
+             'reads it, first start due, the computer named lumenstep-computer, /etc/hosts 644 root, no saved '
+             'network, a German keyboard and the time zone of Berlin')
+    # Every copy that exists now was saved before anyone had an account.
+    saved, titles = copies(run, 'before first start finishes')
+    assert 'installed' in saved and any('When LumenStep was installed' in title for title in titles), (saved, titles)
+
+    owner_answers(run)
+
+    # Signed in directly, never by way of the sign-in screen, and met by Welcome.
+    run.wait_for(f'pgrep -u {LOGIN} -f desktop/shell.py >/dev/null', 180, 'the desktop after first start')
+    time.sleep(8)
+    assert run.guest('pgrep -x LumenGreeter >/dev/null && echo shown || echo never') == 'never'
+    # The keyboard came along: the name was typed on it, and the owner's desktop has it.
+    owned = rf"""set -e
+        test "$({PEOPLE})" = {LOGIN}
+        test "$(getent passwd {LOGIN} | cut -d: -f5)" = '{NAME}'
+        tr '\0' '\n' </proc/$(pgrep -u {LOGIN} -f desktop/shell.py | head -1)/environ | grep -qx XKB_DEFAULT_LAYOUT=de
+        test -z "$(ls -A {FIRST_START_STATE})"
+        if {FIRST_START}/helper armed 2>/dev/null; then echo 'first start is still due'; exit 1; fi"""
+    checked(run, owned)
+    # Their password opened the Login keyring, though no sign-in screen took it.
+    keyring_open(run, LOGIN)
+    run.note(f'{NAME} made the account {LOGIN} on a German keyboard and is signed in with it, the Login keyring '
+             'open, and first start is over')
+    welcomed(run)
+    run.shot('owner-desktop')
+    copies(run, 'after first start')
+
+    # Signing out, then a restart: the ordinary sign-in screen, and the owner's password.
+    run.guest(f'loginctl terminate-user {LOGIN}')
+    run.wait_for('pgrep -x LumenGreeter >/dev/null', 90, 'the sign-in screen after signing out')
+    time.sleep(4)
+    run.shot('signed-out')
+    before = machine.boot()
+    run.guest('systemctl reboot', check=False)
+    machine.wait_restart(before, 300)
+    sign_in(run, 'restarted-sign-in')
+    checked(run, owned)
+    checked(run, INSTALLED.replace('maya-computer', 'lumenstep-computer').replace('America/Chicago', 'Europe/Berlin'))
+    run.shot('owner-signed-in-again')
+    run.note('after a restart: the ordinary sign-in screen, the owner signs in with their password on the same '
+             'keyboard, and the system is as any installed one')
+
+
+def owner_answers(run):
+    """The first-start pages, by keyboard, as the owner: no network, the time
+    zone the computer was set up with, a name and a password."""
+    machine = run.machine
+    app = 'first-start'
+    run.go('internet.none', app=app)
+    run.shot('first-start-no-internet')
+    # The installer's time zone is offered, and Return keeps it.
+    run.go('place.guess', app=app)
+    run.shot('first-start-time-zone')
+    run.go('name', app=app)
+    machine.type(german(NAME))
+    run.shot('first-start-name')
+    run.go('password', app=app)
+    machine.type(PASSWORD)
+    machine.key('tab')
+    machine.type(PASSWORD)
+    run.shot('first-start-password')
+    machine.key('ret')
+
+
 SCENARIOS = {'live': live, 'install': install, 'virtual': virtual, 'restore': restore, 'protection': protection,
-             'small': small, 'failure': failure}
+             'small': small, 'failure': failure, 'someone-else': someone_else}
 BESIDE = {'beside-linux': beside_linux, 'beside-windows': beside_windows, 'beside-stops': beside_stops}
 UPDATES = {'update': update, 'update-refused': update_refused, 'update-offline': update_offline}
 

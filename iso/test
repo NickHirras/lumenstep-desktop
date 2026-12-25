@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The ISO, installer and restore tests in QEMU. Run through `./lumen iso-test`.
-# Names of scenarios run just those: live install virtual restore small failure.
+# Names of scenarios run just those: live install virtual restore protection small
+# failure someone-else.
 #
 # Needs qemu-system-x86, ovmf and tesseract-ocr on this machine, and an ISO from
 # `./lumen iso`. Only virtual drives below build/ are attached; see iso/vm.py.

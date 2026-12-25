@@ -141,15 +141,16 @@
 @interface LIConfirm : LMSetupPane {
     LIDriveCard *card;
     LIDrive *drive;
-    NSTextField *erase, *undo, *others;
+    NSTextField *erase, *undo, *others, *repeated;
 }
-// share is nil when the whole drive is erased.
-- (id)initWithDrive:(LIDrive *)value share:(LIShare *)share;
+// share is nil when the whole drive is erased. answer is an earlier answer
+// that changes what the computer will be, repeated here in a sentence, or nil.
+- (id)initWithDrive:(LIDrive *)value share:(LIShare *)share answer:(NSString *)answer;
 - (NSRect)cardFrameForWidth:(CGFloat)width;
 - (LIDriveCard *)card;
 @end
 @implementation LIConfirm
-- (id)initWithDrive:(LIDrive *)value share:(LIShare *)share {
+- (id)initWithDrive:(LIDrive *)value share:(LIShare *)share answer:(NSString *)answer {
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     drive = [value retain];
     card = [[[LIDriveCard alloc] initWithDrive:drive] autorelease];
@@ -163,6 +164,7 @@
     undo = [self label:weight font:LMFont(LMTypeBodySize, YES) role:LMSetupRoleInk];
     others = [self label:LIText(share ? @"confirm.beside.care" : @"confirm.others")
                     font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
+    if ([answer length]) repeated = [self label:answer font:LMFont(LMTypeBodySize, NO) role:LMSetupRoleMuted];
     return self;
 }
 - (void)dealloc { [drive release]; [super dealloc]; }
@@ -170,13 +172,29 @@
 - (NSRect)cardFrameForWidth:(CGFloat)width {
     return NSMakeRect(0, 0, width, [LIDriveCard heightFor:drive width:width]);
 }
-- (void)arrange {
-    CGFloat width = NSWidth([self bounds]);
+// Places the card and the paragraphs under it, and returns where they end.
+- (CGFloat)layOut:(CGFloat)width tight:(BOOL)tight {
     NSRect frame = [self cardFrameForWidth:width];
     [card setFrame:frame];
-    CGFloat y = [self place:erase x:0 y:NSMaxY(frame) + LMSpace5 width:width minimum:LMTypeBodyHeight];
+    CGFloat gap = tight ? LMSpace2 : LMSpace4;
+    CGFloat y = [self place:erase x:0 y:NSMaxY(frame) + (tight ? LMSpace3 : LMSpace5) width:width
+                    minimum:LMTypeBodyHeight];
     y = [self place:undo x:0 y:y + LMSpace2 width:width minimum:LMTypeBodyHeight];
-    [self place:others x:0 y:y + LMSpace4 width:width minimum:LMTypeBodyHeight];
+    y = [self place:others x:0 y:y + gap width:width minimum:LMTypeBodyHeight];
+    if (repeated) y = [self place:repeated x:0 y:y + gap width:width minimum:LMTypeBodyHeight];
+    return y;
+}
+- (void)arrange {
+    CGFloat width = NSWidth([self bounds]);
+    // A short window closes the paragraphs up before it cuts the last one off.
+    if ([self layOut:width tight:NO] > NSHeight([self bounds])) [self layOut:width tight:YES];
+}
+// Every paragraph is something to know before the drive changes, so in one
+// column the page's symbol gives way to them.
+- (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width {
+    CGFloat needed = [self layOut:width tight:NO];
+    [self arrange];
+    return needed;
 }
 @end
 

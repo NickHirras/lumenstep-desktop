@@ -8,6 +8,9 @@ can change what the next check or installation does:
     drives    windows | two | empty | locked | small | none | broken | not-live
               asleep | unclean | bitlocker | full | tight | several | ubuntu | debian | old
     install   ok | changed | before | middle | silent | lost | asleep
+    first-start   yes | no: whether the system on the USB drive can ask an
+              owner for their account at its first start. A USB drive made
+              before that existed cannot.
 """
 import json
 import os
@@ -122,7 +125,7 @@ def main():
                 drive='untouched')
             sys.exit(1)
         say(event='probe', uefi=True, hibernation=False, requiredBytes=REQUIRED, secureBoot=True,
-            memory=16 * 1024 ** 3, drives=DRIVES[scenario])
+            memory=16 * 1024 ** 3, firstStart=setting('first-start', 'yes') == 'yes', drives=DRIVES[scenario])
         return
     request = json.load(sys.stdin)
     with open(f'{STATE}/request.json', 'w') as file:

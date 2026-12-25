@@ -168,6 +168,7 @@ static BOOL LIClaimInstance(void) {
     LMConnectStep *connect;
     LMTimeZoneStep *zoneStep;
     BOOL advancing;   // Past the keyboard, once the connection has been looked at.
+    BOOL joinedWifi;  // A Wi-Fi network was joined on the way here.
 
     // Page bodies live as long as the app, so answers survive Back.
     LMSetupChooser *languageBody, *keyboardBody, *driveBody, *howBody, *shareBody;
@@ -199,6 +200,7 @@ static BOOL LIClaimInstance(void) {
 - (void)resumeWith:(NSDictionary *)kept;
 - (NSString *)stepFrom:(NSString *)step by:(NSInteger)direction;
 - (void)pastInternet;
+- (BOOL)offersSomeoneElse;
 @end
 
 @implementation LIController
@@ -351,6 +353,8 @@ static BOOL LIClaimInstance(void) {
     if ([step isEqual:LILanguage]) return [languages count] < 2;
     if ([step isEqual:LIInternet]) return [connect isOnline];
     if ([step isEqual:LIUpdateStep]) return ![updater offers];
+    // The owner of a computer set up for someone else chooses the password.
+    if ([step isEqual:LIPassword]) return answers->someoneElse;
     // Only a drive that holds another system raises the question of keeping it,
     // and only more than one way to share raises the question of how.
     if ([step isEqual:LIHowStep]) return ![answers->drive->systems count];
@@ -531,7 +535,29 @@ static BOOL LIClaimInstance(void) {
     }
     LMSetupPage *page = [self question:LIName shape:3 icon:LMIconPerson body:nameForm];
     page->focus = [[nameForm fieldForKey:@"name"] retain];
+    if ([self offersSomeoneElse]) {
+        // The other answer to "What's your name?": it is not my computer.
+        [page->message autorelease];
+        page->message = [LIText(@"name.otherMessage") copy];
+        page->secondary = [LIText(@"name.other") copy];
+    }
     return page;
+}
+
+// Whether the system on the USB drive can ask an owner for their account at
+// its first start. One made before that existed cannot, and is not offered
+// the choice: nobody could sign in to what it installed.
+- (BOOL)offersSomeoneElse {
+    id able = [probe objectForKey:@"firstStart"];
+    return [able respondsToSelector:@selector(boolValue)] && [able boolValue];
+}
+
+// The name of a computer nobody is named for yet says what kind it is.
+- (void)setUpForSomeoneElse {
+    answers->someoneElse = YES;
+    [answers->computer autorelease];
+    answers->computer = [LMAccountComputerName(nil, LIRead(@"/sys/class/dmi/id/chassis_type")) copy];
+    [self advanceFrom:LIName];
 }
 
 - (NSString *)proposedLogin { return LMAccountLoginFromName([nameForm stringForKey:@"name"], taken); }
@@ -694,7 +720,8 @@ static BOOL LIClaimInstance(void) {
     // is just as final once it starts, so it is guarded the same way.
     page->tone = share ? LMSetupToneCommit : LMSetupToneConsequence;
     [confirmBody release];
-    confirmBody = [[LIConfirm alloc] initWithDrive:answers->drive share:share];
+    confirmBody = [[LIConfirm alloc] initWithDrive:answers->drive share:share
+        answer:answers->someoneElse ? LIText(@"confirm.other") : nil];
     page->body = [confirmBody retain];
     // Going back holds the focus and Return. The act takes a deliberate reach.
     page->primary = [LIText(share ? @"confirm.beside.install" : @"confirm.erase") copy];
@@ -714,14 +741,26 @@ static BOOL LIClaimInstance(void) {
     LMSetupPage *page = [self page:LIDone text:LIDone shape:5 icon:LMIconCheck];
     page->tone = LMSetupToneDone;
     // The sign-in page already holds the new account's name. Only a second
-    // system on the drive leaves something to say.
-    NSString *text = @"";
+    // system on the drive, or a computer that is for someone else, leaves
+    // something to say.
+    NSMutableArray *said = [NSMutableArray array], *owner = [NSMutableArray array];
     if (answers->share) {
         NSString *other = answers->share->system;
-        text = LISentence(LIFormat(@"done.beside", other));
-        if ([other hasPrefix:@"Windows"]) text = [NSString stringWithFormat:@"%@ %@", text, LIText(@"done.besideWindows")];
+        [said addObject:LISentence(LIFormat(@"done.beside", other))];
+        if ([other hasPrefix:@"Windows"]) [said addObject:LIText(@"done.besideWindows")];
     }
-    page->body = [[self noteWithHeading:nil text:text details:NO] retain];
+    if (answers->someoneElse) {
+        // Nobody here turns it on next, so the page says who does.
+        [page->message autorelease];
+        page->message = [LIText(@"done.otherMessage") copy];
+        [owner addObject:LIText(@"done.other")];
+        // The internet page said the network would be remembered. Here it is not.
+        if (joinedWifi) [owner addObject:LIText(@"done.otherWifi")];
+    }
+    NSMutableArray *paragraphs = [NSMutableArray array];
+    for (NSArray *sentences in [NSArray arrayWithObjects:owner, said, nil])
+        if ([sentences count]) [paragraphs addObject:[sentences componentsJoinedByString:@" "]];
+    page->body = [[self noteWithHeading:nil text:[paragraphs componentsJoinedByString:@"\n\n"] details:NO] retain];
     page->primary = [LIText(@"done.shutDown") copy];
     page->secondary = [LIText(@"done.later") copy];
     return page;
@@ -864,7 +903,8 @@ static BOOL LIClaimInstance(void) {
         // After a failed installation the answers stand. Only the drive is in question.
         BOOL keeping = stop->choosesAgain;
         [self startProbe];
-        [self continueTo:keeping ? LIKeeping : answers->password ? LIDriveStep : [self stepFrom:LIWelcome by:1]];
+        BOOL answered = answers->password || answers->someoneElse;
+        [self continueTo:keeping ? LIKeeping : answered ? LIDriveStep : [self stepFrom:LIWelcome by:1]];
     } else if ([at isEqual:LIUpdateStep]) {
         if (leading) { [self backFrom:at]; return; }
         if (primary) {
@@ -883,7 +923,8 @@ static BOOL LIClaimInstance(void) {
         [flow setBusy:YES];
         [connect check];
     } else if ([at isEqual:LIName]) {
-        [nameForm submit:nil];
+        if (primary) [nameForm submit:nil];
+        else [self setUpForSomeoneElse];
     } else if ([at isEqual:LIPassword]) {
         [passwordForm submit:nil];
     } else if ([at isEqual:LIDriveStep]) {
@@ -923,6 +964,8 @@ static BOOL LIClaimInstance(void) {
 
 - (void)submitForm:(LMForm *)form {
     if (form == nameForm) {
+        // A name is the answer of someone setting the computer up for themselves.
+        answers->someoneElse = NO;
         [answers->name autorelease];
         answers->name = [LMAccountPlainName([form stringForKey:@"name"]) copy];
         [answers->login autorelease];
@@ -1009,7 +1052,10 @@ static BOOL LIClaimInstance(void) {
     }
 }
 
-- (void)setupStep:(id)step heard:(NSDictionary *)report { [events addObject:report]; }
+- (void)setupStep:(id)step heard:(NSDictionary *)report {
+    [events addObject:report];
+    if (step == connect && [[report objectForKey:@"event"] isEqual:@"joined"]) joinedWifi = YES;
+}
 
 - (void)install {
     NSDictionary *request = [answers request];

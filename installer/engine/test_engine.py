@@ -282,5 +282,110 @@ class CloserLook(unittest.TestCase):
                          {'kind': 'ntfs', 'path': path, 'used': 5, 'windows': True, 'asleep': False, 'unclean': False})
 
 
+class SomeoneElse(unittest.TestCase):
+    """A computer set up for someone else: no account, and first start."""
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+
+    def image(self, helper=True, folder=True):
+        """A stand-in for the system the installer copies to the drive."""
+        root = tempfile.mkdtemp(dir=self.scratch.name)
+        if helper:
+            os.makedirs(os.path.dirname(root + engine.FIRST_START))
+            Path(root + engine.FIRST_START).write_text('#!/bin/sh\n')
+            os.chmod(root + engine.FIRST_START, 0o755)
+        if folder:
+            os.makedirs(root + '/var/lib/lumenstep-first-start')
+        return root
+
+    def answer(self, request, image=None):
+        def fail(code, message):
+            raise Refused(code)
+        offered = engine.first_start(image) if image else False
+        with mock.patch.object(engine, 'fail', fail), mock.patch.object(engine, 'first_start', return_value=offered):
+            try:
+                return engine.account_for(request)
+            except Refused as refused:
+                return str(refused)
+
+    def test_it_is_offered_only_when_the_copied_system_can_ask(self):
+        self.assertTrue(engine.first_start(self.image()))
+        self.assertFalse(engine.first_start(self.image(helper=False)))
+        self.assertFalse(engine.first_start(self.image(folder=False)))
+        # A helper that cannot be run is not one.
+        image = self.image()
+        os.chmod(image + engine.FIRST_START, 0o644)
+        self.assertFalse(engine.first_start(image))
+        self.assertFalse(engine.first_start(self.scratch.name + '/nothing'))
+
+    def test_an_ordinary_request_makes_the_account_now(self):
+        request = {'user': {'name': 'Maya Lin', 'login': 'maya', 'computer': 'maya-laptop', 'password': 'p'}}
+        self.assertEqual(self.answer(dict(request)), ('now', ''))
+        self.assertEqual(self.answer(dict(request, account='now')), ('now', ''))
+
+    def test_a_request_for_someone_else_keeps_only_the_computers_name(self):
+        request = {'account': 'first-start',
+                   'user': {'computer': 'lumenstep-laptop', 'name': 'Maya Lin', 'login': 'maya', 'password': 'secret'}}
+        self.assertEqual(self.answer(request, self.image()), ('first-start', 'lumenstep-laptop'))
+        self.assertEqual(request['user'], {'computer': 'lumenstep-laptop'})
+
+    def test_a_usb_drive_from_before_first_start_refuses(self):
+        request = {'account': 'first-start', 'user': {'computer': 'lumenstep-laptop'}}
+        self.assertEqual(self.answer(request, self.image(helper=False)), 'no-first-start')
+        self.assertEqual(self.answer(dict(request)), 'no-first-start')
+
+    def test_a_name_no_computer_could_have_refuses(self):
+        for computer in ('', 'Lumen Step', '-laptop', 'laptop-', 'a' * 64, 'x\ny', 'lumenstep_laptop', None, 7):
+            request = {'account': 'first-start', 'user': {'computer': computer}}
+            self.assertEqual(self.answer(request, self.image()), 'bad-request', computer)
+        self.assertEqual(self.answer({'account': 'first-start'}, self.image()), 'bad-request')
+        self.assertEqual(self.answer({'account': 'first-start', 'user': 'maya'}, self.image()), 'bad-request')
+        self.assertEqual(self.answer({'account': 'later', 'user': {'computer': 'a'}}, self.image()), 'bad-request')
+
+    def test_the_settings_leave_out_the_account_and_the_networks(self):
+        usual = (HERE / 'calamares/settings.conf').read_text()
+        made = engine.without_account(usual)
+        steps = lambda text: [line.strip() for line in text.splitlines() if line.strip().startswith('- ')]
+        self.assertEqual([step for step in steps(usual) if step not in ('- users', '- networkcfg')], steps(made))
+        self.assertNotIn('users', made)
+        self.assertNotIn('networkcfg', made)
+        # Everything else is the usual file, line for line.
+        self.assertEqual([line for line in usual.splitlines() if line.strip() not in ('- users', '- networkcfg')],
+                         made.splitlines())
+        # The keyboard is still set, and the finishing script still runs.
+        self.assertEqual(steps(made).count('- keyboard'), 2)
+        self.assertIn('- shellprocess@finish', steps(made))
+
+    def test_settings_that_changed_shape_are_not_guessed_at(self):
+        usual = (HERE / 'calamares/settings.conf').read_text()
+        self.assertIsNone(engine.without_account(usual.replace('  - networkcfg\n', '')))
+        self.assertIsNone(engine.without_account(usual.replace('  - users\n', '', 1)))
+        self.assertIsNone(engine.without_account(''))
+
+    def test_the_settings_folder_is_made_for_this_installation(self):
+        # As packaged, the folder also holds a link to Calamares' own qml,
+        # and Calamares refuses to start from a folder without one.
+        home, state = self.scratch.name + '/home', self.scratch.name + '/state'
+        shutil.copytree(HERE / 'calamares', home)
+        os.symlink('/usr/share', home + '/qml')
+        os.mkdir(state)
+        self.assertEqual(engine.settings_for('now', home, state), home)
+        self.assertEqual(os.listdir(state), [])
+        for _ in range(2):   # A second installation after a failed one starts the folder over.
+            own = engine.settings_for('first-start', home, state)
+            self.assertEqual(own, state + '/calamares')
+            self.assertEqual(sorted(os.listdir(own)), ['branding', 'modules', 'qml', 'settings.conf'])
+            self.assertEqual(Path(own, 'settings.conf').read_text(),
+                             engine.without_account(Path(home, 'settings.conf').read_text()))
+            for shared in ('branding', 'modules', 'qml'):
+                self.assertEqual(os.readlink(f'{own}/{shared}'), f'{home}/{shared}')
+            self.assertTrue(os.path.samefile(own + '/modules/users.conf', home + '/modules/users.conf'))
+            self.assertTrue(os.path.isdir(own + '/branding/lumenstep'))
+        broken = tempfile.mkdtemp(dir=self.scratch.name)
+        Path(broken, 'settings.conf').write_text('sequence:\n- exec:\n  - partition\n')
+        self.assertIsNone(engine.settings_for('first-start', broken, state))
+
+
 if __name__ == '__main__':
     unittest.main()

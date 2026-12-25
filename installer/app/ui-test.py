@@ -1087,9 +1087,230 @@ def update():
     del os.environ['LUMEN_REDUCED_MOTION']
 
 
+def someone_else():
+    """Set Up for Someone Else: no name and no password are asked, and the
+    confirmation and the last page say what happens at the first start."""
+    def other(app):
+        """From the name field to the button, by keyboard: past the sign-in
+        name's button and Back. In a session the window's own buttons come
+        after Continue, so the way there is forward."""
+        app.key('Tab', 'Tab', 'Tab')
+
+    def click_other(app):
+        """Click the button beside Continue."""
+        size = dict(line.split('=') for line in app.xdo('getwindowgeometry', '--shell', app.window).splitlines())
+        app.xdo('mousemove', '--window', app.window, str(int(size['WIDTH']) - 250), str(int(size['HEIGHT']) - 44),
+                'sleep', '.1', 'mousedown', '1', 'sleep', '.1', 'mouseup', '1')
+        app.xdo('mousemove', '--window', app.window, str(int(size['WIDTH']) // 2), '20')
+
+    def for_someone_else(request):
+        assert request['account'] == 'first-start', request
+        # Named for the kind of computer this runs on, and for nobody.
+        assert list(request['user']) == ['computer'], list(request['user'])
+        assert request['user']['computer'] in ('lumenstep-laptop', 'lumenstep-desktop', 'lumenstep-computer'), request
+        sent = json.dumps(request)
+        assert PASSWORD not in sent and 'Maya' not in sent and 'maya' not in sent, 'an answer about a person was sent'
+
+    appearance('light')
+    app = Installer()
+    app.go('keyboard')
+    app.go('internet.none')
+    app.go('name')
+    app.shot('220-name-offered')
+    # Return is still Continue, and Continue still asks for a name.
+    app.key('Return')
+    assert app.page() == 'name'
+    other(app)
+    app.shot('221-name-other-focused')
+    # No password is asked: the next question is the time zone.
+    app.go('place', 'space')
+    app.shot('222-other-place')
+    app.type('chic')
+    app.key('Return')
+    app.go('drive')
+    app.replace()
+    app.shot('223-other-confirm')
+    # Back from each changed page, and never by way of a password.
+    app.go('how', 'Escape')
+    app.go('drive', 'Escape')
+    app.go('place', 'Escape')
+    app.go('name', 'Escape')
+    app.shot('224-other-name-again')
+    other(app)
+    app.go('place', 'space')
+    app.shot('225-other-place-kept')
+    app.go('drive')
+    app.go('how')
+    app.go('confirm')
+    assert not os.path.exists(f'{app.state}/request.json'), 'The engine was asked to install before the confirmation'
+    app.reach_erase()
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    app.shot('226-other-done')
+    request = app.request()
+    for_someone_else(request)
+    assert request['mode'] == 'erase' and request['timezone'] == 'America/Chicago', request
+    assert request['keyboard'] == {'layout': 'us', 'variant': ''}, request['keyboard']
+    app.key('Return')
+    time.sleep(.8)
+    assert open(f'{app.state}/powered').read().split() == ['poweroff', '--no-wall']
+    app.close()
+
+    # Someone who started to set it up for themselves and then chose the
+    # button: what they typed stays in its fields and is not sent. By pointer.
+    app = Installer(drives='empty')
+    app.answer()
+    app.go('place', 'Escape')
+    app.go('password', 'Escape')
+    app.go('name', 'Escape')
+    click_other(app)
+    app.wait('place')
+    app.go('drive')
+    app.go('confirm')
+    app.shot('227-other-confirm-empty')
+    app.go('drive', 'Escape')
+    app.go('place', 'Escape')
+    app.go('name', 'Escape')
+    app.shot('228-other-name-kept')
+    # A name and Continue is the ordinary answer again, and it is the one sent.
+    app.go('password')
+    app.shot('229-own-password-kept')
+    app.go('place')
+    app.go('drive')
+    app.go('confirm')
+    app.shot('230-own-confirm')
+    app.reach_erase()
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    app.shot('231-own-done')
+    request = app.request()
+    assert 'account' not in request, request
+    assert (request['user']['name'], request['user']['login'], request['user']['password']) == ('Maya Lin', 'maya', PASSWORD)
+    # The computer is named after its owner again.
+    assert request['user']['computer'].startswith('maya-'), request['user']['computer']
+    app.close()
+
+    # Beside Windows, after joining Wi-Fi: the last page says what a second
+    # system means, who makes the account, and that the network is not kept.
+    app = Installer(network='wifi')
+    app.go('keyboard')
+    app.go('internet')
+    time.sleep(1.2)
+    app.key('Down')
+    app.go('internet.password')
+    app.type('correct horse')
+    app.go('name')
+    click_other(app)
+    app.wait('place')
+    app.type('chic')
+    app.key('Return')
+    app.go('drive')
+    app.go('how')
+    app.go('share')
+    app.go('confirm')
+    app.shot('232-other-confirm-beside')
+    app.reach_erase()
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    app.shot('233-other-done-beside-wifi')
+    request = app.request()
+    for_someone_else(request)
+    assert request['mode'] == 'beside', request
+    app.close()
+
+    # A failed installation keeps the answer: Try Again leads back to the drive.
+    app = Installer(drives='empty', install='middle')
+    app.go('keyboard')
+    app.go('internet.none')
+    app.go('name')
+    other(app)
+    app.go('place', 'space')
+    app.type('chic')
+    app.key('Return')
+    app.go('drive')
+    app.go('confirm')
+    app.reach_erase()
+    app.go('installing', 'space')
+    app.wait('stop.failed', 30)
+    app.set(install='ok')
+    app.key('Return')
+    app.wait('drive', 15)
+    app.go('confirm')
+    app.reach_erase()
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    for_someone_else(app.request())
+    app.close()
+
+    # A USB drive made before first start existed: the name page is as it
+    # was, with no such button. The same keys reach Continue.
+    app = Installer(first_start='no')
+    app.go('keyboard')
+    app.go('internet.none')
+    app.go('name')
+    app.shot('234-name-older-usb')
+    app.type('Maya Lin')
+    other(app)
+    app.go('password', 'space')
+    app.close()
+
+    for mode, size, prefix in (('dark', (960, 640), '240-dark'), ('light', (360, 640), '245-compact')):
+        appearance(mode)
+        app = Installer(size=size)
+        app.go('keyboard')
+        app.go('internet.none')
+        app.go('name')
+        app.shot(f'{prefix}-name-offered')
+        other(app)
+        app.shot(f'{prefix}-name-other-focused')
+        app.go('place', 'space')
+        app.type('chic')
+        app.key('Return')
+        app.go('drive')
+        app.replace()
+        app.shot(f'{prefix}-other-confirm')
+        app.reach_erase()
+        app.go('installing', 'space')
+        app.wait('done', 30)
+        app.shot(f'{prefix}-other-done')
+        for_someone_else(app.request())
+        app.close()
+    # The most there is to say, in the least room: a shared drive, for someone else.
+    app = Installer(size=(360, 640))
+    app.go('keyboard')
+    app.go('internet.none')
+    app.go('name')
+    other(app)
+    app.go('place', 'space')
+    app.type('chic')
+    app.key('Return')
+    app.go('drive')
+    app.go('how')
+    app.go('share')
+    app.go('confirm')
+    app.shot('249-compact-other-confirm-beside')
+    app.reach_erase()
+    app.go('installing', 'space')
+    app.wait('done', 30)
+    app.shot('250-compact-other-done-beside')
+    app.close()
+
+    os.environ['LUMEN_REDUCED_MOTION'] = '1'
+    app = Installer()
+    app.go('keyboard')
+    app.go('internet.none')
+    app.go('name')
+    other(app)
+    app.key('space')
+    app.wait('place', settle=0)
+    app.shot('251-reduced-other-place', settle=0)
+    app.close()
+    del os.environ['LUMEN_REDUCED_MOTION']
+
+
 def main():
     scenarios = dict(whole_drive=whole_drive, wifi=wifi, stops=stops, variants=variants, beside=beside,
-                     time_zone=time_zone, language=language, update=update)
+                     time_zone=time_zone, language=language, update=update, someone_else=someone_else)
     for name, scenario in scenarios.items():
         if ONLY and name not in ONLY:
             continue
