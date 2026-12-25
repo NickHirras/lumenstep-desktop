@@ -11,6 +11,7 @@ gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, GtkLayerShell as Layer, Gdk, Gio, GLib
 from app_logs import open_log
 import backgrounds
+from ambient import Ambient
 from concurrent.futures import ThreadPoolExecutor
 from menus import GlobalMenu
 from settings import Settings, NM, SEAT
@@ -36,7 +37,7 @@ import printers
 from continuity import ContinuityService
 from dictation import DictationController
 from captions import CaptionsController
-from lumen_mcp import MCPController
+from lumen_mcp import MCPController, default_runtime_dir
 from assistant_broker import AssistantBroker
 from widgets import WidgetBroker
 from console_server import ConsoleServer
@@ -278,6 +279,7 @@ class Desktop:
             self.drives = Drives()
         self.global_menu = GlobalMenu({**{v[0]:k for k,v in PROGRAMS.items()}, 'LumenSettings':'System Settings', 'LumenCapture':'Screenshot & Recording', 'LumenWidgets':'Widgets'})
         self.preferences = Preferences(self, PERSONAL, PROGRAMS)
+        self.ambient = Ambient(PERSONAL, default_runtime_dir())
         self.settings = Settings(self, ROOT, THEME)
         self.capture = Capture(self, ROOT, THEME)
         self.switcher = WindowSwitcher(self, surface)
@@ -288,6 +290,7 @@ class Desktop:
         self.clock_popover = CalendarPopover(self)
         self.workspaces = WorkspaceController(self)
         self.notifications = Notifications(self, OUT, PERSONAL)
+        self.ambient.private = self.notifications.private
         self.privacy = PrivacyController(self, backend=SystemProbeBackend(pulse=self.settings.pulse))
         self.activities = ActivitiesController(self)
         self.focus_session = FocusSessionController(self)
@@ -296,6 +299,7 @@ class Desktop:
             self.settings.printer_service, activities=self.activities, notices=self.notifications,
             show=lambda: self.settings.show('printers'))
         self._was_locked = False
+        self._was_private = False
         self.mcp = MCPController(
             self,
             personal=PERSONAL,
@@ -557,7 +561,20 @@ class Desktop:
     def _on_continuity_pairing(self, req):
         self.settings.on_continuity_pairing(req)
 
+    def ambient_changed(self):
+        """Discard visible results and pending responses from a previous grant."""
+        self.notifications.ambient_preferences_changed()
+        self.assistant._broadcast_state()
+        self.clipboard.actions.invalidate_ambient_actions()
+        self.clipboard.actions.on_lock()
+        launcher = self.layers.launcher
+        launcher.recall.forget()
+        launcher.targets.clear()
+        if launcher.search is not None:
+            launcher.toggle()
+
     def end_session(self):
+        self.ambient.shutdown()
         self.capture.restore_privacy()
         if self.console:
             self.console.shutdown()
@@ -607,7 +624,7 @@ class Desktop:
     def build_system_menu(self):
         self.leaving.refresh()
         choices = [('System Settings…', lambda: self.settings.show()),
-                   ('Assistant…     Super+A', self.assistant.show),
+                   ('Assistant…     Super+A', lambda: self.assistant.show()),
                    ('Widgets…     Super+W', self.widgets.show_browser),
                    ('Actions…     Super+/', self.clipboard.actions.show),
                    ('Clipboard History…     Super+V', self.clipboard.show)]
@@ -678,6 +695,8 @@ class Desktop:
         self.layers.dock()
 
     def tick(self):
+        if self.ambient.tick() and self.settings.channel:
+            self.settings.publish()
         self.clipboard.sync_appearance()
         if getattr(self, 'dictation', None):
             self.dictation.check_health()
@@ -689,6 +708,10 @@ class Desktop:
             if locked_now and not prev_locked:
                 self.assistant.on_lock()
                 self.summon.forget()
+            private = locked_now or self.notifications.private()
+            if private and not self._was_private:
+                self.ambient_changed()
+            self._was_private = private
             if locked_now != prev_locked and getattr(self, 'widgets', None):
                 self.widgets.on_lock_changed(locked_now)
             if locked_now != prev_locked and getattr(self, 'focus_session', None):

@@ -439,12 +439,18 @@ def starter_prompts_for_thread(
     open_app_ids: list[str] | tuple[str, ...] | set[str] = (),
     *,
     home_dir: Path | None = None,
+    meeting_help: bool = False,
 ) -> list[str]:
     """Compute 3 deterministic, zero-token starter prompts from local thread & desktop context."""
     atts = thread.get('attachments') if isinstance(thread, dict) else None
     folders = [str(f).strip() for f in (thread.get('attached_folders') or ()) if str(f).strip()] if isinstance(thread, dict) else []
 
     if isinstance(thread, dict) and thread.get('provider') in INFERENCE_PROVIDERS:
+        if (meeting_help and thread.get('provider') == 'local'
+                and any(a.get('file_kind') in ('recording', 'transcript') or a.get('kind') == 'transcript'
+                        for a in atts or () if isinstance(a, dict))):
+            return ['Summarize the meeting and decisions', 'List assigned tasks and stated deadlines',
+                    'Which questions are still open?']
         if thread.get('local_vision') and any(a.get('kind') == 'image' for a in atts or ()):
             return ['Describe this image', 'What stands out in this picture?', 'Explain the layout']
         if atts and isinstance(atts[0], dict) and atts[0].get('kind') == 'image':
@@ -4013,6 +4019,8 @@ class AssistantBroker(CheckpointActions):
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
         mcp_snap = mcp.snapshot() if mcp is not None else {'enabled': False}
         open_apps = self._open_desktop_app_ids()
+        assistance = getattr(self.desktop, 'ambient', None)
+        meeting_help = bool(self.personal and assistance and assistance.allowed('meetings'))
         active_ext = self.active_external_mcp_servers()
         ext_names = [s['name'] for s in active_ext]
         with self._lock:
@@ -4032,7 +4040,8 @@ class AssistantBroker(CheckpointActions):
                                 cache[key] = self._preview(att)
                             preview = cache[key] if key else self._preview(att)
                             pub_t['attachments'].append({**att, **preview})
-                pub_t['starters'] = starter_prompts_for_thread(pub_t, open_apps, home_dir=self.home_dir)
+                pub_t['starters'] = starter_prompts_for_thread(
+                    pub_t, open_apps, home_dir=self.home_dir, meeting_help=meeting_help)
                 pub_t['messages'] = [public_message(m) for m in t['messages']]
                 names = [] if t.get('provider') in INFERENCE_PROVIDERS else list(ext_names)
                 pub_t['external_mcp_count'] = len(names)

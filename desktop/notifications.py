@@ -43,7 +43,7 @@ HINTS = {
     'transient': 'b', 'suppress-sound': 'b', 'value': 'i',
     'x-lumenstep-account': 's', 'x-lumenstep-conversation': 's',
     'x-lumenstep-message': 's', 'x-lumenstep-job': 's', 'x-lumenstep-reminder': 's',
-    'x-lumenstep-topic': 's',
+    'x-lumenstep-topic': 's', 'x-lumenstep-sensitive': 'b', 'sensitive': 'b',
 }
 INTERFACE = Gio.DBusNodeInfo.new_for_xml(f"""
 <node><interface name="{NAME}">
@@ -111,6 +111,7 @@ class Entry:
     quiet: bool = False
     topic: str = ''
     snoozed_until: datetime | None = None
+    sensitive: bool = False
 
     @property
     def section(self):
@@ -323,6 +324,34 @@ class Store:
             lines += ['', f"And {digest['total'] - shown} more."]
         return '\n'.join(lines)
 
+    def ambient_digest(self, entries):
+        """Summarize the open drawer only. Never copy bodies, commands or private entries."""
+        host = self.desktop.notifications
+        if (not self.desktop.ambient.allowed('notifications') or host.private()
+                or (host.runtime / 'locked').exists()):
+            return None
+        groups = {}
+        highlights = {}
+        for entry in entries:
+            if not self.live(entry) or entry.sensitive or entry.snoozed_until or entry.transient:
+                continue
+            group = groups.setdefault(entry.bundle, dict(name=entry.name, count=0))
+            group['count'] += 1
+            # Retain the newest example of each subject. Surface urgent items first.
+            title = excerpt(entry.summary, 100)
+            if title:
+                priority = (not entry.attention, entry.seen, -entry.when.timestamp())
+                key = (entry.bundle, title.casefold())
+                if key not in highlights or priority < highlights[key][0]:
+                    highlights[key] = (priority, dict(name=entry.name, summary=title))
+        total = sum(g['count'] for g in groups.values())
+        if total < DIGEST_MINIMUM:
+            return None
+        ranked = sorted(highlights.values(), key=lambda row: row[0])
+        return dict(kind='current', total=total,
+                    groups=sorted(groups.values(), key=lambda g: (-g['count'], g['name'].casefold())),
+                    highlights=[row for _, row in ranked[:DIGEST_HIGHLIGHTS]])
+
     def clear_all(self):
         """Dismiss everything that is not waiting on an unresolved problem."""
         self._digest = None
@@ -423,7 +452,8 @@ class Store:
                     if 0 < len(k) <= 256}
         entry = Entry(ident, owner, source, name, clean(summary, 512), body[:8192], commands,
                       datetime.now(), stable, attention, quiet or bool(previous and previous.seen),
-                      persistent, resident, hints.get('transient', False), quiet=quiet, topic=topic)
+                      persistent, resident, hints.get('transient', False), quiet=quiet, topic=topic,
+                      sensitive=hints.get('sensitive', False) or hints.get('x-lumenstep-sensitive', False))
         if previous and entry.can_snooze:
             entry.snoozed_until = previous.snoozed_until
         self.insert(entry, hints, timeout, mode, not previous and not quiet and 'value' not in hints)

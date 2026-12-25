@@ -48,6 +48,73 @@ ACTIONS_BIN = '/opt/LumenActions.app/LumenActions'
 
 
 class ActionsBrokerUnitTests(unittest.TestCase):
+    def test_context_actions_use_only_local_model_and_respect_revocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            permissions = {'writing': True, 'meetings': False}
+            desktop = SimpleNamespace(ambient=SimpleNamespace(allowed=lambda key: permissions[key]), assistant=None)
+            broker = ActionsBroker(desktop, Path('/'), Path(tmp), '', True)
+            broker.runtime = Path(tmp)
+            broker.lock_path = Path(tmp) / 'locked'
+            broker.selection_meta = {'types': ['text'], 'count': 1, 'revision': 3}
+            sent = []
+            broker._send = sent.append
+            provider = dict(provider_id='local', provider_name='On This Device', model='test',
+                            model_label='Test', effort='', location='local', badge='On This Device',
+                            destination='On This Device')
+            writing = 'org.lumenstep.ai:writing-improvements'
+            meeting = 'org.lumenstep.ai:meeting-summary'
+            with patch.object(broker, '_context_provider_info', return_value=provider), \
+                    patch('local_models.generate', return_value='Suggestion') as generate, \
+                    patch('assistant_drivers.execute_provider_turn', side_effect=AssertionError('external provider')):
+                rows = broker.registry.match(broker.selection_meta, context_provider=provider,
+                                             context_allowed=broker._context_allowed)
+                self.assertIn(writing, [row['id'] for row in rows])
+                self.assertNotIn(meeting, [row['id'] for row in rows])
+                self.assertFalse(broker.start_ai_transform(meeting, 'private', revision=3, wait=True)['ok'])
+                self.assertFalse(broker.start_ai_transform(writing, 'private', revision=2, wait=True)['ok'])
+                result = broker.start_ai_transform(writing, 'private', revision=3, wait=True)
+                self.assertEqual(result['text'], 'Suggestion')
+                self.assertEqual(generate.call_args.args[0:2], ('local', 'test'))
+                self.assertIn('private', generate.call_args.args[2][0]['content'])
+                broker._handle_message({'op': 'ai_open_assistant', 'action_id': writing})
+                self.assertFalse(sent[-1]['ok'])
+
+                def revoke(_provider, _model, _messages, on_delta, cancelled):
+                    permissions['writing'] = False
+                    on_delta('must not be delivered')
+                    self.assertTrue(cancelled())
+                    return 'must not be delivered'
+                generate.side_effect = revoke
+                sent.clear()
+                result = broker.start_ai_transform(writing, 'private', revision=3, wait=True)
+                self.assertFalse(result['ok'])
+                self.assertFalse(any('must not be delivered' in str(row) for row in sent))
+
+    def test_context_model_selection_ignores_connected_services(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            broker = ActionsBroker(SimpleNamespace(), Path('/'), Path(tmp), '', True)
+            with patch('local_models.local_runtime.status', return_value={'available': True}), \
+                    patch('local_models._installed', side_effect=lambda key: key == 'qwen3-0.6b'), \
+                    patch('local_models._default', return_value='external-model'), \
+                    patch('local_models._services', side_effect=AssertionError('external service')):
+                self.assertEqual(broker._context_provider_info()['model'], 'qwen3-0.6b')
+            broker.personal = False
+            self.assertIsNone(broker._context_provider_info())
+
+    def test_context_revocation_cancels_active_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            desktop = SimpleNamespace(ambient=SimpleNamespace(allowed=lambda _: False))
+            broker = ActionsBroker(desktop, Path('/'), Path(tmp), '', True)
+            broker._active_context_action = 'org.lumenstep.ai:meeting-summary'
+            broker._active_ai_req_id = 'request'
+            handle = broker._active_ai_handle = assistant_drivers.BaseTurnHandle()
+            messages = []
+            broker._send = messages.append
+            broker.invalidate_ambient_actions()
+            self.assertTrue(handle._cancel_event.is_set())
+            self.assertFalse(messages[-1]['ok'])
+            self.assertEqual(messages[-1]['request_id'], 'request')
+
     def test_parse_date_selection(self):
         ref = datetime(2026, 12, 21, 9, 0)
         self.assertEqual(parse_date_selection('2026-12-24', ref)['date'], '2026-12-24')
@@ -1392,6 +1459,35 @@ sys.exit(1)
             (run_dir / 'lumen-assistant-test.json').unlink(missing_ok=True)
             os.environ.pop('LUMEN_ASSISTANT_TEST', None)
             self.desktop.assistant.refresh_providers()
+
+        # The private suggestion never inherits the subscription provider. Review it before generating.
+        sample = 'Please let us know if you can join the ferry tour on Friday.'
+        with patch.object(broker, 'personal', True), \
+                patch.object(broker, '_recall_index', None), \
+                patch.object(self.desktop.ambient, 'allowed', side_effect=lambda key: key == 'writing'), \
+                patch('local_models.local_runtime.status', return_value={'available': True}), \
+                patch('local_models._installed', side_effect=lambda key: key == 'qwen3-0.6b'), \
+                patch('local_models.generate', return_value='Can you join the ferry tour on Friday?') as generate:
+            self.replace_editor_text(sample)
+            self.select_all_editor()
+            self.open_actions()
+            self.keys('Suggest Writing')
+            harness.pump(.3)
+            self.keys('-k', 'Return')
+            harness.pump(.3)
+            self.assertFalse(generate.called)
+            self.shot('writing-review')
+            self.press_atspi('Generate', 'LumenActions')
+            harness.wait(lambda: generate.called)
+            harness.pump(.35)
+            self.assertEqual(generate.call_args.args[:2], ('local', 'qwen3-0.6b'))
+            names = self.find_atspi_names('LumenActions')
+            self.assertNotIn('Open in Assistant…', names)
+            self.assertIn('Replace Selection', names)
+            self.shot('writing-suggestion')
+            self.press_atspi('Cancel', 'LumenActions')
+            self.wait_editor()
+            self.assertEqual(self.editor_text(), sample)
 
         # ---------------- LOCAL RECALL ----------------
         documents = Path.home() / 'Documents'

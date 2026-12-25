@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 import os
 import sys
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
@@ -52,6 +53,30 @@ class NotificationStore(unittest.TestCase):
         self.assertEqual(self.store.counts(), (1, 1))
         self.assertNotEqual(self.send('').bundle, self.send('', owner=':1.2').bundle)
         self.assertEqual(self.store.counts(), (1, 3))
+
+    def test_ambient_digest_requires_consent_and_omits_sensitive_items(self):
+        self.store.names.update(mail='Mail', calendar='Calendar', files='Files')
+        entries = [self.send(source='mail'), self.send(source='mail'),
+                   self.send(source='calendar', urgency=2), self.send(source='files', sensitive=True)]
+        ambient = SimpleNamespace(enabled=False)
+        ambient.allowed = lambda feature: feature == 'notifications' and ambient.enabled
+        host = SimpleNamespace(private=lambda: False)
+        self.store.desktop = SimpleNamespace(ambient=ambient, notifications=host)
+        with tempfile.TemporaryDirectory() as tmp:
+            host.runtime = Path(tmp)
+            self.assertIsNone(self.store.ambient_digest(entries))
+            ambient.enabled = True
+            digest = self.store.ambient_digest(entries)
+            self.assertEqual(digest['total'], 3)
+            self.assertEqual(digest['groups'], [dict(name='Mail', count=2), dict(name='Calendar', count=1)])
+            self.assertEqual([h['name'] for h in digest['highlights']], ['Calendar', 'Mail'])
+            self.assertNotIn('Private text', repr(digest))
+            self.assertNotIn('Files', repr(digest))
+            host.private = lambda: True
+            self.assertIsNone(self.store.ambient_digest(entries))
+            host.private = lambda: False
+            (host.runtime / 'locked').touch()
+            self.assertIsNone(self.store.ambient_digest(entries))
 
     def test_internal_mail_bundle(self):
         for account in ('home', 'work'):

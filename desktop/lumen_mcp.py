@@ -6694,6 +6694,7 @@ class MCPController:
             limit=max(1, min(20, int(8 if raw_limit is None else raw_limit))),
             allowed_roots=None if full_access else allowed_folders,
             safe_mode=not full_access,
+            semantic=False,  # Keep related topics and filing suggestions on local surfaces.
         )
         return {'ok': True, 'query': query, 'complete': self._recall.complete, 'results': results}
 

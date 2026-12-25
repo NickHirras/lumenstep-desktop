@@ -208,6 +208,8 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
+    {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause"},
+    {17,@"ambient.clear",@"Clear Recall Index…",@"delete local search data"},
     {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm"},
     {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor"},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
@@ -3376,6 +3378,12 @@ enum { PrinterRowCompact = 440 };
         [self send:@"recent.remove" value:[key substringFromIndex:[@"recent.remove." length]]];
         return;
     }
+    if ([key isEqual:@"ambient.clear"]) {
+        [self review:@"Clear the Recall index?"
+            reason:@"Remove cached text and categories from this computer and pause assistance. Your original files and app records stay intact."
+            confirm:@"Clear Index" request:[NSArray arrayWithObject:key]];
+        return;
+    }
     if ([key isEqual:@"recent.clear"]) {
         [self review:@"Clear Recent Files?"
             reason:@"This clears recent file history in Files, Editor and the Dock. Your files and third-party histories stay intact. You can’t undo this."
@@ -4988,7 +4996,7 @@ enum { PrinterRowCompact = 440 };
     [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recent Files…" key:@"recent.clear"]]];
 
     [self heading:@"Excluded Folders"];
-    [self help:@"Files in excluded folders and their subfolders are removed from history."];
+    [self help:@"Files in excluded folders and their subfolders are removed from history and the Recall index."];
     [form addRow:nil controls:[NSArray arrayWithObject:[self button:@"Add Excluded Folder…" key:@"recent.add"]]]->gap=LMSpace4;
     for (NSString *path in field(recent,@"excluded")) {
         NSString *key=[@"recent.remove." stringByAppendingString:path];
@@ -5277,6 +5285,39 @@ enum { PrinterRowCompact = 440 };
     }
 }
 
+- (void)ambientPage:(NSDictionary *)info {
+    if (![info count]) return;
+    [self heading:@"On-Device Assistance"];
+    BOOL enabled=number(info,@"enabled");
+    [self check:@"Enable on-device assistance" key:@"ambient.enabled" on:enabled];
+    if (enabled) {
+        [self check:@"Pause assistance" key:@"ambient.paused" on:number(info,@"paused")];
+        [self help:@"Pause stops searches and suggestions. Turning assistance off also clears the index and your source choices."];
+        [self heading:@"Recall Sources"];
+        [self help:@"Choose what Recall can search. Text and categories stay in a private, unencrypted index. Manage excluded folders in Privacy."];
+        NSArray *keys=words(@"documents|recording|article|event|contact|mail");
+        NSArray *names=words(@"Notes and PDFs in Documents|Recorder transcripts|Saved Reader articles|Calendar events|Contacts|Mail and drafts");
+        for (NSUInteger i=0;i<[keys count];i++) {
+            NSString *key=[keys objectAtIndex:i];
+            [self check:[names objectAtIndex:i] key:[@"ambient." stringByAppendingString:key] on:number(info,key)];
+        }
+        [self check:@"Update index in the background" key:@"ambient.background" on:number(info,@"background")];
+        [self help:@"Otherwise, Recall updates when you search. Background updates need AC power and pause during Battery Saver."];
+    } else {
+        [self help:number(info,@"managed") ? @"Recall and suggestions are off. Turn on assistance to choose sources." :
+            @"Recall currently searches by keyword on demand. Enabling assistance clears that cache and lets you choose sources for search by topic."];
+    }
+    if ([text(info,@"status") length]) [self help:text(info,@"status")];
+    [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recall Index…" key:@"ambient.clear"]]];
+    if (enabled) {
+        [self heading:@"Suggestions"];
+        [self check:@"Summarize visible notifications" key:@"ambient.notifications" on:number(info,@"notifications")];
+        [self check:@"Suggest writing improvements" key:@"ambient.writing" on:number(info,@"writing")];
+        [self check:@"Summarize meeting transcripts" key:@"ambient.meetings" on:number(info,@"meetings")];
+        [self help:@"Open Notifications with Super+N. For writing and meeting notes, select text and press Super+/. These two actions need a downloaded model below."];
+    }
+}
+
 - (void)actionsAndAIPage {
     NSDictionary *asst=field(state,@"assistant");
     NSDictionary *mcp=field(state,@"mcp");
@@ -5295,6 +5336,7 @@ enum { PrinterRowCompact = 440 };
     for (NSUInteger i=0;i<MIN([provList count],[provNames count]);i++)
         [[defaults itemAtIndex:i] setRepresentedObject:text([provList objectAtIndex:i],@"id")];
 
+    [self ambientPage:field(state,@"ambient")];
     [self localModelsPage:field(state,@"localModels")];
 
     [self heading:@"AI Accounts"];

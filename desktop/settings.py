@@ -113,7 +113,7 @@ def setting_page(key):
         return PAGES['input']
     if prefix in ('recent', 'demo'):
         return PAGES['privacy']
-    if prefix in ('assistant', 'mcp', 'actions', 'ai') or key == 'localPerformance':
+    if prefix in ('assistant', 'mcp', 'actions', 'ai', 'ambient') or key == 'localPerformance':
         return PAGES['actions']
     if key in ('mode', 'schedule', 'accent', 'tint', 'resetTheme', 'motion'):
         return PAGES['appearance']
@@ -968,8 +968,11 @@ class Settings:
             state, self.power_profiles, can_edit=can_power,
             agents=self._running_agents(data), ssh_sessions=data.get('ssh_sessions', 0),
             locked=(RUNTIME / 'locked').exists())
-        local_runtime.set_power(on_ac=power.on_external_power(battery),
-                                saver=self.battery_saver.saver_active or self.power_profiles.get('active') == 'power-saver')
+        on_ac = power.on_external_power(battery)
+        saver = self.battery_saver.saver_active or self.power_profiles.get('active') == 'power-saver'
+        local_runtime.set_power(on_ac=on_ac, saver=saver)
+        if getattr(self.desktop, 'ambient', None):
+            self.desktop.ambient.power_ok = on_ac and not saver
         if self.battery_saver.saver_active != was_saver or self.battery_saver.alert_stage != prev_stage:
             GLib.timeout_add(450, self.refresh_once)
         self.sync_power_indicator(battery)
@@ -1468,6 +1471,7 @@ class Settings:
                     inputs=self.inputs.snapshot() if self.inputs else {},
                     dictation=dictation.snapshot() if dictation is not None else {},
                     localModels=local_models.snapshot(),
+                    ambient=self.desktop.ambient.snapshot() if getattr(self.desktop, 'ambient', None) else {},
                     assistant=self.desktop.assistant.snapshot() if getattr(self.desktop, 'assistant', None) is not None else {},
                     mcp=self.desktop.mcp.snapshot() if getattr(self.desktop, 'mcp', None) is not None else {},
                     actionsProviders=(
@@ -1936,6 +1940,9 @@ class Settings:
             prefs = recent_history.recent_preferences()
             if prefs[name] != value and not recent_history.set_recent_preferences(dict(prefs, **{name: value})):
                 raise OSError()
+            if name == 'excluded' and getattr(self.desktop, 'ambient', None):
+                self.desktop.ambient.exclusions_changed()
+                self.desktop.ambient_changed()
         elif key.startswith('input.') and self.inputs:
             self.note = self.inputs.change(key[6:], value)
         elif key == 'dictation.enabled':
@@ -2175,6 +2182,9 @@ class Settings:
                 self.reverse_edit(key == 'redo')
             elif before is not None:
                 self.edit(key, value, before)
+            elif key.startswith('ambient.'):
+                self.desktop.ambient.change(key[8:], value)
+                self.desktop.ambient_changed()
             elif key in ('recent.add', 'recent.remove'):
                 self.edit_recent_folder(key, value)
             elif key == 'recent.clear':

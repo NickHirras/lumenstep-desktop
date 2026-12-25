@@ -165,6 +165,8 @@ def digest_colors(palette):
 
 
 def digest_title(digest):
+    if digest['kind'] == 'current':
+        return 'Notification summary'
     return 'While You Were Focused' if digest['kind'] == 'focus' else 'While Quiet'
 
 
@@ -324,6 +326,17 @@ class Notifications(Store):
         if self.private() or (self.runtime/'locked').exists():
             return None
         return self.quiet_digest
+
+    def ambient_preferences_changed(self):
+        """Invalidate the open drawer after ambient notification consent changes."""
+        if self.history:
+            self.history.sync_ambient_digest(admit=True)
+
+    def clear_all(self):
+        super().clear_all()
+        if self.history:
+            self.history.ambient_digest_cleared = True
+            self.history.sync_ambient_digest()
 
     def assistant_available(self):
         return getattr(self.desktop, 'assistant', None) is not None or assistant_socket(self.runtime).exists()
@@ -1033,6 +1046,10 @@ class DigestCard:
         self.box.add(heading)
         self.highlights = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.box.add(self.highlights)
+        if digest['kind'] == 'current':
+            self.shown = None
+            self.update(digest)
+            return
         actions = Gtk.Box(spacing=GAP)
         self.summarize = None
         if self.store.assistant_available():
@@ -1242,6 +1259,8 @@ class History:
         self.activities_revealer = None
         self.activities_items_box = None
         self.digest_card = None
+        self.ambient_digest_card = None
+        self.ambient_digest_cleared = False
         self.sections = {}
         self.section_counts = {}
         self._open_timer = 0
@@ -1675,6 +1694,31 @@ class History:
             self.list.reorder_child(self.digest_card.box, 0)
             self.digest_card.box.show_all()
 
+    def sync_ambient_digest(self, admit=False):
+        """Refresh or remove the opt-in digest without retaining notification text."""
+        if not hasattr(self, 'items') or self._closing or self.window is None:
+            return
+        if admit:
+            self.ambient_digest_cleared = False
+        filtering = self.search.get_text().split() or self.sources.get_active_id()
+        digest = None
+        if (not self.digest_card and not self.ambient_digest_cleared and not filtering and not self.redacted
+                and not (self.store.runtime / 'locked').exists()):
+            digest = self.store.ambient_digest(
+                entry for entry, section in self.items if self.included(entry, section))
+        if not digest:
+            if self.ambient_digest_card:
+                self.ambient_digest_card.box.destroy()
+                self.ambient_digest_card = None
+            return
+        if self.ambient_digest_card:
+            self.ambient_digest_card.update(digest)
+            return
+        self.ambient_digest_card = DigestCard(self, digest)
+        self.list.pack_start(self.ambient_digest_card.box, False, False, 0)
+        self.list.reorder_child(self.ambient_digest_card.box, 0)
+        self.ambient_digest_card.box.show_all()
+
     def _ensure_activities_section(self, container):
         self.activities_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.activities_section.set_no_show_all(True)
@@ -1814,6 +1858,8 @@ class History:
         for child in self.list.get_children():
             child.destroy()
         self.digest_card = None
+        self.ambient_digest_card = None
+        self.ambient_digest_cleared = False
         self.rows.clear()
         self.sections = {}
         self.section_counts = {}
@@ -1886,6 +1932,7 @@ class History:
         self.list.add(self.empty)
         self.list.show_all()
         self.sync_digest(admit=True)
+        self.sync_ambient_digest(admit=True)
         self.sync_activities(rebuild=True)
         self.sync()
 
@@ -1893,6 +1940,7 @@ class History:
         if not hasattr(self, 'items') or self._closing or self.window is None:
             return
         self.sync_digest()
+        self.sync_ambient_digest()
         size = sum(self.included(e, section) for e, section in self.items)
         pending = size < len(self.store.entries)
         self.refresh.set_sensitive(pending)
@@ -1962,6 +2010,7 @@ class History:
         departing = [row for row in self.rows if row.section == section and row.current()]
         if not departing:
             return
+        self.ambient_digest_cleared = True
         for row in departing:
             for e in list(row.current()):
                 self.store.close(e)

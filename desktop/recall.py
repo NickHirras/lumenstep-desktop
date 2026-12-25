@@ -9,7 +9,7 @@ Security & privacy invariants:
 - App records drop URL query strings and userinfo, so feed and meeting tokens are not stored.
 - No network, no background daemon and no model. Queries are never stored or logged.
 
-Work happens only when somebody searches. A refresh is incremental and resumes
+Refresh on search or in explicitly enabled background passes. Each pass resumes
 where the previous one ran out of its time budget.
 """
 from __future__ import annotations
@@ -27,7 +27,9 @@ import threading
 import time
 import unicodedata
 
+import ambient
 import lumen_mcp
+import recall_concepts
 
 KINDS = ('note', 'pdf', 'recording', 'article', 'event', 'contact', 'mail')
 FILE_KINDS = frozenset({'note', 'pdf'})
@@ -53,7 +55,7 @@ MAX_MESSAGES = 400
 MAIL_EXCERPT_CHARS = 2000
 MAX_CANDIDATE_ROWS = 200
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _NOTE_SUFFIXES = frozenset({'.md', '.markdown', '.txt', '.org', '.rst'})
 _CREDENTIAL_PARTS = frozenset({
     '.ssh', '.gnupg', 'keyrings', 'password-store', '.password-store',
@@ -419,6 +421,44 @@ class RecallIndex:
         self._conn: sqlite3.Connection | None = None
         self._refreshed_at: float | None = None
         self._pending = None
+        self.permitted = None
+        self.excluded = ()
+        self._scope = None
+
+    def _policy(self):
+        if not self.personal:
+            return None, (), None
+        # A clear followed by resume can restore identical grants between queries.
+        # Invalidate any pending walk on each atomic preference replacement.
+        revision = _signature(self.state_dir / 'ambient.json', 'policy')
+        return ambient.kinds(ambient.preferences(self.state_dir)), ambient.exclusions(self.state_dir), revision
+
+    def _prepare(self):
+        self._check_unlocked()
+        policy = self._policy()
+        if self._scope != policy:
+            self._scope = policy
+            self.permitted, self.excluded = policy[:2]
+            self._pending = self._refreshed_at = None
+        return self.permitted is None or bool(self.permitted)
+
+    def erase(self):
+        """Empty and compact the shared database without unlinking live WAL files."""
+        with self._lock:
+            self.close()
+            if self.db_path is None or not self.db_path.exists():
+                return
+            conn = self._connect()
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                for table in ('fts', 'docs', 'sources'):
+                    conn.execute(f'DELETE FROM {table}')
+                conn.execute('COMMIT')
+                conn.execute('VACUUM')
+                if conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                    raise sqlite3.OperationalError('Recall cache still busy')
+            finally:
+                self.close()
 
     # Storage
 
@@ -473,9 +513,9 @@ class RecallIndex:
                 conn.execute('CREATE TABLE sources(source_key TEXT PRIMARY KEY, reader TEXT, path TEXT, '
                              'mtime_ns INTEGER, size INTEGER)')
                 conn.execute('CREATE TABLE docs(id INTEGER PRIMARY KEY, source_key TEXT, kind TEXT, '
-                             'title TEXT, detail TEXT, path TEXT, item_id TEXT, page INTEGER, segments TEXT)')
+                             'title TEXT, detail TEXT, path TEXT, item_id TEXT, page INTEGER, segments TEXT, category TEXT)')
                 conn.execute('CREATE INDEX docs_source ON docs(source_key)')
-                conn.execute("CREATE VIRTUAL TABLE fts USING fts5(title, body, prefix='3', "
+                conn.execute("CREATE VIRTUAL TABLE fts USING fts5(title, body, concepts, prefix='3', "
                              "tokenize='unicode61 remove_diacritics 2')")
                 # Remove deleted text from the index pages instead of leaving tombstones.
                 try:
@@ -501,6 +541,8 @@ class RecallIndex:
     def _check_unlocked(self) -> None:
         if self.lock_path.exists():
             raise PermissionError('Desktop session is locked')
+        if (self.runtime_dir / 'sharing').exists() or (self.runtime_dir / 'presenting').exists():
+            raise PermissionError('Desktop content is private')
 
     # Sources
 
@@ -512,7 +554,9 @@ class RecallIndex:
             str(resolved).encode('utf-8')
         except (OSError, ValueError, RuntimeError):
             return None
-        if any(part.startswith('.') for part in rel.parts) or is_credential_path(resolved, self.home_dir):
+        if (resolved != path or _is_within(resolved, self.excluded)
+                or any(part.startswith('.') or _SECRET_NAME_RE.search(part) for part in rel.parts)
+                or is_credential_path(resolved, self.home_dir)):
             return None
         return resolved
 
@@ -525,7 +569,8 @@ class RecallIndex:
         def walk():
             top = self.home_dir / 'LumenStep'
             try:
-                yield top, sorted(entry.name for entry in os.scandir(top) if entry.is_file())
+                if self.permitted is None and self._indexable_file(top):
+                    yield top, sorted(entry.name for entry in os.scandir(top) if entry.is_file(follow_symlinks=False))
             except OSError:
                 pass
             for root in (top / 'Documents', self.home_dir / 'Documents'):
@@ -533,7 +578,8 @@ class RecallIndex:
                     continue
                 for folder, dirs, files in os.walk(root):
                     dirs[:] = sorted(name for name in dirs
-                                     if not name.startswith('.') and name not in ('node_modules', '__pycache__'))
+                                     if not name.startswith('.') and name not in ('node_modules', '__pycache__')
+                                     and self._indexable_file(Path(folder) / name))
                     yield Path(folder), sorted(files)
 
         for count, (folder, names) in enumerate(walk()):
@@ -572,25 +618,34 @@ class RecallIndex:
             except OSError:
                 return []
 
-        recorder = lumen_mcp._recorder_data_dir(home)
-        index = recorder / 'index.json'
-        yield 'recording', index if index.is_file() else recorder / 'Library.plist'
-        for folder in (library / 'LumenCalendar', home / '.local/share/evolution/calendar'):
-            for path in files(folder, '**/*.ics'):
-                yield 'event', path
-        yield 'contact', library / 'LumenContacts/AddressBook.plist'
-        for folder in (library / 'LumenContacts', library / 'Addresses'):
-            for path in files(folder, '*.vcf'):
-                yield 'contact', path
-        for folder in (*lumen_mcp._local_mail_dirs(home), home / 'LumenStep/Mail'):
-            for path in files(folder, '*'):
-                if path.suffix.lower() != '.json' and not path.name.startswith('.'):
-                    yield 'mailbox', path
-        for path in files(self.state_dir / 'mail/drafts', 'draft-*.json'):
-            yield 'draft', path
-        for path in files(home / '.local/share/lumenstep/library', '*/library.sqlite'):
-            yield 'library', path
-        yield 'article', lumen_mcp._reader_library_plist_path(home)
+        selected = self.permitted if self.permitted is not None else KINDS
+        if 'recording' in selected:
+            recorder = lumen_mcp._recorder_data_dir(home)
+            index = recorder / 'index.json'
+            yield 'recording', index if index.is_file() else recorder / 'Library.plist'
+        if 'event' in selected:
+            for folder in (library / 'LumenCalendar', home / '.local/share/evolution/calendar'):
+                for path in files(folder, '**/*.ics'):
+                    yield 'event', path
+        if 'contact' in selected:
+            yield 'contact', library / 'LumenContacts/AddressBook.plist'
+            for folder in (library / 'LumenContacts', library / 'Addresses'):
+                for path in files(folder, '*.vcf'):
+                    yield 'contact', path
+        if 'mail' in selected:
+            for folder in (*lumen_mcp._local_mail_dirs(home), home / 'LumenStep/Mail'):
+                for path in files(folder, '*'):
+                    if path.suffix.lower() != '.json' and not path.name.startswith('.'):
+                        yield 'mailbox', path
+            for path in files(self.state_dir / 'mail/drafts', 'draft-*.json'):
+                yield 'draft', path
+        # The accounts hub uses opaque source IDs. Offline we cannot verify a
+        # page's service or account access, so never use it for scoped indexing.
+        if self.permitted is None:
+            for path in files(home / '.local/share/lumenstep/library', '*/library.sqlite'):
+                yield 'library', path
+        if 'article' in selected:
+            yield 'article', lumen_mcp._reader_library_plist_path(home)
 
     def _candidates(self):
         """Yield every source once. Small app stores come before the document walk."""
@@ -599,9 +654,12 @@ class RecallIndex:
                 resolved = path.resolve(strict=True)
             except (OSError, RuntimeError):
                 continue
-            if not _SECRET_NAME_RE.search(resolved.name) and not is_credential_path(resolved, self.home_dir):
-                yield reader, resolved
-        yield from self._walk_documents()
+            if (resolved == path and not _is_within(path, self.excluded)
+                    and _is_within(path, [self.home_dir, self.state_dir])
+                    and not _SECRET_NAME_RE.search(path.name) and not is_credential_path(path, self.home_dir)):
+                yield reader, path
+        if self.permitted is None or self.permitted.intersection(FILE_KINDS):
+            yield from self._walk_documents()
 
     # Refresh
 
@@ -616,6 +674,8 @@ class RecallIndex:
         """Refresh unless a complete pass ran recently. An unfinished pass resumes sooner."""
         self._check_unlocked()
         with self._lock:
+            if not self._prepare():
+                return None
             if self._refreshed_at is not None:
                 interval = SAVER_REFRESH_INTERVAL if self._battery_saver() else REFRESH_INTERVAL
                 if not self.complete:
@@ -625,13 +685,15 @@ class RecallIndex:
             return self.refresh(**limits)
 
     def refresh(self, *, max_files: int = 400, max_bytes_per_file: int = 131072,
-                time_budget_ms: float = 120) -> dict:
+                time_budget_ms: float = 120, cancelled=lambda: False) -> dict:
         """Prune deleted sources, then read changed ones until a cap is reached.
 
         The budget is checked between files, so one large file can exceed it.
         """
         self._check_unlocked()
         with self._lock:
+            if not self._prepare() or cancelled():
+                raise PermissionError('Recall indexing paused')
             deadline = time.monotonic() + time_budget_ms / 1000
             conn = self._connect()
             read = scanned = 0
@@ -642,6 +704,8 @@ class RecallIndex:
                     self._pending = self._candidates()
                 self.complete = False
                 while read < max_files:
+                    if self.lock_path.exists() or cancelled():
+                        raise PermissionError('Recall indexing stopped')
                     candidate = next(self._pending, False)
                     if candidate is False:
                         self._pending = None
@@ -653,9 +717,12 @@ class RecallIndex:
                             pruned += self._prune_pdfs(conn, value)
                         else:
                             scanned += 1
-                            read += self._index(conn, reader, value, max_bytes_per_file)
-                    if time.monotonic() >= deadline or self.lock_path.exists():
+                            read += self._index(conn, reader, value, max_bytes_per_file, cancelled)
+                    if time.monotonic() >= deadline:
                         break
+                self._check_unlocked()
+                if cancelled() or self._policy() != self._scope:
+                    raise PermissionError('Recall permissions changed')
                 conn.execute('COMMIT')
             except BaseException:
                 if conn.in_transaction:
@@ -674,7 +741,7 @@ class RecallIndex:
 
     def _prune(self, conn: sqlite3.Connection) -> int:
         gone = [key for key, reader, path in conn.execute('SELECT source_key, reader, path FROM sources')
-                if _signature(Path(path), reader) is None]
+                if _is_within(Path(path), self.excluded) or _signature(Path(path), reader) is None]
         for key in gone:
             self._forget(conn, key)
         return len(gone)
@@ -687,7 +754,7 @@ class RecallIndex:
             self._forget(conn, key)
         return len(stale)
 
-    def _index(self, conn: sqlite3.Connection, reader: str, path: Path, max_bytes: int) -> int:
+    def _index(self, conn: sqlite3.Connection, reader: str, path: Path, max_bytes: int, cancelled) -> int:
         """Index one source and return 1 when it had to be read."""
         signature = _signature(path, reader)
         if signature is None:
@@ -704,6 +771,10 @@ class RecallIndex:
         # An unreadable source keeps its signature, so it is not parsed again until it changes.
         conn.execute('INSERT INTO sources VALUES(?,?,?,?,?)', (key, reader, str(path), *signature))
         for doc in docs:
+            if self.lock_path.exists() or cancelled():
+                raise PermissionError('Recall indexing stopped')
+            if self.permitted is not None and doc['kind'] not in self.permitted:
+                continue
             title, body, detail = doc['title'], doc['body'], doc['detail']
             segments = doc['segments']
             if doc['kind'] not in FILE_KINDS:
@@ -712,12 +783,16 @@ class RecallIndex:
             title, body, detail, item_id = (
                 text.encode('utf-8', 'replace').decode('utf-8').replace('\0', ' ')
                 for text in (_one_line(title), body, _one_line(detail, 120), doc['item_id']))
+            concepts, category = '', ''
+            if self.permitted is not None:
+                concepts, category = recall_concepts.describe(title, body)
             row = conn.execute(
-                'INSERT INTO docs(source_key, kind, title, detail, path, item_id, page, segments) '
-                'VALUES(?,?,?,?,?,?,?,?)',
+                'INSERT INTO docs(source_key, kind, title, detail, path, item_id, page, segments, category) '
+                'VALUES(?,?,?,?,?,?,?,?,?)',
                 (key, doc['kind'], title, detail, str(path), item_id, doc['page'],
-                 json.dumps(segments) if segments else ''))
-            conn.execute('INSERT INTO fts(rowid, title, body) VALUES(?,?,?)', (row.lastrowid, title, body))
+                 json.dumps(segments) if segments else '', category))
+            conn.execute('INSERT INTO fts(rowid, title, body, concepts) VALUES(?,?,?,?)',
+                         (row.lastrowid, title, body, concepts))
         return 1
 
     # Search
@@ -750,11 +825,24 @@ class RecallIndex:
 
     def search(self, query: str, *, kinds=None, limit: int = 8,
                allowed_roots: list[Path] | None = None, allow_app_stores: bool = True,
-               safe_mode: bool = True, refresh: bool = True, cached_only: bool = False) -> list[dict]:
+               safe_mode: bool = True, refresh: bool = True, cached_only: bool = False,
+               semantic: bool = True) -> list[dict]:
         """Return ranked hits. `allowed_roots` limits notes and PDFs to those folders."""
         self._check_unlocked()
+        policy = self._policy()
+        permitted, excluded = policy[:2]
+        natural_kinds = set()
         expression = _build_fts_query(query)
+        if permitted and semantic:
+            groups, natural_kinds = recall_concepts.interpret(query)
+            if groups:
+                expression = ' AND '.join('(' + ' OR '.join(_build_fts_query(word) for word in group) + ')'
+                                          for group in groups)
+        if expression and not (permitted and semantic):
+            expression = '{title body} : (' + expression + ')'
         wanted = [kind for kind in KINDS if (not kinds or kind in kinds)
+                  and (permitted is None or kind in permitted)
+                  and (not natural_kinds or kind in natural_kinds)
                   and (allow_app_stores or kind in FILE_KINDS)]
         if not expression or not wanted or limit < 1:
             return []
@@ -785,18 +873,22 @@ class RecallIndex:
                     except sqlite3.OperationalError:
                         pass  # Another index is writing. Search what is already there.
                 conn = self._connect()
+            # Keep row IDs, signatures and excerpts on one snapshot while the background
+            # writer replaces documents or processes a deletion.
+            conn.execute('BEGIN')
+            stack.callback(conn.rollback)
             rows = conn.execute(
-                'SELECT d.id, d.kind, d.title, d.detail, d.path, d.item_id, d.page, '
-                f"bm25(fts, 8.0, 1.0) AS weight FROM fts JOIN docs d ON d.id = fts.rowid "
+                'SELECT d.id, d.kind, d.title, d.detail, d.path, d.item_id, d.page, d.category, '
+                f"bm25(fts, 8.0, 1.0, 0.25) AS weight FROM fts JOIN docs d ON d.id = fts.rowid "
                 f"WHERE fts MATCH ? AND {' AND '.join(where)} ORDER BY weight, d.id LIMIT {MAX_CANDIDATE_ROWS}",
                 params).fetchall()
             hits, seen = [], set()
-            for row_id, kind, title, detail, path, item_id, page, weight in rows:
+            for row_id, kind, title, detail, path, item_id, page, category, weight in rows:
                 source = Path(path)
                 identity = (kind, path if kind in FILE_KINDS else (item_id or (title, detail)))
-                if identity in seen or not source.is_file():
+                if identity in seen or _is_within(source, excluded) or not source.is_file():
                     continue
-                if cached_only:
+                if cached_only or permitted is not None:
                     # We cannot repair stale rows here. Suppress old excerpts and
                     # positional IDs (e.g. mbox offsets) until Recall refreshes.
                     signature = conn.execute(
@@ -821,10 +913,14 @@ class RecallIndex:
                 hits.append(self._hit(
                     kind, title, detail, path, item_id, page, json.loads(segments or '[]'),
                     weight, snippet or '', _tokens(query)))
+                if category and semantic and permitted and kind in FILE_KINDS:
+                    hits[-1]['category'] = category
+                    if source.parent.name != category:
+                        hits[-1]['suggestion'] = recall_concepts.suggestion(category)
                 if len(hits) >= limit:
                     break
         self._check_unlocked()
-        return hits
+        return hits if policy == self._policy() else []
 
     @staticmethod
     def _hit(kind, title, detail, path, item_id, page, segments, weight, snippet, tokens) -> dict:

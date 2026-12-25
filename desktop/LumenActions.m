@@ -1293,7 +1293,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     [aiInsertBelowBtn setHidden:!(canApply && !aiIsCaret)];
     [aiCopyBtn setHidden:!showDone];
     [aiOpenEditorBtn setHidden:!(showDone && (!aiEditable || aiSourceChanged))];
-    [aiOpenAssistantBtn setHidden:!showDone];
+    [aiOpenAssistantBtn setHidden:(!showDone || [[aiActionItem objectForKey:@"private_context"] boolValue])];
     [aiCancelBtn setHidden:NO];
 
     [self layoutUI];
@@ -1330,7 +1330,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     sendBrokerJSON([NSDictionary dictionaryWithObject:@"ai_enter_card" forKey:@"op"]);
 
     // Always gate Online transfers before anything leaves the device, and wait for prompt input on Draft at Caret.
-    if (aiIsOnline || aiIsCaret) {
+    if (aiIsOnline || aiIsCaret || [[item objectForKey:@"private_context"] boolValue]) {
         aiPhase = AITransformReview;
         [self updateAITransformUI];
         [self refreshAIPreviewContent];
@@ -1467,7 +1467,7 @@ static BOOL copyTextViaWaylandClipboard(NSString *text) {
     [self exitCleanly];
 }
 - (void)aiOpenInAssistant:(id)sender {
-    if (aiPhase != AITransformDone) return;
+    if (aiPhase != AITransformDone || [[aiActionItem objectForKey:@"private_context"] boolValue]) return;
     committing = YES;
     [[self window] orderOut:nil];
     NSString *inst = [[aiInstructionField stringValue] stringByTrimmingCharactersInSet:

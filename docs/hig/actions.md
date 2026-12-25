@@ -26,7 +26,17 @@ In a personal session, a query of three or more non-space characters also search
 * **Sources.** Index notes and unlocked PDFs under `~/Documents` and `~/LumenStep/Documents`, top-level notes in `~/LumenStep`, Recorder transcripts, cached Reader articles, calendars, contacts, and local mail headers with a short excerpt. Never index hidden files, credential paths, binary files, links that leave the home folder or encrypted PDFs. Remove query strings and sign-in details from links in app records.
 * **Privacy.** Keep the index in `$XDG_STATE_HOME/lumenstep/recall.sqlite3`, readable only by its owner. It holds plain-text copies of indexed content, so treat it like the originals. It is a cache and can be deleted at any time. Preview sessions never search it. Return nothing while the session is locked or when Actions opens from a protected field or private window. Never store or log a query.
 * **Definitions.** `define` and a word shows **Look Up “word”** first in the same group, with its part of speech and one-line meaning, such as `noun · A sheltered port · Dictionary`. Read the installed dictionaries directly, with no network and no running app. This row also works in Preview because it reads no personal content. Show nothing for an unknown word. Activating it opens that entry in Dictionary.
-* **Cost.** Refresh only when someone searches, at most every 10 seconds, or 60 seconds with Battery Saver on. Read only changed files and stop near 120 ms, then resume on a later search. Until the first pass finishes, results can be incomplete.
+* **Cost.** By default refresh only when someone searches, at most every 10 seconds, or 60 seconds with Battery Saver on. Read only changed files and stop near 120 ms, then resume on a later search. Until the first pass finishes, results can be incomplete.
+
+### On-Device Assistance
+
+Keep topic search, notification summaries, background work and contextual writing off until enabled in **Settings → Actions & AI**. Let people choose each source independently. First opt-in replaces keyword Recall with an empty source list. Respect Privacy folder exclusions before reading and when returning cached results. Keep launcher typing independent of model inference. Show an optional filing hint beside the source, preserving the original open action. Never create a folder or move a file from a classification.
+
+Pause keeps the index and suppresses use. Clearing requires review, removes indexed content and pauses assistance. Turning off forgets grants and clears cached content. Recheck access before committing a pass or revealing results. Defer unattended work on battery, under pressure, during sharing and while locked. Never let a failed cleanup restore access.
+
+Notification summaries belong only in the open, unfiltered drawer. Derive them from visible items and remove them on privacy changes. Keep selected writing and meeting Actions in the existing review card, with the local model identified and no handoff to an online service. An attached local transcript may offer meeting starters. Choosing a starter leaves the prompt editable and unsent.
+
+**Acceptance.** In a disposable account choose only Documents. Search for “vacation” against a hotel itinerary and a similar unselected recording. Only the document appears. Exclude its folder and check both a warm and a cold reader. Pause during indexing, clear, reopen and check that neither cached excerpts nor pending work return. Change the default to a subscription, cancel a local rewrite, then lock during generation. No transfer or edit occurs. Filter Notifications and start sharing. No summary remains visible.
 
 ## Selection services
 

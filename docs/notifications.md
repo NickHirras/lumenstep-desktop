@@ -19,6 +19,8 @@ Press **Ctrl+F** to search or select an app. Marking and clearing apply to match
 
 Turn on **Do Not Disturb** at the bell to suppress cues. In **System Settings → Notifications**, choose **Panel and history**, **History only** or **Off** per app. History only keeps the dot for new messages in Quiet. Off drops future deliveries. Cooldown and Do Not Disturb keep ordinary alerts in New.
 
+For a summary whenever you open the unfiltered drawer, turn on **Summarize visible notifications** under [On-Device Assistance](local-models.md#on-device-assistance). The summary uses live app counts and selected subject lines locally. It never sends a prompt. Senders can set the boolean hint `x-lumenstep-sensitive` to exclude a notification from this summary.
+
 When a timed **Focus** session or **Do Not Disturb** ends with two or more unseen arrivals still waiting, the history drawer presents a calm, zero-token **While You Were Focused** (or **While Quiet**) summary card above the sections with grouped app counts and up to three single-line highlights. **Dismiss** clears the card without discarding the underlying notifications; **Summarize in Assistant…** (when Assistant is available in an unlocked session) opens an unsent draft in `LumenAssistant` so notification text never leaves the device unless you press **Send**. Locking the screen or clearing history hides the card immediately.
 
 **Quiet topics** is optional. Choose Promotions, News, Social or Suggested, then turn off individual apps under **Apply quiet topics to** to exempt them. Only participating apps supply these labels. Enabled topics skip the cue and dot. Rules apply locally to future arrivals. The desktop never infers a category from the words in a message.

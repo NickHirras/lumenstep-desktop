@@ -88,6 +88,11 @@ def _free_ram():
     return None
 
 
+def background_available():
+    """Leave room for interactive turns, file caches and the desktop."""
+    return _idle == _AC and not _gate.locked() and (_free_ram() or 0) >= 1536
+
+
 def supports_ryzen(key):
     return any(d.available() for d in backends.ryzen_devices(_RUNTIME, key))
 

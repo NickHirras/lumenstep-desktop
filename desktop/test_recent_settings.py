@@ -18,6 +18,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 import recent_history
 import settings
+from ambient import Ambient
 
 
 class RecentSettingsTest(unittest.TestCase):
@@ -67,6 +68,25 @@ class RecentSettingsTest(unittest.TestCase):
         self.assertEqual(self.send('recent.remove', str(private))['excluded'], [])
         self.assertEqual(self.send('undo')['excluded'], [str(private)])
         self.assertEqual(self.send('redo')['excluded'], [])
+
+    def test_assistance_requires_the_settings_channel_and_an_unlocked_session(self):
+        control = self.view.desktop.ambient = Ambient(True, self.folder)
+        self.addCleanup(control.shutdown)
+        self.view.dispatch(object(), ['ambient.enabled', 1])
+        self.assertFalse(control.snapshot()['managed'])
+        for key in ('enabled', 'documents', 'writing', 'background'):
+            self.view.dispatch(self.view.channel, ['ambient.' + key, 1])
+            self.assertEqual(self.view.note_page, settings.PAGES['actions'])
+            self.assertTrue(control.snapshot()[key])
+        self.assertEqual(self.view.desktop.ambient_changed.call_count, 4)
+        control.lock.touch()
+        self.view.dispatch(self.view.channel, ['ambient.mail', 1])
+        self.assertFalse(control.snapshot()['mail'])
+        control.lock.unlink()
+        self.view.dispatch(self.view.channel, ['ambient.clear', ''])
+        self.assertTrue(control.snapshot()['paused'])
+        self.assertFalse(control.allowed('writing'))
+        self.assertEqual(self.view.undo, [])
 
     def test_invalid_values_and_failed_persistence_preserve_the_effective_policy(self):
         for key, value in [('recent.enabled', '1'), ('recent.days', True), ('recent.days', 4),

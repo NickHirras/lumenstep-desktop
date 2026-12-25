@@ -345,6 +345,22 @@ class LauncherAnswersTest(RecallFixture):
         self.launcher.dispatch(dict(kind='launcherAsk', query='turbine'))
         self.desktop.assistant.show.assert_not_called()
 
+    def test_topic_search_filters_sources_and_only_opens_the_original(self):
+        import ambient
+        control = ambient.Ambient(True, self.run_dir)
+        self.addCleanup(control.shutdown)
+        control.change('enabled', True)
+        control.change('documents', True)
+        control.tick()
+        control.worker.join(3)
+        control.tick()
+        note = self.write('Documents/tickets.md', 'Railway and hotel reservations in Coimbra.')
+        row, = self.recall('find my notes about a vacation in Coimbra')
+        self.assertIn('Documents/Travel', row['detail'])
+        self.activate(row)
+        self.assertEqual(self.desktop.assistant.activate_outcome.call_args.args[1]['path'], str(note))
+        self.assertFalse((note.parent / 'Travel').exists())
+
     def test_recall_is_personal_and_limited(self):
         for name in 'abcde':
             self.write(f'LumenStep/Documents/{name}.md', 'turbine housing')

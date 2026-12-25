@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1196,6 +1197,11 @@ for line in sys.stdin:
             self.assertFalse(thread['messages'])
             att, = broker.ui_state_payload()['threads'][0]['attachments']
             self.assertEqual((att['file_kind'], att['preview_text']), ('transcript', 'Meet at noon.'))
+            with patch.object(broker, 'desktop', SimpleNamespace(ambient=SimpleNamespace(allowed=lambda key: key == 'meetings'))):
+                starters = broker.ui_state_payload()['threads'][0]['starters']
+                self.assertIn('Summarize the meeting and decisions', starters)
+                self.assertFalse(thread['messages'] or thread['draft_text'])
+            self.assertNotIn('Summarize the meeting and decisions', broker.ui_state_payload()['threads'][0]['starters'])
             broker.remove_attachment(tid, attachment_id=att['id'])
             self.assertFalse(Path(att['file_path']).exists())
             broker.lock_path.touch()

@@ -169,6 +169,27 @@ def check(d):
     assert not d.enabled('Optimize ' + NAME) and d.enabled('Remove ' + NAME)
     push(d, allowed=False)
     assert 'Optimize ' + NAME not in d.names() and 'Connect Ollama' not in d.names()
+    appearance('light')
+    d.resize(980, 1180)
+    ambient = dict(enabled=False, managed=False)
+    push(d, extra=dict(ambient=ambient))
+    d.goto('on-device assistance')
+    assert commands(d.press('space')) == [['ambient.enabled', 1]], d.last
+    ambient.update(enabled=True, managed=True, documents=True, recording=True, notifications=True,
+                   meetings=True, writing=True, status='Background indexing complete.', background=True)
+    push(d, extra=dict(ambient=ambient))
+    d.goto('on-device assistance')
+    d.shot('assistance')
+    assert commands(d.press('Tab', 'space')) == [['ambient.paused', 1]], d.last
+    d.goto('clear recall index')
+    assert commands(d.press('space', 'Escape')) == []
+    assert commands(d.press('space', 'Tab', 'space'))[0][0] == 'ambient.clear', d.last
+    appearance('dark')
+    d.resize(420, 850)
+    ambient.update(paused=True, status='Recall index cleared.')
+    push(d, extra=dict(ambient=ambient))
+    d.goto('on-device assistance')
+    d.shot('assistance-compact')
     print('Passed offline model management, review, focus, services and Preview.')
 
 

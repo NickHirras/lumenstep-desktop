@@ -350,12 +350,14 @@ class RecallSearch:
     def __init__(self, deliver):
         self.deliver = deliver
         self.changed = threading.Condition()
+        self.epoch = 0
         self.reader = self.writer = None
         self.forget()
         self.searching = self.refreshing = False
 
     def forget(self):
         with self.changed:
+            self.epoch += 1
             self.wanted = self.late = self.answer = None
             self.hits = []
 
@@ -378,7 +380,7 @@ class RecallSearch:
     def _search(self):
         while True:
             with self.changed:
-                query, self.wanted = self.wanted, None
+                query, self.wanted, epoch = self.wanted, None, self.epoch
                 if query is None:
                     self.searching = False
                     return
@@ -389,7 +391,7 @@ class RecallSearch:
             except (OSError, sqlite3.Error):
                 hits = []  # No Recall rows is better than a failed search.
             with self.changed:
-                if self.wanted is not None:
+                if self.wanted is not None or epoch != self.epoch:
                     continue
                 late = self.late == query and hits != (self.hits if self.answer == query else [])
                 self.answer, self.hits = query, hits
@@ -750,12 +752,16 @@ class NativeLauncher:
             add('define', f'extra:define:{head}', f"{head} — {found['summary_one_line']}",
                 f"{found['entries'][0]['database']} · Open in Dictionary", 'document', 'Enter  Open',
                 lambda: self._open_word(head))
-        if (self._personal() and not answer and len(''.join(query.split())) >= MIN_RECALL_CHARS
+        notices = getattr(self.desktop, 'notifications', None)
+        if (self._personal() and not (notices and notices.private()) and not answer and len(''.join(query.split())) >= MIN_RECALL_CHARS
                 and any(c.isalnum() for c in query)):
             for hit in self.recall.find(query):
                 identity = '\0'.join(str(hit[key]) for key in ('kind', 'path', 'item_id', 'title', 'page'))
                 key = 'extra:recall:' + hashlib.sha256(identity.encode('utf-8', 'replace')).hexdigest()[:16]
                 detail = f"{hit['subtitle']} — {hit['snippet']}" if hit['snippet'] else hit['subtitle']
+                if hit.get('category'):
+                    hint = hit.get('suggestion') or hit['category']
+                    detail = f"{hit['subtitle']} · {hint} — {hit['snippet']}"
                 add('recall', key, hit['title'], detail, _RECALL_ICONS[hit['kind']], 'Enter  Open',
                     lambda hit=hit: self._open_recall(hit))
         shown = query if len(query) <= 80 else query[:79].rstrip() + '…'

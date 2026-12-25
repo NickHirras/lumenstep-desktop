@@ -257,7 +257,7 @@ class RecallSourceTests(RecallFixture):
         # Only the end of a large mailbox is read, so its position is unknown.
         with patch('recall.MAX_MAILBOX_TAIL', len(empty + last) + 20):
             path.touch()
-            self.assertEqual(RecallIndex(home_dir=self.home, runtime_dir=self.run_dir).search('zephyr')[0]['item_id'],
+            self.assertEqual(self.index(personal=False).search('zephyr')[0]['item_id'],
                              '<two@example.invalid>')
 
     def test_mail_drafts_but_not_token_files(self):

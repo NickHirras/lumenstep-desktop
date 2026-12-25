@@ -128,11 +128,44 @@ def exercise(path, model, all_devices, require_npu):
     print('Passed streaming, unload, CPU-only grammar, power changes, cancellation, restart and Battery Saver.')
 
 
+def exercise_assistance():
+    """Run the actual reviewed Actions with a private home, without a subscription or tool session."""
+    from types import SimpleNamespace
+    import ambient
+    import local_runtime
+    from actions_broker import ActionsBroker
+    run = Path(os.environ['XDG_RUNTIME_DIR'])
+    assistance = ambient.Ambient(True, run)
+    desktop = SimpleNamespace(ambient=assistance, assistant=None)
+    broker = ActionsBroker(desktop, Path('/'), run, '', True)
+    broker.selection_meta = dict(types=['text'], count=1, revision=4)
+    try:
+        for key in ('enabled', 'writing', 'meetings'):
+            assistance.change(key, True)
+        for action, sample in (
+                ('meeting-summary', 'We agreed to launch the ferry on Friday. Ana will send invitations by Monday.'),
+                ('writing-improvements', 'Due to the fact that it is raining, we will postpone the picnic.')):
+            result = broker.start_ai_transform('org.lumenstep.ai:' + action, sample, revision=4, wait=True)
+            if not result['ok'] or not result['text'].strip():
+                raise RuntimeError(result['error'] or 'Empty answer')
+            assert broker.ai_transform_history[-1]['provider_id'] == 'local'
+            print(action, local_runtime.status()['device_id'], result['text'][:400])
+            if action == 'writing-improvements' and result['text'].strip() == sample:
+                raise RuntimeError('The model returned the unchanged sample.')
+        assistance.change('paused', True)
+        assert not broker.start_ai_transform('org.lumenstep.ai:meeting-summary', 'Paused', revision=4, wait=True)['ok']
+        assert local_runtime.unload()
+    finally:
+        assistance.shutdown()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('package', type=Path)
     parser.add_argument('model_id')
     parser.add_argument('gguf', type=Path)
+    parser.add_argument('--assistance', action='store_true',
+                        help='Exercise private writing and meeting Actions instead of calibration')
     parser.add_argument('--all-devices', action='store_true',
                         help='Require each discovered processor to answer after calibration')
     addons = parser.add_mutually_exclusive_group()
@@ -142,8 +175,10 @@ def main():
     addons.add_argument('--openvino-package', type=Path, metavar='DEB',
                         help='Unpack the optional backend and require an actual Intel NPU response')
     args = parser.parse_args()
+    if args.assistance and (args.ryzen_package or args.openvino_package or args.all_devices):
+        parser.error('Run the processor checks separately from --assistance.')
     with TemporaryDirectory() as home:
-        os.environ.update(HOME=home, XDG_DATA_HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home,
+        os.environ.update(HOME=home, XDG_DATA_HOME=home, XDG_STATE_HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home,
                           LUMEN_PERSONAL='1', DBUS_SESSION_BUS_ADDRESS='unix:path=' + home + '/no-bus')
         import local_models
         import local_runtime
@@ -171,6 +206,8 @@ def main():
                 subprocess.run(['cp', '--reflink=auto', args.gguf.parent/path.name, path], check=True)
                 path.chmod(0o600)
         try:
+            if args.assistance:
+                return exercise_assistance()
             required = 'ryzen' if args.ryzen_package else 'openvino' if args.openvino_package else ''
             exercise(destination, args.model_id, args.all_devices, required)
         finally:
