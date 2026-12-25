@@ -792,7 +792,8 @@ def main():
     expect('Arm schedule')
     shot('schedule')
     type_in('y')
-    assert call('schedule')['schedules'] == ['Evening']
+    # The automation disabled earlier keeps its own copy of the steps, so it outlived the workflow it was made from.
+    assert call('schedule')['schedules'] == ['Evening', 'Focus']
     time.sleep(3)
     assert not call('quiet')['dnd']
     call('workspace', 'switch', '2')
@@ -804,7 +805,7 @@ def main():
     type_in('/schedule stop Evening', 'Return')
     expect('Stop schedule')
     type_in('y')
-    assert not call('schedule')['schedules']
+    assert call('schedule')['schedules'] == ['Focus']
     assert call('workflow', 'show', 'Evening')['steps'] == [['quiet', '30m']]
     type_in('/remote add studio alex@studio.test', 'Return')
     type_in('y')

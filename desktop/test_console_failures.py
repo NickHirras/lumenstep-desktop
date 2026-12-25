@@ -175,6 +175,7 @@ class FailuresTests(unittest.TestCase):
         panel.key(self.view, 'c')
         self.assertIn('No earlier success', self.draw(panel))
 
+    @unittest.skipUnless(Path('/usr/bin/git').is_file(), 'Optional Git client unavailable')
     def test_compare_last_same_suite_and_checkout(self):
         def commit(text):
             (self.root/'app.c').write_text(text+'\n')
