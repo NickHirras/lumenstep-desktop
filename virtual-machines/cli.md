@@ -51,6 +51,8 @@ Read-only commands include `defaults`, `list`, `list --trash`, `show ID` and `li
 
 * Each machine has a stable 32-digit hexadecimal `id`, a `name`, a `state` of `stopped`, `running`, `paused` or `unavailable`, and an opaque `revision`. Treat unavailable rows as read-only. Settings for an unreadable row may be placeholders.
 * `arch` is `amd64` or `arm64`. `memory` is MiB, `cpus` is the number of virtual CPUs, and `disk` is virtual capacity rounded up to GiB. `disk_bytes` reports exact capacity. `firmware` and `network` use the option values below.
+* `disk_allocated_bytes` measures the working disk on this computer. `storage_bytes` totals allocated file blocks for the whole machine, including `points_bytes` for saved disks and firmware. Filesystem compression, sharing and metadata can change the space reclaimed. `free_bytes` is available space on the library drive. `low_space` warns below 2 GiB. Free-space samples do not invalidate a revision.
+* `points` is a newest-first array. Each point has a stable `id`, a `name`, a `created` time in Unix seconds, an `automatic` flag and `storage_bytes`. Use IDs even when names repeat.
 * `iso` is the original disc name. `media` is the currently attached disc name. An empty string means none. `trashed` is the deletion time in Unix seconds or zero in the library.
 * A live row also reports `acceleration` (`kvm` or `tcg`) and a private `vnc` Unix socket. Treat this path as sensitive. Access lets a local client see and control the guest. The app's MCP tools omit it.
 * Mutations return the updated row. Permanent deletion returns `{"id": "...", "deleted": true}`. A successful `shutdown` confirms delivery of a power request. Poll `show` to learn whether the guest stopped.
@@ -74,6 +76,24 @@ Use `configure ID` on a stopped machine with the same settings except `--disk`. 
 
 For file reviews, pass `--if-source DEV:INO:SIZE:MTIME_NS:CTIME_NS` with decimal values from `lstat`. The engine checks the opened file descriptor and checks again for changes during the copy. Add `--progress` to receive newline-delimited JSON objects with `done` and `total` byte counts on stderr. SIGTERM cancels an import until its private directory is published. Check the result for completion.
 
+## Restore points and independent copies
+
+Use the full machine ID and the reviewed revision. The machine must be shut down for changes. Each change returns a machine row. A duplicate returns the new machine. Read the source again before making another change.
+
+| Command | Effect |
+| --- | --- |
+| `points ID` | List restore point IDs, names, creation dates and allocated space, newest first |
+| `save-point ID --name NAME --if-revision REV` | Save disk, UEFI state, disc attachment, CPU count, memory and firmware selection |
+| `duplicate ID --name NAME [--point POINT_ID] --if-revision REV` | Copy the current state or a restore point to a new, independent, shut-down, offline machine without history |
+| `restore-point ID --point POINT_ID --yes --if-revision REV` | Retain the current state as an automatic point, then restore without changing the machine’s name or network setting |
+| `delete-point ID --point POINT_ID --yes --if-revision REV` | Permanently remove the reviewed point only |
+
+`--yes` and `--if-revision` are required for restore and permanent deletion. `save-point`, `duplicate` and `restore-point` accept `--progress` and SIGTERM cancellation like `create`. A success reported after a late cancellation means publication already started. Keep up to 64 points per machine, including automatic points. No point is evicted automatically.
+
+Each copy preserves sparse regions. The working disk and each saved disk are independent. The installer copy stays with its machine and is copied into a duplicate. A restore switches the disk and firmware together by publishing a new configuration. The previous disk becomes **Before restore**. QEMU receives only the working disk, its firmware and any attached installer.
+
+The desktop MCP tools `vm_save_point`, `vm_duplicate`, `vm_restore_point` and `vm_create_from_image` use the same commands. Use `vm_show` for IDs and revisions. The agent interface cannot permanently delete points or inspect guest files.
+
 ## Power and recovery
 
 | Command | Effect |
@@ -84,7 +104,7 @@ For file reviews, pass `--if-source DEV:INO:SIZE:MTIME_NS:CTIME_NS` with decimal
 | `force-off ID --yes` | Immediately turn off the guest. Unsaved work may be lost |
 | `eject ID` / `insert ID` | Remove the installer disc or, while stopped, reattach the same private copy |
 | `trash ID` / `restore ID` | Move a stopped machine to Trash or return it to the library |
-| `purge ID --yes --if-revision REV` | Permanently delete the reviewed machine in Trash, including its private disk |
+| `purge ID --yes --if-revision REV` | Permanently delete the reviewed machine in Trash, including its private disk and restore points |
 
 The library lives under `$XDG_DATA_HOME/lumenstep/virtual-machines` (normally `~/.local/share/lumenstep/virtual-machines`). Each stopped machine moves as a single folder to the freedesktop home Trash under `$XDG_DATA_HOME/Trash`. Its `.trashinfo` points back to the original library ID. Restoring in Files needs no running VM service. `list --trash` reads this same Trash. Names can repeat, so use the ID and a fresh revision for actions. If the library and Trash are on different drives or Trash is unavailable, the move fails and the machine stays in the library.
 

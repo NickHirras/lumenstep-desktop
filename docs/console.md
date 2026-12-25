@@ -87,15 +87,19 @@ Some views have single-letter shortcuts. Start with **/** in Home, projects or b
 
 Install [Virtual Machines](../virtual-machines/README.md) with `sudo apt install lumenstep-virtual-machines`. Lumen adds **/vm** when it finds the app. The console works on its own without the package or QEMU.
 
-Type **/vm** and filter by name, ID or state. **Enter** shows the selected machine’s memory, processors, disk size and network setting. Press **Enter** again to show it in the app. Opening a machine leaves its power state alone.
+Type **/vm** and filter by name, ID or state. **Enter** shows the selected machine’s memory, processors, network setting, virtual disk capacity and space used on this computer. Press **Enter** again to show it in the app. Opening a machine leaves its power state alone.
 
 Press **→** for available actions. Choose **Start**, **Pause**, **Resume** or **Shut Down**, check the name, ID and effect, then type **y** to continue or **Esc** to go back. A shutdown asks the guest to exit. Check its screen if it stays running. A change to the selected machine during review cancels the request.
 
-From the shell, `lumen vm list --json` and `lumen vm show ID --json` inspect the library. The [lumen-vm CLI](../virtual-machines/cli.md) also supports creating and managing machines in scripts.
+For a shut-down machine, choose **Save Restore Point…** to name a copy of its disk and settings, or **Duplicate…** to create a separate machine from its current state. Under **Restore Points**, pick a saved point to see its details, duplicate from it or restore it. Restoring saves the current disk and settings as a new point before switching to the selected state. The machine keeps its name and network setting. A duplicate starts shut down and offline, with an empty restore point list.
+
+Run `/vm create IMAGE --name NAME` to review a local image and create a shut-down, offline machine from a private copy. Quote image paths and names that contain spaces. **y** confirms the displayed action. **Esc** cancels the review. Copy operations run in the background while the panel shows their status.
+
+From the shell, `lumen vm list --json` and `lumen vm show ID --json` inspect the library. `lumen vm create IMAGE --name NAME` opens a review in an interactive terminal. The [lumen-vm CLI](../virtual-machines/cli.md) supports scripted management.
 
 ### Desktop MCP for Virtual Machines
 
-With [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) enabled, call `vm_list` with no arguments and choose a record from `machines`. Use `vm_show` with its `id` to read the latest state. The tools omit guest contents, installation filenames and display sockets.
+With [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) enabled, call `vm_list` with no arguments and choose a record from `machines`. Use `vm_show` with its `id` to read the latest state. `disk_bytes` is virtual capacity. `storage_bytes` is space used on the host for the whole machine, including restore points and any installer. `disk_allocated_bytes` measures the active disk. The tools omit guest contents, installation filenames and display sockets.
 
 For example, to pause a running machine, send its exact `id` and current `revision` to `vm_control`. Replace both sample values below.
 
@@ -110,7 +114,9 @@ For example, to pause a running machine, send its exact `id` and current `revisi
 }
 ```
 
-Choose `start` for a stopped guest, `pause` or `shutdown` for a running guest and `resume` for a paused guest. Safe Mode asks for approval. If a request fails or a shutdown is still pending, check `vm_show` before deciding what to do next. These tools cannot force power off, delete a machine or send keystrokes.
+Choose `start` for a stopped guest, `pause` or `shutdown` for a running guest and `resume` for a paused guest. Use the latest `id` and `revision` for `vm_save_point` and `vm_duplicate`, and supply a `name` for the point or new machine. To duplicate from a saved point or use `vm_restore_point`, pass the exact point `id` from `vm_show` as `point`. These three tools require a shut-down machine. `vm_create_from_image` takes a local `path` and `name`. In Safe Mode, the image must be inside a folder attached to the thread.
+
+Safe Mode asks for approval of each exact operation. If the machine, restore point or image changes during review, start a fresh review. If a request fails or shutdown is pending, check `vm_show` before deciding what to do next. Use the Virtual Machines app for guest input, forced power off and deletion.
 
 ## Recent changes
 

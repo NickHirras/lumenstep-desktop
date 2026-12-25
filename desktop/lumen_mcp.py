@@ -1969,7 +1969,8 @@ def public_mcp_tools(*, full_access: bool = False, include_internal: bool = Fals
                 'inputSchema': spec['inputSchema'],
                 'annotations': {
                     'readOnlyHint': tier == TIER_READ,
-                    'destructiveHint': spec['name'] in ('files_trash', 'windows_close', 'mail_send_message'),
+                    'destructiveHint': spec['name'] in ('files_trash', 'windows_close', 'mail_send_message',
+                                                        'vm_restore_point'),
                     'openWorldHint': spec['name'] in ('mail_send_message', 'vm_control'),
                 },
             }
@@ -4543,6 +4544,8 @@ class MCPController:
             mode = 'full_access' if self._global_full_access() else 'safe'
 
         full_access = (mode == 'full_access')
+        vm_write = name in vm_mcp.MUTATIONS
+        vm_operation = None
 
         # Handle Claude Code's `--permission-prompt-tool mcp__lumenstep__request_permission`
         if name == 'request_permission':
@@ -4585,17 +4588,19 @@ class MCPController:
                 if self.config.tier_write == 'off':
                     raise PermissionError('Direct writes & Trash moves are disabled in System Settings → Actions & AI.')
                 if sess is not None and callable(sess.get('permission_requester')):
-                    if name == 'vm_control':
+                    if vm_write:
                         if not self.config.tier_read:
                             raise PermissionError('Enable Read & Inspect to review virtual machine changes.')
-                        request = vm_mcp.permission(args)
+                        vm_operation = vm_mcp.prepare(name, args, lambda path: self._check_vm_source(path, sess, False),
+                                                      home=self.home_dir)
+                        request = vm_operation.permission(name)
                     else:
                         request = dict(title=f'Allow {name}?', detail=json.dumps(args, ensure_ascii=False)[:360],
                                        tool_name=name)
                     if not sess['permission_requester'](**request):
                         raise PermissionError(f'User declined {name}.')
-                    if name == 'vm_control' and (not self.config.enabled or self.config.tier_write == 'off'
-                                                 or not self.config.tier_read or not self._resolve_session(session_token)):
+                    if vm_write and (not self.config.enabled or self.config.tier_write == 'off'
+                                     or not self.config.tier_read or self._resolve_session(session_token) != sess):
                         raise PermissionError('Virtual machine access changed while awaiting approval.')
                 else:
                     raise PermissionError(
@@ -4667,7 +4672,7 @@ class MCPController:
                     )
 
         allowed_folders = None
-        if sess is not None and callable(sess.get('folders_getter')):
+        if not vm_write and sess is not None and callable(sess.get('folders_getter')):
             raw_f = sess['folders_getter']()
             if isinstance(raw_f, (list, tuple)):
                 allowed_folders = [Path(p).expanduser().resolve() for p in raw_f if p]
@@ -4677,13 +4682,28 @@ class MCPController:
             if is_external:
                 self.last_external_call = time.monotonic()
         try:
-            result = self._dispatch_tool_impl(
-                name,
-                args,
-                full_access=full_access,
-                external=is_external,
-                allowed_folders=allowed_folders,
-            )
+            if vm_write:
+                def check_source(path):
+                    self._check_vm_source(path, sess, full_access)
+
+                if vm_operation is None:
+                    vm_operation = vm_mcp.prepare(name, args, check_source, home=self.home_dir)
+                if self._stopped or self.is_locked():
+                    raise PermissionError('LumenStep session is locked.')
+                if sess is not None and self._resolve_session(session_token) != sess:
+                    raise PermissionError('Virtual machine access changed while awaiting approval.')
+                if full_access and ((sess is not None and sess['mode_getter']() != 'full_access')
+                                    or (is_external and not self._global_full_access())):
+                    raise PermissionError('Full Access ended before the virtual machine changed.')
+                result = vm_operation.apply(check_source)
+            else:
+                result = self._dispatch_tool_impl(
+                    name,
+                    args,
+                    full_access=full_access,
+                    external=is_external,
+                    allowed_folders=allowed_folders,
+                )
         finally:
             with self._calls_lock:
                 self.active_tool_calls = max(0, self.active_tool_calls - 1)
@@ -4696,6 +4716,23 @@ class MCPController:
                 except Exception:
                     pass
         return result
+
+    def _check_vm_source(self, path: Path, sess: dict | None, full_access: bool):
+        if is_protected_credential_path(path, home=self.home_dir):
+            raise PermissionError('Credential files cannot be used as virtual machine images.')
+        try:
+            roots = []
+            if not full_access and sess is not None and callable(sess.get('folders_getter')):
+                folders = sess['folders_getter']()
+                if isinstance(folders, (list, tuple)):
+                    roots = [Path(folder).expanduser().resolve() for folder in folders if folder]
+            resolved = self._check_safe_path(path, full_access=full_access, allowed_folders=roots)
+        except PermissionError:
+            raise PermissionError('Choose an image in this thread’s attached folders.') from None
+        except (OSError, RuntimeError):
+            raise ValueError('Could not verify access to the selected image.') from None
+        if path != resolved:
+            raise ValueError(vm_mcp.SOURCE_CHANGED)
 
     def _check_safe_path(
         self,
@@ -6984,15 +7021,14 @@ def handle_mcp_jsonrpc_message(
         params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
         tname = str(params.get('name') or '')
         targs = params.get('arguments') if isinstance(params.get('arguments'), dict) else {}
-        reply = _broker_exchange(
-            {
-                'op': 'call_tool',
-                'name': tname,
-                'arguments': targs,
-                'session_token': session_token,
-            },
-            socket_path=socket_path,
-        )
+        request = {'op': 'call_tool', 'name': tname, 'arguments': targs, 'session_token': session_token}
+        if tname in vm_mcp.COPY_TOOLS:
+            try:
+                reply = _broker_exchange(request, socket_path=socket_path, timeout=7200.0)
+            except OSError:
+                reply = {'ok': False, 'error': 'Could not confirm the copy. Check Virtual Machines before trying again.'}
+        else:
+            reply = _broker_exchange(request, socket_path=socket_path)
         if reply.get('ok'):
             res_obj = reply.get('result')
             text = json.dumps(res_obj, indent=2, ensure_ascii=False) if not isinstance(res_obj, str) else res_obj

@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -20,9 +21,20 @@ import lumen_mcp
 import vm_mcp as vm
 
 
+POINT = 'f' * 32
+
+
+def restore_point(ident=POINT, name='Before update', **kwargs):
+    return dict(id=ident, name=name, created=1704067200, storage_bytes=1024**2,
+                automatic=False, slot='/private/point') | kwargs
+
+
 def machine(key, **kwargs):
     return dict(id=key * 32, name='Studio', state='stopped', revision='1' * 32,
                 cpus=2, memory=2048, disk=64, firmware='uefi', network='off',
+                disk_bytes=64 * 1024**3, storage_bytes=7 * 1024**2, disk_allocated_bytes=3 * 1024**2,
+                points_bytes=1024**2, free_bytes=1024**3, low_space=True, acceleration='kvm',
+                points=[restore_point()],
                 vnc='/private/vnc', media='private.iso', diagnostic='/private/log') | kwargs
 
 
@@ -39,6 +51,10 @@ class VMFixture(unittest.TestCase):
         self.client.touch(mode=0o700)
         self.enterContext(patch.object(vm, 'CLI', str(self.client)))
         self.rows = [machine('a'), machine('b', state='running', network='nat')]
+        self.images = self.root / 'Images'
+        self.images.mkdir()
+        self.image = self.images / 'private.iso'
+        self.image.write_bytes(b'disposable image source')
         self.changes = []
         self.run = self.enterContext(patch.object(subprocess, 'run', side_effect=self.request))
         self.assertIn('vm', cli.candidates([]))
@@ -46,17 +62,42 @@ class VMFixture(unittest.TestCase):
     def request(self, argv, **kwargs):
         self.assertEqual(argv[:2], [str(self.client), '--json'])
         self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
-        self.assertGreater(kwargs['timeout'], 0)
-        if argv[2] == 'list':
+        action = argv[2]
+        if action in ('save-point', 'duplicate', 'restore-point', 'create'):
+            self.assertIsNone(kwargs['timeout'])
+        else:
+            self.assertGreater(kwargs['timeout'], 0)
+        if action == 'list':
             return Mock(returncode=0, stdout=json.dumps(self.rows))
+        if action == 'create':
+            path = Path(argv[3])
+            self.assertEqual(argv[5], '--if-source')
+            info = path.stat()
+            self.assertEqual(argv[6], f'{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}')
+            row = machine('d', name=argv[4].removeprefix('--name='), points=[])
+            self.changes.append(argv[2:])
+            self.rows.append(row)
+            return Mock(returncode=0, stdout=json.dumps(row))
         row = next(r for r in self.rows if r['id'] == argv[3])
-        if argv[2] != 'show':
+        if action != 'show':
             self.assertEqual(argv[4], '--if-revision')
             if argv[5] != row['revision']:
                 return Mock(returncode=1, stdout=b'{"error":"secret path"}')
+            if action in ('save-point', 'duplicate', 'restore-point'):
+                self.assertEqual(row['state'], 'stopped')
             self.changes.append(argv[2:])
-            row.update(state={'start': 'running', 'pause': 'paused', 'resume': 'running',
-                              'shutdown': 'running'}[argv[2]], revision='2' * 32)
+            if action == 'save-point':
+                row['points'].insert(0, restore_point('e' * 32, argv[6].removeprefix('--name=')))
+            elif action == 'restore-point':
+                self.assertEqual(argv[6:9], ['--point', POINT, '--yes'])
+                row['points'].insert(0, restore_point('c' * 32, 'Before restore', automatic=True))
+            elif action == 'duplicate':
+                row = machine('d', id=f'{len(self.rows) + 10:032x}', name=argv[-1].removeprefix('--name='), points=[])
+                self.rows.append(row)
+            else:
+                row['state'] = {'start': 'running', 'pause': 'paused', 'resume': 'running',
+                                'shutdown': 'running'}[action]
+            row['revision'] = f'{int(row["revision"], 16) + 1:032x}'
         return Mock(returncode=0, stdout=json.dumps(row))
 
 
@@ -64,8 +105,9 @@ class Commands(VMFixture):
     def test_install_and_remove(self):
         self.assertIn('vm', cli.candidates([], interactive=True))
         self.assertIn('show', cli.candidates(['vm']))
+        self.assertIn('create', cli.candidates(['vm']))
         self.assertIn('vm', cli.candidates(['help']))
-        self.assertIn('vm_control', {d['name'] for d in lumen_mcp.public_mcp_tools()})
+        self.assertTrue(vm.MUTATIONS <= {d['name'] for d in lumen_mcp.public_mcp_tools()})
         self.client.unlink()
         self.assertNotIn('vm', cli.candidates([], interactive=True))
         self.assertNotIn('vm', cli.candidates(['help']))
@@ -83,12 +125,33 @@ class Commands(VMFixture):
         self.assertNotIn('private', repr(data))
         one = cli.execute(['vm', 'show', self.rows[0]['id']])
         self.assertEqual(one['machine'], data['machines'][0])
+        self.assertEqual(one['machine']['disk_bytes'], 64 * 1024**3)
+        self.assertEqual(one['machine']['storage_bytes'], 7 * 1024**2)
+        self.assertEqual(one['machine']['disk_allocated_bytes'], 3 * 1024**2)
+        self.assertEqual(one['machine']['acceleration'], 'kvm')
+        self.assertEqual(set(one['machine']['points'][0]), {'id', 'name', 'created', 'storage_bytes', 'automatic'})
+        self.assertTrue(any('Low space' in line for line in one['lines']))
         with self.assertRaises(ValueError):
             cli.execute(['vm', 'start', self.rows[0]['id']])
         with patch.dict(os.environ, LUMEN_MCP_SESSION_TOKEN='test'):
             with self.assertRaises(PermissionError):
                 cli.execute(['vm'])
         self.assertFalse(self.changes)
+
+    def test_shell_image_create_reviews_current_source(self):
+        command = ['vm', 'create', str(self.image), '--name', 'Demo VM']
+        with (patch.object(cli.sys.stdin, 'isatty', return_value=True),
+              patch.object(cli.sys.stdout, 'isatty', return_value=True), patch.object(cli, 'emit') as emit):
+            with patch('builtins.input', return_value=''):
+                self.assertEqual(cli.main(command), 1)
+            self.assertIn(str(self.image), repr(emit.call_args.args[0]))
+            self.assertFalse(self.changes)
+            with patch('builtins.input', return_value='y'):
+                self.assertEqual(cli.main(command), 0)
+            result = emit.call_args.args[0]['machine']
+            self.assertEqual((result['name'], result['network'], result['state']), ('Demo VM', 'off', 'stopped'))
+            self.assertNotIn('private', repr(result))
+        self.assertEqual(len(self.changes), 1)
 
 
 class MCP(VMFixture):
@@ -100,12 +163,14 @@ class MCP(VMFixture):
         self.ctrl.config.enabled = True
         self.approve = Mock(return_value=True)
         self.mode = 'safe'
+        self.folders = [self.images]
         self.token = self.ctrl.register_session(thread_id='t', mode_getter=lambda: self.mode,
+                                                folders_getter=lambda: self.folders,
                                                 permission_requester=self.approve)
         self.args = dict(action='start', id='a' * 32, revision='1' * 32)
 
-    def call(self, name='vm_control', **kwargs):
-        return self.ctrl.execute_tool(name, kwargs or self.args, session_token=self.token)
+    def call(self, tool='vm_control', **kwargs):
+        return self.ctrl.execute_tool(tool, kwargs or self.args, session_token=self.token)
 
     def test_reads_and_reviewed_action(self):
         records = self.ctrl.execute_tool('vm_list', {}, session_token=self.token)['machines']
@@ -167,6 +232,90 @@ class MCP(VMFixture):
         self.run.assert_not_called()
         self.assertEqual(self.call()['state'], 'running')
         self.approve.assert_not_called()
+
+    def test_point_save_duplicate_and_restore_exact_selection(self):
+        source = self.rows[0]
+        base = dict(id=source['id'], revision=source['revision'])
+        self.assertEqual(self.call('vm_save_point', **base, name='First boot')['points'][0]['name'], 'First boot')
+        self.assertIn('First boot', self.approve.call_args.kwargs['title'])
+        base['revision'] = source['revision']
+        saved = self.call('vm_duplicate', **base, name='Dev Copy')
+        current_grant = self.approve.call_args.kwargs['tool_name']
+        self.assertEqual((saved['state'], saved['network'], saved['points']), ('stopped', 'off', []))
+        self.assertNotEqual(saved['id'], source['id'])
+        self.assertIn('--name=Dev Copy', self.changes[-1])
+        self.call('vm_duplicate', **base, name='Dev Copy', point=POINT)
+        self.assertIn(POINT, self.approve.call_args.kwargs['detail'])
+        self.assertIn('Before update', self.approve.call_args.kwargs['detail'])
+        self.assertNotEqual(self.approve.call_args.kwargs['tool_name'], current_grant)
+        selected_grant = self.approve.call_args.kwargs['tool_name']
+        self.call('vm_duplicate', **base, name='Other Copy', point=POINT)
+        self.assertNotEqual(self.approve.call_args.kwargs['tool_name'], selected_grant)
+        saved = self.call('vm_restore_point', **base, point=POINT)
+        request = self.approve.call_args.kwargs
+        self.assertIn('Before update', request['title'])
+        self.assertIn('new restore point first', request['detail'])
+        self.assertIn('name and network setting', request['detail'])
+        self.assertIn(POINT, request['detail'])
+        self.assertTrue(saved['points'][0]['automatic'])
+        self.assertEqual([op[0] for op in self.changes], ['save-point', 'duplicate', 'duplicate', 'duplicate', 'restore-point'])
+
+    def test_point_decline_stale_and_out_of_scope_actions(self):
+        base = dict(id=self.rows[0]['id'], revision=self.rows[0]['revision'])
+        with self.assertRaisesRegex(ValueError, 'no longer available'):
+            self.call('vm_restore_point', **base, point='0' * 32)
+        for invalid in (None, ' ', 'line\nbreak', 'k' * 81, True):
+            with self.assertRaisesRegex(ValueError, 'name'):
+                self.call('vm_save_point', **base, name=invalid)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.call('vm_save_point', id=self.rows[1]['id'], revision=self.rows[1]['revision'], name='Live')
+        with self.assertRaisesRegex(ValueError, 'Unknown tool'):
+            self.call('vm_delete_point', **base, point=POINT)
+        self.approve.assert_not_called()
+        self.approve.return_value = False
+        with self.assertRaises(PermissionError):
+            self.call('vm_restore_point', **base, point=POINT)
+        self.approve.side_effect = lambda **kw: self.rows[0].update(revision='9' * 32) or True
+        with self.assertRaisesRegex(ValueError, 'Could not confirm'):
+            self.call('vm_duplicate', **base, name='Stale', point=POINT)
+        self.assertEqual(self.changes, [])
+
+    def test_image_create_scope_private_source_and_identity(self):
+        args = dict(path=str(self.image), name='From installer')
+        self.approve.return_value = False
+        with self.assertRaisesRegex(PermissionError, 'declined'):
+            self.call('vm_create_from_image', **args)
+        with patch.object(self, 'folders', []):
+            with self.assertRaisesRegex(PermissionError, 'attached folders'):
+                self.call('vm_create_from_image', **args)
+        shielded = self.root / '.ssh'
+        shielded.mkdir()
+        hidden = shielded / 'forbidden.iso'
+        hidden.write_bytes(b'private')
+        link = self.images / 'linked.iso'
+        link.symlink_to(self.image)
+        with self.assertRaisesRegex(PermissionError, 'Credential'):
+            self.call('vm_create_from_image', **(args | {'path': str(hidden)}))
+        with self.assertRaises(ValueError):
+            self.call('vm_create_from_image', **(args | {'path': str(link)}))
+        self.approve.side_effect = lambda **kw: self.folders.clear() or True
+        with self.assertRaisesRegex(PermissionError, 'attached folders'):
+            self.call('vm_create_from_image', **args)
+        self.folders = [self.images]
+        self.approve.side_effect = lambda **kw: self.image.write_bytes(b'changed image') or True
+        with self.assertRaisesRegex(ValueError, 'image changed'):
+            self.call('vm_create_from_image', **args)
+        stale_grant = self.approve.call_args.kwargs['tool_name']
+        self.assertEqual(self.changes, [])
+        self.approve.side_effect = None
+        self.approve.return_value = True
+        result = self.call('vm_create_from_image', **args)
+        self.assertEqual(result['name'], args['name'])
+        self.assertNotIn(str(self.image), repr(result))
+        self.assertNotIn('private', repr(result))
+        self.assertIn(str(self.image), self.approve.call_args.kwargs['detail'])
+        self.assertNotEqual(self.approve.call_args.kwargs['tool_name'], stale_grant)
+        self.assertEqual(len(self.changes), 1)
 
 
 class Console(VMFixture):
@@ -248,4 +397,82 @@ class Console(VMFixture):
             self.keys('\n')
             self.refresh()
         self.assertEqual(start.call_args.args[0], [vm.GUI, '--show', 'b' * 32])
+        self.assertFalse(self.changes)
+
+    def test_compact_details_scroll_and_storage_updates_keep_review(self):
+        self.keys('\n')
+        self.assertIn('↑↓ Scroll', self.draw(12, 24))
+        for _ in range(15):
+            self.view.key(curses.KEY_DOWN)
+            visible = self.draw(12, 24)
+            if 'Low space' in visible:
+                break
+        self.assertIn('Low space', visible)
+        self.keys('\x1b', curses.KEY_RIGHT, curses.KEY_DOWN, '\n')
+        self.rows[0].update(free_bytes=2048, storage_bytes=1024**2)
+        self.refresh()
+        self.assertIn('Start', self.draw())
+        self.keys('y')
+        self.refresh()
+        self.assertEqual(len(self.changes), 1)
+
+    def test_point_menu_restore_and_responsive_duplicate(self):
+        # Details, Start, Save Restore Point, Duplicate, Restore Points.
+        point_menu = (curses.KEY_RIGHT, *((curses.KEY_DOWN,) * 4), '\n')
+        self.keys(*point_menu)
+        self.assertIn('Before update', self.draw())
+        self.keys('\n', curses.KEY_DOWN, '\n')
+        self.assertIn('New machine name', self.draw())
+        self.panel.paste('Ignore\nthis')
+        self.assertEqual(self.panel.browser.query, '')
+        self.panel.paste('Lab Copy')
+        self.keys('\n')
+        review = self.draw()
+        self.assertIn('Lab Copy', review)
+        self.assertIn('Before update', review)
+        self.assertIn(POINT, review)
+
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def wait_for_copy(argv, **kwargs):
+            if argv[2] == 'duplicate':
+                started.set()
+                self.assertTrue(release.wait(3))
+            return self.request(argv, **kwargs)
+
+        self.run.side_effect = wait_for_copy
+        self.keys('y')
+        self.assertTrue(started.wait(3))
+        self.panel.refresh()
+        self.assertIn('Duplicating machine', self.draw())
+        self.assertFalse(self.panel.job.done())
+        release.set()
+        self.refresh()
+        self.assertIn('Duplicated', self.draw())
+        self.assertIn(POINT, self.changes[-1])
+
+        self.keys('\n', *point_menu, '\n', curses.KEY_DOWN, curses.KEY_DOWN, '\n')
+        self.assertIn('new restore point first', self.draw())
+        self.keys('y')
+        self.refresh()
+        self.assertIn('Restored', self.draw())
+        self.assertEqual(self.changes[-1][-3:], ['--point', POINT, '--yes'])
+
+    def test_create_review_ignores_paste_and_rechecks_image(self):
+        self.view.stop()
+        self.view.set_line(f'/vm create "{self.image}" --name "Try a system"')
+        self.view.submit()
+        self.panel = self.view.panel
+        self.refresh()
+        review = self.draw()
+        self.assertIn('Create “Try a system”', review)
+        self.assertIn(str(self.image), review)
+        self.screen.get_wch.side_effect = list('[200~y\n\x1b[201~')
+        self.assertTrue(self.view.read_paste())
+        self.assertFalse(self.changes)
+        self.image.write_bytes(b'different file contents')
+        self.keys('y')
+        self.refresh()
+        self.assertIn('image changed', self.draw())
         self.assertFalse(self.changes)

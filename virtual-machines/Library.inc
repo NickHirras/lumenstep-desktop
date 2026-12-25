@@ -31,6 +31,32 @@ static NSString *VMMemory(NSDictionary *machine) {
         [NSString stringWithFormat:@"%ld GiB", (long)memory / 1024];
 }
 
+static NSString *VMSize(NSNumber *value) {
+    if (!value) return @"—";
+    unsigned long long bytes = [value unsignedLongLongValue];
+    if (bytes >= (1ULL << 40)) return [NSString localizedStringWithFormat:@"%.4g TiB", bytes / 1099511627776.0];
+    if (bytes >= (1ULL << 30)) return [NSString localizedStringWithFormat:@"%.4g GiB", bytes / 1073741824.0];
+    if (bytes >= (1ULL << 20)) return [NSString localizedStringWithFormat:@"%.4g MiB", bytes / 1048576.0];
+    if (bytes >= (1ULL << 10)) return [NSString localizedStringWithFormat:@"%.4g KiB", bytes / 1024.0];
+    return [NSString localizedStringWithFormat:@"%llu B", bytes];
+}
+
+static NSString *VMPointDate(NSDictionary *point, NSDateFormatterStyle style) {
+    NSDate *date = [NSDate dateWithTimeIntervalSince1970:[[point objectForKey:@"created"] doubleValue]];
+    return [NSDateFormatter localizedStringFromDate:date dateStyle:style timeStyle:NSDateFormatterShortStyle];
+}
+
+static NSString *VMPointName(NSArray *points, NSDictionary *point) {
+    NSString *name = [point objectForKey:@"name"], *identifier = [point objectForKey:@"id"];
+    long long minute = [[point objectForKey:@"created"] longLongValue] / 60;
+    for (NSDictionary *other in points) {
+        if ([[other objectForKey:@"name"] isEqual:name] &&
+            ![[other objectForKey:@"id"] isEqual:identifier] && [[other objectForKey:@"created"] longLongValue] / 60 == minute)
+            return [NSString stringWithFormat:@"%@ · %@",name,[identifier substringToIndex:MIN(8,[identifier length])]];
+    }
+    return name;
+}
+
 static LMBarButton *VMButton(NSView *parent, id owner, SEL action) {
     LMBarButton *b = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
     [b setTarget:owner];
@@ -40,10 +66,14 @@ static LMBarButton *VMButton(NSView *parent, id owner, SEL action) {
     return b;
 }
 
-static CGFloat VMStyle(LMBarButton *button, NSString *verb, NSInteger symbol, BOOL compact) {
-    [button configure:verb label:compact ? @"" : verb selected:NO palette:LMPaletteCurrent()];
+static CGFloat VMButtonLabel(LMBarButton *button, NSString *verb, NSString *label, NSInteger symbol) {
+    [button configure:verb label:label selected:NO palette:LMPaletteCurrent()];
     [button setIcon:symbol];
     return ceil([button fittingSize].width);
+}
+
+static CGFloat VMStyle(LMBarButton *button, NSString *verb, NSInteger symbol, BOOL compact) {
+    return VMButtonLabel(button,verb,compact ? @"" : verb,symbol);
 }
 
 static NSTextField *VMLabel(NSView *parent, CGFloat size, BOOL bold) {
@@ -171,8 +201,90 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
 }
 @end
 
+@protocol VMPointSelection <NSObject>
+- (BOOL)selectPoint:(NSString *)identifier open:(BOOL)open;
+@end
+
+@interface VMPointList : LMRowList {
+    NSArray *points;
+    id<VMPointSelection> owner;
+}
+- (void)showPoints:(NSArray *)items selected:(NSString *)identifier owner:(id<VMPointSelection>)target;
+@end
+
+@implementation VMPointList
+- (void)dealloc { [points release]; [super dealloc]; }
+- (void)showPoints:(NSArray *)items selected:(NSString *)identifier owner:(id<VMPointSelection>)target {
+    owner = target;
+    if (items != points) { [points release]; points = [items retain]; }
+    [self publishRows:[points valueForKey:@"id"] selected:identifier];
+}
+- (NSString *)accessibilityLabel { return @"Restore points, newest first"; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    NSDictionary *point = [points objectAtIndex:i];
+    return [NSString stringWithFormat:@"%@, %@, %@ on this computer%@",
+        VMPointName(points,point), VMPointDate(point,NSDateFormatterLongStyle),
+        VMSize([point objectForKey:@"storage_bytes"]),
+        [[point objectForKey:@"automatic"] boolValue] ? @", created automatically" : @""];
+}
+- (NSRect)rectForRow:(NSUInteger)i {
+    return NSMakeRect(LMSpace1,i*LMSizeOptionRow,MAX(1,NSWidth([self bounds])-2*LMSpace1),LMSizeOptionRow-LMSpace1);
+}
+- (void)drawRect:(NSRect)dirty {
+    BOOL rtl = LMViewIsRTL(self);
+    NSFont *nameFont = LMFont(LMTypeLabelSize,YES), *metaFont = LMFont(LMTypeCaptionSize,NO);
+    for (NSUInteger i=0; i<[points count]; i++) {
+        NSRect row = [self rectForRow:i];
+        NSRect slot = NSMakeRect(NSMinX(row),NSMinY(row),NSWidth(row),LMSizeOptionRow);
+        if (!NSIntersectsRect(dirty,slot)) continue;
+        [self drawSelectionForRow:i inRect:row];
+        NSDictionary *point = [points objectAtIndex:i];
+        CGFloat center = NSMinX(row)+LMSpace4, y = NSMidY(row);
+        CGFloat lineTop = i ? NSMinY(slot) : y, lineBottom = i+1 == [points count] ? y : NSMaxY(slot);
+        [LMColorBorder() setFill];
+        NSRectFill(LMLogicalRect(row,NSMakeRect(center,lineTop,LMStrokeRule,lineBottom-lineTop),rtl));
+        NSRect dot = NSMakeRect(center-LMSpace2/2,y-LMSpace2/2,LMSpace2,LMSpace2);
+        [LMColorAccentText() setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:LMLogicalRect(row,dot,rtl)] fill];
+
+        CGFloat x = center+LMSpace3, trailing = NSMaxX(row)-LMSpace3;
+        NSString *size = VMSize([point objectForKey:@"storage_bytes"]);
+        CGFloat sizeWidth = ceil(LMStableTextWidth(size,LMTypeCaptionSize,LMTypeCaptionWeight));
+        NSRect sizeBox = NSMakeRect(trailing-sizeWidth,y-LMTypeLabelHeight,sizeWidth,LMTypeLabelHeight);
+        NSRect name = NSMakeRect(x,NSMinY(sizeBox),MAX(1,NSMinX(sizeBox)-x-LMSpace2),LMTypeLabelHeight);
+        NSRect metadata = NSMakeRect(x,y+LMSpace1,trailing-x,LMTypeCaptionHeight);
+        NSDateFormatterStyle style = NSWidth(row) < LMLayoutDetailMin ? NSDateFormatterShortStyle : NSDateFormatterMediumStyle;
+        NSString *date = VMPointDate(point,style);
+        if ([[point objectForKey:@"automatic"] boolValue]) date = [date stringByAppendingString:@" · Automatic"];
+        LMDrawLabel(VMPointName(points,point),LMLogicalRect(row,name,rtl),nameFont,LMColorInk());
+        LMDrawLabel(size,LMLogicalRect(row,sizeBox,rtl),metaFont,LMColorMuted());
+        LMDrawLabel(date,LMLogicalRect(row,metadata,rtl),metaFont,LMColorMuted());
+    }
+}
+- (BOOL)selectRow:(NSUInteger)i {
+    if (i == NSNotFound) return [owner selectPoint:nil open:NO];
+    return i < [points count] && [owner selectPoint:[[points objectAtIndex:i] objectForKey:@"id"] open:NO];
+}
+- (BOOL)activateRow:(NSUInteger)i {
+    return i < [points count] && [owner selectPoint:[[points objectAtIndex:i] objectForKey:@"id"] open:YES];
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (p.y < 0) return;
+    NSUInteger i = floor(p.y/LMSizeOptionRow);
+    if (i < [points count] && NSPointInRect(p,[self rectForRow:i])) {
+        [self lumenAccessibilityFocusAtIndex:i];
+        if ([event clickCount] == 2) [self activateRow:i];
+        else [self selectRow:i];
+    }
+}
+@end
+
+enum { VMHardware, VMCapacity, VMStorage, VMHistoryStorage, VMFreeSpace, VMNetwork, VMStartup, VMFactCount };
+
 @interface VMFacts : NSView {
-    NSTextField *labels[4], *values[4];
+    NSTextField *labels[VMFactCount], *values[VMFactCount];
+    BOOL lowSpace;
 }
 - (void)showMachine:(NSDictionary *)m;
 @end
@@ -180,8 +292,8 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
 - (BOOL)isFlipped { return YES; }
 - (id)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        NSString *names[] = {@"Hardware", @"Virtual disk", @"Network", @"Startup"};
-        for (int i=0; i<4; i++) {
+        NSString *names[] = {@"Hardware", @"Virtual capacity", @"On this computer", @"Includes restore points", @"Free on this computer", @"Network", @"Startup"};
+        for (int i=0; i<VMFactCount; i++) {
             labels[i] = VMLabel(self,LMTypeLabelSize,NO);
             values[i] = VMLabel(self,LMTypeLabelSize,YES);
             [labels[i] setStringValue:names[i]];
@@ -194,16 +306,23 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
     NSString *media = [m objectForKey:@"media"];
     NSString *startup = [media length] ? media : [NSString stringWithFormat:@"Disk · %@",
         [[m objectForKey:@"firmware"] uppercaseString]];
-    [values[0] setStringValue:[NSString stringWithFormat:@"%@ · %@ CPU%@", VMMemory(m), [m objectForKey:@"cpus"],
+    [values[VMHardware] setStringValue:[NSString stringWithFormat:@"%@ · %@ CPU%@", VMMemory(m), [m objectForKey:@"cpus"],
         [[m objectForKey:@"cpus"] integerValue] == 1 ? @"" : @"s"]];
-    unsigned long long bytes = [[m objectForKey:@"disk_bytes"] unsignedLongLongValue];
-    NSString *size = bytes >= (1ULL << 30) ? [NSString stringWithFormat:@"%.4g GiB", bytes / 1073741824.0] :
-        [NSString stringWithFormat:@"%.4g MiB", bytes / 1048576.0];
-    [values[1] setStringValue:size];
-    [labels[3] setStringValue:[media length] ? @"Disc" : @"Startup"];
-    [values[2] setStringValue:[[m objectForKey:@"network"] isEqual:@"nat"] ? @"Shared" : @"Offline"];
-    [values[3] setStringValue:startup];
-    [values[3] setToolTip:startup];
+    [values[VMCapacity] setStringValue:VMSize([m objectForKey:@"disk_bytes"])];
+    [values[VMCapacity] setToolTip:@"Capacity visible inside the virtual machine"];
+    [values[VMStorage] setStringValue:VMSize([m objectForKey:@"storage_bytes"])];
+    [values[VMStorage] setToolTip:[NSString stringWithFormat:
+        @"Space used on this computer, including the virtual disk (%@), restore points and any installer disc.",
+        VMSize([m objectForKey:@"disk_allocated_bytes"])]];
+    [values[VMHistoryStorage] setStringValue:VMSize([m objectForKey:@"points_bytes"])];
+    [values[VMHistoryStorage] setToolTip:@"Space used by restore points, included in space used on this computer"];
+    lowSpace = [[m objectForKey:@"low_space"] boolValue];
+    [values[VMFreeSpace] setStringValue:VMSize([m objectForKey:@"free_bytes"])];
+    [values[VMFreeSpace] setToolTip:lowSpace ? @"Free up space on this computer to give this machine room to run and save changes." : nil];
+    [values[VMNetwork] setStringValue:[[m objectForKey:@"network"] isEqual:@"nat"] ? @"Shared" : @"Offline"];
+    [labels[VMStartup] setStringValue:[media length] ? @"Disc" : @"Startup"];
+    [values[VMStartup] setStringValue:startup];
+    [values[VMStartup] setToolTip:startup];
     [self resizeSubviewsWithOldSize:NSZeroSize];
     [self setNeedsDisplay:YES];
 }
@@ -211,23 +330,27 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
     BOOL rtl = LMViewIsRTL(self);
     NSRect b = [self bounds];
     CGFloat x = LMSizeIcon+LMSpace3;
-    CGFloat labelWidth = ceil(LMStableTextWidth(@"Virtual disk", LMTypeLabelSize, LMTypeActionWeight))+LMSpace2;
-    for (int i=0; i<4; i++) {
+    CGFloat labelWidth = 0;
+    for (int i=0; i<VMFactCount; i++)
+        labelWidth = MAX(labelWidth,ceil(LMStableTextWidth([labels[i] stringValue],LMTypeLabelSize,LMTypeLabelWeight))+LMSpace2);
+    for (int i=0; i<VMFactCount; i++) {
         CGFloat y = i*LMSpace8+(LMSpace8-LMTypeLabelHeight)/2;
         [labels[i] setFrame:LMLogicalRect(b,NSMakeRect(x,y,labelWidth,LMTypeLabelHeight+LMSpace1),rtl)];
         [values[i] setFrame:LMLogicalRect(b,NSMakeRect(x+labelWidth,y,MAX(1,NSWidth(b)-x-labelWidth),LMTypeLabelHeight+LMSpace1),rtl)];
         [labels[i] setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
         [values[i] setAlignment:rtl ? NSLeftTextAlignment : NSRightTextAlignment];
         [labels[i] setTextColor:LMColorMuted()];
-        [values[i] setTextColor:LMColorInk()];
+        [values[i] setTextColor:i == VMFreeSpace && lowSpace ? LMRawColor(LMPaletteCurrent().warning) : LMColorInk()];
     }
 }
 - (void)drawRect:(NSRect)dirty {
     NSRect b = [self bounds];
-    LMIcon symbols[] = {LMIconComputer, LMIconDrive, LMIconWifi, LMIconPlay};
-    for (int i=0; i<4; i++) {
+    LMIcon symbols[] = {LMIconComputer, LMIconDrive, LMIconDrive, LMIconHistory,
+        lowSpace ? LMIconWarning : LMIconDrive, LMIconWifi, LMIconPlay};
+    for (int i=0; i<VMFactCount; i++) {
         NSRect r = NSMakeRect(0,i*LMSpace8+(LMSpace8-LMSizeIcon)/2,LMSizeIcon,LMSizeIcon);
-        LMDrawIcon(symbols[i],LMLogicalRect(b,r,LMViewIsRTL(self)),LMColorMuted(),NO);
+        NSColor *color = i == VMFreeSpace && lowSpace ? LMRawColor(LMPaletteCurrent().warning) : LMColorMuted();
+        LMDrawIcon(symbols[i],LMLogicalRect(b,r,LMViewIsRTL(self)),color,NO);
         if (i) {
             [LMColorBorder() setFill];
             NSRectFill(NSMakeRect(0,i*LMSpace8,NSWidth(b),LMStrokeRule));

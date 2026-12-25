@@ -36,16 +36,22 @@ static void testMachineTrash(NSString *data)
     assert(!chmod([entry fileSystemRepresentation], 0700));
     NSString *metadata = [NSString stringWithFormat:@"[Trash Info]\nPath=%@\nDeletionDate=2026-12-24T11:11:11\n", original];
     assert([metadata writeToFile:info atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    NSString *disk = [entry stringByAppendingPathComponent:@"disk"];
+    NSString *activeSlot = @"11112222333344445555666677778888";
+    NSString *pointSlot = @"aaaabbbbccccddddeeeeffff00001111";
+    NSString *disk = [entry stringByAppendingPathComponent:[@"disk-" stringByAppendingString:activeSlot]];
+    NSString *pointDisk = [entry stringByAppendingPathComponent:[@"disk-" stringByAppendingString:pointSlot]];
+    NSString *pointVariables = [entry stringByAppendingPathComponent:[@"variables-" stringByAppendingString:pointSlot]];
     NSString *config = [entry stringByAppendingPathComponent:@"machine.json"];
     NSString *lease = [entry stringByAppendingPathComponent:@"lease"];
     NSString *extra = [entry stringByAppendingPathComponent:@"notes"];
-    NSString *json = [NSString stringWithFormat:@"{\"id\":\"%@\",\"trashed\":0}", identifier];
+    NSString *json = [NSString stringWithFormat:@"{\"id\":\"%@\",\"trashed\":0,\"active\":\"%@\",\"points\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"slot\":\"%@\"}]}", identifier, activeSlot, pointSlot];
     assert([json writeToFile:config atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert([fm createFileAtPath:disk contents:nil attributes:nil]);
+    assert([fm createFileAtPath:pointDisk contents:nil attributes:nil]);
+    assert([fm createFileAtPath:pointVariables contents:nil attributes:nil]);
     assert([fm createFileAtPath:lease contents:nil attributes:nil]);
     FilesTransfer *remove = [FilesTransfer from:entry to:nil operation:FilesDelete];
-    assert(remove->machineFiles);
+    assert(remove->machineFiles && [remove->machineFiles count] == 5);
     assert([@"edited" writeToFile:disk atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
     assert([remove execute] && [fm fileExistsAtPath:disk]);
     assert([fm createFileAtPath:extra contents:nil attributes:nil]);
@@ -64,15 +70,39 @@ static void testMachineTrash(NSString *data)
     assert([[FilesTransfer from:entry to:original operation:FilesRestore] execute]);
     assert([fm fileExistsAtPath:info] && !rmdir([original fileSystemRepresentation]));
     assert(![[FilesTransfer from:entry to:original operation:FilesRestore] execute]);
-    assert(![fm fileExistsAtPath:info] && [fm fileExistsAtPath:[original stringByAppendingPathComponent:@"disk"]]);
+    assert(![fm fileExistsAtPath:info] && [fm fileExistsAtPath:[original stringByAppendingPathComponent:[disk lastPathComponent]]] &&
+        [fm fileExistsAtPath:[original stringByAppendingPathComponent:[pointDisk lastPathComponent]]] &&
+        [fm fileExistsAtPath:[original stringByAppendingPathComponent:[pointVariables lastPathComponent]]]);
     assert(!rename([original fileSystemRepresentation], [entry fileSystemRepresentation]));
     assert([metadata writeToFile:info atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    NSString *otherSlot = @"22223333444455556666777788889999";
+    NSString *otherDisk = [entry stringByAppendingPathComponent:[@"disk-" stringByAppendingString:otherSlot]];
+    assert([fm createFileAtPath:otherDisk contents:nil attributes:nil]);
+    NSString *badJSON = [NSString stringWithFormat:@"{\"id\":\"%@\",\"trashed\":0,\"active\":\"%@\",\"points\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"slot\":\"%@\"},{\"id\":\"0123456789abcdef0123456789abcdef\",\"slot\":\"%@\"}]}", identifier, activeSlot, pointSlot, otherSlot];
+    assert([badJSON writeToFile:config atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert(!trashedMachine(entry));
+    assert([json writeToFile:config atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([fm removeItemAtPath:otherDisk error:NULL]);
     remove = [FilesTransfer from:entry to:nil operation:FilesDelete];
     assert([metadata writeToFile:info atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert([remove execute] && [fm fileExistsAtPath:disk]);
     assert(![[FilesTransfer from:entry to:nil operation:FilesDelete] execute]);
     assert(![fm fileExistsAtPath:info] && ![fm fileExistsAtPath:entry]);
-    puts("Virtual machine restore, collision, changed review, lock and safe deletion passed");
+    NSString *legacyEntry = [trash stringByAppendingPathComponent:@"Legacy Virtual Machine"];
+    NSString *legacyID = @"ffeeddccbbaa99887766554433221100";
+    NSString *legacyOriginal = [library stringByAppendingPathComponent:legacyID];
+    NSString *legacyInfo = trashInfo(legacyEntry);
+    assert([fm createDirectoryAtPath:legacyEntry withIntermediateDirectories:YES attributes:nil error:NULL]);
+    assert(!chmod([legacyEntry fileSystemRepresentation], 0700));
+    NSString *legacyMetadata = [NSString stringWithFormat:@"[Trash Info]\nPath=%@\nDeletionDate=2026-12-24T11:11:11\n", legacyOriginal];
+    NSString *legacyConfig = [NSString stringWithFormat:@"{\"id\":\"%@\",\"trashed\":0}", legacyID];
+    assert([legacyMetadata writeToFile:legacyInfo atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([legacyConfig writeToFile:[legacyEntry stringByAppendingPathComponent:@"machine.json"] atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([fm createFileAtPath:[legacyEntry stringByAppendingPathComponent:@"disk"] contents:nil attributes:nil]);
+    assert([fm createFileAtPath:[legacyEntry stringByAppendingPathComponent:@"lease"] contents:nil attributes:nil]);
+    assert(trashedMachine(legacyEntry));
+    assert([fm removeItemAtPath:legacyEntry error:NULL] && [fm removeItemAtPath:legacyInfo error:NULL]);
+    puts("Virtual machine restore points, collision, changed review, lock and safe deletion passed");
 }
 
 int main(void)

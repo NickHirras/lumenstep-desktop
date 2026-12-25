@@ -481,8 +481,8 @@
         : [NSString stringWithFormat:@"Delete %lu items permanently?",(unsigned long)[nodes count]];
     NSString *loss = @"Files and empty folders cannot be recovered. Nonempty folders will be left in place.";
     if (machines) {
-        loss = machines == 1 ? @"Everything on this virtual machine’s disk will be lost." :
-            [NSString stringWithFormat:@"Everything on these %lu virtual machines’ disks will be lost.", (unsigned long)machines];
+        loss = machines == 1 ? @"This deletes the virtual machine, everything on its disk and all its restore points." :
+            [NSString stringWithFormat:@"This deletes %lu virtual machines, everything on their disks and all their restore points.", (unsigned long)machines];
         if (machines < [nodes count])
             loss = [loss stringByAppendingString:@" Files and empty folders will also be deleted. Other nonempty folders will stay in Trash."];
         else loss = [loss stringByAppendingString:machines == 1 ? @" Your original image will stay where it is." : @" Your original images will stay where they are."];

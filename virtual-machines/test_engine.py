@@ -52,6 +52,13 @@ class Machines(unittest.TestCase):
             self.assertIsInstance(doc["error"], str)
         return doc
 
+    def assert_same_machine(self, actual, expected):
+        # Allocation and free space can change between samples, including
+        # while the host or a running guest writes unrelated files.
+        transient = {"free_bytes", "low_space", "disk_allocated_bytes", "storage_bytes"}
+        self.assertEqual({k: v for k, v in actual.items() if k not in transient},
+                         {k: v for k, v in expected.items() if k not in transient})
+
     def test_library_guards_and_recovery(self):
         self.assertEqual(self.vm("library"), dict(defaults=self.vm("defaults"), machines=[], trash=[]))
         self.vm("show", "../../elsewhere", rejected=True)
@@ -66,7 +73,7 @@ class Machines(unittest.TestCase):
         self.assertEqual(row["disk_bytes"], len(guest()))
         self.assertEqual(row["network"], "off")
         self.assertRegex(ident, r"^[a-f0-9]{32}$")
-        self.assertEqual(self.vm("show", ident), row)
+        self.assert_same_machine(self.vm("show", ident), row)
         self.assertEqual(self.library.stat().st_mode & 0o077, 0)
         self.assertEqual((self.library / ident / "disk").read_bytes(), self.img.read_bytes())
         self.img.write_bytes(bytes(1024))
@@ -79,7 +86,8 @@ class Machines(unittest.TestCase):
         self.vm("purge", ident, "--yes", "--if-revision", edited["revision"], rejected=True)
         removed = self.vm("trash", ident)
         self.assertEqual(self.vm("list"), [])
-        self.assertEqual(self.vm("list", "--trash"), [removed])
+        entry, = self.vm("list", "--trash")
+        self.assert_same_machine(entry, removed)
         self.vm("start", ident, rejected=True)
         self.assertEqual(self.vm("restore", ident)["name"], "Example")
         again = self.vm("trash", ident)
@@ -132,7 +140,7 @@ class Machines(unittest.TestCase):
         row = self.vm("trash", ident)
         entry, = (trash / "files").iterdir()
         metadata, = (trash / "info").iterdir()
-        self.assertEqual(self.vm("show", ident), row)
+        self.assert_same_machine(self.vm("show", ident), row)
         original.mkdir(mode=0o700)
         self.vm("restore", ident, rejected=True)
         original.rmdir()
@@ -171,6 +179,185 @@ class Machines(unittest.TestCase):
         self.assertEqual(self.vm("show", ident)["trashed"], 1700000000)
         self.vm("restore", ident)
         self.assertEqual(json.loads(config.read_bytes())["trashed"], 0)
+
+    def test_restore_point_and_automatic_recovery(self):
+        row = self.vm("create", self.img, "--name", "Clean Linux", "--network", "nat", "--memory", "512")
+        ident = row["id"]
+        folder = self.library / ident
+        self.assertEqual(row["points"], [])
+        self.assertGreaterEqual(row["storage_bytes"], row["disk_allocated_bytes"])
+        self.assertEqual(row["disk_allocated_bytes"], (folder / "disk").stat().st_blocks * 512)
+        self.assertNotIn("active", row)
+        self.vm("save-point", ident, "--name", "   ", rejected=True)
+        (folder / "variables").write_bytes(b"UEFI original")
+        self.vm("save-point", ident, "--name", "Old review", "--if-revision", row["revision"], rejected=True)
+        row = self.vm("save-point", ident, "--name", "Fresh install")
+        point, = self.vm("points", ident)
+        self.assertFalse(point["automatic"])
+        self.assertEqual(row["points"], [point])
+        self.assertNotIn("slot", point)
+        self.assertGreater(row["points_bytes"], 0)
+        self.assertEqual(row["points_bytes"], point["storage_bytes"])
+        self.assertEqual(row["storage_bytes"], sum(p.stat().st_blocks * 512 for p in folder.iterdir()))
+        # Make a guest edit, change firmware state and explicitly revoke network access.
+        (folder / "disk").write_bytes(b"X" * len(guest()))
+        (folder / "variables").write_bytes(b"UEFI changed")
+        changed = self.vm("configure", ident, "--name", "My Linux", "--network", "off", "--memory", "1024")
+        restore = ("restore-point", ident, "--point", point["id"])
+        self.vm(*restore, "--yes", "--if-revision", row["revision"], rejected=True)
+        self.vm(*restore, "--if-revision", changed["revision"], rejected=True)
+        self.vm(*restore, "--yes", rejected=True)
+        restored = self.vm(*restore, "--yes", "--if-revision", changed["revision"])
+        self.assertEqual((restored["network"], restored["name"], restored["memory"]), ("off", "My Linux", 512))
+        previous, original = restored["points"]
+        self.assertTrue(previous["automatic"])
+        self.assertEqual(original, point)
+        self.assertEqual(restored["id"], ident)
+        self.assertEqual(restored["state"], "stopped")
+        def active(name):
+            return folder / (name + "-" + json.loads((folder / "machine.json").read_bytes())["active"])
+        self.assertEqual(active("disk").read_bytes(), guest())
+        self.assertEqual(active("variables").read_bytes(), b"UEFI original")
+        # Going back to the pre-restore state can itself be undone.
+        undo = self.vm("restore-point", ident, "--point", previous["id"], "--yes",
+                       "--if-revision", restored["revision"])
+        self.assertEqual(undo["memory"], 1024)
+        self.assertEqual(active("disk").read_bytes(), b"X" * len(guest()))
+        self.assertEqual(active("variables").read_bytes(), b"UEFI changed")
+        self.assertEqual(len(undo["points"]), 3)
+        delete = ("delete-point", ident, "--point", previous["id"])
+        self.vm(*delete, "--yes", "--if-revision", restored["revision"], rejected=True)
+        self.vm(*delete, "--if-revision", undo["revision"], rejected=True)
+        updated = self.vm(*delete, "--yes", "--if-revision", undo["revision"])
+        self.assertEqual(len(updated["points"]), 2)
+        self.assertFalse((folder / "disk").exists())  # base belonged only to the removed point
+        self.assertEqual(active("disk").read_bytes(), b"X" * len(guest()))
+        self.assertFalse((folder / ".point-transaction").exists())
+        self.vm("trash", ident)
+        self.assertEqual(self.vm("restore", ident)["points"], updated["points"])
+        removed = self.vm("trash", ident)
+        self.vm("purge", ident, "--yes", "--if-revision", removed["revision"])
+        self.assertEqual(self.vm("list", "--trash"), [])
+        self.assertEqual(self.img.read_bytes(), guest())
+
+    def test_duplicate_current_or_point(self):
+        src = self.vm("create", self.img, "--network", "nat")
+        ident = src["id"]
+        folder = self.library / ident
+        first = self.vm("save-point", ident, "--name", "Before update")
+        point, = first["points"]
+        (folder / "disk").write_bytes(b"Y" * len(guest()))
+        stale = ("duplicate", ident, "--name", "Copy", "--if-revision", first["revision"])
+        self.vm(*stale, rejected=True)
+        current = self.vm("show", ident)
+        copy = self.vm("duplicate", ident, "--name", "Copy", "--if-revision", current["revision"])
+        old = self.vm("duplicate", ident, "--name", "Copy", "--point", point["id"])
+        self.assertEqual(len({ident, copy["id"], old["id"]}), 3)
+        self.assertEqual(self.vm("show", ident)["network"], "nat")
+        for machine, expected in ((copy, b"Y" * len(guest())), (old, guest())):
+            self.assertEqual((machine["state"], machine["network"], machine["points"]), ("stopped", "off", []))
+            path = self.library / machine["id"] / "disk"
+            self.assertEqual(path.read_bytes(), expected)
+            self.assertEqual(path.stat().st_nlink, 1)
+        (self.library / old["id"] / "disk").write_bytes(b"Z" * len(guest()))
+        self.assertEqual((folder / "disk").read_bytes(), b"Y" * len(guest()))
+        self.vm("duplicate", ident, "--name", "No", "--point", "../disk", rejected=True)
+        self.vm("delete-point", ident, "--point", "0" * 32, "--yes",
+                "--if-revision", current["revision"], rejected=True)
+        self.assertEqual(self.vm("show", ident)["revision"], current["revision"])
+
+    def test_sparse_restore_and_boot(self):
+        iso = self.home / "Install.iso"
+        iso.write_bytes(bytes(32769) + b"CD001" + bytes(2042))
+        row = self.vm("create", iso, "--disk", "32", "--memory", "512")
+        ident = row["id"]
+        self.assertLess(row["storage_bytes"], 1024 * 1024)
+        self.assertEqual(row["disk_bytes"], 32 << 30)
+        saved = self.vm("save-point", ident, "--name", "Installer")
+        self.assertLess(saved["points_bytes"], 1024 * 1024)
+        point = saved["points"][0]["id"]
+        changed = self.vm("eject", ident)
+        restored = self.vm("restore-point", ident, "--point", point,
+                           "--if-revision", changed["revision"], "--yes")
+        self.assertEqual(restored["media"], iso.name)
+        # Real QEMU must attach the new active disk and UEFI variables, never a saved point.
+        self.vm("start", ident)
+        for args in [("save-point", "--name", "Busy"), ("duplicate", "--name", "Busy"),
+                     ("restore-point", "--point", point, "--yes")]:
+            live = self.vm("show", ident)
+            self.vm(args[0], ident, *args[1:], "--if-revision", live["revision"], rejected=True)
+        self.vm("force-off", ident, "--yes")
+        folder = self.library / ident
+        active = json.loads((folder / "machine.json").read_bytes())["active"]
+        self.assertTrue((folder / ("variables-" + active)).is_file())
+        self.assertFalse((folder / "variables").exists())
+        result = self.run_cli("duplicate", ident, "--name", "Test", "--point", point, "--progress")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        reports = [json.loads(line) for line in result.stderr.splitlines()]
+        self.assertEqual(len({r["total"] for r in reports}), 1)
+        self.assertEqual(reports[-1]["done"], reports[-1]["total"])
+        copy = json.loads(result.stdout)
+        self.assertEqual(copy["disk_bytes"], 32 << 30)
+        self.assertLess(copy["storage_bytes"], 1024 * 1024)
+        self.assertEqual((self.library / copy["id"] / "disc.iso").read_bytes(), iso.read_bytes())
+
+    def test_interrupted_point_transaction(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        with patch.dict(os.environ, self.env):
+            engine = runpy.run_path(str(CLI))
+        ident = self.vm("create", self.img)["id"]
+        folder = self.library / ident
+        saved = self.vm("save-point", ident, "--name", "Fresh")
+        raw = (folder / "machine.json").read_bytes()
+        config = json.loads(raw)
+        point = config["points"][0]
+        args = SimpleNamespace(command="restore-point", point=point["id"], progress=False, yes=True,
+                               if_revision=saved["revision"])
+        before = set(folder.iterdir())
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=256 << 20)):
+            with self.assertRaisesRegex(ValueError, "Free some space"):
+                engine["point_action"](folder, config, args)
+        # Simulate failure after publishing the copy, before switching the manifest.
+        def interrupted(*_):
+            raise OSError("Injected write error")
+        with patch.dict(engine["commit_slot"].__globals__, {"save": interrupted}):
+            with self.assertRaises(OSError):
+                engine["point_action"](folder, config, args)
+        self.assertEqual((folder / "machine.json").read_bytes(), raw)
+        self.assertEqual(set(folder.iterdir()), before)
+        # Fail after the atomic switch. Reopening finishes cleanup, keeping both generations.
+        with patch.dict(engine["commit_slot"].__globals__, {"finish_slot": lambda *_: None}):
+            engine["point_action"](folder, config, args)
+        self.assertTrue((folder / ".point-transaction").exists())
+        self.assertEqual(len(self.vm("show", ident)["points"]), 2)
+        self.assertFalse((folder / ".point-transaction").exists())
+
+    def test_point_cancel_and_tampering(self):
+        with self.img.open("ab") as src:
+            for _ in range(48):
+                src.write(b"X" * (1024 * 1024))
+        row = self.vm("create", self.img)
+        ident = row["id"]
+        with subprocess.Popen([CLI, "--json", "save-point", ident, "--name", "Large", "--progress"],
+                              env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as transfer:
+            first = json.loads(transfer.stderr.readline())
+            transfer.terminate()
+            out, _ = transfer.communicate(timeout=10)
+        self.assertLess(first["done"], first["total"])
+        self.assertIn("canceled", json.loads(out)["error"])
+        self.assertEqual(self.vm("points", ident), [])
+        self.assertEqual(list(self.library.iterdir()), [self.library / ident])
+        saved = self.vm("save-point", ident, "--name", "Clean")
+        point, = saved["points"]
+        disk, = (self.library / ident).glob("disk-*")
+        disk.unlink()
+        disk.symlink_to(self.img)
+        self.vm("delete-point", ident, "--point", point["id"], "--if-revision", saved["revision"],
+                "--yes", rejected=True)
+        self.vm("duplicate", ident, "--point", point["id"], "--name", "Unsafe", rejected=True)
+        self.vm("trash", ident, rejected=True)
+        self.assertTrue(self.img.exists())
 
     def test_unsafe_images_and_source_replacement(self):
         info = self.img.lstat()
@@ -222,7 +409,7 @@ class Machines(unittest.TestCase):
         other = self.vm("create", self.img)
         first = self.library / row["id"]
         (first / "machine.json").write_text("{")
-        self.assertIn(other, self.vm("list"))
+        self.assert_same_machine(next(r for r in self.vm("list") if r["id"] == other["id"]), other)
         self.vm("start", row["id"], rejected=True)
         folder = self.library / other["id"]
         # A missing socket while the worker holds the lease never means stopped.
@@ -265,6 +452,12 @@ class Machines(unittest.TestCase):
         row = self.vm("create", image, "--memory", "512")
         self.assertEqual(row["disk"], 7)
         image.unlink()
+        saved = self.vm("save-point", row["id"], "--name", "Blank disk")
+        selected = saved["points"][0]["id"]
+        restored = self.vm("restore-point", row["id"], "--point", selected,
+                           "--if-revision", saved["revision"], "--yes")
+        self.assertEqual(restored["disk_bytes"], 7 << 30)
+        self.assertLess(restored["storage_bytes"], 5 << 20)
         self.assertEqual(self.vm("start", row["id"])["state"], "running")
 
     def test_runtime_fallback_and_nat(self):
@@ -276,7 +469,7 @@ class Machines(unittest.TestCase):
         self.assertLess(len(os.fsencode(live["vnc"])), 108)
         self.assertEqual(runtime.stat().st_mode & 0o077, 0)
         self.env["XDG_RUNTIME_DIR"] = str(self.home / "other-session")
-        self.assertEqual(self.vm("show", ident), live)
+        self.assert_same_machine(self.vm("show", ident), live)
         monitor = Monitor(runtime / "qmp", ident)
         try:
             network = monitor.call("human-monitor-command", **{"command-line": "info network"})

@@ -11,6 +11,7 @@
 #import "VMDisplay.h"
 
 static NSString *const AppTitle = @"Virtual Machines";
+static const NSUInteger VMPointLimit = 64;
 
 static void Replace(id *slot, id value) {
     [value retain];
@@ -22,6 +23,14 @@ static BOOL Live(NSDictionary *m) {
     return [[m objectForKey:@"state"] isEqual:@"running"] || [[m objectForKey:@"state"] isEqual:@"paused"];
 }
 
+static NSString *VMCopyTitle(NSString *verb) {
+    if ([verb isEqual:@"create"]) return @"Preparing your machine";
+    if ([verb isEqual:@"save-point"]) return @"Saving a restore point";
+    if ([verb isEqual:@"duplicate"]) return @"Making a new virtual machine";
+    if ([verb isEqual:@"restore-point"]) return @"Restoring a virtual machine";
+    return nil;
+}
+
 static NSDictionary *Find(NSArray *items, NSString *identifier) {
     for (NSDictionary *m in items) if ([[m objectForKey:@"id"] isEqual:identifier]) return m;
     return nil;
@@ -31,7 +40,7 @@ static NSArray *ImageTypes(void) {
     return [NSArray arrayWithObjects:@"iso",@"img",@"raw",@"qcow2",nil];
 }
 
-@interface VMController : NSObject <VMSelection, LMHelperDelegate, LMFormSheetValidator, VMDisplayDelegate> {
+@interface VMController : NSObject <VMSelection, VMPointSelection, LMHelperDelegate, LMFormSheetValidator, VMDisplayDelegate> {
     LMUtilityWindow *window;
     NSView *surface, *header, *sidebar;
     LMScrollView *listScroll, *detailsScroll;
@@ -41,17 +50,23 @@ static NSArray *ImageTypes(void) {
     VMLandscape *art;
     NSTextField *title, *subtitle, *hint, *group, *guestLabel, *connection;
     LMProgress *progress;
-    LMBarButton *add, *trash, *back, *primary, *settings, *more, *disc;
+    LMBarButton *add, *trash, *back, *primary, *settings, *more, *disc, *restorePoints;
     LMBarButton *library, *full, *keyboard, *pause, *tools, *retry;
+    NSView *pointsPage;
+    VMPointList *pointList;
+    LMScrollView *pointScroll;
+    NSTextField *pointTitle, *pointMachine, *pointNote, *pointEmpty;
+    LMBarButton *pointBack, *pointCreate, *pointRestore, *pointBranch, *pointDelete;
     NSMenuItem *fullItem;
     VMDisplay *display;
     NSDictionary *snapshot, *selected, *reviewed, *reply, *queryReply;
     NSString *source, *fingerprint, *pendingOpen, *problem, *displayStatus, *shutdownID;
+    NSString *pointID, *reviewPointID, *reviewPointVerb, *pointStatus;
     LMHelper *query, *job;
     LMActivity *activity;
     NSArray *keyOrder;
     NSMutableDictionary *guests;
-    BOOL inTrash, detailPage, viewing, canceling, layoutBusy, quitting, loadingFailed;
+    BOOL inTrash, detailPage, showingPoints, viewing, canceling, layoutBusy, quitting, loadingFailed;
 }
 - (void)layout;
 - (void)refresh;
@@ -65,7 +80,14 @@ static NSArray *ImageTypes(void) {
 - (void)power:(id)sender;
 - (void)changeMedia:(id)sender;
 - (void)edit:(id)sender;
-- (void)cancelImport:(id)sender;
+- (void)cancelCopy:(id)sender;
+- (void)showRestorePoints:(id)sender;
+- (void)closePoints:(id)sender;
+- (void)createPoint:(id)sender;
+- (void)duplicateMachine:(id)sender;
+- (void)duplicatePoint:(id)sender;
+- (void)restorePoint:(id)sender;
+- (void)deletePoint:(id)sender;
 - (void)toggleFullScreen:(id)sender;
 - (void)releaseKeyboard:(id)sender;
 - (void)showGuest;
@@ -73,6 +95,7 @@ static NSArray *ImageTypes(void) {
 - (BOOL)key:(NSEvent *)event;
 - (void)run:(NSString *)verb machine:(NSDictionary *)machine extra:(NSArray *)options;
 - (BOOL)canOpen;
+- (BOOL)allows:(SEL)action;
 @end
 
 @interface VMWindow : LMUtilityWindow
@@ -152,6 +175,10 @@ static NSArray *ImageTypes(void) {
     [self menu:machines title:@"Shut Down" action:@selector(shutdown:) key:@""];
     [self menu:machines title:@"Force Off…" action:@selector(destructive:) key:@""];
     [machines addItem:[NSMenuItem separatorItem]];
+    [self menu:machines title:@"Create Restore Point…" action:@selector(createPoint:) key:@""];
+    [self menu:machines title:@"Restore Points" action:@selector(showRestorePoints:) key:@""];
+    [self menu:machines title:@"Duplicate…" action:@selector(duplicateMachine:) key:@""];
+    [machines addItem:[NSMenuItem separatorItem]];
     [self menu:machines title:@"Eject or Insert Disc" action:@selector(changeMedia:) key:@"e"];
     [self menu:machines title:@"Move to Trash" action:@selector(moveToTrash:) key:@""];
     [self menu:machines title:@"Restore" action:@selector(restore:) key:@""];
@@ -214,6 +241,22 @@ static NSArray *ImageTypes(void) {
     settings = VMButton(details,self,@selector(edit:));
     more = VMButton(details,self,@selector(options:));
     disc = VMButton(details,self,@selector(changeMedia:));
+    restorePoints = VMButton(details,self,@selector(showRestorePoints:));
+    pointsPage = [[[LMFormPage alloc] initWithFrame:NSZeroRect] autorelease];
+    [surface addSubview:pointsPage];
+    pointBack = VMButton(pointsPage,self,@selector(closePoints:));
+    pointCreate = VMButton(pointsPage,self,@selector(createPoint:));
+    pointTitle = VMLabel(pointsPage,LMTypeTitleSize,YES);
+    pointMachine = VMLabel(pointsPage,LMTypeBodySize,NO);
+    pointNote = VMLabel(pointsPage,LMTypeLabelSize,NO);
+    [[pointNote cell] setWraps:YES];
+    pointEmpty = VMLabel(pointsPage,LMTypeBodySize,NO);
+    pointList = [[[VMPointList alloc] initWithFrame:NSZeroRect] autorelease];
+    [pointList setTracksHoveredRow:YES];
+    pointScroll = VMScroller(pointsPage,pointList);
+    pointRestore = VMButton(pointsPage,self,@selector(restorePoint:));
+    pointBranch = VMButton(pointsPage,self,@selector(duplicatePoint:));
+    pointDelete = VMButton(pointsPage,self,@selector(deletePoint:));
     display = [[[VMDisplay alloc] initWithFrame:NSZeroRect] autorelease];
     [display setDelegate:self];
     [surface addSubview:display];
@@ -277,7 +320,7 @@ static NSArray *ImageTypes(void) {
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)sender {
     if (job) {
         quitting = YES;
-        if ([[job name] isEqual:@"create"]) [self cancelImport:nil];
+        if (VMCopyTitle([job name])) [self cancelCopy:nil];
         return NSTerminateLater;
     }
     return NSTerminateNow;
@@ -289,7 +332,13 @@ static NSArray *ImageTypes(void) {
 }
 - (CGFloat)inset { return header && !LMWindowIsFullScreen(window) ? LMSizeHeader : 0; }
 - (NSArray *)items { return [snapshot objectForKey:inTrash ? @"trash" : @"machines"]; }
-- (BOOL)creating { return [[job name] isEqual:@"create"]; }
+- (NSArray *)points { return [selected objectForKey:@"points"]; }
+- (NSDictionary *)selectedPoint { return Find([self points],pointID); }
+- (BOOL)canChangePoints {
+    return !job && !inTrash && !viewing && [[selected objectForKey:@"state"] isEqual:@"stopped"];
+}
+- (BOOL)canAddPoint { return [self canChangePoints] && [[self points] count] < VMPointLimit; }
+- (BOOL)canUseSelectedPoint { return [self canChangePoints] && showingPoints && [self selectedPoint] != nil; }
 - (BOOL)canOpen { return snapshot && !job && !viewing && ![LMReview activeIn:window]; }
 - (void)help:(id)sender {
     [display releaseInput];
@@ -301,12 +350,13 @@ static NSArray *ImageTypes(void) {
     Replace(&problem,message);
     if (selected) detailPage = YES;
     [self layout];
-    if (!viewing) [hint scrollRectToVisible:[hint bounds]];
+    if (!viewing && !showingPoints) [hint scrollRectToVisible:[hint bounds]];
     LMAnnounce(surface,message);
 }
 - (void)showLibrary:(id)sender {
-    if ([LMReview activeIn:window] || [self creating]) return;
+    if ([LMReview activeIn:window] || VMCopyTitle([job name])) return;
     [self closeGuest];
+    showingPoints = NO;
     if (sender != back && inTrash) { [self toggleTrash:nil]; return; }
     detailPage = NO;
     [self layout];
@@ -315,6 +365,7 @@ static NSArray *ImageTypes(void) {
 - (void)toggleTrash:(id)sender {
     if (job || [LMReview activeIn:window]) return;
     [self closeGuest];
+    showingPoints = NO;
     inTrash = !inTrash;
     detailPage = NO;
     Replace(&selected,[[self items] firstObject]);
@@ -325,6 +376,7 @@ static NSArray *ImageTypes(void) {
 - (void)selectMachine:(NSDictionary *)machine open:(BOOL)open {
     if (job || [LMReview activeIn:window]) return;
     if (selected != machine) {
+        showingPoints = NO;
         Replace(&selected,machine);
         Replace(&problem,nil);
         [detailsScroll resetScroll];
@@ -366,20 +418,22 @@ static NSArray *ImageTypes(void) {
     [sidebar setNeedsDisplay:YES];
 }
 - (void)arrangeDetails:(NSRect)frame {
-    BOOL creating = [self creating];
-    BOOL machine = selected && !creating;
-    BOOL empty = !machine && !creating;
+    NSString *copyTitle = VMCopyTitle([job name]);
+    BOOL copying = copyTitle != nil;
+    BOOL machine = selected && !copying;
+    BOOL empty = !machine && !copying;
     BOOL live = machine && Live(selected);
     BOOL available = machine && (live || [[selected objectForKey:@"state"] isEqual:@"stopped"]);
+    BOOL lowSpace = available && [[selected objectForKey:@"low_space"] boolValue];
     BOOL hasDisc = available && !inTrash && [[selected objectForKey:@"iso"] length];
     BOOL inserted = [[selected objectForKey:@"media"] length] > 0;
     BOOL firstRun = empty && !inTrash && !loadingFailed && snapshot;
     NSString *heading, *sub, *action, *note;
     NSInteger icon = -1;
-    if (creating) {
-        heading = canceling ? @"Canceling…" : @"Preparing your machine";
-        sub = [source lastPathComponent];
-        note = @"Making a private copy. You can close this window and follow progress in Activities.";
+    if (copying) {
+        heading = canceling ? @"Canceling…" : copyTitle;
+        sub = [[job name] isEqual:@"create"] ? [source lastPathComponent] : VMName([self items],selected);
+        note = @"You can close this window and follow progress in Activities.";
         action = @"Cancel";
     } else if (!snapshot || loadingFailed) {
         heading = loadingFailed ? @"Can’t open the library" : @"Opening your library…";
@@ -398,18 +452,25 @@ static NSArray *ImageTypes(void) {
         sub = inTrash ? [NSString stringWithFormat:@"Moved to Trash on %@", [NSDateFormatter
             localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"trashed"] doubleValue]]
             dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle]] : VMState(selected);
+        if (live) {
+            NSString *acceleration = [selected objectForKey:@"acceleration"];
+            if ([acceleration isEqual:@"kvm"]) sub = [sub stringByAppendingString:@" · Hardware acceleration"];
+            if ([acceleration isEqual:@"tcg"]) sub = [sub stringByAppendingString:@" · Software emulation"];
+        }
         action = !available ? @"Refresh" : inTrash ? @"Restore" : live ? @"Show Screen" : @"Start";
         icon = !available ? LMIconRefresh : inTrash ? LMIconUndo : live ? LMIconComputer : LMIconPlay;
         note = !available ? @"Check that your virtual machine files are available, then refresh." :
-            inTrash ? @"Restore here or in Files. Emptying Trash in Files permanently deletes this machine and its virtual disk." :
+            inTrash ? @"Restore here or in Files. Emptying Trash permanently deletes this machine, its virtual disk and restore points." :
             live ? @"Closing the screen leaves this machine on. Shut it down before logging out." :
             inserted ? @"The installer can only see the virtual disk. Eject the disc when you’re done installing." :
             @"Changes stay on this machine’s private disk.";
     }
-    if (job && !creating) {
+    if (job && !copying) {
         sub = [[job name] isEqual:@"start"] ? @"Starting…" : @"Updating…";
     } else if ([shutdownID isEqual:[selected objectForKey:@"id"]] && live) {
         note = @"Shutdown requested. Check the machine’s screen for a question.";
+    } else if (lowSpace && !inTrash) {
+        note = @"Low space on this computer. Free up space for this machine to run and save changes.";
     }
     if (problem) note = problem;
     [title setStringValue:heading];
@@ -418,23 +479,27 @@ static NSArray *ImageTypes(void) {
     [subtitle setTextColor:live ? LMColorAccentText() : LMColorMuted()];
     [hint setStringValue:note];
     [hint setTextColor:problem ? LMRawColor(LMPaletteCurrent().critical) : LMColorMuted()];
-    [art setHidden:creating || (!snapshot && !loadingFailed)];
+    [art setHidden:copying || (!snapshot && !loadingFailed)];
     [art setNeedsDisplay:YES];
     [facts setHidden:!available];
-    [progress setHidden:!creating];
+    [progress setHidden:!copying];
     [primary setHidden:!snapshot && !loadingFailed];
-    [primary setPrimary:!creating];
-    [primary setEnabled:creating ? !canceling : !job];
+    [primary setPrimary:!copying];
+    [primary setEnabled:copying ? !canceling : !job];
     [settings setHidden:!available || inTrash || live];
     [disc setHidden:!hasDisc || (live && !inserted)];
     [more setHidden:!available];
+    [restorePoints setHidden:!available || inTrash || live];
     [more setEnabled:!job];
     [settings setEnabled:!job];
     [disc setEnabled:!job];
+    [restorePoints setEnabled:!job];
     CGFloat pw = VMStyle(primary,action,icon,NO);
     CGFloat sw = VMStyle(settings,@"Settings…",LMIconSliders,NO);
     CGFloat mw = VMStyle(more,@"More Actions",LMIconEllipsis,YES);
     CGFloat dw = VMStyle(disc,inserted ? @"Eject Disc" : @"Insert Disc",inserted ? LMIconEject : LMIconDrive,NO);
+    NSString *pointsLabel = [NSString stringWithFormat:@"Restore Points (%lu)",(unsigned long)[[self points] count]];
+    CGFloat rw = VMStyle(restorePoints,pointsLabel,LMIconHistory,NO);
     [detailsScroll setFrame:frame];
     for (int pass=0; pass<2; pass++) {
         [detailsScroll tile];
@@ -450,7 +515,7 @@ static NSArray *ImageTypes(void) {
         }
         y = LMPlaceLabel(title,x,y,col,LMTypeTitleHeight,nil)+LMSpace2;
         y = LMPlaceLabel(subtitle,x,y,col,LMTypeBodyHeight,nil)+LMSpace5;
-        if (creating) {
+        if (copying) {
             [progress setFrame:NSMakeRect(x,y,col,LMSizeProgressHeight)];
             y += LMSizeProgressHeight+LMSpace6;
         }
@@ -472,14 +537,26 @@ static NSArray *ImageTypes(void) {
         }
         [primary setFrame:LMLogicalRect(buttons,NSMakeRect(bx,y,pw,LMSizeTarget),rtl)];
         y += LMSizeTarget + LMSpace5;
+        if (![disc isHidden]) {
+            BOOL shareRow = ![restorePoints isHidden] && dw+rw+LMSpace2 <= col;
+            CGFloat width = shareRow ? dw+rw+LMSpace2 : dw;
+            NSRect row = NSMakeRect(center-width/2,y,width,LMSizeTarget);
+            [disc setFrame:LMLogicalRect(row,NSMakeRect(NSMinX(row),y,dw,LMSizeTarget),rtl)];
+            if (shareRow)
+                [restorePoints setFrame:LMLogicalRect(row,NSMakeRect(NSMaxX(row)-rw,y,rw,LMSizeTarget),rtl)];
+            y += LMSizeTarget+LMSpace3;
+            if (!shareRow && ![restorePoints isHidden]) {
+                [restorePoints setFrame:NSMakeRect(center-rw/2,y,rw,LMSizeTarget)];
+                y += LMSizeTarget+LMSpace3;
+            }
+        } else if (![restorePoints isHidden]) {
+            [restorePoints setFrame:NSMakeRect(center-rw/2,y,rw,LMSizeTarget)];
+            y += LMSizeTarget+LMSpace3;
+        }
         if (available) {
-            [facts setFrame:NSMakeRect(x,y,col,4*LMSpace8)];
+            [facts setFrame:NSMakeRect(x,y,col,VMFactCount*LMSpace8)];
             [facts showMachine:selected];
             y += NSHeight([facts frame])+LMSpace4;
-        }
-        if (![disc isHidden]) {
-            [disc setFrame:NSMakeRect(center-dw/2,y,dw,LMSizeTarget)];
-            y += LMSizeTarget+LMSpace3;
         }
         y = LMPlaceLabel(hint,x,y,col,LMTypeLabelHeight,nil);
         CGFloat top = MAX(LMSpace4,floor((viewport.height-y)/2));
@@ -490,6 +567,105 @@ static NSArray *ImageTypes(void) {
         if (scroll == [detailsScroll hasVerticalScroller]) break;
         [detailsScroll setHasVerticalScroller:scroll];
     }
+}
+- (void)arrangePoints:(NSRect)area keyOrder:(NSMutableArray *)order {
+    [pointsPage setFrame:area];
+    NSRect bounds = [pointsPage bounds];
+    BOOL rtl = LMViewIsRTL(surface);
+    CGFloat width = MIN(LMLayoutSetupBodyMax,NSWidth(bounds)-2*LMPageInset(NSWidth(bounds)));
+    CGFloat x = floor((NSWidth(bounds)-width)/2), y = LMSpace3;
+    NSRect column = NSMakeRect(x,y,width,NSHeight(bounds)-2*y);
+    NSArray *points = [self points];
+    BOOL empty = ![points count];
+    CGFloat backWidth = VMStyle(pointBack,@"Back to Machine",LMIconBack,NO);
+    CGFloat createWidth = VMStyle(pointCreate,@"Create Restore Point…",LMIconPlus,NO);
+    if (!empty && backWidth+createWidth+LMSpace3 > width)
+        createWidth = VMButtonLabel(pointCreate,@"Create Restore Point…",@"Create Point…",-1);
+    [pointBack setEnabled:!job];
+    [pointCreate setEnabled:[self canAddPoint]];
+    [pointCreate setPrimary:empty];
+    [pointBack setFrame:LMLogicalRect(column,NSMakeRect(x,y,backWidth,LMSizeTarget),rtl)];
+    if (backWidth+createWidth+LMSpace3 > width) y += LMSizeTarget+LMSpace2;
+    [pointCreate setFrame:LMLogicalRect(column,NSMakeRect(NSMaxX(column)-createWidth,y,createWidth,LMSizeTarget),rtl)];
+    [order addObjectsFromArray:[NSArray arrayWithObjects:pointBack,pointCreate,nil]];
+    y += LMSizeTarget+LMSpace4;
+
+    NSString *machine = VMName([self items],selected);
+    NSString *note = problem ?: pointStatus;
+    if (!note) {
+        if (job) note = @"Deleting restore point…";
+        else if (![[selected objectForKey:@"state"] isEqual:@"stopped"])
+            note = @"Shut down this machine to make changes.";
+        else if ([points count] >= VMPointLimit)
+            note = [NSString stringWithFormat:@"This machine has %lu restore points. Delete one to save or restore another.",
+                (unsigned long)VMPointLimit];
+        else note = empty ? @"Save the disk and settings so you can return to them later." : @"Newest first · Space used on this computer";
+    }
+    for (NSTextField *label in [NSArray arrayWithObjects:pointTitle,pointMachine,pointNote,nil])
+        [label setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+    [pointTitle setStringValue:@"Restore Points"];
+    [pointTitle setTextColor:LMColorInk()];
+    [pointTitle setFrame:NSMakeRect(x,y,width,LMTypeTitleHeight)];
+    y += LMTypeTitleHeight+LMSpace1;
+    [pointMachine setStringValue:machine ?: @""];
+    [pointMachine setToolTip:machine];
+    [[pointMachine cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+    [pointMachine setTextColor:LMColorInk()];
+    [pointMachine setFrame:NSMakeRect(x,y,width,LMTypeBodyHeight)];
+    y += LMTypeBodyHeight+LMSpace2;
+    [pointNote setStringValue:note];
+    [pointNote setToolTip:note];
+    [pointNote setTextColor:problem ? LMRawColor(LMPaletteCurrent().critical) : LMColorMuted()];
+    [pointNote setFrame:NSMakeRect(x,y,width,3*LMTypeLabelHeight)];
+    y += 3*LMTypeLabelHeight+LMSpace1;
+
+    for (NSView *v in [NSArray arrayWithObjects:pointScroll,pointRestore,pointBranch,pointDelete,nil]) [v setHidden:empty];
+    [pointEmpty setHidden:!empty];
+    if (empty) {
+        [pointList showPoints:points selected:nil owner:self];
+        [pointEmpty setStringValue:@"No restore points yet"];
+        [pointEmpty setTextColor:LMColorMuted()];
+        [pointEmpty setFrame:NSMakeRect(x,floor((y+NSMaxY(column)-LMTypeBodyHeight)/2),width,LMTypeBodyHeight)];
+        return;
+    }
+
+    CGFloat rw = VMButtonLabel(pointRestore,@"Restore This Point…",@"Restore…",LMIconUndo);
+    CGFloat nw = VMStyle(pointBranch,@"New Machine from Point…",LMIconCopy,NO);
+    CGFloat dw = VMButtonLabel(pointDelete,@"Delete Restore Point…",@"Delete Point…",LMIconTrash);
+    [pointRestore setPrimary:YES];
+    BOOL canUsePoint = [self canUseSelectedPoint];
+    [pointRestore setEnabled:canUsePoint && [self canAddPoint]];
+    [pointBranch setEnabled:canUsePoint];
+    [pointDelete setEnabled:canUsePoint];
+    CGFloat footer = NSMaxY(column)-LMSizeTarget;
+    [order addObject:pointList];
+    if (rw+nw+dw+2*LMSpace2 <= width) {
+        [pointDelete setFrame:LMLogicalRect(column,NSMakeRect(x,footer,dw,LMSizeTarget),rtl)];
+        [pointRestore setFrame:LMLogicalRect(column,NSMakeRect(NSMaxX(column)-rw,footer,rw,LMSizeTarget),rtl)];
+        [pointBranch setFrame:LMLogicalRect(column,NSMakeRect(NSMaxX(column)-rw-nw-LMSpace2,footer,nw,LMSizeTarget),rtl)];
+        [order addObjectsFromArray:[NSArray arrayWithObjects:pointDelete,pointBranch,pointRestore,nil]];
+    } else if (dw+rw+LMSpace2 <= width) {
+        [pointRestore setFrame:LMLogicalRect(column,NSMakeRect(NSMaxX(column)-rw,footer,rw,LMSizeTarget),rtl)];
+        [pointDelete setFrame:LMLogicalRect(column,NSMakeRect(x,footer,dw,LMSizeTarget),rtl)];
+        footer -= LMSizeTarget+LMSpace2;
+        [pointBranch setFrame:NSMakeRect(x,footer,width,LMSizeTarget)];
+        [order addObjectsFromArray:[NSArray arrayWithObjects:pointBranch,pointDelete,pointRestore,nil]];
+    } else {
+        [pointDelete setFrame:NSMakeRect(x,footer,width,LMSizeTarget)];
+        footer -= LMSizeTarget+LMSpace2;
+        [pointBranch setFrame:NSMakeRect(x,footer,width,LMSizeTarget)];
+        footer -= LMSizeTarget+LMSpace2;
+        [pointRestore setFrame:NSMakeRect(x,footer,width,LMSizeTarget)];
+        [order addObjectsFromArray:[NSArray arrayWithObjects:pointRestore,pointBranch,pointDelete,nil]];
+    }
+    CGFloat listHeight = MAX(1,footer-y-LMSpace3);
+    [pointScroll setFrame:NSMakeRect(x,y,width,listHeight)];
+    CGFloat rowsHeight = [points count]*LMSizeOptionRow;
+    [pointScroll setHasVerticalScroller:rowsHeight > listHeight];
+    [pointScroll tile];
+    NSSize viewport = [pointScroll contentSize];
+    [pointList setFrameSize:NSMakeSize(viewport.width,MAX(rowsHeight,viewport.height))];
+    [pointList showPoints:points selected:pointID owner:self];
 }
 - (void)arrangeGuest:(NSRect)area {
     BOOL focused = [window firstResponder] == display;
@@ -572,7 +748,10 @@ static NSArray *ImageTypes(void) {
         [v setHidden:!viewing];
     [back setAction:@selector(showLibrary:)];
     [back setHidden:YES];
-    if (viewing) {
+    BOOL copying = VMCopyTitle([job name]) != nil;
+    BOOL timeline = showingPoints && !viewing && !copying;
+    [pointsPage setHidden:!timeline];
+    if (viewing || timeline) {
         [sidebar setHidden:YES];
         [detailsScroll setHidden:YES];
     }
@@ -580,8 +759,10 @@ static NSArray *ImageTypes(void) {
     if (viewing) {
         [self arrangeGuest:area];
         [order addObjectsFromArray:[NSArray arrayWithObjects:library,keyboard,pause,tools,full,retry,nil]];
+    } else if (timeline) {
+        [self arrangePoints:area keyOrder:order];
     } else {
-        BOOL split = [[self items] count] && ![self creating] && !loadingFailed;
+        BOOL split = [[self items] count] && !copying && !loadingFailed;
         LMColumnOptions opts = {.hasList=split, .page=detailPage ? LMDetail : LMList,
             .listWidth=LMLayoutListMin, .rtl=LMViewIsRTL(surface)};
         LMLayout panes = LMColumns(area,opts);
@@ -602,7 +783,7 @@ static NSArray *ImageTypes(void) {
                 panes.detail.size.height -= LMSizeHeader;
             }
             [self arrangeDetails:panes.detail];
-            [order addObjectsFromArray:[NSArray arrayWithObjects:back,more,settings,primary,disc,nil]];
+            [order addObjectsFromArray:[NSArray arrayWithObjects:back,more,settings,primary,disc,restorePoints,nil]];
         }
         if (!split && !inTrash && [[snapshot objectForKey:@"trash"] count] && !job && !loadingFailed) {
             [back setHidden:NO];
@@ -631,7 +812,7 @@ static NSArray *ImageTypes(void) {
     NSArray *command = [LMHelper commandFromEnvironment:"LUMEN_VM_CLI"
         standard:[NSArray arrayWithObject:@"/usr/bin/lumen-vm"] action:@"--json"];
     command = [[command arrayByAddingObject:[task name]] arrayByAddingObjectsFromArray:args];
-    return [task launch:command input:nil mergeReports:[[task name] isEqual:@"create"]];
+    return [task launch:command input:nil mergeReports:VMCopyTitle([task name]) != nil];
 }
 - (void)refresh {
     if (query || job || quitting || [LMReview activeIn:window]) return;
@@ -643,6 +824,7 @@ static NSArray *ImageTypes(void) {
     [query abandon:YES];
     Replace(&query,nil); Replace(&queryReply,nil);
     Replace(&problem,nil);
+    Replace(&pointStatus,nil);
     NSMutableArray *args = [NSMutableArray array];
     if (machine) {
         [args addObject:[machine objectForKey:@"id"]];
@@ -651,21 +833,24 @@ static NSArray *ImageTypes(void) {
     }
     if (options) [args addObjectsFromArray:options];
     job = [[LMHelper alloc] initWithName:verb delegate:self];
-    BOOL importing = [self creating];
-    activity = [LMActivity begin:importing ? @"Preparing a virtual machine" : @"Updating a virtual machine"
-        owner:self show:@selector(showWindow:) stop:importing ? @selector(cancelImport:) : NULL];
+    NSString *copyTitle = VMCopyTitle(verb);
+    activity = [LMActivity begin:copyTitle ?: @"Updating a virtual machine"
+        owner:self show:@selector(showWindow:) stop:copyTitle ? @selector(cancelCopy:) : NULL];
     [activity setAppIdentifier:@"org.lumenstep.virtual-machines"];
-    if (importing) {
+    [activity setStatusText:machine ? [machine objectForKey:@"name"] : [source lastPathComponent]];
+    if (copyTitle) {
         canceling = NO;
-        [progress setCompleted:0 total:0 label:@"Copying image"];
+        [progress setCompleted:0 total:0 label:@"Copying files"];
         [progress setWorkingDelayed:YES];
         [detailsScroll resetScroll];
     }
     [self layout];
+    if (copyTitle && [window isKeyWindow]) [window makeFirstResponder:primary];
     if (![self launch:job arguments:args]) [self task:job finished:1];
 }
-- (void)cancelImport:(id)sender {
-    if (![self creating] || canceling) return;
+- (void)cancelCopy:(id)sender {
+    if (!VMCopyTitle([job name]) || canceling ||
+        ([sender isKindOfClass:[LMActivity class]] && sender != activity)) return;
     canceling = YES;
     [job requestCancellation];
     [activity setStatusText:@"Canceling…"];
@@ -677,7 +862,7 @@ static NSArray *ImageTypes(void) {
     if ([report objectForKey:@"done"]) {
         NSUInteger n = [[report objectForKey:@"done"] unsignedLongLongValue];
         NSUInteger total = [[report objectForKey:@"total"] unsignedLongLongValue];
-        [progress setCompleted:n total:total label:@"Copying image"];
+        [progress setCompleted:n total:total label:@"Copying files"];
         [activity setProgressCompleted:n total:total];
     } else Replace(&reply,report);
 }
@@ -714,8 +899,16 @@ static NSArray *ImageTypes(void) {
         if (inTrash && Find([snapshot objectForKey:@"machines"],identifier)) inTrash = NO;
         NSDictionary *match = Find([self items],identifier);
         if (viewing && !Live(match)) [self closeGuest];
-        if (!match && !initial) detailPage = NO;
+        if (!match && !initial) {
+            if (showingPoints) Replace(&problem,@"This machine is no longer in the library.");
+            detailPage = NO;
+            showingPoints = NO;
+        }
         Replace(&selected,match ?: [[self items] firstObject]);
+        if (showingPoints && pointID && ![self selectedPoint]) {
+            Replace(&pointID,[[[self points] firstObject] objectForKey:@"id"]);
+            Replace(&pointStatus,nil);
+        }
         if (!Live(Find([snapshot objectForKey:@"machines"],shutdownID))) Replace(&shutdownID,nil);
         [self layout];
         if (initial) {
@@ -728,6 +921,40 @@ static NSArray *ImageTypes(void) {
         Replace(&pendingOpen,nil);
         [self presentTarget:target];
     }
+}
+- (void)publishPointJobResult:(NSDictionary *)result verb:(NSString *)verb {
+    NSMutableArray *machines = [NSMutableArray arrayWithArray:[snapshot objectForKey:@"machines"]];
+    NSString *identifier = [result objectForKey:@"id"];
+    NSDictionary *previous = Find(machines,identifier);
+    if (previous) [machines replaceObjectAtIndex:[machines indexOfObjectIdenticalTo:previous] withObject:result];
+    else {
+        [machines addObject:result];
+        [machines sortUsingDescriptors:[NSArray arrayWithObjects:
+            [NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES selector:@selector(caseInsensitiveCompare:)],
+            [NSSortDescriptor sortDescriptorWithKey:@"id" ascending:YES],nil]];
+    }
+    NSMutableDictionary *updated = [NSMutableDictionary dictionaryWithDictionary:snapshot];
+    [updated setObject:machines forKey:@"machines"];
+    Replace(&snapshot,updated);
+    if ([verb isEqual:@"duplicate"]) {
+        showingPoints = NO;
+        Replace(&pointID,nil);
+        [detailsScroll resetScroll];
+    } else if ([verb isEqual:@"save-point"]) {
+        Replace(&pointID,[[[result objectForKey:@"points"] firstObject] objectForKey:@"id"]);
+    } else if ([verb isEqual:@"delete-point"]) {
+        NSArray *points = [result objectForKey:@"points"];
+        NSArray *oldPoints = [previous objectForKey:@"points"];
+        NSDictionary *removed = Find(oldPoints,pointID);
+        NSUInteger index = removed ? [oldPoints indexOfObjectIdenticalTo:removed] : 0;
+        Replace(&pointID,[points count] ? [[points objectAtIndex:MIN(index,[points count]-1)] objectForKey:@"id"] : nil);
+    }
+}
+- (void)focusPoints {
+    NSView *focus = [[self points] count] ? (NSView *)pointList : [pointCreate isEnabled] ? (NSView *)pointCreate : pointBack;
+    [window makeFirstResponder:focus];
+    NSDictionary *point = [self selectedPoint];
+    if (point) [pointList lumenAccessibilityFocusAtIndex:[[self points] indexOfObjectIdenticalTo:point]];
 }
 - (void)task:(LMHelper *)task finished:(int)status {
     NSString *verb = [[[task name] retain] autorelease];
@@ -749,21 +976,34 @@ static NSArray *ImageTypes(void) {
     reply = nil;
     Replace(&job,nil);
     [activity finish]; activity = nil;
-    if ([verb isEqual:@"create"]) {
-        Replace(&source,nil);
+    if ([verb isEqual:@"create"]) Replace(&source,nil);
+    BOOL copying = VMCopyTitle(verb) != nil;
+    if (copying) {
         [progress setWorkingDelayed:NO];
         [progress setActive:NO];
     }
     if (quitting) { [NSApp replyToApplicationShouldTerminate:YES]; return; }
+    BOOL cancellationRequested = canceling;
+    canceling = NO;
     if (status || ![result objectForKey:@"id"]) {
-        NSString *error = canceling ? @"Copy canceled. The original file is unchanged." :
-            ([result objectForKey:@"error"] ?: fallback);
-        canceling = NO;
+        NSString *error = [result objectForKey:@"error"] ?: (cancellationRequested ?
+            @"The copy stopped. Check the library before trying again." : fallback);
         [self showProblem:error];
+        if (showingPoints && [window isKeyWindow]) [self focusPoints];
         [self refresh];
         return;
     }
+    NSString *notice = nil;
+    if ([verb isEqual:@"save-point"]) notice = @"Restore point saved.";
+    if ([verb isEqual:@"delete-point"]) notice = @"Restore point deleted.";
+    if ([verb isEqual:@"restore-point"]) notice = @"Restored. You can return to the previous state with the new “Before restore” point.";
+    if ([verb isEqual:@"duplicate"]) notice = @"New machine ready. Its network is offline.";
+    if (notice) {
+        [self publishPointJobResult:result verb:verb];
+        Replace(&pointStatus,showingPoints ? notice : nil);
+    }
     if ([verb isEqual:@"create"] || [verb isEqual:@"restore"]) inTrash = NO;
+    if ([verb isEqual:@"create"]) showingPoints = NO;
     if ([verb isEqual:@"trash"] || [verb isEqual:@"purge"]) {
         detailPage = NO;
         Replace(&selected,nil);
@@ -771,11 +1011,10 @@ static NSArray *ImageTypes(void) {
         Replace(&selected,result);
         detailPage = YES;
     }
-    if ([verb isEqual:@"create"] && !canceling) {
+    if ([verb isEqual:@"create"] && !cancellationRequested) {
         [self run:@"start" machine:result extra:nil];
         return;
     }
-    canceling = NO;
     if ([verb isEqual:@"shutdown"]) Replace(&shutdownID,[result objectForKey:@"id"]);
     if ([verb isEqual:@"start"] && Live(result)) {
         // A closed window still needs an activity before the last job ends.
@@ -784,6 +1023,14 @@ static NSArray *ImageTypes(void) {
     }
     if (!Live(selected) && viewing) [self closeGuest];
     [self layout];
+    if (notice && [window isVisible]) {
+        LMAnnounce(surface,notice);
+        if (showingPoints && [window isKeyWindow]) [self focusPoints];
+        else if ([verb isEqual:@"duplicate"]) {
+            [list scrollRectToVisible:[list rectForRow:[[self items] indexOfObjectIdenticalTo:selected]]];
+            if ([window isKeyWindow]) [window makeFirstResponder:primary];
+        }
+    }
     [self refresh];
 }
 
@@ -812,6 +1059,7 @@ static NSArray *ImageTypes(void) {
         NSDictionary *machine = Find([snapshot objectForKey:@"machines"],[path substringFromIndex:9]);
         if (!machine) { [self showProblem:@"This machine is no longer in the library."]; return; }
         inTrash = NO;
+        showingPoints = NO;
         detailPage = YES;
         [self selectMachine:machine open:NO];
         if (Live(machine)) [self showGuest];
@@ -897,6 +1145,122 @@ static NSArray *ImageTypes(void) {
     if (![sheet confirmed]) Replace(&source,nil);
 }
 
+// Restore points
+
+- (void)showRestorePoints:(id)sender {
+    if (![self allows:_cmd]) return;
+    if (!showingPoints) {
+        showingPoints = YES;
+        detailPage = YES;
+        Replace(&pointID,[[[self points] firstObject] objectForKey:@"id"]);
+        Replace(&problem,nil);
+        Replace(&pointStatus,nil);
+        [pointScroll resetScroll];
+        [[pointScroll contentView] scrollToPoint:NSZeroPoint];
+        [pointScroll reflectScrolledClipView:[pointScroll contentView]];
+        [self layout];
+        LMAnnounce(pointsPage,[NSString stringWithFormat:@"Restore Points for %@",VMName([self items],selected)]);
+    }
+    [self focusPoints];
+}
+- (void)closePoints:(id)sender {
+    if (!showingPoints || job || [LMReview activeIn:window]) return;
+    showingPoints = NO;
+    detailPage = YES;
+    Replace(&pointID,nil);
+    Replace(&pointStatus,nil);
+    Replace(&problem,nil);
+    [self layout];
+    NSView *focus = [restorePoints isHidden] ? primary : restorePoints;
+    [window makeFirstResponder:focus];
+    [focus scrollRectToVisible:[focus bounds]];
+}
+- (BOOL)selectPoint:(NSString *)identifier open:(BOOL)open {
+    if (!showingPoints || job || [LMReview activeIn:window] || (identifier && !Find([self points],identifier))) return NO;
+    Replace(&pointID,identifier);
+    [self layout];
+    if (open && [pointRestore isEnabled]) [window makeFirstResponder:pointRestore];
+    return YES;
+}
+- (void)capturePointCommand:(NSString *)verb point:(NSDictionary *)point {
+    Replace(&reviewed,selected);
+    Replace(&reviewPointID,[point objectForKey:@"id"]);
+    Replace(&reviewPointVerb,verb);
+}
+- (void)clearPointCommand {
+    Replace(&reviewed,nil);
+    Replace(&reviewPointID,nil);
+    Replace(&reviewPointVerb,nil);
+}
+- (void)runPointCommand:(NSArray *)options {
+    BOOL sameMachine = !inTrash && [[selected objectForKey:@"state"] isEqual:@"stopped"] &&
+        [[selected objectForKey:@"id"] isEqual:[reviewed objectForKey:@"id"]] &&
+        [[selected objectForKey:@"revision"] isEqual:[reviewed objectForKey:@"revision"]];
+    if (!sameMachine || (reviewPointID && !Find([self points],reviewPointID))) {
+        [self showProblem:@"This machine or restore point changed. Review it again before continuing."];
+        [self refresh];
+        return;
+    }
+    NSMutableArray *args = [NSMutableArray arrayWithArray:options];
+    if (reviewPointID) [args addObjectsFromArray:[NSArray arrayWithObjects:@"--point",reviewPointID,nil]];
+    if (VMCopyTitle(reviewPointVerb)) [args addObject:@"--progress"];
+    [self run:reviewPointVerb machine:reviewed extra:args];
+}
+- (void)namePointCommand:(NSString *)verb point:(NSDictionary *)point title:(NSString *)heading
+    explanation:(NSString *)message confirm:(NSString *)confirm name:(NSString *)name {
+    [self capturePointCommand:verb point:point];
+    LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self inset] title:heading
+        explanation:message confirm:confirm target:self action:@selector(savePointName:)];
+    if (!sheet) { [self clearPointCommand]; return; }
+    [sheet setValidator:self];
+    [sheet addField:@"name" label:@"Name" required:YES value:name help:nil remedy:@"Use 1 to 80 characters on one line."];
+    [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL(surface)];
+    [sheet focusFieldForKey:@"name" selectingRange:NSMakeRange(0,[name length])];
+}
+- (void)savePointName:(LMFormSheet *)sheet {
+    if ([sheet confirmed]) [self runPointCommand:[NSArray arrayWithObject:[@"--name=" stringByAppendingString:[sheet stringForKey:@"name"]]]];
+    [self clearPointCommand];
+}
+- (void)createPoint:(id)sender {
+    if (![self allows:_cmd]) return;
+    NSString *message = [NSString stringWithFormat:@"Save the virtual disk and settings of “%@” so you can return to them later.",
+        VMName([self items],selected)];
+    [self namePointCommand:@"save-point" point:nil title:@"Create Restore Point" explanation:message confirm:@"Create" name:@""];
+}
+- (void)nameDuplicate:(NSDictionary *)point {
+    NSString *machine = VMName([self items],selected);
+    NSString *message = point ? [NSString stringWithFormat:@"Use “%@” from %@ on “%@” to make an independent machine. The new machine stays shut down, with its network offline.",
+        VMPointName([self points],point),VMPointDate(point,NSDateFormatterMediumStyle),machine] :
+        [NSString stringWithFormat:@"Make an independent copy of “%@” with its current disk and settings. The copy stays shut down, with its network offline. Restore points stay with the original.",machine];
+    NSString *name = [@"Copy of " stringByAppendingString:[selected objectForKey:@"name"]];
+    if ([name length] > 80) name = [selected objectForKey:@"name"];
+    [self namePointCommand:@"duplicate" point:point title:point ? @"New Machine from Point" : @"Duplicate Virtual Machine"
+        explanation:message confirm:point ? @"Create Machine" : @"Duplicate" name:name];
+}
+- (void)duplicateMachine:(id)sender { if ([self allows:_cmd]) [self nameDuplicate:nil]; }
+- (void)duplicatePoint:(id)sender { if ([self allows:_cmd]) [self nameDuplicate:[self selectedPoint]]; }
+- (void)reviewPoint:(BOOL)restore {
+    NSDictionary *point = [self selectedPoint];
+    [self capturePointCommand:restore ? @"restore-point" : @"delete-point" point:point];
+    NSString *name = VMPointName([self points],point), *date = VMPointDate(point,NSDateFormatterMediumStyle);
+    NSString *machine = VMName([self items],reviewed);
+    NSString *heading = [NSString stringWithFormat:restore ? @"Restore “%@”?" : @"Delete “%@” permanently?",name];
+    NSString *message = restore ? [NSString stringWithFormat:
+        @"Set “%@” back to its disk and settings from %@. Its current disk and settings will be saved as a new restore point. The machine keeps its current name and network setting.",machine,date] :
+        [NSString stringWithFormat:@"Permanently remove this restore point from %@ for “%@”. You’ll lose the option to return to this saved disk and settings.",date,machine];
+    LMReview *sheet = [LMReview presentIn:window header:[self inset] title:heading explanation:message
+        confirm:restore ? @"Restore" : @"Delete Permanently" target:self action:@selector(confirmPoint:)];
+    if (!sheet) { [self clearPointCommand]; return; }
+    [sheet setConstructive:restore];
+    [sheet setTextScale:1 touch:NO rightToLeft:LMViewIsRTL(surface)];
+}
+- (void)restorePoint:(id)sender { if ([self allows:_cmd]) [self reviewPoint:YES]; }
+- (void)deletePoint:(id)sender { if ([self allows:_cmd]) [self reviewPoint:NO]; }
+- (void)confirmPoint:(LMReview *)sheet {
+    if ([sheet confirmed]) [self runPointCommand:[NSArray arrayWithObject:@"--yes"]];
+    [self clearPointCommand];
+}
+
 // Machine commands
 
 - (BOOL)allows:(SEL)action {
@@ -915,6 +1279,14 @@ static NSArray *ImageTypes(void) {
     if (!selected) return NO;
     if (sel_isEqual(action,@selector(restore:)) || sel_isEqual(action,@selector(destructiveTrash:))) return inTrash && stopped;
     if (inTrash) return NO;
+    if (sel_isEqual(action,@selector(showRestorePoints:)) || sel_isEqual(action,@selector(duplicateMachine:)))
+        return stopped && !viewing;
+    if (sel_isEqual(action,@selector(createPoint:))) return [self canAddPoint];
+    if (sel_isEqual(action,@selector(restorePoint:)))
+        return [self canUseSelectedPoint] && [self canAddPoint];
+    if (sel_isEqual(action,@selector(deletePoint:)) || sel_isEqual(action,@selector(duplicatePoint:)))
+        return [self canUseSelectedPoint];
+    if (showingPoints) return NO;
     if (sel_isEqual(action,@selector(edit:)) || sel_isEqual(action,@selector(moveToTrash:))) return stopped;
     if (sel_isEqual(action,@selector(activate:))) return !viewing && (stopped || Live(selected));
     if (sel_isEqual(action,@selector(shutdown:))) return running;
@@ -939,7 +1311,7 @@ static NSArray *ImageTypes(void) {
     return action && [self allows:action];
 }
 - (void)primary:(id)sender {
-    if ([self creating]) { [self cancelImport:nil]; return; }
+    if (VMCopyTitle([job name])) { [self cancelCopy:nil]; return; }
     if (loadingFailed || [[selected objectForKey:@"state"] isEqual:@"unavailable"]) { [self refresh]; return; }
     if (inTrash && !selected) [self toggleTrash:nil];
     else if (!selected) [self choose:nil];
@@ -982,7 +1354,7 @@ static NSArray *ImageTypes(void) {
     Replace(&reviewed,selected);
     [LMReview presentIn:window header:[self inset]
         title:[NSString stringWithFormat:@"Delete “%@” permanently?",VMName([self items],reviewed)]
-        explanation:@"This deletes the machine and everything on its virtual disk. Your original image is left alone. You can’t undo this."
+        explanation:@"This permanently deletes the machine, everything on its virtual disk and all of its restore points. Your original image is left alone."
         confirm:@"Delete Permanently" target:self action:@selector(confirm:)];
 }
 - (void)confirm:(LMReview *)sheet {
@@ -1007,7 +1379,13 @@ static NSArray *ImageTypes(void) {
             action:@selector(power:) key:@""];
         [self menu:menu title:@"Shut Down" action:@selector(shutdown:) key:@""];
         [self menu:menu title:@"Force Off…" action:@selector(destructive:) key:@""];
-    } else [self menu:menu title:@"Move to Trash" action:@selector(moveToTrash:) key:@""];
+    } else {
+        [self menu:menu title:@"Create Restore Point…" action:@selector(createPoint:) key:@""];
+        [self menu:menu title:@"Restore Points" action:@selector(showRestorePoints:) key:@""];
+        [self menu:menu title:@"Duplicate…" action:@selector(duplicateMachine:) key:@""];
+        [menu addItem:[NSMenuItem separatorItem]];
+        [self menu:menu title:@"Move to Trash" action:@selector(moveToTrash:) key:@""];
+    }
     [menu addItem:[NSMenuItem separatorItem]];
     [self menu:menu title:@"Using Virtual Machines" action:@selector(help:) key:@""];
     // A popup can outlive a library refresh or a restart by another client.
@@ -1082,17 +1460,32 @@ static NSArray *ImageTypes(void) {
     }
     if (!down) return NO;
     if (key == 27) {
-        if ([self creating]) [self cancelImport:nil];
+        if (VMCopyTitle([job name])) [self cancelCopy:nil];
         else if (LMWindowIsFullScreen(window)) [self toggleFullScreen:nil];
+        else if (showingPoints) [self closePoints:nil];
         else if (viewing || detailPage) [self showLibrary:nil];
         else return NO;
         return YES;
     }
     if (key == NSF6FunctionKey) {
         if (viewing) [window makeFirstResponder:keyboard];
+        else if (showingPoints && ![pointsPage isHidden]) {
+            if ([window firstResponder] == pointList || ![[self points] count]) [window makeFirstResponder:pointBack];
+            else [window makeFirstResponder:pointList];
+        }
         else if (![sidebar isHidden] && ![detailsScroll isHidden])
             [window makeFirstResponder:[window firstResponder] == list ? (NSView *)primary : list];
         return YES;
+    }
+    if (showingPoints && ![pointsPage isHidden]) {
+        if (key == NSLeftArrowFunctionKey && (flags & NSAlternateKeyMask) && !control) {
+            [self closePoints:nil];
+            return YES;
+        }
+        if ((key == NSDeleteCharacter || key == NSDeleteFunctionKey) && !control && [window firstResponder] == pointList) {
+            [self deletePoint:nil];
+            return YES;
+        }
     }
     if (control && (key == 'o' || key == 'n')) { [self choose:nil]; return YES; }
     if (key == NSTabCharacter || key == NSBackTabCharacter) {

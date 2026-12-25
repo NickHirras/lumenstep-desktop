@@ -86,6 +86,18 @@ static NSString *originalPath(NSString *entry)
 // VM disks are large sparse files. Review the small, fixed set of names
 // and their identities without copying the disk or descending into folders.
 // Keep Files usable even after the optional VM package is uninstalled.
+static BOOL machineID(NSString *identifier)
+{
+    return [identifier isKindOfClass:[NSString class]] && [identifier length] == 32 &&
+        [identifier rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:
+            @"0123456789abcdef"] invertedSet]].location == NSNotFound;
+}
+
+static BOOL machineSlot(NSString *slot)
+{
+    return [slot isEqual:@"base"] || machineID(slot);
+}
+
 static NSDictionary *trashedMachine(NSString *entry)
 {
     NSString *parent = [entry stringByDeletingLastPathComponent];
@@ -97,30 +109,54 @@ static NSDictionary *trashedMachine(NSString *entry)
     NSString *library = [[NSString stringWithUTF8String:g_get_user_data_dir()]
         stringByAppendingPathComponent:@"lumenstep/virtual-machines"];
     NSString *identifier = [original lastPathComponent];
-    if (![[original stringByDeletingLastPathComponent] isEqual:library] || [identifier length] != 32 ||
-        [identifier rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:
-            @"0123456789abcdef"] invertedSet]].location != NSNotFound) return nil;
+    if (![[original stringByDeletingLastPathComponent] isEqual:library] || !machineID(identifier)) return nil;
 
-    NSArray *allowed = [NSArray arrayWithObjects:@"machine.json", @"disk", @"lease", @"disc.iso", @"variables", nil];
+    NSMutableSet *allowed = [NSMutableSet setWithObjects:@"machine.json", @"lease", @"disc.iso", nil];
+    NSMutableSet *slots = [NSMutableSet set];
     NSMutableDictionary *files = [NSMutableDictionary dictionary];
     for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:entry error:NULL]) {
-        if (![allowed containsObject:name]) return nil;
         NSString *path = [entry stringByAppendingPathComponent:name];
         if (lstat([path fileSystemRepresentation], &st) || !S_ISREG(st.st_mode) ||
             st.st_nlink != 1 || st.st_uid != getuid()) return nil;
         if ([name isEqual:@"machine.json"]) {
-            if (st.st_size > 65536) return nil;
+            if (st.st_size > 256 * 1024) return nil;
             NSData *data = [NSData dataWithContentsOfFile:path];
             id config = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
             if (![config isKindOfClass:[NSDictionary class]] || ![identifier isEqual:[config objectForKey:@"id"]] ||
                 ![[NSNumber numberWithInt:0] isEqual:[config objectForKey:@"trashed"]]) return nil;
+            id activeValue = [config objectForKey:@"active"];
+            NSString *active = activeValue ? activeValue : @"base";
+            id pointsValue = [config objectForKey:@"points"];
+            NSArray *points = pointsValue ? pointsValue : [NSArray array];
+            if (!machineSlot(active) || ![points isKindOfClass:[NSArray class]] || [points count] > 64) return nil;
+            [slots addObject:active];
+            NSMutableSet *pointIDs = [NSMutableSet set];
+            for (id point in points) {
+                if (![point isKindOfClass:[NSDictionary class]]) return nil;
+                id pointID = [point objectForKey:@"id"];
+                id pointSlot = [point objectForKey:@"slot"];
+                if (!machineID(pointID) || [pointIDs containsObject:pointID] || !machineSlot(pointSlot) ||
+                    [slots containsObject:pointSlot]) return nil;
+                [pointIDs addObject:pointID];
+                [slots addObject:pointSlot];
+            }
+            for (NSString *slot in slots) {
+                NSString *suffix = [slot isEqual:@"base"] ? @"" : [@"-" stringByAppendingString:slot];
+                [allowed addObject:[@"disk" stringByAppendingString:suffix]];
+                [allowed addObject:[@"variables" stringByAppendingString:suffix]];
+            }
         }
         NSString *stamp = fileStamp(path, NO);
         if (!stamp) return nil;
         [files setObject:stamp forKey:name];
     }
-    if (![files objectForKey:@"machine.json"] || ![files objectForKey:@"disk"] || ![files objectForKey:@"lease"])
-        return nil;
+    if (![files objectForKey:@"machine.json"] || ![files objectForKey:@"lease"]) return nil;
+    for (NSString *name in files)
+        if (![allowed containsObject:name]) return nil;
+    for (NSString *slot in slots) {
+        NSString *suffix = [slot isEqual:@"base"] ? @"" : [@"-" stringByAppendingString:slot];
+        if (![files objectForKey:[@"disk" stringByAppendingString:suffix]]) return nil;
+    }
     return files;
 }
 

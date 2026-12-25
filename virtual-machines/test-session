@@ -87,8 +87,8 @@ with open("/tmp/machines.json") as f:
     row, = json.load(f)["machines"]
 assert row["id"] == sys.argv[1] and row["state"] == "running"
 assert not set(row).intersection({"vnc", "media", "iso"})
-assert vm_mcp.dispatch("vm_show", {"id": row["id"]}) == row
-assert vm_mcp.dispatch("vm_control", dict(id=row["id"], revision=row["revision"], action="pause"))["state"] == "paused"
+assert vm_mcp.dispatch("vm_show", {"id": row["id"]})["revision"] == row["revision"]
+assert vm_mcp.prepare("vm_control", dict(id=row["id"], revision=row["revision"], action="pause")).apply()["state"] == "paused"
 PYTHON
 sleep 2.5
 grim /out/paused.png
@@ -100,12 +100,64 @@ wtype -s 250 -M ctrl -k w -m ctrl
 wait "$app"
 sha256sum -c original
 
+# Create a point in the native timeline. A setup change in another client
+# is preserved automatically when we restore. Neither operation starts QEMU.
+lumen-virtual-machines >/out/points.log 2>&1 &
+app=$!
+wait_for title_contains 'Virtual Machines'
+sleep .9
+grim /out/storage.png
+click 840 439
+click 820 186
+wtype -s 350 -d 70 'Fresh install'
+wtype -k Return
+has_points() { [[ $(lumen-vm points "$id" | grep -c '^[0-9a-f]\{32\} ') == "$1" ]]; }
+wait_for has_points 1
+lumen-vm points "$id" | grep -F 'Fresh install'
+lumen-vm configure "$id" --memory 768
+sleep 2.6
+click 860 767
+grim /out/restore-point-review.png
+wtype -k Return
+sleep .4
+has_points 1
+click 860 767
+wtype -s 250 -k Tab -s 150 -k space
+wait_for has_points 2
+sleep .6
+grim /out/restore-points.png
+lumen-vm points "$id" | grep -F 'Before restore'
+# Branch from the selected point. The independent machine has no history.
+click 640 765
+wtype -s 350 -k Return
+two_machines() { [[ $(lumen-vm list | grep -c stopped) == 2 ]]; }
+wait_for two_machines
+sleep .5
+grim /out/duplicate.png
+wtype -s 250 -M ctrl -k w -m ctrl
+wait "$app"
+PYTHONPATH=/usr/lib/lumenstep/desktop python3 -B - "$id" <<'PYTHON'
+import json, subprocess, sys, vm_mcp
+rows = vm_mcp.machines()
+source, = [m for m in rows if m['id'] == sys.argv[1]]
+copy, = [m for m in rows if m['id'] != sys.argv[1]]
+assert copy['state'] == 'stopped' and copy['network'] == 'off' and not copy['points']
+assert source['memory'] == copy['memory'] and source['memory'] != 768
+assert source['points'][0]['automatic'] and source['points'][1]['name'] == 'Fresh install'
+assert source['storage_bytes'] >= source['points_bytes'] and source['disk_bytes'] > source['storage_bytes']
+assert not set(copy).intersection({'vnc', 'media', 'iso', 'active'})
+assert not set(source['points'][0]).intersection({'slot', 'media', 'variables'})
+# Remove only the disposable copy, leaving the original for the Files test.
+removed = json.loads(subprocess.check_output(['lumen-vm', '--json', 'trash', copy['id']]))
+subprocess.run(['lumen-vm', 'purge', copy['id'], '--yes', '--if-revision', removed['revision']], check=True)
+PYTHON
+
 # The same private disk must come back through Files without a VM import.
 library="$HOME/.local/share/lumenstep/virtual-machines"
 trash="$HOME/.local/share/Trash/files"
 entry="$trash/Trial (Virtual Machine)"
 info="$trash/../info/Trial (Virtual Machine).trashinfo"
-disk=$(stat -c '%d:%i' "$library/$id/disk")
+disks=$(stat -c '%d:%i' "$library/$id"/disk*)
 lumen-vm trash "$id"
 test -f "$entry/disc.iso"
 test -f "$info"
@@ -133,7 +185,8 @@ grim /out/restore.png
 wlrctl pointer click left
 wait_for test -f "$library/$id/disk"
 wait_for test ! -e "$info"
-test "$(stat -c '%d:%i' "$library/$id/disk")" = "$disk"
+test "$(stat -c '%d:%i' "$library/$id"/disk*)" = "$disks"
+has_points 2
 test "$(lumen-vm --json list --trash)" = '[]'
 lumen-vm list | grep -F "$id" | grep stopped
 sleep 2.5
@@ -167,4 +220,4 @@ wtype -M ctrl -k w -m ctrl
 wait "$app"
 sha256sum -c original
 touch /out/passed
-echo 'Virtual Machines package, import, keyboard release, full screen, shutdown and Files Trash passed'
+echo 'Virtual Machines package, import, keyboard release, full screen, shutdown, restore points, duplication and Files Trash passed'

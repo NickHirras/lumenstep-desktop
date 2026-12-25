@@ -116,15 +116,25 @@ def validate(config):
             "Choose UEFI for this processor.")
 
 
+def write_json(folder, name, value):
+    data = json.dumps(value).encode()
+    require(len(data) <= MAX_CONFIG, "These settings are too large to save.")
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(out.name, folder / name)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+    sync(folder)
+
+
 def save(folder, config):
     validate(config)
+    validate_points(config)
     config["version"] = uuid.uuid4().hex
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
-        out.write(json.dumps(config).encode())
-        out.flush()
-        os.fsync(out.fileno())
-    os.replace(out.name, folder / "machine.json")
-    sync(folder)
+    write_json(folder, "machine.json", config)
 
 
 def sync(folder):
@@ -205,12 +215,13 @@ def check_space(folder, needed=0):
             "Free some space on this computer for the virtual machine and try again.")
 
 
-def copy_image(source, destination, args):
+def copy_image(source, destination, expected, progress, offset=0, batch_size=None):
     # Preserve holes when importing sparse raw disks. Keep a single read-only
     # descriptor for the source, including when its path changes mid-copy.
-    with open_image(source, args.if_source) as src, destination.open("xb") as out:
+    with open_image(source, expected) as src, destination.open("xb") as out:
         info = os.fstat(src.fileno())
         total = info.st_size
+        batch_size = batch_size or total
         # Sparse sources may have a large capacity with very little data.
         check_space(destination.parent, min(total, info.st_blocks * 512))
         budget = 0
@@ -238,8 +249,8 @@ def copy_image(source, destination, args):
                 budget -= len(chunk)
                 out.write(chunk)
                 done += len(chunk)
-                if args.progress and time.monotonic() - last >= .1:
-                    print(json.dumps(dict(done=done, total=total)), file=sys.stderr, flush=True)
+                if progress and time.monotonic() - last >= .1:
+                    print(json.dumps(dict(done=offset + done, total=batch_size)), file=sys.stderr, flush=True)
                     last = time.monotonic()
         now = os.fstat(src.fileno())
         require(source_id(info) == source_id(now),
@@ -247,8 +258,8 @@ def copy_image(source, destination, args):
         out.truncate(total)
         out.flush()
         os.fsync(out.fileno())
-        if args.progress:
-            print(json.dumps(dict(done=total, total=total)), file=sys.stderr, flush=True)
+        if progress:
+            print(json.dumps(dict(done=offset + total, total=batch_size)), file=sys.stderr, flush=True)
 
 
 def create(args):
@@ -271,7 +282,7 @@ def create(args):
     with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".import-") as temp:
         stage = Path(temp)
         dest = stage / ("disc.iso" if kind == "iso" else "disk")
-        copy_image(source, dest, args)
+        copy_image(source, dest, args.if_source, args.progress)
         size = disk_info(dest, kind)
         if kind == "iso":
             dest.chmod(0o400)
@@ -286,7 +297,7 @@ def create(args):
         save(stage, config)
         # A canceled operation never exposes a partially populated library row.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        os.rename(stage, folder)
+        move_exclusive(stage, folder)
         sync(LIBRARY)
     return record(folder, config, "stopped")
 
@@ -341,10 +352,11 @@ def command(folder, config, lease, kvm):
     arm = ARCH == "arm64"
     binary = "/usr/bin/qemu-system-" + ("aarch64" if arm else "x86_64")
     runtime = controls(folder, config)
-    regular(folder / "disk")
-    disk_info(folder / "disk", config["format"])
+    disk_name, variables_name = slot_files(config.get("active", "base"))
+    regular(folder / disk_name)
+    disk_info(folder / disk_name, config["format"])
     bind = sandbox() + ["--sync-fd", str(lease), "--bind", str(runtime), "/control",
-                        "--bind", str(folder / "disk"), "/disk"]
+                        "--bind", str(folder / disk_name), "/disk"]
     if kvm:
         bind += ["--dev-bind", "/dev/kvm", "/dev/kvm"]
     qemu = [binary, "-uuid", str(uuid.UUID(folder.name)), "-nodefaults", "-no-user-config",
@@ -363,7 +375,7 @@ def command(folder, config, lease, kvm):
         qemu += ["-device", "usb-kbd"]
     if config["firmware"] == "uefi":
         code, template = FIRMWARE[ARCH]
-        variables = folder / "variables"
+        variables = folder / variables_name
         if not variables.exists():
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out, open(template, "rb") as src:
                 shutil.copyfileobj(src, out)
@@ -437,17 +449,246 @@ def start(folder, config):
     raise ValueError("Cannot start this virtual machine. Check its disk, memory and firmware.")
 
 
+# One atomic machine.json replacement selects the writable disk and its UEFI
+# state together. Every other slot is a self-contained, shut-down restore
+# point. Existing machines use "base" and need no migration or disk rewrite.
+MAX_POINTS = 64
+MAX_CONFIG = 256 * 1024
+POINT_SETTINGS = ("memory", "cpus", "firmware", "media")
+COPY_COMMANDS = ("create", "duplicate", "save-point", "restore-point")
+
+
+def slot_files(slot):
+    require(slot == "base" or ID.fullmatch(slot), "Invalid virtual disk identity.")
+    suffix = "" if slot == "base" else "-" + slot
+    return "disk" + suffix, "variables" + suffix
+
+
+def validate_points(config):
+    active = config.get("active", "base")
+    slot_files(active)
+    slots, ids = {active}, set()
+    points = config.get("points", [])
+    require(isinstance(points, list) and len(points) <= MAX_POINTS, "Invalid restore point list.")
+    for point in points:
+        slot = point["slot"]
+        slot_files(slot)
+        require(slot not in slots and ID.fullmatch(point["id"]) and point["id"] not in ids and
+                type(point["created"]) is int and 0 < point["created"] < 253402300800 and
+                type(point["automatic"]) is bool and type(point["has_variables"]) is bool and
+                point["media"] in ("", config["iso"]),
+                "Invalid restore point. Check this virtual machine’s files.")
+        slots.add(slot)
+        ids.add(point["id"])
+        validate(dict(config, name=point["name"], **{key: point[key] for key in POINT_SETTINGS}))
+
+
+def bundle_names(config):
+    required, optional = {"machine.json", "lease"}, set()
+    if config["iso"]:
+        required.add("disc.iso")
+    for slot in [config.get("active", "base")] + [p["slot"] for p in config.get("points", [])]:
+        disk, variables = slot_files(slot)
+        required.add(disk)
+        optional.add(variables)
+    for point in config.get("points", []):
+        _, variables = slot_files(point["slot"])
+        optional.remove(variables)
+        if point["has_variables"]:
+            required.add(variables)
+    return required, optional
+
+
+def storage(folder, config, item):
+    # st_size is virtual length for a sparse raw disk. st_blocks counts
+    # allocated 512-byte blocks for both raw and standalone QCOW2 files.
+    required, optional = bundle_names(config)
+    sizes, stamps = {}, {}
+    for name in required | optional:
+        try:
+            st = (folder / name).lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            sizes[name] = st.st_blocks * 512
+            if name not in ("lease", "machine.json"):
+                stamps[name] = source_id(st)
+    points = []
+    for point in config.get("points", []):
+        public = {k: point[k] for k in ("id", "name", "created", "automatic")}
+        public["storage_bytes"] = sum(sizes.get(f, 0) for f in slot_files(point["slot"]))
+        points.append(public)
+    free = shutil.disk_usage(folder).free
+    disk, _ = slot_files(config.get("active", "base"))
+    item.pop("active", None)
+    item.update(points=points, points_bytes=sum(p["storage_bytes"] for p in points),
+                disk_allocated_bytes=sizes.get(disk, 0), storage_bytes=sum(sizes.values()),
+                free_bytes=free, low_space=free < 2 * GiB)
+    return stamps
+
+
+def point_for(config, ident):
+    for point in config.get("points", []):
+        if point["id"] == ident:
+            return point
+    raise ValueError("This restore point is no longer available. Refresh and choose another.")
+
+
+def make_point(config, slot, name, automatic, files):
+    validate(dict(config, name=name))
+    _, variables = slot_files(config.get("active", "base"))
+    return dict(id=uuid.uuid4().hex, slot=slot, name=name, created=int(time.time()), automatic=automatic,
+                has_variables=variables in files,
+                **{key: config[key] for key in POINT_SETTINGS})
+
+
+def copy_slot(folder, config, source_slot, destination, new_slot, include_disc, files, progress):
+    disk, variables = slot_files(source_slot)
+    new_disk, new_variables = slot_files(new_slot)
+    copies = [(disk, new_disk)]
+    if variables in files:
+        copies.append((variables, new_variables))
+    if include_disc and config["iso"]:
+        copies.append(("disc.iso", "disc.iso"))
+    needed = sum((folder / name).lstat().st_blocks * 512 for name, _ in copies)
+    free = shutil.disk_usage(destination).free
+    require(free >= needed + 256 * MiB,
+            f"Free some space on this computer. The copy needs about {byte_size(needed)} "
+            f"plus room to keep working. {byte_size(free)} is available.")
+    total = sum((folder / name).lstat().st_size for name, _ in copies)
+    done = 0
+    for name, output in copies:
+        target = destination / output
+        copy_image(folder / name, target, files[name], progress, done, total)
+        done += target.stat().st_size
+        if name == disk:
+            require(disk_info(target, config["format"]) == config.get("disk_bytes", config["disk"] * GiB),
+                    "The virtual disk size changed. Check this machine before continuing.")
+            if config["format"] == "qcow2":
+                check_qcow(target)
+        elif name == "disc.iso":
+            target.chmod(0o400)
+
+
+def point_action(folder, config, args):
+    verb = args.command
+    points = config.get("points", [])
+    point = point_for(config, args.point) if getattr(args, "point", None) is not None else None
+    active = config.get("active", "base")
+    source = point["slot"] if point else active
+    files = contents(folder, config)
+    if verb in ("delete-point", "restore-point"):
+        require(args.yes and args.if_revision,
+                "Review the restore point first. Use --yes and --if-revision to confirm.")
+    if verb == "delete-point":
+        updated = dict(config, points=[p for p in points if p["id"] != point["id"]])
+        commit_slot(folder, updated, source, files)
+        return record(folder, updated, "stopped")
+
+    if verb == "duplicate":
+        # Never copy a running session, network permission, controls or history.
+        updated = {key: config[key] for key in ("arch", "disk", "format", "iso", "trashed")}
+        if "disk_bytes" in config:
+            updated["disk_bytes"] = config["disk_bytes"]
+        updated.update(name=args.name, network="off", **{k: (point or config)[k] for k in POINT_SETTINGS})
+        validate(updated)
+        target = LIBRARY / uuid.uuid4().hex
+        with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".duplicate-") as tmp:
+            stage = Path(tmp)
+            copy_slot(folder, config, source, stage, "base", True, files, args.progress)
+            save(stage, updated)
+            require(contents(folder, config) == files, "The source machine changed. Review it again.")
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            move_exclusive(stage, target)
+            sync(LIBRARY)
+        return record(target, updated, "stopped")
+
+    require(len(points) < MAX_POINTS, "Delete an unneeded restore point first. Each machine can keep up to 64.")
+    new_slot = uuid.uuid4().hex
+    updated = dict(config)
+    if verb == "restore-point":
+        # Keep the old disk in place as the recovery point. Mount only a
+        # fresh copy of the chosen point. Name and network are never rolled back.
+        saved = make_point(config, active, "Before restore", True, files)
+        updated.update(active=new_slot, **{k: point[k] for k in POINT_SETTINGS})
+    else:
+        saved = make_point(config, new_slot, args.name, False, files)
+    updated["points"] = [saved, *points]
+    with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".point-") as tmp:
+        stage = Path(tmp)
+        copy_slot(folder, config, source, stage, new_slot, False, files, args.progress)
+        require(contents(folder, config) == files, "This machine changed. Review it again.")
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        commit_slot(folder, updated, new_slot, files, stage)
+    return record(folder, updated, "stopped")
+
+
+def slot_identity(path):
+    st = path.lstat()
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def finish_slot(folder, config):
+    # A crash between publishing the two files and switching machine.json
+    # must never leave an ambiguous disk. Only remove files named in our
+    # transaction, still identical, and unreferenced by the durable manifest.
+    pending = folder / ".point-transaction"
+    if not os.path.lexists(pending):
+        return
+    regular(pending)
+    require(pending.stat().st_size <= 4096, "Cannot verify the last restore point operation.")
+    transaction = json.loads(pending.read_bytes())
+    slot = transaction["slot"]
+    names = slot_files(slot)
+    required, optional = bundle_names(config)
+    for name in names:
+        path = folder / name
+        if name in required or name in optional or not os.path.lexists(path):
+            continue
+        regular(path)
+        require(transaction.get(name) == slot_identity(path),
+                "The remaining restore point files changed. Check the machine folder.")
+        path.unlink()
+    sync(folder)
+    pending.unlink()
+    sync(folder)
+
+
+def commit_slot(folder, updated, slot, files, stage=None):
+    # The manifest is the commit point for creation, restore and deletion.
+    # Flush new names before it. Old files are retired only after it.
+    origin = stage or folder
+    names = [name for name in slot_files(slot) if os.path.lexists(origin / name)]
+    require(slot_files(slot)[0] in names and (stage or all(
+        source_id((folder / name).lstat()) == files.get(name) for name in names)),
+        "The virtual disk changed. Review the machine again.")
+    write_json(folder, ".point-transaction", dict(slot=slot, **{n: slot_identity(origin / n) for n in names}))
+    try:
+        if stage:
+            for name in names:
+                move_exclusive(stage / name, folder / name)
+            sync(folder)
+        save(folder, updated)
+    finally:
+        finish_slot(folder, read_config(folder))
+
+
 def record(folder, config, state, trash_stamp=None):
-    item = dict(config, id=folder.name, state=state, vnc="")
+    identity = config["id"] if trash_stamp else folder.name
+    item = dict(config, id=identity, state=state, vnc="")
     item.setdefault("disk_bytes", config["disk"] * GiB)
     if state in ("running", "paused"):
         item["vnc"] = str(controls(folder, config) / "vnc")
-    # Bind a review to the complete configuration, launch generation and power state.
-    review = (item, trash_stamp) if trash_stamp else item
+    # A guest may be writing while running. Live measurements and unrelated
+    # changes in host free space must never invalidate a reviewed power action.
+    stamps = storage(folder, config, item)
+    review = (identity, config, state, stamps if state == "stopped" else None, trash_stamp)
     item["revision"] = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()[:32]
     item.pop("version")
     item.pop("format")
     item.pop("runtime", None)
+    if state == "stopped":
+        item.pop("acceleration", None)
     return item
 
 
@@ -456,7 +697,6 @@ def record(folder, config, state, trash_stamp=None):
 TRASH = DATA / "Trash"
 FILES, INFO = TRASH / "files", TRASH / "info"
 SUFFIX = " (Virtual Machine)"
-MEMBERS = {"machine.json", "disk", "disc.iso", "variables", "lease"}
 DATE = "%Y-%m-%dT%H:%M:%S"
 
 
@@ -519,22 +759,24 @@ def trash_entries():
         return
 
 
-def contents(folder):
+def contents(folder, config):
     # Never include unrelated files, links or subdirectories in a purge.
+    required, optional = bundle_names(config)
+    allowed = required | optional
     stamps = {}
     with os.scandir(folder) as entries:
         for child in entries:
-            require(child.name in MEMBERS, "Unexpected files in this machine. Check its folder in Files.")
+            require(child.name in allowed, "Unexpected files in this machine. Check its folder in Files.")
             path = folder / child.name
             regular(path)
             stamps[child.name] = source_id(path.lstat())
-    require({"disk", "lease", "machine.json"} <= stamps.keys(), "This machine is incomplete.")
+    require(required <= stamps.keys(), "This machine is incomplete.")
     return stamps
 
 
 def move_to_trash(folder, config):
     trash_dirs(create=True)
-    contents(folder)
+    contents(folder, config)
     require(folder.stat().st_dev == FILES.stat().st_dev,
             "The library and Trash must be on the same drive. Nothing was moved.")
     # Make the name visible even when the VM's name starts with a dot. Leave
@@ -574,13 +816,13 @@ def move_to_trash(folder, config):
             raise
         sync(FILES)
         sync(LIBRARY)
-        return trash_record(entry, updated, deleted, contents(entry))
+        return trash_record(entry, updated, deleted, contents(entry, updated))
     raise ValueError("Too many machines with this name in Trash. Rename the machine and try again.")
 
 
 def trash_record(folder, config, deleted, files):
     stamp = (folder.name, source_id(folder.lstat()), source_id(trash_info(folder).lstat()), files)
-    return record(LIBRARY / config["id"], dict(config, trashed=deleted), "stopped", stamp)
+    return record(folder, dict(config, trashed=deleted), "stopped", stamp)
 
 
 def trashed_machine(folder, ident, args):
@@ -589,7 +831,7 @@ def trashed_machine(folder, ident, args):
         original, deleted = metadata(folder)
         config = read_config(folder)
         require(original == ident == config.get("id"), "Trash changed. Refresh the library.")
-        files = contents(folder)
+        files = contents(folder, config)
         item = trash_record(folder, config, deleted, files)
         lease = os.open("lease", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         stack.callback(os.close, lease)
@@ -611,7 +853,7 @@ def trashed_machine(folder, ident, args):
         else:
             require(args.command == "purge" and args.yes and args.if_revision,
                     "Deleting permanently removes this machine and its disk. Use --yes and --if-revision.")
-            require(trash_record(folder, config, deleted, contents(folder)) == item, "Trash changed. Review it again.")
+            require(trash_record(folder, config, deleted, contents(folder, config)) == item, "Trash changed. Review it again.")
             for name, stamp in files.items():
                 require(source_id(os.stat(name, dir_fd=fd, follow_symlinks=False)) == stamp,
                         "Trash changed. Check the remaining files in Files.")
@@ -637,9 +879,10 @@ def lock_folder(stack, folder, wait=True):
 def read_config(folder):
     path = folder / "machine.json"
     regular(path)
-    require(path.stat().st_size <= 65536, "This virtual machine needs repair.")
+    require(path.stat().st_size <= MAX_CONFIG, "This virtual machine needs repair.")
     config = json.loads(path.read_bytes())
     validate(config)
+    validate_points(config)
     require(type(config["trashed"]) is int and config["format"] in ("raw", "qcow2") and
             config["iso"].isprintable() and config["media"] in ("", config["iso"]),
             "This virtual machine needs repair.")
@@ -650,7 +893,7 @@ def action(folder, config, args, lease, monitor):
     verb = args.command
     state = monitor.state() if monitor else "stopped"
     item = record(folder, config, state)
-    if verb in ("show", "list", "library"):
+    if verb in ("show", "list", "library", "points"):
         return item
     require(args.if_revision is None or args.if_revision == item["revision"],
             "This machine has changed. Review it again before continuing.")
@@ -687,6 +930,8 @@ def action(folder, config, args, lease, monitor):
         require(state == "stopped", "Shut down this virtual machine before making that change.")
         if verb == "start":
             return start(folder, config)
+        if verb in ("save-point", "duplicate", "restore-point", "delete-point"):
+            return point_action(folder, config, args)
         if verb == "configure":
             for key in EDITABLE:
                 if getattr(args, key) is not None:
@@ -709,6 +954,7 @@ def machine(folder, args):
         lock_folder(stack, folder)
         config = read_config(folder)
         require(config.get("id", folder.name) == folder.name, "The machine’s identity changed.")
+        finish_slot(folder, config)
         lease = stack.enter_context(open(folder / "lease", "a", opener=lambda p, flags:
                                          os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)))
         regular(folder / "lease")
@@ -760,19 +1006,29 @@ def parse():
         ("force-off", "turn off now, losing unsaved guest work"), ("eject", "remove installer disc"),
         ("insert", "put the installer disc back in"), ("configure", "change a stopped machine"),
         ("trash", "move a stopped machine to Trash"), ("restore", "restore from Trash"),
-        ("purge", "permanently delete a machine in Trash, including its disk"),
+        ("purge", "permanently delete a machine in Trash, including its disk and restore points"),
+        ("points", "list the restore points of a machine"),
+        ("save-point", "save the disk and settings of a shut-down machine"),
+        ("duplicate", "make an independent, offline copy of a machine or restore point"),
+        ("restore-point", "restore a point, keeping the current state as a new point"),
+        ("delete-point", "permanently delete one restore point"),
     ):
         cmd = commands.add_parser(verb, help=help_text, allow_abbrev=False)
         if verb == "create":
             cmd.add_argument("path", type=Path)
             cmd.add_argument("--if-source", help="require DEV:INO:SIZE:MTIME_NS:CTIME_NS from lstat")
-            cmd.add_argument("--progress", action="store_true", help="report JSON copy progress on stderr")
             cmd.add_argument("--disk", type=int, help="blank disk size in GiB for an ISO")
         else:
             cmd.add_argument("id", help="full machine ID from list")
-            if verb != "show":
+            if verb not in ("show", "points"):
                 cmd.add_argument("--if-revision", help="require this exact observed revision")
-        if verb in ("force-off", "purge"):
+        if verb in COPY_COMMANDS:
+            cmd.add_argument("--progress", action="store_true", help="report JSON copy progress on stderr")
+        if verb in ("save-point", "duplicate"):
+            cmd.add_argument("--name", required=True)
+        if verb in ("restore-point", "delete-point", "duplicate"):
+            cmd.add_argument("--point", required=verb != "duplicate", help="full restore point ID from points")
+        if verb in ("force-off", "purge", "delete-point", "restore-point"):
             cmd.add_argument("--yes", action="store_true", help="confirm loss of work")
         if verb in ("create", "configure"):
             cmd.add_argument("--name")
@@ -783,10 +1039,19 @@ def parse():
     return parser.parse_args()
 
 
+def byte_size(size):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{size:.3g} {unit}"
+        size /= 1024
+
+
 def main():
     os.umask(0o077)
     args = parse()
     require(ARCH, "Virtual Machines requires an amd64 or arm64 computer.")
+    if args.command in COPY_COMMANDS:
+        signal.signal(signal.SIGTERM, cancel_copy)
     if args.command == "defaults":
         result = defaults()
     else:
@@ -796,7 +1061,6 @@ def main():
             if args.command == "list":
                 result = result["trash" if args.trash else "machines"]
         elif args.command == "create":
-            signal.signal(signal.SIGTERM, cancel_create)
             result = create(args)
         else:
             require(ID.fullmatch(args.id), "Use the full virtual machine ID from lumen-vm list.")
@@ -807,8 +1071,16 @@ def main():
                 result = trashed_machine(matches[0], args.id, args) if matches else machine(folder, args)
             else:
                 result = machine(folder, args)
+    if args.command == "points":
+        result = result["points"]
     if args.json:
         print(json.dumps(result))
+    elif args.command == "points":
+        if not result:
+            print("No restore points.")
+        for point in result:
+            print(point["id"], time.strftime("%Y-%m-%d %H:%M", time.localtime(point["created"])),
+                  byte_size(point["storage_bytes"]), point["name"], sep="   ")
     elif args.command == "defaults":
         print(f'{ARCH}   {result["cpus"]} CPUs   {result["memory"]} MiB   {result["disk"]} GiB   '
               f'{result["firmware"]}   Network {result["network"]}')
@@ -824,13 +1096,18 @@ def main():
             if args.command == "show":
                 print(f'{row["cpus"]} CPUs   {row["memory"]} MiB   {row["disk"]} GiB   '
                       f'{row["firmware"]}   Network {row["network"]}   Disc {row["media"] or "none"}')
+                print(f'On this computer: {byte_size(row["storage_bytes"])} including '
+                      f'{len(row["points"])} restore points ({byte_size(row["points_bytes"])}). '
+                      f'{byte_size(row["free_bytes"])} free.')
+                if row["low_space"]:
+                    print("Low space on this computer. Free some space before using this machine.")
                 print("Revision", row["revision"])
         if args.command == "shutdown":
             print("Shutdown requested. Check the guest for prompts.")
 
 
-def cancel_create(*_):
-    raise ValueError("Copy canceled. The original file is unchanged.")
+def cancel_copy(*_):
+    raise ValueError("Copy canceled. The original is unchanged.")
 
 
 if __name__ == "__main__":

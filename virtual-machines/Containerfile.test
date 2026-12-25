@@ -4,3 +4,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 COPY lumenstep-theme_*.deb lumenstep-runtime_*.deb lumenstep-files_*.deb lumenstep-virtual-machines_*.deb /tmp/packages/
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/packages/*.deb xvfb xauth && \
     apt-get clean && rm -rf /tmp/packages
+# Exercise the console and MCP adapters from the same package build as the
+# guest tools, even when the desktop base image has older Python modules.
+COPY lumenstep-shell_*.deb /tmp/shell/
+RUN dpkg-deb --fsys-tarfile /tmp/shell/*.deb | \
+    tar -xf - -C / ./usr/bin/lumen ./usr/lib/lumenstep/desktop && rm -rf /tmp/shell
