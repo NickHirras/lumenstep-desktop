@@ -56,6 +56,7 @@ from assistant_drivers import (
     read_png_dimensions,
     resolve_lumen_mcp_command,
 )
+from assistant_checkpoints import CheckpointActions, TurnCheckpoints, public_message
 from assistant_mentions import MentionCatalog, VoicePrompt
 from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 
@@ -783,7 +784,7 @@ class _AssistantActivitiesBridge:
             self._close_locked()
 
 
-class AssistantBroker:
+class AssistantBroker(CheckpointActions):
     """Desktop service managing `LumenAssistant.app`, agent turns, and Settings state."""
 
     def __init__(
@@ -852,6 +853,10 @@ class AssistantBroker:
         )
 
         self._load_threads()
+        self.checkpoints = TurnCheckpoints(
+            home_dir=self.home_dir, runtime_dir=self.runtime_dir, personal=self.personal,
+            exclude=(self.home_dir / 'LumenStep/Assistant', self.threads_path, self.pref_path))
+        self.checkpoints.retain_threads(t['id'] for t in self.threads)
         if not self.threads:
             self._create_thread_locked()
         self._ensure_thread_models_locked()
@@ -3330,6 +3335,7 @@ class AssistantBroker:
 
         err_msg = ''
         too_long = False
+        self._begin_checkpoint(thread_id, msg_id)
         try:
             execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)
         except Exception as exc:
@@ -3343,6 +3349,7 @@ class AssistantBroker:
                 else:
                     err_msg = str(exc) or f'{prov_name} failed to complete the turn.'
         finally:
+            self._finish_checkpoint(thread_id, msg_id)
             mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
             with self._lock:
                 tok = self._mcp_tokens.pop(thread_id, '')
@@ -3631,6 +3638,7 @@ class AssistantBroker:
             for t in self.threads:
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
                 pub_t['starters'] = starter_prompts_for_thread(pub_t, open_apps, home_dir=self.home_dir)
+                pub_t['messages'] = [public_message(m) for m in t['messages']]
                 names = [] if t.get('provider') in INFERENCE_PROVIDERS else list(ext_names)
                 pub_t['external_mcp_count'] = len(names)
                 pub_t['external_mcp_names'] = names
@@ -3820,6 +3828,7 @@ class AssistantBroker:
                     for att in ct.get('attachments') or ():
                         if isinstance(att, dict):
                             self._unlink_staged_attachment_locked(att)
+                    self.checkpoints.forget_thread(ct['id'])
                 self.threads = [t for t in self.threads if t['id'] != tid and str(t.get('numeric_id')) != tid]
                 if not self.threads:
                     self._create_thread_locked()
@@ -3981,6 +3990,8 @@ class AssistantBroker:
             oc = msg.get('outcome')
             if isinstance(oc, dict):
                 self._report_failure(tid, lambda: self.activate_outcome(tid, oc))
+        elif op in self.CHECKPOINT_OPS:
+            self._dispatch_checkpoint_op(op, tid, msg, conn)
         elif op == 'login_provider':
             self.launch_provider_login(str(msg.get('provider') or 'claude'))
         elif op == 'install_provider':

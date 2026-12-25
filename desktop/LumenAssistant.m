@@ -336,6 +336,14 @@ static NSArray *assistantAttachablePaths(NSPasteboard *board) {
     if (!mods && ![self hasMarkedText] && [composerDelegate composerHandlesKey:ch]) return;
     [super keyDown:event];
 }
+// Tab types a tab here. Shift+Tab leads back to the conversation and its actions.
+- (void)insertBacktab:(id)sender {
+    NSWindow *win = [self window];
+    [win recalculateKeyViewLoop];
+    NSView *v = [self previousValidKeyView];
+    while (v && v != self && [self isDescendantOf:v]) v = [v previousValidKeyView];  // our own scroll view
+    if (v && v != self) [win makeFirstResponder:v];
+}
 // Text pastes take the standard path untouched. Copied files and images become attachments.
 - (void)paste:(id)sender {
     if (![self pasteAttachment]) [super paste:sender];
@@ -1405,6 +1413,399 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 @end
 
 // ============================================================================
+// Turn Checkpoint Card: changed files, unified diffs and revert (assistant_checkpoints.py)
+// ============================================================================
+
+@class AssistantCheckpointCard;
+@protocol AssistantCheckpointOwner
+// Verbs: load, open (with a path), copy, revert.
+- (void)checkpointCard:(AssistantCheckpointCard *)card perform:(NSString *)verb path:(NSString *)path;
+- (void)checkpointCard:(AssistantCheckpointCard *)card moved:(CGFloat)delta below:(CGFloat)bottom;
+- (void)checkpointCardSettled:(AssistantCheckpointCard *)card;
+@end
+
+static const CGFloat AssistantCheckpointHeader = 40.0;
+static const NSUInteger AssistantCheckpointRows = 50;
+static NSString *const AssistantDiffKind = @"AssistantDiffKind";  // @"+" or @"-"
+
+static NSString *assistantFileCount(NSInteger n) {
+    return n == 1 ? @"1 file" : [NSString stringWithFormat:@"%ld files", (long)n];
+}
+
+// Added and removed counts keep their sign, so color only repeats what the text says.
+static NSArray *assistantCountParts(NSInteger added, NSInteger removed, LMPalette p) {
+    return [NSArray arrayWithObjects:
+        [NSArray arrayWithObjects:[NSString stringWithFormat:@"+%ld", (long)added],
+            LMRawColor(LMEnsureContrast(p.success, p.surfaceAltBg, p.dark, 4.5)), nil],
+        [NSArray arrayWithObjects:@" / ", LMRawColor(p.mutedStrong), nil],
+        [NSArray arrayWithObjects:[NSString stringWithFormat:@"−%ld", (long)removed],
+            LMRawColor(LMEnsureContrast(p.critical, p.surfaceAltBg, p.dark, 4.5)), nil], nil];
+}
+
+// A disclosure drawn as the card's header.
+@interface AssistantCheckpointToggle : LMBarButton {
+@public
+    NSArray *parts;  // pairs of text and color
+    BOOL expanded;
+}
+@end
+@implementation AssistantCheckpointToggle
+- (void)dealloc { [parts release]; [super dealloc]; }
+- (BOOL)accessibilityExpanded { return expanded; }
+- (void)drawRect:(NSRect)area {
+    [super drawRect:area];  // wash, press and focus ring. The title is empty
+    BOOL rtl = LMViewIsRTL(self);
+    NSRect b = [self bounds];
+    LMDrawIcon(expanded ? LMIconChevronDown : LMIconChevron,
+        LMLogicalRect(b, NSMakeRect(LMSpace3, floor(NSMidY(b) - LMSizeIcon / 2), LMSizeIcon, LMSizeIcon), rtl),
+        LMRawColor(LMPaletteCurrent().mutedStrong), rtl);
+    NSFont *font = LMFont(LMTypeLabelSize, YES);
+    CGFloat x = LMSpace3 + LMSizeIcon + LMSpace2, right = NSWidth(b) - LMSpace3;
+    for (NSArray *part in parts) {
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
+            [part objectAtIndex:1], NSForegroundColorAttributeName, nil];
+        NSString *text = LMFitTabular([part objectAtIndex:0], MAX(0, right - x), attrs);
+        NSSize size = LMMeasureTabularString(text, attrs);
+        NSRect r = LMLogicalRect(b, NSMakeRect(x, floor((NSHeight(b) - size.height) / 2), size.width, size.height), rtl);
+        LMDrawTabularString(text, r.origin, attrs);
+        x += size.width;
+    }
+}
+@end
+
+// Selectable diff text. Washes run the full width behind added and removed lines.
+@interface AssistantDiffView : NSTextView {
+@public
+    NSString *spoken;
+}
+@end
+@implementation AssistantDiffView
+- (void)dealloc { [spoken release]; [super dealloc]; }
+- (NSString *)accessibilityLabel { return spoken; }
+- (BOOL)canBecomeKeyView { return NO; }  // Tab moves between the buttons
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    [LMRawColor(p.canvas) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:[self bounds] xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+    NSTextStorage *text = [self textStorage];
+    NSRange all = NSMakeRange(0, [text length]), run;
+    for (NSUInteger i = 0; i < NSMaxRange(all); i = NSMaxRange(run)) {
+        NSString *kind = [text attribute:AssistantDiffKind atIndex:i longestEffectiveRange:&run inRange:all];
+        if (!kind) continue;
+        NSRange glyphs = [[self layoutManager] glyphRangeForCharacterRange:run actualCharacterRange:NULL];
+        NSRect r = [[self layoutManager] boundingRectForGlyphRange:glyphs inTextContainer:[self textContainer]];
+        r = NSMakeRect(0, NSMinY(r) + [self textContainerOrigin].y, NSWidth([self bounds]), NSHeight(r));
+        if (!NSIntersectsRect(r, dirty)) continue;
+        [[LMRawColor([kind isEqual:@"+"] ? p.success : p.critical) colorWithAlphaComponent:p.dark ? 0.20 : 0.12] setFill];
+        NSRectFillUsingOperation(r, NSCompositeSourceOver);
+    }
+    [super drawRect:dirty];
+}
+@end
+
+static NSAttributedString *assistantDiffText(NSString *diff) {
+    LMPalette p = LMPaletteCurrent();
+    NSFont *font = markdownCodeFont(LMTypeCaptionSize - 1);
+    NSMutableParagraphStyle *style = [[NSMutableParagraphStyle new] autorelease];
+    [style setLineBreakMode:NSLineBreakByCharWrapping];
+    [style setHeadIndent:[@"+" sizeWithAttributes:[NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName]].width];
+    NSMutableAttributedString *out = [[NSMutableAttributedString new] autorelease];
+    BOOL body = NO;
+    for (NSString *raw in [diff componentsSeparatedByString:@"\n"]) {
+        body = body || [raw hasPrefix:@"@@"] || [raw hasPrefix:@"…"];  // the row above already names the file
+        if (!body || ![raw length]) continue;
+        NSString *line = [raw stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+        NSString *kind = [line hasPrefix:@"+"] ? @"+" : [line hasPrefix:@"-"] ? @"-" : nil;
+        BOOL context = [line hasPrefix:@" "];
+        NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName,
+            style, NSParagraphStyleAttributeName, LMRawColor(kind || context ? p.ink : p.mutedStrong),
+            NSForegroundColorAttributeName, nil];
+        if (kind) [attrs setObject:kind forKey:AssistantDiffKind];
+        [out appendAttributedString:[[[NSAttributedString alloc]
+            initWithString:[line stringByAppendingString:@"\n"] attributes:attrs] autorelease]];
+    }
+    if ([out length]) [out deleteCharactersInRange:NSMakeRange([out length] - 1, 1)];
+    return out;
+}
+
+@interface AssistantCheckpointCard : AssistantFlippedView <LMTransitionLayout> {
+@public
+    id<AssistantCheckpointOwner> owner;  // non-owning
+    NSString *messageID, *threadID, *patch;
+    NSDictionary *checkpoint;
+    NSArray *diffs;
+    AssistantCheckpointToggle *toggle;
+    AssistantFlippedView *detail;
+    NSMutableArray *actions;  // buttons, in reading order
+    LMDisclosure *disclosure;
+    CGFloat laidOutWidth;
+    BOOL placed, arranging, revealing;  // revealing: the user just opened it
+}
+- (CGFloat)showCheckpoint:(NSDictionary *)info at:(NSPoint)origin width:(CGFloat)width;
+- (void)showDiffs:(NSArray *)texts patch:(NSString *)whole;
+- (void)toggleDetail:(id)sender;
+- (LMBarButton *)actionNamed:(NSString *)verb;
+@end
+@implementation AssistantCheckpointCard
+- (id)initWithOwner:(id<AssistantCheckpointOwner>)receiver message:(NSString *)mid thread:(NSString *)tid {
+    if ((self = [super initWithFrame:NSZeroRect])) {
+        owner = receiver;
+        messageID = [mid copy];
+        threadID = [tid copy];
+        actions = [NSMutableArray new];
+        disclosure = [[LMDisclosure alloc] initWithLayoutDelegate:self];
+        [self setAutoresizesSubviews:NO];
+        toggle = [[[AssistantCheckpointToggle alloc] initWithFrame:NSZeroRect] autorelease];
+        [toggle setTarget:self];
+        [toggle setAction:@selector(toggleDetail:)];
+        [self addSubview:toggle];
+        detail = [[[AssistantFlippedView alloc] initWithFrame:NSZeroRect] autorelease];
+        [detail setAutoresizesSubviews:NO];
+        [detail setHidden:YES];
+        [self addSubview:detail];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appearanceChanged:)
+            name:LMAppearanceDidChangeNotification object:nil];
+    }
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [disclosure invalidate];
+    [disclosure release];
+    [messageID release];
+    [threadID release];
+    [patch release];
+    [checkpoint release];
+    [diffs release];
+    [actions release];
+    [super dealloc];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], 0.5, 0.5)
+                                                        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.surfaceAltBg) setFill];
+    [box fill];
+    [LMRawColor(p.border) setStroke];
+    [box setLineWidth:LMStrokeRule];
+    [box stroke];
+}
+- (LMBarButton *)actionNamed:(NSString *)verb {
+    for (AssistantPayloadButton *b in actions)
+        if ([dictStr(b->payload, @"verb") isEqual:verb]) return b;
+    return nil;
+}
+- (AssistantPayloadButton *)addAction:(NSString *)verb label:(NSString *)label spoken:(NSString *)spoken path:(NSString *)path {
+    AssistantPayloadButton *b = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+    b->payload = [[NSDictionary alloc] initWithObjectsAndKeys:verb, @"verb", path ?: @"", @"path", nil];
+    [b setOutlined:YES];
+    [b setTarget:self];
+    [b setAction:@selector(actionClicked:)];
+    [b configure:spoken label:label selected:NO palette:LMPaletteCurrent()];
+    [detail addSubview:b];
+    [actions addObject:b];
+    return b;
+}
+- (void)actionClicked:(AssistantPayloadButton *)sender {
+    NSString *verb = dictStr(sender->payload, @"verb");
+    if ([verb isEqual:@"copy"]) {
+        LMCopyPlainText(patch, sender, [sender bounds]);
+        [sender pulseSymbol];
+    } else [owner checkpointCard:self perform:verb path:dictStr(sender->payload, @"path")];
+}
+- (NSTextField *)addLabel:(NSString *)text font:(NSFont *)font hex:(unsigned)hex frame:(NSRect)frame {
+    NSTextField *f = [[[NSTextField alloc] initWithFrame:frame] autorelease];
+    [f setEditable:NO];
+    [f setSelectable:NO];
+    [f setBezeled:NO];
+    [f setDrawsBackground:NO];
+    [f setFont:font];
+    [f setTextColor:LMRawColor(hex)];
+    [f setStringValue:text];
+    [detail addSubview:f];
+    return f;
+}
+
+// Lay the whole detail out at its open size. The card clips it while it moves.
+- (CGFloat)buildDetail {
+    LMPalette p = LMPaletteCurrent();
+    NSUInteger focus = [actions indexOfObjectIdenticalTo:[[self window] firstResponder]];
+    for (NSView *v in [[[detail subviews] copy] autorelease]) [v removeFromSuperview];
+    [actions removeAllObjects];
+    BOOL reverted = dictBool(checkpoint, @"reverted"), expired = dictBool(checkpoint, @"expired");
+    NSArray *files = dictArr(checkpoint, @"files");
+    NSFont *small = LMFont(LMTypeCaptionSize, NO);
+    CGFloat inner = laidOutWidth - 2 * LMSpace3, x = LMSpace3, y = LMSpace1;
+
+    BOOL any = NO;
+    for (NSDictionary *f in files) any = any || ![dictStr(f, @"status") isEqual:@"deleted"];
+    [[self addAction:@"open" label:@"Open in Editor" spoken:@"Open the first changed file in Editor" path:nil]
+        setEnabled:any];
+    if (!expired) {
+        LMBarButton *copy = [self addAction:@"copy" label:@"Copy Patch" spoken:@"Copy the unified diff as a patch" path:nil];
+        [copy setIcon:LMIconCopy];
+        [copy setEnabled:[patch length] > 0];
+    }
+    if (!reverted && dictBool(checkpoint, @"can_revert"))
+        [self addAction:@"revert" label:@"Revert Turn Changes…" spoken:@"Revert Turn Changes…" path:nil];
+    for (LMBarButton *b in actions) {
+        CGFloat w = MIN(inner, [b fittingSize].width);
+        if (x > LMSpace3 && x + w > LMSpace3 + inner) { x = LMSpace3; y += LMSizeTarget + LMSpace2; }
+        [b setFrame:NSMakeRect(x, y, w, LMSizeTarget)];
+        x += w + LMSpace2;
+    }
+    y += LMSizeTarget + LMSpace3;
+
+    NSString *note = expired ? @"Diffs and saved copies are kept for the latest 20 turns that changed files." : nil;
+    if (note) {
+        CGFloat h = LMTextHeight(note, small, inner) + LMSpace1;
+        [[[self addLabel:note font:small hex:p.mutedStrong frame:NSMakeRect(LMSpace3, y, inner, h)] cell] setWraps:YES];
+        y += h + LMSpace2;
+    }
+    NSUInteger shown = MIN([files count], AssistantCheckpointRows);
+    for (NSUInteger i = 0; i < shown; i++) {
+        NSDictionary *f = [files objectAtIndex:i];
+        NSString *rel = dictStr(f, @"rel_path"), *status = dictStr(f, @"status");
+        BOOL gone = [status isEqual:@"deleted"] || (reverted && [status isEqual:@"added"]);
+        AssistantPayloadButton *open = [self addAction:@"open" label:(inner < 420 ? @"Open" : @"Open in Editor")
+            spoken:[NSString stringWithFormat:@"Open %@ in Editor", rel] path:dictStr(f, @"path")];
+        [open setEnabled:!gone];
+        CGFloat ow = [open fittingSize].width, tw = MAX(40, inner - ow - LMSpace2);
+        [open setFrame:NSMakeRect(LMSpace3 + inner - ow, y + 2, ow, LMSizeTarget)];
+
+        NSFont *bold = LMFont(LMTypeCaptionSize, YES);
+        NSTextField *name = [self addLabel:LMFit(rel, tw - 4, [NSDictionary dictionaryWithObject:bold forKey:NSFontAttributeName])
+            font:bold hex:p.ink frame:NSMakeRect(LMSpace3, y, tw, 18)];
+        [name setToolTip:rel];
+        NSString *what = [status isEqual:@"added"] ? @"Added" : [status isEqual:@"deleted"] ? @"Deleted" : @"Modified";
+        if (dictBool(f, @"binary")) what = [what stringByAppendingString:@" · Not a text file"];
+        else if (dictBool(f, @"too_large")) what = [what stringByAppendingString:@" · Changes can’t be shown"];
+        NSMutableAttributedString *meta = [[[NSMutableAttributedString alloc] initWithString:what
+            attributes:[NSDictionary dictionaryWithObjectsAndKeys:small, NSFontAttributeName,
+                LMRawColor(p.mutedStrong), NSForegroundColorAttributeName, nil]] autorelease];
+        if (!dictBool(f, @"binary") && !dictBool(f, @"too_large")) {
+            NSArray *parts = [[NSArray arrayWithObject:[NSArray arrayWithObjects:@" · ", LMRawColor(p.mutedStrong), nil]]
+                arrayByAddingObjectsFromArray:assistantCountParts(dictInt(f, @"added_lines"), dictInt(f, @"removed_lines"), p)];
+            for (NSArray *part in parts)
+                [meta appendAttributedString:[[[NSAttributedString alloc] initWithString:[part objectAtIndex:0]
+                    attributes:[NSDictionary dictionaryWithObjectsAndKeys:small, NSFontAttributeName,
+                        [part objectAtIndex:1], NSForegroundColorAttributeName, nil]] autorelease]];
+        }
+        [[self addLabel:@"" font:small hex:p.mutedStrong frame:NSMakeRect(LMSpace3, y + 18, tw, 18)]
+            setAttributedStringValue:meta];
+        y += 36 + LMSpace1;
+
+        NSAttributedString *text = i < [diffs count] ? assistantDiffText([[diffs objectAtIndex:i] description]) : nil;
+        if ([text length]) {
+            AssistantDiffView *view = [[[AssistantDiffView alloc] initWithFrame:NSMakeRect(LMSpace3, y, inner, 20)] autorelease];
+            view->spoken = [[@"Changes in " stringByAppendingString:rel] copy];
+            [view setEditable:NO];
+            [view setDrawsBackground:NO];
+            [view setVerticallyResizable:NO];
+            [view setHorizontallyResizable:NO];
+            [view setTextContainerInset:NSMakeSize(LMSpace1, LMSpace2)];
+            [[view textContainer] setContainerSize:NSMakeSize(MAX(40, inner - 2 * LMSpace1), 1e7)];
+            [[view textStorage] setAttributedString:text];
+            (void)[[view layoutManager] glyphRangeForTextContainer:[view textContainer]];
+            CGFloat h = ceil(NSHeight([[view layoutManager] usedRectForTextContainer:[view textContainer]])) + 2 * LMSpace2;
+            [view setFrame:NSMakeRect(LMSpace3, y, inner, h)];
+            [detail addSubview:view];
+            y += h;
+        }
+        y += LMSpace3;
+    }
+    NSInteger more = dictInt(checkpoint, @"files_changed") - (NSInteger)shown;
+    if (more > 0) {
+        [self addLabel:[NSString stringWithFormat:@"%@ more", assistantFileCount(more)] font:small hex:p.mutedStrong
+                 frame:NSMakeRect(LMSpace3, y, inner, 18)];
+        y += 18 + LMSpace3;
+    }
+    [detail setFrame:NSMakeRect(0, AssistantCheckpointHeader, laidOutWidth, y)];
+    if (focus != NSNotFound) {
+        NSView *next = focus < [actions count] ? [actions objectAtIndex:focus] : nil;
+        [[self window] makeFirstResponder:[(NSButton *)next isEnabled] ? next : toggle];
+    }
+    return y;
+}
+- (void)transition:(LMTransition *)change layoutAtProgress:(CGFloat)progress {
+    CGFloat before = NSMaxY([self frame]);
+    CGFloat height = AssistantCheckpointHeader + [disclosure height];
+    [detail setHidden:!toggle->expanded && ![disclosure isRunning]];
+    CGFloat delta = height - NSHeight([self frame]);
+    if (delta) {
+        [self setFrameSize:NSMakeSize(laidOutWidth, height)];
+        [self setNeedsDisplay:YES];
+        if (!arranging) [owner checkpointCard:self moved:delta below:before];
+    }
+    if (!arranging && ![disclosure isRunning]) [owner checkpointCardSettled:self];
+}
+- (void)rebuildAnimated:(BOOL)animated {
+    BOOL open = toggle->expanded && (diffs || dictBool(checkpoint, @"expired"));
+    CGFloat height = open ? [self buildDetail] : 0;
+    [disclosure setHeight:height animated:animated];
+}
+- (void)appearanceChanged:(NSNotification *)note {
+    [toggle configure:[toggle command] label:@"" selected:NO palette:LMPaletteCurrent()];
+    NSDictionary *info = [[checkpoint retain] autorelease];
+    [checkpoint release];
+    checkpoint = nil;
+    [self showCheckpoint:info at:[self frame].origin width:laidOutWidth];
+}
+- (CGFloat)showCheckpoint:(NSDictionary *)info at:(NSPoint)origin width:(CGFloat)width {
+    placed = YES;
+    [self setFrameOrigin:origin];
+    if ([checkpoint isEqual:info] && laidOutWidth == width) return NSHeight([self frame]);
+    LMPalette p = LMPaletteCurrent();
+    [checkpoint autorelease];
+    checkpoint = [info retain];
+    laidOutWidth = width;
+    NSInteger added = dictInt(info, @"added_lines"), removed = dictInt(info, @"removed_lines");
+    NSString *count = assistantFileCount(dictInt(info, @"files_changed"));
+    NSString *spoken;
+    [toggle->parts release];
+    if (dictBool(info, @"reverted")) {
+        NSString *text = [NSString stringWithFormat:@"Reverted · %@ restored", assistantFileCount(dictInt(info, @"files_restored"))];
+        toggle->parts = [[NSArray alloc] initWithObjects:[NSArray arrayWithObjects:text, LMRawColor(p.mutedStrong), nil], nil];
+        spoken = text;
+    } else {
+        toggle->parts = [[assistantCountParts(added, removed, p) arrayByAddingObject:
+            [NSArray arrayWithObjects:[NSString stringWithFormat:@" · %@ changed", count], LMRawColor(p.ink), nil]] retain];
+        spoken = [NSString stringWithFormat:@"%@ changed, %ld %@ added, %ld removed", count,
+            (long)added, added == 1 ? @"line" : @"lines", (long)removed];
+    }
+    [toggle configure:spoken label:@"" selected:NO palette:p];
+    [toggle setFrame:NSMakeRect(0, 0, width, AssistantCheckpointHeader)];
+    arranging = YES;
+    if (NSWidth([self frame]) != width)
+        [self setFrameSize:NSMakeSize(width, MAX(NSHeight([self frame]), AssistantCheckpointHeader))];
+    [self rebuildAnimated:NO];
+    arranging = NO;
+    [self setNeedsDisplay:YES];
+    return NSHeight([self frame]);
+}
+- (void)showDiffs:(NSArray *)texts patch:(NSString *)whole {
+    [diffs release];
+    diffs = [texts copy];
+    [patch release];
+    patch = [whole copy];
+    [self rebuildAnimated:YES];
+}
+- (void)toggleDetail:(id)sender {
+    toggle->expanded = !toggle->expanded;
+    revealing = toggle->expanded;
+    [toggle setNeedsDisplay:YES];
+    if (toggle->expanded && !diffs && !dictBool(checkpoint, @"expired")) {
+        [owner checkpointCard:self perform:@"load" path:nil];
+        return;
+    }
+    id focus = [[self window] firstResponder];
+    if (!toggle->expanded && [focus isKindOfClass:[NSView class]] && [focus isDescendantOf:detail])
+        [[self window] makeFirstResponder:toggle];
+    [self rebuildAnimated:YES];
+}
+@end
+
+// ============================================================================
 // Document Window Subclass & Window Controller
 // ============================================================================
 
@@ -1474,6 +1875,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     NSString *pickThreadID;
     NSTimeInterval pickTime;
     BOOL sendAfterPick;
+    NSMutableDictionary *checkpointCards;  // by message ID
+    NSString *revertMessageID;
+    CGFloat feedContentHeight;
 }
 - (id)initWithThreadID:(NSString *)tid;
 - (CGFloat)headerInset;
@@ -1509,7 +1913,33 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 - (void)openBeside:(id)sender;
 @end
 
+@interface AssistantWindowController (Checkpoints) <AssistantCheckpointOwner>
+- (CGFloat)placeCheckpointForMessage:(NSDictionary *)m thread:(NSString *)tid at:(NSPoint)origin width:(CGFloat)width;
+- (void)removeUnusedCheckpointCards;
+- (BOOL)checkpointReply:(NSDictionary *)reply;
+- (void)presentRevertReview:(NSDictionary *)result;
+- (NSDictionary *)checkpointContext;
+- (BOOL)performCheckpointAction:(NSString *)verb;
+@end
+
 @implementation AssistantWindow
+// Conversation buttons come and go with each update, so read their order when Tab needs it.
+- (void)revealFocusedAction {
+    AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
+    id focus = [self firstResponder];
+    if (ctrl && [focus isKindOfClass:[NSButton class]] && [focus isDescendantOf:ctrl->feedDoc])
+        [focus scrollRectToVisible:NSInsetRect([focus bounds], 0, -LMSpace2)];
+}
+- (void)selectNextKeyView:(id)sender {
+    if (![LMReview activeIn:self]) [self recalculateKeyViewLoop];
+    [super selectNextKeyView:sender];
+    [self revealFocusedAction];
+}
+- (void)selectPreviousKeyView:(id)sender {
+    if (![LMReview activeIn:self]) [self recalculateKeyViewLoop];
+    [super selectPreviousKeyView:sender];
+    [self revealFocusedAction];
+}
 - (NSString *)lumenDocumentTitle {
     AssistantWindowController *ctrl = (AssistantWindowController *)[self delegate];
     if (ctrl && ![ctrl->privacyLabel isHidden]) return @"Assistant";
@@ -1866,6 +2296,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
     [outcomeButtons release];
     [branchButtons release];
     [previewViews release];
+    for (AssistantCheckpointCard *card in [checkpointCards allValues]) card->owner = nil;
+    [checkpointCards release];
+    [revertMessageID release];
     [noticeText release];
     [mentionQuery release];
     [mentionItems release];
@@ -2469,6 +2902,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 }
 
 - (void)brokerDidReply:(NSDictionary *)reply {
+    if ([self checkpointReply:reply]) return;
     NSInteger request = dictInt(reply, @"request");
     if ([dictStr(reply, @"op") isEqualToString:@"mentions"]) {
         if (!mentionWaiting || request != mentionRequest) return;
@@ -3255,6 +3689,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                     }
                 }
                 y += MAX(30.0, innerH);
+                y += [self placeCheckpointForMessage:m thread:curThreadID at:NSMakePoint(laneX, y) width:laneW];
 
                 NSArray *outcomes = dictArr(m, @"outcomes");
                 if ([outcomes count] > 0) {
@@ -3440,7 +3875,9 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         [loadingLabel setHidden:YES];
     }
 
-    CGFloat minH = MAX(y + 12.0, [feedScroll contentSize].height);
+    [self removeUnusedCheckpointCards];
+    feedContentHeight = y + 12.0;
+    CGFloat minH = MAX(feedContentHeight, [feedScroll contentSize].height);
     [feedDoc setFrame:NSMakeRect(0, 0, viewW, minH)];
     // Fitting content can hide the scroller, which leaves more room than was measured above.
     NSSize room = [feedScroll contentSize];
@@ -3737,6 +4174,158 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 }
 @end
 
+// Turn checkpoint cards outlive a feed rebuild, so focus, scrolling and an open diff survive it.
+@implementation AssistantWindowController (Checkpoints)
+- (AssistantCheckpointCard *)checkpointCardForMessage:(NSString *)mid {
+    return [mid length] ? [checkpointCards objectForKey:mid] : nil;
+}
+- (CGFloat)placeCheckpointForMessage:(NSDictionary *)m thread:(NSString *)tid at:(NSPoint)origin width:(CGFloat)width {
+    NSDictionary *info = dictSub(m, @"checkpoint");
+    NSString *mid = dictStr(m, @"id");
+    if (dictInt(info, @"files_changed") <= 0 || ![mid length]) return 0.0;
+    AssistantCheckpointCard *card = [self checkpointCardForMessage:mid];
+    if (!card) {
+        if (!checkpointCards) checkpointCards = [NSMutableDictionary new];
+        card = [[[AssistantCheckpointCard alloc] initWithOwner:self message:mid thread:tid] autorelease];
+        [checkpointCards setObject:card forKey:mid];
+        [feedDoc addSubview:card];
+    }
+    return [card showCheckpoint:info at:NSMakePoint(origin.x, origin.y + 8.0) width:width] + 8.0;
+}
+- (void)removeUnusedCheckpointCards {
+    for (NSString *mid in [checkpointCards allKeys]) {
+        AssistantCheckpointCard *card = [checkpointCards objectForKey:mid];
+        if (!card->placed) {
+            [card->disclosure invalidate];
+            card->owner = nil;
+            [card removeFromSuperview];
+            [checkpointCards removeObjectForKey:mid];
+        } else card->placed = NO;
+    }
+}
+- (void)checkpointCard:(AssistantCheckpointCard *)card moved:(CGFloat)delta below:(CGFloat)bottom {
+    for (AssistantFeedCard *c in feedDoc->cards) {
+        if (NSMinY(c->frame) < bottom) continue;
+        c->frame.origin.y += delta;
+        c->bodyRect.origin.y += delta;
+    }
+    for (NSView *v in [feedDoc subviews])
+        if (v != card && NSMinY([v frame]) >= bottom)
+            [v setFrameOrigin:NSMakePoint(NSMinX([v frame]), NSMinY([v frame]) + delta)];
+    feedContentHeight += delta;
+    [feedDoc setFrameSize:NSMakeSize(NSWidth([feedDoc frame]), MAX(feedContentHeight, [feedScroll contentSize].height))];
+    // The vertical scroller may have come or gone. The margin beside the lane covers its width.
+    NSSize room = [feedScroll contentSize];
+    if (room.width != NSWidth([feedDoc frame])) [feedDoc setFrameSize:NSMakeSize(room.width, MAX(feedContentHeight, room.height))];
+    [feedDoc setNeedsDisplay:YES];
+    [window invalidateCursorRectsForView:feedDoc];
+    [self feedClipBoundsChanged:nil];  // reading a diff is not following the newest message
+}
+- (void)checkpointCardSettled:(AssistantCheckpointCard *)card {
+    CGFloat lane = MIN(680.0, MAX(260.0, [feedScroll contentSize].width) - 36.0);
+    if (card->laidOutWidth != lane) [self rebuildFeedFromThread:[self currentThread]];
+    if (!card->revealing) return;
+    card->revealing = NO;  // bring the actions and the first file into view, once
+    [card scrollRectToVisible:NSMakeRect(0, 0, NSWidth([card frame]),
+        MIN(NSHeight([card frame]), MIN(200.0, [feedScroll contentSize].height)))];
+}
+- (void)sendCheckpointOp:(NSString *)op card:(AssistantCheckpointCard *)card key:(NSString *)key value:(id)value {
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        op, @"op", card->threadID, @"thread_id", card->messageID, @"message_id", value, key, nil]];
+}
+- (void)checkpointCard:(AssistantCheckpointCard *)card perform:(NSString *)verb path:(NSString *)path {
+    if ([LMReview activeIn:window]) return;
+    if ([verb isEqual:@"load"]) [self sendCheckpointOp:@"get_checkpoint" card:card key:nil value:nil];
+    else if ([verb isEqual:@"open"]) [self sendCheckpointOp:@"open_checkpoint_file" card:card key:@"path" value:path ?: @""];
+    else if ([verb isEqual:@"revert"]) {
+        [revertMessageID release];
+        revertMessageID = [card->messageID copy];
+        [self sendCheckpointOp:@"check_revert_turn" card:card key:nil value:nil];
+    }
+}
+- (BOOL)checkpointReply:(NSDictionary *)reply {
+    NSString *op = dictStr(reply, @"op");
+    if (![[NSArray arrayWithObjects:@"get_checkpoint", @"open_checkpoint_file", @"check_revert_turn",
+                                    @"revert_turn_changes", nil] containsObject:op]) return NO;
+    NSString *mid = dictStr(reply, @"message_id");
+    NSDictionary *result = dictSub(reply, @"result");
+    AssistantCheckpointCard *card = [self checkpointCardForMessage:mid];
+    if (!card) return YES;
+    if ([op isEqual:@"get_checkpoint"]) {
+        if (dictBool(result, @"ok")) [card showDiffs:dictArr(result, @"diffs") patch:dictStr(result, @"patch")];
+        else if (!card->diffs && card->toggle->expanded) [card toggleDetail:nil];
+    } else if ([op isEqual:@"check_revert_turn"] && [mid isEqual:revertMessageID]) {
+        if (dictBool(result, @"ok")) [self presentRevertReview:result];
+        else { [revertMessageID release]; revertMessageID = nil; }
+    } else if ([op isEqual:@"revert_turn_changes"] && dictBool(result, @"ok")) {
+        NSInteger n = dictInt(result, @"files_restored");
+        LMAnnounce(card, [NSString stringWithFormat:@"%@ restored", assistantFileCount(n)]);
+    }
+    return YES;
+}
+- (void)presentRevertReview:(NSDictionary *)result {
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden]) return;
+    NSArray *edited = dictArr(result, @"external_edits"), *stuck = dictArr(result, @"unrevertable");
+    if (!dictBool(result, @"can_revert")) {
+        [self setNotice:@"These files can no longer be restored."];
+        return;
+    }
+    NSInteger count = dictInt(result, @"files_changed") - (NSInteger)[stuck count];
+    NSMutableString *why = [NSMutableString stringWithString:
+        @"Any edits made during this turn will be discarded. This can’t be undone."];
+    for (NSArray *group in [NSArray arrayWithObjects:edited, stuck, nil]) {
+        if (![group count]) continue;
+        NSUInteger named = MIN([group count], (NSUInteger)4);
+        NSString *names = [[group subarrayWithRange:NSMakeRange(0, named)] componentsJoinedByString:@", "];
+        if ([group count] > named) names = [names stringByAppendingFormat:@" and %lu more", (unsigned long)([group count] - named)];
+        [why appendFormat:group == edited ? @"\n\nEdited after this turn: %@. Nothing is restored unless you choose to overwrite these edits too."
+                                          : @"\n\nCan’t be restored and will stay as now: %@.", names];
+    }
+    LMReview *sheet = [LMReview presentIn:window header:[self headerInset]
+        title:[NSString stringWithFormat:@"Restore %@ to %@ state before this turn?", assistantFileCount(count), count == 1 ? @"its" : @"their"]
+        explanation:why confirm:@"Revert Changes" target:self action:@selector(revertReviewFinished:)];
+    // The sheet's checkbox draws one line, so the explanation above says which edits.
+    if ([edited count]) [sheet offerOption:@"Also overwrite later edits"];
+}
+- (void)revertReviewFinished:(LMReview *)sheet {
+    AssistantCheckpointCard *card = [[[self checkpointCardForMessage:revertMessageID] retain] autorelease];
+    [revertMessageID release];
+    revertMessageID = nil;
+    if ([sheet confirmed] && card)
+        [self sendCheckpointOp:@"revert_turn_changes" card:card key:@"allow_overwrite_external"
+                         value:[NSNumber numberWithBool:[sheet optionChecked]]];
+}
+
+// Test hooks over org.lumenstep.MCP, for the newest card.
+- (AssistantCheckpointCard *)newestCheckpointCard {
+    for (NSDictionary *m in [dictArr([self currentThread], @"messages") reverseObjectEnumerator]) {
+        AssistantCheckpointCard *card = [self checkpointCardForMessage:dictStr(m, @"id")];
+        if (card) return card;
+    }
+    return nil;
+}
+- (NSDictionary *)checkpointContext {
+    AssistantCheckpointCard *card = [self newestCheckpointCard];
+    if (!card) return [NSDictionary dictionary];
+    NSMutableArray *labels = [NSMutableArray array];
+    for (LMBarButton *b in card->actions)
+        if ([b isEnabled] && ![b isHiddenOrHasHiddenAncestor]) [labels addObject:[b accessibilityLabel]];
+    return [NSDictionary dictionaryWithObjectsAndKeys:[card->toggle accessibilityLabel], @"summary",
+        [NSNumber numberWithBool:card->toggle->expanded], @"expanded",
+        [NSNumber numberWithBool:[card->disclosure isRunning]], @"moving",
+        [NSNumber numberWithDouble:NSHeight([card frame])], @"height",
+        [NSNumber numberWithDouble:NSMinY([[feedScroll contentView] bounds])], @"scroll",
+        labels, @"actions", nil];
+}
+- (BOOL)performCheckpointAction:(NSString *)verb {
+    AssistantCheckpointCard *card = [self newestCheckpointCard];
+    NSButton *b = [verb isEqual:@"toggle"] ? card->toggle : [card actionNamed:verb];
+    if (![b isEnabled] || [b isHiddenOrHasHiddenAncestor]) return NO;
+    [b performClick:nil];
+    return YES;
+}
+@end
+
 // ============================================================================
 // Application Delegate, Global Menus & Live MCP Introspection Bridge
 // ============================================================================
@@ -4025,6 +4614,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
         dictArr(pendingQ, @"options"), @"pending_question_options",
         dictArr(t, @"starters"), @"starter_prompts",
         outcomeLabels, @"last_outcome_labels",
+        (c ? [c checkpointContext] : [NSDictionary dictionary]), @"checkpoint",
         (c && c->sendStopBtn ? ([c->sendStopBtn title] ?: @"") : @""), @"send_button_label",
         (c && c->composerText ? ([c->composerText string] ?: @"") : @""), @"composer_text",
         (c && c->feedDoc && c->feedDoc->selection ? c->feedDoc->selection : @""), @"selected_text",
@@ -4038,7 +4628,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
 
 static NSButton *findConfirmButtonInView(NSView *v) {
     for (NSView *sub in [v subviews]) {
-        if ([sub isKindOfClass:[NSButton class]]) {
+        if ([sub isKindOfClass:[LMReviewButton class]]) {  // not the sheet's checkbox
             NSString *t = [(NSButton *)sub title];
             if ([t length] && ![t isEqualToString:@"Cancel"] && ![t isEqualToString:@"Done"]) {
                 return (NSButton *)sub;
@@ -4163,6 +4753,10 @@ static NSButton *findConfirmButtonInView(NSView *v) {
             return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"ok"];
         }
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"checkpoint"]) {
+        BOOL ok = [c performCheckpointAction:dictStr(args, @"verb")];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"];
     }
     if ([action isEqualToString:@"open_beside"]) {
         [c openBeside:nil];
