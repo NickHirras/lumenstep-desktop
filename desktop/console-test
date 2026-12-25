@@ -56,7 +56,7 @@ podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
     -v "$PWD/desktop:/desktop:ro" -w /desktop "$image" nice -n 15 bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         /usr/bin/lumen help dev
-        python3 -B -m unittest test_console_demo test_console_policy test_console_builder test_console_models \
+        python3 -B -m unittest test_console_ambient test_console_demo test_console_policy test_console_builder test_console_models \
             test_console_summon test_console_selection_context test_console_sidebar test_console_today test_console_inbox test_console_pins \
             test_console_failures test_console_readiness test_console_navigation test_console_archives test_console_center test_console_delivery test_console_file_requests \
             test_console_git test_console_queue test_console_references test_console_selection \

@@ -90,6 +90,7 @@ def _optional_commands():
 
 _optional_commands()
 INTERACTIVE = {
+    'ambient': ('[hearth|campfire|railway|christmas]', 'Watch After Hours with live readings'),
     'selection': ('', 'Review what the app behind Lumen can share'),
     'models': ('', 'Inspect local AI models, hardware and performance'),
     'ai': ('', 'Choose how Lumen uses AI and manage local models'),
@@ -127,6 +128,7 @@ INTERACTIVE = {
     'exit': ('', 'Return to your shell (alias for /quit)'),
 }
 CHOICES = {
+    'ambient': ('hearth', 'campfire', 'railway', 'christmas'),
     'desk': ('list', 'save', 'remove'),
     'tabs': ('new', 'next', 'prev', 'zoom', 'close', 'save', 'open', 'list', 'remove'),
     'bg': ('doctor', 'packages'),
@@ -690,6 +692,14 @@ def main(args):
         args = args.copy()
         args.remove('--json')
     try:
+        if args[:1] == ['ambient'] and not as_json:
+            if args[1:] in (['--help'], ['-h']):
+                print('lumen ambient', *INTERACTIVE['ambient'], sep=' ')
+                return 0
+            if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                raise ValueError('After Hours needs an interactive terminal.')
+            from console_tui import run
+            return run(ambient=args[1:])
         if args in (['demo'], ['tour']) and not as_json:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 raise ValueError('The sample desktop needs an interactive terminal.')

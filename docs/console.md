@@ -34,6 +34,21 @@ From an empty prompt, press **F11** or enter `/sidebar`. Use **↑↓** and **Re
 * Use [Inbox](console-inbox.md) to search notifications with `/inbox`. After Do Not Disturb, `/inbox missed` shows what you missed. Reading a message here leaves its status unchanged.
 * Press **Ctrl+G** on a file, window, app or supported result. Open [pinned context](console-pins.md) with `/context` to inspect the selection. Try “Find the three largest PDFs in Downloads”, press **Esc**, then type “Compare their contents”. You can save a local summary or review a draft for Assistant.
 
+## After Hours
+
+Enter `/ambient` or run `lumen ambient` from a terminal. From a checkout use `./lumen console ambient`. Add a name to start there. Without a name you get Hearth, or Christmas on December 25 in local time.
+
+| Command | What to watch |
+| --- | --- |
+| `/ambient hearth` | Flames grow with CPU use. Check memory, home disk and battery along the bottom. |
+| `/ambient campfire` | Night Shift campers type, sleep or raise a lantern for a question or permission request. Up to four campers represent the counts below. |
+| `/ambient railway` | In Midnight Freight, downloads travel right and uploads left. Faster transfers send longer trains. A lone engine sometimes checks a quiet track. |
+| `/ambient christmas` | Snow, presents, festive hats and an occasional sleigh visit Night Shift. |
+
+**← →** change scenes. **i** cycles readings, a scrolling ticker and fictional stories. **t** changes the palette, **f** hides the controls and **?** shows help. **Space** pauses motion while readings continue. **e** toggles economy mode (four frames per second, the default over SSH). Reduce Motion keeps the picture still. **Return** leaves the scene for Agents or Status. **Esc** or **q** goes back, or exits when launched directly.
+
+A personal desktop login supplies readings. Preview uses labeled samples. Offline artwork still works. Sharing or locking clears readings. No chat text is displayed or sent to a model. A 256-color terminal at 80×24 or larger works best. Lumen Terminal adds a Nerd Font title icon.
+
 ## What comes with LumenStep
 
 The [`lumenstep-shell` package](../login/README.md#install-local-builds-on-debian) installs the Lumen launcher, `/usr/bin/lumen`, Bash completion and an [SSH greeting](#sign-in-over-ssh). Run `lumen` to open the console or [use it in scripts](#use-your-shell) with commands like `lumen windows --json`. The `./lumen` development launcher stays in the checkout. Running [developer tasks](#developer-tools) requires a trusted source tree.

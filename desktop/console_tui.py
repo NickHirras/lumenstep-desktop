@@ -22,6 +22,7 @@ from console_dashboard import Dashboard
 import console_diagnose
 import console_requests
 import console_activity
+from console_ambient import Ambient
 import console_desk
 import console_navigation
 import console_sidebar
@@ -643,6 +644,10 @@ class Console:
             put(3, 1, 'F7 New tab', 'accent')
             screen.refresh()
             return
+        if isinstance(self.panel, Ambient) and not self.shortcuts:
+            self.compact = False
+            self.panel.draw(self, put, h, w)
+            return
         w = self.sidebar.draw(self, put, h, w, age)
         if not w:
             self.compact = False
@@ -1254,7 +1259,10 @@ class Console:
         if not argv:
             self.set_line('/')
             return
-        if argv[0] in ('inbox', 'today', 'context', 'selection', 'models', 'ai', 'automate', 'demo', 'tour', 'find'):
+        surprises = {'/fireplace': 'hearth', '/campfire': 'campfire', '/letitsnow': 'christmas'}
+        if raw in surprises:
+            argv = ['ambient', surprises[raw]]
+        if argv[0] in ('ambient', 'inbox', 'today', 'context', 'selection', 'models', 'ai', 'automate', 'demo', 'tour', 'find'):
             self.set_line('')
             return self._submit_command(raw, argv)
         if argv[0] in HELP or argv[0] in INTERACTIVE:
@@ -1292,7 +1300,7 @@ class Console:
             self.panel = console_demo.Demo(self, [], tour=verb == 'tour')
             self.sweep.trigger()
             return
-        panels = {'selection': console_selection_context.Selection, 'automate': console_builder.Builder,
+        panels = {'ambient': Ambient, 'selection': console_selection_context.Selection, 'automate': console_builder.Builder,
                   'models': console_models.Models, 'ai': console_models.Models,
                   'center': console_center.Center, 'today': console_today.Today,
                   'inbox': console_inbox.Inbox, 'context': console_pins.Pins}
@@ -1952,6 +1960,10 @@ class Console:
             return
         if self.quicklook:
             return self.preview_key(key)
+        if isinstance(self.panel, Ambient) and not self.shortcuts:
+            exit_after = getattr(self, 'ambient_only', False)
+            self.panel_key(key)
+            return exit_after and self.panel is None and key in ('q', '\x1b', '\x03')
         if self.sidebar.key(self, key):
             return
         if key == '\x07' and not self.chat and console_pins.pin_selected(self):
@@ -2325,7 +2337,7 @@ class Console:
                 return self.chat.next_tick
 
     def delay(self, *, visible=True):
-        due = self.deadline()
+        due = None if not visible and isinstance(self.panel, Ambient) else self.deadline()
         if self.sensitive() and (visible or self.background_privacy()):
             due = self.private_check if due is None else min(due, self.private_check)
         delay = max(1, round(1000 * (due-time.monotonic()))) if due is not None else -1
@@ -2511,13 +2523,16 @@ def paste(enabled):
     sys.stdout.flush()
 
 
-def run(thread=None, *, request=None, sample=None):
+def run(thread=None, *, request=None, sample=None, ambient=None):
     def start(screen):
         curses.set_escdelay(45)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
         paste(True)
         try:
             view = Console(screen, sample=sample) if sample else Console(screen)
+            if ambient is not None:
+                view.panel = Ambient(view, ambient)
+                view.ambient_only = True
             if thread is not None:
                 view.open_chat(thread)
             if request is not None:
