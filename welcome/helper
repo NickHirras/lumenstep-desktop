@@ -3,6 +3,7 @@
 """What Welcome asks of the system, one request per run.
 
     helper state              who is signed in, which steps this computer can offer, and its camera
+    helper network ACTION     status, scan or join: the shell's setup-network, joining as the person
     helper seen               record that Welcome has appeared for this account
     helper picture PATH       show a PNG or JPEG beside the name at sign-in
     helper picture --remove   go back to the initial
@@ -17,6 +18,12 @@ Every answer is a JSON object on a line of its own. A problem is named by a
 code, and the app owns the words for it. Nothing here keeps a password: the
 sign-in window belongs to the account service, and the picture goes through
 the system's account service as it does from System Settings.
+
+Joining a network is the shell's setup-network, which answers for itself: the
+request to join, with any Wi-Fi password, passes from standard input straight
+to it and is never read here. It joins as the panel does, with the rights the
+signed-in person has and for that person alone. Where it is not installed,
+or the computer is online, or has no Wi-Fi, no step offers a network.
 
 Sending is one program, send-report, named below. It alone knows where reports
 go. Where it is not installed, no step offers to send anything.
@@ -47,6 +54,11 @@ sys.path.insert(0, str(HERE))
 SENDER = '/usr/lib/lumenstep/welcome/send-report'
 SETTINGS = '/usr/lib/lumenstep/show-apps'
 ASSISTANT = '/usr/bin/lumen-assistant'
+NETWORK = '/usr/lib/lumenstep/setup-network'
+# What each request is to setup-network. Welcome joins as the person signed in.
+NETWORK_ACTIONS = dict(status=['status'], scan=['scan'], join=['join', '--as', 'person'])
+# How long `state` waits to hear about the connection. Welcome waits a little longer for `state`.
+NETWORK_TIMEOUT = 3
 PAGES = ('users', 'accounts', 'ai', 'about')
 SEND_TIMEOUT = 30
 # Not ~/.config/lumenstep-welcome.json, which is rewritten whole at every sign-in.
@@ -80,6 +92,46 @@ def hub():
 def consent_tool():
     import online_accounts
     return shutil.which(setting('LUMEN_WELCOME_CONSENT', online_accounts.CONSENT))
+
+
+def network_tool():
+    path = setting('LUMEN_WELCOME_NETWORK', NETWORK)
+    return path if os.access(path, os.X_OK) else None
+
+
+def ask_network():
+    """Start asking about the connection, so the answer is there when the rest of `state` is."""
+    tool = network_tool()
+    try:
+        return tool and subprocess.Popen([tool, 'status'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return None
+
+
+def offline_with_wifi(asked):
+    """A network is worth offering only to a computer that has none and has Wi-Fi to join one with."""
+    if not asked:
+        return False
+    try:
+        said = json.loads(asked.communicate(timeout=NETWORK_TIMEOUT)[0].strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, ValueError, IndexError):
+        asked.kill()
+        asked.wait()
+        return False
+    return isinstance(said, dict) and said.get('event') == 'status' \
+        and said.get('online') is False and said.get('wifi') is True
+
+
+def network(action):
+    tool = network_tool()
+    if action not in NETWORK_ACTIONS or not tool:
+        return problem('network')
+    try:
+        # From here the answers are setup-network's own, and so is what it reads.
+        os.execv(tool, [tool, *NETWORK_ACTIONS[action]])
+    except OSError:
+        return problem('network')
 
 
 def profile(action='read', value=''):
@@ -129,6 +181,7 @@ def camera():
 
 def state():
     import pwd
+    asked = ask_network()
     account = pwd.getpwuid(os.getuid())
     name, picture, pages = account.pw_gecos.split(',')[0].strip(), False, []
     try:
@@ -146,6 +199,8 @@ def state():
     # A report already sent from this account is not asked for again while it would say the same.
     if sender() and not ((Path.home() / SENT).exists() and sent_on(report_now())):
         pages.append('report')
+    if offline_with_wifi(asked):
+        pages.append('internet')
     shown = name or account.pw_name
     emit(event='state', name=name.split()[0] if name else '', initial=shown[:1].upper(),
          picture=picture, photo=known.get('photo', '') if picture else '', pages=pages,
@@ -257,7 +312,7 @@ def problem(code):
 
 
 ACTIONS = dict(state=(state, 0), seen=(seen, 0), picture=(picture, 1), online=(online, 0), accounts=(accounts, 0),
-               report=(hardware_report, 0), send=(send, 0), settings=(settings, 1))
+               report=(hardware_report, 0), send=(send, 0), settings=(settings, 1), network=(network, 1))
 ACTIONS['add-account'] = (add_account, 0)
 
 

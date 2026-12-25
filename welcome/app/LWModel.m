@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LWModel.h"
 
-NSString *const LWWelcome = @"welcome", *const LWPicture = @"picture", *const LWAccounts = @"accounts",
-    *const LWAssistant = @"assistant", *const LWReport = @"report", *const LWWay = @"way", *const LWDone = @"done",
+NSString *const LWWelcome = @"welcome", *const LWInternet = @"internet", *const LWPicture = @"picture",
+    *const LWAccounts = @"accounts", *const LWAssistant = @"assistant", *const LWReport = @"report", *const LWWay = @"way", *const LWDone = @"done",
     *const LWPhoto = @"photo", *const LWTaken = @"taken";
 
 @implementation LWLine
@@ -51,7 +51,8 @@ static NSString *LWString(id value) {
         && [[answer objectForKey:@"picture"] boolValue] && [photo length];
     // The order is Welcome's, whatever order the helper names them in. Unknown steps are ignored.
     NSMutableArray *offered = [NSMutableArray array];
-    for (NSString *step in [NSArray arrayWithObjects:LWPicture, LWAccounts, LWAssistant, LWReport, nil])
+    // A network comes first, where there is one to join: the steps after it are better online.
+    for (NSString *step in [NSArray arrayWithObjects:LWInternet, LWPicture, LWAccounts, LWAssistant, LWReport, nil])
         if ([pages containsObject:step]) [offered addObject:step];
     [steps autorelease];
     steps = [offered copy];
@@ -127,6 +128,7 @@ static NSString *LWString(id value) {
 
 - (NSArray *)did {
     NSMutableArray *lines = [NSMutableArray array];
+    if ([self offers:LWInternet] && internetOn) [lines addObject:[LWLine line:@"done.did.internet" argument:nil count:0]];
     if (pictureSet) [lines addObject:[LWLine line:@"done.did.picture" argument:nil count:0]];
     NSArray *added = [self accountsAdded];
     if ([added count] == 1) [lines addObject:[LWLine line:@"done.did.account" argument:[added objectAtIndex:0] count:0]];
@@ -138,6 +140,8 @@ static NSString *LWString(id value) {
 
 - (NSArray *)later {
     NSMutableArray *lines = [NSMutableArray array];
+    if ([self offers:LWInternet] && !internetOn)
+        [lines addObject:[LWLine line:@"done.later.internet" argument:nil count:0]];
     // A picture or an account from before Welcome is not something left for later.
     if ([self offers:LWPicture] && !pictureSet && !hasPicture)
         [lines addObject:[LWLine line:@"done.later.picture" argument:nil count:0]];

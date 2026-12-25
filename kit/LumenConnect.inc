@@ -161,7 +161,9 @@ enum { LMConnectPasswordMinimum = 8, LMConnectPasswordMaximum = 64 };
 - (void)lmShowConnection {
     if (![self lmShows:LMConnectPageList] || joinTask) return;
     LMSetupPage *page = [flow page];
-    BOOL ready = online && ![self lmNetworkNamed:[[listBody picker] selectedKey]];
+    // The network already joined is an answer too, chosen or not.
+    NSDictionary *chosen = [self lmNetworkNamed:[[listBody picker] selectedKey]];
+    BOOL ready = online && (!chosen || [[chosen objectForKey:@"mode"] isEqual:@"connected"]);
     NSString *label = [self lmWord:ready ? @"continue" : @"connect"];
     if (![page->primary isEqual:label]) {
         [page->primary autorelease];
@@ -259,13 +261,17 @@ enum { LMConnectPasswordMinimum = 8, LMConnectPasswordMaximum = 64 };
         [options addObject:option];
         if ([name isEqual:chosen] && !option->disabled) kept = name;
     }
+    // The list was not there to take the focus when the page arrived. Its first
+    // networks bring the keyboard to it, wherever the wait left it.
+    BOOL arrived = ![[[[listBody picker] list] options] count];
     [listBody setOptions:options selected:kept];
     NSWindow *window = [flow window];
     [window recalculateKeyViewLoop];
-    // The list was not there to take the focus when the page arrived.
     NSResponder *focus = [window firstResponder];
-    if (focus == window || focus == [flow buttonFor:LMSetupActionPrimary])
+    if (arrived || focus == window || focus == [flow buttonFor:LMSetupActionPrimary])
         [window makeFirstResponder:[[listBody picker] list]];
+    // What the chosen network is may have changed with the list.
+    [self lmShowConnection];
 }
 - (void)lmNetworkChanged:(LMOptionPicker *)picker {
     [listBody setCaption:nil attention:NO];
@@ -302,7 +308,10 @@ enum { LMConnectPasswordMinimum = 8, LMConnectPasswordMaximum = 64 };
         [form submit:nil];
     } else {
         if (typed) [self lmShowList:NO];
-        [listBody setCaption:[NSString stringWithFormat:[self lmWord:@"failed"], network] attention:YES];
+        // Refused by the system's rules, where the app has words for that. No other network would do better.
+        NSString *reason = [failure isEqual:@"refused"] ? [self lmWord:@"refused"] : @"";
+        if (![reason length]) reason = [NSString stringWithFormat:[self lmWord:@"failed"], network];
+        [listBody setCaption:reason attention:YES];
     }
 }
 - (void)lmConnect {

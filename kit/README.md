@@ -382,6 +382,7 @@ static NSDictionary *MYConnectWords(void) {
 | `looking`, `choose` | Under the list: while networks are looked for, and when nothing is chosen |
 | `cable`, `online` | Under the list once connected, by a cable or by a network |
 | `connecting`, `failed` | Formats with the network's name: while joining, and when it could not be joined |
+| `refused` | Optional, and not in `+roles`: one sentence for a join the system's rules refuse to this person, the helper's `refused`. Without it the page says `failed`. |
 | `detail`, `strong`, `good`, `weak`, `open`, `secured`, `connected`, `unsupported` | A network's row: `detail` is a format for signal and access, such as "%@ · %@". `unsupported` stands alone for a network that needs more than a password. |
 | `passwordTitle`, `passwordMessage`, `passwordLabel`, `passwordHelp`, `passwordRemedy` | The password page. `passwordMessage` is a format with the network's name. The remedy is shown for a password of the wrong length and for one the network refused. |
 | `offlineTitle`, `offlineMessage`, `offlineNext` | The page that says there is no way to connect, and what to do about it |
@@ -402,7 +403,7 @@ static NSDictionary *MYConnectWords(void) {
 | --- | --- |
 | `setup-network status` | `{"event": "status", "online": true, "wifi": true, "connection": "…", "kind": "ethernet"}` |
 | `setup-network scan` | `{"event": "networks", "networks": [{"ssid": "…", "signal": 86, "bars": 4, "mode": "password"}]}`. `mode` is `open`, `password`, `connected`, or `editor` for a network this page cannot join. |
-| `setup-network join --as WAY` | Reads `{"ssid": "…", "password": "…"}` from standard input, with no password for an open network. Answers `{"event": "joined"}`, or `{"event": "failed", "code": "…"}` and a non-zero exit. `password` means the network refused the password. |
+| `setup-network join --as WAY` | Reads `{"ssid": "…", "password": "…"}` from standard input, with no password for an open network. Answers `{"event": "joined"}`, or `{"event": "failed", "code": "…"}` and a non-zero exit. `password` means the network refused the password: NetworkManager said so, or was still held at the network's key when nmcli stopped waiting. `refused` means NetworkManager's rules do not let this caller join. |
 | `setup-network zone` | `{"event": "zone", "zone": "America/Chicago"}`: an estimate from the connection. See [Time zone](../docs/installer.md#time-zone) for what is asked of whom. |
 
 A password travels on standard input only and is never in a command line, a log, a report or an error. A join that fails removes the profile it added. The caller chooses who joins and who the network is saved for:

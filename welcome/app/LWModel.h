@@ -4,7 +4,7 @@
 // last page says about it. Tested by tests.m without a display.
 #import <Foundation/Foundation.h>
 
-extern NSString *const LWWelcome, *const LWPicture, *const LWAccounts, *const LWAssistant,
+extern NSString *const LWWelcome, *const LWInternet, *const LWPicture, *const LWAccounts, *const LWAssistant,
     *const LWReport, *const LWWay, *const LWDone;
 // Two pages inside the picture step, for a photo taken with the camera: the
 // live picture, then the photo. Neither is a step of its own.
@@ -25,6 +25,7 @@ extern NSString *const LWPhoto, *const LWTaken;
     BOOL hasPicture;       // The account had a picture on arrival.
     NSData *photo;         // That picture, as a PNG.
     NSString *camera;      // The camera a photo would be taken with, or nil when there is none.
+    BOOL internetOn;       // Offered a network to join, the computer is online now.
     BOOL pictureSet, assistantOpened, reportSent;
     NSString *report;      // The hardware report as it would be sent, once it is ready.
     NSArray *steps;        // The optional steps on offer, in order.

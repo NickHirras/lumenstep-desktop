@@ -59,6 +59,7 @@ static NSString *Lines(NSArray *lines) {
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     NSArray *all = [NSArray arrayWithObjects:@"report", @"assistant", @"accounts", @"picture", @"fingerprint", nil];
+    NSArray *offline = [all arrayByAddingObject:@"internet"];
 
     // Every step this computer offers, in Welcome's order, whatever order they arrive in.
     LWModel *model = [[LWModel new] autorelease];
@@ -72,6 +73,22 @@ int main(void) {
     SAME([model pageBefore:LWPicture], LWWelcome);
     CHECK(![model pageBefore:LWWelcome] && ![model pageAfter:LWDone] && ![model pageAfter:@"elsewhere"]);
 
+    // Offline with Wi-Fi to join, the network comes first, before the picture.
+    CHECK([model takeState:State(offline, @"Alex", NO)]);
+    SAME(Walk(model), @"welcome internet picture accounts assistant report way done");
+    SAME([model pageBefore:LWPicture], LWInternet);
+    SAME([model pageBefore:LWInternet], LWWelcome);
+    // Found online after all by the time its page is reached, it is left out like any other step.
+    [model withdraw:LWInternet];
+    SAME(Walk(model), @"welcome picture accounts assistant report way done");
+    // On a computer that offers nothing else it is still a step, with the way and the last page after it.
+    CHECK([model takeState:State([NSArray arrayWithObject:@"internet"], @"Alex", NO)]);
+    SAME(Walk(model), @"welcome internet way done");
+    SAME(Lines([model later]), @"done.later.internet");
+    model->internetOn = YES;
+    SAME(Lines([model did]), @"done.did.internet");
+    SAME(Lines([model later]), @"");
+    model->internetOn = NO;
     // A step this computer cannot do is not shown, and the way back skips it too.
     CHECK([model takeState:State([NSArray arrayWithObjects:@"picture", @"assistant", nil], @"", NO)]);
     SAME(Walk(model), @"welcome picture assistant way done");
@@ -136,6 +153,19 @@ int main(void) {
     SAME([model takeAccounts:Accounts(two)], [NSArray arrayWithObject:@"alex@work.example"]);
     SAME([model accountsAdded], two);
     CHECK([Lines([model did]) rangeOfString:@"done.did.accounts(2)"].location != NSNotFound);
+
+    // The network is the first thing the last page speaks of, joined or left for later. A computer
+    // that was online, or has no Wi-Fi, was offered none, and the page says nothing about it.
+    model = [[LWModel new] autorelease];
+    [model takeState:State(offline, @"Alex", NO)];
+    [model takeAccounts:Accounts([NSArray array])];
+    SAME(Lines([model later]),
+        @"done.later.internet done.later.picture done.later.accounts done.later.assistant done.later.report");
+    model->internetOn = model->pictureSet = YES;
+    SAME(Lines([model did]), @"done.did.internet done.did.picture");
+    SAME(Lines([model later]), @"done.later.accounts done.later.assistant done.later.report");
+    [model withdraw:LWInternet];
+    SAME(Lines([model did]), @"done.did.picture");
 
     // Opened again later: what was already there is neither claimed nor left for later.
     model = [[LWModel new] autorelease];

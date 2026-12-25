@@ -52,7 +52,9 @@ extern NSString *const LMConnectPageOffline;    // "internet.none": no Wi-Fi her
     id noteTarget;
     SEL noteSelector;
 }
-// The roles to give words for. See kit/README.md for what each one says.
+// The roles to give words for. See kit/README.md for what each one says. One
+// more is optional: "refused", for a flow whose person the system's rules may
+// not let join. Without it such a join reads as any other that failed.
 + (NSArray *)roles;
 - (id)initWithFlow:(LMSetupFlow *)view owner:(id<LMConnectOwner>)delegate words:(NSDictionary *)table;
 // New words, when the language changed. Pages are made again when next shown.

@@ -327,6 +327,18 @@ int main(void) {
     NSCAssert(NSHeight(listFrame) < 400 && ![[chooser picker] selectedKey], @"a short list is as tall as its rows, with nothing chosen");
     [chooser setCaption:@"Choose a copy to continue." attention:YES];
     NSCAssert(NSEqualRects(listFrame, [[chooser picker] frame]), @"a caption moves nothing");
+    // Where two lines do not hold the sentence, it is shown whole and the list gives up the room.
+    [chooser setFrame:NSMakeRect(0, 0, 280, 150)];
+    [chooser setCaption:nil attention:NO];
+    [chooser arrange];
+    CGFloat short_ = NSHeight([[chooser picker] frame]);
+    [chooser setCaption:@"This account isn't allowed to join Wi-Fi networks on this computer. Skip this for now, "
+        @"or ask the person who set this computer up to let you." attention:YES];
+    NSCAssert(NSHeight([[chooser picker] frame]) < short_, @"a long caption in a narrow pane takes its room from the list");
+    [chooser setFrame:NSMakeRect(0, 0, 400, 400)];
+    [chooser setCaption:@"Choose a copy to continue." attention:YES];
+    [chooser arrange];
+    NSCAssert(NSEqualRects(listFrame, [[chooser picker] frame]), @"and gives it back");
     [chooser setWaiting:@"Looking…"];
     NSCAssert([[chooser picker] isHidden] && ![chooser lumenSetupConsumeReturn], @"a wait takes the list's place");
     [chooser setWaiting:nil];

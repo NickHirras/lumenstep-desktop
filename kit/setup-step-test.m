@@ -79,6 +79,7 @@ static NSString *const HELPER =
     @"    case $request in\n"
     @"    *'correct horse'*|*Guest*) echo '{\"event\":\"joined\"}' ;;\n"
     @"    *Workshop*) echo '{\"event\":\"failed\",\"code\":\"failed\"}'; exit 1 ;;\n"
+    @"    *Lighthouse*) echo '{\"event\":\"failed\",\"code\":\"refused\"}'; exit 1 ;;\n"
     @"    *) echo '{\"event\":\"failed\",\"code\":\"password\"}'; exit 1 ;;\n"
     @"    esac ;;\n"
     @"esac\n";
@@ -91,6 +92,7 @@ static NSString *const NETWORKS = @"{\"event\":\"networks\",\"networks\":["
     @"{\"ssid\":\"Tidewater Guest\",\"signal\":61,\"bars\":3,\"mode\":\"open\"},"
     @"{\"ssid\":\"Fieldwork-Staff\",\"signal\":58,\"bars\":3,\"mode\":\"editor\"},"
     @"{\"ssid\":\"Workshop\",\"signal\":22,\"bars\":1,\"mode\":\"open\"},"
+    @"{\"ssid\":\"Lighthouse\",\"signal\":20,\"bars\":1,\"mode\":\"open\"},"
     @"{\"ssid\":\"\"}, 7]}\n";
 
 static LMSetupChooser *chooser(LMSetupFlow *flow) {
@@ -109,6 +111,13 @@ static void pick(LMSetupFlow *flow, NSString *key) {
     NSCAssert(row < listed(flow), @"%@ is listed", key);
     [[picker list] setCandidate:row];
     NSCAssert([picker lumenSetupConsumeReturn] && [[picker selectedKey] isEqual:key], @"%@ is chosen", key);
+}
+// Whether a line of text is on show somewhere in a view.
+static BOOL shows(NSView *view, NSString *text) {
+    if ([view isKindOfClass:[NSTextField class]] && ![view isHidden] && [[(NSTextField *)view stringValue] isEqual:text])
+        return YES;
+    for (NSView *inner in [view subviews]) if (shows(inner, text)) return YES;
+    return NO;
 }
 static void spin(NSTimeInterval seconds) {
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
@@ -233,7 +242,7 @@ static void testConnect(Owner *owner) {
     page = [flow page];
     NSCAssert(says(page->title, @"TITLE") && says(page->primary, @"CONNECT") && says(page->secondary, @"SKIP")
               && says(page->leading, @"BACK"), @"list words");
-    WAIT(listed(flow) == 4);
+    WAIT(listed(flow) == 5);
     NSArray *options = [[[chooser(flow) picker] list] options];
     LMOption *harbor = [options objectAtIndex:0], *staff = [options objectAtIndex:2], *shop = [options objectAtIndex:3];
     NSCAssert(says(harbor->key, @"Harbor House") && says(harbor->detail, @"detail STRONG | SECURED") && !harbor->disabled,
@@ -299,7 +308,7 @@ static void testConnect(Owner *owner) {
 
     // An open network is joined from the list, and one that fails says so there.
     [step enter:NO];
-    NSCAssert(listed(flow) == 4, @"the networks found before are still listed");
+    NSCAssert(listed(flow) == 5, @"the networks found before are still listed");
     pick(flow, @"Workshop");
     [[NSFileManager defaultManager] removeItemAtPath:[folder stringByAppendingPathComponent:@"request"] error:NULL];
     [step perform:LMSetupActionPrimary];
@@ -310,6 +319,24 @@ static void testConnect(Owner *owner) {
     wanted = [NSDictionary dictionaryWithObject:@"Workshop" forKey:@"ssid"];
     NSCAssert([request isEqual:wanted], @"an open network has no password: %@", request);
     NSCAssert(says(at(flow), LMConnectPageList) && [owner->outcomes count] == 1, @"a failed join stays on the list");
+    // A join the system's rules refuse reads as any other that failed, until the app has words for it.
+    pick(flow, @"Lighthouse");
+    [step perform:LMSetupActionPrimary];
+    WAIT(![flow isBusy]);
+    NSCAssert(shows(chooser(flow), @"failed Lighthouse"), @"a refusal without words of its own");
+    NSMutableDictionary *more = [NSMutableDictionary dictionaryWithDictionary:words];
+    [more setObject:@"REFUSED" forKey:@"refused"];
+    [step setWords:more];
+    [step enter:NO];
+    WAIT(listed(flow) == 5);
+    pick(flow, @"Lighthouse");
+    [step perform:LMSetupActionPrimary];
+    WAIT(![flow isBusy]);
+    NSCAssert(shows(chooser(flow), @"REFUSED") && says(at(flow), LMConnectPageList) && [owner->outcomes count] == 1,
+              @"a refusal says so in the app's words, and the list stays");
+    [step setWords:words];
+    [step enter:NO];
+    WAIT(listed(flow) == 5);
     pick(flow, @"Tidewater Guest");
     [step perform:LMSetupActionPrimary];
     WAIT([owner->outcomes count] == 2);
@@ -332,9 +359,17 @@ static void testConnect(Owner *owner) {
     NSCAssert([step usesCable] && says(page->primary, @"CONTINUE") && !page->secondary,
               @"a cable is an answer: %@ %@", page->primary, page->secondary);
     // Choosing a network instead asks to connect again.
-    WAIT(listed(flow) == 4);
+    WAIT(listed(flow) == 5);
     pick(flow, @"Harbor House");
     NSCAssert(says(page->primary, @"CONNECT") && says(page->secondary, @"SKIP"), @"a chosen network is asked for");
+    // Unless it is the one already joined, which leaves nothing to ask for.
+    put(@"networks", [NETWORKS stringByReplacingOccurrencesOfString:@"\"bars\":4,\"mode\":\"password\""
+                                                         withString:@"\"bars\":4,\"mode\":\"connected\""]);
+    [step enter:YES];
+    WAIT(says([flow page]->primary, @"CONTINUE"));
+    NSCAssert(![flow page]->secondary && says([[chooser(flow) picker] selectedKey], @"Harbor House"),
+              @"the joined network, chosen, is a way forward");
+    put(@"networks", NETWORKS);
     [step setWords:words];
     [step enter:YES];
     [step perform:LMSetupActionPrimary];

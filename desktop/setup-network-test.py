@@ -41,6 +41,8 @@ if joined.endswith('DEVICE,TYPE,STATE,CONNECTION device'):
     print('\n'.join(state['devices']))
 elif 'IP4.ADDRESS' in args:
     print('192.168.1.20/24')
+elif joined.endswith('TYPE,STATE device'):
+    print('ethernet:unavailable\nwifi:' + state.get('stage', 'disconnected'))
 elif joined.endswith('CONNECTIVITY,WIFI-HW,WIFI general'):
     print(state['general'])
 elif 'permissions' in args:
@@ -54,15 +56,24 @@ elif 'connect' in args:
     name = args[args.index('connect') + 1]
     typed = sys.stdin.read().rstrip('\n')
     known = state['passwords']
+    if state.get('refuse'):
+        sys.exit('Error: Failed to add/activate new connection: Not authorized to control networking.')
     if name not in known:
         sys.exit(f"Error: No network with SSID '{name}' found.")
     state['saved'][name] = str(uuid.uuid4())
     save()
-    if known[name] != typed:
+    if known[name] != typed and state.get('says') == 'secrets':
         print('Error: Connection activation failed: (7) Secrets were required, but not provided.', file=sys.stderr)
         sys.exit(4)
+    if known[name] != typed or state.get('address') == 'none':
+        # As Debian 13's NetworkManager does: it goes on trying, and nmcli stops waiting.
+        state['stage'] = 'connecting (configuring)' if known[name] != typed else 'connecting (getting IP configuration)'
+        save()
+        print('Error: Timeout 25 sec expired.', file=sys.stderr)
+        sys.exit(3)
 elif 'delete' in args:
     state['saved'] = {name: value for name, value in state['saved'].items() if value != args[-1]}
+    state['stage'] = 'disconnected'
     save()
 '''
 
@@ -208,6 +219,31 @@ def user_checks():
     check(not stand.sudo(), f'joining as the person must not ask for an administrator: {stand.sudo()}')
     result, reports = stand.run('join', dict(ssid='Tidewater Café Guest'), way='person')
     check(reports == [dict(event='joined')], f'open network as the person: {reports} {result.stderr}')
+
+    # A NetworkManager that says the key was missing is believed too, as is one that
+    # stopped waiting for something other than the key: a network that gives no address
+    # is not a wrong password.
+    stand = scenario(says='secrets')
+    result, reports = stand.run('join', dict(ssid='Harbor House', password='wrong horse'), way='person')
+    check(result.returncode == 1 and reports == [dict(event='failed', code='password')],
+          f'a password NetworkManager asks for again: {reports}')
+    stand = scenario(address='none')
+    result, reports = stand.run('join', dict(ssid='Harbor House', password='correct horse'), way='person')
+    check(result.returncode == 1 and reports == [dict(event='failed', code='failed')],
+          f'a network that gives no address: {reports}')
+    check(stand.state()['saved'] == {}, f'a network that gave no address was kept: {stand.state()["saved"]}')
+    stand = scenario(address='none')
+    result, reports = stand.run('join', dict(ssid='Tidewater Café Guest'), way='person')
+    check(result.returncode == 1 and reports == [dict(event='failed', code='failed')],
+          f'an open network that gives no address: {reports}')
+
+    # An account NetworkManager's rules do not let join hears that, and not that
+    # the network or the password was at fault.
+    stand = scenario(refuse=True)
+    result, reports = stand.run('join', dict(ssid='Harbor House', password='correct horse'), way='person')
+    check(result.returncode == 1 and reports == [dict(event='failed', code='refused')],
+          f'a join NetworkManager refuses to the person: {reports}')
+    check(stand.state()['saved'] == {}, f'a refused join kept a network: {stand.state()["saved"]}')
 
     # The way a root helper joins is for root alone. Anyone else is refused before
     # the request is read, and nothing is asked of sudo or NetworkManager.

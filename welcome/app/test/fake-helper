@@ -5,14 +5,22 @@
 Every request is added to $LW_FAKE_STATE/calls. Settings are files in
 $LW_FAKE_STATE, written by the test:
     name       the person's first name, or empty
-    pages      the steps on offer, separated by spaces
+    pages      the steps on offer, separated by spaces. Left out, they are the four
+               that need no network and, while `network` is wifi, the network first
     photo      a PNG the account already has as its picture, or absent
     camera     yes | no, whether this computer has a camera
     delay      seconds before `state` answers
     picture    ok | unreadable | refused
 A picture that is saved is copied to $LW_FAKE_STATE/saved-picture, as it was
 at that moment.
-    online     yes | no, read again every moment by `online`
+    online     yes | no, read again every moment by `online`. Left out, it is what `network` says
+    network    online | cable | wifi | none | joined, read again by every `network status`:
+               online with no Wi-Fi here, a cable plugged in with Wi-Fi in reach, offline with
+               Wi-Fi in reach, offline with no Wi-Fi, and what a join leaves behind
+    reach      none when no Wi-Fi network is in reach
+    scan-delay seconds `network scan` takes
+    join       ok | refused | failed. "Harbor House" takes the password "correct horse",
+               and the open network takes anyone. What was asked is kept in join.json
     accounts   the addresses connected now, one per line
     add        an address the sign-in window adds, or: none | consent | unknown
     drive      off | on | none, Google Drive for every account listed
@@ -71,6 +79,45 @@ def problem(code):
     sys.exit(1)
 
 
+NETWORKS = [
+    dict(ssid='Harbor House', signal=86, bars=4, mode='password'),
+    dict(ssid='Tidewater Café Guest', signal=61, bars=3, mode='open'),
+    dict(ssid='Fieldwork-Staff', signal=58, bars=3, mode='editor'),
+    dict(ssid='Lighthouse 5G', signal=22, bars=1, mode='password'),
+]
+
+
+def network(request):
+    """What the shell's setup-network would answer, as welcome/helper passes it on."""
+    now = setting('network', 'online')
+    if request == 'status':
+        say(event='status', online=now in ('online', 'cable', 'joined'), wifi=now in ('cable', 'wifi', 'joined'),
+            connection=setting('joined-network'), kind=dict(cable='ethernet', joined='wifi').get(now, ''))
+    elif request == 'scan':
+        time.sleep(float(setting('scan-delay', '.3')))
+        found = NETWORKS if now in ('cable', 'wifi', 'joined') and setting('reach') != 'none' else []
+        say(event='networks', networks=[dict(entry, mode='connected') if now == 'joined'
+                                        and entry['ssid'] == setting('joined-network') else entry for entry in found])
+    elif request == 'join':
+        asked = json.load(sys.stdin)
+        with open(f'{STATE}/join.json', 'w') as file:
+            json.dump(asked, file)
+        time.sleep(.8)
+        known = {entry['ssid']: entry for entry in NETWORKS}.get(asked.get('ssid'))
+        if setting('join', 'ok') != 'ok':
+            say(event='failed', code=setting('join'))
+            sys.exit(1)
+        if not known or known['mode'] == 'password' and asked.get('password') != 'correct horse':
+            say(event='failed', code='password' if known else 'failed')
+            sys.exit(1)
+        for name, value in (('joined-network', known['ssid']), ('network', 'joined')):
+            with open(f'{STATE}/{name}', 'w') as file:
+                file.write(value + '\n')
+        say(event='joined')
+    else:
+        sys.exit(2)
+
+
 def listed():
     drive = dict(off='off', on='on', none='')[setting('drive', 'off')]
     return [dict(id=f'id-{address}', email=address, provider='Google', drive=drive)
@@ -87,7 +134,8 @@ if action == 'state':
     if setting('photo'):
         with open(setting('photo'), 'rb') as file:
             photo = base64.b64encode(file.read()).decode()
-    pages = setting('pages', 'picture accounts assistant report').split()
+    offered = 'picture accounts assistant report' + (' internet' if setting('network') == 'wifi' else '')
+    pages = setting('pages', offered).split()
     if os.path.exists(f'{STATE}/sent') and 'report' in pages:
         pages.remove('report')
     say(event='state', name=name, initial=(name or 'guest')[:1].upper(), picture=bool(photo), photo=photo,
@@ -104,7 +152,7 @@ elif action == 'picture':
 elif action == 'online':
     last = None
     while True:
-        now = setting('online', 'yes') == 'yes'
+        now = setting('online', 'no' if setting('network') in ('wifi', 'none') else 'yes') == 'yes'
         if now != last:
             say(event='online', online=now)
             last = now
@@ -138,5 +186,7 @@ elif action == 'settings':
     if setting('settings', 'ok') != 'ok':
         problem('settings')
     say(event='opened', page=arguments[0])
+elif action == 'network':
+    network(arguments[0])
 else:
     sys.exit(2)

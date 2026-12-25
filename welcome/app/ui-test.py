@@ -6,6 +6,7 @@ No camera is opened either: the camera is a drawn picture, or one that gives
 no picture. Run through welcome/app/ui-test.
 """
 import glob
+import json
 import os
 import subprocess
 import sys
@@ -84,6 +85,10 @@ class Welcome:
             self.xdo('key', '--clearmodifiers', name)
             time.sleep(pause)
 
+    def type(self, text):
+        self.xdo('type', '--delay', '25', '--clearmodifiers', text)
+        time.sleep(.3)
+
     def go(self, page, *keys):
         """Press the keys, then expect to arrive on the page."""
         self.key(*(keys or ('Return',)))
@@ -100,7 +105,7 @@ class Welcome:
         subprocess.run(['import', '-window', self.window, f'{OUT}/{name}.png'], check=True)
 
     def calls(self, action=None):
-        """What the helper was asked, in order. `online` and `accounts` only look."""
+        """What the helper was asked, in order. `online`, `accounts` and the network's status and scan only look."""
         try:
             with open(f'{self.state}/calls') as file:
                 calls = file.read().splitlines()
@@ -109,7 +114,16 @@ class Welcome:
         return [call for call in calls if call.split()[0] == action] if action else calls
 
     def changes(self):
-        return [call for call in self.calls() if call.split()[0] in ('picture', 'add-account', 'send', 'settings')]
+        return [call for call in self.calls()
+                if call.split()[0] in ('picture', 'add-account', 'send', 'settings') or call == 'network join']
+
+    def joins(self):
+        return self.calls().count('network join')
+
+    def joined(self):
+        """The last request to join a network, as the helper was given it."""
+        with open(f'{self.state}/join.json') as file:
+            return json.load(file)
 
     def camera_open(self):
         """The camera has a thread of its own in the app for as long as it is open."""
@@ -448,6 +462,136 @@ def accounts():
     app.close()
 
 
+def internet():
+    """Offline with Wi-Fi, a network comes first: joined, settled by a cable, refused or skipped. Otherwise no page."""
+    appearance('light')
+    app = Welcome(network='wifi', scan_delay=2)
+    app.go('internet')
+    app.shot('90-internet-looking', settle=0)
+    time.sleep(1.8)
+    app.shot('91-internet')
+    # Nothing is chosen for anyone. Return with no choice asks for one, and joins nothing.
+    app.stay('internet', 'Return')
+    app.shot('92-internet-choose')
+    app.key('Down')
+    app.shot('93-internet-chosen')
+    assert not app.joins(), app.calls()
+    app.go('internet.password')
+    app.shot('94-internet-password')
+    app.type('wrong horse')
+    app.key('Return', pause=.25)
+    app.shot('95-internet-connecting', settle=0)
+    time.sleep(1.5)
+    # A wrong password is explained beside the field, and what was typed is kept.
+    assert app.page() == 'internet.password' and app.joins() == 1
+    app.shot('96-internet-password-wrong')
+    app.key('ctrl+a')
+    app.type('correct horse')
+    app.go('picture')
+    assert app.joined() == {'ssid': 'Harbor House', 'password': 'correct horse'}, app.joined()
+    # Back shows the network as connected, with Continue the one way forward.
+    app.go('internet', 'Escape')
+    time.sleep(2.6)
+    app.shot('97-internet-connected')
+    app.go('picture')
+    assert app.joins() == 2, 'The network already joined was asked for again'
+    # Online now, the accounts page offers its action, and the last page says the computer is online.
+    app.go('accounts')
+    app.key('Tab', 'space')
+    time.sleep(1.4)
+    assert app.calls('add-account') == ['add-account'], app.calls()
+    for page in ('assistant', 'report', 'way', 'done'):
+        app.go(page)
+    app.shot('98-done-online')
+    app.key('Return')
+    app.ended()
+
+    # A cable plugged in while the list is up is an answer too: Continue, with nothing chosen and nothing joined.
+    app = Welcome(network='wifi', pages='internet assistant')
+    app.go('internet')
+    app.stay('internet', 'Return')
+    app.set(network='cable')
+    time.sleep(5)
+    app.shot('100-internet-cable')
+    app.go('assistant')
+    app.go('way')
+    app.go('done')
+    app.shot('101-done-cable')
+    assert not app.changes(), app.changes()
+    app.close()
+
+    # An account that may not join hears why in one sentence. Skip is still there, and the last page says where to connect.
+    app = Welcome(network='wifi', join='refused', pages='internet accounts')
+    app.go('internet')
+    app.key('Down', 'Down')
+    app.stay('internet', 'Return', settle=1.6)
+    app.shot('102-internet-refused')
+    assert app.joined() == {'ssid': 'Tidewater Café Guest'}, app.joined()
+    # Skip is two Tab stops on from the list, after Back.
+    app.key('Tab', 'Tab', 'space')
+    app.wait('accounts')
+    app.shot('103-accounts-after-skip')
+    app.go('way')
+    app.go('done')
+    app.shot('104-done-internet-later')
+    app.close()
+
+    # A network that will not have this computer says so under the list, and another can be tried.
+    app = Welcome(network='wifi', join='failed', pages='internet assistant')
+    app.go('internet')
+    app.key('Down', 'Down')
+    app.stay('internet', 'Return', settle=1.6)
+    app.shot('105-internet-failed')
+    app.set(join='ok')
+    app.go('assistant')
+    app.close()
+
+    # Wi-Fi, and no network in reach: the page says so. Return is Skip.
+    app = Welcome(network='wifi', reach='none', pages='internet assistant')
+    app.key('Return')
+    app.wait('internet.none')
+    app.shot('106-internet-none-in-reach')
+    app.go('assistant')
+    app.go('internet.none', 'Escape')
+    app.go('welcome', 'Escape')
+    assert not app.changes(), app.changes()
+    app.close()
+
+    # No Wi-Fi to join with: there is no page, and the accounts page says the computer is offline.
+    app = Welcome(network='none')
+    app.go('picture')
+    app.go('accounts')
+    app.shot('107-accounts-offline-no-wifi')
+    assert not app.calls('network'), app.calls('network')
+    app.close()
+
+    # Online already, by a cable here: no page, and nothing is asked about networks.
+    app = Welcome(network='cable')
+    app.go('picture')
+    app.go('welcome', 'Escape')
+    assert not app.calls('network'), app.calls('network')
+    app.close()
+
+    # Online by the time the page is reached: it is left out, on the way forward and on the way back.
+    app = Welcome(pages='internet picture', network='online')
+    app.go('picture')
+    app.go('welcome', 'Escape')
+    app.go('picture')
+    app.go('way')
+    app.go('done')
+    app.shot('108-done-no-word-of-network')
+    app.close()
+    # And when it was the only step, the first page turns out to be the last.
+    app = Welcome(pages='internet', network='online')
+    app.key('Return')
+    time.sleep(1.2)
+    assert app.page() == 'welcome'
+    app.shot('109-welcome-nothing-left')
+    app.key('Return')
+    app.ended()
+    assert not app.changes() and 'network scan' not in app.calls(), app.calls()
+
+
 def refusals():
     """Settings that will not open and a report that will not send never trap anyone."""
     appearance('light')
@@ -562,8 +706,16 @@ def ways_out():
 
 def looks(name, mode, size, motion=True):
     appearance(mode)
-    app = Welcome(size=size, motion=motion, add_delay=.6, source=CAMERA)
+    # A laptop that has not been online yet: the network is the first step.
+    app = Welcome(size=size, motion=motion, add_delay=.6, source=CAMERA, network='wifi')
     app.shot(f'{name}-1-welcome')
+    app.go('internet')
+    time.sleep(.6)
+    app.key('Down')
+    app.shot(f'{name}-1a-internet')
+    app.go('internet.password')
+    app.type('correct horse')
+    app.shot(f'{name}-1b-internet-password')
     app.go('picture')
     app.key('Right', 'Right')
     app.shot(f'{name}-2-picture')
@@ -599,8 +751,19 @@ def compact():
     # The smallest the window goes, 320 × 520 under the menus this display puts in the window:
     # the four facts are still whole, above the actions.
     appearance('light')
-    app = Welcome(size=(320, 520 + MENU), pages='assistant')
-    app.go('assistant')
+    app = Welcome(size=(320, 520 + MENU), pages='internet assistant', network='wifi', join='refused')
+    app.go('internet')
+    time.sleep(.6)
+    app.key('Down', 'Down')
+    # The longest line the list can show under it: a join this account is refused.
+    app.stay('internet', 'Return', settle=1.6)
+    app.shot('77-smallest-internet-refused')
+    app.key('Up')
+    app.go('internet.password')
+    app.shot('77-smallest-internet-password')
+    app.go('internet', 'Escape')
+    app.key('Tab', 'Tab', 'space')
+    app.wait('assistant')
     app.go('way')
     app.shot('78-smallest-way')
     app.close()
@@ -612,8 +775,8 @@ def reduced_motion():
     appearance('light')
 
 
-SCENARIOS = [skip_everything, do_everything, pictures, photo, accounts, refusals, fewer_steps, ways_out, dark,
-             compact, reduced_motion]
+SCENARIOS = [skip_everything, do_everything, pictures, photo, accounts, internet, refusals, fewer_steps, ways_out,
+             dark, compact, reduced_motion]
 
 for scenario in SCENARIOS:
     if ONLY and scenario.__name__ not in ONLY:

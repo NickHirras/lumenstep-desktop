@@ -20,6 +20,18 @@ HERE = Path(__file__).resolve().parent
 HELPER = HERE / 'helper'
 PICTURE = HERE / 'pictures/fox.png'
 
+# Stands in for the shell's setup-network: what it was asked, what it was given, and one answer each.
+NETWORK = '''#!/bin/sh
+echo "$*" >>{work}/network.log
+case $1 in
+status) [ ! -f {work}/network.slow ] || exec sleep 30
+    cat {work}/network.status ;;
+scan) echo '{{"event": "networks", "networks": [{{"ssid": "Harbor House", "signal": 86, "bars": 4, "mode": "password"}}]}}' ;;
+join) cat >{work}/network.request
+    echo '{{"event": "joined"}}' ;;
+esac
+'''
+
 HUB = '''import json, sys
 assert sys.argv[1] == 'control'
 request = json.load(sys.stdin)
@@ -82,6 +94,8 @@ class Helper(unittest.TestCase):
                         # No test's report can go to the real form, whichever sender runs.
                         LUMEN_WELCOME_FORM=str(self.work / 'form.json'),
                         LUMEN_WELCOME_ASSISTANT=str(self.work / 'assistant'),
+                        # Never this computer's own network. A test that wants one makes a stand-in here.
+                        LUMEN_WELCOME_NETWORK=str(self.work / 'network'),
                         LUMEN_WELCOME_ROOT=str(self.work / 'computer'),
                         # The computer that runs the test is not asked about its cameras.
                         LUMEN_MEDIA_TEST_WEBCAMS='[]')
@@ -130,6 +144,48 @@ class Helper(unittest.TestCase):
                                             DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={self.work}/none'))
         self.assertNotIn('picture', answer['pages'])
         self.assertEqual(answer['camera'], '')
+
+    def connection(self, **status):
+        script(self.work / 'network', NETWORK.format(work=self.work))
+        (self.work / 'network.status').write_text(
+            json.dumps(dict(dict(event='status', online=False, wifi=True, connection='', kind=''), **status)) + '\n')
+
+    def test_a_network_is_offered_only_offline_and_with_wifi_to_join_one(self):
+        self.connection()
+        self.assertEqual(self.ask('state')['pages'], ['picture', 'accounts', 'internet'])
+        self.assertEqual((self.work / 'network.log').read_text(), 'status\n')
+        # Online by a cable or a network joined earlier, or with no Wi-Fi: nothing to ask.
+        for status in (dict(online=True, kind='ethernet'), dict(online=True, kind='wifi', connection='Harbor House'),
+                       dict(wifi=False), dict(online=True, wifi=False), dict(event='failed'), dict(online='no')):
+            self.connection(**status)
+            self.assertEqual(self.ask('state')['pages'], ['picture', 'accounts'], status)
+        # An answer that makes no sense, or none in time, is no reason to hold Welcome up.
+        (self.work / 'network.status').write_text('Error: NetworkManager is not running.\n')
+        self.assertEqual(self.ask('state')['pages'], ['picture', 'accounts'])
+        (self.work / 'network.status').write_text('')
+        self.assertEqual(self.ask('state')['pages'], ['picture', 'accounts'])
+        self.connection()
+        (self.work / 'network.slow').touch()
+        started = time.time()
+        self.assertEqual(self.ask('state')['pages'], ['picture', 'accounts'])
+        self.assertLess(time.time() - started, 4.5)
+
+    def test_network_requests_go_to_the_shells_helper_which_joins_as_the_person(self):
+        # Where the shell's helper is not installed there is nothing to ask.
+        self.assertEqual(self.ask('network', 'status', status=1), dict(event='problem', code='network'))
+        self.connection()
+        self.assertEqual(self.ask('network', 'status'), dict(event='status', online=False, wifi=True, connection='',
+                                                             kind=''))
+        self.assertEqual(self.ask('network', 'scan')['networks'][0]['ssid'], 'Harbor House')
+        # The request reaches it as it was written, password and all, and no other way.
+        request = json.dumps(dict(ssid='Harbor House', password='correct horse'))
+        self.assertEqual(self.ask('network', 'join', text=request), dict(event='joined'))
+        self.assertEqual((self.work / 'network.request').read_text(), request)
+        self.assertEqual((self.work / 'network.log').read_text(), 'status\nscan\njoin --as person\n')
+        # Only what the page asks. The time zone and the other ways to join are not Welcome's.
+        for action in ('zone', 'join --as usb', '--as', ''):
+            self.assertEqual(self.ask('network', action, status=1), dict(event='problem', code='network'))
+        self.assertEqual((self.work / 'network.log').read_text().count('\n'), 3)
 
     def test_a_picture_is_set_as_the_sign_in_screen_needs_it_and_removed(self):
         kept = self.shared / 'icons/alex'
@@ -297,7 +353,8 @@ class Helper(unittest.TestCase):
             watcher.stdout.close()
 
     def test_anything_else_is_refused(self):
-        for arguments in ((), ('erase',), ('picture',), ('state', 'extra'), ('settings',)):
+        for arguments in ((), ('erase',), ('picture',), ('state', 'extra'), ('settings',), ('network',),
+                          ('network', 'join', '--as', 'usb')):
             self.ask(*arguments, status=2)
 
 

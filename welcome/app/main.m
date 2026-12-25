@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Welcome. Opens once, the first time an account signs in, and offers a few
-// optional things: a picture, online accounts, the assistant and a hardware
-// report to send, shown whole first. Every step can be skipped and done
-// later. A page then shows the way around the desktop, and the last page
-// says where each step lives.
+// optional things: a network to join where the computer is offline and has
+// Wi-Fi, a picture, online accounts, the assistant and a hardware report to
+// send, shown whole first. Every step can be skipped and done later. A page
+// then shows the way around the desktop, and the last page says where each
+// step lives.
 // The app changes nothing itself: welcome/helper does, through the same
 // services System Settings uses. The one thing the app does itself is open
 // the camera for a photo, so that the privacy indicator names Welcome and
@@ -16,6 +17,7 @@
 #import "../../kit/LumenSetup.inc"
 #import "../../kit/LumenHelper.inc"
 #import "../../kit/LumenCamera.inc"
+#import "../../kit/LumenConnect.inc"
 #import "../../kit/LumenMenu.h"
 #import "LWModel.h"
 
@@ -42,6 +44,31 @@ static NSString *LWFormat(NSString *key, ...) {
     NSString *text = [[[NSString alloc] initWithFormat:LWText(key) arguments:arguments] autorelease];
     va_end(arguments);
     return text;
+}
+
+// The network step is LumenKit's, shared with the installer. It speaks
+// Welcome's words, role by role. "refused" is for an account that the
+// system's rules do not let join.
+static NSDictionary *LWConnectWords(void) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        LWText(@"internet.title"), @"title", LWText(@"internet.message"), @"message",
+        LWText(@"internet.list"), @"list", LWText(@"internet.connect"), @"connect", LWText(@"action.skip"), @"skip",
+        LWText(@"action.continue"), @"continue", LWText(@"action.back"), @"back",
+        LWText(@"internet.looking"), @"looking", LWText(@"internet.choose"), @"choose",
+        LWText(@"internet.cable"), @"cable", LWText(@"internet.online"), @"online",
+        LWText(@"internet.connecting"), @"connecting", LWText(@"internet.failed"), @"failed",
+        LWText(@"internet.refused"), @"refused",
+        LWText(@"internet.strong"), @"strong", LWText(@"internet.good"), @"good", LWText(@"internet.weak"), @"weak",
+        LWText(@"internet.open"), @"open", LWText(@"internet.secured"), @"secured",
+        LWText(@"internet.connected"), @"connected", LWText(@"internet.unsupported"), @"unsupported",
+        LWText(@"internet.detail"), @"detail",
+        LWText(@"internet.password.title"), @"passwordTitle", LWText(@"internet.password.message"), @"passwordMessage",
+        LWText(@"internet.password.label"), @"passwordLabel", LWText(@"internet.password.help"), @"passwordHelp",
+        LWText(@"internet.password.remedy"), @"passwordRemedy",
+        LWText(@"internet.none.title"), @"offlineTitle", LWText(@"internet.none.message"), @"offlineMessage",
+        LWText(@"internet.none.next"), @"offlineNext", LWText(@"action.skip"), @"offlineContinue",
+        LWText(@"action.tryAgain"), @"offlineRetry", LWText(@"internet.none.checking"), @"offlineChecking",
+        LWText(@"internet.none.still"), @"offlineStill", nil];
 }
 
 static NSString *LWSentence(LWLine *line) {
@@ -230,7 +257,7 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
 }
 @end
 
-@interface LWController : NSObject <LMSetupFlowDelegate, LMHelperDelegate> {
+@interface LWController : NSObject <LMSetupFlowDelegate, LMHelperDelegate, LMConnectOwner> {
     GSTheme *theme;
     LMUtilityWindow *window;
     LMSetupFlow *flow;
@@ -243,6 +270,10 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     // What each running request has said so far.
     BOOL pictureSaved, settingsOpened, reportWanted;
     NSString *pictureProblem;
+
+    LMConnectStep *connect;      // The network to join, where one is offered.
+    BOOL internetShown;          // Its page has been reached, so it stays in the flow.
+    BOOL internetWanted;         // Get Started is waiting to hear about the connection.
 
     LMSetupGallery *gallery;
     NSString *pictureNow;        // The tile that is the account's picture as it stands.
@@ -267,6 +298,7 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
 }
 - (void)show:(NSString *)identifier forward:(BOOL)forward;
 - (void)begin;
+- (void)showInternet:(BOOL)forward;
 - (LMHelper *)run:(NSString *)action arguments:(NSArray *)arguments input:(NSData *)input;
 - (void)savePicture;
 - (void)pictureFinished;
@@ -344,6 +376,10 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     [window restoreUtilityGeometry:nil];
     [window center];
 
+    // The network step looks at the connection for itself, so its list is of now.
+    connect = [[LMConnectStep alloc] initWithFlow:flow owner:self words:LWConnectWords()];
+    if ([model offers:LWInternet]) [connect check];
+
     [self show:LWWelcome forward:YES];
     [window makeKeyAndOrderFront:nil];
     // It has appeared, so this account is never greeted on its own again.
@@ -361,6 +397,7 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)application {
     // Looking is ended. A change the person asked for is left to finish.
+    [connect stop];
     [stateTask abandon:YES]; [onlineTask abandon:YES]; [accountsTask abandon:YES];
     [addTask abandon:YES]; [reportTask abandon:YES];
     [seenTask abandon:NO]; [pictureTask abandon:NO]; [sendTask abandon:NO]; [settingsTask abandon:NO];
@@ -574,6 +611,7 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     }
     // The camera is open only while its page is on show.
     if (![identifier isEqual:LWPhoto]) [[photoBody cameraView] stop];
+    if ([identifier isEqual:LWInternet]) { [self showInternet:forward]; return; }
     LMSetupPage *page = [identifier isEqual:LWWelcome] ? [self welcomePage]
         : [identifier isEqual:LWPicture] ? [self picturePage]
         : [identifier isEqual:LWPhoto] ? [self photoPage]
@@ -600,9 +638,66 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     else [window performClose:nil];
 }
 
+// The network
+
+// The step's pages are shown only to a computer that is offline and has Wi-Fi.
+// The helper said so when Welcome opened. If the step's own look says otherwise
+// by the time its page is reached, there is nothing to ask and it is left out.
+- (void)showInternet:(BOOL)forward {
+    if (!internetShown && [connect isChecking]) {
+        internetWanted = YES;
+        [flow setBusy:YES];
+        [self performSelector:@selector(internetLate) withObject:nil afterDelay:LWStateWait];
+        return;
+    }
+    if (internetShown || (![connect isOnline] && [connect hasWifi])) {
+        internetShown = YES;
+        [connect enter:forward];
+        return;
+    }
+    [model withdraw:LWInternet];
+    // It may have been the only step. Then the first page is the last, and says so.
+    if ([model->steps count]) [self advance];
+    else [self show:LWWelcome forward:YES];
+}
+
+- (void)internetLate {
+    // No word about the connection: the flow is not held for it.
+    [connect stop];
+    [self connectStepDidCheck:connect];
+}
+
+- (void)connectStepDidCheck:(LMConnectStep *)step {
+    if (!internetWanted) return;
+    internetWanted = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(internetLate) object:nil];
+    [flow setBusy:NO];
+    [self showInternet:YES];
+}
+
+- (NSArray *)connectStep:(LMConnectStep *)step commandFor:(NSString *)action {
+    // Welcome's helper passes these on to the shell's own, joining as the person signed in.
+    return [[LMHelper commandFromEnvironment:"LUMEN_WELCOME_HELPER"
+        standard:[NSArray arrayWithObject:LWHelperPath] action:@"network"] arrayByAddingObject:action];
+}
+
+- (void)setupStep:(id)step present:(LMSetupPage *)page forward:(BOOL)forward {
+    [flow setBusy:NO];
+    [flow present:page forward:forward animated:YES];
+    [self trace:page->identifier];
+}
+
+- (void)setupStep:(id)step finished:(LMSetupStepOutcome)outcome {
+    BOOL back = outcome == LMSetupStepBack;
+    model->internetOn = [connect isOnline];
+    NSString *next = back ? [model pageBefore:LWInternet] : [model pageAfter:LWInternet];
+    if (next) [self show:next forward:!back];
+}
+
 // Actions
 
 - (void)setupFlow:(LMSetupFlow *)sender perform:(LMSetupAction)action {
+    if ([connect owns:[flow page]]) { [connect perform:action]; return; }
     NSString *at = [flow page]->identifier;
     if (action == LMSetupActionLeading) {
         NSString *before = [model pageBefore:at];
@@ -832,6 +927,8 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
         id state = [answer objectForKey:@"online"];
         if (![event isEqual:@"online"] || ![state isKindOfClass:[NSNumber class]]) return;
         online = [state boolValue];
+        // A cable plugged in since the network was skipped: nothing is left for later.
+        if (online) model->internetOn = YES;
         [self showAccounts];
     } else if (task == accountsTask || task == addTask) {
         NSArray *fresh = [model takeAccounts:answer];

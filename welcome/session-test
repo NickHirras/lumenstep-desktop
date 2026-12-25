@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Sign a made-up person in to the packaged session, in a throwaway container:
-# Welcome opens at the first sign-in, sets a picture through a stand-in for the
+# Welcome opens at the first sign-in, joins a Wi-Fi network through a stand-in
+# for the shell's network helper, sets a picture through a stand-in for the
 # account service, hands Assistant over to System Settings, sends the hardware
 # report to a stand-in for the form, and stays closed at every later sign-in. An account that has used LumenStep before never sees it,
 # and a Welcome that never managed to appear is offered again. The report that
@@ -119,6 +120,30 @@ await 10 grep -qx ready "$run/form.log" || fail 'the stand-in form did not start
 export LUMEN_WELCOME_FORM="$run/form/form.json"
 test -x "$root/welcome/send-report" && test -s "$root/welcome/report-form.json"
 
+# So is the network: offline with one Wi-Fi network in reach, until that one is joined the way Welcome joins.
+cat >"$run/network" <<'NETWORK'
+#!/usr/bin/python3 -IB
+import json, os, sys
+marker = os.path.join(os.path.dirname(sys.argv[0]), 'network.joined')
+joined, asked = os.path.exists(marker), sys.argv[1:]
+with open(marker.replace('.joined', '.log'), 'a') as log:
+    log.write(' '.join(asked) + '\n')
+if asked == ['status']:
+    print(json.dumps(dict(event='status', online=joined, wifi=True, connection='Harbor House' if joined else '',
+                          kind='wifi' if joined else '')))
+elif asked == ['scan']:
+    print(json.dumps(dict(event='networks', networks=[dict(ssid='Harbor House', signal=86, bars=4,
+                                                           mode='connected' if joined else 'password')])))
+elif asked == ['join', '--as', 'person'] and json.load(sys.stdin) == dict(ssid='Harbor House', password='correct horse'):
+    open(marker, 'w').close()
+    print(json.dumps(dict(event='joined')))
+else:
+    print(json.dumps(dict(event='failed', code='failed')))
+    sys.exit(1)
+NETWORK
+chmod 755 "$run/network"
+export LUMEN_WELCOME_NETWORK="$run/network"
+
 session=
 sign_in() {
     source "$root/session-logs"
@@ -147,7 +172,16 @@ await 10 recorded seen || fail "the record says $(state)"
 sleep 1
 grim "$run/1-first-sign-in.png"
 
-go picture Return || fail 'Get Started did not reach the picture'
+# This computer is offline and has Wi-Fi, so the network comes first. Nothing is chosen for anyone.
+go internet Return || fail 'Get Started did not reach the network'
+sleep 1
+key Down
+go internet.password Return || fail 'a network that needs a password did not ask for it'
+wtype 'correct horse'
+sleep .5
+grim "$run/1-wifi-password.png"
+go picture Return || fail 'the network was not joined'
+test -e "$run/network.joined" || fail "the shell's helper was not asked to join as the person: $(cat "$run/network.log")"
 key Right
 go accounts Return || fail 'the picture page did not continue'
 test -s "$run/icons/alex" || fail 'the account service was not given the picture'
@@ -182,6 +216,7 @@ CHECK
 grim "$run/4-finding-your-way.png"
 go done Return || fail 'Finding your way did not continue'
 grim "$run/4-done-sent.png"
+# Online now, the fourth sign-in below is offered no network.
 key Return
 await 10 bash -c '! wlrctl toplevel list | grep -q "^LumenWelcome:"' || fail 'Done did not close Welcome'
 recorded seen

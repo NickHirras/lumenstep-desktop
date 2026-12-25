@@ -1496,6 +1496,8 @@ typedef struct {
     BOOL changed = ![[caption stringValue] isEqual:text ?: @""];
     [caption setStringValue:text ?: @""];
     [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:caption];
+    // A longer line than the room kept for it takes that from the list.
+    if (changed) [self arrange];
     if (changed && attention) LMSetupAnnounce(caption, text);
 }
 - (void)setOptions:(NSArray *)options selected:(NSString *)key {
@@ -1515,7 +1517,10 @@ typedef struct {
 }
 - (void)arrange {
     NSRect b = [self bounds];
-    CGFloat width = NSWidth(b), captionHeight = 2 * LMTypeLabelHeight;
+    // Room for two lines is always kept, so a line that comes and goes moves nothing.
+    // A sentence that needs more in a narrow window is shown whole.
+    CGFloat width = NSWidth(b), captionHeight = MAX(2 * LMTypeLabelHeight,
+        LMSpace1 + LMSetupTextHeight([caption stringValue], [caption font], MAX(1, width)));
     CGFloat extraHeight = extra ? [extra heightForWidth:width] + LMSpace3 : 0;
     // The list takes what the lines under it leave. A short list keeps them close.
     CGFloat room = MAX(1, NSHeight(b) - captionHeight - extraHeight - LMSpace2);

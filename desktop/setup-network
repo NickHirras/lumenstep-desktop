@@ -117,6 +117,26 @@ def profiles():
 
 
 WAYS = ('usb', 'person', 'system')
+# How nmcli words a refusal by policy, as opposed to a network that would not have it.
+REFUSALS = ('not authorized', 'insufficient privileges', 'permission denied', 'access denied')
+# nmcli's exit status when it stopped waiting for a connection that was still being made.
+NM_TIMED_OUT = 3
+# How far a Wi-Fi device has got when the network has not yet accepted the key.
+BEFORE_THE_KEY = ('connecting (prepare)', 'connecting (configuring)', 'connecting (need authentication)')
+
+
+def held_at_the_key():
+    """True when a Wi-Fi device is still trying to get past the network's key.
+
+    NetworkManager goes on offering a key the network turned down, so nmcli
+    gives up waiting without a word about why. Where the attempt stood then
+    says it: a key that was accepted has the device asking for an address.
+    """
+    try:
+        rows = command('nmcli', '-c', 'no', '-t', '-f', 'TYPE,STATE', 'device').splitlines()
+    except FAILURES:
+        return False
+    return any(row in {f'wifi:{stage}' for stage in BEFORE_THE_KEY} for row in rows)
 
 
 def join(way):
@@ -145,6 +165,8 @@ def join(way):
                        input='' if password is None else password + '\n', text=True, capture_output=True,
                        timeout=40, check=True, env=dict(os.environ, LC_ALL='C.UTF-8'))
     except FAILURES as problem:
+        # Looked at before the attempt is cleared away, which ends it.
+        held = password is not None and getattr(problem, 'returncode', None) == NM_TIMED_OUT and held_at_the_key()
         # A refused attempt leaves its profile behind, wrong password included.
         # Remove what this attempt added, so the next try starts clean and no
         # system or account inherits it.
@@ -152,10 +174,12 @@ def join(way):
             subprocess.run([*lead, 'nmcli', '-c', 'no', 'connection', 'delete', 'uuid', uuid],
                            capture_output=True, timeout=15, check=False)
         reason = getattr(problem, 'stderr', '') or ''
-        wrong = password is not None and any(sign in reason for sign in (
+        # NetworkManager's own answer to someone its rules do not let join.
+        refused = any(sign in reason.lower() for sign in REFUSALS)
+        wrong = held or password is not None and any(sign in reason for sign in (
             'Secrets were required', 'secrets', '802-11-wireless-security', 'password'))
         # The reason stays here. It can quote what was typed.
-        fail('password' if wrong else 'failed')
+        fail('refused' if refused else 'password' if wrong else 'failed')
     say(event='joined')
 
 

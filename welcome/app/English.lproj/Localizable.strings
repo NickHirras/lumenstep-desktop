@@ -9,6 +9,7 @@
 "action.back" = "Back";
 "action.skip" = "Skip";
 "action.done" = "Done";
+"action.tryAgain" = "Try Again";
 
 "welcome.title" = "Welcome";
 "welcome.title.named" = "Welcome, %@";
@@ -16,6 +17,39 @@
 "welcome.ready.message" = "This computer is ready to use. You can change how it looks and works in System Settings.";
 "welcome.start" = "Get Started";
 "welcome.later" = "Not Now";
+
+/* Connect to the internet. The first step, and only on a computer that is offline and has Wi-Fi.
+   The pages are LumenKit's, shared with Install LumenStep, and read the same there. */
+"internet.title" = "Connect to the internet";
+"internet.message" = "Choose a Wi-Fi network, or plug in a network cable. This computer will remember your Wi-Fi.";
+"internet.list" = "Wi-Fi networks";
+"internet.connect" = "Connect";
+"internet.looking" = "Looking for networks…";
+"internet.connecting" = "Connecting to %@…";
+"internet.strong" = "Strong signal";
+"internet.good" = "Good signal";
+"internet.weak" = "Weak signal";
+"internet.open" = "No password";
+"internet.secured" = "Needs a password";
+"internet.connected" = "Connected";
+"internet.detail" = "%@ · %@";
+"internet.cable" = "Connected by cable.";
+"internet.online" = "Connected.";
+"internet.choose" = "Choose a network, or skip this for now.";
+"internet.unsupported" = "Needs more than a password. You can connect to it from the top of the screen.";
+"internet.failed" = "This computer couldn't connect to %@. Try again, move closer to the router, or choose another network.";
+/* One sentence of why, then the way on. It has to fit under the list in the narrowest window. */
+"internet.refused" = "This account isn't allowed to join Wi-Fi networks on this computer. Skip this for now.";
+"internet.password.title" = "Enter the Wi-Fi password";
+"internet.password.message" = "For the network “%@”.";
+"internet.password.label" = "Wi-Fi password";
+"internet.password.help" = "It's often printed on the router.";
+"internet.password.remedy" = "That password didn't work. Wi-Fi passwords have at least 8 characters. Check it and try again.";
+"internet.none.title" = "No internet connection";
+"internet.none.message" = "You can carry on without it and connect later from the top of the screen.";
+"internet.none.next" = "To connect now, plug in a network cable or check that the router is on, then try again.";
+"internet.none.checking" = "Checking the connection…";
+"internet.none.still" = "Still no connection. Check the cable or the router, or skip this for now.";
 
 "picture.title" = "Choose a picture";
 "picture.message" = "It's shown next to your name on the sign-in screen.";
@@ -102,11 +136,13 @@
 
 "done.title" = "You're all set";
 "done.message" = "Everything here can be changed in System Settings.";
+"done.did.internet" = "This computer is online.";
 "done.did.picture" = "Your picture is set.";
 "done.did.account" = "%@ is connected.";
 "done.did.accounts" = "%d accounts are connected.";
 "done.did.assistant" = "Assistant setup is open in System Settings.";
 "done.did.report" = "Your hardware report was sent. Thank you.";
+"done.later.internet" = "Connect to the internet any time from the top of the screen, or in System Settings → Network.";
 "done.later.picture" = "Add a picture any time in System Settings → Users.";
 "done.later.accounts" = "Add accounts any time in System Settings → Online Accounts.";
 "done.later.drive" = "To see Google Drive in Files, turn on Drive in System Settings → Online Accounts.";

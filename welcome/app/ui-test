@@ -16,6 +16,6 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
     cp -r /source/welcome /source/kit .
     nice -n 15 bash welcome/app/build.sh >/dev/null
     export GNUSTEP_USER_ROOT=/tmp/gs
-    MAGICK_THREAD_LIMIT=2 timeout 600 xvfb-run -a -s "-screen 0 1440x1000x24" python3 -B welcome/app/ui-test.py \
+    MAGICK_THREAD_LIMIT=2 timeout 900 xvfb-run -a -s "-screen 0 1440x1000x24" python3 -B welcome/app/ui-test.py \
         "$PWD/build/welcome/LumenWelcome.app" /work/build/Lumen.theme /out "$PWD/welcome/app/test" "$@"' ui-test "$@"
 ls "$out" | wc -l
