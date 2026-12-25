@@ -990,6 +990,99 @@ for line in sys.stdin:
             self.assertEqual(len(calls), 2)
             cloud.assert_not_called()
 
+    def test_inference_turn_scope(self):
+        spec = dict(id='local', protocol='inference')
+
+        def run(**request):
+            return assistant_drivers.execute_provider_turn(
+                spec, TurnRequest(prompt='Hi', cwd=str(self.home), model='qwen', **request), TurnCallbacks(),
+                BaseTurnHandle(), self.runtime)
+        self.assertEqual(TurnRequest(prompt='', cwd='').open_app_ids, [])
+        external = [dict(id='ext', name='External', command='never', args=[])]
+        with patch('local_models.generate', return_value='Hello') as generate:
+            for request, problem in ((dict(image=b'x'), 'text only'), (dict(image_paths=['/x.png']), 'text only'),
+                                     (dict(full_access=True, mcp_session_token='t'), 'Full Access'),
+                                     (dict(external_mcp_servers=external), 'external MCP')):
+                with self.subTest(problem), self.assertRaisesRegex(ValueError, problem):
+                    run(**request)
+            generate.assert_not_called()
+            # A command alone grants nothing. No session means no socket and no tools.
+            with patch('socket.socket', side_effect=AssertionError('socket')):
+                self.assertEqual(run(mcp_command='/usr/bin/lumen-mcp', history=[dict(role='user', content='a')]), 'Hello')
+            self.assertEqual(generate.call_args.args[:3], ('local', 'qwen', [
+                dict(role='user', content='a'), dict(role='user', content='Hi')]))
+            self.assertEqual(len(generate.call_args.args), 5)
+            self.assertFalse(generate.call_args.kwargs)
+
+    def test_inference_tools_use_the_thread_approvals(self):
+        """The turn worker, approvals and tool rows with a scripted model and the real service."""
+        desk = type('Desktop', (), {})()
+        desk.mcp = MCPController(None, runtime_dir=self.runtime, pref_path=self.home / 'mcp.json',
+                                 home_dir=self.home, personal=True)
+        self.addCleanup(desk.mcp.shutdown)
+        desk.mcp.set_enabled(True)
+        broker = self._broker(desktop=desk)
+        tid = broker.active_thread_id
+        thread = broker._find_thread_locked(tid)
+        folder = self.home / 'Project'
+        folder.mkdir()
+        thread['attached_folders'] = [str(folder)]
+
+        def turn(decision, *files):
+            """Answer each approval with the decision. Return the message and the approvals shown."""
+            calls = [f'<tool_call>{json.dumps(dict(name="files_write_text", arguments=dict(path=str(folder / name), content="x")))}'
+                     '</tool_call>' for name in files]
+            replies = ['Saving. ' + ''.join(calls), 'Finished.']
+
+            def generate(pid, model, messages, on_text, cancelled):
+                on_text(replies[0])
+                return replies.pop(0)
+
+            handle = BaseTurnHandle()
+            message = dict(id=f'm-{decision}', role='assistant', text='', tools=[], outcomes=[], error='')
+            thread['messages'].append(message)
+            thread['running'] = True
+            broker._turn_handles[tid] = handle
+            token = broker._mcp_tokens[tid] = desk.mcp.register_session(
+                thread_id=tid, mode_getter=lambda: broker._get_thread_mode(tid),
+                folders_getter=lambda: broker._get_thread_allowed_folders(tid),
+                permission_requester=lambda title, detail='', tool_name='': broker._request_thread_permission(
+                    tid, title, detail, tool_name, turn=handle),
+                outcome_recorder=lambda outcome: broker._record_turn_outcome(tid, message['id'], outcome))
+            request = TurnRequest(prompt='Save my files', cwd=str(folder), model='qwen', mcp_session_token=token,
+                                  mcp_socket_path=str(desk.mcp.socket_path))
+            shown = []
+            with patch('local_models.generate', generate):
+                broker._pool.submit(broker._run_turn_worker, tid, dict(id='local', name='On This Device', protocol='inference'),
+                                    request, handle, message['id'])
+                deadline = time.monotonic() + 8
+                while thread['running'] and time.monotonic() < deadline:
+                    pending = thread.get('pending_approval')
+                    if pending and pending['id'] not in shown:
+                        shown.append(pending['id'])
+                        broker.stop_turn(tid) if decision == 'stop' else broker.resolve_approval(tid, pending['id'], decision)
+                    time.sleep(.01)
+            self.assertFalse(thread['running'])
+            self.assertEqual(message['error'], '')
+            self.assertNotIn('tool_call', message['text'])
+            self.assertIsNone(desk.mcp._resolve_session(token))
+            return message, len(shown)
+
+        message, shown = turn('deny', 'denied.md')
+        self.assertEqual((shown, message['text']), (1, 'Saving. \n\nFinished.'))
+        self.assertEqual([(t['label'], t['state']) for t in message['tools']], [('lumen-mcp · files_write_text', 'error')])
+        self.assertFalse((folder / 'denied.md').exists())
+        message, shown = turn('stop', 'stopped.md', 'never.md')
+        self.assertEqual((shown, message['stopped'], len(message['tools'])), (1, True, 1))
+        # Stop declines the open approval just before it cancels, so either state can win.
+        self.assertIn(message['tools'][0]['state'], ('cancelled', 'error'))
+        message, shown = turn('allow_once', 'one.md', 'two.md')
+        self.assertEqual((shown, [t['state'] for t in message['tools']]), (2, ['done', 'done']))
+        self.assertIn('one.md', json.dumps(message['outcomes']))
+        message, shown = turn('allow_thread', 'three.md', 'four.md')
+        self.assertEqual(shown, 1)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ['four.md', 'one.md', 'three.md', 'two.md'])
+
     def test_offline_context_rejection_preserves_work_and_console_scope(self):
         from local_runtime import ContextTooLong
         row = dict(id='local', name='On This Device', protocol='inference', installed=True,

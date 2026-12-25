@@ -894,6 +894,7 @@ class TurnRequest:
     image_paths: list[str] = field(default_factory=list)
     external_mcp_servers: list[dict] = field(default_factory=list)
     history: list[dict] = field(default_factory=list, repr=False)
+    open_app_ids: list[str] = field(default_factory=list)
 
 
 _EXT_MCP_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
@@ -2055,12 +2056,12 @@ def execute_provider_turn(
     if provider_spec.get('protocol') == 'inference':
         if req.image or req.image_paths:
             raise ValueError('This model accepts text only. Attach text or use OCR.')
-        if req.full_access or req.mcp_command or req.mcp_session_token or req.external_mcp_servers:
-            raise ValueError('This model cannot use desktop tools or Full Access.')
-        import local_models
-        messages = [*req.history, {'role': 'user', 'content': req.prompt}]
-        return local_models.generate(provider_spec['id'], req.model, messages,
-                                     cb.on_text_delta or (lambda _: None), handle._cancel_event.is_set)
+        if req.full_access:
+            raise ValueError('This model cannot use Full Access.')
+        if req.external_mcp_servers:
+            raise ValueError('This model cannot use external MCP servers.')
+        import local_agent
+        return local_agent.run_local_agent_turn(provider_spec['id'], req, cb, handle, runtime_dir)
     if test_mode_enabled():
         return run_fixture_turn(req, cb, handle, runtime_dir)
     protocol = str(provider_spec.get('protocol') or 'acp')

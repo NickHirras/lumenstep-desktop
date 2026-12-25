@@ -12,7 +12,7 @@ import signal
 import socket
 import subprocess
 import tempfile
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, local
 import time
 
 import local_backends as backends
@@ -30,6 +30,33 @@ _idle = _AC
 _gate = Lock()
 _closed = Event()
 _worker = None
+_MAX_TOOL_CALLS = 8
+_MAX_TOOL_BYTES = 64 * 1024
+_tools = local()
+
+
+class ToolSession:
+    """Tools offered on this thread and the calls returned by its latest answer."""
+    def __init__(self, tools):
+        self.tools = tools
+        # Raw model output: dict(id=str, name=str, arguments=str). Validate before use.
+        self.tool_calls = []
+
+
+@contextmanager
+def tool_session(tools=None):
+    """Offer OpenAI function tools to requests made by this thread.
+
+    The worker only describes a call. The caller decides whether to run it, so
+    nothing here gives the sandbox a socket, a file or a bus.
+    """
+    previous = getattr(_tools, 'session', None)
+    session = ToolSession(list(tools or ()))
+    _tools.session = session if session.tools else None
+    try:
+        yield session
+    finally:
+        _tools.session = previous
 
 
 class ContextTooLong(ValueError):
@@ -105,7 +132,7 @@ def _command(path, directory, device):
     args.extend(['--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf'])
     threads = str(max(1, min(6, len(os.sched_getaffinity(0)) // 2)))
     args.extend(['/runtime/' + backends.SERVER, '--model', '/model.gguf', '--host', '/ipc/ai.sock',
-                 '--offline', '--no-ui', '--parallel', '1', '--ctx-size', '4096',
+                 '--offline', '--no-ui', '--jinja', '--parallel', '1', '--ctx-size', '4096',
                  '--cache-ram', '0', '--no-context-shift', '--reasoning', 'off',
                  '--threads', threads, '--threads-batch', threads, '--threads-http', '2'])
     args.extend(device.options)
@@ -123,8 +150,41 @@ class _Connection(HTTPConnection):
         self.sock.connect(self.path)
 
 
+def _add_tool_calls(calls, entries):
+    """Merge streamed fragments by index. Return the characters added."""
+    if not isinstance(entries, list):
+        raise TypeError
+    added = 0
+    for position, entry in enumerate(entries):
+        index = entry.get('index', position)
+        if type(index) is not int or index < 0:
+            raise ValueError
+        if index >= _MAX_TOOL_CALLS:
+            continue
+        call = calls.setdefault(index, dict(id='', name='', arguments=''))
+        function = entry.get('function') or {}
+        arguments = function.get('arguments') or ''
+        if isinstance(arguments, dict):  # Some services send a decoded object.
+            arguments = json.dumps(arguments)
+        name, call_id = function.get('name') or '', entry.get('id') or ''
+        call['name'] += name
+        call['arguments'] += arguments
+        call['id'] = call_id or call['id']
+        added += len(name) + len(arguments) + len(call_id)
+    return added
+
+
 def read_stream(response, on_text, cancelled, limit=1024, stats=None):
-    """Read bounded text deltas only. Never forward reasoning, tool calls or error bodies."""
+    """Read bounded text deltas. Never forward reasoning or error bodies.
+
+    Tool calls are dropped unless this thread has an active tool_session().
+    """
+    session = getattr(_tools, 'session', None)
+    if session:
+        session.tool_calls = []
+    calls = {}
+    call_size = 0
+    called = False
     chunks = []
     total = 0
     budget = 8 * _MIB
@@ -137,7 +197,9 @@ def read_stream(response, on_text, cancelled, limit=1024, stats=None):
             continue
         data = line[5:].strip()
         if data == b'[DONE]':
-            if not chunks:
+            if session:
+                session.tool_calls = [calls[index] for index in sorted(calls)]
+            if not chunks and not called:
                 raise RuntimeError('No text was returned. Try another model.')
             return ''.join(chunks)
         try:
@@ -159,7 +221,15 @@ def read_stream(response, on_text, cancelled, limit=1024, stats=None):
             choice = item['choices'][0]
             if choice.get('finish_reason') == 'length' and limit == 1024:
                 raise RuntimeError('The answer reached the model limit. Ask for a shorter reply.')
-            delta = choice.get('delta', {}).get('content')
+            delta = choice.get('delta', {})
+            if session:
+                called = called or choice.get('finish_reason') == 'tool_calls'
+                if delta.get('tool_calls'):
+                    called = True
+                    call_size += _add_tool_calls(calls, delta['tool_calls'])
+                    if call_size > _MAX_TOOL_BYTES:
+                        raise RuntimeError('The response was too long. Ask for a shorter answer.')
+            delta = delta.get('content')
             if delta is None:
                 continue
             if not isinstance(delta, str):
@@ -270,14 +340,16 @@ class _Worker:
 
     def _stream(self, messages, on_text, limit, grammar):
         conn = _Connection(self.socket, 120)
+        session = getattr(_tools, 'session', None)
+        # llama-server rejects a custom grammar together with tools.
+        extra = (dict(grammar=grammar) if grammar else
+                 dict(tools=session.tools, tool_choice='auto') if session else {})
         try:
             options = dict(messages=messages, stream=True, max_tokens=limit, temperature=0.3)
             if self.device.fastflow:
                 options.update(model=ryzen.tag(self.path.stem), chat_template_kwargs={'enable_thinking': False})
             else:
-                options.update(cache_prompt=False, timings_per_token=True, stream_options={'include_usage': True})
-                if grammar:
-                    options['grammar'] = grammar
+                options.update(cache_prompt=False, timings_per_token=True, stream_options={'include_usage': True}, **extra)
             body = json.dumps(options).encode()
             conn.request('POST', '/v1/chat/completions', body, {'Content-Type': 'application/json'})
             response = conn.getresponse()
@@ -362,6 +434,8 @@ def _turn(path, cancelled):
         if not path.is_absolute() or path.is_symlink() or not path.is_file():
             raise RuntimeError('Download the model again in Actions & AI.')
         yield
+    except ContextTooLong:
+        raise  # Rejected before generation. The loaded model can take a shorter request.
     except (OSError, HTTPException, KeyError, IndexError, TypeError, json.JSONDecodeError):
         _drop()
         _check(cancelled)
@@ -396,6 +470,7 @@ def _start(path, device, cancelled):
 
 
 def generate(model_path, messages, on_text, cancelled, *, grammar=None):
+    need_llama = bool(grammar or getattr(_tools, 'session', None))
     with _turn(model_path, cancelled):
         # Re-evaluate even a warm worker, after waiting for the preceding turn.
         devices = _devices(model_path)
@@ -405,7 +480,7 @@ def generate(model_path, messages, on_text, cancelled, *, grammar=None):
         choices = policy.candidates(devices, rows, policy.preference(model_path.parent),
                                     on_ac=_idle == _AC, saver=_idle == 0,
                                     pressure=free is not None and free < model_path.stat().st_size // _MIB + 1536,
-                                    grammar=grammar)
+                                    grammar=need_llama)
         # Keep a warm fallback while the order is unchanged. A broken driver
         # must not make every turn wait through the same startup timeout.
         order = tuple(d.id for d in choices)

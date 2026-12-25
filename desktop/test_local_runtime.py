@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the real worker boundary without a model download or GPU."""
+import io
 import json
 import os
 from hashlib import sha256
@@ -28,7 +29,10 @@ from pathlib import Path
 assert os.environ['HOME'] == '/tmp'
 assert 'DBUS_SESSION_BUS_ADDRESS' not in os.environ
 assert 'private words' not in repr(sys.argv)
-assert not Path('/home').exists()
+assert '--jinja' in sys.argv and '--offline' in sys.argv
+assert not Path('/home').exists() and not Path('/run').exists()
+assert sorted(os.listdir('/ipc')) == []
+assert not [name for name in os.environ if name.startswith(('LUMEN', 'DBUS', 'XDG'))]
 assert Path('/model.gguf').read_bytes() == b'fixture'
 assert len(Path('/proc/net/route').read_text().splitlines()) == 1
 try:
@@ -57,6 +61,14 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(30)
         self.send_response(200)
         self.end_headers()
+        if 'tools' in body:
+            assert body['tool_choice'] == 'auto' and 'grammar' not in body
+            for call in (dict(id='c1', function=dict(name=body['tools'][0]['function']['name'], arguments='')),
+                         dict(function=dict(arguments='{"query":')), dict(function=dict(arguments='"tide"}'))):
+                delta = dict(delta=dict(tool_calls=[dict(index=0, **call)]))
+                self.wfile.write(b'data: ' + json.dumps(dict(choices=[delta])).encode() + b'\n\n')
+            self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+            return
         self.wfile.write(b'data: {"choices":[{"delta":{"content":"1 2 3"}}]}\n\ndata: [DONE]\n\n')
 
 socketserver.UnixStreamServer('/ipc/ai.sock', Handler).serve_forever()
@@ -394,8 +406,10 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
         current = [dict(role='user', content='current')]
         runtime.generate(self.path, history + current, text.append, lambda: False)
         self.assertEqual(text, ['1 2 3'])
+        warm = runtime.status()['instance']
         with self.assertRaises(runtime.ContextTooLong):
             self.ask('oversize')
+        self.assertEqual(runtime.status()['instance'], warm, 'a rejected request must not reload the model')
 
     def test_stop_during_stream_does_not_keep_generating(self):
         stop = threading.Event()
@@ -409,6 +423,139 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
             with self.assertRaisesRegex(RuntimeError, 'memory'):
                 self.ask()
         self.assertFalse(runtime.status()['loaded'])
+
+    def test_tools_reach_the_worker_only_inside_a_session(self):
+        text = []
+        messages = [dict(role='user', content='find tides')]
+        with runtime.tool_session([TOOL]) as session:
+            self.assertEqual(runtime.generate(self.path, messages, text.append, lambda: False), '')
+            self.assertEqual(session.tool_calls, [dict(id='c1', name='desktop_search', arguments='{"query":"tide"}')])
+            # A custom grammar and tools cannot be combined.
+            self.assertEqual(runtime.generate(self.path, messages, text.append, lambda: False, grammar='root ::= "1"'),
+                             '1 2 3')
+            self.assertEqual(session.tool_calls, [])
+        self.assertEqual(text, ['1 2 3'])
+        self.assertEqual(self.ask(), '1 2 3')
+
+
+TOOL = dict(type='function', function=dict(name='desktop_search', parameters=dict(type='object', properties={})))
+
+
+class Command(unittest.TestCase):
+    def test_sandbox_mounts_are_exact(self):
+        cpu_dev = backends.cpu(runtime._RUNTIME)
+        node = Path('/dev/dri/renderD128')
+        vk_dev = backends.Device('vulkan:0', 'GPU 0 · Vulkan', runtime._RUNTIME,
+                                 ('--device', 'Vulkan0', '--fit', 'on', '--fit-target', '768'),
+                                 node=node, resources=backends._DRIVER_FILES)
+        with patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS='unix:path=/secret/bus', LUMEN_RUN='/secret'):
+            for device in (cpu_dev, vk_dev):
+                args = runtime._command(Path('/models/m.gguf'), '/ipc-dir', device)
+                split = args.index('/runtime/' + backends.SERVER)
+                sandbox, server = args[:split], args[split:]
+                mounts = [tuple(sandbox[i:i + 3]) for i, arg in enumerate(sandbox) if 'bind' in arg]
+                expected = [('--ro-bind', '/usr/lib', '/usr/lib'), ('--ro-bind-try', '/usr/lib64', '/lib64'),
+                            ('--bind', '/ipc-dir', '/ipc')]
+                if device.node is not None:
+                    expected += [('--dev-bind', str(node), str(node)), ('--ro-bind-try', '/sys', '/sys'),
+                                 ('--ro-bind-try', '/usr/share/vulkan', '/usr/share/vulkan'),
+                                 ('--ro-bind-try', '/usr/share/libdrm', '/usr/share/libdrm')]
+                expected += [('--ro-bind', str(runtime._RUNTIME), '/runtime'),
+                             ('--ro-bind', '/models/m.gguf', '/model.gguf')]
+                self.assertEqual(mounts, expected)
+                for flag in ('--unshare-all', '--die-with-parent', '--cap-drop'):
+                    self.assertIn(flag, sandbox)
+                self.assertNotIn('--share-net', sandbox)
+                for flag in ('--jinja', '--offline', '--no-ui', '--no-context-shift'):
+                    self.assertEqual(server.count(flag), 1)
+                self.assertEqual(server[server.index('--ctx-size') + 1], '4096')
+                self.assertEqual(server[server.index('--reasoning') + 1], 'off')
+                for word in ('mcp', 'dbus', 'secret', 'lumen-'):
+                    self.assertNotIn(word, ' '.join(args).lower())
+
+
+def sse(*choices, done=True):
+    body = b''.join(b'data: ' + json.dumps(dict(choices=[choice])).encode() + b'\n\n' for choice in choices)
+    return io.BytesIO(body + (b'data: [DONE]\n\n' if done else b''))
+
+
+def call(index=0, call_id=None, **function):
+    entry = dict(index=index, function=function)
+    if call_id:
+        entry['id'] = call_id
+    return dict(delta=dict(tool_calls=[entry]))
+
+
+class ToolStream(unittest.TestCase):
+    def read(self, body, tools=(TOOL,), cancelled=lambda: False):
+        text = []
+        with runtime.tool_session(tools) as session:
+            try:
+                return runtime.read_stream(body, text.append, cancelled), text, session.tool_calls
+            finally:
+                self.calls = session.tool_calls
+
+    def test_assembles_interleaved_calls_without_text(self):
+        answer, text, calls = self.read(sse(
+            dict(delta=dict(role='assistant', content=None)),
+            call(0, 'a', name='files_list', arguments='{"pa'), call(1, 'b', name='mail_list_folders', arguments=''),
+            call(0, arguments='th":"/x"}'), call(1, arguments='{}'), dict(delta={}, finish_reason='tool_calls')))
+        self.assertEqual((answer, text), ('', []))
+        self.assertEqual(calls, [dict(id='a', name='files_list', arguments='{"path":"/x"}'),
+                                 dict(id='b', name='mail_list_folders', arguments='{}')])
+
+    def test_streams_text_beside_a_call(self):
+        answer, text, calls = self.read(sse(dict(delta=dict(content='Let me ')), dict(delta=dict(content='check.')),
+                                            call(0, 'a', name='files_list', arguments='{}')))
+        self.assertEqual((answer, text, len(calls)), ('Let me check.', ['Let me ', 'check.'], 1))
+
+    def test_malformed_and_oversized_calls_are_not_recorded(self):
+        for entries in ('files_list', [5], [dict(index=-1)], [dict(index='0')], [dict(index=0, function='x')],
+                        [dict(index=0, function=dict(name=5))], [dict(index=0, id=5)]):
+            with self.subTest(entries=entries), self.assertRaisesRegex(RuntimeError, 'incomplete'):
+                self.read(sse(dict(delta=dict(tool_calls=entries))))
+            self.assertEqual(self.calls, [])
+        chunk = call(0, arguments='x' * 30000)
+        with self.assertRaisesRegex(RuntimeError, 'too long'):
+            self.read(sse(call(0, 'a', name='files_list'), chunk, chunk, chunk))
+        self.assertEqual(self.calls, [])
+        # Many indexes cannot grow the table either.
+        _, _, calls = self.read(sse(*(call(i, name='files_list') for i in range(500))))
+        self.assertEqual(len(calls), 8)
+        with self.assertRaisesRegex(RuntimeError, 'incomplete'):
+            self.read(sse(call(0, 'a', name='files_list'), done=False))
+        with self.assertRaisesRegex(RuntimeError, 'limit'):
+            self.read(sse(call(0, 'a', name='files_list', arguments='{"a'), dict(delta={}, finish_reason='length')))
+        with self.assertRaisesRegex(RuntimeError, 'No text'):
+            self.read(sse(dict(delta={}, finish_reason='stop')))
+
+    def test_cancel_mid_call(self):
+        body = sse(*[call(0, 'a', name='files_list', arguments='{')] * 50)
+        polls = iter([False, False, False])
+        self.assertEqual(self.read(body, cancelled=lambda: next(polls, True)), ('', [], []))
+        self.assertGreater(len(body.read()), 0, 'reading must stop at once')
+
+    def test_inactive_session_keeps_dropping_calls(self):
+        body = [call(0, 'a', name='files_list', arguments='{}'), dict(delta={}, finish_reason='tool_calls')]
+        for tools in (None, []):
+            with self.assertRaisesRegex(RuntimeError, 'No text'):
+                self.read(sse(*body), tools)
+            self.assertEqual(self.calls, [])
+        self.assertEqual(self.read(sse(*body, dict(delta=dict(content='Hi'))), None), ('Hi', ['Hi'], []))
+        # The malformed entries above never mattered without a session.
+        self.assertEqual(self.read(sse(dict(delta=dict(content='Hi', tool_calls='junk'))), None)[0], 'Hi')
+
+    def test_sessions_nest_and_stay_on_their_thread(self):
+        seen = []
+        with runtime.tool_session([TOOL]) as outer:
+            with runtime.tool_session():
+                self.assertIsNone(runtime._tools.session)
+            self.assertIs(runtime._tools.session, outer)
+            other = threading.Thread(target=lambda: seen.append(getattr(runtime._tools, 'session', None)))
+            other.start()
+            other.join()
+        self.assertEqual(seen, [None])
+        self.assertIsNone(runtime._tools.session)
 
 
 if __name__ == '__main__':
