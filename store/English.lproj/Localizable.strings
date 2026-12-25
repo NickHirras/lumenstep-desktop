@@ -1,0 +1,22 @@
+/* Words for the page that lists apps for one kind of file. The kind arrives
+   in everyday words from the opener, such as "Word documents". */
+"opens.title" = "Apps that open %@";
+"opens.title.plain" = "Apps that open this kind of file";
+"opens.for" = "For “%@”. Your file stays where it is and is not sent anywhere.";
+"opens.looking" = "Looking for apps…";
+"opens.looking.label" = "Looking for apps";
+"opens.none.title" = "Nothing in the Store opens this kind of file";
+"opens.none.body" = "No app in the Store says it opens %@. Your file has not been changed.";
+"opens.none.body.plain" = "No app in the Store says it opens this kind of file. Your file has not been changed.";
+"opens.nolist.title" = "The Store cannot look yet";
+"opens.nolist.body" = "The Store has not received its list of apps. Connect this computer to the internet, then choose Check for Updates. Your file has not been changed.";
+"opens.wellknown" = "These are well-known apps for this kind of file. The Store will show more after it next checks for updates.";
+"opens.install" = "Install…";
+"opens.install.name" = "Install %@…";
+"opens.details" = "Details";
+"opens.details.name" = "Details of %@";
+"opens.open" = "Open “%@”";
+"opens.open.name" = "Open “%1$@” in %2$@";
+"opens.unavailable" = "The Store cannot install this yet. Connect this computer to the internet, then choose Check for Updates.";
+"opens.opened" = "Opened “%1$@” in %2$@.";
+"opens.failed" = "Could not open “%@”. It is still where it was.";

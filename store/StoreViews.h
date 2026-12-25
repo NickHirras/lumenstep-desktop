@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import "StoreAPTBackend.h"
+#import "StoreKinds.h"
 #import "../kit/LumenBar.h"
 #import "../kit/LumenSegments.h"
 #import "../kit/LumenTransition.h"
@@ -11,7 +12,7 @@
 
 @class StoreSurfaceView, StoreList, StorePage, StoreSegments, StoreLightboxView, GSTheme;
 
-@interface StoreAppController : NSObject <StoreAPTBackendDelegate, LMFormDelegate, NSTextFieldDelegate, LMTransitionLayout> {
+@interface StoreAppController : NSObject <StoreAPTBackendDelegate, LMFormDelegate, NSTextFieldDelegate, LMTransitionLayout, StoreKindsDelegate> {
     NSWindow *window, *activityWindow, *lightboxWindow;
     StoreSurfaceView *surface;
     GSTheme *lumenTheme;
@@ -53,6 +54,7 @@
     NSTextField *lightboxCaption, *lightboxMeta;
     LMBarButton *lightboxPrevButton, *lightboxNextButton, *lightboxCloseButton;
     NSString *startupLocalDeb, *startupPackage, *startupView;
+    StoreKinds *kinds;
     StoreTransactionPreview *localPreview, *pending;
 
     LMActivity *job;
@@ -82,6 +84,8 @@
 - (void)finishJob;
 - (void)recordFailure:(NSString *)message details:(NSString *)details;
 - (void)startApplication;
+- (void)buildKindsPage:(BOOL)enabled;
+- (void)openFileInInstalledKindApp;
 - (void)reopen:(id)sender;
 - (void)appearanceChanged:(NSNotification *)note;
 - (void)clearSearch:(id)sender;

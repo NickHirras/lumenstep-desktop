@@ -35,7 +35,7 @@ helper_bin=build/store/lumen-store-helper
 if [[ ! -x "$app_bin" || ! -x "$helper_bin" ]]; then
     needs_build=1
 else
-    for dep in store/build.sh store/lumen-store-helper.c store/*.h store/*.m kit/*.h kit/*.inc; do
+    for dep in store/build.sh store/lumen-store-helper.c store/*.h store/*.m store/app_kinds.py store/English.lproj/* open/kinds.json kit/*.h kit/*.inc; do
         if [[ "$dep" -nt "$app_bin" || "$dep" -nt "$helper_bin" ]]; then
             needs_build=1
             break
@@ -47,6 +47,7 @@ if [[ $needs_build -eq 1 || $mode == build ]]; then
     podman run --rm --network=none \
         -v "$PWD/store:/work/store:ro" \
         -v "$PWD/kit:/work/kit:ro" \
+        -v "$PWD/open:/work/open:ro" \
         -v "$PWD/build/store:/work/build/store" \
         "$image" bash store/build.sh
 fi

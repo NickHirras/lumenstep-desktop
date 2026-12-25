@@ -1,0 +1,76 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A file no app opens, while the Store is already open on another page: the
+# Store's launcher hands the kind of file to the running Store through the
+# dispatcher, and no second Store starts. Runs the apps of LUMEN_TEST_IMAGE in
+# a headless session. The Store is in its preview mode and changes nothing.
+set -euo pipefail
+if [[ ${1:-} != inside ]]; then
+    cd "$(dirname "$0")/.."
+    [[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+    out=$PWD/build/open-running
+    rm -rf "$out" && mkdir -p "$out"
+    exec podman run --rm --init --network=none --cpus=4 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --security-opt mask=/usr/bin/Xwayland \
+        -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/open:/open:ro" \
+        -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$out:/out" \
+        "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" nice -n 15 bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config" "$HOME/Documents"
+        export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_RUN="$XDG_RUNTIME_DIR"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 120 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash /open/running-test inside" 2>/out/labwc.log || true
+        test -f /out/passed || { tail -20 /out/labwc.log /out/Store.log /out/steps.log; exit 1; }
+        echo "The running Store turned to the apps for each kind of file."'
+fi
+
+exec >/out/steps.log 2>&1
+trap '/opt/lumen/labwc-native --exit' EXIT
+export LUMEN_PERSONAL=1 LUMEN_STORE_OFFLINE=1 LUMEN_STORE_PREVIEW=1 LUMEN_STORE_TEST=1 LUMEN_APP_ID=org.lumenstep.store
+letter=$HOME/Documents/Budget.docx
+echo sample >"$letter"
+/opt/lumen/gpbs --no-fork >/dev/null 2>&1 &
+
+logged() {
+    for attempt in {1..300}; do
+        if grep -q "$1" /out/Store.log; then return; fi
+        sleep .1
+    done
+    echo "The Store never logged: $1"
+    exit 1
+}
+
+/opt/LumenStore.app/LumenStore -GSBackend libgnustep-wayland -GSTheme /work/build/Lumen.theme -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle -NSMenuInterfaceStyle NSWindows95InterfaceStyle >/out/Store.log 2>&1 &
+logged "Store: catalog-loaded"
+# The Store answers on the session bus once its menus are published.
+python3 -B - <<'PY'
+import sys, time
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+for attempt in range(200):
+    owned = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner',
+                          GLib.Variant('(s)', ('org.lumenstep.store',)), None, 0, -1, None).unpack()[0]
+    if owned:
+        sys.exit(0)
+    time.sleep(.1)
+sys.exit('The Store never took its name on the session bus')
+PY
+if grep -q "Store: opens type=" /out/Store.log; then echo "The Store listed apps before it was asked"; exit 1; fi
+
+# What lumen-open runs for Find an App. With the Store open it returns at once.
+timeout 20 bash /work/store/start -OpensKind application/msword -KindName "Word documents" -ForFile "$letter"
+logged "Store: opens type=application/msword .*apps=libreoffice-writer"
+sleep 1
+grim /out/store-running-word.png || true
+timeout 20 bash /work/store/start -OpensKind image/svg+xml -KindName "SVG drawings" -ForFile "$letter"
+logged "Store: opens type=image/svg+xml .*apps=inkscape"
+sleep 1
+grim /out/store-running-drawing.png || true
+test "$(pgrep -cx LumenStore)" = 1
+test "$(cat "$letter")" = sample
+if grep -Ei "exception|unrecognized selector|assertion failed" /out/Store.log; then exit 1; fi
+touch /out/passed

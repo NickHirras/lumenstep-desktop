@@ -70,6 +70,10 @@ task_welcome() {
     bash welcome/app/build.sh
     cp -r build/welcome/LumenWelcome.app /opt/
 }
+task_open() {
+    bash open/build.sh
+    cp -r build/open/LumenOpen.app /opt/
+}
 task_editor() {
     bash editor/build.sh
     cp -r build/editor/LumenEditor.app /opt/
@@ -99,6 +103,7 @@ launch_task projectcenter task_projectcenter
 launch_task installer task_installer
 launch_task restore task_restore
 launch_task welcome task_welcome
+launch_task open task_open
 launch_task editor task_editor
 launch_task terminal task_terminal
 launch_task mail task_mail

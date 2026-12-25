@@ -1,0 +1,1822 @@
+---
+File: DEP-11
+Version: '1.0'
+Origin: debian-trixie-main
+MediaBaseUrl: https://appstream.debian.org/media/trixie
+Time: 20250808T201448
+---
+Type: desktop-application
+ID: org.kde.krita
+Package: krita
+Name:
+  de: Krita
+  C: Krita
+Summary:
+  de: Digitales Malen, kreative Freiheit
+  C: Digital Painting, Creative Freedom
+Categories:
+- Graphics
+- 2DGraphics
+- RasterGraphics
+Icon:
+  cached:
+  - name: krita_krita.png
+    width: 48
+    height: 48
+  - name: krita_krita.png
+    width: 64
+    height: 64
+  - name: krita_krita.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.kde.krita.desktop
+Provides:
+  mediatypes:
+  - application/x-krita
+  - image/openraster
+  - application/x-krita-paintoppreset
+---
+Type: desktop-application
+ID: librecad.desktop
+Package: librecad
+Name:
+  C: LibreCAD
+Summary:
+  de: Ein professionelles CAD-System
+  C: A professional CAD System
+Categories:
+- Graphics
+- Engineering
+Icon:
+  cached:
+  - name: librecad_librecad.png
+    width: 48
+    height: 48
+  - name: librecad_librecad.png
+    width: 64
+    height: 64
+  - name: librecad_librecad.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - librecad.desktop
+Provides:
+  mediatypes:
+  - image/vnd.dxf
+---
+Type: desktop-application
+ID: org.freecad.FreeCAD
+Package: freecad
+Name:
+  C: FreeCAD
+Summary:
+  C: An open source parametric 3D CAD modeler
+Categories:
+- Graphics
+- Science
+- Education
+- Engineering
+Icon:
+  cached:
+  - name: freecad_org.freecad.FreeCAD.png
+    width: 48
+    height: 48
+  - name: freecad_org.freecad.FreeCAD.png
+    width: 64
+    height: 64
+  - name: freecad_org.freecad.FreeCAD.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.freecad.FreeCAD.desktop
+Provides:
+  mediatypes:
+  - application/x-extension-fcstd
+  - model/obj
+  - image/vnd.dwg
+  - image/vnd.dxf
+  - model/vnd.collada+xml
+  - application/iges
+  - model/iges
+  - model/step
+  - model/step+zip
+  - model/stl
+  - application/vnd.shp
+  - model/vrml
+---
+Type: desktop-application
+ID: org.gnome.FileRoller
+Package: file-roller
+Name:
+  C: File Roller
+  de: Archivverwaltung
+Summary:
+  C: Open, modify and create compressed archive files
+  de: Öffnen, Erstellen und Verändern komprimierter Archivdateien
+Categories:
+- Utility
+- Archiving
+- Compression
+Icon:
+  cached:
+  - name: file-roller_org.gnome.FileRoller.png
+    width: 48
+    height: 48
+  - name: file-roller_org.gnome.FileRoller.png
+    width: 64
+    height: 64
+  - name: file-roller_org.gnome.FileRoller.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.gnome.FileRoller.desktop
+Provides:
+  mediatypes:
+  - application/bzip2
+  - application/gzip
+  - application/vnd.android.package-archive
+  - application/vnd.ms-cab-compressed
+  - application/vnd.debian.binary-package
+  - application/vnd.rar
+  - application/x-7z-compressed
+  - application/x-7z-compressed-tar
+  - application/x-ace
+  - application/x-alz
+  - application/x-apple-diskimage
+  - application/x-ar
+  - application/x-archive
+  - application/x-arj
+  - application/x-brotli
+  - application/x-bzip-brotli-tar
+  - application/x-bzip
+  - application/x-bzip-compressed-tar
+  - application/x-bzip1
+  - application/x-bzip1-compressed-tar
+  - application/x-bzip3
+  - application/x-bzip3-compressed-tar
+  - application/x-cabinet
+  - application/x-cd-image
+  - application/x-compress
+  - application/x-compressed-tar
+  - application/x-cpio
+  - application/x-chrome-extension
+  - application/x-deb
+  - application/x-ear
+  - application/x-ms-dos-executable
+  - application/x-gtar
+  - application/x-gzip
+  - application/x-gzpostscript
+  - application/x-java-archive
+  - application/x-lha
+  - application/x-lhz
+  - application/x-lrzip
+  - application/x-lrzip-compressed-tar
+  - application/x-lz4
+  - application/x-lzip
+  - application/x-lzip-compressed-tar
+  - application/x-lzma
+  - application/x-lzma-compressed-tar
+  - application/x-lzop
+  - application/x-lz4-compressed-tar
+  - application/x-ms-wim
+  - application/x-rar
+  - application/x-rar-compressed
+  - application/x-rpm
+  - application/x-source-rpm
+  - application/x-rzip
+  - application/x-rzip-compressed-tar
+  - application/x-tar
+  - application/x-tarz
+  - application/x-tzo
+  - application/x-stuffit
+  - application/x-war
+  - application/x-xar
+  - application/x-xz
+  - application/x-xz-compressed-tar
+  - application/x-zip
+  - application/x-zip-compressed
+  - application/x-zstd-compressed-tar
+  - application/x-zoo
+  - application/zip
+  - application/zstd
+---
+Type: desktop-application
+ID: com.github.johnfactotum.Foliate
+Package: foliate
+Name:
+  C: Foliate
+Summary:
+  C: Read e-books in style
+Categories:
+- Office
+- Viewer
+Icon:
+  cached:
+  - name: foliate_com.github.johnfactotum.Foliate.png
+    width: 48
+    height: 48
+  - name: foliate_com.github.johnfactotum.Foliate.png
+    width: 64
+    height: 64
+  - name: foliate_com.github.johnfactotum.Foliate.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - com.github.johnfactotum.Foliate.desktop
+Provides:
+  mediatypes:
+  - application/epub+zip
+  - application/x-mobipocket-ebook
+  - application/vnd.amazon.mobi8-ebook
+  - application/x-fictionbook+xml
+  - application/x-zip-compressed-fb2
+  - application/vnd.comicbook+zip
+  - x-scheme-handler/opds
+---
+Type: desktop-application
+ID: transmission-gtk.desktop
+Package: transmission-gtk
+Name:
+  C: Transmission
+  de: Transmission
+Summary:
+  C: Download and share files over BitTorrent
+  de: Dateien über BitTorrent herunterladen und verteilen
+Categories:
+- Network
+- FileTransfer
+- P2P
+Icon:
+  cached:
+  - name: transmission-gtk_transmission.png
+    width: 48
+    height: 48
+  - name: transmission-gtk_transmission.png
+    width: 64
+    height: 64
+  - name: transmission-gtk_transmission.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - transmission-gtk.desktop
+Provides:
+  mediatypes:
+  - application/x-bittorrent
+  - x-scheme-handler/magnet
+---
+Type: desktop-application
+ID: org.gnome.Dia
+Package: dia
+Name:
+  de: Dia
+  C: Dia
+Summary:
+  C: Dia is a program for drawing diagrams
+Categories:
+- Graphics
+Icon:
+  cached:
+  - name: dia_org.gnome.Dia.png
+    width: 48
+    height: 48
+  - name: dia_org.gnome.Dia.png
+    width: 64
+    height: 64
+  - name: dia_org.gnome.Dia.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.gnome.Dia.desktop
+Provides:
+  mediatypes:
+  - application/x-dia-diagram
+---
+Type: desktop-application
+ID: org.musescore.MuseScore
+Package: musescore
+Name:
+  C: MuseScore
+Summary:
+  C: Create, playback, and print sheet music for free
+Categories:
+- Audio
+- Sequencer
+- Midi
+- AudioVideoEditing
+- Music
+- AudioVideo
+Icon:
+  cached:
+  - name: musescore_mscore.png
+    width: 48
+    height: 48
+  - name: musescore_mscore.png
+    width: 64
+    height: 64
+  - name: musescore_mscore.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - mscore.desktop
+Provides:
+  mediatypes:
+  - application/x-musescore
+  - application/x-musescore+xml
+  - application/vnd.recordare.musicxml
+  - application/vnd.recordare.musicxml+xml
+---
+Type: desktop-application
+ID: viking.desktop
+Package: viking
+Name:
+  de: Viking
+  C: Viking
+Summary:
+  de: Kartenbasierter GPS-Daten-Manager (livedatenfähig)
+  C: Map Based GPS Data Manager (live data capable).
+Categories:
+- Science
+- Maps
+- Geography
+- Education
+Icon:
+  cached:
+  - name: viking_viking.png
+    width: 48
+    height: 48
+  - name: viking_viking.png
+    width: 64
+    height: 64
+Launchable:
+  desktop-id:
+  - viking.desktop
+Provides:
+  mediatypes:
+  - application/vnd.google-earth.kml+xml
+  - application/gpx+xml
+---
+Type: desktop-application
+ID: tetzle.desktop
+Package: tetzle
+Name:
+  de: Tetzle
+  C: Tetzle
+Summary:
+  de: Puzzlespiel mit Tetromino-Puzzleteilen
+  C: Jigsaw puzzle with tetromino pieces
+Categories:
+- Game
+- LogicGame
+Icon:
+  cached:
+  - name: tetzle_tetzle.png
+    width: 48
+    height: 48
+  - name: tetzle_tetzle.png
+    width: 64
+    height: 64
+  - name: tetzle_tetzle.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - tetzle.desktop
+Provides:
+  mediatypes:
+  - image/bmp
+  - image/gif
+  - image/jpg
+  - image/jpeg
+  - image/png
+  - image/x-png
+  - image/x-ico
+  - image/tiff
+  - image/x-portable-bitmap
+  - image/x-portable-graymap
+  - image/x-portable-pixmap
+  - image/x-xbitmap
+  - image/x-xpixmap
+  - image/svg+xml
+  - image/svg+xml-compressed
+---
+Type: desktop-application
+ID: org.gnumeric.gnumeric
+Package: gnumeric
+Name:
+  de: Gnumeric
+  C: Gnumeric
+Summary:
+  de: Berechnung, Analyse und Darstellung von Information
+  C: Calculation, Analysis, and Visualization of Information
+Categories:
+- Office
+- Spreadsheet
+- Science
+- Math
+Icon:
+  cached:
+  - name: gnumeric_org.gnumeric.gnumeric.png
+    width: 48
+    height: 48
+  - name: gnumeric_org.gnumeric.gnumeric.png
+    width: 64
+    height: 64
+  - name: gnumeric_org.gnumeric.gnumeric.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.gnumeric.gnumeric.desktop
+Provides:
+  mediatypes:
+  - application/x-gnumeric
+  - application/vnd.ms-excel
+  - application/excel
+  - application/msexcel
+  - application/x-excel
+  - application/x-ms-excel
+  - application/x-msexcel
+  - application/x-xls
+  - application/xls
+  - application/x-dos_ms_excel
+  - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  - application/tab-separated-values
+  - text/csv
+  - text/x-csv
+  - text/spreadsheet
+  - text/tab-separated-values
+  - application/vnd.lotus-1-2-3
+  - application/x-123
+  - application/vnd.sun.xml.calc
+  - application/vnd.sun.xml.calc.template
+  - application/x-applix-spreadsheet
+  - application/x-mps
+  - application/x-oleo
+  - application/x-planperfect
+  - application/x-quattropro
+  - application/x-sc
+  - application/x-sylk
+  - application/x-dbase
+  - application/x-dbf
+  - application/x-xbase
+  - application/vnd.oasis.opendocument.spreadsheet
+---
+Type: desktop-application
+ID: libreoffice-impress.desktop
+Package: libreoffice-impress
+Name:
+  C: LibreOffice Impress
+Summary:
+  C: Presentation program of the LibreOffice productivity suite
+Categories:
+- Office
+- Presentation
+Icon:
+  cached:
+  - name: libreoffice-impress_libreoffice-impress.png
+    width: 48
+    height: 48
+  - name: libreoffice-impress_libreoffice-impress.png
+    width: 64
+    height: 64
+  - name: libreoffice-impress_libreoffice-impress.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - libreoffice-impress.desktop
+Provides:
+  mediatypes:
+  - application/mspowerpoint
+  - application/vnd.apple.keynote
+  - application/vnd.ms-powerpoint
+  - application/vnd.ms-powerpoint.presentation.macroEnabled.12
+  - application/vnd.ms-powerpoint.slideshow.macroEnabled.12
+  - application/vnd.ms-powerpoint.template.macroEnabled.12
+  - application/vnd.oasis.opendocument.presentation
+  - application/vnd.oasis.opendocument.presentation-flat-xml
+  - application/vnd.oasis.opendocument.presentation-template
+  - application/vnd.openxmlformats-officedocument.presentationml.presentation
+  - application/vnd.openxmlformats-officedocument.presentationml.slide
+  - application/vnd.openxmlformats-officedocument.presentationml.slideshow
+  - application/vnd.openxmlformats-officedocument.presentationml.template
+  - application/vnd.stardivision.impress
+  - application/vnd.sun.xml.impress
+  - application/vnd.sun.xml.impress.template
+  - application/x-iwork-keynote-sffkey
+  - application/x-starimpress
+---
+Type: desktop-application
+ID: libreoffice-calc.desktop
+Package: libreoffice-calc
+Name:
+  C: LibreOffice Calc
+Summary:
+  C: Spreadsheet program of the LibreOffice productivity suite
+Categories:
+- Office
+- Spreadsheet
+Icon:
+  cached:
+  - name: libreoffice-calc_libreoffice-calc.png
+    width: 48
+    height: 48
+  - name: libreoffice-calc_libreoffice-calc.png
+    width: 64
+    height: 64
+  - name: libreoffice-calc_libreoffice-calc.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - libreoffice-calc.desktop
+Provides:
+  mediatypes:
+  - application/clarisworks
+  - application/csv
+  - application/excel
+  - application/msexcel
+  - application/tab-separated-values
+  - application/vnd.apache.parquet
+  - application/vnd.apple.numbers
+  - application/vnd.lotus-1-2-3
+  - application/vnd.ms-excel
+  - application/vnd.ms-excel.sheet.binary.macroEnabled.12
+  - application/vnd.ms-excel.sheet.macroEnabled.12
+  - application/vnd.ms-excel.template.macroEnabled.12
+  - application/vnd.ms-works
+  - application/vnd.oasis.opendocument.chart
+  - application/vnd.oasis.opendocument.chart-template
+  - application/vnd.oasis.opendocument.spreadsheet
+  - application/vnd.oasis.opendocument.spreadsheet-flat-xml
+  - application/vnd.oasis.opendocument.spreadsheet-template
+  - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  - application/vnd.openxmlformats-officedocument.spreadsheetml.template
+  - application/vnd.stardivision.calc
+  - application/vnd.stardivision.chart
+  - application/vnd.sun.xml.calc
+  - application/vnd.sun.xml.calc.template
+  - application/x-123
+  - application/x-dbase
+  - application/x-dbf
+  - application/x-dos_ms_excel
+  - application/x-excel
+  - application/x-gnumeric
+  - application/x-iwork-numbers-sffnumbers
+  - application/x-ms-excel
+  - application/x-msexcel
+  - application/x-quattropro
+  - application/x-starcalc
+  - application/x-starchart
+  - text/comma-separated-values
+  - text/csv
+  - text/spreadsheet
+  - text/tab-separated-values
+  - text/x-comma-separated-values
+  - text/x-csv
+---
+Type: desktop-application
+ID: sqlitebrowser.desktop
+Package: sqlitebrowser
+Name:
+  C: DB Browser for SQLite
+Summary:
+  C: light GUI editor for SQLite databases
+Categories:
+- Development
+- Utility
+- Database
+Icon:
+  cached:
+  - name: sqlitebrowser_sqlitebrowser.png
+    width: 48
+    height: 48
+  - name: sqlitebrowser_sqlitebrowser.png
+    width: 64
+    height: 64
+  - name: sqlitebrowser_sqlitebrowser.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - sqlitebrowser.desktop
+Provides:
+  mediatypes:
+  - application/vnd.db4s-project+xml
+  - application/sqlitebrowser
+  - application/x-sqlitebrowser
+  - application/vnd.sqlite3
+  - application/geopackage+sqlite3
+  - application/x-sqlite2
+  - application/x-sqlite3
+  - text/csv
+---
+Type: desktop-application
+ID: libreoffice-writer.desktop
+Package: libreoffice-writer
+Name:
+  C: LibreOffice Writer
+Summary:
+  C: Word processor part of the LibreOffice productivity suite
+Categories:
+- Office
+- WordProcessor
+Icon:
+  cached:
+  - name: libreoffice-writer_libreoffice-writer.png
+    width: 48
+    height: 48
+  - name: libreoffice-writer_libreoffice-writer.png
+    width: 64
+    height: 64
+  - name: libreoffice-writer_libreoffice-writer.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - libreoffice-writer.desktop
+Provides:
+  mediatypes:
+  - application/clarisworks
+  - application/docbook+xml
+  - application/macwriteii
+  - application/msword
+  - application/prs.plucker
+  - application/rtf
+  - application/vnd.apple.pages
+  - application/vnd.lotus-wordpro
+  - application/vnd.ms-word
+  - application/vnd.ms-word.document.macroEnabled.12
+  - application/vnd.ms-word.template.macroEnabled.12
+  - application/vnd.ms-works
+  - application/vnd.oasis.opendocument.text
+  - application/vnd.oasis.opendocument.text-flat-xml
+  - application/vnd.oasis.opendocument.text-master
+  - application/vnd.oasis.opendocument.text-master-template
+  - application/vnd.oasis.opendocument.text-template
+  - application/vnd.oasis.opendocument.text-web
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.template
+  - application/vnd.palm
+  - application/vnd.stardivision.writer-global
+  - application/vnd.sun.xml.writer
+  - application/vnd.sun.xml.writer.global
+  - application/vnd.sun.xml.writer.template
+  - application/vnd.wordperfect
+  - application/wordperfect
+  - application/x-abiword
+  - application/x-aportisdoc
+  - application/x-doc
+  - application/x-extension-txt
+  - application/x-fictionbook+xml
+  - application/x-hwp
+  - application/x-iwork-pages-sffpages
+  - application/x-mswrite
+  - application/x-pocket-word
+  - application/x-sony-bbeb
+  - application/x-starwriter
+  - application/x-starwriter-global
+  - application/x-t602
+  - text/plain
+  - text/rtf
+---
+Type: desktop-application
+ID: org.gnome.Loupe
+Package: loupe
+Name:
+  de: Bildbetrachter
+  C: Image Viewer
+Summary:
+  de: Bilder betrachten
+  C: View images
+Categories:
+- Graphics
+- Viewer
+- GTK
+- GNOME
+Icon:
+  cached:
+  - name: loupe_org.gnome.Loupe.png
+    width: 48
+    height: 48
+  - name: loupe_org.gnome.Loupe.png
+    width: 64
+    height: 64
+  - name: loupe_org.gnome.Loupe.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.gnome.Loupe.desktop
+Provides:
+  mediatypes:
+  - image/jpeg
+  - image/png
+  - image/gif
+  - image/webp
+  - image/tiff
+  - image/x-tga
+  - image/vnd-ms.dds
+  - image/x-dds
+  - image/bmp
+  - image/vnd.microsoft.icon
+  - image/vnd.radiance
+  - image/x-exr
+  - image/x-portable-bitmap
+  - image/x-portable-graymap
+  - image/x-portable-pixmap
+  - image/x-portable-anymap
+  - image/x-qoi
+  - image/qoi
+  - image/svg+xml
+  - image/svg+xml-compressed
+  - image/avif
+  - image/heic
+  - image/jxl
+---
+Type: desktop-application
+ID: org.gnome.Evince
+Package: evince
+Name:
+  C: Document Viewer
+  de: Dokumentenbetrachter
+Summary:
+  C: Document viewer for popular document formats
+  de: Dokumentenbetrachter für gängige Dokumentformate
+Categories:
+- Office
+- Viewer
+- Graphics
+- 2DGraphics
+- VectorGraphics
+Icon:
+  cached:
+  - name: evince_org.gnome.Evince.png
+    width: 48
+    height: 48
+  - name: evince_org.gnome.Evince.png
+    width: 64
+    height: 64
+  - name: evince_org.gnome.Evince.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.gnome.Evince.desktop
+Provides:
+  mediatypes:
+  - application/vnd.comicbook-rar
+  - application/vnd.comicbook+zip
+  - application/x-cb7
+  - application/x-cbr
+  - application/x-cbt
+  - application/x-cbz
+  - application/x-ext-cb7
+  - application/x-ext-cbr
+  - application/x-ext-cbt
+  - application/x-ext-cbz
+  - application/x-ext-djv
+  - application/x-ext-djvu
+  - image/vnd.djvu
+  - application/x-bzdvi
+  - application/x-dvi
+  - application/x-ext-dvi
+  - application/x-gzdvi
+  - application/pdf
+  - application/x-bzpdf
+  - application/x-ext-pdf
+  - application/x-gzpdf
+  - application/x-xzpdf
+  - application/postscript
+  - application/x-bzpostscript
+  - application/x-gzpostscript
+  - application/x-ext-eps
+  - application/x-ext-ps
+  - image/x-bzeps
+  - image/x-eps
+  - image/x-gzeps
+  - image/tiff
+  - application/oxps
+  - application/vnd.ms-xpsdocument
+  - application/illustrator
+---
+Type: desktop-application
+ID: org.inkscape.Inkscape
+Package: inkscape
+Name:
+  C: Inkscape
+  de: Inkscape
+Summary:
+  C: Vector Graphics Editor
+  de: Vektorgrafikeditor
+Categories:
+- Graphics
+Icon:
+  cached:
+  - name: inkscape_org.inkscape.Inkscape.png
+    width: 48
+    height: 48
+  - name: inkscape_org.inkscape.Inkscape.png
+    width: 64
+    height: 64
+  - name: inkscape_org.inkscape.Inkscape.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.inkscape.Inkscape.desktop
+Provides:
+  mediatypes:
+  - image/svg+xml
+  - image/svg+xml-compressed
+  - application/vnd.corel-draw
+  - application/pdf
+  - application/postscript
+  - image/x-eps
+  - application/illustrator
+  - image/x-wmf
+  - image/x-emf
+  - application/x-xccx
+  - application/x-xcdt
+  - application/x-xcmx
+  - image/x-xcdr
+  - application/visio
+  - application/x-visio
+  - application/vnd.visio
+  - application/vnd.ms-visio.viewer
+  - application/visio.drawing
+  - application/vsd
+  - application/x-vsd
+  - image/x-vsd
+---
+Type: desktop-application
+ID: io.mpv.mpv
+Package: mpv
+Name:
+  C: mpv
+Summary:
+  C: A free, open source, and cross-platform media player
+Categories:
+- AudioVideo
+- Audio
+- Video
+- Player
+- TV
+Icon:
+  cached:
+  - name: mpv_mpv.png
+    width: 48
+    height: 48
+  - name: mpv_mpv.png
+    width: 64
+    height: 64
+  - name: mpv_mpv.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - mpv.desktop
+Provides:
+  mediatypes:
+  - application/ogg
+  - application/x-ogg
+  - application/mxf
+  - application/sdp
+  - application/smil
+  - application/x-smil
+  - application/streamingmedia
+  - application/x-streamingmedia
+  - application/vnd.rn-realmedia
+  - application/vnd.rn-realmedia-vbr
+  - audio/aac
+  - audio/x-aac
+  - audio/vnd.dolby.heaac.1
+  - audio/vnd.dolby.heaac.2
+  - audio/aiff
+  - audio/x-aiff
+  - audio/m4a
+  - audio/x-m4a
+  - application/x-extension-m4a
+  - audio/mp1
+  - audio/x-mp1
+  - audio/mp2
+  - audio/x-mp2
+  - audio/mp3
+  - audio/x-mp3
+  - audio/mpeg
+  - audio/mpeg2
+  - audio/mpeg3
+  - audio/mpegurl
+  - audio/x-mpegurl
+  - audio/mpg
+  - audio/x-mpg
+  - audio/rn-mpeg
+  - audio/musepack
+  - audio/x-musepack
+  - audio/ogg
+  - audio/scpls
+  - audio/x-scpls
+  - audio/vnd.rn-realaudio
+  - audio/wav
+  - audio/x-pn-wav
+  - audio/x-pn-windows-pcm
+  - audio/x-realaudio
+  - audio/x-pn-realaudio
+  - audio/x-ms-wma
+  - audio/x-pls
+  - audio/x-wav
+  - video/mpeg
+  - video/x-mpeg2
+  - video/x-mpeg3
+  - video/mp4v-es
+  - video/x-m4v
+  - video/mp4
+  - application/x-extension-mp4
+  - video/divx
+  - video/vnd.divx
+  - video/msvideo
+  - video/x-msvideo
+  - video/ogg
+  - video/quicktime
+  - video/vnd.rn-realvideo
+  - video/x-ms-afs
+  - video/x-ms-asf
+  - audio/x-ms-asf
+  - application/vnd.ms-asf
+  - video/x-ms-wmv
+  - video/x-ms-wmx
+  - video/x-ms-wvxvideo
+  - video/x-avi
+  - video/avi
+  - video/x-flic
+  - video/fli
+  - video/x-flc
+  - video/flv
+  - video/x-flv
+  - video/x-theora
+  - video/x-theora+ogg
+  - video/x-matroska
+  - video/mkv
+  - audio/x-matroska
+  - application/x-matroska
+  - video/webm
+  - audio/webm
+  - audio/vorbis
+  - audio/x-vorbis
+  - audio/x-vorbis+ogg
+  - video/x-ogm
+  - video/x-ogm+ogg
+  - application/x-ogm
+  - application/x-ogm-audio
+  - application/x-ogm-video
+  - application/x-shorten
+  - audio/x-shorten
+  - audio/x-ape
+  - audio/x-wavpack
+  - audio/x-tta
+  - audio/AMR
+  - audio/ac3
+  - audio/eac3
+  - audio/amr-wb
+  - video/mp2t
+  - audio/flac
+  - audio/mp4
+  - application/x-mpegurl
+  - video/vnd.mpegurl
+  - application/vnd.apple.mpegurl
+  - audio/x-pn-au
+  - video/3gp
+  - video/3gpp
+  - video/3gpp2
+  - audio/3gpp
+  - audio/3gpp2
+  - video/dv
+  - audio/dv
+  - audio/opus
+  - audio/vnd.dts
+  - audio/vnd.dts.hd
+  - audio/x-adpcm
+  - application/x-cue
+  - audio/m3u
+  - audio/vnd.wave
+  - video/vnd.avi
+---
+Type: desktop-application
+ID: libreoffice-draw.desktop
+Package: libreoffice-draw
+Name:
+  C: LibreOffice Draw
+Summary:
+  C: Graphics editor part of the LibreOffice productivity suite
+Categories:
+- Office
+- FlowChart
+- Graphics
+- 2DGraphics
+- VectorGraphics
+Icon:
+  cached:
+  - name: libreoffice-draw_libreoffice-draw.png
+    width: 48
+    height: 48
+  - name: libreoffice-draw_libreoffice-draw.png
+    width: 64
+    height: 64
+  - name: libreoffice-draw_libreoffice-draw.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - libreoffice-draw.desktop
+Provides:
+  mediatypes:
+  - application/clarisworks
+  - application/pdf
+  - application/vnd.corel-draw
+  - application/vnd.ms-publisher
+  - application/vnd.oasis.opendocument.graphics
+  - application/vnd.oasis.opendocument.graphics-flat-xml
+  - application/vnd.oasis.opendocument.graphics-template
+  - application/vnd.quark.quarkxpress
+  - application/vnd.stardivision.draw
+  - application/vnd.sun.xml.draw
+  - application/vnd.sun.xml.draw.template
+  - application/vnd.visio
+  - application/x-pagemaker
+  - application/x-stardraw
+  - application/x-wpg
+  - image/x-emf
+  - image/x-freehand
+  - image/x-wmf
+---
+Type: desktop-application
+ID: abiword.desktop
+Package: abiword
+Name:
+  C: AbiWord
+Summary:
+  de: AbiWord Textverarbeitung
+  C: Compose, edit, and view documents
+Categories:
+- Office
+- WordProcessor
+Icon:
+  cached:
+  - name: abiword_abiword.png
+    width: 48
+    height: 48
+  - name: abiword_abiword.png
+    width: 64
+    height: 64
+  - name: abiword_abiword.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - abiword.desktop
+Provides:
+  mediatypes:
+  - application/x-abiword
+  - text/x-abiword
+  - text/x-xml-abiword
+  - text/plain
+  - application/msword
+  - application/rtf
+  - application/vnd.plain
+  - application/xhtml+xml
+  - text/html
+  - application/x-crossmark
+  - application/docbook+xml
+  - application/x-t602
+  - application/vnd.oasis.opendocument.text
+  - application/vnd.oasis.opendocument.text-template
+  - application/vnd.oasis.opendocument.text-web
+  - application/vnd.sun.xml.writer
+  - application/vnd.stardivision.writer
+  - text/vnd.wap.wml
+  - application/wordperfect6
+  - application/wordperfect5.1
+  - application/vnd.wordperfect
+  - application/x-abicollab
+  - application/vnd.palm
+  - application/x-applix-word
+  - application/x-kword
+  - application/x-mif
+  - application/x-mswrite
+  - application/x-palm-database
+  - text/abiword
+  - text/richtext
+  - text/rtf
+---
+Type: desktop-application
+ID: org.kde.calligra.words
+Package: calligrawords
+Name:
+  de: Calligra Words
+  C: Calligra Words
+Summary:
+  de: Textverarbeitung
+  C: Word Processor
+Categories:
+- Office
+- WordProcessor
+Icon:
+  cached:
+  - name: calligrawords_org.kde.calligra.words.png
+    width: 48
+    height: 48
+  - name: calligrawords_org.kde.calligra.words.png
+    width: 64
+    height: 64
+  - name: calligrawords_org.kde.calligra.words.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.kde.calligra.words.desktop
+Provides:
+  mediatypes:
+  - application/vnd.oasis.opendocument.text
+  - application/vnd.oasis.opendocument.text-template
+  - application/msword
+  - application/rtf
+  - application/x-mswrite
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.template
+  - application/vnd.ms-works
+  - application/vnd.wordperfect
+---
+Type: desktop-application
+ID: com.calibre_ebook.calibre.ebook_edit
+Package: calibre
+Name:
+  C: calibre - E-book Editor
+Summary:
+  de: Text und Styles innerhalb von eBooks bearbeiten
+  C: Edit the text and styles inside e-books
+Categories:
+- Office
+- WordProcessor
+Icon:
+  cached:
+  - name: calibre_calibre-ebook-edit.png
+    width: 48
+    height: 48
+  - name: calibre_calibre-ebook-edit.png
+    width: 64
+    height: 64
+  - name: calibre_calibre-ebook-edit.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - calibre-ebook-edit.desktop
+Provides:
+  mediatypes:
+  - application/epub+zip
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - application/x-mobi8-ebook
+  - application/xhtml+xml
+  - text/html
+---
+Type: desktop-application
+ID: com.calibre_ebook.calibre.ebook_viewer
+Package: calibre
+Name:
+  C: calibre - E-book Viewer
+Summary:
+  de: Lesen Sie eBooks in über einem Dutzend verschiedener Formate
+  C: Read e-books in over a dozen different formats
+Categories:
+- Office
+- Viewer
+Icon:
+  cached:
+  - name: calibre_calibre-viewer.png
+    width: 48
+    height: 48
+  - name: calibre_calibre-viewer.png
+    width: 64
+    height: 64
+  - name: calibre_calibre-viewer.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - calibre-ebook-viewer.desktop
+Provides:
+  mediatypes:
+  - application/epub+zip
+  - application/ereader
+  - application/oebps-package+xml
+  - application/pdf
+  - application/vnd.ms-word.document.macroenabled.12
+  - application/vnd.oasis.opendocument.text
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - application/x-cb7
+  - application/x-cbc
+  - application/x-cbr
+  - application/x-cbz
+  - application/x-mobi8-ebook
+  - application/x-mobipocket-ebook
+  - application/x-mobipocket-subscription
+  - application/x-ruby
+  - application/x-sony-bbeb
+  - application/xhtml+xml
+  - image/vnd.djvu
+  - text/fb2+xml
+  - text/html
+  - text/plain
+  - text/rtf
+  - text/x-markdown
+---
+Type: desktop-application
+ID: com.calibre_ebook.calibre
+Package: calibre
+Name:
+  C: calibre
+Summary:
+  de: Die Komplettlösung für alle Ihre eBook-Bedürfnisse
+  C: The one stop solution to all your e-book needs
+Categories:
+- Office
+Icon:
+  cached:
+  - name: calibre_calibre-gui.png
+    width: 48
+    height: 48
+  - name: calibre_calibre-gui.png
+    width: 64
+    height: 64
+  - name: calibre_calibre-gui.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - calibre-gui.desktop
+Provides:
+  mediatypes:
+  - application/epub+zip
+  - application/ereader
+  - application/oebps-package+xml
+  - application/pdf
+  - application/vnd.ms-word.document.macroenabled.12
+  - application/vnd.oasis.opendocument.text
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - application/x-cb7
+  - application/x-cbc
+  - application/x-cbr
+  - application/x-cbz
+  - application/x-mobi8-ebook
+  - application/x-mobipocket-ebook
+  - application/x-mobipocket-subscription
+  - application/x-ruby
+  - application/x-sony-bbeb
+  - application/xhtml+xml
+  - image/vnd.djvu
+  - text/fb2+xml
+  - text/html
+  - text/plain
+  - text/rtf
+  - text/x-markdown
+  - x-scheme-handler/calibre
+---
+Type: desktop-application
+ID: org.gnome.Nautilus
+Package: nautilus
+Name:
+  C: Files
+  de: Dateien
+Summary:
+  C: Access and organize files
+  de: Auf Dateien zugreifen und diese organisieren
+Categories:
+- System
+Icon:
+  cached:
+  - name: nautilus_org.gnome.Nautilus.png
+    width: 48
+    height: 48
+  - name: nautilus_org.gnome.Nautilus.png
+    width: 64
+    height: 64
+  - name: nautilus_org.gnome.Nautilus.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.gnome.Nautilus.desktop
+Provides:
+  mediatypes:
+  - inode/directory
+  - application/x-7z-compressed
+  - application/x-7z-compressed-tar
+  - application/x-bzip
+  - application/x-bzip-compressed-tar
+  - application/x-compress
+  - application/x-compressed-tar
+  - application/x-cpio
+  - application/x-gzip
+  - application/x-lha
+  - application/x-lzip
+  - application/x-lzip-compressed-tar
+  - application/x-lzma
+  - application/x-lzma-compressed-tar
+  - application/x-tar
+  - application/x-tarz
+  - application/x-xar
+  - application/x-xz
+  - application/x-xz-compressed-tar
+  - application/zip
+  - application/gzip
+  - application/bzip2
+  - application/x-bzip2-compressed-tar
+  - application/vnd.rar
+  - application/zstd
+  - application/x-zstd-compressed-tar
+---
+Type: desktop-application
+ID: xarchiver.desktop
+Package: xarchiver
+Name:
+  C: Xarchiver
+Summary:
+  C: Create, extract and modify archives
+  de: Erstellen, Entpacken und Bearbeiten von Archiven
+Categories:
+- Utility
+- Archiving
+- Compression
+Icon:
+  cached:
+  - name: xarchiver_xarchiver.png
+    width: 48
+    height: 48
+  - name: xarchiver_xarchiver.png
+    width: 64
+    height: 64
+  - name: xarchiver_xarchiver.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - xarchiver.desktop
+Provides:
+  mediatypes:
+  - application/epub+zip
+  - application/gzip
+  - application/java-archive
+  - application/vnd.android.package-archive
+  - application/vnd.appimage
+  - application/vnd.comicbook-rar
+  - application/vnd.comicbook+zip
+  - application/vnd.debian.binary-package
+  - application/vnd.efi.iso
+  - application/vnd.ms-cab-compressed
+  - application/vnd.ms-htmlhelp
+  - application/vnd.oasis.opendocument.text
+  - application/vnd.openofficeorg.extension
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - application/vnd.rar
+  - application/vnd.snap
+  - application/vnd.squashfs
+  - application/x-7z-compressed
+  - application/x-archive
+  - application/x-arj
+  - application/x-bzip
+  - application/x-bzip-compressed-tar
+  - application/x-bzip1
+  - application/x-bzip1-compressed-tar
+  - application/x-bzip2
+  - application/x-bzip2-compressed-tar
+  - application/x-bzip3
+  - application/x-bzip3-compressed-tar
+  - application/x-cb7
+  - application/x-cbt
+  - application/x-cd-image
+  - application/x-compress
+  - application/x-compressed-tar
+  - application/x-cpio
+  - application/x-cpio-compressed
+  - application/x-java-archive
+  - application/x-lha
+  - application/x-lrzip
+  - application/x-lrzip-compressed-tar
+  - application/x-lz4
+  - application/x-lz4-compressed-tar
+  - application/x-lzip
+  - application/x-lzip-compressed-tar
+  - application/x-lzma
+  - application/x-lzma-compressed-tar
+  - application/x-lzop
+  - application/x-rar
+  - application/x-rpm
+  - application/x-rzip
+  - application/x-rzip-compressed-tar
+  - application/x-source-rpm
+  - application/x-tar
+  - application/x-tarz
+  - application/x-tzo
+  - application/x-xpinstall
+  - application/x-xz
+  - application/x-xz-compressed-tar
+  - application/x-zip-compressed-fb2
+  - application/x-zpaq
+  - application/x-zstd-compressed-tar
+  - application/zip
+  - application/zstd
+---
+Type: desktop-application
+ID: tea.desktop
+Package: tea
+Name:
+  C: TEA
+Summary:
+  C: Text editor with hundreds of functions
+  de: Texteditor mit hunderten Funktionen
+Categories:
+- Utility
+- TextEditor
+Icon:
+  cached:
+  - name: tea_tea.png
+    width: 48
+    height: 48
+  - name: tea_tea.png
+    width: 64
+    height: 64
+  - name: tea_tea.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - tea.desktop
+Provides:
+  mediatypes:
+  - text/plain
+  - application/epub+zip
+  - application/fb2
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - application/vnd.oasis.opendocument.text
+  - application/x-tex
+---
+Type: desktop-application
+ID: focuswriter.desktop
+Package: focuswriter
+Name:
+  de: FocusWriter
+  C: FocusWriter
+Summary:
+  de: Vollbild-Textverarbeitungsprogramm
+  C: Fullscreen word processor
+Categories:
+- Office
+- WordProcessor
+Icon:
+  cached:
+  - name: focuswriter_focuswriter.png
+    width: 48
+    height: 48
+  - name: focuswriter_focuswriter.png
+    width: 64
+    height: 64
+  - name: focuswriter_focuswriter.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - focuswriter.desktop
+Provides:
+  mediatypes:
+  - application/rtf
+  - application/vnd.oasis.opendocument.text
+  - application/vnd.oasis.opendocument.text-flat-xml
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - text/plain
+  - text/rtf
+---
+Type: desktop-application
+ID: org.videolan.vlc
+Package: vlc
+Name:
+  C: VLC
+  de: VLC
+Summary:
+  C: VLC media player, the open-source multimedia player
+Categories:
+- AudioVideo
+- Player
+- Recorder
+Icon:
+  cached:
+  - name: vlc_vlc.png
+    width: 48
+    height: 48
+  - name: vlc_vlc.png
+    width: 64
+    height: 64
+  - name: vlc_vlc.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - vlc.desktop
+Provides:
+  mediatypes:
+  - application/ogg
+  - application/x-ogg
+  - audio/ogg
+  - audio/vorbis
+  - audio/x-vorbis
+  - audio/x-vorbis+ogg
+  - video/ogg
+  - video/x-ogm
+  - video/x-ogm+ogg
+  - video/x-theora+ogg
+  - video/x-theora
+  - audio/x-speex
+  - audio/opus
+  - application/x-flac
+  - audio/flac
+  - audio/x-flac
+  - audio/x-ms-asf
+  - audio/x-ms-asx
+  - audio/x-ms-wax
+  - audio/x-ms-wma
+  - video/x-ms-asf
+  - video/x-ms-asf-plugin
+  - video/x-ms-asx
+  - video/x-ms-wm
+  - video/x-ms-wmv
+  - video/x-ms-wmx
+  - video/x-ms-wvx
+  - video/x-msvideo
+  - audio/x-pn-windows-acm
+  - video/divx
+  - video/msvideo
+  - video/vnd.divx
+  - video/avi
+  - video/x-avi
+  - application/vnd.rn-realmedia
+  - application/vnd.rn-realmedia-vbr
+  - audio/vnd.rn-realaudio
+  - audio/x-pn-realaudio
+  - audio/x-pn-realaudio-plugin
+  - audio/x-real-audio
+  - audio/x-realaudio
+  - video/vnd.rn-realvideo
+  - audio/mpeg
+  - audio/mpg
+  - audio/mp1
+  - audio/mp2
+  - audio/mp3
+  - audio/x-mp1
+  - audio/x-mp2
+  - audio/x-mp3
+  - audio/x-mpeg
+  - audio/x-mpg
+  - video/mp2t
+  - video/mpeg
+  - video/mpeg-system
+  - video/x-mpeg
+  - video/x-mpeg2
+  - video/x-mpeg-system
+  - application/mpeg4-iod
+  - application/mpeg4-muxcodetable
+  - application/x-extension-m4a
+  - application/x-extension-mp4
+  - audio/aac
+  - audio/m4a
+  - audio/mp4
+  - audio/x-m4a
+  - audio/x-aac
+  - video/mp4
+  - video/mp4v-es
+  - video/x-m4v
+  - application/x-quicktime-media-link
+  - application/x-quicktimeplayer
+  - video/quicktime
+  - application/x-matroska
+  - audio/x-matroska
+  - video/x-matroska
+  - video/webm
+  - audio/webm
+  - audio/3gpp
+  - audio/3gpp2
+  - audio/AMR
+  - audio/AMR-WB
+  - video/3gp
+  - video/3gpp
+  - video/3gpp2
+  - x-scheme-handler/mms
+  - x-scheme-handler/mmsh
+  - x-scheme-handler/rtsp
+  - x-scheme-handler/rtp
+  - x-scheme-handler/rtmp
+  - x-scheme-handler/icy
+  - x-scheme-handler/icyx
+  - application/x-cd-image
+  - x-content/video-vcd
+  - x-content/video-svcd
+  - x-content/video-dvd
+  - x-content/audio-cdda
+  - x-content/audio-player
+  - application/ram
+  - application/xspf+xml
+  - audio/mpegurl
+  - audio/x-mpegurl
+  - audio/scpls
+  - audio/x-scpls
+  - text/google-video-pointer
+  - text/x-google-video-pointer
+  - video/vnd.mpegurl
+  - application/vnd.apple.mpegurl
+  - application/vnd.ms-asf
+  - application/vnd.ms-wpl
+  - application/sdp
+  - audio/dv
+  - video/dv
+  - audio/x-aiff
+  - audio/x-pn-aiff
+  - video/x-anim
+  - video/x-nsv
+  - video/fli
+  - video/flv
+  - video/x-flc
+  - video/x-fli
+  - video/x-flv
+  - audio/wav
+  - audio/x-pn-au
+  - audio/x-pn-wav
+  - audio/x-wav
+  - audio/x-adpcm
+  - audio/ac3
+  - audio/eac3
+  - audio/vnd.dts
+  - audio/vnd.dts.hd
+  - audio/vnd.dolby.heaac.1
+  - audio/vnd.dolby.heaac.2
+  - audio/vnd.dolby.mlp
+  - audio/basic
+  - audio/midi
+  - audio/x-ape
+  - audio/x-gsm
+  - audio/x-musepack
+  - audio/x-tta
+  - audio/x-wavpack
+  - audio/x-shorten
+  - application/x-shockwave-flash
+  - application/x-flash-video
+  - misc/ultravox
+  - image/vnd.rn-realpix
+  - audio/x-it
+  - audio/x-mod
+  - audio/x-s3m
+  - audio/x-xm
+  - application/mxf
+---
+Type: desktop-application
+ID: org.gimp.GIMP
+Package: gimp
+Name:
+  C: GNU Image Manipulation Program
+  de: GNU Image Manipulation Program
+Summary:
+  C: Create images and edit photographs
+  de: Bilder erstellen und Fotografien bearbeiten
+Categories:
+- Graphics
+- 2DGraphics
+- RasterGraphics
+Icon:
+  cached:
+  - name: gimp_gimp.png
+    width: 48
+    height: 48
+  - name: gimp_gimp.png
+    width: 64
+    height: 64
+  - name: gimp_gimp.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - gimp.desktop
+Provides:
+  mediatypes:
+  - image/bmp
+  - image/g3fax
+  - image/gif
+  - image/svg+xml
+  - image/x-compressed-xcf
+  - image/x-fits
+  - image/x-gimp-gbr
+  - image/x-gimp-gih
+  - image/x-gimp-pat
+  - image/x-pcx
+  - image/x-portable-anymap
+  - image/x-portable-bitmap
+  - image/x-portable-graymap
+  - image/x-portable-pixmap
+  - image/x-psd
+  - image/x-sgi
+  - image/x-sun-raster
+  - image/x-tga
+  - image/x-xbitmap
+  - image/x-xcf
+  - image/x-xwindowdump
+  - image/tiff
+  - image/jpeg
+  - image/x-psp
+  - application/postscript
+  - image/png
+  - image/x-icon
+  - image/x-xpixmap
+  - image/qoi
+  - image/x-exr
+  - image/x-webp
+  - image/webp
+  - image/heif
+  - image/heic
+  - image/avif
+  - application/pdf
+  - image/x-wmf
+  - image/jp2
+  - image/jpeg2000
+  - image/jpx
+  - image/jxl
+  - image/x-xcursor
+  - image/fits
+  - image/openraster
+---
+Type: desktop-application
+ID: org.kde.kolourpaint.desktop
+Package: kolourpaint
+Name:
+  de: KolourPaint
+  C: KolourPaint
+Summary:
+  de: Mal- und Zeichenprogramm
+  C: Paint Program
+Categories:
+- Graphics
+- 2DGraphics
+- RasterGraphics
+Icon:
+  cached:
+  - name: kolourpaint_kolourpaint.png
+    width: 48
+    height: 48
+  - name: kolourpaint_kolourpaint.png
+    width: 64
+    height: 64
+  - name: kolourpaint_kolourpaint.png
+    width: 128
+    height: 128
+Launchable:
+  desktop-id:
+  - org.kde.kolourpaint.desktop
+Provides:
+  mediatypes:
+  - application/x-krita
+  - application/x-navi-animation
+  - image/avif
+  - image/bmp
+  - image/gif
+  - image/heif
+  - image/jpeg
+  - image/jxl
+  - image/openraster
+  - image/png
+  - image/svg+xml
+  - image/svg+xml-compressed
+  - image/tiff
+  - image/vnd.adobe.photoshop
+  - image/vnd.microsoft.icon
+  - image/vnd.wap.wbmp
+  - image/webp
+  - image/x-eps
+  - image/x-exr
+  - image/x-hdr
+  - image/x-icns
+  - image/x-mng
+  - image/x-pcx
+  - image/x-pic
+  - image/x-portable-bitmap
+  - image/x-portable-graymap
+  - image/x-portable-pixmap
+  - image/x-rgb
+  - image/x-sun-raster
+  - image/x-tga
+  - image/x-xbitmap
+  - image/x-xcf
+  - image/x-xpixmap

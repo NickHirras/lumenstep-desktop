@@ -1,0 +1,148 @@
+{
+  "about": "Kinds of file that deserve a well-known app, read by open/LumenOpen.m and store/app_kinds.py. A kind matches a type listed in types, a type that inherits from one in parents, or any type starting with prefix. The first match wins, so keep specific kinds above general ones. Everyday names live in open/English.lproj/Localizable.strings as kind.ID.one and kind.ID.many. apps lists Debian packages, best first; each needs an entry under apps below. categories keeps look-alikes out of the Store's list: an app from Debian's catalog is listed for the kind only when it has one of them.",
+  "kinds": [
+    {"id": "word", "apps": ["libreoffice-writer"], "categories": ["WordProcessor"], "not": ["calibre"], "types": [
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+      "application/vnd.ms-word.document.macroenabled.12",
+      "application/vnd.ms-word.template.macroenabled.12",
+      "application/msword-template"]},
+    {"id": "excel", "apps": ["libreoffice-calc"], "categories": ["Spreadsheet"], "types": [
+      "application/vnd.ms-excel",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+      "application/vnd.ms-excel.sheet.macroenabled.12",
+      "application/vnd.ms-excel.sheet.binary.macroenabled.12",
+      "application/vnd.ms-excel.template.macroenabled.12"]},
+    {"id": "powerpoint", "apps": ["libreoffice-impress"], "categories": ["Presentation"], "types": [
+      "application/vnd.ms-powerpoint",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+      "application/vnd.openxmlformats-officedocument.presentationml.template",
+      "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+      "application/vnd.ms-powerpoint.slideshow.macroenabled.12"]},
+    {"id": "odt", "apps": ["libreoffice-writer"], "categories": ["WordProcessor"], "types": [
+      "application/vnd.oasis.opendocument.text",
+      "application/vnd.oasis.opendocument.text-template",
+      "application/vnd.oasis.opendocument.text-flat-xml",
+      "application/vnd.oasis.opendocument.text-master"]},
+    {"id": "ods", "apps": ["libreoffice-calc"], "categories": ["Spreadsheet"], "types": [
+      "application/vnd.oasis.opendocument.spreadsheet",
+      "application/vnd.oasis.opendocument.spreadsheet-template",
+      "application/vnd.oasis.opendocument.spreadsheet-flat-xml"]},
+    {"id": "odp", "apps": ["libreoffice-impress"], "categories": ["Presentation"], "types": [
+      "application/vnd.oasis.opendocument.presentation",
+      "application/vnd.oasis.opendocument.presentation-template",
+      "application/vnd.oasis.opendocument.presentation-flat-xml"]},
+    {"id": "odg", "apps": ["libreoffice-draw"], "categories": ["VectorGraphics", "FlowChart"], "types": [
+      "application/vnd.oasis.opendocument.graphics",
+      "application/vnd.oasis.opendocument.graphics-template",
+      "application/vnd.oasis.opendocument.graphics-flat-xml"]},
+    {"id": "rtf", "apps": ["libreoffice-writer"], "categories": ["WordProcessor"], "types": [
+      "application/rtf", "text/rtf"]},
+    {"id": "pages", "apps": ["libreoffice-writer"], "categories": ["WordProcessor"], "types": [
+      "application/vnd.apple.pages", "application/x-iwork-pages-sffpages"]},
+    {"id": "numbers", "apps": ["libreoffice-calc"], "categories": ["Spreadsheet"], "types": [
+      "application/vnd.apple.numbers", "application/x-iwork-numbers-sffnumbers"]},
+    {"id": "keynote", "apps": ["libreoffice-impress"], "categories": ["Presentation"], "types": [
+      "application/vnd.apple.keynote", "application/x-iwork-keynote-sffkey"]},
+    {"id": "publisher", "apps": ["libreoffice-draw"], "categories": ["Publishing", "VectorGraphics"], "types": [
+      "application/vnd.ms-publisher"]},
+    {"id": "visio", "apps": ["libreoffice-draw"], "categories": ["VectorGraphics", "FlowChart"], "types": [
+      "application/vnd.visio", "application/vnd.ms-visio.drawing.main+xml"]},
+    {"id": "gimp", "apps": ["gimp"], "categories": ["RasterGraphics"], "types": [
+      "image/x-xcf", "image/x-compressed-xcf"]},
+    {"id": "photoshop", "apps": ["gimp", "krita"], "categories": ["RasterGraphics"], "types": [
+      "image/vnd.adobe.photoshop"]},
+    {"id": "krita", "apps": ["krita"], "categories": ["RasterGraphics"], "types": [
+      "application/x-krita", "image/openraster"]},
+    {"id": "svg", "apps": ["inkscape"], "categories": ["VectorGraphics", "Viewer"], "types": [
+      "image/svg+xml", "image/svg+xml-compressed"]},
+    {"id": "illustrator", "apps": ["inkscape"], "categories": ["VectorGraphics"], "types": [
+      "application/illustrator", "application/vnd.corel-draw"]},
+    {"id": "postscript", "apps": ["evince"], "categories": ["Viewer", "VectorGraphics"], "types": [
+      "application/postscript", "image/x-eps"]},
+    {"id": "raw", "apps": ["rawtherapee"], "categories": ["Photography", "Viewer"], "types": [
+      "image/x-dcraw"], "parents": ["image/x-dcraw"]},
+    {"id": "picture", "apps": ["loupe"], "categories": ["Viewer"], "types": [
+      "image/gif", "image/bmp", "image/avif", "image/heif", "image/jxl", "image/vnd.microsoft.icon",
+      "image/x-tga", "image/x-portable-pixmap", "image/x-portable-anymap"]},
+    {"id": "ebook", "apps": ["foliate"], "categories": ["Viewer"], "types": [
+      "application/epub+zip", "application/x-mobipocket-ebook", "application/vnd.amazon.mobi8-ebook",
+      "application/x-fictionbook+xml", "application/x-zip-compressed-fb2"]},
+    {"id": "comic", "apps": ["evince"], "categories": ["Viewer"], "types": [
+      "application/vnd.comicbook+zip", "application/vnd.comicbook-rar", "application/x-cbr",
+      "application/x-cbz", "application/x-cb7", "application/x-cbt"]},
+    {"id": "djvu", "apps": ["evince"], "categories": ["Viewer"], "types": [
+      "image/vnd.djvu", "image/vnd.djvu+multipage"]},
+    {"id": "xps", "apps": ["evince"], "categories": ["Viewer"], "types": [
+      "application/oxps", "application/vnd.ms-xpsdocument"]},
+    {"id": "cad", "apps": ["librecad"], "categories": ["Engineering"], "types": [
+      "image/vnd.dxf", "image/vnd.dwg"]},
+    {"id": "dia", "apps": ["dia"], "categories": ["Graphics", "FlowChart"], "types": [
+      "application/x-dia-diagram"]},
+    {"id": "blender", "apps": ["blender"], "categories": ["3DGraphics"], "types": [
+      "application/x-blender"]},
+    {"id": "torrent", "apps": ["transmission-gtk"], "categories": ["P2P", "FileTransfer"], "types": [
+      "application/x-bittorrent"]},
+    {"id": "sound", "apps": ["vlc"], "categories": ["Audio", "Player"], "prefix": "audio/", "types": []},
+    {"id": "video", "apps": ["vlc"], "categories": ["Video", "Player"], "prefix": "video/", "types": [
+      "application/vnd.rn-realmedia", "application/vnd.ms-asf", "application/x-matroska"]}
+  ],
+  "apps": {
+    "libreoffice-writer": {"name": "LibreOffice Writer", "desktop": "libreoffice-writer.desktop",
+      "summary": "Write letters, reports and other documents. Opens and saves Word files."},
+    "libreoffice-calc": {"name": "LibreOffice Calc", "desktop": "libreoffice-calc.desktop",
+      "summary": "Work with spreadsheets, sums and charts. Opens and saves Excel files."},
+    "libreoffice-impress": {"name": "LibreOffice Impress", "desktop": "libreoffice-impress.desktop",
+      "summary": "Make and show slides. Opens and saves PowerPoint files."},
+    "libreoffice-draw": {"name": "LibreOffice Draw", "desktop": "libreoffice-draw.desktop",
+      "summary": "Draw diagrams, flow charts and page layouts."},
+    "gimp": {"name": "GIMP", "desktop": "gimp.desktop",
+      "summary": "Edit photos and make pictures with layers and brushes."},
+    "krita": {"name": "Krita", "desktop": "org.kde.krita.desktop",
+      "summary": "Paint and sketch with brushes made for artists."},
+    "inkscape": {"name": "Inkscape", "desktop": "org.inkscape.Inkscape.desktop",
+      "summary": "Draw logos, icons and illustrations that stay sharp at any size."},
+    "evince": {"name": "Document Viewer", "desktop": "org.gnome.Evince.desktop",
+      "summary": "Read documents, scanned books and comics page by page."},
+    "rawtherapee": {"name": "RawTherapee", "desktop": "rawtherapee.desktop",
+      "summary": "Develop the raw photos a camera saves."},
+    "loupe": {"name": "Image Viewer", "desktop": "org.gnome.Loupe.desktop",
+      "summary": "Look at pictures of many kinds, including moving ones."},
+    "foliate": {"name": "Foliate", "desktop": "com.github.johnfactotum.Foliate.desktop",
+      "summary": "Read e-books, with bookmarks and notes."},
+    "librecad": {"name": "LibreCAD", "desktop": "librecad.desktop",
+      "summary": "View and draw technical plans."},
+    "dia": {"name": "Dia", "desktop": "org.gnome.Dia.desktop",
+      "summary": "Draw diagrams and flow charts."},
+    "blender": {"name": "Blender", "desktop": "blender.desktop",
+      "summary": "Model, animate and render in 3D."},
+    "transmission-gtk": {"name": "Transmission", "desktop": "transmission-gtk.desktop",
+      "summary": "Download the files a torrent points to."},
+    "vlc": {"name": "VLC", "desktop": "vlc.desktop",
+      "summary": "Play nearly any video or sound file."}
+  },
+  "programs": {
+    "windows": ["application/x-ms-dos-executable", "application/vnd.microsoft.portable-executable",
+      "application/x-msdownload", "application/x-msi", "application/x-ms-shortcut", "application/x-bat"],
+    "mac": ["application/x-apple-diskimage"],
+    "android": ["application/vnd.android.package-archive"],
+    "other": ["application/x-executable", "application/x-pie-executable", "application/x-sharedlib",
+      "application/x-object", "application/x-core", "application/vnd.appimage",
+      "application/x-iso9660-appimage", "application/x-rpm", "application/x-java-archive",
+      "application/x-java", "application/vnd.flatpak", "application/vnd.flatpak.ref",
+      "application/vnd.snap"]
+  },
+  "text": ["application/x-zerosize", "application/json", "application/xml", "application/x-yaml",
+    "application/yaml", "application/toml", "application/x-shellscript", "application/javascript",
+    "application/x-desktop", "application/x-php", "application/sql", "application/x-perl",
+    "application/x-ruby", "application/x-python", "application/x-subrip", "application/x-awk",
+    "application/x-csh", "application/x-m4", "application/x-troff-man", "application/xml-dtd",
+    "application/xslt+xml", "application/x-docbook+xml", "application/ld+json", "application/schema+json",
+    "application/x-ipynb+json", "application/geo+json", "application/pgp-keys", "application/pgp-signature",
+    "application/x-pem-file", "application/x-wine-extension-ini", "application/x-setupscript",
+    "application/x-gettext-translation", "application/x-theme", "application/x-nfo", "application/mbox",
+    "application/x-tex", "application/x-bibtex", "message/rfc822"]
+}

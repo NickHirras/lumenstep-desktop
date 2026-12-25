@@ -3,6 +3,7 @@
 # Delegate graphical opens to gio so desktop entries with quoted Exec= paths
 # (such as custom URI scheme handlers in paths with spaces) work under
 # XDG_CURRENT_DESKTOP=LumenStep, where Debian's xdg-open uses its generic parser.
+# Files and folders go to lumen-open first.
 set -eu
 
 target=""
@@ -13,6 +14,19 @@ if [ "$#" -eq 1 ]; then
     esac
 elif [ "$#" -eq 2 ] && [ "$1" = "--" ]; then
     target="$2"
+fi
+
+# A file or folder goes to lumen-open, which opens it in its app or says that
+# no app on this computer opens that kind of file and leads to one that does.
+# Addresses and other links stay with gio.
+opener="${LUMEN_OPEN:-/usr/lib/lumenstep/bin/lumen-open}"
+if [ -n "$target" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ -x "$opener" ]; then
+    case "$target" in
+        file:*) exec "$opener" -- "$target" ;;
+    esac
+    if [ -e "$target" ]; then
+        exec "$opener" -- "$target"
+    fi
 fi
 
 if [ -n "$target" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v gio >/dev/null 2>&1; then

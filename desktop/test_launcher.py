@@ -207,6 +207,19 @@ assert Pins(['first.desktop']).order == ['first.desktop']
                         break
                 time.sleep(0.02)
             self.assertEqual(lines, expected)
+            # A file or folder goes to the shared opener, which also answers
+            # when no app opens it. An address never does.
+            opener = root / 'lumen-open'
+            opener.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{root}/opened.txt"\n')
+            opener.chmod(0o755)
+            document = root / 'Budget for March.docx'
+            document.write_bytes(b'sample')
+            with_opener = dict(env, LUMEN_OPEN=str(opener))
+            subprocess.run([str(wrapper), str(document)], env=with_opener, check=True)
+            subprocess.run([str(wrapper), '--', document.as_uri()], env=with_opener, check=True)
+            subprocess.run([str(wrapper), 'lumentest://oauth/callback?code=later'], env=with_opener, check=True)
+            self.assertEqual((root / 'opened.txt').read_text().splitlines(),
+                             ['--', str(document), '--', document.as_uri()])
             version = subprocess.run(
                 [str(wrapper), '--version'], env=env, check=True, capture_output=True, text=True)
             self.assertIn('xdg-open', version.stdout)

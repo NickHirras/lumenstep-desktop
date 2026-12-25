@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Open a file in its app. When no app on the computer opens that kind of file,
+# say so and lead to apps that do. Apps call this through kit/LumenOpen.h and
+# other programs through xdg-open. See open/README.md.
+set -eu
+root=/usr/lib/lumenstep
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    export LUMEN_NATIVE=1
+else
+    unset LUMEN_NATIVE
+fi
+export LUMEN_INSTALLED=1 GNUSTEP_CONFIG_FILE="$root/runtime.conf"
+exec "$root/work/open/start-installed" "$@"

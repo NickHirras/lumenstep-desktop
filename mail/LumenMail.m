@@ -12,6 +12,7 @@
 #import "../kit/LumenBar.inc"
 #import "../kit/LumenSegments.inc"
 #import "../kit/LumenForm.inc"
+#import "../kit/LumenOpen.inc"
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenLifetime.inc"
@@ -485,7 +486,8 @@ static NSString *const LMDraftsSource = @"local:drafts";
     NSMutableDictionary *selectedRow;
     BOOL bodyLoading, manualRefresh;
     NSString *bodyError;
-    NSMutableDictionary *attachmentStates;
+    NSMutableDictionary *attachmentStates, *attachmentFiles;
+    NSString *savedAttachment;
     unsigned attachmentSerial;
 
     unsigned writeSerial;
@@ -1018,6 +1020,10 @@ static NSString *const LMDraftsSource = @"local:drafts";
                 [self addSubview:button];
             }
             LMBarButton *button = [[self subviews] objectAtIndex:index];
+            // Once it is saved, choosing it again opens that copy.
+            [button setToolTip:[controller attachmentStateAtIndex:index] == 2
+                ? [NSString stringWithFormat:@"Open %@",name]
+                : [NSString stringWithFormat:@"Save %@ to Downloads, %@",name,size]];
             [button configure:[button toolTip] label:@"" selected:NO palette:LMPaletteCurrent()];
             [button setFrame:NSMakeRect(x,rowTop,w,30)];
             x += w + 8;
@@ -2747,6 +2753,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     localDrafts = [[drafts allDrafts] retain];
     rows = [[NSMutableArray alloc] init];
     attachmentStates = [[NSMutableDictionary alloc] init];
+    attachmentFiles = [[NSMutableDictionary alloc] init];
     pendingWrites = [[NSMutableDictionary alloc] init];
     layouts = [NSOperationQueue new];
     [layouts setMaxConcurrentOperationCount:2];
@@ -2776,7 +2783,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [listStatus release]; [listError release]; [query release]; [phaseText release];
     [selectedId release]; [selectedRow release]; [bodyError release];
     [notificationTarget release]; [wantedMessage release]; [wantedSources release];
-    [attachmentStates release]; [pendingWrites release]; [bannerText release]; [pendingLocation release];
+    [attachmentStates release]; [attachmentFiles release]; [savedAttachment release]; [pendingWrites release]; [bannerText release]; [pendingLocation release];
     [super dealloc];
 }
 
@@ -3963,6 +3970,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [listStatus release]; listStatus = nil;
     [listError release]; listError = nil;
     for (id key in [attachmentStates allKeysForObject:[NSNumber numberWithInt:2]]) [attachmentStates removeObjectForKey:key];
+    [attachmentFiles removeAllObjects];
     refreshing = NO;
     page = LMPageMessages;
     if (!local && !localStore) {
@@ -4066,6 +4074,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [selectedRow release]; selectedRow = [[NSMutableDictionary alloc] initWithDictionary:row];
     [bodyError release]; bodyError = nil;
     for (id key in [attachmentStates allKeysForObject:[NSNumber numberWithInt:2]]) [attachmentStates removeObjectForKey:key];
+    [attachmentFiles removeAllObjects];
     if ([self isDraftView]) bodyLoading = NO;
     else { bodyLoading = YES; [self requestBodyFor:rid]; }
     if ([window firstResponder] == listView) page = LMPageMessages;
@@ -4554,20 +4563,25 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (void)saveAttachments:(id)sender {
     NSUInteger count = [[selectedRow objectForKey:@"attachments"] count];
+    [attachmentFiles removeAllObjects];   // The command saves; choosing a saved attachment opens it.
     for (NSUInteger i=0; i<count; i++) [self openAttachmentAtIndex:i];
 }
 
 - (void)saveDecodedAttachment:(NSData *)data name:(NSString *)name key:(NSArray *)key error:(NSString *)err {
-    NSString *saved = nil;
+    NSString *saved = nil, *path = nil;
     if (data) {
         NSString *dir = [LMailHome() stringByAppendingPathComponent:@"Downloads"];
         [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-        saved = [LMailSaveAttachment(dir, name, data) lastPathComponent];
+        path = LMailSaveAttachment(dir, name, data);
+        saved = [path lastPathComponent];
     }
     if (saved) {
         [attachmentStates setObject:[NSNumber numberWithInt:2] forKey:key];
+        [attachmentFiles setObject:path forKey:key];
+        [savedAttachment release]; savedAttachment = [path copy];
         LMTrace(@"Mail attachment: saved %@ bytes=%lu", saved, (unsigned long)[data length]);
-        [self showBanner:[NSString stringWithFormat:@"Saved “%@” to Downloads.", saved] kind:2];
+        [self setBannerText:[NSString stringWithFormat:@"Saved “%@” to Downloads.", saved] kind:2
+                actionTitle:@"Open" action:@selector(openSavedAttachment:)];
     } else {
         [attachmentStates removeObjectForKey:key];
         LMTrace(@"Mail attachment: failed");
@@ -4576,12 +4590,29 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     [readerHeader setNeedsDisplay:YES];
 }
 
+// The saved copy opens in its app. When no app here opens its kind, the
+// shared sheet says so and leads to apps that do.
+- (void)openSavedFile:(NSString *)path {
+    NSString *name = [path lastPathComponent];
+    LMReview *review = nil;
+    LMOpenResult result = [LMOpener openPath:path owner:window header:0 review:&review];
+    [review setTextScale:MailScale() touch:NO rightToLeft:MailRTL(surface)];
+    LMTrace(@"Mail attachment: open %@ result=%d", name, (int)result);
+    if (result == LMOpenUnavailable)
+        [self showBanner:[NSString stringWithFormat:@"“%@” couldn’t be opened. It is in Downloads.", name] kind:1];
+}
+
+- (void)openSavedAttachment:(id)sender { if (savedAttachment) [self openSavedFile:savedAttachment]; }
+
 - (void)openAttachmentAtIndex:(NSUInteger)index {
     NSArray *atts = [selectedRow objectForKey:@"attachments"];
     if (![atts isKindOfClass:[NSArray class]] || index >= [atts count] || (!client && !localStore)) return;
     NSDictionary *att = [atts objectAtIndex:index];
     NSArray *key = [self attachmentKey:index];
     if ([[attachmentStates objectForKey:key] intValue] == 1) return;
+    // Chosen again once it is saved: open that copy instead of saving another.
+    NSString *copy = [attachmentFiles objectForKey:key];
+    if (copy && [[NSFileManager defaultManager] fileExistsAtPath:copy]) { [self openSavedFile:copy]; return; }
     if (LMailNumber([att objectForKey:@"size"]) > 100000000) {
         [self showBanner:@"That attachment is too large to open here." kind:1];
         return;

@@ -47,6 +47,7 @@ COPY projectcenter /work/projectcenter
 COPY editor /work/editor
 COPY terminal /work/terminal
 COPY mail mail
+COPY open open
 COPY desktop/build-apps desktop/build-apps
 RUN bash desktop/build-apps
 

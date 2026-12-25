@@ -444,6 +444,7 @@
         case StoreCategoryRepositories: return @"Repositories";
         case StoreCategoryLocalDeb: return @"Local .deb";
         case StoreCategoryFirmware: return @"Firmware";
+        case StoreCategoryOpens: return @"Apps for a File";
     }
     return @"Discover";
 }

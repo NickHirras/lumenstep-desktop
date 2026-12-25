@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Open a file in its app, or say that no app here opens it and lead to one
+# that does. See open/README.md for the options.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+theme="${LUMEN_OPEN_THEME:-}"
+if [[ -z "$theme" ]]; then
+    if [[ -d /work/build/Lumen.theme ]]; then
+        theme="/work/build/Lumen.theme"
+    elif [[ -d /theme/Lumen.theme ]]; then
+        theme="/theme/Lumen.theme"
+    else
+        theme="$repo_root/build/Lumen.theme"
+    fi
+fi
+
+if [[ -n "${LUMEN_OPEN_APP:-}" ]]; then
+    app="$LUMEN_OPEN_APP"
+elif [[ -x /opt/LumenOpen.app/LumenOpen ]]; then
+    app="/opt/LumenOpen.app/LumenOpen"
+else
+    app="$repo_root/build/open/LumenOpen.app/LumenOpen"
+fi
+
+backend=()
+if [[ -n "${LUMEN_NATIVE:-}" || ( -n "${WAYLAND_DISPLAY:-}" && -z "${DISPLAY:-}" ) ]]; then
+    backend=(-GSBackend libgnustep-wayland)
+fi
+
+exec "$app" \
+    "${backend[@]}" \
+    -GSTheme "$theme" \
+    -GSSuppressAppIcon YES \
+    -NSInterfaceStyleDefault NSWindows95InterfaceStyle \
+    -NSMenuInterfaceStyle NSWindows95InterfaceStyle \
+    "$@"

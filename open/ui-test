@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Drive the "no app opens this file" moment by keyboard and capture it: the
+# small window that xdg-open and the dock reach, the sheet in Files and in
+# Mail, and the Store arriving on the apps for a kind of file, in light, dark
+# and compact. The files are samples, the apps that "open" them are scripts
+# that write down what they were given, and nothing is installed outside the
+# disposable container. Pass scenario names to run a few. open/running-test
+# covers the request reaching a Store that is already running.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+out=build/open-ui
+rm -rf "$out" && mkdir -p "$out"
+mounts=(-v "$PWD:/source:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/out")
+# Real catalog pictures for the captures, when a folder of them is at hand.
+[[ -z ${LUMEN_OPEN_UI_CATALOG:-} ]] || mounts+=(-v "$LUMEN_OPEN_UI_CATALOG:/catalog:ro")
+podman run --rm --init --network=none --cpus=4 "${mounts[@]}" \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    cd /work
+    rm -rf kit open store files mail
+    cp -r /source/{kit,open,store,files,mail} .
+    mkdir -p login build/files
+    cp /source/login/xdg-open login/
+    export LUMEN_JOBS=2
+    {
+        nice -n 15 bash open/build.sh
+        nice -n 15 bash store/build.sh
+        nice -n 15 bash files/compile
+        nice -n 15 bash mail/build.sh
+    } >/out/build.log 2>&1 || { tail -40 /out/build.log; exit 1; }
+    for app in open/LumenOpen store/LumenStore files/LumenFiles mail/LumenMail; do
+        rm -rf "/opt/${app#*/}.app" && cp -r "build/$app.app" /opt/
+    done
+    install -m755 build/store/lumen-store-helper /usr/libexec/lumen-store-helper
+    export XDG_RUNTIME_DIR=/tmp/runtime GNUSTEP_USER_ROOT=/tmp/gs
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    MAGICK_THREAD_LIMIT=2 timeout 600 xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- \
+        python3 -B open/ui-test.py /out "$@"' ui-test "$@"
+ls "$out"/*.png | wc -l

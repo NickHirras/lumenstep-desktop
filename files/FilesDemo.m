@@ -16,6 +16,7 @@
 #import "../kit/LumenBeside.inc"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
+#import "../kit/LumenOpen.inc"
 #import "../kit/LumenChoice.h"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
@@ -4026,13 +4027,20 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         }
     }
     if (installedSession() && sender != nil) {
-        GError *error = NULL;
-        gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, &error);
-        if (uri && g_app_info_launch_default_for_uri(uri, NULL, &error))
-            LMRecentRecord(path, @"Files");
-        else [self showStatus:error ? [NSString stringWithUTF8String:error->message] : @"Could not open file."];
-        g_clear_error(&error);
-        g_free(uri);
+        // The file's app opens it. When no app here opens its kind, the
+        // shared sheet says so and leads to apps that do.
+        LMOpenResult result = [LMOpener openPath:path owner:[self window] header:[self reviewHeaderHeight] review:NULL];
+        if (result == LMOpenOpened) LMRecentRecord(path, @"Files");
+        else if (result == LMOpenUnavailable) {
+            GError *error = NULL;
+            gchar *uri = g_filename_to_uri([path fileSystemRepresentation], NULL, &error);
+            if (uri && g_app_info_launch_default_for_uri(uri, NULL, &error))
+                LMRecentRecord(path, @"Files");
+            else [self showStatus:@"Could not open file."];
+            g_clear_error(&error);
+            g_free(uri);
+        }
+        if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesOpen: result=%d path=%@", (int)result, path);
         return;
     }
     if (sender == nil && previewWindow && [previewWindow isVisible]) {

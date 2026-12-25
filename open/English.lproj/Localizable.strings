@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Opening a file that no app here opens. Every word a person reads, in plain
+   language: say "kind of file" and "app", never the system's names for them.
+   kind.ID.one completes "It is …" and kind.ID.many completes "Apps that open
+   …" and "no app on this computer opens … yet". The IDs are in kinds.json. */
+
+"app.name" = "Open";
+
+"ask.title" = "No app opens “%@” yet";
+"ask.message.kind" = "It is %1$@, and no app on this computer opens %2$@ yet. The Store can show apps that do.";
+"ask.message.other" = "It is a file of the kind “%@”, and no app on this computer opens that kind yet. The Store can show apps that do.";
+"ask.message.unnamed" = "No app on this computer opens this kind of file yet. The Store can show apps that do.";
+"ask.find" = "Find an App";
+"ask.alternative" = "Open in %@";
+
+"unknown.title" = "LumenStep can’t tell what “%@” is";
+"unknown.message" = "Nothing about the file says what kind it is, so there is no app to suggest. If you know which app made it, open that app and choose the file from there.";
+
+"program.title" = "“%@” can’t be opened here";
+"program.windows" = "It is a program made for Windows, so it can’t run on this computer as it is. The Store may have the same app made for LumenStep.";
+"program.mac" = "It is a program made for a Mac, so it can’t run on this computer. The Store may have the same app made for LumenStep.";
+"program.android" = "It is an app made for Android phones and tablets, so it can’t run on this computer. The Store may have the same app made for LumenStep.";
+"program.other" = "It is a program, not a document, and opening it here won’t run it. Apps for this computer come from the Store.";
+
+"missing.title" = "“%@” is no longer there";
+"missing.message" = "It may have been moved, renamed or deleted, or the drive it was on may have been removed.";
+
+"failed.title" = "“%@” couldn’t be opened";
+"failed.message" = "%@ didn’t start. Try again, or open the app first and choose the file from there.";
+"store.title" = "The Store couldn’t be opened";
+"store.message" = "Open the Store from All Apps and search for the kind of file you want to open.";
+
+"kind.other.many" = "“%@” files";
+"kind.unnamed.many" = "this kind of file";
+
+"kind.word.one" = "a Word document";
+"kind.word.many" = "Word documents";
+"kind.excel.one" = "an Excel spreadsheet";
+"kind.excel.many" = "Excel spreadsheets";
+"kind.powerpoint.one" = "a PowerPoint presentation";
+"kind.powerpoint.many" = "PowerPoint presentations";
+"kind.odt.one" = "an OpenDocument text document";
+"kind.odt.many" = "OpenDocument text documents";
+"kind.ods.one" = "an OpenDocument spreadsheet";
+"kind.ods.many" = "OpenDocument spreadsheets";
+"kind.odp.one" = "an OpenDocument presentation";
+"kind.odp.many" = "OpenDocument presentations";
+"kind.odg.one" = "an OpenDocument drawing";
+"kind.odg.many" = "OpenDocument drawings";
+"kind.rtf.one" = "a rich text document";
+"kind.rtf.many" = "rich text documents";
+"kind.pages.one" = "a Pages document";
+"kind.pages.many" = "Pages documents";
+"kind.numbers.one" = "a Numbers spreadsheet";
+"kind.numbers.many" = "Numbers spreadsheets";
+"kind.keynote.one" = "a Keynote presentation";
+"kind.keynote.many" = "Keynote presentations";
+"kind.publisher.one" = "a Publisher document";
+"kind.publisher.many" = "Publisher documents";
+"kind.visio.one" = "a Visio drawing";
+"kind.visio.many" = "Visio drawings";
+"kind.gimp.one" = "a GIMP picture";
+"kind.gimp.many" = "GIMP pictures";
+"kind.photoshop.one" = "a Photoshop picture";
+"kind.photoshop.many" = "Photoshop pictures";
+"kind.krita.one" = "a Krita painting";
+"kind.krita.many" = "Krita paintings";
+"kind.svg.one" = "an SVG drawing";
+"kind.svg.many" = "SVG drawings";
+"kind.illustrator.one" = "an Illustrator drawing";
+"kind.illustrator.many" = "Illustrator drawings";
+"kind.postscript.one" = "a PostScript document";
+"kind.postscript.many" = "PostScript documents";
+"kind.raw.one" = "a raw photo from a camera";
+"kind.raw.many" = "raw photos from cameras";
+"kind.picture.one" = "a picture";
+"kind.picture.many" = "pictures of this kind";
+"kind.ebook.one" = "an e-book";
+"kind.ebook.many" = "e-books";
+"kind.comic.one" = "a comic book";
+"kind.comic.many" = "comic books";
+"kind.djvu.one" = "a DjVu document";
+"kind.djvu.many" = "DjVu documents";
+"kind.xps.one" = "an XPS document";
+"kind.xps.many" = "XPS documents";
+"kind.cad.one" = "a technical drawing";
+"kind.cad.many" = "technical drawings";
+"kind.dia.one" = "a Dia diagram";
+"kind.dia.many" = "Dia diagrams";
+"kind.blender.one" = "a Blender 3D file";
+"kind.blender.many" = "Blender 3D files";
+"kind.torrent.one" = "a torrent";
+"kind.torrent.many" = "torrents";
+"kind.sound.one" = "a sound file";
+"kind.sound.many" = "sound files of this kind";
+"kind.video.one" = "a video";
+"kind.video.many" = "videos of this kind";

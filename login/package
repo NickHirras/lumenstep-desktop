@@ -160,6 +160,11 @@ mkdir -p "$root"/{opt/lumen,local/lib/GNUstep/Bundles}
 sed 's|^GNUSTEP_LOCAL_LIBRARY=.*|GNUSTEP_LOCAL_LIBRARY=/usr/lib/lumenstep/local/lib/GNUstep|' \
     /etc/GNUstep/GNUstep.conf >"$root/runtime.conf"
 cp /opt/lumen/{gpbs,lumen-open-dispatch} "$root/opt/lumen/"
+# Opens a file in its app, or says that no app here opens it. Apps and the
+# session's xdg-open both call it.
+cp -r /opt/LumenOpen.app "$root/opt/"
+install -Dm755 open/start "$root/work/open/start"
+install -Dm755 login/lumen-open "$root/bin/lumen-open"
 cp -r /opt/Lumen{Header,Menus,Accessibility}.bundle "$root/opt/"
 cp -r /usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle "$root/local/lib/GNUstep/Bundles/"
 cp /usr/share/doc/gnustep-back-common/copyright "$doc/gnustep-back.copyright"

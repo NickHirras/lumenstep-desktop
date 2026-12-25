@@ -34,6 +34,7 @@ from dock_stacks import (
     folder_accessible_label,
     folder_key,
     normalize_folder_path,
+    open_item_default,
     parse_desktop_actions,
     render_folder_stack_icon,
     sanitize_exec,
@@ -232,6 +233,22 @@ class DockStacksUnitTests(unittest.TestCase):
             self.assertEqual(restarted.recent_for_app(files), [])
             self.assertTrue(clear_recent_history())
             self.assertEqual(xbel.read_text(), payload)
+
+    def test_a_file_from_the_dock_goes_to_the_shared_opener(self):
+        # It starts the file's app, or says that no app here opens it.
+        with tempfile.TemporaryDirectory() as tmp:
+            asked = Path(tmp, 'asked')
+            opener = Path(tmp, 'lumen-open')
+            opener.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{asked}"\n')
+            opener.chmod(0o755)
+            document = Path(tmp, 'Budget.docx')
+            document.write_bytes(b'sample')
+            with patch.dict(os.environ, {'LUMEN_OPEN': str(opener)}):
+                self.assertTrue(open_item_default(None, str(document)))
+            deadline = time.monotonic() + 2
+            while not asked.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(asked.read_text().splitlines(), ['--', str(document)])
 
     def test_dock_json_persistence_and_migration(self):
         cfg = self.root / 'config'

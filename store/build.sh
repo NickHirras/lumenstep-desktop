@@ -25,8 +25,14 @@ flags="$(gnustep-config --objc-flags) -std=gnu11 -Wall"
 libs="$(gnustep-config --gui-libs)"
 
 gcc $flags -o "$app/LumenStore" \
-    store/main.m store/StoreModels.m store/StoreAPTBackend.m store/StoreAuthorization.m store/StoreViews.m \
+    store/main.m store/StoreModels.m store/StoreAPTBackend.m store/StoreAuthorization.m store/StoreKinds.m store/StoreViews.m \
     $libs
+
+# Words in catalogs, and the lookup of apps for one kind of file with the
+# table it shares with the opener.
+rm -rf "$app/Resources/English.lproj"
+cp -r store/English.lproj "$app/Resources/"
+install -m644 store/app_kinds.py open/kinds.json "$app/Resources/"
 
 gcc -std=gnu11 -O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     -o build/store/lumen-store-helper store/lumen-store-helper.c

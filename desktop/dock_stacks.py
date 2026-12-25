@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import time
 from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as StdET
@@ -1040,6 +1041,15 @@ def open_item_default(desktop, item_path: str) -> bool:
         return False
     if os.path.isdir(norm):
         return open_folder_in_files(desktop, norm)
+    # The shared opener starts the file's app, or says that no app on this
+    # computer opens that kind of file and leads to one that does.
+    opener = os.environ.get('LUMEN_OPEN') or '/usr/lib/lumenstep/bin/lumen-open'
+    if os.access(opener, os.X_OK):
+        try:
+            subprocess.Popen([opener, '--', norm], stdin=subprocess.DEVNULL, start_new_session=True)
+            return True
+        except OSError:
+            pass
     gfile = Gio.File.new_for_path(norm)
     try:
         content_type, _ = Gio.content_type_guess(norm, None)

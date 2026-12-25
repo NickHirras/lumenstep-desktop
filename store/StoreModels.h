@@ -15,7 +15,8 @@ typedef enum {
     StoreCategoryUpdates,
     StoreCategoryRepositories,
     StoreCategoryLocalDeb,
-    StoreCategoryFirmware
+    StoreCategoryFirmware,
+    StoreCategoryOpens      // apps that open one kind of file; reached from a file, not the sidebar
 } StoreCategory;
 
 @interface StorePackage : NSObject {

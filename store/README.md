@@ -20,6 +20,22 @@ Store uses the unified 48-unit header (`width - 164` trailing reservation), an i
 
 If a post-commit change is interrupted, Store reconciles the recorded checkpoint against `dpkg` when the catalog loads and tells you whether the target package was installed or removed, while keeping **Reload Catalog** in Activity as the explicit verification step before starting another review. Reload never resubmits a transaction. A private, unencrypted record in `$XDG_STATE_HOME/lumenstep/store/result.plist` (default `~/.local/state`) retains the operation metadata and unresolved status across restarts. Logs, key contents, package files and authorization data stay out of this record.
 
+## Apps for a kind of file
+
+When a person opens a file that no app on the computer opens, the [shared opener](../open/README.md) starts Store with `-OpensKind TYPE -KindName WORDS -ForFile PATH`, or sends the same request to a running Store as the `open_kind` navigation command. Store shows **Apps that open Word documents**: up to eight apps, the best-known first, each with its name, one line and its picture. The design is [A file with no app](../docs/hig/workflows.md#a-file-with-no-app).
+
+- **Install…** opens the app's page with the usual review over it, so authorization, a standard account and a failed download are handled exactly as for any other install. **Details** opens the page alone.
+- When the install finishes and Store is still the window in use, the file opens in the new app. Otherwise the list and the app's page offer **Open “Budget.docx”** in place of **Open**. Opening goes through `lumen-open --with`.
+- When nothing opens the kind, the page says so and offers nothing.
+
+**Where the list comes from.** [app_kinds.py](app_kinds.py) answers “which apps open this type”, best first, as JSON. It needs only Python’s standard library.
+
+1. [open/kinds.json](../open/kinds.json) names one well-known app for Word, Excel and PowerPoint files, OpenDocument and about thirty other kinds, with a name and one plain line for each. This is all there is on a computer that has never been online, and the page then says more will follow. When Store has downloaded its lists, the page looks again by itself.
+2. Debian’s AppStream catalog (DEP-11) supplies the rest. `lumenstep-store` depends on `appstream`, which makes every `apt update` fetch `dists/trixie/*/dep11/Components-*.yml.gz` into `/var/lib/apt/lists`, and on `apt-config-icons`, which adds the 48 and 64 unit pictures that land in `/var/lib/swcatalog/icons`. The script reads those files directly and keeps an index in `~/.cache/lumenstep/store`. An app is listed when it names the type itself. File managers are left out, and archive tools and text editors are left out unless the kind is theirs, because half of Debian’s catalog can “open” a Word document as a zip archive.
+3. The table’s app leads. The catalog’s apps follow, those in the kind’s own categories first, and among those the ones that open more of the kind’s formats.
+
+Try `python3 store/app_kinds.py --type application/msword --lists store/sample-catalog`. `store/sample-catalog` is an excerpt of the real trixie catalog for the tests.
+
 ## Try it
 
 - Run `./lumen desktop-native`, open Store and drag Fieldwork.deb from Files → Assets. The demo is offline.
@@ -67,6 +83,8 @@ The helper re-simulates with a fixed environment after authorization and compare
 **Concurrency limit.** The final simulation and apply are separate APT invocations. Another writer can change dependencies or source state in the gap before APT acquires its locks. The version pin and removal guard reduce this risk. Avoid concurrent package operations. Store does not claim atomic execution or automatic rollback of package scripts.
 
 ## Tests
+
+`python3 -m unittest store/test_app_kinds.py` checks the lookup of apps for a kind of file against `store/sample-catalog`: the well-known app first, the catalog for the long tail, look-alikes left out, a computer that has never been online, and a kind nothing opens. `bash open/ui-test` drives the page by keyboard and ends with an install in the disposable container. `bash open/running-test` hands a kind to a Store that is already running.
 
 Run `bash store/offline-test` from /work inside an isolated, network-disabled rootless Podman development container with a private Xvfb display, the built Lumen theme, Store and kit sources, cached Debian indexes and writable build/store. The test builds the production app and helper, a read-only plan comparison probe and a separate AppKit probe that intercepts dispatch. It checks stale files, version pins, removal constraints, cancellation, activity lifetime, duplicate completion, private recovery, keyboard and pointer navigation, compact layout, dark mode with 200% text and reduced motion, and deterministic mock `fwupdmgr` flows (missing `fwupd` enablement, device inventory, `LMReview`, cancellation, apply and error recovery) without touching real host hardware. Screenshots and logs go to build/store.
 

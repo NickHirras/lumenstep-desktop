@@ -151,6 +151,7 @@ int main(int argc, char **argv) {
     const char *record_date = NULL;
     const char *sample_text = NULL;
     const char *sample_size = NULL;
+    const char *kind_type = NULL, *kind_name = NULL, *kind_file = NULL;
     size_t record_kind = 0;
     bool literal = false;
     bool no_recent = false;
@@ -196,6 +197,19 @@ int main(int argc, char **argv) {
             }
             if (!strcmp(arg, "-SpecimenSize") && i + 1 < argc) {
                 sample_size = argv[++i];
+                continue;
+            }
+            /* The shared opener asks the Store for apps that open one kind of file. */
+            if (!strcmp(arg, "-OpensKind") && i + 1 < argc) {
+                kind_type = argv[++i];
+                continue;
+            }
+            if (!strcmp(arg, "-KindName") && i + 1 < argc) {
+                kind_name = argv[++i];
+                continue;
+            }
+            if (!strcmp(arg, "-ForFile") && i + 1 < argc) {
+                kind_file = argv[++i];
                 continue;
             }
             size_t kind = 0;
@@ -290,6 +304,15 @@ int main(int argc, char **argv) {
             g_ptr_array_free(uris, TRUE);
             return 0;
         }
+    }
+
+    /* A busy Store keeps its page. The request below still raises its window. */
+    if (kind_type && !strcmp(app_id, "org.lumenstep.store")) {
+        GString *json = g_string_new("{");
+        json_add_string(json, "type", kind_type);
+        json_add_string(json, "name", kind_name);
+        json_add_string(json, "file", kind_file);
+        perform(bus, app_id, obj_path, "open_kind", json);
     }
 
     /* Select the record first. The ordinary request below then raises the

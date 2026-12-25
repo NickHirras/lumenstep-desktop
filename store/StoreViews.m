@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "StoreViews.h"
 #import "StorePlan.h"
+#import "StoreKinds.h"
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenSegments.inc"
@@ -200,6 +201,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
         case StoreCategorySystem:       return LMIconFolder;
         case StoreCategoryRepositories: return LMIconArchive;
         case StoreCategoryLocalDeb:     return LMIconPackage;
+        case StoreCategoryOpens:        return LMIconPackage;
     }
     return LMIconPackage;
 }
@@ -755,6 +757,8 @@ static LMIcon iconForCategory(StoreCategory cat) {
 - (void)dropWellTitle:(NSString *)title subtitle:(NSString *)sub busy:(BOOL)busy showLoader:(BOOL)showLoader;
 - (void)infoCard:(NSString *)key title:(NSString *)title body:(NSString *)body accent:(BOOL)accent;
 - (void)firmwareCard:(StoreFirmwareDevice *)dev index:(NSUInteger)idx enabled:(BOOL)enabled;
+- (void)appCard:(NSString *)key icon:(NSImage *)icon badge:(StorePackage *)badge title:(NSString *)title
+           body:(NSString *)body note:(NSString *)note buttons:(NSArray *)buttons tag:(NSInteger)tag;
 - (void)line:(NSString *)key text:(NSString *)text;
 - (void)loadingLine:(NSString *)key text:(NSString *)text label:(NSString *)label active:(BOOL)active;
 - (void)codeBlock:(NSString *)key text:(NSString *)text;
@@ -1036,6 +1040,78 @@ static LMIcon iconForCategory(StoreCategory cat) {
     y = NSMaxY(box) + LMSpace3;
 }
 
+// One app in a short list: its picture, its name, one line about it and its
+// buttons. Each button is a dictionary of title, name, action and, where
+// they apply, primary and disabled. A missing picture becomes a monogram.
+- (void)appCard:(NSString *)key icon:(NSImage *)icon badge:(StorePackage *)badge title:(NSString *)title
+           body:(NSString *)body note:(NSString *)note buttons:(NSArray *)buttons tag:(NSInteger)tag {
+    [self flushActions];
+    LMPalette p = LMPaletteCurrent();
+    CGFloat pad = LMSpace4, startY = y, side = round(48.0 * scale);
+    NSRect inner = NSMakeRect(x + pad, startY + pad, MAX(1, width - 2 * pad), side);
+    NSRect iconRect = LMLogicalRect(inner, NSMakeRect(NSMinX(inner), NSMinY(inner), side, side), rtl);
+    CGFloat lead = side + LMSpace4;
+    CGFloat textW = MAX(1, NSWidth(inner) - lead), textX = rtl ? NSMinX(inner) : NSMinX(inner) + lead;
+    CGFloat cy = NSMinY(inner);
+
+    NSTextField *nameField = [self labelForKey:F(@"%@.name", key)];
+    if (![[nameField stringValue] isEqual:title]) [nameField setStringValue:title];
+    [nameField setFont:LMFont(LMTypeHeadingSize * scale, YES)];
+    [nameField setTextColor:LMRawColor(p.ink)];
+    cy = LMPlaceLabel(nameField, textX, cy, textW, LMTypeHeadingHeight * scale, nil) + 2;
+    for (NSUInteger i = 0; i < 2; i++) {
+        NSString *text = i ? note : body;
+        if (![text length]) continue;
+        NSTextField *field = [self labelForKey:F(@"%@.%@", key, i ? @"note" : @"body")];
+        if (![[field stringValue] isEqual:text]) [field setStringValue:text];
+        [field setFont:LMFont(LMTypeLabelSize * scale, NO)];
+        [field setTextColor:LMRawColor(i ? p.mutedStrong : p.muted)];
+        cy = LMPlaceLabel(field, textX, cy, textW, LMTypeLabelHeight * scale, nil) + LMSpace1;
+    }
+    if ([buttons count]) cy += LMSpace2;
+    CGFloat bx = textX, bh = controlHeight(scale);
+    NSUInteger index = 0;
+    for (NSDictionary *spec in buttons) {
+        NSString *label = [spec objectForKey:@"title"], *spoken = [spec objectForKey:@"name"] ?: label;
+        SEL action = NSSelectorFromString([spec objectForKey:@"action"]);
+        BOOL primary = [[spec objectForKey:@"primary"] boolValue];
+        NSString *buttonKey = F(@"%@.button%lu", key, (unsigned long)index++);
+        LMBarButton *b = [controls objectForKey:buttonKey];
+        if (!b || ![b isKindOfClass:[LMBarButton class]]) {
+            b = barButton(self, spoken, label, -1, !primary, target, action);
+            [controls setObject:b forKey:buttonKey];
+        }
+        [used addObject:buttonKey];
+        [b setTarget:target];
+        [b setAction:action];
+        [b setTag:tag];
+        [b setIcon:-1];
+        [b setPrimary:primary];
+        [b setDestructive:NO];
+        [b setOutlined:!primary];
+        [b setFont:LMFont(LMTypeActionSize * scale, primary)];
+        [b configure:spoken label:label selected:NO palette:p];
+        [b setEnabled:![[spec objectForKey:@"disabled"] boolValue]];
+        [b setHidden:NO];
+        CGFloat bw = MIN(textW, barButtonWidth(label, -1, scale, LMSpace4));
+        // A button that does not fit beside the last one starts a new row.
+        if (bx > textX && bx + bw > textX + textW) { bx = textX; cy += bh + LMSpace2; }
+        [b setFrame:LMLogicalRect(NSMakeRect(textX, cy, textW, bh), NSMakeRect(bx, cy, bw, bh), rtl)];
+        bx += bw + LMSpace2;
+        [last setNextKeyView:b];
+        last = b;
+    }
+    if ([buttons count]) cy += bh + LMSpace1;
+
+    NSRect box = NSMakeRect(x, startY, width, MAX(side + 2 * pad, (cy - startY) + pad - LMSpace1));
+    [cards addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSValue valueWithRect:box], @"rect",
+        [NSNumber numberWithBool:NO], @"accent",
+        [NSValue valueWithRect:iconRect], @"iconRect",
+        badge, @"badge", icon, @"icon", nil]];
+    y = NSMaxY(box) + LMSpace3;
+}
+
 - (void)line:(NSString *)key text:(NSString *)text {
     if (![text length]) return;
     [self flushActions];
@@ -1249,6 +1325,13 @@ static LMIcon iconForCategory(StoreCategory cat) {
         [LMRawColor(isAccent ? p.accentBorder : p.border) setStroke];
         [plate setLineWidth:LMStrokeRule];
         [plate stroke];
+        NSImage *picture = [cardInfo objectForKey:@"icon"];
+        if (picture) {
+            [picture drawInRect:[[cardInfo objectForKey:@"iconRect"] rectValue]
+                fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        } else if ([cardInfo objectForKey:@"badge"]) {
+            drawPackageBadge([cardInfo objectForKey:@"badge"], [[cardInfo objectForKey:@"iconRect"] rectValue], 0.0);
+        }
     }
     for (NSDictionary *pillInfo in pills) {
         NSRect pr = [[pillInfo objectForKey:@"rect"] rectValue];
@@ -1560,6 +1643,7 @@ static LMIcon iconForCategory(StoreCategory cat) {
     [searchQuery release]; [savedSelection release]; [catalogError release];
     [detailPackage release]; [detailScreenshots release]; [screenshotStatus release];
     [startupLocalDeb release]; [startupPackage release]; [startupView release];
+    [kinds cancel]; [kinds release];
     [localPreview release]; [pending release];
     [txStep release]; [txLockHolder release]; [txLiveOutput release]; [recoveryRecord release];
     [launchCommand release]; [outcome release]; [diagnostic release]; [checkpoint release];
@@ -1641,12 +1725,19 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 
 - (void)parseLaunchArguments {
     NSArray *args = [[NSProcessInfo processInfo] arguments];
+    NSMutableDictionary *asked = [NSMutableDictionary dictionary];
     BOOL literal = NO;
     for (NSUInteger i = 1; i < [args count]; i++) {
         NSString *a = [args objectAtIndex:i];
         if (!literal && [a isEqual:@"--"]) { literal = YES; continue; }
         if (!literal && ([a hasPrefix:@"-GS"] || [a hasPrefix:@"-NS"])) {
             if (i + 1 < [args count]) i++;
+            continue;
+        }
+        // The shared opener asks for apps that open one kind of file.
+        if (!literal && i + 1 < [args count] &&
+            ([a isEqual:@"-OpensKind"] || [a isEqual:@"-KindName"] || [a isEqual:@"-ForFile"])) {
+            [asked setObject:[args objectAtIndex:++i] forKey:a];
             continue;
         }
         if (!literal && [a isEqual:@"-LocalDeb"] && i + 1 < [args count]) {
@@ -1669,6 +1760,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
             }
         }
     }
+    if ([asked objectForKey:@"-OpensKind"])
+        kinds = [[StoreKinds alloc] initWithType:[asked objectForKey:@"-OpensKind"]
+            name:[asked objectForKey:@"-KindName"] file:[asked objectForKey:@"-ForFile"] delegate:self];
 }
 
 - (void)loadLumenTheme {
@@ -1843,7 +1937,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         if ([startupView isEqual:[[StoreValidators titleForCategory:cat] lowercaseString]]) activeCategory = cat;
     }
     if ([startupView isEqual:@"localdeb"]) activeCategory = StoreCategoryLocalDeb;
+    if (kinds) activeCategory = StoreCategoryOpens;
     [self selectCategory:activeCategory];
+    [kinds load];
     [self refreshCatalog:nil];
     [self refreshFirmware:nil];
     if ([startupLocalDeb length]) [self inspectLocalDebPath:startupLocalDeb];
@@ -1920,7 +2016,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (BOOL)showPage {
     return detailPackage || (![searchQuery length] &&
         (activeCategory == StoreCategoryRepositories || activeCategory == StoreCategoryLocalDeb ||
-         activeCategory == StoreCategoryFirmware));
+         activeCategory == StoreCategoryFirmware || activeCategory == StoreCategoryOpens));
 }
 - (BOOL)isCatalogOrSearchBusy {
     return (!catalogLoaded && ![catalogError length]) || loading || searchTimer != nil ||
@@ -2191,7 +2287,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         } else {
             BOOL canUpgradeOrInstall = ![pkg isInstalled] || [pkg isUpgradable];
             [page beginActions];
-            if (launchCommand) {
+            if ([pkg isInstalled] && [kinds file] && [kinds appForPackage:[pkg name]]) {
+                [page action:F(StoreText(@"opens.open"), [kinds fileName]) selector:@selector(openKindFile:)
+                         key:@"open-file" icon:LMIconForward primary:!canUpgradeOrInstall];
+            } else if (launchCommand) {
                 [page action:@"Open" selector:@selector(launch:) key:@"launch"
                         icon:LMIconForward primary:!canUpgradeOrInstall];
             }
@@ -2257,6 +2356,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                 [b setEnabled:enabled];
             }
         }
+    } else if (activeCategory == StoreCategoryOpens) {
+        [self buildKindsPage:enabled];
     } else if (activeCategory == StoreCategoryFirmware) {
         [page line:@"title" text:@"Firmware Updates"];
         if (!firmwareLoaded && firmwareLoading) {
@@ -2378,7 +2479,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [results display:exact selected:selected];
     NSMutableArray *titles = [NSMutableArray array];
     for (NSUInteger i = 0; i < categoryCount; i++) [titles addObject:[StoreValidators titleForCategory:categories[i]]];
-    [navigation display:titles selected:searching ? nil : [StoreValidators titleForCategory:activeCategory]];
+    [navigation display:titles selected:searching || activeCategory == StoreCategoryOpens ? nil
+        : [StoreValidators titleForCategory:activeCategory]];
     [self layoutMainWindow];
 }
 
@@ -2408,6 +2510,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [searchTimer invalidate];
     searchTimer = nil;
     [self leaveDetail];
+    if (cat != StoreCategoryOpens) { [kinds cancel]; replace(&kinds, nil); }
     showNavigation = editingRepo = NO;
     activeCategory = cat;
     replace(&searchQuery, @"");
@@ -2645,6 +2748,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         replace(&startupPackage, nil);
         if (!detailPackage && ![searchQuery length]) [self openPackageDetail:pkg];
     }
+    // The table answered alone, and the catalog may have arrived since.
+    if ([kinds apps] && ![kinds isComplete]) [kinds load];
+    [self openFileInInstalledKindApp];
 }
 
 - (void)backend:(StoreAPTBackend *)b didFailCatalog:(NSString *)reason {
@@ -3676,6 +3782,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSString *action = [preview action];
     BOOL isFwupdAction = [action hasPrefix:@"fwupd-"];
     BOOL installedFwupd = ([action isEqual:@"install-pkg"] && [[preview targetName] isEqual:@"fwupd"]);
+    if (!code && [action isEqual:@"install-pkg"] && [kinds appForPackage:[preview targetName]])
+        [kinds setInstalling:[preview targetName]];
     BOOL stagedReboot = (!code && ([action isEqual:@"fwupd-update"] || [action isEqual:@"fwupd-update-all"]) &&
                          [preview firmwareNeedsReboot]);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: transaction-done action=%@ status=%d", action, code);
@@ -3764,6 +3872,114 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 
+// ---- Apps that open one kind of file ----------------------------------------
+// The page the shared opener leads to when no app here opens a file. See
+// "A file with no app" in docs/hig/workflows.md.
+
+- (void)kindsDidLoad:(StoreKinds *)loaded {
+    if (loaded != kinds) return;
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: opens type=%@ full-list=%d apps=%@", [kinds type],
+        (int)[kinds isComplete], [[[kinds apps] valueForKey:@"package"] componentsJoinedByString:@","]);
+    if (activeCategory == StoreCategoryOpens && !detailPackage && ![pageScroll isHidden]) [self updatePage];
+}
+
+- (void)buildKindsPage:(BOOL)enabled {
+    NSString *words = [kinds name];
+    [page line:@"title" text:[words length] ? F(StoreText(@"opens.title"), words) : StoreText(@"opens.title.plain")];
+    if ([kinds file]) [page line:@"meta" text:F(StoreText(@"opens.for"), [kinds fileName])];
+    if (![kinds apps]) {
+        [page loadingLine:@"looking" text:StoreText(@"opens.looking")
+                    label:StoreText(@"opens.looking.label") active:[kinds isLoading]];
+        return;
+    }
+    if (![[kinds apps] count]) {
+        BOOL full = [kinds isComplete];
+        [page infoCard:@"opens-none" title:StoreText(full ? @"opens.none.title" : @"opens.nolist.title")
+                  body:!full ? StoreText(@"opens.nolist.body") : [words length]
+                      ? F(StoreText(@"opens.none.body"), words) : StoreText(@"opens.none.body.plain")
+                accent:NO];
+        return;
+    }
+    NSInteger index = 0;
+    for (StoreKindApp *app in [kinds apps]) {
+        StorePackage *pkg = [packagesByName objectForKey:app->package];
+        NSNumber *first = [NSNumber numberWithBool:index == 0], *off = [NSNumber numberWithBool:!enabled];
+        NSMutableArray *buttons = [NSMutableArray array];
+        NSString *note = nil;
+        if ([pkg isInstalled] && [kinds file]) {
+            [buttons addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                F(StoreText(@"opens.open"), [kinds fileName]), @"title",
+                F(StoreText(@"opens.open.name"), [kinds fileName], app->name), @"name",
+                @"openKindApp:", @"action", first, @"primary", nil]];
+        } else if (![pkg isInstalled] && (pkg || !catalogLoaded)) {
+            [buttons addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                StoreText(@"opens.install"), @"title", F(StoreText(@"opens.install.name"), app->name), @"name",
+                @"installKindApp:", @"action", first, @"primary", off, @"disabled", nil]];
+        } else if (!pkg) {
+            note = StoreText(@"opens.unavailable");
+        }
+        if (pkg) [buttons addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            StoreText(@"opens.details"), @"title", F(StoreText(@"opens.details.name"), app->name), @"name",
+            @"showKindApp:", @"action", nil]];
+        StorePackage *badge = [[StorePackage new] autorelease];
+        [badge setName:app->package];
+        [badge setDisplayName:app->name];
+        [page appCard:F(@"opens.%@", app->package) icon:app->icon badge:badge title:app->name
+                 body:app->summary note:note buttons:buttons tag:index++];
+    }
+    if (![kinds isComplete]) [page infoCard:@"opens-wellknown" title:nil body:StoreText(@"opens.wellknown") accent:NO];
+}
+
+- (StoreKindApp *)kindAppForControl:(id)sender {
+    NSInteger index = [sender tag];
+    NSArray *apps = [kinds apps];
+    return index >= 0 && index < (NSInteger)[apps count] ? [apps objectAtIndex:index] : nil;
+}
+
+- (StorePackage *)kindPackageForControl:(id)sender {
+    StoreKindApp *app = [self kindAppForControl:sender];
+    return app ? [packagesByName objectForKey:app->package] : nil;
+}
+
+- (void)showKindApp:(id)sender { [self openPackageDetail:[self kindPackageForControl:sender]]; }
+
+// The app's own page, with the Store's usual review over it.
+- (void)installKindApp:(id)sender {
+    StorePackage *pkg = [self kindPackageForControl:sender];
+    if (!pkg || ![self canPlan]) return;
+    [self openPackageDetail:pkg];
+    if (detailPackage == pkg) [self change:nil];
+}
+
+- (void)openFileInKindApp:(StoreKindApp *)app {
+    if (!app || ![kinds file]) return;
+    [kinds setInstalling:nil];
+    BOOL opened = [kinds openWith:app];
+    if (opened && failed) return;   // An earlier problem keeps the status line.
+    replace(&outcome, opened ? F(StoreText(@"opens.opened"), [kinds fileName], app->name)
+                             : F(StoreText(@"opens.failed"), [kinds fileName]));
+    replace(&diagnostic, nil);
+    failed = !opened;
+    [self updateStatus];
+    LMAnnounce(status, outcome);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: opens file=%@ app=%@ opened=%d",
+        [kinds fileName], app->package, (int)opened);
+}
+
+- (void)openKindApp:(id)sender { [self openFileInKindApp:[self kindAppForControl:sender]]; }
+- (void)openKindFile:(id)sender { [self openFileInKindApp:[kinds appForPackage:[detailPackage name]]]; }
+
+// The install the person started from the list has finished. While they are
+// still looking at the Store, their file opens in the new app. Otherwise the
+// app's page keeps offering it.
+- (void)openFileInInstalledKindApp {
+    StoreKindApp *app = [kinds appForPackage:[kinds installing]];
+    if (!app) return;
+    [kinds setInstalling:nil];
+    if ([[packagesByName objectForKey:app->package] isInstalled] && [window isKeyWindow])
+        [self openFileInKindApp:app];
+}
+
 static NSDictionary *bridgeError(NSString *text) {
     return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", text, @"error", nil];
 }
@@ -3777,11 +3993,12 @@ static NSDictionary *bridgeError(NSString *text) {
         [NSNumber numberWithUnsignedInteger:results->grid.count], @"result_count",
         [NSNumber numberWithBool:YES], @"preview_only", nil];
 }
-// Only the three navigation commands below exist here. Never add a path to a transaction, its
+// Only the four navigation commands below exist here. Never add a path to a transaction, its
 // review or the privileged helper: those need a person's click and polkit.
 - (NSDictionary *)bridgePerform:(NSString *)op arguments:(NSDictionary *)args {
     BOOL search = [op isEqual:@"search_packages"], open = [op isEqual:@"open_package"];
-    if (!search && !open && ![op isEqual:@"open_firmware"])
+    BOOL kind = [op isEqual:@"open_kind"];
+    if (!search && !open && !kind && ![op isEqual:@"open_firmware"])
         return bridgeError(@"Store does not support this operation. Package changes need the user in Store.");
     if (![self canNavigate]) return bridgeError(@"Store is busy with a review or a package check.");
     if (search) {
@@ -3805,6 +4022,16 @@ static NSDictionary *bridgeError(NSString *text) {
             if ([searchQuery length]) [self clearSearch:nil];
             replace(&startupPackage, name);
         }
+    } else if (kind) {
+        // The shared opener reaches a Store that is already running this way.
+        StoreKinds *asked = [[[StoreKinds alloc] initWithType:[args objectForKey:@"type"]
+            name:[args objectForKey:@"name"] file:[args objectForKey:@"file"] delegate:self] autorelease];
+        if (!asked) return bridgeError(@"Give the kind of file as a type, such as application/msword.");
+        [self reopen:nil];
+        [self selectCategory:StoreCategoryOpens];
+        replace(&kinds, asked);
+        [kinds load];
+        [self layoutMainWindow];
     } else [self selectCategory:StoreCategoryFirmware];
     return [self bridgeContext];
 }
