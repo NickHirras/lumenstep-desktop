@@ -257,7 +257,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     sleep 1
     guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'wallpaper' -s 400 -k Return -s 200 -k space
     sleep 1
-    click 913 545
+    click 903 475  # Dawn, the second picture
     sleep .6
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     guest wlrctl toplevel close app_id:LumenSettings
