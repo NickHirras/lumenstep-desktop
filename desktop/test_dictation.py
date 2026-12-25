@@ -731,7 +731,7 @@ def _sample_inputs_state() -> dict:
         'mouse.naturalScroll': 0,
         'pad.speed': 50,
         'pad.leftHanded': 0,
-        'pad.naturalScroll': 0,
+        'pad.naturalScroll': 1,
         'pad.scrollMethod': 0,
         'pad.clickMethod': 0,
         'pad.tap': 1,

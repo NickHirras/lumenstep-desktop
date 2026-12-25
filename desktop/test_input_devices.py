@@ -10,7 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
 testenv.isolate()
 
-from input_devices import Profile, set_dark
+from input_devices import DEFAULTS, Profile, set_dark
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class InputTests(unittest.TestCase):
@@ -52,6 +54,34 @@ class InputTests(unittest.TestCase):
                                     ('touchpad','clickMethod','buttonAreas'),
                                     ('touchpad','sendEventsMode','disabledOnExternalMouse')]:
             self.assertEqual(tree.findtext(f'.//device[@category="{cat}"]/{name}'),expected)
+
+    @patch('input_devices.reload_compositor')
+    def test_touchpad_scrolls_naturally_until_chosen(self, reload):
+        def scroll(category):
+            tree = ET.parse(self.profile.config/'rc.xml')
+            return tree.findtext(f'.//device[@category="{category}"]/naturalScroll')
+        # An account that never chose follows the default. The mouse wheel is left to the device.
+        self.assertEqual(self.profile.values, {})
+        self.assertEqual((scroll('touchpad'), scroll('non-touch')), ('yes', None))
+        snapshot = self.profile.snapshot()
+        self.assertEqual((snapshot['pad.naturalScroll'], snapshot['mouse.naturalScroll']), (1, 0))
+        self.profile.change('mouse.speed', 70)
+        self.assertEqual(scroll('touchpad'), 'yes')
+        self.profile.change('pad.naturalScroll', 0)
+        self.profile.change('mouse.naturalScroll', 1)
+        self.assertEqual((scroll('touchpad'), scroll('non-touch')), ('no', 'yes'))
+        later = Profile(self.home/'next', self.home)
+        later.start()
+        self.assertEqual(ET.parse(later.config/'rc.xml').findtext(
+            './/device[@category="touchpad"]/naturalScroll'), 'no')
+        self.assertEqual(later.snapshot()['pad.naturalScroll'], 0)
+
+    def test_screens_before_sign_in_share_the_touchpad_default(self):
+        expected = ('no', 'yes')[DEFAULTS['pad.naturalScroll']]
+        for path in ('login/greeter/rc.xml', 'restore/rc.xml'):
+            if (ROOT/path).is_file():  # Some test containers mount only desktop/.
+                self.assertEqual(ET.parse(ROOT/path).findtext(
+                    'libinput/device[@category="touchpad"]/naturalScroll'), expected, path)
 
     @patch('input_devices.reload_compositor')
     def test_arrows_reach_navigation_views(self, reload):

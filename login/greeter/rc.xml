@@ -15,4 +15,8 @@
       <action name="Maximize"/>
     </windowRule>
   </windowRules>
+  <!-- The default in desktop/input_devices.py. Nobody has signed in to choose otherwise. -->
+  <libinput>
+    <device category="touchpad"><naturalScroll>yes</naturalScroll></device>
+  </libinput>
 </labwc_config>
