@@ -2,7 +2,54 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 export LUMEN_APP_ID="${LUMEN_APP_ID:-org.lumenstep.music}"
-if [[ -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
+
+# -SeekSeconds moves a running player. The dispatcher would take its value for a
+# file, so ask Listen directly and start a new process only when none answers.
+seek="" path="" arguments=() literal=""
+for (( i=1; i<=$#; i++ )); do
+    if [[ -z $literal && ${!i} == -SeekSeconds && i -lt $# ]]; then
+        i=$((i + 1)); seek=${!i}
+    else
+        [[ ${!i} == -- ]] && literal=1
+        # Without other options, one remaining argument is the audio.
+        arguments+=("${!i}"); path=${!i}
+    fi
+done
+if [[ $seek =~ ^[0-9]{1,6}(\.[0-9]+)?$ ]]; then
+    if [[ -z "${LUMEN_NO_FORWARD:-}" && -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && (( ${#arguments[@]} <= 1 )); then
+        if [[ -n $path && $path != /* && $path != file:* ]]; then path=${LUMEN_CALLER_PWD:-$PWD}/$path; fi
+        if /usr/bin/python3 -I - "$LUMEN_APP_ID" "$seek" "$path" <<'PYTHON'
+import json
+import sys
+from urllib.parse import unquote, urlsplit
+import gi
+from gi.repository import Gio, GLib
+
+name, seconds, path = sys.argv[1:]
+if path.startswith('file:'):
+    path = unquote(urlsplit(path).path)
+request = json.dumps({'seconds': float(seconds), 'path': path})
+try:
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    reply = bus.call_sync(name, '/' + name.replace('.', '/'), 'org.lumenstep.MCP', 'Perform',
+                          GLib.Variant('(ss)', ('seek_seconds', request)), None,
+                          Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
+except GLib.Error:
+    sys.exit(1)  # Listen is not running.
+result = json.loads(reply[0])
+if not result.get('ok'):
+    print(result.get('error', 'Listen could not move to that position.'), file=sys.stderr)
+PYTHON
+        then exit 0; fi
+    fi
+    set -- -SeekSeconds "$seek" ${arguments[@]+"${arguments[@]}"}
+else
+    if [[ -n $seek ]]; then echo "Ignoring an invalid position: $seek" >&2; fi
+    seek=""
+    set -- ${arguments[@]+"${arguments[@]}"}
+fi
+
+if [[ -z $seek && -n "${LUMEN_APP_ID:-}" && -z "${LUMEN_NO_FORWARD:-}" && -x /opt/lumen/lumen-open-dispatch ]]; then
     if /opt/lumen/lumen-open-dispatch "$LUMEN_APP_ID" "$@"; then exit 0; fi
 fi
 

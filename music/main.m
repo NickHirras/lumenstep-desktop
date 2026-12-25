@@ -161,9 +161,14 @@
     [self addItemTo:online title:@"Auto-download Latest on Refresh" action:@selector(toggleAutomatic:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Remove Finished Downloads" action:@selector(toggleCleanup:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
     [self addItemTo:online title:@"Cancel Task" action:@selector(cancelSource:) target:controller keyEquivalent:@"." modifierMask:NSCommandKeyMask];
+    [playMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:playMenu title:@"Transcribe Episode / Chapter" action:@selector(transcribe:) target:controller keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Save Quote to Editor" action:@selector(saveQuote:) target:controller keyEquivalent:@"" modifierMask:0];
+    [self addItemTo:playMenu title:@"Summarize in Assistant…" action:@selector(summarizeTranscript:) target:controller keyEquivalent:@"" modifierMask:0];
+    [playMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:playMenu title:@"Skip Back 15 Seconds" action:@selector(skipBack:) target:controller keyEquivalent:@"," modifierMask:NSCommandKeyMask];
     [self addItemTo:playMenu title:@"Skip Forward 30 Seconds" action:@selector(skipAhead:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
-    [self addItemTo:playMenu title:@"Cycle Listening Speed" action:@selector(changeSpeed:) target:controller keyEquivalent:@"t" modifierMask:NSCommandKeyMask];
+    [self addItemTo:playMenu title:@"Cycle Listening Speed" action:@selector(changeSpeed:) target:controller keyEquivalent:@"t" modifierMask:NSCommandKeyMask|NSShiftKeyMask];
     [self addItemTo:playMenu title:@"Sleep at End of Chapter" action:@selector(endChapter:) target:controller keyEquivalent:@"h" modifierMask:NSCommandKeyMask];
     [self addItemTo:playMenu title:@"Sleep Timer (30 Minutes)" action:@selector(sleepTimer:) target:controller keyEquivalent:@"" modifierMask:NSCommandKeyMask];
 
@@ -236,6 +241,11 @@
     return YES;
 }
 
+- (NSDictionary *)lumenMCPContext { return [controller lumenMCPContext]; }
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)args {
+    return [controller lumenMCPPerform:operation arguments:args];
+}
+
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)app {
     return NO;
 }
@@ -251,8 +261,9 @@
 
 @end
 
-// GNUstep menu lookup can dispatch Ctrl+P or Ctrl+L before their shifted
-// variants. Route these two player commands before the unshifted actions.
+// GNUstep menu lookup can dispatch Ctrl+P, Ctrl+L or Ctrl+T before their
+// shifted variants. Route these player commands before the unshifted actions.
+// An unshifted command must come first in the menus for the same reason.
 @interface LMListenApplication : NSApplication
 @end
 
@@ -267,6 +278,10 @@
             if (player && ([self keyWindow]==player->fileWindow || [self keyWindow]==player->window)) {
                 if ([key isEqual:@"l"]) {
                     if (![event isARepeat]) [player showLibrary:self];
+                    return;
+                }
+                if ([key isEqual:@"t"]) {
+                    if (![event isARepeat] && [player allowed:@selector(changeSpeed:)]) [player changeSpeed:self];
                     return;
                 }
                 if ([key isEqual:@"p"]) {

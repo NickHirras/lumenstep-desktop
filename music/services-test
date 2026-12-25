@@ -5,8 +5,8 @@ launch
 ctrl slash
 shot services
 dump services
-grep -q 'Navidrome, Stream your Subsonic music library, Connect…' /out/services.txt
-if grep -qE 'Spotify|Apple Music|YouTube Music|Audible' /out/services.txt; then exit 1; fi
+grep -q 'Navidrome, Stream your Subsonic music library, Connect…' "$OUT/services.txt"
+if grep -qE 'Spotify|Apple Music|YouTube Music|Audible' "$OUT/services.txt"; then exit 1; fi
 key Home
 connect_library() {
     if [[ ${2:-} == pointer ]]; then
@@ -28,18 +28,18 @@ connect_library() {
     if [[ "$1" == demo-password ]]; then
         shot connect
         dump credentials
-        grep -q 'password text Password.*focused' /out/credentials.txt
-        if grep -q demo-password /out/credentials.txt; then exit 1; fi
+        grep -q 'password text Password.*focused' "$OUT/credentials.txt"
+        if grep -q demo-password "$OUT/credentials.txt"; then exit 1; fi
     fi
     key Return
     sleep .7
 }
 connect_library wrong
 dump denied
-grep -q 'Library unavailable' /out/denied.txt
+grep -q 'Library unavailable' "$OUT/denied.txt"
 connect_library demo-password
 dump library
-grep -q 'Harbor Lights' /out/library.txt
+grep -q 'Harbor Lights' "$OUT/library.txt"
 key Home
 key Return
 sleep 1
@@ -50,9 +50,9 @@ ctrl semicolon
 sleep 1
 shot now
 dump panel
-grep -q 'frame Now Playing' /out/panel.txt
-grep -q 'check box Allow playback keys while locked' /out/panel.txt
-grep -q 'Playback position.*0:42' /out/panel.txt
+grep -q 'frame Now Playing' "$OUT/panel.txt"
+grep -q 'check box Allow playback keys while locked' "$OUT/panel.txt"
+grep -q 'Playback position.*0:42' "$OUT/panel.txt"
 ctrl p
 state Paused
 # Now Playing is anchored at the lower right of the 1600×1000 test display.
@@ -79,15 +79,15 @@ wtype Signal
 key Return
 sleep .5
 dump searched
-grep -q 'Signal Fire' /out/searched.txt
-if grep -q 'list item Harbor Lights' /out/searched.txt; then exit 1; fi
+grep -q 'Signal Fire' "$OUT/searched.txt"
+if grep -q 'list item Harbor Lights' "$OUT/searched.txt"; then exit 1; fi
 click 752 241
 dump disconnected
-grep -q 'list item Jellyfin' /out/disconnected.txt
+grep -q 'list item Jellyfin' "$OUT/disconnected.txt"
 click 580 370
 connect_library demo-password pointer
 dump jellyfin
-grep -q 'Smoke Signals' /out/jellyfin.txt
+grep -q 'Smoke Signals' "$OUT/jellyfin.txt"
 key Return
 sleep 1
 state Playing
@@ -95,15 +95,15 @@ click 752 241
 click 580 424
 connect_library fixture-token pointer
 dump shelves
-grep -q 'Seaside' /out/shelves.txt
+grep -q 'Seaside' "$OUT/shelves.txt"
 key Return
 sleep .6
 dump volumes
-grep -q 'Along the Coast' /out/volumes.txt
+grep -q 'Along the Coast' "$OUT/volumes.txt"
 key Return
 sleep .7
 dump remotechapters
-grep -q 'Homecoming' /out/remotechapters.txt
+grep -q 'Homecoming' "$OUT/remotechapters.txt"
 key End
 key Return
 sleep 1

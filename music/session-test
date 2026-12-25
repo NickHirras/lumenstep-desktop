@@ -7,7 +7,9 @@ export LUMEN_MUSIC_LIBRARY=/tmp/lumen-music-library
 export LUMEN_MUSIC_DATA_DIR=/tmp/MusicData
 unset DISPLAY LUMEN_MUSIC_AO_DRIVER
 export PATH="/opt/lumen:$PATH"
-OUT=/out
+OUT=${LUMEN_MUSIC_OUT:-/out}
+DESKTOP=${LUMEN_MUSIC_DESKTOP:-/desktop}
+export LUMEN_OUT="$OUT"
 /opt/lumen/gpbs --no-fork >"$OUT/pasteboard.log" 2>&1 &
 wlr-randr >"$OUT/output.log"
 output=$(awk 'NR==1 {print $1}' "$OUT/output.log")
@@ -24,13 +26,18 @@ headphones() {
     pactl set-default-sink phones
 }
 headphones
-export LUMEN_NOW_PLAYING_BIN=/out/LumenNowPlaying.app/LumenNowPlaying
-LUMEN_SHELL_RESTART=1 python3 -u /desktop/shell.py >"$OUT/shell.log" 2>&1 &
+[[ ! -x "$OUT/LumenNowPlaying.app/LumenNowPlaying" ]] ||
+    export LUMEN_NOW_PLAYING_BIN="$OUT/LumenNowPlaying.app/LumenNowPlaying"
+LUMEN_SHELL_RESTART=1 python3 -u "$DESKTOP/shell.py" >"$OUT/shell.log" 2>&1 &
 shell=$!
 for _ in {1..40}; do [[ -e "$OUT/ready" ]] && break; sleep .1; done
-Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
-sleep .4
-DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+# Orca comes with the image from music/Containerfile. Without it, the
+# accessibility tree is still checked but what Orca follows is not.
+if command -v orca >/dev/null; then
+    Xvfb :72 -screen 0 800x600x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
+    sleep .4
+    DISPLAY=:72 orca --debug-file=/tmp/orca-debug --disable=speech,braille --no-setup >"$OUT/orca.log" 2>&1 &
+fi
 sleep 1.3
 launch() {
     bash /work/music/start "$@" >>"$OUT/music-main.log" 2>&1 &
@@ -58,7 +65,7 @@ dump() { python3 /work/music/access_tree.py >"$OUT/$1.txt"; }
 state() {
     gdbus call --session --dest org.mpris.MediaPlayer2.LumenListen \
         --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get \
-        org.mpris.MediaPlayer2.Player PlaybackStatus | tee /out/playback | grep "$1"
+        org.mpris.MediaPlayer2.Player PlaybackStatus | tee "$OUT/playback" | grep "$1"
 }
 mkdir -p "$LUMEN_MUSIC_DATA_DIR"
 python3 - <<'PYTHON'
@@ -103,7 +110,7 @@ ctrl i
 click 326 507
 shot albums
 dump albums
-grep -q 'list box Albums' /out/albums.txt
+grep -q 'list box Albums' "$OUT/albums.txt"
 key Right
 key Return
 shot drill
@@ -118,7 +125,7 @@ ctrl f
 wtype 'Harbor'
 sleep .4
 dump search
-grep -q 'list item 1. Harbor Dawn' /out/search.txt
+grep -q 'list item 1. Harbor Dawn' "$OUT/search.txt"
 key Escape
 ctrl 4
 key End
@@ -131,13 +138,13 @@ wtype -M alt -k Up -m alt
 sleep .3
 dump queue
 shot queue
-grep -q 'list item 2. Night Express.*Playing.*selected focused' /out/queue.txt
-grep -Eq 'slider Playback position 0:0[5-9] of' /out/queue.txt
+grep -q 'list item 2. Night Express.*Playing.*selected focused' "$OUT/queue.txt"
+grep -Eq 'slider Playback position 0:0[5-9] of' "$OUT/queue.txt"
 key Down
 key Delete
 ctrl z
 dump undo
-grep -q 'list item 3. Platform Nine' /out/undo.txt
+grep -q 'list item 3. Platform Nine' "$OUT/undo.txt"
 echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .6
 shot dark
@@ -155,14 +162,14 @@ python3 /work/music/paused_video.py &
 video=$!
 sleep .6
 wlrctl toplevel list state:active | grep 'Paused Video'
-dbus-monitor --session "type='method_call',interface='org.mpris.MediaPlayer2.Player',member='Pause'" >/out/keys.log &
+dbus-monitor --session "type='method_call',interface='org.mpris.MediaPlayer2.Player',member='Pause'" >"$OUT/keys.log" &
 watch=$!
 sleep .2
 key XF86AudioPause
 sleep .6
 kill "$watch" "$video"
 test ! -e /tmp/video-command
-test "$(grep -c 'member=Pause' /out/keys.log)" = 1
+test "$(grep -c 'member=Pause' "$OUT/keys.log")" = 1
 sleep .6
 wait "$pid"
 python3 - <<'PYTHON'
@@ -207,17 +214,17 @@ wtype -M ctrl -k a -m ctrl
 wtype 'Loop Mix'
 key Return
 dump conflict
-grep -q 'Name taken' /out/conflict.txt
+grep -q 'Name taken' "$OUT/conflict.txt"
 key Escape
 ctrl 4
 key End
 ctrl j
 dump next
-grep -q 'list item 4. Platform Retagged' /out/next.txt
+grep -q 'list item 4. Platform Retagged' "$OUT/next.txt"
 key Home
 ctrl k
 dump play-next
-grep -q 'list item 3. Night Express' /out/play-next.txt
+grep -q 'list item 3. Night Express' "$OUT/play-next.txt"
 ctrl q
 wait "$pid"
 # Exercise recovery with a missing queue entry.
@@ -230,7 +237,7 @@ state Paused
 ctrl w
 wait "$pid"
 export LUMEN_PERSONAL=1 LUMEN_LISTEN_FIXTURES=http://127.0.0.1:17432 LUMEN_MUSIC_DATA_DIR=/tmp/Online
-python3 -B /work/music/test_sources.py >/out/fixture.log 2>&1 &
+python3 -B /work/music/test_sources.py >"$OUT/fixture.log" 2>&1 &
 server=$!
 for i in {1..120}; do test ! -f /tmp/listen-ready || break; sleep .1; done
 test -f /tmp/listen-ready
@@ -241,33 +248,33 @@ export LUMEN_MUSIC_LIBRARY=/tmp/Empty
 launch
 shot welcome
 dump welcome
-grep -q 'icon Podcasts' /out/welcome.txt
+grep -q 'icon Podcasts' "$OUT/welcome.txt"
 key Return
 shot pods
 dump pods
-grep -q 'list box Podcasts' /out/pods.txt
+grep -q 'list box Podcasts' "$OUT/pods.txt"
 ctrl f
 wtype "$LUMEN_LISTEN_FIXTURES/slow"
 key Return
 sleep .3
 dump waiting
-grep -q 'button Cancel' /out/waiting.txt
+grep -q 'button Cancel' "$OUT/waiting.txt"
 wtype -M ctrl -k period -m ctrl
 sleep .6
 dump canceled
-grep -q 'Canceled' /out/canceled.txt
+grep -q 'Canceled' "$OUT/canceled.txt"
 ctrl 5
 ctrl f
 wtype 'Night'
 key Return
 sleep .6
 dump results
-grep -q 'list item Night School' /out/results.txt
+grep -q 'list item Night School' "$OUT/results.txt"
 ctrl b
 sleep .7
 dump episodes
 shot episodes
-grep -q 'list item In the observatory' /out/episodes.txt
+grep -q 'list item In the observatory' "$OUT/episodes.txt"
 ctrl y
 sleep .6
 shot notes
@@ -279,31 +286,31 @@ sleep .8
 state Playing
 pactl list short sink-inputs | grep 48000Hz
 sleep 1.1
-ctrl t
+wtype -M ctrl -M shift -k t -m shift -m ctrl
 sleep .8
 state Playing
 ctrl e
 sleep 1.5
 dump downloaded
 shot podcast
-grep -q 'Offline' /out/downloaded.txt
+grep -q 'Offline' "$OUT/downloaded.txt"
 ctrl p
 state Paused
 ctrl backslash
 sleep 1
 dump guide
-grep -q 'list item City Voices.*Live until' /out/guide.txt
+grep -q 'list item City Voices.*Live until' "$OUT/guide.txt"
 shot guide
 ctrl f
 wtype 'Astronomy'
 key Return
 dump topic
-grep -q 'list item The Night Sky' /out/topic.txt
-if grep -q 'list item City Voices' /out/topic.txt; then exit 1; fi
+grep -q 'list item The Night Sky' "$OUT/topic.txt"
+if grep -q 'list item City Voices' "$OUT/topic.txt"; then exit 1; fi
 ctrl b
 sleep .3
 dump followed
-grep -q 'button Unfollow' /out/followed.txt
+grep -q 'button Unfollow' "$OUT/followed.txt"
 key Return
 wlrctl toplevel list state:active | grep 'The Night Sky'
 ctrl w
@@ -313,7 +320,7 @@ ctrl f
 wtype 'Dillingham'
 key Return
 dump alaska
-grep -q 'Local Report, KDLG 670 AM' /out/alaska.txt
+grep -q 'Local Report, KDLG 670 AM' "$OUT/alaska.txt"
 key Return
 sleep .8
 state Playing
@@ -324,13 +331,13 @@ click 526 241
 click 822 241
 sleep .6
 dump popular-stations
-grep -q 'list item Midnight Jazz' /out/popular-stations.txt
+grep -q 'list item Midnight Jazz' "$OUT/popular-stations.txt"
 ctrl f
 wtype 'tag:jazz'
 key Return
 sleep .6
 dump stations
-grep -q 'list item Midnight Jazz' /out/stations.txt
+grep -q 'list item Midnight Jazz' "$OUT/stations.txt"
 ctrl b
 key Return
 sleep .8
@@ -342,9 +349,9 @@ kill "$live_monitor"
 python3 -c 'assert any(open("/tmp/radio-pcm","rb").read())'
 shot radio
 dump live
-grep -q 'A summer evening' /out/live.txt
-grep -q 'Midnight Jazz.*Playing' /out/live.txt
-if grep -q 'slider Playback position' /out/live.txt; then exit 1; fi
+grep -q 'A summer evening' "$OUT/live.txt"
+grep -q 'Midnight Jazz.*Playing' "$OUT/live.txt"
+if grep -q 'slider Playback position' "$OUT/live.txt"; then exit 1; fi
 pactl unload-module "$phones"
 sleep .6
 state Paused
@@ -356,7 +363,7 @@ key Return
 sleep 1.5
 state Paused
 dump unavailable
-grep -q 'Stream unavailable' /out/unavailable.txt
+grep -q 'Stream unavailable' "$OUT/unavailable.txt"
 key Home
 key Return
 sleep 1.2
@@ -375,27 +382,27 @@ launch
 state Paused
 ctrl 6
 dump saved-station
-grep -q 'Midnight Jazz.*Favorite radio' /out/saved-station.txt
+grep -q 'Midnight Jazz.*Favorite radio' "$OUT/saved-station.txt"
 ctrl backslash
 sleep .8
 dump cached-guide
-grep -q 'list item City Voices' /out/cached-guide.txt
+grep -q 'list item City Voices' "$OUT/cached-guide.txt"
 # The Following filter should survive via the saved show, without the station server.
 # Also verify clicking On Now switches cleanly out of Following (no additive filter trap).
 click 930 241
 dump following
-grep -q 'list item The Night Sky' /out/following.txt
-if grep -q 'list item City Voices' /out/following.txt; then exit 1; fi
+grep -q 'list item The Night Sky' "$OUT/following.txt"
+if grep -q 'list item City Voices' "$OUT/following.txt"; then exit 1; fi
 click 846 241
 dump live-guide
-grep -q 'list item City Voices' /out/live-guide.txt
-if grep -q 'list item The Night Sky' /out/live-guide.txt; then exit 1; fi
+grep -q 'list item City Voices' "$OUT/live-guide.txt"
+if grep -q 'list item The Night Sky' "$OUT/live-guide.txt"; then exit 1; fi
 click 930 241
 shot following
 ctrl 7
 sleep .3
 dump offline
-grep -q 'Resume .*Offline' /out/offline.txt
+grep -q 'Resume .*Offline' "$OUT/offline.txt"
 key Return
 sleep .9
 state Playing
@@ -404,7 +411,7 @@ ctrl p
 ctrl e
 sleep .4
 dump removed
-if grep -q 'list item In the observatory' /out/removed.txt; then exit 1; fi
+if grep -q 'list item In the observatory' "$OUT/removed.txt"; then exit 1; fi
 ctrl q
 wait "$pid"
 # Offline books with the directory server down. Keep paths and the player
@@ -417,83 +424,83 @@ python3 -B /work/music/test_books.py
 launch -GSFilePath '/tmp/Books/River Atlas'
 sleep .8
 dump atlas
-grep -q 'River Atlas, Nina Hart' /out/atlas.txt
+grep -q 'River Atlas, Nina Hart' "$OUT/atlas.txt"
 key Home
 key Return
 dump atlas-chapters
-grep -q 'Chapter River 10, 0:09' /out/atlas-chapters.txt
+grep -q 'Chapter River 10, 0:09' "$OUT/atlas-chapters.txt"
 key Down
 key Return
 sleep 2.8
 dump atlas-play
-grep -q 'Chapter River 10.*Playing' /out/atlas-play.txt
+grep -q 'Chapter River 10.*Playing' "$OUT/atlas-play.txt"
 state Playing
 ctrl p
 dump multipart
-grep -q 'slider Playback position 0:1[012] of 0:18' /out/multipart.txt
+grep -q 'slider Playback position 0:1[012] of 0:18' "$OUT/multipart.txt"
 ctrl q
 wait "$pid"
 launch -GSFilePath /tmp/Books/Lightkeeper.m4b
 sleep .6
 shot books
 dump books
-grep -q 'The Lightkeeper, Ada Marsh · Read by Leo Brooks.*selected' /out/books.txt
+grep -q 'The Lightkeeper, Ada Marsh · Read by Leo Brooks.*selected' "$OUT/books.txt"
 # Open the selected book by pointer. Browse and filter without starting audio.
 click 762 240
 dump chapters
-grep -q 'Chapter The crossing, 0:12' /out/chapters.txt
+grep -q 'Chapter The crossing, 0:12' "$OUT/chapters.txt"
 state Paused
 # Let the pointer button finish its action before sending the shortcut.
 sleep .35
 ctrl f
 dump chapter-focus
-grep -q 'entry Search chapters.*focused' /out/chapter-focus.txt
+grep -q 'entry Search chapters.*focused' "$OUT/chapter-focus.txt"
 wtype 'cross'
 key Return
 dump filteredbook
-grep -q 'Chapter The crossing' /out/filteredbook.txt
-if grep -q 'Chapter Homeward' /out/filteredbook.txt; then exit 1; fi
+grep -q 'Chapter The crossing' "$OUT/filteredbook.txt"
+if grep -q 'Chapter Homeward' "$OUT/filteredbook.txt"; then exit 1; fi
 key Escape
 key Home
 key Down
 key Return
 sleep 1.2
 state Playing
-ctrl t
+wtype -M ctrl -M shift -k t -m shift -m ctrl
 sleep 3
 ctrl apostrophe
 dump addmark
-grep -q 'entry Bookmark at 0:1.*focused' /out/addmark.txt
+grep -q 'entry Bookmark at 0:1.*focused' "$OUT/addmark.txt"
 wtype 'Harbor bell'
 key Return
 ctrl 9
 dump marks
-grep -q 'Bookmark Harbor bell, 0:1' /out/marks.txt
+grep -q 'Bookmark Harbor bell, 0:1' "$OUT/marks.txt"
 shot marks
 key Delete
 dump deletedmark
-if grep -q 'Bookmark Harbor bell' /out/deletedmark.txt; then exit 1; fi
+if grep -q 'Bookmark Harbor bell' "$OUT/deletedmark.txt"; then exit 1; fi
 ctrl z
 dump restoredmark
-grep -q 'Bookmark Harbor bell.*selected' /out/restoredmark.txt
+grep -q 'Bookmark Harbor bell.*selected' "$OUT/restoredmark.txt"
 wtype -M ctrl -M shift -k z -m shift -m ctrl
 sleep .3
 dump redonemark
-grep -q 'Bookmark change redone' /out/redonemark.txt
-if grep -q 'Bookmark Harbor bell' /out/redonemark.txt; then exit 1; fi
+grep -q 'Bookmark change redone' "$OUT/redonemark.txt"
+if grep -q 'Bookmark Harbor bell' "$OUT/redonemark.txt"; then exit 1; fi
 ctrl z
 key Escape
 ctrl j
 ctrl h
 dump sleep
-grep -q 'Cancel sleep at chapter end' /out/sleep.txt
+grep -q 'Cancel sleep at chapter end' "$OUT/sleep.txt"
 echo 'dark 3467cc 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
 sleep .5
 shot playingbook
 sleep 11
 dump boundary
 state Paused
-grep -q 'slider Playback position 0:26 of 0:42' /out/boundary.txt
+grep -q 'slider Playback position 0:26 of 0:42' "$OUT/boundary.txt"
 ctrl q
 wait "$pid"
 python3 - <<'PYTHON'
@@ -517,29 +524,29 @@ state Paused
 ctrl 9
 shot compactbook
 dump compactbook
-grep -q 'Bookmark Harbor bell.*selected focused' /out/compactbook.txt
-grep -q 'Book speed 1.25×' /out/compactbook.txt
+grep -q 'Bookmark Harbor bell.*selected focused' "$OUT/compactbook.txt"
+grep -q 'Book speed 1.25×' "$OUT/compactbook.txt"
 ctrl bracketleft
 dump priorchapter
-grep -q 'slider Playback position 0:12 of' /out/priorchapter.txt
+grep -q 'slider Playback position 0:12 of' "$OUT/priorchapter.txt"
 ctrl bracketright
 dump nextchapter
-grep -q 'slider Playback position 0:26 of' /out/nextchapter.txt
+grep -q 'slider Playback position 0:26 of' "$OUT/nextchapter.txt"
 mv /tmp/Books/Lightkeeper.m4b /tmp/moved.m4b
 key Return
 sleep 1.2
 state Paused
 dump lostbook
-grep -q 'Book unavailable' /out/lostbook.txt
+grep -q 'Book unavailable' "$OUT/lostbook.txt"
 mv /tmp/moved.m4b /tmp/Books/Lightkeeper.m4b
 state Paused
 key Return
 sleep 1.4
 state Playing
 dump resumedpoint
-point=$(awk '/Bookmark Harbor bell/ {print $6}' /out/lostbook.txt)
-grep -q "Playback position $point of 0:42" /out/lostbook.txt
-grep -Eq 'Playback position 0:1[2-9] of 0:42' /out/resumedpoint.txt
+point=$(awk '/Bookmark Harbor bell/ {print $6}' "$OUT/lostbook.txt")
+grep -q "Playback position $point of 0:42" "$OUT/lostbook.txt"
+grep -Eq 'Playback position 0:1[2-9] of 0:42' "$OUT/resumedpoint.txt"
 parecord --raw --latency-msec=40 -d speakers.monitor > /tmp/books-speakers &
 monitor=$!
 sleep 2
@@ -653,8 +660,12 @@ grep -q 'list item .*Ice and Glass' "$OUT/file-library-restored.txt"
 ctrl q
 wait "$pid"
 
-grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
-grep -q 'Night Express' "$OUT/focus.log"
-grep -q 'Bookmark Harbor bell' "$OUT/focus.log"
+checked=AT-SPI
+if command -v orca >/dev/null; then
+    grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
+    grep -q 'Night Express' "$OUT/focus.log"
+    grep -q 'Bookmark Harbor bell' "$OUT/focus.log"
+    checked='AT-SPI, Orca focus'
+fi
 if grep -Ei 'exception|unrecognized selector|segfault' "$OUT/music-main.log"; then exit 1; fi
-echo "Listen passed on Wayland with AT-SPI, Orca focus, isolated outputs, media keys, podcasts, streaming radio, personal servers, Now Playing, audiobooks, bookmarks, chapter sleep, compact file playback and offline recovery" > "$OUT/passed"
+echo "Listen passed on Wayland with $checked, isolated outputs, media keys, podcasts, streaming radio, personal servers, Now Playing, audiobooks, bookmarks, chapter sleep, compact file playback and offline recovery" > "$OUT/passed"

@@ -1,0 +1,45 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Listen's transcripts, start position and desktop MCP bridge in private
+# headless sessions. Uses the installed development image without rebuilding it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/music/transcripts
+mkdir -p "$out"
+rm -f "${out:?}"/{passed-*,*.log,*.png}
+run=(nice -n 15 podman run --rm --init --network=none
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 --security-opt mask=/usr/bin/Xwayland -w /work)
+
+test -f build/Lumen.theme/Lumen ||
+    "${run[@]}" --cpus=2 -e HOME=/tmp -v "$PWD:/work" "$image" make -s build/Lumen.theme/Lumen
+app=build/music/LumenListen.app/LumenListen
+if [[ ! -x $app || -n $(find music kit -newer "$app" -type f \( -name '*.[mh]' -o -name '*.inc' \) ! -name '*test*') ]]; then
+    "${run[@]}" --cpus=2 -e HOME=/tmp -v "$PWD:/work" "$image" bash music/build.sh
+fi
+session() {
+    "${run[@]}" --cpus=1 -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime -e PART="$1" \
+        -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 \
+        -v "$PWD:/work:ro" -v "$out:/tmp/out" "$image" bash -ec '
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
+            export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_SESSION=1 LUMEN_RUN="$XDG_RUNTIME_DIR" LUMEN_OUT=/tmp/out
+            export NO_AT_BRIDGE=0 PYTHONDONTWRITEBYTECODE=1
+            export LUMEN_MUSIC_APP=/work/build/music/LumenListen.app/LumenListen LUMEN_MUSIC_AO_DRIVER=null
+            export LUMEN_MUSIC_LIBRARY=/tmp/lumen-music-library LUMEN_MUSIC_DATA_DIR=/tmp/ListenData
+            python3 /work/music/seed_fixtures.py "$LUMEN_MUSIC_LIBRARY" >/dev/null
+            python3 /work/desktop/decorations.py
+            defaults write NSGlobalDomain GSBackend libgnustep-wayland
+            LD_LIBRARY_PATH=/opt/lumen timeout 150 dbus-run-session -- /opt/lumen/labwc-native -C /work/desktop/config \
+                -S "sh -c \"python3 -u /work/music/transcript_test.py $PART >/tmp/out/$PART.log 2>&1; /opt/lumen/labwc-native --exit\"" \
+                2>"/tmp/out/labwc-$PART.log"' || true
+}
+# Two private sessions at a time share the two-processor allowance.
+parts=("${@:-}")
+[[ -n ${parts[0]} ]] || parts=(compact library jobs)
+for part in "${parts[@]}"; do
+    session "$part" &
+    while (( $(jobs -rp | wc -l) >= 2 )); do wait -n; done
+done
+wait
+for part in "${parts[@]}"; do cat "$out/$part.log"; done
+for part in "${parts[@]}"; do test -f "$out/passed-$part"; done

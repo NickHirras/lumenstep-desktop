@@ -3,7 +3,7 @@
 @interface LMFilePlayer : NSView {
     LMMusicController *controller;
     LMTransportButton *previous, *play, *next;
-    LMBarButton *mute, *add, *libraryButton;
+    LMBarButton *mute, *add, *transcript, *libraryButton;
     LMTransportSlider *volume;
     LMBarField *percent;
     NSTextField *titleField, *artistField, *queueField, *feedback;
@@ -14,6 +14,7 @@
 }
 - (id)initWithOwner:(LMMusicController *)owner;
 - (NSSize)layout;
+- (void)linkKeys;
 - (void)refresh;
 - (void)refreshFeedback;
 - (void)refreshClock;
@@ -70,16 +71,21 @@ static NSTextField *fileLabel(NSView *host, Class type) {
     [percent setTarget:self]; [percent setAction:@selector(changeVolume:)]; [self addSubview:percent];
     add=button(self,controller,@selector(addCurrentFileToLibrary:),@"Add to Library");
     [add setIcon:LMIconPlus]; [add setTonal:YES];
+    transcript=button(self,controller,@selector(toggleTranscript:),@"Transcript");
+    [transcript setIcon:LMIconList];
     libraryButton=button(self,controller,@selector(showLibrary:),@"Open Library");
     [libraryButton setIcon:LMIconColumns];
-
-    NSView *order[]={time,previous,play,next,mute,volume,percent,add,libraryButton};
-    NSUInteger count=sizeof(order)/sizeof(order[0]);
-    for (NSUInteger i=0;i<count;i++) [order[i] setNextKeyView:order[(i+1)%count]];
+    [self linkKeys];
     return self;
 }
 - (void)dealloc {
     [self clearArtwork]; [super dealloc];
+}
+- (void)linkKeys {
+    LMTranscriptDrawer *d=controller->transcriptOpen && [controller->drawer superview]==self?controller->drawer:nil;
+    NSView *order[]={time,previous,play,next,mute,volume,percent,add,transcript,libraryButton,
+        d?d->search:nil,d?d->list:nil,d?d->stop:nil,d?d->quote:nil,d?d->summary:nil,d?d->close:nil};
+    linkKeyViews(order,sizeof(order)/sizeof(*order),self);
 }
 - (BOOL)isFlipped { return YES; }
 - (void)focusPlayback { [[self window] makeFirstResponder:time]; }
@@ -154,7 +160,17 @@ static NSTextField *fileLabel(NSView *host, Class type) {
     [add setFrame:NSMakeRect(padding,y,ceil(addWidth),control)];
     CGFloat libraryWidth=ceil([libraryButton fittingSize].width);
     [libraryButton setFrame:NSMakeRect(right-libraryWidth,y,libraryWidth,control)];
-    return NSMakeSize(w,y+control+LMSpace4);
+    [transcript setFrame:NSMakeRect(NSMinX([libraryButton frame])-LMSpace2-control,y,control,control)];
+    y+=control+LMSpace4;
+    if (controller->transcriptOpen && [controller->drawer superview]==self) {
+        NSScreen *screen=[[self window] screen]?:[NSScreen mainScreen];
+        // The window opened in the middle of the screen and grows downward from there.
+        CGFloat room=MAX(5*LMSizeRow*s,floor((NSHeight([screen visibleFrame])-y)/2)-LMSpace8);
+        [controller->drawer setFrame:NSMakeRect(0,y,w,MIN(room,LMLayoutDetailMin*s))];
+        y=NSMaxY([controller->drawer frame]);
+    }
+    [self linkKeys];
+    return NSMakeSize(w,y);
 }
 - (void)refreshClock {
     LMAudioEngine *engine=controller->engine;
@@ -205,13 +221,14 @@ static NSTextField *fileLabel(NSView *host, Class type) {
     NSString *addTitle=included?@"In Library":@"Add to Library";
     [add setIcon:included?-1:LMIconPlus];
     [add configure:addTitle label:addTitle selected:NO palette:p]; [add setEnabled:track && !included];
+    [controller configureTranscriptButton:transcript label:@""];
     [libraryButton configure:@"Open Library" label:@"Open Library" selected:NO palette:p];
     [self loadArtworkForPath:[track path]];
     [self refreshClock];
 }
 - (void)toggle:(id)sender { [controller togglePlayPause:sender]; }
 - (void)seek:(id)sender {
-    if ([controller->engine seekToSeconds:[time doubleValue]]) [self refreshClock];
+    [controller seekTo:[time doubleValue]];
 }
 - (void)changeVolume:(id)sender {
     [controller setVolumeLevel:MAX(0,MIN(100,[sender intValue]))/100.f];
@@ -258,6 +275,7 @@ static NSTextField *fileLabel(NSView *host, Class type) {
     if ([event type]==NSKeyDown && ![self attachedSheet] && ![NSApp modalWindow]) {
         NSString *chars=[event charactersIgnoringModifiers];
         unichar key=[chars length]?[chars characterAtIndex:0]:0;
+        if (key==27 && [(LMMusicController *)[self delegate] transcriptEscape]) return;
         if (key=='\t' || key==NSBackTabCharacter) {
             if (([event modifierFlags]&NSShiftKeyMask) || key==NSBackTabCharacter) [self selectPreviousKeyView:nil];
             else [self selectNextKeyView:nil];

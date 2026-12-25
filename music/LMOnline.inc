@@ -284,6 +284,8 @@ static NSString *showBucketKey(NSInteger scope) {
             names[4]=@"Refresh"; commands[4]=@selector(refreshShow:);
             names[5]=[listen->automatic containsObject:listen->show]?@"Auto On":@"Auto Off";
             commands[5]=@selector(toggleAutomatic:);
+        } else if (t) {
+            names[3]=[self transcriptCommandFor:actions[3]]; commands[3]=@selector(transcribe:);
         }
     }
 }
@@ -430,6 +432,7 @@ static NSString *showBucketKey(NSInteger scope) {
         [self acceptServer:result item:item];
         return;
     }
+    if ([op isEqual:@"book"] && !result) requestedSeek=-1;
     if (canceled && !result && !([op isEqual:@"download"] && [item downloaded])) {
         if ([bucket isEqual:@"search"]) {
             if ([op isEqual:@"radio"] && ![[radioBuckets objectForKey:@"search"] count]) { [radioSearchTerm release]; radioSearchTerm=nil; }

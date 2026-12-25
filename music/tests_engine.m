@@ -3,8 +3,10 @@
 #import <Foundation/Foundation.h>
 #import "LMModels.h"
 #import "LMAudioEngine.h"
+#import "LMTranscript.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int gFailures = 0;
@@ -18,14 +20,111 @@ static int gFailures = 0;
     } \
 } while (0)
 
+static NSDictionary *span(NSString *name, double start, double end) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:name,@"id",name,@"title",
+        [NSNumber numberWithDouble:start],@"start",[NSNumber numberWithDouble:end],@"end",nil];
+}
+static NSDictionary *part(NSString *file, double start, double length) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:file,@"file",[NSNumber numberWithDouble:start],@"start",
+        [NSNumber numberWithDouble:length],@"duration",nil];
+}
+static LMTrack *source(NSString *kind, NSString *title, NSDictionary *extra) {
+    NSMutableDictionary *row = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [@"" stringByPaddingToLength:64 withString:@"ab" startingAtIndex:0],@"id",title,@"title",@"Nina Hart",@"artist",
+        @"https://media.example/stream?token=s3cr3t",@"url",kind,@"kind",nil];
+    [row addEntriesFromDictionary:extra];
+    return [LMTrack source:row directory:@"/tmp/lumen-music-test-data"];
+}
+static NSDictionary *segment(int start, int end, NSString *text) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:start],@"start_ms",
+        [NSNumber numberWithInt:end],@"end_ms",text,@"text",nil];
+}
+
+// What a transcript covers, how its times line up, and saved quotes.
+static void testTranscripts(LMTrack *song, NSString *dataDir) {
+    LMTranscriptScope *whole = [LMTranscriptScope scopeForTrack:song at:5];
+    EXPECT([whole->file isEqual:[song path]] && !whole->start && !whole->length && [[whole kind] isEqual:@"Track"],
+           "A song is transcribed whole");
+    EXPECT(![LMTranscriptScope scopeForTrack:source(@"station",@"Jazz",nil) at:0], "Live radio has no local audio");
+    LMTrack *episode = source(@"episode",@"In the observatory",nil);
+    EXPECT(![LMTranscriptScope scopeForTrack:episode at:0] && !LMLocalAudioPath(episode,0),
+           "An episode that was not downloaded has no local audio");
+    [[NSFileManager defaultManager] createDirectoryAtPath:[[episode downloadPath] stringByDeletingLastPathComponent]
+        withIntermediateDirectories:YES attributes:nil error:NULL];
+    [[NSFileManager defaultManager] copyItemAtPath:[song path] toPath:[episode downloadPath] error:NULL];
+    EXPECT([[LMTranscriptScope scopeForTrack:episode at:0]->file isEqual:[episode downloadPath]],
+           "A downloaded episode uses its saved file");
+    LMTrack *remote = source(@"song",@"Harbor Lights",[NSDictionary dictionaryWithObject:@"key" forKey:@"server"]);
+    EXPECT(!LMLocalAudioPath(remote,0) && LMStartOfFileInTrack([song path],remote) < 0, "Server audio is never local");
+
+    NSString *second = [dataDir stringByAppendingPathComponent:@"part two.flac"];
+    [[NSFileManager defaultManager] copyItemAtPath:[song path] toPath:second error:NULL];
+    LMTrack *book = source(@"book",@"River Atlas",[NSDictionary dictionaryWithObjectsAndKeys:@"Leo Brooks",@"narrator",
+        [NSArray arrayWithObjects:part([song path],0,18),part(second,18,18),nil],@"parts",
+        [NSArray arrayWithObjects:span(@"Source",0,10),span(@"Delta",10,24),span(@"Sea",24,36),nil],@"chapters",nil]);
+    LMTranscriptScope *sea = [LMTranscriptScope scopeForTrack:book at:30];
+    EXPECT([sea->file isEqual:second] && fabs(sea->start-6) < .001 && fabs(sea->length-12) < .001 && sea->partStart == 18,
+           "A chapter maps to its own file (%.1f + %.1f)", sea->start, sea->length);
+    EXPECT([[sea helperArguments] isEqual:([NSArray arrayWithObjects:second,@"--start-seconds",@"6.000",
+        @"--duration-seconds",@"12.000",nil])], "The helper receives the chapter's slice");
+    LMTranscriptScope *delta = [LMTranscriptScope scopeForTrack:book at:12];
+    EXPECT(delta->start == 10 && fabs(delta->length-8) < .001, "A chapter across two files stops with the first");
+    EXPECT([sea covers:[LMTranscriptScope scopeForTrack:book at:25]] && ![sea covers:delta], "Chapters are told apart");
+    EXPECT(LMStartOfFileInTrack(second,book) == 18 && LMStartOfFileInTrack(@"/tmp/none",book) < 0,
+           "A part of a book is found by its file");
+
+    NSDictionary *report = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",
+        [NSArray arrayWithObjects:segment(6500,8000,@"The river meets the sea."),segment(8000,9900,@"Gulls follow the boats."),
+            segment(100,200,@"Out of order"),[NSArray array],nil],@"segments",nil];
+    NSArray *phrases = [sea phrasesFromReport:report];
+    EXPECT([phrases count] == 2 && [[[phrases objectAtIndex:0] objectForKey:@"start"] doubleValue] == 24.5,
+           "Phrase times are on the player's clock");
+    EXPECT(LMPhraseAt(phrases,24) == NSNotFound && LMPhraseAt(phrases,25) == 0 && LMPhraseAt(phrases,25.995) == 1 &&
+           LMPhraseAt(phrases,40) == NSNotFound, "Playback finds the phrase being spoken");
+    EXPECT([LMPhrasesMatching(phrases,@" GULLS ") isEqual:[NSIndexSet indexSetWithIndex:1]] &&
+           [LMPhrasesMatching(phrases,@"") count] == 2 && ![LMPhrasesMatching(phrases,@"desert") count],
+           "Search filters phrases");
+    NSArray *cafe=[NSArray arrayWithObject:[NSDictionary dictionaryWithObject:@"Meet at the Café Ålborg" forKey:@"text"]];
+    EXPECT([LMPhrasesMatching(cafe,@"cafe") count] && [LMPhrasesMatching(cafe,@"CAFÉ å") count] &&
+           ![LMPhrasesMatching(cafe,@"caff") count], "Search ignores case and accents");
+    NSDictionary *input = [NSJSONSerialization JSONObjectWithData:[sea helperInputForPhrases:phrases] options:0 error:NULL];
+    EXPECT([[[[input objectForKey:@"segments"] objectAtIndex:0] objectForKey:@"start_ms"] intValue] == 24500,
+           "Assistant receives the player's clock");
+    EXPECT([LMTranscriptClock(65.9) isEqual:@"01:05"] && [LMTranscriptClock(3725) isEqual:@"1:02:05"],
+           "Timestamps read MM:SS or H:MM:SS");
+    NSString *shared = LMShareableText(@"Jazz https://radio.example/live?token=s3cr3t api_key=s3cr3t now");
+    EXPECT([shared rangeOfString:@"s3cr3t"].length == 0 && [shared rangeOfString:@"radio.example"].length == 0 &&
+           [shared hasPrefix:@"Jazz "] && [shared hasSuffix:@" now"], "Shared text hides addresses and tokens");
+
+    EXPECT([LMQuoteMarkdown(sea,phrases) isEqual:@"# River Atlas · Sea\n\nNina Hart · Read by Leo Brooks\n\n"
+        "> [00:24] The river meets the sea.\n>\n> [00:26] Gulls follow the boats.\n"], "Quotes are Markdown with timestamps");
+    unsetenv("LUMEN_PERSONAL"); unsetenv("LUMEN_RUN");
+    setenv("XDG_RUNTIME_DIR",[dataDir fileSystemRepresentation],1);
+    NSString *one = LMSaveQuote(sea,phrases), *two = LMSaveQuote(sea,phrases);
+    struct stat file, folder;
+    memset(&file,0,sizeof file); memset(&folder,0,sizeof folder);
+    stat([one fileSystemRepresentation],&file); stat([[one stringByDeletingLastPathComponent] fileSystemRepresentation],&folder);
+    EXPECT((file.st_mode & 0777) == 0600 && (folder.st_mode & 0777) == 0700, "Quotes are private (%o in %o)",
+           file.st_mode & 0777, folder.st_mode & 0777);
+    EXPECT([[one lastPathComponent] isEqual:@"River Atlas Sea 00.24.md"] &&
+           [[two lastPathComponent] isEqual:@"River Atlas Sea 00.24 2.md"], "A second quote keeps the first");
+    EXPECT([[[one stringByDeletingLastPathComponent] lastPathComponent] isEqual:@"lumen-listen-quotes"],
+           "A preview session saves quotes in its runtime folder");
+    setenv("LUMEN_PERSONAL","1",1); setenv("XDG_STATE_HOME",[dataDir fileSystemRepresentation],1);
+    EXPECT([LMSaveQuote(sea,phrases) hasSuffix:@"/lumenstep/listen-quotes/River Atlas Sea 00.24.md"],
+           "An installed session saves quotes with its state");
+    unsetenv("LUMEN_PERSONAL");
+}
+
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    if (argc < 2) {
-        fprintf(stderr, "Usage: lumen-music-tests <fixture-library-dir>\n");
-        return 2;
+    NSString *libDir = argc > 1 ? [NSString stringWithUTF8String:argv[1]] : @"/tmp/lumen-music-library";
+    if (argc < 2 && ![[NSFileManager defaultManager] fileExistsAtPath:libDir]) {
+        // Without an argument, make the sample library from the project root.
+        NSTask *seed = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/python3"
+            arguments:[NSArray arrayWithObjects:@"-B",@"music/seed_fixtures.py",libDir,nil]];
+        [seed waitUntilExit];
     }
-
-    NSString *libDir = [NSString stringWithUTF8String:argv[1]];
     NSString *dataDir = @"/tmp/lumen-music-test-data";
     [[NSFileManager defaultManager] removeItemAtPath:dataDir error:NULL];
 
@@ -73,6 +172,8 @@ int main(int argc, const char *argv[]) {
     EXPECT([[reloaded title] isEqualToString:@"Harbor Dawn (Remastered)"]
            && [[reloaded genre] isEqualToString:@"Nordic Ambient"],
            "Verified persisted TagLib tags after reload");
+
+    testTranscripts(harbor, dataDir);
 
     // 4. Cynthiune-adapted M3U & PLS roundtrip
     LMPlaylist *customPl = [store createPlaylistNamed:@"Evening Mix"];

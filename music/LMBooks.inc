@@ -31,6 +31,12 @@
             [self loadIndex:i context:nil play:NO];
     }
     [self goBooks:nil]; [self revealKey:[book path]];
+    if (requestedSeek>=0) {
+        double seconds=requestedSeek;
+        [self loadIndex:0 context:[NSArray arrayWithObject:book] play:NO];
+        [self applyRequestedSeek];
+        if ([engine positionSeconds]>=MIN(seconds,[book duration])-1) [engine play];
+    }
 }
 - (double)bookTime:(LMTrack *)book {
     if ([[book path] isEqual:[[engine currentTrack] path]]) return [engine positionSeconds];
@@ -155,5 +161,6 @@
     names[2]=@"Add Bookmark"; commands[2]=@selector(addBookmark:);
     names[3]=viewingMarks?@"Delete":@"Resume"; commands[3]=viewingMarks?@selector(deleteBookmark:):@selector(resumeBook:);
     names[4]=[engine hasPauseBoundary]?@"Cancel Sleep":@"Sleep at Chapter End"; commands[4]=@selector(endChapter:);
+    names[5]=[self transcriptCommandFor:actions[5]]; commands[5]=@selector(transcribe:);
 }
 @end

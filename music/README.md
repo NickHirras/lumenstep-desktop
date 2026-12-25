@@ -14,6 +14,18 @@ Double-click an MP3 or other supported audio file in Files, or use **Ctrl+O** in
 
 Closing the compact player leaves active playback in desktop Activities. Choose the activity to reopen the player. Pausing or finishing playback ends Listen when it has no open windows or other work. The temporary file list lasts for the current playback session.
 
+## Transcripts
+
+Press **Ctrl+T** or choose **Transcript** in the player to turn speech into text on this computer. It works for a local track, a downloaded episode and the current chapter of an audiobook. Live radio, server audio and episodes you have not downloaded have no local file, so the button explains what to do instead. The buttons in Downloads and in an open book transcribe the selected row. The first run needs the speech model from **System Settings → Input Devices → Voice Dictation**. Nothing is uploaded and the microphone is never used.
+
+* The transcript opens beside the library or below the compact player and highlights the phrase you hear. Click a phrase, or choose one with the arrows and press Return, to move playback there. Paused audio stays paused. If another track is playing, the transcript’s track is loaded first.
+* **Ctrl+F** searches the transcript while it has the keyboard, ignoring case and accents. Return moves to the results. Escape clears the search, then closes the transcript.
+* **Save Quote to Editor** saves the selected phrase, the search results or the phrase now playing as Markdown with its title and timestamps, then opens it. Quotes are private files in `~/.local/state/lumenstep/listen-quotes/`. The preview keeps them in its runtime directory.
+* **Summarize in Assistant…** prepares a draft with the transcript attached. Nothing is sent until you send it.
+* **Cancel** or **Ctrl+T** stops a transcription. Closing the window lets it finish in **Window → Activity**. A finished transcript is kept in a private cache and opens at once next time, until the audio file changes.
+
+`lumen-listen -SeekSeconds 754 "/path/to/episode.mp3"` opens audio at a position. Without a file it moves whatever is loaded. A running Listen moves in place. Assistant uses the same controls through [`listen_mcp.py`](../desktop/listen_mcp.py), which refuses while the session is locked and never receives server addresses or tokens.
+
 ## Listen Now
 
 Press **Ctrl+0** to return home. With an empty library, choose Podcasts, Radio, Audiobooks or Add Folder. After listening, home shows recent plays, the latest episodes from subscriptions, favorite stations and music from different albums. Arrows select a card and Return opens it. Double-click does the same. Starting a new source replaces Up Next. Use Play Next or Add to Queue for individual episodes.
@@ -43,7 +55,7 @@ Press **Ctrl+8** and choose **Add Book** for a single file or **Add Folder** for
 * Return opens the chapter list. **Ctrl+F** searches the shelf by title, author or narrator, or filters chapters and bookmarks by name. Escape clears a search or goes back. Choose **Play** on the shelf or a book on Listen Now to continue. Listen saves each book’s position and replays up to five seconds for context within the same chapter.
 * Return on a chapter or bookmark plays from its exact position. **Ctrl+[** restarts a chapter or goes to the preceding one near the start. **Ctrl+]** advances. Previous and Next media keys use the same actions.
 * **Ctrl+'** captures the current position. Type a name and press Return, or leave it blank to use the timestamp. **Ctrl+9** opens bookmarks for the selected or current book. Delete removes the selected bookmark. In Bookmarks, **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo changes for that book.
-* **Ctrl+T** changes book speed from 0.5× to 3× independently of podcasts. The time remaining reflects that speed. The playhead and bookmarks use the original timeline.
+* **Ctrl+Shift+T** changes book speed from 0.5× to 3× independently of podcasts. The time remaining reflects that speed. The playhead and bookmarks use the original timeline.
 * **Ctrl+H** pauses playback at the end of the current chapter. Press again to cancel. Pausing, seeking or switching books clears the chapter timer. For a fixed interval, use **Playback → Sleep Timer** to pause in 30 minutes.
 
 **Remove from Shelf** leaves the originals, bookmarks, queue and progress intact. Adding the same path again refreshes the index. Missing or replaced files pause playback. Restore the original or re-add the book, then choose Play. Changing the order or lengths of files can change what a saved timestamp points to. A different path creates a separate book. Imports are limited to 1,000 parts and ten days of audio per book. Audible AAX, other protected formats and account libraries are unsupported.
@@ -52,7 +64,7 @@ Press **Ctrl+8** and choose **Add Book** for a single file or **Add Folder** for
 
 Press **Ctrl+5** to browse **Subscribed**, **Science**, **History** or **Comedy** shows, or press **Ctrl+F**, enter a show name and press Return to search [Apple Podcasts](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/Searching.html). A complete HTTP(S) feed URL goes directly to its publisher. Click **Episodes** (or select a show and press Return) for episodes, or click the row’s star (**★** / **Ctrl+B**) to subscribe. Escape clears a directory search or returns to shows. **Browse → Import OPML** adds subscriptions without contacting the publishers. Opening a subscribed show refreshes its cached episodes. **Ctrl+U** refreshes it.
 
-* Return plays the selected episode. Listen remembers each position separately. The two transport buttons skip back 15 seconds and forward 30 seconds. **Ctrl+T** cycles podcast speed in quarter steps from 0.5× to 3×. **Playback → Sleep Timer** pauses after 30 minutes. Choose it again to cancel.
+* Return plays the selected episode. Listen remembers each position separately. The two transport buttons skip back 15 seconds and forward 30 seconds. **Ctrl+Shift+T** cycles podcast speed in quarter steps from 0.5× to 3×. **Playback → Sleep Timer** pauses after 30 minutes. Choose it again to cancel.
 * **Ctrl+Y** opens show notes. Listen requests linked Podcasting 2.0 JSON chapters and text transcripts when present. Their availability and format depend on the publisher.
 * **Ctrl+E** downloads an episode or removes its offline copy. **Ctrl+7** shows Downloads. **Window → Activity** shows current work. **Ctrl+.** cancels a pending request. Only one lookup or transfer runs at a time alongside playback.
 * Opt into **Browse → Auto-download Latest on Refresh** per subscribed show. Opening or refreshing that show checks its newest episode and downloads it if unplayed. **Browse → Remove Finished Downloads** opts into cleanup at playback completion. Unsubscribing keeps saved downloads.
@@ -106,7 +118,9 @@ The shell chooses one MPRIS player for each hardware key. Listen publishes playb
 
 ## Build and verify
 
-Run `bash music/run build` or `./lumen listen-test` from the project root with the desktop image available. The standalone build uses GNUstep, libsndfile, TagLib C bindings, libpulse and GIO. The isolated Python helper uses defusedxml, PyAV and FFmpeg’s ffprobe for local book metadata. It sends decoded PCM to the same output engine as local tracks. The test image includes PulseAudio, Orca and pyatspi. It receives no host audio sockets or devices.
+Run `bash music/run build` or `./lumen listen-test` from the project root with the desktop image available. The standalone build uses GNUstep, libsndfile, TagLib C bindings, libpulse and GIO. The isolated Python helper uses defusedxml, PyAV and FFmpeg’s ffprobe for local book metadata. It sends decoded PCM to the same output engine as local tracks. The test image includes PulseAudio, Orca and pyatspi. It receives no host audio sockets or devices. `music/test.sh` also runs from the project root in the desktop image alone, without the Orca checks.
+
+`bash music/transcript-test` drives transcripts in private headless sessions with sample phrases. It covers start positions, search, phrase playback, quotes, the Assistant draft, books, episodes, cancellation, closing during a job and a missing speech model, by keyboard, pointer and accessibility actions. Name `compact`, `library` or `jobs` to run one part. Captures go to `build/music/transcripts/`. `python3 -m unittest desktop/test_listen_mcp.py` checks the recognition helper, its cache and its desktop tools.
 
 A loopback-only fixture server supplies directory searches, subscriptions, chapter data, radio metadata, all three personal server protocols and audio. Tests exercise app and desktop playback, stale seeks, lock-marker privacy, secret masking, authentication recovery, range reads and multipart streaming. The test stops the server before checking downloaded playback after restart. The test synthesizes a chaptered M4B, a multipart MP3 book and FLAC, Ogg and WAV tracks, runs decoder and playlist checks, then starts a private Wayland session. It records both null-sink monitors, removes the headphone sink and checks the speaker monitor for silence. It also tests duplicate reorder, keyboard and pointer commands, AT-SPI slider actions, Orca focus, media keys with a focused paused video fixture, compact file playback and library recovery, close, reopen, recovery and failed writes. Look under `build/music/` for captures and logs. Orca runs with speech and braille disabled.
 

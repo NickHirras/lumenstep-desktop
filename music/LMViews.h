@@ -2,9 +2,11 @@
 #pragma once
 #import <AppKit/AppKit.h>
 #import "../kit/LumenKit.h"
+#import "../kit/LumenHelper.h"
 #import "LMModels.h"
 #import "LMListening.h"
 #import "LMAudioEngine.h"
+#import "LMTranscript.h"
 
 typedef enum {
     LMViewHome, LMViewShows, LMViewRadio, LMViewDownloads, LMViewBooks, LMViewServices,
@@ -22,7 +24,7 @@ typedef enum {
 } LMRepeatMode;
 
 @class LMForm, LMProgress, LMLoadingIndicator, LMTransferStatus, LMSegments, LMMusicController, MusicList, PlayerBar, LMBarButton, LMActivity, LMCheckpoint, LMBarField;
-@class LMFilePlayer, LMSuspendedQueue;
+@class LMFilePlayer, LMSuspendedQueue, LMTranscriptDrawer;
 
 @interface LMMusicController : NSObject <LMAudioEngineDelegate, NSWindowDelegate> {
 @public
@@ -107,6 +109,16 @@ typedef enum {
     BOOL inspectorVisible;
     BOOL newPlaylistBarVisible;
 
+    LMTranscriptDrawer *drawer;
+    LMTranscriptScope *transcript;  // What `phrases` or the running job covers
+    NSArray *phrases;               // Nil until that audio has been transcribed
+    NSString *transcriptNote;
+    LMHelper *transcriber, *stager;
+    NSDictionary *stagerReport;
+    LMActivity *transcribing;
+    BOOL transcriptOpen, transcriptCanceled;
+    NSUInteger pickedAt;            // The generation in which a row was last chosen
+    double requestedSeek;           // Applied once the audio has loaded, or -1
 }
 
 - (void)startApplicationWithFiles:(NSArray *)files;
@@ -114,6 +126,7 @@ typedef enum {
 - (void)loadStartupLibrary;
 - (BOOL)application:(NSApplication *)app openFile:(NSString *)filename;
 - (BOOL)openURLs:(NSArray *)urls;
+- (BOOL)openURLs:(NSArray *)urls at:(double)seconds;
 - (void)showLibrary:(id)sender;
 - (void)resumeLibraryQueue:(id)sender;
 - (void)addCurrentFileToLibrary:(id)sender;
@@ -186,6 +199,31 @@ typedef enum {
 - (void)checkpointSoon;
 - (void)focusRegion:(BOOL)reverse;
 - (void)escape;
+@end
+
+@interface LMMusicController (Transcript) <LMHelperDelegate>
+- (void)transcribe:(id)sender;
+- (void)toggleTranscript:(id)sender;
+- (void)showTranscript:(id)sender;
+- (void)hideTranscript:(id)sender;
+- (void)cancelTranscript:(id)sender;
+- (void)saveQuote:(id)sender;
+- (void)summarizeTranscript:(id)sender;
+- (LMTranscriptScope *)transcriptTarget:(id)sender;
+- (NSString *)transcriptCommandFor:(id)sender;
+- (void)configureTranscriptButton:(LMBarButton *)control label:(NSString *)text;
+- (NSArray *)quotedPhrases;
+- (void)playPhrase:(NSUInteger)i;
+- (void)hostTranscript;
+- (void)sizeFilePlayer;
+- (void)refreshTranscript;
+- (void)followTranscript;
+- (BOOL)transcriptEscape;
+- (BOOL)seekTo:(double)seconds;
+- (NSDictionary *)seekFile:(NSString *)file to:(double)seconds play:(BOOL)play;
+- (void)applyRequestedSeek;
+- (NSDictionary *)lumenMCPContext;
+- (NSDictionary *)lumenMCPPerform:(NSString *)operation arguments:(NSDictionary *)args;
 @end
 
 @interface LMMusicController (Services)

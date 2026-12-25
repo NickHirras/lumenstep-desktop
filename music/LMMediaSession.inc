@@ -61,6 +61,10 @@ static GVariant *property(GDBusConnection *bus,const gchar *sender,const gchar *
     if (!strcmp(name,"CanPlay")) return g_variant_new_boolean([c allowed:@selector(togglePlayPause:)]);
     return g_variant_new_boolean(strcmp(name,"CanSeek")!=0);
 }
+static void announceSeek(MusicSession *session,double seconds) {
+    if (session) g_dbus_connection_emit_signal(session->connection,NULL,MPRIS_PATH,PLAYER_IFACE,"Seeked",
+        g_variant_new("(x)",(gint64)(seconds*G_USEC_PER_SEC)),NULL);
+}
 static void method(GDBusConnection *bus,const gchar *sender,const gchar *path,const gchar *interface,
                    const gchar *name,GVariant *params,GDBusMethodInvocation *call,gpointer data) {
     LMMusicController *c=data;
@@ -73,9 +77,7 @@ static void method(GDBusConnection *bus,const gchar *sender,const gchar *path,co
         double position=(double)usec/G_USEC_PER_SEC;
         if (!key) position=MAX(0,position+[c->engine positionSeconds]);
         if ((!key || !strcmp(key,[sessionTrack(c) UTF8String])) && ![[c->engine currentTrack] isStation] &&
-            position>=0 && position<[c->engine durationSeconds] && [c->engine seekToSeconds:position])
-            g_dbus_connection_emit_signal(bus,NULL,MPRIS_PATH,PLAYER_IFACE,"Seeked",
-                g_variant_new("(x)",(gint64)(position*G_USEC_PER_SEC)),NULL);
+            position>=0 && position<[c->engine durationSeconds]) [c seekTo:position];
     }
     else if (!strcmp(name,"Next")) [c nextTrack:nil];
     else if (!strcmp(name,"Previous")) [c previousTrack:nil];

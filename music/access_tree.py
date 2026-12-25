@@ -1,31 +1,40 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import sys
-import pyatspi as spi
+
+import gi
+gi.require_version('Atspi', '2.0')
+from gi.repository import Atspi
 
 press = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == 'press' else None
 pressed = False
 
+
 def visit(item):
     global pressed
-    if press and not pressed and item.name == press and item.getRoleName() == 'button':
-        assert item.queryAction().doAction(0), press
+    name, role, states = item.get_name() or '', item.get_role_name(), item.get_state_set()
+    if press and not pressed and name == press and role == 'button':
+        assert Atspi.Action.do_action(item, 0), press
         pressed = True
-    if item.name == "Playback position" and "adjust" in sys.argv:
-        value = item.queryValue()
-        print("VALUE", value.currentValue, value.minimumValue, value.maximumValue, value.minimumIncrement)
-        assert value.minimumIncrement == 5 and value.maximumValue == 22
-        action = item.queryAction()
-        assert action.getName(0) == "increment" and action.doAction(0)
-        assert value.currentValue >= 5
-    print(item.getRoleName(), item.name, item.description,
-          'selected' if item.getState().contains(spi.STATE_SELECTED) else '',
-          'focused' if item.getState().contains(spi.STATE_FOCUSED) else '')
-    for child in item:
-        if child:
+    if name == 'Playback position' and 'adjust' in sys.argv:
+        step, end = Atspi.Value.get_minimum_increment(item), Atspi.Value.get_maximum_value(item)
+        print('VALUE', Atspi.Value.get_current_value(item), Atspi.Value.get_minimum_value(item), end, step)
+        assert step == 5 and end == 22
+        assert Atspi.Action.get_action_name(item, 0) == 'increment' and Atspi.Action.do_action(item, 0)
+        assert Atspi.Value.get_current_value(item) >= 5
+    print(role, name, item.get_description() or '',
+          'selected' if states.contains(Atspi.StateType.SELECTED) else '',
+          'focused' if states.contains(Atspi.StateType.FOCUSED) else '')
+    for i in range(item.get_child_count()):
+        if child := item.get_child_at_index(i):
             visit(child)
 
-for app in spi.Registry.getDesktop(0):
-    if 'listen' in app.name.lower() or 'nowplaying' in app.name.lower().replace(' ', ''):
+
+Atspi.init()
+desktop = Atspi.get_desktop(0)
+for i in range(desktop.get_child_count()):
+    app = desktop.get_child_at_index(i)
+    name = (app.get_name() or '').lower().replace(' ', '') if app else ''
+    if 'listen' in name or 'nowplaying' in name:
         visit(app)
 
 if press:
