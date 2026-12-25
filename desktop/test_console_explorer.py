@@ -345,3 +345,281 @@ class ExplorerTests(unittest.TestCase):
             self.panel.refresh()
             self.assertIsNone(self.panel.menu)
             self.assertIn('hidden', self.draw())
+
+    def test_dual_panes_breadcrumbs_resize_and_move(self):
+        self.key('p', curses.KEY_DOWN, 'x')
+        text = self.draw()
+        self.assertIn('F6 Switch', text)
+        self.assertIn('Design', text)
+        self.key(curses.KEY_F6)
+        self.assertEqual(self.panel.folder, self.dest)
+        self.assertIn('Right', self.draw(12, 24))
+        self.key(']')
+        self.assertEqual(self.panel._items()[0].path, self.one)
+        self.key('M')
+        self.assertIn(str(self.dest), self.draw())
+        self.key('\n')
+        self.assertTrue(self.one.exists())
+        self.key('M', '\t', ' ')
+        self.assertEqual((self.dest/self.one.name).read_text(), 'one')
+        self.draw()
+        self.mouse(55, 4)
+        self.assertEqual(self.panel.current.path, self.dest/self.one.name)
+        self.draw()
+        self.mouse(57, 2)
+        self.assertEqual(self.panel.folder, self.root)
+        self.key('p', 'z')
+        self.assertIn('Undo', self.draw())
+        self.key('\t', ' ')
+        self.assertEqual(self.one.read_text(), 'one')
+        self.key('Z', '\t', ' ')
+        self.assertTrue((self.dest/self.one.name).exists())
+
+    def test_batch_rename_preview_undo_and_stale_redo(self):
+        self.key('\x01', 'n', '\x15')
+        self.panel.paste('Brief {n} {name}{ext}')
+        self.key('\n')
+        self.assertIn('清单.txt  →  Brief 02 清单.txt', self.draw())
+        self.assertTrue(self.two.exists())
+        self.key('\t', ' ')
+        self.assertEqual((self.root/'Brief 02 清单.txt').read_text(), 'second')
+        self.key('\x1a', '\t', ' ')
+        self.assertEqual(self.one.read_text(), 'one')
+        self.two.write_text('new content')
+        self.key('Z')
+        self.assertIsNone(self.panel.review)
+        self.assertTrue(self.one.exists())
+        self.assertEqual(self.two.read_text(), 'new content')
+
+    def test_review_conflicts_mixed_choices_and_late_change(self):
+        for path in (self.one, self.two):
+            (self.dest/path.name).write_text('keep')
+        self.key('p', '\x01', 'C')
+        self.assertIn('2 of 2 names in use', self.draw())
+        self.assertIn('Keep Both', self.draw(12, 24))
+        self.key('e', 's', curses.KEY_LEFT, 'k', 's')
+        self.assertIn('Skip  清单.txt', self.draw())
+        copy = self.dest/"June's notes (2).md"
+        self.assertFalse(copy.exists())
+        (self.dest/self.one.name).write_text('replaced')
+        self.key('\t', ' ')
+        self.assertIn('0/1', self.panel.note)
+        self.assertFalse(copy.exists())
+        self.key('\x01', 'C', 'e', 'k', 's', '\t', ' ')
+        self.assertEqual(copy.read_text(), 'one')
+        self.assertIn('1 skipped', self.panel.note)
+        self.assertEqual((self.dest/self.one.name).read_text(), 'replaced')
+        self.assertEqual((self.dest/self.two.name).read_text(), 'keep')
+        self.key('z', '\t', ' ')
+        self.assertFalse(copy.exists())
+        self.assertTrue(self.one.exists())
+        self.key('Z', '\t', ' ')
+        self.assertEqual(copy.read_text(), 'one')
+
+    def test_same_time_size_default_skip_and_click_keep_both(self):
+        copy = self.dest/self.two.name
+        copy.write_text('second')
+        os.utime(copy, ns=(self.two.stat().st_atime_ns, self.two.stat().st_mtime_ns))
+        self.key('p', curses.KEY_END, 'C')
+        self.assertIn('Same size and date', self.draw())
+        self.key('\n')
+        self.assertIn('skipped', self.panel.note)
+        self.key('C')
+        self.draw()
+        self.mouse(4, 22)
+        self.assertIn('清单 (2).txt', self.draw())
+        self.key('\t', ' ')
+        self.assertEqual((self.dest/'清单 (2).txt').read_text(), 'second')
+
+    def test_undo_only_completed_files_and_never_revert_later_edits(self):
+        self.key('p', '\x01', 'M')
+        move = ops._rename
+        def interrupt(*args):
+            if args[1] == self.two.name:
+                raise OSError('interrupted')
+            move(*args)
+        with patch.object(ops, '_rename', side_effect=interrupt):
+            self.key('\t', ' ')
+        self.assertIn('1/2', self.panel.note)
+        self.key('z')
+        self.assertEqual(len(self.panel.review.items), 1)
+        self.key('\t', ' ')
+        self.assertEqual(self.one.read_text(), 'one')
+        self.assertEqual(self.two.read_text(), 'second')
+        self.key('\x01', 'C', '\t', ' ')
+        (self.dest/self.one.name).write_text('later edit')
+        self.key('z')
+        self.assertIsNone(self.panel.review)
+        self.assertEqual((self.dest/self.one.name).read_text(), 'later edit')
+        self.assertEqual((self.dest/self.two.name).read_text(), 'second')
+
+    def test_trash_restore_across_sessions_and_changed_record(self):
+        self.key('\x01', 't', '\t', ' ')
+        self.panel = Explorer(self.view, [])
+        self.key('T')
+        self.assertIn('清单.txt', self.draw())
+        self.key('\x01', 'R')
+        self.draw(12, 24)
+        record = self.trash/'info'/(self.two.name+'.trashinfo')
+        data = record.read_text()
+        record.write_text(data.replace('Path=', 'Path=/tmp'))
+        self.key('\t', ' ')
+        self.assertIn('0/2', self.panel.note)
+        self.assertFalse(self.one.exists())
+        record.write_text(data)
+        self.one.write_text('newer')
+        self.key('f', '\x01', 'R', 'k', '\t', ' ')
+        self.assertEqual(self.one.read_text(), 'newer')
+        self.assertEqual((self.root/"June's notes (2).md").read_text(), 'one')
+        self.assertEqual(self.two.read_text(), 'second')
+        self.assertFalse(record.exists())
+        self.assertFalse(self.panel.rows)
+        self.key('\x1b')
+        self.assertEqual(self.panel.folder, self.root)
+
+    def test_trash_rejects_links_fifos_and_private_records_restore_elsewhere(self):
+        self.key(curses.KEY_END, 't', '\t', ' ')
+        info = self.trash/'info'
+        files = self.trash/'files'
+        record = info/(self.two.name+'.trashinfo')
+        for name in ('private', 'link', 'fifo'):
+            (files/name).touch()
+        (info/'link.trashinfo').symlink_to(record)
+        os.mkfifo(info/'fifo.trashinfo')
+        (info/'private.trashinfo').write_text(record.read_text().replace('Path=', 'Path=/tmp/.hidden'))
+        self.key('T')
+        self.assertEqual(len(self.panel.rows), 1)
+        self.key('m')
+        self.panel.paste(str(self.dest))
+        self.key('\n', '\t', ' ')
+        self.assertEqual((self.dest/self.two.name).read_text(), 'second')
+        self.assertFalse(record.exists())
+        self.assertTrue((files/'private').exists())
+
+    def test_prepare_move_new_subfolder_has_no_review_side_effects(self):
+        for name in ('', '..', 'A/B', 'Design', '.private', 'secret', '/tmp'):
+            with self.assertRaises(ValueError):
+                ops.prepare_move(self.panel.rows[1:], name)
+        review = ops.prepare_move(tuple(self.panel.rows[1:]), 'Website')
+        self.assertEqual(review.destination, self.root/'Website')
+        self.assertFalse(review.destination.exists())
+        review.destination.symlink_to(self.dest)
+        with self.assertRaisesRegex(ValueError, '0/2'):
+            ops.apply(review)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        review.destination.unlink()
+        completed = []
+        self.assertEqual(ops.apply(review, completed), 2)
+        self.assertEqual(completed, ops.listing(review.destination)[0])
+
+    def test_compare_and_duplicates_are_bounded_and_private(self):
+        self.key('\x01', '=')
+        self.assertIn('Different contents', self.draw())
+        self.assertIn('+second', self.draw())
+        self.draw(12, 24)
+        self.key('\x1b')
+        self.two.write_text('one')
+        self.key('f', '\x01', '=')
+        self.assertIn('Identical contents', self.draw())
+        self.key('\x1b', 'd')
+        self.assertIn('Group 1', self.draw())
+        self.key('\x1b')
+        with patch('console_explorer_compare.COPY_LIMIT', 1):
+            self.key('d')
+            self.assertIn('Partial', self.draw())
+        self.key('\x1b')
+        self.two.write_text('private\x1b[31m')
+        self.key('f', '\x01', '=')
+        self.assertNotIn('private', self.draw())
+        self.view.private_desktop.return_value = False
+        self.panel.refresh()
+        self.assertIsNone(self.panel.report)
+        self.assertIsNone(self.panel.other)
+        self.assertFalse(self.panel.history)
+        self.assertNotIn('June', self.draw())
+
+    def test_archive_actions_delegate_lazily(self):
+        panel = SimpleNamespace(open_panel=Mock())
+        with patch.dict(sys.modules, console_archives=panel):
+            self.key(curses.KEY_DOWN, 'a')
+            panel.open_panel.assert_called_once_with(self.view, self.panel, 'browse')
+            self.key('\x01', 'A')
+            panel.open_panel.assert_called_with(self.view, self.panel, 'compress')
+
+    def test_consecutive_undo_and_redo_across_same_inode(self):
+        self.key(curses.KEY_DOWN)
+        for name in ('First.md', 'Second.md'):
+            self.key('n', '\x15')
+            self.panel.paste(name)
+            self.key('\n', '\t', ' ')
+            self.assertEqual((self.root/name).read_text(), 'one')
+        for key, name in [('z', 'First.md'), ('z', self.one.name), ('Z', 'First.md'), ('Z', 'Second.md')]:
+            self.key(key, '\t', ' ')
+            self.assertEqual(self.panel.current.path, self.root/name, self.panel.note)
+            self.assertEqual((self.root/name).read_text(), 'one')
+
+    def test_new_subfolder_stale_sources_never_create_directory(self):
+        review = ops.prepare_move(self.panel.rows[1:], 'Later')
+        self.two.write_text('changed after review')
+        with self.assertRaisesRegex(ValueError, '0/2'):
+            ops.apply(review)
+        self.assertFalse(review.destination.exists())
+        self.assertTrue(self.one.exists())
+
+    def test_private_access_revokes_inactive_pane_trash_history_and_collision(self):
+        self.key('p', '\x01', 'C', '\t', ' ', '\x01', 'C', 'e')
+        self.assertIsNotNone(self.panel.conflict)
+        self.assertTrue(self.panel.history)
+        self.view.private_desktop.return_value = False
+        self.panel.refresh()
+        self.assertIsNone(self.panel.conflict)
+        self.assertIsNone(self.panel.other)
+        self.assertFalse(self.panel.history)
+        self.assertFalse(self.panel.regions)
+        self.assertFalse(self.panel.targets)
+        self.assertFalse(self.panel.buttons)
+        self.assertNotIn('June', self.draw())
+        self.view.private_desktop.return_value = True
+        self.panel.refresh()
+        self.key('T')
+        self.assertIsNotNone(self.panel.saved)
+        self.view.private_desktop.return_value = False
+        self.panel.refresh()
+        self.assertIsNone(self.panel.saved)
+
+    def test_compare_across_panes_scoped_duplicates_and_unsupported_targets(self):
+        (self.dest/'copy.md').write_text('one')
+        self.key('f')
+        self.key('p', curses.KEY_DOWN, '=')
+        self.assertIn('Identical contents', self.draw())
+        self.key('\x1b', 'd')
+        self.assertIn('No duplicate', self.draw())
+        self.key('\x1b', curses.KEY_HOME, curses.KEY_RIGHT, 'd')
+        self.assertIn('Group 1', self.draw())
+        self.key('\x1b')
+        self.one.unlink()
+        self.one.symlink_to(self.dest/'copy.md')
+        self.key('d')
+        self.assertIn('Partial', self.draw())
+
+    def test_keyboard_parent_folders_and_replaced_pane(self):
+        self.key('p', curses.KEY_END)
+        self.dest.rename(self.root/'Old')
+        self.dest.mkdir()
+        self.key('M')
+        self.assertIn('folder changed', self.panel.note)
+        self.assertIsNone(self.panel.review)
+        self.assertTrue(self.two.exists())
+        self.key(']', 'f', 'b')
+        self.assertIn('Parent folders', self.draw())
+        self.key('\n')
+        self.assertEqual(self.panel.folder, self.root)
+        self.assertEqual(self.panel.current.path, self.dest)
+
+    def test_transfer_preserves_other_pane_filter_and_marks(self):
+        (self.dest/'Draft.txt').write_text('draft')
+        self.key('f', 'p', ']', '/', 'D', '\n', 'x', ']', curses.KEY_END, 'C', '\t', ' ', ']')
+        self.assertEqual(self.panel.query, 'D')
+        self.assertEqual([row.path.name for row in self.panel.rows], ['Draft.txt'])
+        self.assertEqual(self.panel.selected, {self.panel.current})
+        self.assertEqual((self.dest/self.two.name).read_text(), 'second')
