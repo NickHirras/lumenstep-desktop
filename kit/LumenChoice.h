@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenKit.h"
+#import "LumenIcons.h"
+#import "LumenLayout.h"
 #import "LumenAccessibleCollection.h"
 
 @class LMChoice;
@@ -117,8 +119,12 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     LMPalette p = LMPaletteCurrent();
-    LMFill(NSInsetRect(box,-1,-1),p.border,8);
-    LMFill(box,p.controlBg,7);
+    BOOL rtl = LMViewIsRTL(button ?: (NSView *)self);
+    [[[NSColor blackColor] colorWithAlphaComponent:p.dark ? 0.28 : 0.10] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(NSInsetRect(box, -1, -1), 0, 3)
+        xRadius:LMRadiusOverlay + 1 yRadius:LMRadiusOverlay + 1] fill];
+    LMFill(NSInsetRect(box,-1,-1),p.border,LMRadiusOverlay);
+    LMFill(box,p.controlBg,LMRadiusOverlay - 1);
     unsigned selBg = LMSelectionOnSurface(&p, p.controlBg, YES);
     for (NSInteger i=0;i<count;i++) {
         CGFloat top=NSMinY(box)+4+i*31;
@@ -127,12 +133,14 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
         BOOL enabled=[item isEnabled];
         if (!enabled && index>0 && [[button itemAtIndex:index-1] isEnabled]) {
             [[LMColorBorder() colorWithAlphaComponent:0.85] setFill];
-            NSRectFill(NSMakeRect(box.origin.x+8,top,MAX(0.0,box.size.width-16),LMStrokeRule));
+            NSRectFill(NSMakeRect(box.origin.x+10,top,MAX(0.0,box.size.width-20),LMStrokeRule));
         }
         if (enabled && index==highlight)
-            LMFill(NSMakeRect(box.origin.x+4,top,box.size.width-8,31),selBg,5);
-        if (index==[button indexOfSelectedItem])
-            LMFill(NSMakeRect(box.origin.x+11,top+12,7,7),p.accentFill,3);
+            LMFill(NSMakeRect(box.origin.x+4,top,box.size.width-8,31),selBg,LMRadiusControl);
+        if (index==[button indexOfSelectedItem]) {
+            NSRect chk = LMLogicalRect(box, NSMakeRect(box.origin.x+8, top+8, 15, 15), rtl);
+            LMDrawIcon(LMIconCheck, chk, LMRawColor(enabled ? p.accentText : p.disabledText), rtl);
+        }
         CGFloat trailing=43.0;
         id rep=[item representedObject];
         if ([rep isKindOfClass:[NSString class]] && [(NSString *)rep length]) {
@@ -153,11 +161,11 @@ static NSInteger lmChoiceStep(NSPopUpButton *b, NSInteger from, NSInteger dir) {
         }
         if (!enabled) {
             LMDrawLabel([button itemTitleAtIndex:index],
-                        NSMakeRect(box.origin.x+25,top+7,MAX(0.0,box.size.width-trailing),19),
+                        NSMakeRect(box.origin.x+27,top+7,MAX(0.0,box.size.width-trailing-2),19),
                         LMFont(13,NO),LMRawColor(p.disabledText));
         } else {
             LMDrawLabel([button itemTitleAtIndex:index],
-                        NSMakeRect(box.origin.x+25,top+7,MAX(0.0,box.size.width-trailing),19),
+                        NSMakeRect(box.origin.x+27,top+7,MAX(0.0,box.size.width-trailing-2),19),
                         LMFont(13,index==highlight),LMRawColor(p.ink));
         }
     }

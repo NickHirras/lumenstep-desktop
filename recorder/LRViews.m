@@ -903,6 +903,7 @@ static BOOL lrSendAssistantStageOverSocket(NSString *socketPath, NSDictionary *p
     sidebarPane = sPane;
 
     searchField = [[[LMBarField alloc] initWithFrame:NSMakeRect(0, 0, 180, LMSizeTarget)] autorelease];
+    [searchField setSearchMode:YES];
     [[searchField cell] setPlaceholderString:@"Search recordings…"];
     [searchField setFont:LMFont(LMTypeBodySize, NO)];
     [searchField setDelegate:self];

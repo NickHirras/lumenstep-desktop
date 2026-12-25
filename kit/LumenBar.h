@@ -173,7 +173,20 @@
 - (NSArray *)accessibilityChildren;
 @end
 
-@interface LMBarField : NSTextField
+@interface LMBarField : NSTextField {
+    NSInteger barLeadingIcon;
+    BOOL barSearchMode;
+    BOOL barShowsClear;
+    BOOL barClearHover;
+}
+- (void)setSearchMode:(BOOL)flag;
+- (BOOL)isSearchMode;
+- (void)setLeadingIcon:(NSInteger)symbol;
+- (NSInteger)leadingIcon;
+- (void)setShowsClearButton:(BOOL)flag;
+- (BOOL)showsClearButton;
+- (BOOL)lmIsSearchField;
+- (NSRect)lmClearButtonRect;
 @end
 
 // One mark per selection group. Retarget from the displayed edges, including

@@ -113,6 +113,7 @@ montage \
     \"\$OUT/shots/04-light-rose-tinted.png\" \
     \"\$OUT/shots/05-dark-yellow-tinted.png\" \
     \"\$OUT/shots/06-restored-default.png\" \
+    -font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
     -geometry 650x400+6+6 -tile 2x3 \"\$OUT/shots/montage.png\"
 
 # Verify screenshots actually changed between light and dark, and restored matches default

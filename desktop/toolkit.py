@@ -199,6 +199,10 @@ def gtk_css(palette, family, size, version):
     else:
         base = 'Default/Default-' + ('dark' if dark else 'light')
     colors = {k: '#%02x%02x%02x' % v for k, v in palette.items() if isinstance(v, tuple) and len(v)==3}
+    entry_bg = '#12151c' if dark else '#eff3f9'
+    entry_border = '#5c6a86' if dark else '#7a89a3'
+    btn_tonal = '#2a3140' if dark else '#e9eff8'
+    btn_border = '#3e485e' if dark else '#c3cfe2'
     family = family.replace('\\', '').replace('"', '')
     return f'''@import url("resource:///org/gtk/libgtk/theme/{base}.css");
 @define-color theme_bg_color {colors['window_bg']};
@@ -221,26 +225,44 @@ headerbar, toolbar, .toolbar, .inline-toolbar, menubar, statusbar, .sidebar {{
 }}
 headerbar {{ background-color: mix({colors["sidebar_bg"]}, @theme_selected_bg_color, 0.07); }}
 headerbar:backdrop {{ background-color: {colors["sidebar_bg"]}; }}
-scrolledwindow.frame, frame > border, .frame {{ border-color: @borders; border-radius: 7px; }}
-treeview.view, .view, list, textview text, entry {{
+scrolledwindow.frame, frame > border, .frame {{ border-color: @borders; border-radius: 8px; }}
+treeview.view, .view, list, textview text {{
   background-color: @theme_base_color; color: @theme_text_color; border-color: @borders;
 }}
-button:not(.flat):not(.destructive-action):not(.titlebutton), treeview header button {{
-  background-image: none; background-color: {colors['btn_bg']}; color: {colors['btn_fg']};
-  border: 1px solid @borders; border-radius: 7px; text-shadow: none; box-shadow: none;
+entry {{
+  background-color: {entry_bg}; color: @theme_text_color;
+  border: 1px solid {entry_border}; border-radius: 8px;
+}}
+searchentry, entry.search {{
+  border-radius: 999px;
+}}
+button:not(.flat):not(.destructive-action):not(.titlebutton) {{
+  background-image: none; background-color: {btn_tonal}; color: {colors['btn_fg']};
+  border: 1px solid {btn_border}; border-radius: 999px;
+  padding-left: 14px; padding-right: 14px;
+  text-shadow: none; box-shadow: none;
+}}
+combobox button.combo, dropdown > button {{
+  background-color: @theme_base_color; border-color: {btn_border}; border-radius: 10px;
 }}
 .inline-toolbar button:not(.destructive-action), toolbar button.flat {{
-  background-image: none; color: {colors['btn_fg']}; background-color: {colors['btn_bg']};
-  border: 1px solid @borders; border-radius: 5px; box-shadow: none;
+  background-image: none; color: {colors['btn_fg']}; background-color: {btn_tonal};
+  border: 1px solid {btn_border}; border-radius: 999px; box-shadow: none;
 }}
 .inline-toolbar button:disabled, toolbar button.flat:disabled {{ color: {colors['fg_disabled']}; }}
-treeview header button:not(.flat):not(.destructive-action) {{ background-color: {colors['sidebar_bg']}; border-radius: 0; font-weight: bold; }}
+treeview header button, treeview header button:not(.flat):not(.destructive-action) {{
+  background-image: none; background-color: {colors['sidebar_bg']}; color: {colors['btn_fg']};
+  border: 1px solid @borders; border-radius: 0; font-weight: bold; box-shadow: none;
+}}
 button:not(.flat):not(.destructive-action):not(.titlebutton):hover, toolbar button.flat:hover {{ background-color: {colors['btn_hover']}; }}
-entry {{ border-radius: 7px; }}
-entry:focus, button:focus {{ border-color: {colors['accent_control']}; }}
+entry:focus {{ background-color: @theme_base_color; border-color: {colors['accent_control']}; }}
+button:focus {{ border-color: {colors['accent_control']}; }}
 selection, .view:selected, row:selected, button.suggested-action:not(.flat):not(.destructive-action),
 button:not(.flat):not(.destructive-action):not(.titlebutton):checked, switch:checked, scale highlight {{
   background-image: none; background-color: @theme_selected_bg_color; color: @theme_selected_fg_color;
+}}
+button:not(.flat):not(.destructive-action):not(.titlebutton):checked {{
+  border-radius: 10px;
 }}
 button:not(.flat):not(.destructive-action):not(.titlebutton):disabled, entry:disabled, label:disabled {{
   color: {colors['fg_disabled']};

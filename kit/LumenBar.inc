@@ -9,7 +9,155 @@
 - (void)lumenOpenMenuFrom:(NSView *)source;
 @end
 
+@interface LMBarFieldCell : NSTextFieldCell
+@end
+
+@implementation LMBarFieldCell
+- (NSRect)lmAdjustedTextRect:(NSRect)r inView:(NSView *)cv {
+    if (![cv isKindOfClass:[LMBarField class]]) return r;
+    LMBarField *f = (LMBarField *)cv;
+    BOOL hasLead = [f isSearchMode] || [f leadingIcon] >= 0;
+    BOOL hasClear = [f showsClearButton] && [[f stringValue] length] > 0 && [f isEditable] && [f isEnabled];
+    if (!hasLead && !hasClear) return r;
+    NSRect b = [f bounds];
+    if (NSWidth(b) < 56.0) return r;
+    BOOL rtl = LMViewIsRTL(f);
+    CGFloat leadPad = hasLead ? 33.0 : (CGFloat)LMSpace3;
+    CGFloat trailPad = hasClear ? 30.0 : (CGFloat)LMSpace3;
+    CGFloat minLeft = NSMinX(b) + (rtl ? trailPad : leadPad);
+    CGFloat maxRight = NSMaxX(b) - (rtl ? leadPad : trailPad);
+    CGFloat left = MAX(NSMinX(r), minLeft);
+    CGFloat right = MIN(NSMaxX(r), maxRight);
+    r.origin.x = left;
+    r.size.width = MAX(0.0, right - left);
+    return r;
+}
+- (NSRect)titleRectForBounds:(NSRect)r {
+    return [self lmAdjustedTextRect:[super titleRectForBounds:r] inView:[self controlView]];
+}
+- (NSRect)drawingRectForBounds:(NSRect)r {
+    return [self lmAdjustedTextRect:[super drawingRectForBounds:r] inView:[self controlView]];
+}
+- (void)editWithFrame:(NSRect)r inView:(NSView *)cv editor:(NSText *)ed delegate:(id)del event:(NSEvent *)ev {
+    [super editWithFrame:[self lmAdjustedTextRect:r inView:cv] inView:cv editor:ed delegate:del event:ev];
+}
+- (void)selectWithFrame:(NSRect)r inView:(NSView *)cv editor:(NSText *)ed delegate:(id)del start:(NSInteger)st length:(NSInteger)len {
+    [super selectWithFrame:[self lmAdjustedTextRect:r inView:cv] inView:cv editor:ed delegate:del start:st length:len];
+}
+@end
+
 @implementation LMBarField
+- (id)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        barLeadingIcon = -1;
+    }
+    return self;
+}
+- (id)initWithCoder:(NSCoder *)coder {
+    if ((self = [super initWithCoder:coder])) {
+        barLeadingIcon = -1;
+    }
+    return self;
+}
+- (void)lmEnsureAdornedCell {
+    NSCell *old = [self cell];
+    if (!old || [old isKindOfClass:[LMBarFieldCell class]] || ![old isMemberOfClass:[NSTextFieldCell class]])
+        return;
+    LMBarFieldCell *next = [[[LMBarFieldCell alloc] initTextCell:[old stringValue] ?: @""] autorelease];
+    [next setFont:[old font]];
+    [next setEditable:[old isEditable]];
+    [next setSelectable:[old isSelectable]];
+    [next setBezeled:[old isBezeled]];
+    [next setBordered:[old isBordered]];
+    [next setScrollable:[old isScrollable]];
+    [next setWraps:[old wraps]];
+    [next setAlignment:[old alignment]];
+    [next setTarget:[old target]];
+    [next setAction:[old action]];
+    if ([old respondsToSelector:@selector(placeholderString)])
+        [next setPlaceholderString:[(NSTextFieldCell *)old placeholderString]];
+    if ([old respondsToSelector:@selector(drawsBackground)])
+        [next setDrawsBackground:[(NSTextFieldCell *)old drawsBackground]];
+    if ([old respondsToSelector:@selector(backgroundColor)] && [(NSTextFieldCell *)old backgroundColor])
+        [next setBackgroundColor:[(NSTextFieldCell *)old backgroundColor]];
+    if ([old respondsToSelector:@selector(textColor)] && [(NSTextFieldCell *)old textColor])
+        [next setTextColor:[(NSTextFieldCell *)old textColor]];
+    [self setCell:next];
+}
+- (void)setSearchMode:(BOOL)flag {
+    if (barSearchMode == flag) return;
+    barSearchMode = flag;
+    if (flag) {
+        [self lmEnsureAdornedCell];
+    }
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isSearchMode { return barSearchMode; }
+- (BOOL)lmIsSearchField { return barSearchMode; }
+- (void)setLeadingIcon:(NSInteger)symbol {
+    if (barLeadingIcon == symbol) return;
+    barLeadingIcon = symbol;
+    if (symbol >= 0) [self lmEnsureAdornedCell];
+    [self setNeedsDisplay:YES];
+}
+- (NSInteger)leadingIcon { return (barSearchMode && barLeadingIcon < 0) ? LMIconSearch : barLeadingIcon; }
+- (void)setShowsClearButton:(BOOL)flag {
+    if (barShowsClear == flag) return;
+    barShowsClear = flag;
+    if (flag) [self lmEnsureAdornedCell];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)showsClearButton { return barShowsClear; }
+- (NSRect)lmClearButtonRect {
+    if (!barShowsClear || ![[self stringValue] length] || ![self isEditable] || ![self isEnabled])
+        return NSZeroRect;
+    NSRect b = [self bounds];
+    CGFloat side = MIN(20.0, MAX(14.0, NSHeight(b) - 10.0));
+    BOOL rtl = LMViewIsRTL(self);
+    return LMLogicalRect(b, NSMakeRect(NSMaxX(b) - side - 7.0, round(NSMidY(b) - side * 0.5), side, side), rtl);
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSRect clearR = [self lmClearButtonRect];
+    if (!NSIsEmptyRect(clearR)) {
+        NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+        if (NSPointInRect(pt, NSInsetRect(clearR, -3.0, -3.0))) {
+            [self setStringValue:@""];
+            NSText *ed = [self currentEditor];
+            if (ed) [ed setString:@""];
+            [[NSNotificationCenter defaultCenter] postNotificationName:NSControlTextDidChangeNotification
+                object:self userInfo:ed ? [NSDictionary dictionaryWithObject:ed forKey:@"NSFieldEditor"] : nil];
+            if ([self action]) [self sendAction:[self action] to:[self target]];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
+    [super mouseDown:event];
+}
+- (void)textDidChange:(NSNotification *)notification {
+    [super textDidChange:notification];
+    if (barShowsClear) [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    NSInteger iconSym = barSearchMode ? LMIconSearch : barLeadingIcon;
+    NSRect clearR = [self lmClearButtonRect];
+    if (iconSym < 0 && NSIsEmptyRect(clearR)) return;
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    BOOL focused = [[self window] isKeyWindow] && [self currentEditor] != nil;
+    if (iconSym >= 0 && NSWidth([self bounds]) >= 48.0) {
+        NSRect b = [self bounds];
+        CGFloat side = 16.0;
+        NSRect iconR = LMLogicalRect(b, NSMakeRect(10.0, round(NSMidY(b) - side * 0.5), side, side), rtl);
+        unsigned hex = ![self isEnabled] ? p.disabledText : (focused ? p.accentText : p.muted);
+        LMDrawIcon((LMIcon)iconSym, iconR, LMRawColor(hex), rtl);
+    }
+    if (!NSIsEmptyRect(clearR)) {
+        [[LMRawColor(p.ink) colorWithAlphaComponent:p.dark ? 0.14 : 0.08] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:clearR] fill];
+        LMDrawIcon(LMIconClose, NSInsetRect(clearR, 3.5, 3.5), LMRawColor(p.mutedStrong), rtl);
+    }
+}
 - (NSString *)accessibilityLabel { return [self toolTip] ?: [[self cell] placeholderString]; }
 - (void)setTextColor:(NSColor *)color {
     [super setTextColor:color];
@@ -24,36 +172,6 @@
     [super setAlignment:mode];
 }
 @end
-
-static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl) {
-    CGFloat x0 = NSMinX(r), x1 = NSMaxX(r), y0 = NSMinY(r), y1 = NSMaxY(r);
-    CGFloat cap = MIN(NSWidth(r), NSHeight(r)) * 0.5;
-    tl = MAX(0, MIN(cap, tl));
-    tr = MAX(0, MIN(cap, tr));
-    br = MAX(0, MIN(cap, br));
-    bl = MAX(0, MIN(cap, bl));
-    const CGFloat k = 0.55228475;
-    NSBezierPath *path = [NSBezierPath bezierPath];
-    [path moveToPoint:NSMakePoint(x0 + tl, y0)];
-    [path lineToPoint:NSMakePoint(x1 - tr, y0)];
-    if (tr > 0) [path curveToPoint:NSMakePoint(x1, y0 + tr)
-        controlPoint1:NSMakePoint(x1 - tr + tr * k, y0)
-        controlPoint2:NSMakePoint(x1, y0 + tr - tr * k)];
-    [path lineToPoint:NSMakePoint(x1, y1 - br)];
-    if (br > 0) [path curveToPoint:NSMakePoint(x1 - br, y1)
-        controlPoint1:NSMakePoint(x1, y1 - br + br * k)
-        controlPoint2:NSMakePoint(x1 - br + br * k, y1)];
-    [path lineToPoint:NSMakePoint(x0 + bl, y1)];
-    if (bl > 0) [path curveToPoint:NSMakePoint(x0, y1 - bl)
-        controlPoint1:NSMakePoint(x0 + bl - bl * k, y1)
-        controlPoint2:NSMakePoint(x0, y1 - bl + bl * k)];
-    [path lineToPoint:NSMakePoint(x0, y0 + tl)];
-    if (tl > 0) [path curveToPoint:NSMakePoint(x0 + tl, y0)
-        controlPoint1:NSMakePoint(x0, y0 + tl - tl * k)
-        controlPoint2:NSMakePoint(x0 + tl - tl * k, y0)];
-    [path closePath];
-    return path;
-}
 
 @implementation LMBarButton
 - (id)initWithFrame:(NSRect)frame {
@@ -183,8 +301,17 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
 - (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl {
     BOOL activeState = marked || menuOpen;
     CGFloat press = MAX(0, motion.press.value);
-    CGFloat baseRadius = activeState ? LMRadiusControlSelected : LMRadiusControl;
-    CGFloat activeRadius = activeState ? LMRadiusControl : LMRadiusControlPressed;
+    if (tab) {
+        CGFloat baseRadius = activeState ? LMRadiusControlSelected : LMRadiusControl;
+        CGFloat activeRadius = activeState ? LMRadiusControl : LMRadiusControlPressed;
+        CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
+        *tl = *tr = *br = *bl = radius;
+        return;
+    }
+    CGFloat faceH = MAX(0.0, NSHeight([self bounds]) - 2.0 * LMStrokeFocus);
+    CGFloat pillR = faceH > 0.0 ? MIN((CGFloat)LMRadiusButton, faceH * 0.5) : (CGFloat)LMRadiusButton;
+    CGFloat baseRadius = activeState ? MIN(pillR, (CGFloat)LMRadiusControlSelected) : pillR;
+    CGFloat activeRadius = MIN(baseRadius, (CGFloat)LMRadiusButtonPressed);
     CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     *tl = *tr = *br = *bl = radius;
 }
@@ -274,11 +401,14 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
         }
     } else {
         if (barOutlined && !fillSelected) {
-            [LMRawColor(enabled ? palette.controlBg : palette.disabledButtonBg) set]; [path fill];
+            unsigned restBg = barDestructive
+                ? LMMixHex(palette.controlBg, palette.critical, palette.dark ? 0.14 : 0.07)
+                : (palette.buttonBg ? palette.buttonBg : palette.controlBg);
+            [LMRawColor(enabled ? restBg : palette.disabledButtonBg) set]; [path fill];
         } else if (fillSelected) {
             [LMRawColor(palette.accentSoft) set]; [path fill];
         } else if (barTonal) {
-            CGFloat restAlpha = palette.dark ? (enabled ? 0.08 : 0.05) : (enabled ? 0.055 : 0.035);
+            CGFloat restAlpha = palette.dark ? (enabled ? 0.10 : 0.05) : (enabled ? 0.065 : 0.035);
             [[LMRawColor(palette.ink) colorWithAlphaComponent:restAlpha] set]; [path fill];
         }
         if (motion.wash.value > 0.0) {
@@ -290,8 +420,9 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
                 (barDestructive ? palette.critical : palette.accentBorder);
             [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
         } else if (barOutlined && !fillSelected) {
+            unsigned baseEdge = palette.buttonBorder ? palette.buttonBorder : palette.outline;
             unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
-                (barDestructive ? LMMixHex(palette.outline, palette.critical, 0.35) : palette.outline);
+                (barDestructive ? LMMixHex(baseEdge, palette.critical, 0.45) : baseEdge);
             [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
         }
     }
@@ -503,16 +634,20 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
 - (void)lmCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl {
     BOOL rtl = LMViewIsRTL(splitOwner ?: (NSView *)self);
     CGFloat press = MAX(0.0, motion.press.value);
+    CGFloat faceH = MAX(0.0, NSHeight([self bounds]) - 2.0 * LMStrokeFocus);
+    CGFloat pillR = faceH > 0.0 ? MIN((CGFloat)LMRadiusButton, faceH * 0.5) : (CGFloat)LMRadiusButton;
+    CGFloat pressOuterTarget = MIN(pillR, (CGFloat)LMRadiusButtonPressed);
     if (!isMenuSegment) {
-        CGFloat outerR = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, press);
+        CGFloat outerR = LMInterpolateRadius(pillR, pressOuterTarget, press);
         CGFloat innerR = (CGFloat)LMRadiusGroupInner;
         if (rtl) { *tr = *br = outerR; *tl = *bl = innerR; }
         else { *tl = *bl = outerR; *tr = *br = innerR; }
     } else {
         double openT = motion.initialized ? MAX(0.0, motion.thumb.value) : (menuOpen ? 1.0 : 0.0);
-        CGFloat restOuter = LMInterpolateRadius(LMRadiusControl, LMRadiusControlSelected, openT);
-        CGFloat restInner = LMInterpolateRadius(LMRadiusGroupInner, LMRadiusControlSelected, openT);
-        CGFloat pressOuter = LMInterpolateRadius(LMRadiusControlPressed, LMRadiusControl, openT);
+        CGFloat latchedR = MIN(pillR, (CGFloat)LMRadiusControlSelected);
+        CGFloat restOuter = LMInterpolateRadius(pillR, latchedR, openT);
+        CGFloat restInner = LMInterpolateRadius(LMRadiusGroupInner, latchedR, openT);
+        CGFloat pressOuter = LMInterpolateRadius(pressOuterTarget, LMRadiusControl, openT);
         CGFloat pressInner = LMInterpolateRadius(LMRadiusGroupInner, LMRadiusControl, openT);
         CGFloat outerR = LMInterpolateRadius(restOuter, pressOuter, press);
         CGFloat innerR = LMInterpolateRadius(restInner, pressInner, press);
@@ -840,21 +975,25 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
     BOOL rtl = LMViewIsRTL(groupOwner ?: (NSView *)self);
     BOOL outerLeft = rtl ? isTrailingCap : isLeadingCap;
     BOOL outerRight = rtl ? isLeadingCap : isTrailingCap;
-    CGFloat outerRest = [groupOwner pillEndcaps]
-        ? MAX((CGFloat)LMRadiusControl, NSHeight([self bounds]) * 0.5 - LMStrokeFocus)
-        : (CGFloat)LMRadiusControl;
+    CGFloat faceH = MAX(0.0, NSHeight([self bounds]) - 2.0 * LMStrokeFocus);
+    CGFloat pillR = faceH > 0.0 ? MIN((CGFloat)LMRadiusButton, faceH * 0.5) : (CGFloat)LMRadiusButton;
+    BOOL usePill = [groupOwner pillEndcaps];
+    CGFloat outerRest = usePill ? MAX((CGFloat)LMRadiusControl, pillR) : (CGFloat)LMRadiusControl;
+    CGFloat outerPressed = usePill ? MIN(outerRest, (CGFloat)LMRadiusButtonPressed) : (CGFloat)LMRadiusControlPressed;
+    CGFloat latchedR = MIN(outerRest > LMRadiusControlSelected ? outerRest : (CGFloat)LMRadiusControlSelected,
+                           (CGFloat)LMRadiusControlSelected);
     CGFloat press = MAX(0.0, motion.press.value);
     double selT = motion.initialized ? MAX(0.0, motion.thumb.value) : (marked ? 1.0 : 0.0);
 
     CGFloat leftRest = outerLeft ? outerRest : (CGFloat)LMRadiusGroupInner;
-    CGFloat leftBase = LMInterpolateRadius(leftRest, LMRadiusControlSelected, selT);
-    CGFloat leftPress = LMInterpolateRadius(outerLeft ? (CGFloat)LMRadiusControlPressed : 3.0,
+    CGFloat leftBase = LMInterpolateRadius(leftRest, latchedR, selT);
+    CGFloat leftPress = LMInterpolateRadius(outerLeft ? outerPressed : 3.0,
                                             (CGFloat)LMRadiusControl, selT);
     CGFloat leftR = LMInterpolateRadius(leftBase, leftPress, press);
 
     CGFloat rightRest = outerRight ? outerRest : (CGFloat)LMRadiusGroupInner;
-    CGFloat rightBase = LMInterpolateRadius(rightRest, LMRadiusControlSelected, selT);
-    CGFloat rightPress = LMInterpolateRadius(outerRight ? (CGFloat)LMRadiusControlPressed : 3.0,
+    CGFloat rightBase = LMInterpolateRadius(rightRest, latchedR, selT);
+    CGFloat rightPress = LMInterpolateRadius(outerRight ? outerPressed : 3.0,
                                              (CGFloat)LMRadiusControl, selT);
     CGFloat rightR = LMInterpolateRadius(rightBase, rightPress, press);
 
@@ -912,6 +1051,7 @@ static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloa
     action = act;
     outlinedStyle = YES;
     equalWidths = YES;
+    pillEndcaps = YES;
     activatedIndex = -1;
     groupFont = [LMFont(LMTypeActionSize, NO) retain];
     for (NSString *label in labels) {

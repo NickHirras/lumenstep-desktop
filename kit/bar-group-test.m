@@ -151,8 +151,8 @@ static void testSplitButton(NSWindow *win, NSView *ltrHost, NSView *rtlHost, LMB
     assert(fabs(NSMinX([[split menuButton] frame]) - NSMaxX([[split primaryButton] frame]) - LMSizeGroupGap) < 0.01);
     assert(NSMinX([[split primaryButton] frame]) < NSMinX([[split menuButton] frame]));
     assert([split isPrimary] && ![split isOutlined] && ![split isTonal]);
-    assertRadii([split primaryButton], 8, 4, 4, 8, 0.01);
-    assertRadii([split menuButton], 4, 8, 8, 4, 0.01);
+    assertRadii([split primaryButton], 14, 4, 4, 14, 0.01);
+    assertRadii([split menuButton], 4, 14, 14, 4, 0.01);
 
     // Touch target widens menu trigger to 44.
     [split setTouchTarget:YES];
@@ -263,7 +263,7 @@ static void testSplitButton(NSWindow *win, NSView *ltrHost, NSView *rtlHost, LMB
     [NSApp sendEvent:keyEvent(win, escKey, 0, NO)];
     [[split menuButton] display];
     assert(fabs([[split menuButton] symbolProgress]) < 1e-6);
-    assertRadii([split menuButton], 4, 8, 8, 4, 0.01);
+    assertRadii([split menuButton], 4, 14, 14, 4, 0.01);
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
 
     // Disabled states.
@@ -286,8 +286,8 @@ static void testSplitButton(NSWindow *win, NSView *ltrHost, NSView *rtlHost, LMB
     [rtlHost addSubview:rtlSplit];
     assert(NSMinX([[rtlSplit menuButton] frame]) < NSMinX([[rtlSplit primaryButton] frame]));
     assert(fabs(NSMinX([[rtlSplit primaryButton] frame]) - NSMaxX([[rtlSplit menuButton] frame]) - LMSizeGroupGap) < 0.01);
-    assertRadii([rtlSplit primaryButton], 4, 8, 8, 4, 0.01);
-    assertRadii([rtlSplit menuButton], 8, 4, 4, 8, 0.01);
+    assertRadii([rtlSplit primaryButton], 4, 14, 14, 4, 0.01);
+    assertRadii([rtlSplit menuButton], 14, 4, 4, 14, 0.01);
     [win makeFirstResponder:[rtlSplit primaryButton]];
     [[rtlSplit primaryButton] keyDown:keyEvent(win, leftKey, 0, NO)];
     assert([win firstResponder] == [rtlSplit menuButton]);
@@ -315,10 +315,18 @@ static void testButtonGroup(NSWindow *win, NSView *ltrHost, NSView *rtlHost, LMB
         NSRect b = [[group buttonAtIndex:i + 1] frame];
         assert(fabs(NSMinX(b) - NSMaxX(a) - LMSizeGroupGap) < 0.01);
     }
-    assertRadii([group buttonAtIndex:0], 8, 4, 4, 8, 0.01);
+    assertRadii([group buttonAtIndex:0], 14, 4, 4, 14, 0.01);
     assertRadii([group buttonAtIndex:1], 4, 4, 4, 4, 0.01);
     assertRadii([group buttonAtIndex:2], 4, 4, 4, 4, 0.01);
+    assertRadii([group buttonAtIndex:3], 4, 14, 14, 4, 0.01);
+
+    // Optional rectangular endcaps (8 outer / 4 inner) remain available.
+    [group setPillEndcaps:NO];
+    assert(![group pillEndcaps]);
+    assertRadii([group buttonAtIndex:0], 8, 4, 4, 8, 0.01);
     assertRadii([group buttonAtIndex:3], 4, 8, 8, 4, 0.01);
+    [group setPillEndcaps:YES];
+    assert([group pillEndcaps]);
 
     // AT-SPI contract.
     assert([[group accessibilityRole] isEqual:NSAccessibilityGroupRole]);
@@ -354,16 +362,16 @@ static void testButtonGroup(NSWindow *win, NSView *ltrHost, NSView *rtlHost, LMB
     assertRadii([group buttonAtIndex:0], 12, 12, 12, 12, 0.01);
     assertRadii([group buttonAtIndex:1], 4, 4, 4, 4, 0.01);
     assertRadii([group buttonAtIndex:2], 12, 12, 12, 12, 0.01);
-    assertRadii([group buttonAtIndex:3], 4, 8, 8, 4, 0.01);
+    assertRadii([group buttonAtIndex:3], 4, 14, 14, 4, 0.01);
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LumenReducedMotion"];
 
-    // Press feedback (motion enabled): acknowledgePress pushes pressProgress > 0.
+    // Press feedback (motion enabled): acknowledgePress pushes pressProgress > 0 and tightens outer pill toward 8.
     LMBarButton *btn3 = [group buttonAtIndex:3];
     [btn3 display];
     [btn3 acknowledgePress];
     assert([btn3 pressProgress] > 0.0);
     [btn3 display];
-    assertRadii(btn3, 3.0, 5.0, 5.0, 3.0, 0.9);
+    assertRadii(btn3, 3.0, 8.0, 8.0, 3.0, 1.5);
 
     // Disabled item skipped during keyboard traversal; Home/End reach bounds.
     NSString *rightKey = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
@@ -415,8 +423,8 @@ static void testButtonGroup(NSWindow *win, NSView *ltrHost, NSView *rtlHost, LMB
     [rtlHost addSubview:rtlGroup];
     assert(NSMinX([[rtlGroup buttonAtIndex:0] frame]) > NSMinX([[rtlGroup buttonAtIndex:3] frame]));
     assert(fabs(NSMinX([[rtlGroup buttonAtIndex:0] frame]) - NSMaxX([[rtlGroup buttonAtIndex:1] frame]) - LMSizeGroupGap) < 0.01);
-    assertRadii([rtlGroup buttonAtIndex:0], 4, 8, 8, 4, 0.01);
-    assertRadii([rtlGroup buttonAtIndex:3], 8, 4, 4, 8, 0.01);
+    assertRadii([rtlGroup buttonAtIndex:0], 4, 14, 14, 4, 0.01);
+    assertRadii([rtlGroup buttonAtIndex:3], 14, 4, 4, 14, 0.01);
 
     // Live appearance notification safety.
     [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:nil];

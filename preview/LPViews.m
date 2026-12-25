@@ -402,12 +402,14 @@ static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
     NSRect pill = NSInsetRect(b, LMStrokeFocus, LMStrokeFocus);
     if (NSIsEmptyRect(pill)) pill = b;
 
+    CGFloat pillR = MIN((CGFloat)LMRadiusButton, MIN(NSWidth(pill), NSHeight(pill)) * 0.5);
     CGFloat restRadius = (drawsSelectedBackground && swatchHex < 0)
-        ? LMInterpolateRadius(LMRadiusControl, LMRadiusControlSelected, selProgress)
-        : LMRadiusControl;
+        ? LMInterpolateRadius(pillR, MIN(pillR, (CGFloat)LMRadiusControlSelected), selProgress)
+        : pillR;
+    CGFloat pressTarget = MIN(pillR, (CGFloat)LMRadiusButtonPressed);
     CGFloat pressRadius = (drawsSelectedBackground && swatchHex < 0)
-        ? LMInterpolateRadius(LMRadiusControlPressed, LMRadiusControl, selProgress)
-        : LMRadiusControlPressed;
+        ? LMInterpolateRadius(pressTarget, LMRadiusControl, selProgress)
+        : pressTarget;
     CGFloat radius = LMInterpolateRadius(restRadius, pressRadius, pressClamped);
 
     int fg = !enabled ? p.disabledText

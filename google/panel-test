@@ -97,12 +97,12 @@ def check():
             while desktop.settings.profile.get('name') != 'Robin Hill' and time.monotonic() < deadline:
                 time.sleep(.1)
             assert desktop.settings.profile.get('name') == 'Robin Hill'
-            # Full name is below the pictures and out of sight, so its Save is reached by keyboard.
+            # Full name is below the pictures and out of sight; pressing Return commits it directly.
             # A slow runner may still be drawing the profile it has just read. Drawing the page
             # again takes the keyboard from the field, so the keys are pressed until it is saved.
             deadline = time.monotonic() + 20
             while call('name', 'Robin Hill') not in profile_service.mock_calls and time.monotonic() < deadline:
-                activate('full name', 'Tab', 'space')
+                activate('full name', 'Return')
                 time.sleep(1)
             profile_service.assert_called_with('name', 'Robin Hill')
             GLib.idle_add(desktop.settings.show, 0)
@@ -291,12 +291,16 @@ def check():
             move('800 999')
             assert dock_visible()
             def find_pinned_icon():
+                from native_launcher import dock_layout, GRID, MORE, SETTINGS, TRASH
                 launcher = desktop.launcher
-                pins = launcher._pinned_keys()
-                running = launcher._transient_order
+                nl = desktop.layers.launcher
+                pins = nl.keys()
+                trailing = [*launcher._transient_order, *nl._pair_keys(), *nl._folder_keys()]
+                fixed, running, overflow = dock_layout(1600, desktop.preferences.size, pins, trailing, fixed_slots=3)
+                tiles = [GRID, *fixed, *running, *([MORE] if overflow else []), SETTINGS, TRASH]
                 pitch = desktop.preferences.size + 16
-                width = (len(pins) + len(running) + 2) * pitch + (12 if running else 0)
-                return 800 - width // 2 + (1 + pins.index(pin_key)) * pitch + pitch // 2
+                width = len(tiles) * pitch + (12 if running else 0)
+                return 800 - width // 2 + tiles.index(pin_key) * pitch + pitch // 2
 
             def menu_visible():
                 return bool(desktop.layers.launcher.actions)
@@ -315,7 +319,7 @@ def check():
             time.sleep(.25)
             assert not ui_call(menu_visible), 'Escape did not close dock context menu'
             assert not dock_visible(), 'Dock did not hide after Escape dismissed context menu'
-            # Re-open the context menu, move pointer above the dock, and use End + Return to unpin.
+            # Re-open the context menu, move pointer above the dock, and keyboard-select Remove from Dock.
             move('800 999')
             assert dock_visible()
             move(f'{px} 960')
@@ -325,7 +329,15 @@ def check():
             assert ui_call(menu_visible), 'Dock context menu did not re-open'
             move(f'{px + 20} 600')
             assert dock_visible(), 'Dock hid while context menu was open'
-            subprocess.run(['wtype', '-s', '100', '-k', 'End', '-s', '100', '-k', 'Return', '-s', '100', '-k', 'Shift_L'], check=True)
+            def pin_steps_up():
+                rows = desktop.layers.launcher.menu_rows or ()
+                return next(len(rows) - 1 - i for i, r in enumerate(rows) if r['key'] == 'pin')
+            steps_up = ui_call(pin_steps_up)
+            wcmd = ['wtype', '-s', '100', '-k', 'End']
+            for _ in range(steps_up):
+                wcmd += ['-s', '80', '-k', 'Up']
+            wcmd += ['-s', '100', '-k', 'Return', '-s', '100', '-k', 'Shift_L']
+            subprocess.run(wcmd, check=True)
             for _ in range(30):
                 if pin_key not in desktop.launcher.pins.order:
                     break

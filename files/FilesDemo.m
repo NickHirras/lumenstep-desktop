@@ -908,16 +908,22 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     if (NSIsEmptyRect(b)) return;
     BOOL rtl = LMViewIsRTL(self);
     CGFloat inset = (focused || hasError) ? 1.0 : 0.5;
+    CGFloat rad = (leadIcon == LMIconSearch) ? MIN(NSWidth(b), NSHeight(b)) * 0.5 : (CGFloat)LMRadiusField;
     NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, inset, inset)
-                                                        xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    [LMRawColor(palette.controlBg) setFill];
+                                                        xRadius:MAX(0, rad - inset) yRadius:MAX(0, rad - inset)];
+    unsigned wellHex = focused ? palette.canvas : (palette.fieldBg ? palette.fieldBg : palette.controlBg);
+    [LMRawColor(wellHex) setFill];
     [box fill];
-    unsigned borderHex = hasError ? palette.critical : (focused ? palette.accentFocus : palette.outline);
+    if (ownedField && [ownedField currentEditor]) {
+        [[ownedField currentEditor] setBackgroundColor:LMRawColor(palette.canvas)];
+    }
+    unsigned borderHex = hasError ? palette.critical
+        : (focused ? palette.accentFocus : (palette.fieldBorder ? palette.fieldBorder : palette.outline));
     [LMRawColor(borderHex) setStroke];
     [box setLineWidth:(focused || hasError) ? LMStrokeFocus : LMStrokeRule];
     [box stroke];
 
-    NSRect iconRect = LMLogicalRect(b, NSMakeRect(8, round(NSMidY(b) - 8), 16, 16), rtl);
+    NSRect iconRect = LMLogicalRect(b, NSMakeRect(leadIcon == LMIconSearch ? 10 : 8, round(NSMidY(b) - 8), 16, 16), rtl);
     unsigned iconHex = hasError ? palette.critical : (focused ? palette.accentText : palette.mutedStrong);
     LMDrawIcon(leadIcon, iconRect, LMRawColor(iconHex), rtl);
 }

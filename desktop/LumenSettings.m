@@ -1890,6 +1890,8 @@ typedef enum {
 @interface UserProfileHero : NSView {
     NSDictionary *profile;
     NSImage *avatarImage;
+    NSImage *scaledAvatar;
+    int cachedAvatarSide, cachedAvatarRadius;
     NSString *cachedPhotoB64;
     CGFloat textScale;
     BOOL rtl;
@@ -1901,6 +1903,7 @@ typedef enum {
 @interface UsersAvatarGallery : LMRowList {
     SettingsView *owner;
     NSArray *items;
+    NSMutableDictionary *thumbCache;
     NSString *selectedPath;
     int columns, cursor, hoveredIndex;
     CGFloat tileSide, tileHeight, pad;
@@ -2020,6 +2023,7 @@ typedef enum {
 - (void)zoneChosen:(LMOptionSheet *)asked;
 - (void)takePhoto;
 - (void)cropChosenPhoto:(NSString *)chosenPath;
+- (void)flushPendingProfileEdits;
 @end
 
 static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
@@ -2675,11 +2679,33 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
 }
 @end
 
+// Pre-downscale and pre-clip square 512x512 avatar artwork once into a ready-to-blit
+// rounded squircle surface so scrolling never resamples or allocates Cairo clip masks.
+static NSImage *lmPreclippedAvatarThumb(NSImage *src, int sidePx, int radiusPx) {
+    if (!src || sidePx<=4) return nil;
+    NSSize imgSz=[src size];
+    if (imgSz.width<=0 || imgSz.height<=0) return nil;
+    NSImage *thumb=[[[NSImage alloc] initWithSize:NSMakeSize(sidePx,sidePx)] autorelease];
+    [thumb lockFocus];
+    [[NSColor clearColor] set];
+    NSRectFillUsingOperation(NSMakeRect(0,0,sidePx,sidePx),NSCompositeCopy);
+    NSBezierPath *clip=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0,0,sidePx,sidePx)
+        xRadius:MAX(0,radiusPx) yRadius:MAX(0,radiusPx)];
+    [clip addClip];
+    CGFloat cropSide=MIN(imgSz.width,imgSz.height);
+    NSRect crop=NSMakeRect((imgSz.width-cropSide)/2,(imgSz.height-cropSide)/2,cropSide,cropSide);
+    [src drawInRect:NSMakeRect(0,0,sidePx,sidePx) fromRect:crop
+        operation:NSCompositeSourceOver fraction:1.0];
+    [thumb unlockFocus];
+    return thumb;
+}
+
 @implementation UserProfileHero
 - (BOOL)isFlipped { return YES; }
 - (void)dealloc {
     [profile release];
     [avatarImage release];
+    [scaledAvatar release];
     [cachedPhotoB64 release];
     [super dealloc];
 }
@@ -2690,6 +2716,8 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
     if (![b64 isEqual:cachedPhotoB64 ?: @""]) {
         [cachedPhotoB64 release]; cachedPhotoB64=[b64 copy];
         [avatarImage release]; avatarImage=nil;
+        [scaledAvatar release]; scaledAvatar=nil;
+        cachedAvatarSide=cachedAvatarRadius=0;
         if ([b64 length]) {
             NSData *raw=[[[NSData alloc] initWithBase64EncodedString:b64 options:0] autorelease];
             if ([raw length]) avatarImage=[[NSImage alloc] initWithData:raw];
@@ -2730,13 +2758,19 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
 
     NSString *login=text(profile,@"login");
     NSString *displayName=[text(profile,@"name") length] ? text(profile,@"name") : login;
-    [NSGraphicsContext saveGraphicsState];
-    [sq addClip];
     NSSize imgSz=avatarImage ? [avatarImage size] : NSZeroSize;
     if (avatarImage && imgSz.width>0 && imgSz.height>0) {
-        CGFloat cropSide=MIN(imgSz.width,imgSz.height);
-        NSRect crop=NSMakeRect((imgSz.width-cropSide)/2,(imgSz.height-cropSide)/2,cropSide,cropSide);
-        [avatarImage drawInRect:av fromRect:crop operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+        int wantSide=(int)round(side), wantRad=(int)round(radius);
+        if (!scaledAvatar || cachedAvatarSide!=wantSide || cachedAvatarRadius!=wantRad) {
+            [scaledAvatar release];
+            scaledAvatar=[lmPreclippedAvatarThumb(avatarImage,wantSide,wantRad) retain];
+            cachedAvatarSide=wantSide;
+            cachedAvatarRadius=wantRad;
+        }
+        if (scaledAvatar) {
+            [scaledAvatar drawInRect:av fromRect:NSZeroRect
+                operation:NSCompositeSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        }
     } else {
         [LMRawColor(p.accentSoft) setFill]; [sq fill];
         NSString *initials=LMPersonInitials(displayName);
@@ -2747,7 +2781,6 @@ static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fi
         NSSize ts=[initials sizeWithAttributes:attrs];
         [initials drawAtPoint:NSMakePoint(NSMidX(av)-ts.width/2,NSMidY(av)-ts.height/2) withAttributes:attrs];
     }
-    [NSGraphicsContext restoreGraphicsState];
     [LMRawColor(avatarImage ? p.borderStrong : p.accentBorder) setStroke];
     [sq setLineWidth:1.25];
     [sq stroke];
@@ -2832,12 +2865,14 @@ static NSArray *bundledProfileAvatars(void) {
 - (id)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
         hoveredIndex=-1; cursor=0; enabled=YES; textScale=1.0;
+        thumbCache=[NSMutableDictionary new];
     }
     return self;
 }
 - (void)dealloc {
     if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
     [items release];
+    [thumbCache release];
     [selectedPath release];
     [super dealloc];
 }
@@ -2902,10 +2937,19 @@ static NSArray *bundledProfileAvatars(void) {
 }
 - (void)mouseMoved:(NSEvent *)event {
     NSInteger next=[self indexAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
-    if (next!=hoveredIndex) { hoveredIndex=(int)next; [self setNeedsDisplay:YES]; }
+    if (next!=hoveredIndex) {
+        int prev=hoveredIndex;
+        hoveredIndex=(int)next;
+        if (prev>=0) [self setNeedsDisplayInRect:NSInsetRect([self tileRect:(NSUInteger)prev],-2,-2)];
+        if (hoveredIndex>=0) [self setNeedsDisplayInRect:NSInsetRect([self tileRect:(NSUInteger)hoveredIndex],-2,-2)];
+    }
 }
 - (void)mouseExited:(NSEvent *)event {
-    if (hoveredIndex!=-1) { hoveredIndex=-1; [self setNeedsDisplay:YES]; }
+    if (hoveredIndex!=-1) {
+        int prev=hoveredIndex;
+        hoveredIndex=-1;
+        [self setNeedsDisplayInRect:NSInsetRect([self tileRect:(NSUInteger)prev],-2,-2)];
+    }
 }
 - (BOOL)acceptsFirstResponder { return enabled && [items count]>0; }
 - (BOOL)lumenAccessibilityIsGrid { return YES; }
@@ -2981,14 +3025,19 @@ static NSArray *bundledProfileAvatars(void) {
         [tileBg fill];
 
         NSRect artRect=NSInsetRect(outer,5,5);
-        CGFloat artR=MAX(6,round(MIN(NSWidth(artRect),NSHeight(artRect))*0.28));
-        NSBezierPath *artClip=[NSBezierPath bezierPathWithRoundedRect:artRect xRadius:artR yRadius:artR];
-        [NSGraphicsContext saveGraphicsState];
-        [artClip addClip];
-        NSImage *img=[entry objectForKey:@"image"];
-        [img drawInRect:artRect fromRect:NSZeroRect operation:NSCompositeSourceOver
-            fraction:enabled ? 1.0 : 0.55 respectFlipped:YES hints:nil];
-        [NSGraphicsContext restoreGraphicsState];
+        int artSide=(int)round(MIN(NSWidth(artRect),NSHeight(artRect)));
+        int artRad=MAX(6,(int)round(artSide*0.28));
+        NSString *cacheKey=[NSString stringWithFormat:@"%@@%dx%d",text(entry,@"id"),artSide,artRad];
+        NSImage *thumb=[thumbCache objectForKey:cacheKey];
+        if (!thumb) {
+            if ([thumbCache count]>60) [thumbCache removeAllObjects];
+            thumb=lmPreclippedAvatarThumb([entry objectForKey:@"image"],artSide,artRad);
+            if (thumb) [thumbCache setObject:thumb forKey:cacheKey];
+        }
+        if (thumb) {
+            [thumb drawInRect:artRect fromRect:NSZeroRect operation:NSCompositeSourceOver
+                fraction:enabled ? 1.0 : 0.55 respectFlipped:YES hints:nil];
+        }
 
         [LMRawColor(sel ? p.accentFill : (hov ? p.borderStrong : p.border)) setStroke];
         [tileBg setLineWidth:sel ? LMStrokeFocus : LMStrokeRule];
@@ -4204,7 +4253,9 @@ static NSArray *bundledProfileAvatars(void) {
     caption=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
     [caption setStringValue:@"Search settings"]; [self addSubview:caption];
     search=[[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
-    [(LMLabeledField *)search setFieldLabel:caption]; [[search cell] setPlaceholderString:@"Ctrl+F"];
+    [(LMLabeledField *)search setFieldLabel:caption];
+    [(LMLabeledField *)search setSearchMode:YES];
+    [[search cell] setPlaceholderString:@"Ctrl+F"];
     [self addSubview:search];
     status=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
     feedback=[self pane:status];
@@ -4313,6 +4364,7 @@ static NSArray *bundledProfileAvatars(void) {
 }
 - (BOOL)select:(NSUInteger)i open:(BOOL)open {
     if (i>=visibleCount) return NO;
+    if (page==11 && visible[i].item->page!=11) [self flushPendingProfileEdits];
     selected=i; page=visible[i].item->page; browsing=NO;
     if (visible[i].destination) tab=visible[i].destination->tab;
     detail=open;
@@ -4528,11 +4580,65 @@ static NSArray *bundledProfileAvatars(void) {
     }
     if ([note object]==search) [self filterForSearchChange:YES];
     else if ([note object]==defaultsFilter) [self render];
-    else {
+    else if (edited==profileName || edited==profileEmail) {
+        [edited setTag:1];
+        NSString *pk=(edited==profileName) ? @"name" : @"email";
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autoSaveProfileField:) object:pk];
+        [self performSelector:@selector(autoSaveProfileField:) withObject:pk afterDelay:0.85];
+    } else {
         [edited setTag:1];
         if (edited==custom)
             [self showAccent:LMColorFromHex([custom currentValue]) onButton:[controls objectForKey:@"picker"]];
     }
+}
+- (BOOL)isValidAutoSaveProfileValue:(NSString *)trimmed forKey:(NSString *)k {
+    if (!trimmed || [trimmed length]>100) return NO;
+    if ([trimmed rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@":,"]].location!=NSNotFound)
+        return NO;
+    if ([k isEqual:@"name"]) return [trimmed length]>0;
+    if (![trimmed length]) return YES;
+    if ([trimmed rangeOfString:@" "].location!=NSNotFound) return NO;
+    NSArray *parts=[trimmed componentsSeparatedByString:@"@"];
+    if ([parts count]!=2) return NO;
+    NSString *local=[parts objectAtIndex:0], *dom=[parts objectAtIndex:1];
+    if (![local length] || [dom length]<3) return NO;
+    NSRange dot=[dom rangeOfString:@"."];
+    return dot.location!=NSNotFound && dot.location>0 && dot.location+1<[dom length];
+}
+- (void)commitProfileField:(NSString *)k onlyIfValid:(BOOL)requireValid force:(BOOL)force {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(autoSaveProfileField:) object:k];
+    NSTextField *f=[k isEqual:@"name"] ? profileName : profileEmail;
+    if (!f) return;
+    NSString *raw=[f isKindOfClass:[LMLabeledField class]] ? [(LMLabeledField *)f currentValue] : [f stringValue];
+    NSString *trimmed=[(raw ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *savedVal=[text(field(state,@"profile"),k) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!force && [trimmed isEqualToString:(savedVal ?: @"")]) {
+        [f setTag:0];
+        return;
+    }
+    if (requireValid && ![self isValidAutoSaveProfileValue:trimmed forKey:k]) return;
+    if (number(field(state,@"profile"),@"busy")) {
+        [self performSelector:@selector(autoSaveProfileField:) withObject:k afterDelay:0.35];
+        return;
+    }
+    [f setTag:0];
+    [self send:[@"user." stringByAppendingString:k] value:trimmed];
+}
+- (void)autoSaveProfileField:(NSString *)k {
+    if (page==11) [self commitProfileField:k onlyIfValid:YES force:NO];
+}
+- (void)flushPendingProfileEdits {
+    [self commitProfileField:@"name" onlyIfValid:NO force:NO];
+    [self commitProfileField:@"email" onlyIfValid:NO force:NO];
+}
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    NSTextField *edited=[note object];
+    if (edited==profileName) [self commitProfileField:@"name" onlyIfValid:NO force:NO];
+    else if (edited==profileEmail) [self commitProfileField:@"email" onlyIfValid:NO force:NO];
+}
+- (void)windowDidResignKey:(NSNotification *)note {
+    (void)note;
+    if (page==11) [self flushPendingProfileEdits];
 }
 - (void)readSocket {
     char buf[16384];
@@ -4630,13 +4736,17 @@ static NSArray *bundledProfileAvatars(void) {
                 [cameraPath(state) isEqual:cameraPath(next)]) ||
             (page==9 && number(state,@"accounts")==number(next,@"accounts") &&
              [field(state,@"online") isEqual:field(next,@"online")]));
-        // A photo change or saving one field must not discard the other draft.
+        // A photo change or saving one field must not discard the other draft or an active caret.
         NSString *draftName=nil, *draftEmail=nil;
+        BOOL nameEditing=(page==11 && lastPage==11 && profileName && [profileName currentEditor]!=nil);
+        BOOL emailEditing=(page==11 && lastPage==11 && profileEmail && [profileEmail currentEditor]!=nil);
+        NSRange nameSel=nameEditing ? [[profileName currentEditor] selectedRange] : NSMakeRange(0,0);
+        NSRange emailSel=emailEditing ? [[profileEmail currentEditor] selectedRange] : NSMakeRange(0,0);
         if (!unchanged && page==11 && lastPage==11 && profileName) {
-            if ([text(oldProfile,@"name") isEqual:text(newProfile,@"name")])
-                draftName=[[[profileName stringValue] copy] autorelease];
-            if ([text(oldProfile,@"email") isEqual:text(newProfile,@"email")])
-                draftEmail=[[[profileEmail stringValue] copy] autorelease];
+            if (nameEditing || [profileName tag] || [text(oldProfile,@"name") isEqual:text(newProfile,@"name")])
+                draftName=[[[(LMLabeledField *)profileName currentValue] copy] autorelease];
+            if (emailEditing || [profileEmail tag] || [text(oldProfile,@"email") isEqual:text(newProfile,@"email")])
+                draftEmail=[[[(LMLabeledField *)profileEmail currentValue] copy] autorelease];
         }
         [state release]; state=[next retain];
         // The service has read a photo once it has been busy with it and no longer is.
@@ -4651,6 +4761,21 @@ static NSArray *bundledProfileAvatars(void) {
         [self filterForSearchChange:select];
         if (draftName) [profileName setStringValue:draftName];
         if (draftEmail) [profileEmail setStringValue:draftEmail];
+        if (nameEditing && profileName) {
+            if (![profileName currentEditor]) [[self window] makeFirstResponder:profileName];
+            NSText *ed=[profileName currentEditor];
+            if (ed) {
+                NSUInteger len=[[ed string] length];
+                [ed setSelectedRange:NSMakeRange(MIN(nameSel.location,len),MIN(nameSel.length,len-MIN(nameSel.location,len)))];
+            }
+        } else if (emailEditing && profileEmail) {
+            if (![profileEmail currentEditor]) [[self window] makeFirstResponder:profileEmail];
+            NSText *ed=[profileEmail currentEditor];
+            if (ed) {
+                NSUInteger len=[[ed string] length];
+                [ed setSelectedRange:NSMakeRange(MIN(emailSel.location,len),MIN(emailSel.length,len-MIN(emailSel.location,len)))];
+            }
+        }
         if (select) [[self window] makeKeyAndOrderFront:nil];
         if (select && page==19) [self focusControl:[controls objectForKey:@"demo.history"]];
         [self syncPairingSheet:next];
@@ -4677,6 +4802,7 @@ static NSArray *bundledProfileAvatars(void) {
     }
     LMReview *review=[LMReview activeIn:[self window]];
     if (review) { [review cancel:self]; return NO; }
+    if (page==11) [self flushPendingProfileEdits];
     [accentPanel close];
     return YES;
 }
@@ -5127,8 +5253,7 @@ static NSArray *bundledProfileAvatars(void) {
         return;
     }
     if ([key isEqual:@"user.name"] || [key isEqual:@"user.email"]) {
-        NSTextField *editor=[key isEqual:@"user.name"] ? profileName : profileEmail;
-        [editor setTag:0]; [self send:key value:[editor stringValue]];
+        [self commitProfileField:[key substringFromIndex:5] onlyIfValid:NO force:YES];
         return;
     }
     if ([key hasPrefix:@"display.move."]) {
@@ -5568,13 +5693,12 @@ static NSArray *bundledProfileAvatars(void) {
 
     [self heading:@"Account Details"];
     for (NSString *k in words(@"name|email")) {
-        NSTextField *t=[self input:text(p,k) key:k];
+        LMLabeledField *t=(LMLabeledField *)[self input:text(p,k) key:k];
+        [t setLeadingIcon:[k isEqual:@"name"] ? LMIconPerson : LMIconMail];
+        [t setEnabled:enabled || [t currentEditor]!=nil];
         if ([k isEqual:@"name"]) profileName=t; else profileEmail=t;
         NSString *name=[k isEqual:@"name"] ? @"Full name" : @"Email";
-        NSButton *save=[self button:@"Save" key:[@"user." stringByAppendingString:k]];
-        [save setToolTip:[@"Save " stringByAppendingString:name]];
-        [save setEnabled:enabled];
-        LMPreferenceRow *r=[form addRow:name controls:[NSArray arrayWithObjects:t,save,nil]];
+        LMPreferenceRow *r=[form addRow:name controls:[NSArray arrayWithObject:t]];
         r->gap=LMSpace4;
     }
     NSButton *b=[self button:@"Change in Terminal…" key:@"user.password"];
@@ -5656,6 +5780,7 @@ static NSArray *bundledProfileAvatars(void) {
         [self slider:@"Repeat rate" key:@"input.repeatRate" min:1 max:60 value:number(d,@"repeatRate")];
         [self slider:@"Repeat delay" key:@"input.repeatDelay" min:200 max:1200 value:number(d,@"repeatDelay")];
         NSTextField *testField=[self input:@"" key:@"typing"];
+        [(LMLabeledField *)testField setLeadingIcon:LMIconKeyboard];
         [[testField cell] setPlaceholderString:@"Hold a key to test repeat speed…"];
         [form addRow:@"Try typing here" controls:[NSArray arrayWithObject:testField]];
 
@@ -6432,6 +6557,7 @@ static NSArray *bundledProfileAvatars(void) {
     }
     if ([nearby count]) ((LMPreferenceRow *)[cardRows lastObject])->gap=LMSpace6;
     NSTextField *address=[self input:text(draft,@"printerAddress") key:@"printers.address"];
+    [(LMLabeledField *)address setLeadingIcon:LMIconPrinter];
     [[address cell] setPlaceholderString:@"Host name, IP address or ipp:// address"];
     LMPreferenceRow *row=[form addRow:@"Add by address" controls:[NSArray arrayWithObjects:address,
         [self printerButton:@"Add" key:@"printers.addAddress" object:@"printer by address" enabled:!busy],nil]];
@@ -6616,6 +6742,7 @@ static NSArray *bundledProfileAvatars(void) {
     [self heading:@"My Place"];
     [self row:@"My place" detail:[place length] ? place : @"Not set"];
     NSTextField *town=[self input:text(draft,@"placeName") key:@"place.name"];
+    [(LMLabeledField *)town setLeadingIcon:LMIconGlobe];
     [[town cell] setPlaceholderString:@"Town or city, such as Springfield, IL"];
     [town setToolTip:@"Town or city for My place"];
     NSButton *set=[self button:busy ? @"Looking Up…" : [place length] ? @"Change" : @"Set" key:@"place.set"];
@@ -6762,6 +6889,7 @@ static NSArray *bundledProfileAvatars(void) {
 
     [self heading:@"Add TV by Address"];
     NSTextField *addrField=[self input:text(draft,@"castAddress") key:@"casting.address"];
+    [(LMLabeledField *)addrField setLeadingIcon:LMIconCast];
     [[addrField cell] setPlaceholderString:@"192.168.1.45 or living-room.local"];
     NSButton *addBtn=[self button:@"Add" key:@"casting.addAddress"];
     [addBtn setEnabled:enabled];
@@ -7477,6 +7605,7 @@ static NSArray *bundledProfileAvatars(void) {
             if ([types count]) {
                 [self heading:@"File Types"];
                 defaultsFilter=[self input:@"" key:@"defaults.filter"];
+                [(LMLabeledField *)defaultsFilter setSearchMode:YES];
                 [[defaultsFilter cell] setPlaceholderString:@"Search by file type or extension"];
                 [form addRow:@"Filter file types" controls:[NSArray arrayWithObject:defaultsFilter]];
                 NSString *q=[[defaultsFilter stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];

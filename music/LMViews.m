@@ -1138,6 +1138,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     [stageView setTracksHoveredRow:YES];
     sideScroll=pane(surface,sidebarView); stageScroll=pane(surface,stageView);
     searchField=input(surface,@"Search music",self);
+    [searchField setSearchMode:YES];
     [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
     browse=button(surface,self,@selector(browse:),@"Library");
     tags=button(surface,self,@selector(toggleInspector:),@"Tags");

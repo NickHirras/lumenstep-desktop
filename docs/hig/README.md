@@ -1,10 +1,10 @@
 # LumenStep Human Interface Guidelines
 
-**Version 1.10 · Native Wayland desktop · Design standard**
+**Version 1.11 · Native Wayland desktop · Design standard**
 
 Open two drafts in Mail. Minimize one, switch to Editor, then come back tomorrow on a smaller screen. You should recognize the same draft by name, find the insertion point where you left it and know whether anything was sent. A desktop earns trust in that sequence.
 
-This is the target for new and existing native apps, the compositor and the shell. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. Adoption is ongoing for the shared window list, clipboard history, app scrolling, desktop power commands and recovery requirements. Version 1.10 defines [window tiling and groups](tiling.md). Version 1.9 specifies [interruptible motion](#motion-has-a-destination) for shared controls. Version 1.8 defines [how apps protect work](safety.md) through mistakes, outages and conflicting edits. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
+This is the target for new and existing native apps, the compositor and the shell. **It describes what to build.** Today's [desktop guide](../../README.md) describes what ships. Adoption is ongoing for the shared window list, clipboard history, app scrolling, desktop power commands and recovery requirements. Version 1.11 defines [shape hierarchy and tonal containment](#shape-hierarchy-and-containment), [spacing rhythm and UX density](#spacing-rhythm-and-ux-density), and desktop-scoped [floating creation actions and contextual toolbars](controls.md#floating-creation-actions-and-contextual-toolbars). Version 1.10 defines [window tiling and groups](tiling.md). Version 1.9 specifies [interruptible motion](#motion-has-a-destination) for shared controls. Version 1.8 defines [how apps protect work](safety.md) through mistakes, outages and conflicting edits. The HIG defines the experience that the toolkit and developer tools must support. Current APIs and templates can change. HIG version numbers are independent of package releases.
 
 [Principles and motion](#1-principles-and-motion) · [Window controls](#2-window-controls) · [Window tiling](tiling.md) · [Workspaces](tiling.md#workspaces-virtual-desktops) · [Dialogs](#3-dialogs-and-feedback) · [Shell](#4-shell-and-compatibility) · [Layouts](#5-app-layouts) · [Continuity](#6-save-and-resume) · [Type and symbols](#7-type-icons-and-cursors) · [Input](#8-input-and-accessibility) · [Tokens](#9-design-tokens) · [Acceptance](#acceptance-tests)
 
@@ -47,6 +47,20 @@ Mix encoded sRGB channels as `round(base × (1 − fraction) + source × fractio
 1. Start fill and accentText at the seed for a custom accent. For cobalt start at the listed values. Darken fill toward black in one percentage point steps until white passes 4.5:1. Add an outline if the fill contrasts less than 3:1 with the surrounding surface.
 2. Compose the actual background first, including tint and selection. For a selected row, keep the stroke and replace the selection wash with the hover or pressed wash during interaction. Never stack washes.
 3. For every foreground that fails, including secondary and status text, mix the original foreground toward black in light mode or white in dark, one percentage point at a time. Stop at the first passing value. Require 4.5:1 for text and accentText (links, focus and selection strokes), 3:1 for necessary outlines. If the endpoint fails, use the opposite endpoint. Use the unrounded ratio. On arbitrary imagery, put controls on an opaque raised plate.
+
+### Shape hierarchy and containment
+
+**Shape tells you what a control does before you read its words.** Never paint buttons, text inputs, search bars, choice menus and containers as identical white outlined rectangles. Give each interactive role its own silhouette, surface material and spring morph:
+
+| Affordance | Resting shape | Active / latched morph | Surface and border |
+| --- | --- | --- | --- |
+| **Action button** (`NSButton`, `LMBarButton`, `LMSplitButton`, `LMButtonGroup`) | **Pill / stadium** (`radius.button = 18`, clamped to `height / 2`; `4`-unit inner seams in connected groups) | **Press:** Tightens toward `radius.buttonPressed` (`8`) on `spatialFast`.<br>**Latched toggle / open trigger:** Morphs into a **squircle** (`radius.controlSelected = 12`) so active state is legible by shape as well as color | **Primary:** Accent fill (`accentFill`), white SemiBold label.<br>**Secondary:** Tonal pill fill (`palette.button`) with a quiet keyline (`palette.buttonEdge`), or explicit outline (`outline`) on busy plates |
+| **Text input field** (`NSTextField`, `LMLabeledField`, `LMFormInput`, `NSSecureTextField`) | **Architectural rounded rectangle** (`radius.field = 8`; `12` outer / `4` inner in connected field stacks) — **never a pill** | **Focus:** Lifts to `canvas` with a `2`-unit `accentFocus` ring | **Recessed tonal well** (`palette.field`) framed by a contrast-checked `1`-unit rim (`palette.fieldEdge`), left-aligned text (`12`-unit horizontal inset) and optional leading `20 × 20` symbol |
+| **Search bar** (`NSSearchField`, `LMBarField` search mode) | **Recessed pill** (`height / 2`) | **Focus:** Lifts to `canvas` with `2`-unit `accentFocus` ring and inline clear (`×`) when non-empty | Recessed `palette.field` well with integrated leading `LMIconSearch` inside the cap — never an orphan magnifying glass outside a plain box |
+| **Choice menu** (`LMChoice`, `NSPopUpButton`) | **Soft squircle** (`radius.choice = 10`) | **Open:** Presents a `12`-radius raised menu card with `8`-radius row highlights and a vector checkmark (`✓`) | Raised `raised` surface, subtle rim, left-aligned value and a trailing tonal chevron capsule |
+| **Group plate** (`LMPreferences` grouped, cards) | **Rounded container** (`radius.plate = 12`) | Stationary structural grouping | One `raised` plate with a `1`-unit `rule` around a logical group of rows, separated internally by inset hairlines — never an individual bordered card around every row |
+
+**Rejected** — Giving push buttons and text fields the same corner radius, white fill and dark outline forces users to guess which box to type into and which box commits the form. Surrounding every secondary action in a toolbar with a heavy wireframe outline creates visual clutter where everything shouts equally.
 
 ### Motion has a destination
 
@@ -544,6 +558,25 @@ For proportional prose use the measured mean advance of a representative localiz
 
 **Rejected** — Enlarging every row or dropdown across an ultrawide display leaves labels, values and buttons thousands of units apart and makes readers lose their place between lines. Pinning a compact utility to the top-left or top-center of a maximized window leaves half the screen looking unfinished.
 
+### Spacing rhythm and UX density
+
+**Hierarchy comes from asymmetric proximity, intrinsic sizing and calm containment.** Guided by Material 3 Expressive's research on visual scanability and adapted for desktop pointer and keyboard precision, every screen should establish a clear primary focal point, tighter internal coupling than external separation, and restful negative space.
+
+1. **Maintain a 3∶1 to 4∶1 ratio between section breaks and internal coupling.** Uniform `16`-unit gaps everywhere make a label float halfway between two controls so neither owns it.
+   * **Tight coupling (`4` units, `LMSpace1`):** Field label above its input well; setting title above its `12 / 16` muted detail caption; seam between connected stacked fields (`2`–`4` units).
+   * **Sibling spacing (`8` units, `LMSpace2`):** Related pills in one action cluster; icon to label inside a button or input well; connected button group gap (`2` units, `LMSizeGroupGap`).
+   * **Group rhythm (`12`–`16` units, `LMSpace3`–`LMSpace4`):** Vertical distance between standalone form fields (`16`), internal inset of a group plate (`16`), horizontal pill padding (`16` standalone / `12` compact toolbar).
+   * **Section breathing room (`24`–`32` units, `LMSpace6`–`LMSpace7`):** Clear pause before a new section heading (`28`–`32`), page inset (`24` at `≥ 680`, `16` below `680`), hero header to first group (`24`).
+2. **Size actions to their content; span inputs across their column.**
+   * **Buttons and routine choice menus hug their measured labels** (`LMStableTextWidth` + horizontal padding, `size.buttonMinWidth = 76` floor for standalone text pills, `size.choiceMax = 280` ceiling for everyday pop-ups). Align action pills to the trailing edge of the row or form footer they act on. **Never stretch a button or short choice menu across a `400`–`720`-unit form column.**
+   * **Text fields, search bars and sliders expand across their assigned column** (capped to `layout.settingsFormMax = 720`, or split `50% / 50%` with an `8`–`12` gutter for naturally paired short fields such as *First name* + *Last name*, collapsing to a single column below `440` units).
+3. **Choose the right UX density tier for the task — and cap visible chrome.**
+   * **Comfortable (Default desktop UI — forms, Settings, sheets, primary toolbars):** `32`–`36` control targets, `48` plain group-plate rows (`64` with detail text), `24` page margins, `28`–`32` section breaks. Keep at most **five or six top-level controls** visible in a window header or action bar; cluster related actions into an `LMButtonGroup` (such as `Back / Forward` or formatting toggles) or `LMSplitButton`, and move infrequent or technical parameters behind a single progressive disclosure or overflow menu (`LMIconEllipsis`).
+   * **Compact (High-volume collections, file browsers, tables, logs, inspector properties):** `32`–`36` single-line rows (`size.compactRow` / `size.row`), `72` three-line message previews, tabular numerals (`LMDrawTabularString`), and quiet chromeless toolbar glyphs that reveal their pill wash on hover or focus while preserving `32 × 32` hit targets.
+   * **Touch & Setup (Coarse input, sign-in, first-run flows, ten-foot media overlays):** `44`–`52` targets (`size.touchTarget = 44`), `16`–`24` spacing, and one clear decision per stage.
+
+**Rejected** — Exposing twenty outlined boxes, raw protocol terms and full-width banner buttons on one screen ("designed by a programmer") overwhelms casual tasks and slows experts down. Equalizing every gap and control width destroys visual scanability.
+
 ### Minimum bounds and small windows
 
 **Enforce a real minimum window size first; scroll content panes, never window chrome.** Nobody benefits from dragging a window down to an unusable sliver or a single pixel.
@@ -859,7 +892,7 @@ Use 32 × 32 minimum pointer targets and 44 × 44 for touch controls. For coarse
 | JSON key | Interpretation |
 | --- | --- |
 | `space` | 4-unit grid. 4 icon to label, 8 siblings, 12 row inset, 16 groups, 24 page inset, 32 major sections. Use 16 page inset below 680 |
-| `size`, `layout`, `stroke`, `radius` | Logical units at default size except `layout.readingColumns`, a character count. Control radius 8, selection 6, window and overlay 12, dock 16, flush joins 0 |
+| `size`, `layout`, `stroke`, `radius` | Logical units at default size except `layout.readingColumns`, a character count. Pill button radius 18 (clamped to half height, tightening to 8 on press and morphing to 12 when latched), field radius 8 (12 outer / 4 inner in connected stacks), choice menu 10, checkbox 6, selection 6, plate, window and overlay 12, FAB 16, dock 16, floating bar 22, flush joins 0 |
 | `font`, `type` | Ordered family lists, then [logical size, minimum line height, numeric weight]. Match rendered size across toolkits, avoiding double DPI conversion |
 | `palette`, `accent`, `opacity` | sRGB #RRGGBB and fractions from 0 to 1. Use source-over on the named base. Apply shell opacity only to its background |
 | `shadow` | [x, y, blur radius, spread, black alpha] with positive y downward |

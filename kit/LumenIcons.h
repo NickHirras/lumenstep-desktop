@@ -16,7 +16,9 @@ typedef enum {
     LMIconSliders, LMIconDrive, LMIconEject, LMIconPrinter, LMIconHistory,
     LMIconStar, LMIconKeyboard, LMIconWifi, LMIconPerson, LMIconLock,
     LMIconClock, LMIconWarning, LMIconComputer, LMIconCast,
-    LMIconGlobe, LMIconArrowUpLeft
+    LMIconGlobe, LMIconArrowUpLeft,
+    LMIconMail, LMIconPhone, LMIconBuilding, LMIconEdit,
+    LMIconCalendar, LMIconSend, LMIconTag
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -195,6 +197,36 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
         case LMIconArrowUpLeft:
             LM_MOVE(14.5,14.5); LM_LINE(5.5,5.5);
             LM_MOVE(5.5,12.5); LM_LINE(5.5,5.5); LM_LINE(12.5,5.5); break;
+        case LMIconMail:
+            LM_BOX(2.5,4.5,15,11,2);
+            LM_MOVE(3.2,5.5); LM_LINE(10,10.8); LM_LINE(16.8,5.5); break;
+        case LMIconPhone:
+            LM_MOVE(5.5,3.5); LM_LINE(8.0,3.5); LM_LINE(9.2,6.8); LM_LINE(7.4,8.3);
+            LM_CURVE(11.7,12.6, 8.2,10.1, 9.9,11.8);
+            LM_LINE(13.2,10.8); LM_LINE(16.5,12.0); LM_LINE(16.5,14.5);
+            LM_CURVE(5.5,3.5, 10.2,17.2, 2.8,9.8); break;
+        case LMIconBuilding:
+            LM_BOX(3.5,3.5,9,13.5,1.5);
+            LM_MOVE(12.5,8.5); LM_LINE(16.5,8.5); LM_LINE(16.5,17.0); LM_LINE(3.5,17.0);
+            LM_MOVE(6.5,6.8); LM_LINE(9.5,6.8); LM_MOVE(6.5,10.0); LM_LINE(9.5,10.0);
+            LM_MOVE(8.0,13.5); LM_LINE(8.0,17.0); break;
+        case LMIconEdit:
+            LM_MOVE(13.2,3.3); LM_LINE(16.7,6.8); LM_LINE(7.4,16.1);
+            LM_LINE(3.4,16.6); LM_LINE(3.9,12.6); [path closePath];
+            LM_MOVE(11.5,5.0); LM_LINE(15.0,8.5); break;
+        case LMIconCalendar:
+            LM_BOX(3,4.5,14,12.5,2);
+            LM_MOVE(6.5,2.8); LM_LINE(6.5,5.8); LM_MOVE(13.5,2.8); LM_LINE(13.5,5.8);
+            LM_MOVE(3,8.5); LM_LINE(17,8.5);
+            LM_OVAL(6.6,11.2,1.6,1.6); LM_OVAL(11.8,11.2,1.6,1.6); break;
+        case LMIconSend:
+            LM_MOVE(17,3); LM_LINE(2.8,9.2); LM_LINE(8.8,11.2);
+            LM_LINE(10.8,17.2); [path closePath];
+            LM_MOVE(8.8,11.2); LM_LINE(17,3); break;
+        case LMIconTag:
+            LM_MOVE(3.5,3.5); LM_LINE(10.2,3.5); LM_LINE(16.8,10.1);
+            LM_LINE(10.1,16.8); LM_LINE(3.5,10.2); [path closePath];
+            LM_OVAL(6.4,6.4,1.8,1.8); break;
     }
 #undef LM_MOVE
 #undef LM_LINE
@@ -203,7 +235,7 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
 #undef LM_CURVE
     BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
         icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
-        icon == LMIconSliders);
+        icon == LMIconSliders || icon == LMIconSend);
     CGFloat scale = MIN(NSWidth(rect),NSHeight(rect)) / LMSizeIcon;
     NSAffineTransform *transform = [NSAffineTransform transform];
     [transform translateXBy:NSMidX(rect) yBy:NSMidY(rect)];
@@ -246,7 +278,7 @@ static inline void LMDrawAnimatedIcon(LMIcon icon, NSRect rect, NSColor *ink,
     CGFloat strokeW = LMStrokeIcon * scale;
     BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
         icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
-        icon == LMIconSliders);
+        icon == LMIconSliders || icon == LMIconSend);
 
     [NSGraphicsContext saveGraphicsState];
     if (icon == LMIconSliders) {

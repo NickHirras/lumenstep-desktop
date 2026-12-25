@@ -409,7 +409,7 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
         NSRect plate=NSUnionRect(row->plateRect,((LMPreferenceRow *)[entries objectAtIndex:end])->plateRect);
         if (NSIntersectsRect(plate,dirty)) {
             NSRect box=NSInsetRect(plate,0.5,0.5);
-            NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+            NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusPlate yRadius:LMRadiusPlate];
             [LMRawColor(p.controlBg) setFill]; [card fill];
             CGFloat inset=MIN(LMSpace4,floor(NSWidth(plate)*0.05));
             [[LMRawColor(p.border) colorWithAlphaComponent:0.65] setFill];

@@ -78,6 +78,10 @@ typedef struct {
     unsigned int canvas;
     unsigned int outline;
     unsigned int success;
+    unsigned int buttonBg;
+    unsigned int buttonBorder;
+    unsigned int fieldBg;
+    unsigned int fieldBorder;
 } LMPalette;
 
 // Optional bridge implemented by LumenTheme so every LumenKit translation unit
@@ -492,6 +496,10 @@ static inline LMPalette LMPaletteForAppearance(LMAppearance app) {
     p.accentText = LMAccentForSurfaceText(text, p.controlBg, p.dark);
     p.accentFocus = LMAccentForSurfaceText(text, p.windowBg, p.dark);
     p.accentBorder = LMEnsureContrast(p.accentFill, p.controlBg, p.dark, 3);
+    p.buttonBg = LM_ROLE(Button);
+    p.buttonBorder = LM_ROLE(ButtonEdge);
+    p.fieldBg = LM_ROLE(Field);
+    p.fieldBorder = LMEnsureContrast(LM_ROLE(FieldEdge), p.fieldBg, p.dark, 3);
 #undef LM_ROLE
 
     // Additional AppKit parts have no independent tint. Keep their neutral
@@ -711,6 +719,40 @@ static inline NSColor *LMColorAccent(void) { return LMRawColor(LMPaletteCurrent(
 static inline NSColor *LMColorAccentText(void) { return LMRawColor(LMPaletteCurrent().accentText); }
 static inline NSColor *LMColorAccentSoft(void) { return LMRawColor(LMPaletteCurrent().accentSoft); }
 static inline NSColor *LMColorOnAccent(void) { return LMRawColor(LMPaletteCurrent().onAccent); }
+static inline NSColor *LMColorButtonBg(void) { return LMRawColor(LMPaletteCurrent().buttonBg); }
+static inline NSColor *LMColorButtonBorder(void) { return LMRawColor(LMPaletteCurrent().buttonBorder); }
+static inline NSColor *LMColorFieldBg(void) { return LMRawColor(LMPaletteCurrent().fieldBg); }
+static inline NSColor *LMColorFieldBorder(void) { return LMRawColor(LMPaletteCurrent().fieldBorder); }
+
+static inline NSBezierPath *LMAsymmetricRoundedRect(NSRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl) {
+    CGFloat x0 = NSMinX(r), x1 = NSMaxX(r), y0 = NSMinY(r), y1 = NSMaxY(r);
+    CGFloat cap = MIN(NSWidth(r), NSHeight(r)) * 0.5;
+    tl = MAX(0, MIN(cap, tl));
+    tr = MAX(0, MIN(cap, tr));
+    br = MAX(0, MIN(cap, br));
+    bl = MAX(0, MIN(cap, bl));
+    const CGFloat k = 0.55228475;
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path moveToPoint:NSMakePoint(x0 + tl, y0)];
+    [path lineToPoint:NSMakePoint(x1 - tr, y0)];
+    if (tr > 0) [path curveToPoint:NSMakePoint(x1, y0 + tr)
+        controlPoint1:NSMakePoint(x1 - tr + tr * k, y0)
+        controlPoint2:NSMakePoint(x1, y0 + tr - tr * k)];
+    [path lineToPoint:NSMakePoint(x1, y1 - br)];
+    if (br > 0) [path curveToPoint:NSMakePoint(x1 - br, y1)
+        controlPoint1:NSMakePoint(x1, y1 - br + br * k)
+        controlPoint2:NSMakePoint(x1 - br + br * k, y1)];
+    [path lineToPoint:NSMakePoint(x0 + bl, y1)];
+    if (bl > 0) [path curveToPoint:NSMakePoint(x0, y1 - bl)
+        controlPoint1:NSMakePoint(x0 + bl - bl * k, y1)
+        controlPoint2:NSMakePoint(x0, y1 - bl + bl * k)];
+    [path lineToPoint:NSMakePoint(x0, y0 + tl)];
+    if (tl > 0) [path curveToPoint:NSMakePoint(x0 + tl, y0)
+        controlPoint1:NSMakePoint(x0, y0 + tl - tl * k)
+        controlPoint2:NSMakePoint(x0 + tl - tl * k, y0)];
+    [path closePath];
+    return path;
+}
 
 // ---- Existing LumenKit API (preserved signatures, appearance-aware) ----
 

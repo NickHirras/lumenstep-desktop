@@ -1882,6 +1882,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [self buildForm];
 
     searchField = [[[StoreSearch alloc] initWithFrame:NSZeroRect] autorelease];
+    [searchField setSearchMode:YES];
     [surface addSubview:searchField];
     [searchField setDelegate:self]; [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
     [[searchField cell] setPlaceholderString:@"Search all packages"];
@@ -2124,18 +2125,12 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     BOOL hideSearch = navOnly || editingRepo || (showPage && narrow);
     [searchField setHidden:hideSearch];
     CGFloat rightEdge = narrow ? (x + width) : (x + width - reloadW - LMSpace2 - (searching ? clearW + LMSpace2 : 0));
-    CGFloat iconSlot = (!hideSearch && (rightEdge - left) >= 160 * scale) ? (LMSizeIcon + LMSpace2) : 0;
-    surface->showSearchIcon = iconSlot > 0;
-    if (iconSlot > 0) {
-        surface->searchIconRect = LMLogicalRect(detailBand,
-            NSMakeRect(left, round(y + (buttonH - LMSizeIcon) / 2.0), LMSizeIcon, LMSizeIcon), rtl);
-    } else {
-        surface->searchIconRect = NSZeroRect;
-    }
-    CGFloat availSearchW = MAX(1, rightEdge - left - iconSlot);
-    CGFloat searchW = integratedHeader ? MIN(ceil(420 * scale), availSearchW) : MIN(ceil(520 * scale), availSearchW);
+    surface->showSearchIcon = NO;
+    surface->searchIconRect = NSZeroRect;
+    CGFloat availSearchW = MAX(1, rightEdge - left);
+    CGFloat searchW = integratedHeader ? MIN(ceil(440 * scale), availSearchW) : MIN(ceil(540 * scale), availSearchW);
     [searchField setFrame:LMLogicalRect(detailBand,
-        NSMakeRect(left + iconSlot, y, searchW, buttonH), rtl)];
+        NSMakeRect(left, y, searchW, buttonH), rtl)];
 
     BOOL canNav = [self canNavigate];
     [searchField setEnabled:canNav];

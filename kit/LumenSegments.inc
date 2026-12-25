@@ -32,15 +32,16 @@
 - (void)drawRect:(NSRect)dirtyRect {
     BOOL enabled = [self isEnabled];
     LMControlUpdate(&motion,self,enabled,hover,held || [[self cell] isHighlighted],marked);
-    NSRect face = NSInsetRect([self bounds],LMStrokeFocus,LMStrokeFocus);
-    CGFloat radius = LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, MAX(0, motion.press.value));
+    NSRect face = NSInsetRect([self bounds],LMStrokeFocus + 1.0,LMStrokeFocus + 1.0);
+    CGFloat pillR = MIN((CGFloat)LMRadiusButton, NSHeight(face) * 0.5);
+    CGFloat radius = LMInterpolateRadius(pillR, LMRadiusButtonPressed, MAX(0, motion.press.value));
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     LMPalette p = LMPaletteCurrent();
     if (motion.wash.value > 0.0) {
         [[LMRawColor(p.ink) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
     }
     if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
-        [LMRawColor(p.ink) set]; [path setLineWidth:LMStrokeFocus]; [path stroke];
+        [LMRawColor(p.accentFocus) set]; [path setLineWidth:LMStrokeFocus]; [path stroke];
     }
     unsigned inkHex = !enabled ? p.disabledText : (marked ? p.accentText : p.ink);
     [(LMSegments *)[self superview] drawLabel:self ink:LMRawColor(inkHex)
@@ -218,14 +219,19 @@
 }
 - (void)drawRect:(NSRect)dirtyRect {
     LMPalette p = LMPaletteCurrent();
-    [LMRawColor(p.segmentedBg) set];
-    [[NSBezierPath bezierPathWithRoundedRect:[self bounds] xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
-    NSRect target = NSInsetRect([[self selectedButton] frame],LMStrokeFocus,LMStrokeFocus);
-    NSRect r = LMSegmentMarkRect(&mark,self,[self bounds],target);
+    NSRect b = [self bounds];
+    CGFloat trackR = MIN((CGFloat)LMRadiusButton, NSHeight(b) * 0.5);
+    NSBezierPath *trackPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5)
+        xRadius:trackR yRadius:trackR];
+    [LMRawColor(p.segmentedBg) setFill]; [trackPath fill];
+    [LMRawColor(p.border) setStroke]; [trackPath setLineWidth:LMStrokeRule]; [trackPath stroke];
+    NSRect target = NSInsetRect([[self selectedButton] frame], LMStrokeFocus + 1.0, LMStrokeFocus + 1.0);
+    NSRect r = LMSegmentMarkRect(&mark,self,b,target);
+    CGFloat pillR = MIN((CGFloat)LMRadiusButton, NSHeight(r) * 0.5);
     CGFloat stretch = NSWidth(target) > 0 ? MAX(0, (NSWidth(r) - NSWidth(target)) / NSWidth(target)) : 0;
-    CGFloat radius = LMInterpolateRadius(LMRadiusSelection, LMRadiusControlSelected, MIN(1.0, stretch * 2.5));
+    CGFloat radius = LMInterpolateRadius(pillR, MAX(LMRadiusControl, pillR - 3.0), MIN(1.0, stretch * 2.0));
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
-    [LMRawColor(p.controlBg) set]; [path fill];
-    [LMRawColor(p.accentBorder) set]; [path setLineWidth:LMStrokeRule]; [path stroke];
+    [LMRawColor(p.segmentedSelectedBg) setFill]; [path fill];
+    [LMRawColor(p.segmentedSelectedBorder) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
 }
 @end

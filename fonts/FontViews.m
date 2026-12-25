@@ -712,6 +712,7 @@ static int specimenSize(id value) {
     [progress setActive:NO];
     [surface addSubview:progress];
     search = [self field:@"Find fonts" in:surface];
+    [search setSearchMode:YES];
     summary = caption(surface); status = caption(surface); empty = caption(surface);
     title = caption(stage);
     style = [self button:@"Style" in:stage action:@selector(popup:)];

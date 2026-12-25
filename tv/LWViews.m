@@ -3948,6 +3948,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
     [root addSubview:root->modeSegments];
 
     root->searchField = [[[LMBarField alloc] initWithFrame:NSZeroRect] autorelease];
+    [root->searchField setSearchMode:YES];
     [root->searchField setToolTip:@"Search channels & programs (Ctrl+F)"];
     [root->searchField setFont:LMFont(LMTypeLabelSize, NO)];
     [[root->searchField cell] setPlaceholderString:@"Search channels & programs"];

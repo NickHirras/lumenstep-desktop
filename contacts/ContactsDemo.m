@@ -526,19 +526,23 @@ static void drawContactGlyph(ContactGlyph kind, NSRect box, NSColor *strokeColor
     LMControlUpdate(&motion, self, enabled, hover, held || [[self cell] isHighlighted], marked);
     NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
     CGFloat press = MAX(0, motion.press.value);
-    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
-    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat pillR = MIN((CGFloat)LMRadiusButton, MIN(NSWidth(face), NSHeight(face)) * 0.5);
+    CGFloat baseRadius = marked ? MIN(pillR, (CGFloat)LMRadiusControlSelected) : pillR;
+    CGFloat activeRadius = marked ? LMRadiusControl : MIN(baseRadius, (CGFloat)LMRadiusButtonPressed);
     CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     BOOL fillSelected = marked && !hideSelectedBg;
-    unsigned surfaceHex = palette.controlBg;
+    unsigned surfaceHex = palette.buttonBg ? palette.buttonBg : palette.controlBg;
     if (primary && enabled) {
         surfaceHex = barDestructive ? palette.criticalFill : palette.accentFill;
         [LMRawColor(surfaceHex) set]; [path fill];
         [[[NSColor blackColor] colorWithAlphaComponent:motion.wash.value] set]; [path fill];
     } else {
         if (barOutlined && !fillSelected) {
-            surfaceHex = enabled ? palette.controlBg : palette.disabledButtonBg;
+            surfaceHex = enabled
+                ? (barDestructive ? LMMixHex(palette.controlBg, palette.critical, palette.dark ? 0.14 : 0.07)
+                                  : (palette.buttonBg ? palette.buttonBg : palette.controlBg))
+                : palette.disabledButtonBg;
             [LMRawColor(surfaceHex) set]; [path fill];
         } else if (fillSelected) {
             surfaceHex = palette.accentSoft;
@@ -549,15 +553,16 @@ static void drawContactGlyph(ContactGlyph kind, NSRect box, NSColor *strokeColor
             [[LMRawColor(washHex) colorWithAlphaComponent:motion.wash.value] set]; [path fill];
         }
         if (barOutlined) {
+            unsigned baseEdge = palette.buttonBorder ? palette.buttonBorder : palette.outline;
             unsigned edgeHex = !enabled ? palette.disabledButtonBorder :
                 fillSelected ? palette.accentBorder :
-                (barDestructive ? LMMixHex(palette.outline, palette.critical, 0.35) : palette.outline);
+                (barDestructive ? LMMixHex(baseEdge, palette.critical, 0.45) : baseEdge);
             [LMRawColor(edgeHex) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
         }
     }
     if ([[self window] isKeyWindow] && [[self window] firstResponder] == self) {
         if (primary) path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 1, 1)
-            xRadius:LMRadiusControl yRadius:LMRadiusControl];
+            xRadius:radius + 1.0 yRadius:radius + 1.0];
         [LMRawColor(primary ? palette.ink : (barDestructive ? palette.critical : palette.accentText)) set];
         [path setLineWidth:LMStrokeFocus]; [path stroke];
     }
@@ -678,10 +683,14 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     NSRect b = [self bounds];
     BOOL enabled = [self isEnabled];
     BOOL focused = [self currentEditor] != nil && [[self window] isKeyWindow];
+    CGFloat pillR = MIN(NSWidth(b), NSHeight(b)) * 0.5;
     NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5)
-        xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    [LMRawColor(enabled ? p.controlBg : p.disabledButtonBg) setFill];
+        xRadius:MAX(0, pillR - 0.5) yRadius:MAX(0, pillR - 0.5)];
+    unsigned wellHex = !enabled ? p.disabledButtonBg : (focused ? p.canvas : p.fieldBg);
+    [LMRawColor(wellHex) setFill];
     [bg fill];
+    NSText *ed = [self currentEditor];
+    if (ed) [ed setBackgroundColor:LMRawColor(p.canvas)];
     [super drawRect:dirty];
     if (![[self currentValue] length] && ![self currentEditor]) {
         NSString *ph = [[self cell] placeholderString];
@@ -692,13 +701,13 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
         }
     }
     BOOL rtl = LMViewIsRTL(self);
-    NSRect iconSlot = LMLogicalRect(b, NSMakeRect(8, floor(NSMidY(b) - 8), 16, 16), rtl);
+    NSRect iconSlot = LMLogicalRect(b, NSMakeRect(10, floor(NSMidY(b) - 8), 16, 16), rtl);
     LMDrawIcon(LMIconSearch, iconSlot, LMRawColor(focused ? p.accentText : p.mutedStrong), rtl);
     CGFloat strokeW = focused ? LMStrokeFocus : LMStrokeRule;
     NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, strokeW / 2.0, strokeW / 2.0)
-        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+        xRadius:MAX(0, pillR - strokeW / 2.0) yRadius:MAX(0, pillR - strokeW / 2.0)];
     [ring setLineWidth:strokeW];
-    [LMRawColor(!enabled ? p.disabledButtonBorder : focused ? p.accentText : p.outline) setStroke];
+    [LMRawColor(!enabled ? p.disabledButtonBorder : focused ? p.accentFocus : p.fieldBorder) setStroke];
     [ring stroke];
 }
 @end

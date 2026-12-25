@@ -14,7 +14,7 @@
 
 @interface LMFormInput : LMLabeledField {
 @public
-    NSString *key, *help, *remedy;
+    NSString *key, *help, *remedy, *pairedWithKey;
     NSTextField *hint;
     BOOL required, changed, invalid;
 }
@@ -22,7 +22,7 @@
 
 @implementation LMFormInput
 - (void)dealloc {
-    [key release]; [help release]; [remedy release];
+    [key release]; [help release]; [remedy release]; [pairedWithKey release];
     [hint release];
     [super dealloc];
 }
@@ -77,7 +77,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     for (LMFormInput *input in inputs) {
         [input->fieldLabel setTextColor:ink];
         [input setTextColor:ink];
-        [input setBackgroundColor:LMRawColor(p.controlBg)];
+        BOOL editing = [input currentEditor] != nil;
+        [input setBackgroundColor:LMRawColor(editing ? p.canvas : p.fieldBg)];
         [[input currentEditor] setBackgroundColor:[input backgroundColor]];
         [[input currentEditor] setTextColor:ink];
         [input setNeedsDisplay:YES];
@@ -187,12 +188,18 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (NSTextField *)addField:(NSString *)key label:(NSString *)label required:(BOOL)required
                     value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy {
+    return [self addField:key label:label icon:-1 required:required value:value help:help remedy:remedy];
+}
+
+- (NSTextField *)addField:(NSString *)key label:(NSString *)label icon:(NSInteger)symbol required:(BOOL)required
+                    value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy {
     NSParameterAssert([key length] && ![self fieldForKey:key] && [remedy length]);
     LMFormInput *input = [[[LMFormInput alloc] initWithFrame:NSZeroRect] autorelease];
     input->key = [key copy];
     input->help = [help copy];
     input->remedy = [remedy copy];
     input->required = required;
+    if (symbol >= 0) [input setLeadingIcon:symbol];
     NSView *page = [self documentView];
     [input setFieldLabel:LMFormLabel(page, required ?
         [label stringByAppendingString:NSLocalizedString(@" (required)", nil)] : label)];
@@ -205,6 +212,26 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [self refreshColors:nil];
     [self setTextScale:textScale touch:touch];
     return input;
+}
+
+- (void)pairField:(NSString *)firstKey withField:(NSString *)secondKey {
+    LMFormInput *first = (LMFormInput *)[self fieldForKey:firstKey];
+    LMFormInput *second = (LMFormInput *)[self fieldForKey:secondKey];
+    if (!first || !second || first == second) return;
+    [first->pairedWithKey release];
+    first->pairedWithKey = [secondKey copy];
+    [self resizeSubviewsWithOldSize:NSZeroSize];
+}
+
+- (void)setConnectedFields:(NSArray *)keys {
+    NSUInteger n = [keys count];
+    if (n < 2) return;
+    for (NSUInteger i = 0; i < n; i++) {
+        LMFormInput *input = (LMFormInput *)[self fieldForKey:[keys objectAtIndex:i]];
+        if (!input) continue;
+        [input setConnectedTop:(i > 0) bottom:(i + 1 < n)];
+    }
+    [self resizeSubviewsWithOldSize:NSZeroSize];
 }
 
 - (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
@@ -235,13 +262,44 @@ static void LMAnnounce(NSView *view, NSString *text) {
         y = LMPlaceLabel(accessoryHelp, x, y, width,
                          LMTypeCaptionHeight * textScale, nil) + LMSpace4;
     }
-    for (LMFormInput *input in inputs) {
+    BOOL rtl = LMViewIsRTL(self);
+    for (NSUInteger i = 0; i < [inputs count]; i++) {
+        LMFormInput *input = [inputs objectAtIndex:i];
+        LMFormInput *partner = (i + 1 < [inputs count] && [input->pairedWithKey length] &&
+            [[((LMFormInput *)[inputs objectAtIndex:i + 1])->key description] isEqualToString:input->pairedWithKey])
+            ? [inputs objectAtIndex:i + 1] : nil;
+        if (partner && width >= 420.0) {
+            CGFloat gutter = LMSpace3;
+            CGFloat colW = floor((width - gutter) * 0.5);
+            CGFloat col2W = width - gutter - colW;
+            CGFloat x1 = rtl ? (x + width - colW) : x;
+            CGFloat x2 = rtl ? x : (x + colW + gutter);
+            CGFloat y1 = LMPlaceLabel(input->fieldLabel, x1, y, colW, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+            CGFloat y2 = LMPlaceLabel(partner->fieldLabel, x2, y, col2W, LMTypeLabelHeight * textScale, nil) + LMSpace1;
+            CGFloat fieldY = MAX(y1, y2);
+            [input setFrame:NSMakeRect(x1, fieldY, colW, control)];
+            [partner setFrame:NSMakeRect(x2, fieldY, col2W, control)];
+            CGFloat hy = fieldY + control + LMSpace1;
+            CGFloat end1 = LMPlaceLabel(input->hint, x1, hy, colW, LMTypeCaptionHeight * textScale,
+                                        input->invalid ? input->help : input->remedy);
+            CGFloat end2 = LMPlaceLabel(partner->hint, x2, hy, col2W, LMTypeCaptionHeight * textScale,
+                                        partner->invalid ? partner->help : partner->remedy);
+            y = MAX(end1, end2) + LMSpace4;
+            i++;
+            continue;
+        }
         y = LMPlaceLabel(input->fieldLabel, x, y, width, LMTypeLabelHeight * textScale, nil) + LMSpace1;
         [input setFrame:NSMakeRect(x, y, width, control)];
         y += control + LMSpace1;
-        // Reserve the larger of the help and remedy even when the error is hidden.
-        y = LMPlaceLabel(input->hint, x, y, width, LMTypeCaptionHeight * textScale,
-                         input->invalid ? input->help : input->remedy) + LMSpace4;
+        BOOL hasHint = [input->help length] > 0 || input->invalid;
+        if ([input isConnectedBottom] && !hasHint) {
+            [input->hint setFrame:NSMakeRect(x, y, width, 0)];
+            y += LMSpace1;
+        } else {
+            // Reserve the larger of the help and remedy even when the error is hidden.
+            y = LMPlaceLabel(input->hint, x, y, width, LMTypeCaptionHeight * textScale,
+                             input->invalid ? input->help : input->remedy) + LMSpace4;
+        }
     }
     CGFloat next = x;
     BOOL actions = NO;
@@ -249,7 +307,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
         if ([button isHidden]) continue;
         actions = YES;
         CGFloat measured = ceil([[button cell] cellSize].width) + 2 * LMSpace3;
-        CGFloat extent = MIN(width, MAX(target, measured));
+        CGFloat extent = MIN(width, MAX(MAX(target, (CGFloat)LMSizeButtonMinWidth), measured));
         if (next + extent > x + width) { next = x; y += control + LMSpace2; }
         [button setFrame:NSMakeRect(next, y, extent, control)];
         next += extent + LMSpace2;
@@ -325,6 +383,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 - (void)controlTextDidBeginEditing:(NSNotification *)note {
     LMFormInput *input = [note object];
+    LMPalette p = LMPaletteCurrent();
+    [input setBackgroundColor:LMRawColor(p.canvas)];
+    [[input currentEditor] setBackgroundColor:LMRawColor(p.canvas)];
     [input scrollRectToVisible:[input bounds]];
 }
 - (void)controlTextDidChange:(NSNotification *)note {
@@ -346,6 +407,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 - (void)controlTextDidEndEditing:(NSNotification *)note {
     LMFormInput *input = [note object];
+    LMPalette p = LMPaletteCurrent();
+    [input setBackgroundColor:LMRawColor(p.fieldBg)];
     if (input->changed) [self validateInput:input];
     [input setNeedsDisplay:YES];
 }

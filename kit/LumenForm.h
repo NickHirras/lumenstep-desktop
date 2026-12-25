@@ -36,8 +36,14 @@
       resultExample:(NSString *)example delegate:(id<LMFormDelegate>)delegate;
 - (NSTextField *)addField:(NSString *)key label:(NSString *)label required:(BOOL)required
                     value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy;
+- (NSTextField *)addField:(NSString *)key label:(NSString *)label icon:(NSInteger)symbol required:(BOOL)required
+                    value:(NSString *)value help:(NSString *)help remedy:(NSString *)remedy;
 - (NSTextField *)addSecureField:(NSString *)key label:(NSString *)label
                           help:(NSString *)help remedy:(NSString *)remedy;
+// Place two coupled short fields side-by-side (collapsing cleanly below 420 units).
+- (void)pairField:(NSString *)firstKey withField:(NSString *)secondKey;
+// Join consecutive fields into a connected vertical stack (12 outer, 4 inner corners).
+- (void)setConnectedFields:(NSArray *)keys;
 - (NSTextField *)fieldForKey:(NSString *)key;
 - (NSString *)stringForKey:(NSString *)key;
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse;

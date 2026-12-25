@@ -166,8 +166,10 @@ static void LEDrawGlyph(LEButtonIcon kind, NSRect box, NSColor *color, CGFloat s
         face = NSInsetRect(face, squeeze, squeeze);
     }
     BOOL latched = marked && !tab && !modeSegment;
-    CGFloat baseRadius = latched ? LMRadiusControlSelected : LMRadiusControl;
-    CGFloat activeRadius = latched ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat pillR = (tab || modeSegment) ? (CGFloat)LMRadiusControl
+                                         : MIN((CGFloat)LMRadiusButton, MIN(NSWidth(face), NSHeight(face)) * 0.5);
+    CGFloat baseRadius = latched ? MIN(pillR, (CGFloat)LMRadiusControlSelected) : pillR;
+    CGFloat activeRadius = latched ? LMRadiusControl : MIN(baseRadius, (CGFloat)((tab || modeSegment) ? LMRadiusControlPressed : LMRadiusButtonPressed));
     CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     if (primary && enabled) {

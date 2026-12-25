@@ -142,8 +142,9 @@ static void lrDrawStar(NSRect rect, BOOL filled, LMPalette palette, unsigned sur
     if (LMSpringAdvance(&starPop, now)) LMRequestFrame(self, &popRequested);
     NSRect face = NSInsetRect(box, LMStrokeFocus, LMStrokeFocus);
     CGFloat press = MAX(0, motion.press.value);
-    CGFloat baseRadius = marked ? LMRadiusControlSelected : LMRadiusControl;
-    CGFloat activeRadius = marked ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat pillR = MIN((CGFloat)LMRadiusButton, MIN(NSWidth(face), NSHeight(face)) * 0.5);
+    CGFloat baseRadius = marked ? MIN(pillR, (CGFloat)LMRadiusControlSelected) : pillR;
+    CGFloat activeRadius = marked ? LMRadiusControl : MIN(baseRadius, (CGFloat)LMRadiusButtonPressed);
     CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
     if (primary && [self isEnabled]) {
@@ -1122,6 +1123,7 @@ static NSString *lrFullDateString(NSDate *date) {
     filterMark = [[[LMBarMark alloc] initWithFrame:NSZeroRect] autorelease];
     [listPane addSubview:filterMark];
     searchField = [[[LMBarField alloc] initWithFrame:NSMakeRect(0,0,200,32)] autorelease];
+    [searchField setSearchMode:YES];
     [searchField setTarget:self]; [searchField setAction:@selector(searchSubmitted:)];
     [listPane addSubview:searchField];
     prev = [self button:@"Previous Article" action:@selector(selectPreviousArticle:)];

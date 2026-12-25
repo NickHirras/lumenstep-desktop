@@ -479,7 +479,15 @@
     if (!editing) return MAX(y+LMSpace6,present ? 0 : 300);
     for (NSUInteger i=0;i<[fields count];i++) {
         LMLabeledField *field = [fields objectAtIndex:i];
-        if (!field->fieldLabel) [field setFieldLabel:LMFormLabel(card,[self fieldName:i])];
+        NSString *fname = [self fieldName:i];
+        if (!field->fieldLabel) [field setFieldLabel:LMFormLabel(card,fname)];
+        NSInteger ficon = -1;
+        if ([fname isEqual:@"First name"]) ficon = LMIconPerson;
+        else if ([fname isEqual:@"Company"]) ficon = LMIconBuilding;
+        else if ([fname rangeOfString:@"email" options:NSCaseInsensitiveSearch].location != NSNotFound) ficon = LMIconMail;
+        else if ([fname isEqual:@"Mobile"] || [fname isEqual:@"Phone"]) ficon = LMIconPhone;
+        else if ([fname isEqual:@"Notes"]) ficon = LMIconDocument;
+        [field setLeadingIcon:ficon];
         [field->fieldLabel setFont:LMFont(LMTypeCaptionSize*scale,YES)];
         [field->fieldLabel setTextColor:LMRawColor(p.mutedStrong)];
         [field->fieldLabel setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];

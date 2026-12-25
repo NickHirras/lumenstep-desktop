@@ -3,6 +3,7 @@
 #import <LumenStep/LumenDocument.inc>
 #import <LumenStep/LumenBeside.inc>
 #import <LumenStep/LumenBar.inc>
+#import <LumenStep/LumenFloating.inc>
 #import <LumenStep/LumenCheckpoint.inc>
 #import <LumenStep/LumenClipboard.h>
 #import <LumenStep/LumenForm.inc>
@@ -23,7 +24,7 @@
 
 static void icons(void) {
     NSRect square = NSMakeRect(12, 7, LMSizeIcon, LMSizeIcon);
-    for (LMIcon icon = LMIconBack; icon <= LMIconInfo; icon++) {
+    for (LMIcon icon = LMIconBack; icon <= LMIconTag; icon++) {
         NSBezierPath *path = LMIconPath(icon, square, NO);
         assert([path elementCount] && NSContainsRect(square, NSInsetRect([path bounds],
             -LMStrokeIcon/2, -LMStrokeIcon/2)));

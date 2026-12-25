@@ -10,6 +10,7 @@
 #import "../kit/LumenReader.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenBar.inc"
+#import "../kit/LumenFloating.inc"
 #import "../kit/LumenSegments.inc"
 #import <AppKit/NSSwitch.h>
 #import <GNUstepGUI/GSTheme.h>
@@ -267,6 +268,88 @@ static Card *card(NSView *v,NSString *s,int x,int y,int w,int h) {
     label(b,s,21,19,w-42,LMTypeHeadingSize,YES,ink);
     return b;
 }
+
+static NSButton *choice(NSView *v,NSString *s,int x,int y,BOOL radio,BOOL on);
+@interface FloatingSpecimen : Card {
+    LMFloatingAction *composeFab;
+    LMFloatingAction *tonalFab;
+    LMFloatingAction *menuFab;
+    LMFloatingBar *contextBar;
+    NSButton *collapseToggle;
+    NSTextField *floatNote;
+}
+- (void)buildWithOwner:(id)owner;
+@end
+@implementation FloatingSpecimen
+- (void)buildWithOwner:(id)owner {
+    sampleFrame=[self frame];
+    label(self,@"Floating actions & contextual toolbar",21,19,738,LMTypeHeadingSize,YES,ink);
+    label(self,@"Reserve a single floating creation action for collection stages; use a floating pill bar for transient canvas or reader tools.",22,52,732,13,NO,muted);
+
+    composeFab=[[[LMFloatingAction alloc] initWithFrame:NSZeroRect title:@"Compose" icon:LMIconEdit target:owner action:@selector(floatingTriggered:)] autorelease];
+    [composeFab setCommand:@"Compose"];
+    [self addSubview:composeFab];
+
+    tonalFab=[[[LMFloatingAction alloc] initWithFrame:NSZeroRect title:@"New event" icon:LMIconCalendar target:owner action:@selector(floatingTriggered:)] autorelease];
+    [tonalFab setTonal:YES];
+    [tonalFab setCommand:@"New event"];
+    [self addSubview:tonalFab];
+
+    menuFab=[[[LMFloatingAction alloc] initWithFrame:NSZeroRect title:@"" icon:LMIconPlus target:nil action:NULL] autorelease];
+    [menuFab setCommand:@"Create item"];
+    [menuFab addMenuItemWithTitle:@"New note" icon:LMIconEdit target:owner action:@selector(floatingMenuPicked:)];
+    [menuFab addMenuItemWithTitle:@"New folder" icon:LMIconFolder target:owner action:@selector(floatingMenuPicked:)];
+    [menuFab addMenuItemWithTitle:@"New document" icon:LMIconDocument target:owner action:@selector(floatingMenuPicked:)];
+    [self addSubview:menuFab];
+
+    collapseToggle=choice(self,@"Collapse on scroll",24,150,NO,NO);
+    [collapseToggle setFrameSize:NSMakeSize(176,28)];
+    [collapseToggle setTarget:self];
+    [collapseToggle setAction:@selector(toggleCollapse:)];
+
+    contextBar=[[[LMFloatingBar alloc] initWithFrame:NSZeroRect] autorelease];
+    [contextBar setBarLabel:@"Reader tools"];
+    [contextBar addItemWithTitle:@"Search" icon:LMIconSearch command:@"Search" target:owner action:@selector(floatingTriggered:)];
+    [contextBar addToggleWithTitle:@"Tag" icon:LMIconTag command:@"Tag" selected:YES target:owner action:@selector(floatingTriggered:)];
+    [contextBar addSeparator];
+    [contextBar addItemWithTitle:@"" icon:LMIconSend command:@"Share" target:owner action:@selector(floatingTriggered:)];
+    [contextBar addItemWithTitle:@"" icon:LMIconInfo command:@"Details" target:owner action:@selector(floatingTriggered:)];
+    [self addSubview:contextBar];
+
+    floatNote=label(self,@"Click + to fan out the upward FAB menu, or toggle scroll collapse.",22,198,732,13,NO,accent);
+}
+- (void)toggleCollapse:(NSButton *)sender {
+    BOOL c=([sender state]==NSOnState);
+    [composeFab setCollapsed:c animated:YES];
+    [tonalFab setCollapsed:c animated:YES];
+    [self fitSample:[self frame]];
+}
+- (void)setStatusText:(NSString *)msg {
+    [floatNote setStringValue:msg];
+}
+- (void)fitSample:(NSRect)rect {
+    [self setFrame:rect];
+    CGFloat w=NSWidth(rect);
+    BOOL wide=(w>=640);
+    NSSize s1=[composeFab fittingSize];
+    NSSize s2=[tonalFab fittingSize];
+    NSSize s3=[menuFab fittingSize];
+    [composeFab setFrame:R(24,88,s1.width,s1.height)];
+    [tonalFab setFrame:R(24+s1.width+12,88,s2.width,s2.height)];
+    [menuFab setFrame:R(24+s1.width+12+s2.width+12,88,s3.width,s3.height)];
+    [collapseToggle setFrame:R(24,148,180,28)];
+    NSSize barSz=[contextBar fittingSize];
+    if (wide) {
+        CGFloat bw=MIN(barSz.width,MAX(180,w-400));
+        [contextBar setFrame:R(w-24-bw,90,bw,barSz.height)];
+        [floatNote setFrame:R(22,194,w-44,22)];
+    } else {
+        CGFloat bw=MIN(barSz.width,MAX(180,w-48));
+        [contextBar setFrame:R(24,184,bw,barSz.height)];
+        [floatNote setFrame:R(22,232,w-44,22)];
+    }
+}
+@end
 
 static NSArray *items(NSString *s);
 @interface TypographySpecimen : Card {
@@ -544,9 +627,11 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     for (NSView *v in [page subviews]) {
         if ([v isKindOfClass:[PaletteGroup class]]) [(PaletteGroup *)v refresh];
         else if ([v isKindOfClass:[TypographySpecimen class]]) [v setNeedsDisplay:YES];
+        else if ([v isKindOfClass:[FloatingSpecimen class]]) [v setNeedsDisplay:YES];
         for (NSView *sub in [v subviews]) {
             if ([sub isKindOfClass:[LMSplitButton class]]) [(LMSplitButton *)sub refreshAppearance];
             else if ([sub isKindOfClass:[LMButtonGroup class]]) [(LMButtonGroup *)sub refreshAppearance];
+            else if ([sub isKindOfClass:[LMFloatingBar class]]) [(LMFloatingBar *)sub refreshAppearance];
             else if ([sub isKindOfClass:[LMSegments class]]) [sub setNeedsDisplay:YES];
         }
     }
@@ -587,6 +672,7 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     NSTextField *title=label(v,@"Display name",22,60,300,13,YES,muted);
     LMLabeledField *name=(id)field(v,[LMLabeledField class],@"Alex Morgan",R(24,86,332,35));
     [name setFieldLabel:title];
+    [name setLeadingIcon:LMIconPerson];
     [name setDelegate:(id)self];
     label(v,@"Password",22,144,300,13,YES,muted);
     field(v,[NSSecureTextField class],@"lumendemo",R(24,170,332,35));
@@ -736,6 +822,22 @@ static NSScrollView *scroll(NSView *v,NSRect r) {
     [b addSubview:acts];
 
     splitStatus=label(b,@"Active: Bold, Code",22,220,332,13,NO,accent);
+
+    FloatingSpecimen *fl=add(page,[FloatingSpecimen class],R(39,692,780,260));
+    [fl buildWithOwner:self];
+}
+- (void)floatingTriggered:(id)sender {
+    NSString *name=[sender respondsToSelector:@selector(command)] && [(id)sender command] ? [(id)sender command] :
+                   ([sender respondsToSelector:@selector(title)] ? [(id)sender title] : @"Action");
+    for (NSView *v in [page subviews])
+        if ([v isKindOfClass:[FloatingSpecimen class]])
+            [(FloatingSpecimen *)v setStatusText:[NSString stringWithFormat:@"Triggered: %@",name]];
+}
+- (void)floatingMenuPicked:(id)sender {
+    (void)sender;
+    for (NSView *v in [page subviews])
+        if ([v isKindOfClass:[FloatingSpecimen class]])
+            [(FloatingSpecimen *)v setStatusText:@"Created item from FAB menu"];
 }
 - (void)moreText {
     TypographySpecimen *spec=add(page,[TypographySpecimen class],R(39,120,780,288));

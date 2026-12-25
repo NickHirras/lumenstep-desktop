@@ -289,10 +289,11 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
     if (LMSpringAdvance(&starPop, LMMotionNow())) LMRequestFrame(self, &starPopReq);
 
     CGFloat press = MAX(0.0, motion.press.value);
-    CGFloat baseRadius = activeState ? LMRadiusControlSelected : LMRadiusControl;
-    CGFloat activeRadius = activeState ? LMRadiusControl : LMRadiusControlPressed;
-    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     NSRect face = NSInsetRect(b, 1.0, 1.0);
+    CGFloat pillR = MIN((CGFloat)LMRadiusButton, MIN(NSWidth(face), NSHeight(face)) * 0.5);
+    CGFloat baseRadius = activeState ? MIN(pillR, (CGFloat)LMRadiusControlSelected) : pillR;
+    CGFloat activeRadius = activeState ? LMRadiusControl : MIN(baseRadius, (CGFloat)LMRadiusButtonPressed);
+    CGFloat radius = LMInterpolateRadius(baseRadius, activeRadius, press);
     NSBezierPath *facePath = [NSBezierPath bezierPathWithRoundedRect:face xRadius:radius yRadius:radius];
 
     unsigned surfaceHex = colors.controlBg;
@@ -350,10 +351,10 @@ typedef enum { LMPillSecondary = 0, LMPillPrimary, LMPillGhost, LMPillActive, LM
                 fgHex = colors.mutedStrong;
                 break;
             default:
-                surfaceHex = colors.controlBg;
+                surfaceHex = colors.buttonBg ? colors.buttonBg : colors.controlBg;
                 [LMRawColor(surfaceHex) setFill];
                 [facePath fill];
-                borderHex = colors.outline;
+                borderHex = colors.buttonBorder ? colors.buttonBorder : colors.outline;
                 drawBorder = YES;
                 fgHex = colors.ink;
                 break;

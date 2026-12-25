@@ -29,16 +29,17 @@
             action:sheet?@"Discard draft…":@"Calculate"
             resultExample:sheet?@"Draft kept.":@"About 500 minutes." delegate:self] autorelease];
         if (sheet) {
-            [form addField:@"subject" label:@"Subject" required:NO value:@"Exhibition opening"
+            [form addField:@"subject" label:@"Subject" icon:LMIconMail required:NO value:@"Exhibition opening"
                 help:@"This draft stays in the gallery." remedy:@"Enter a shorter value."];
-            [form addField:@"venue" label:@"Venue" required:NO value:@"North Shore Gallery"
+            [form addField:@"venue" label:@"Venue" icon:LMIconBuilding required:NO value:@"North Shore Gallery"
                 help:@"Nothing is sent." remedy:@"Enter a shorter value."];
             [form addAction:@"Create archive…" target:self selector:@selector(openArchiveSheet:)];
         } else {
-            [form addField:@"words" label:@"Word count" required:YES value:@"1200"
+            [form addField:@"words" label:@"Word count" icon:LMIconDocument required:YES value:@"1200"
                 help:@"Use the total number of words in your draft." remedy:@"Enter a whole number from 1 to 999999."];
-            [form addField:@"speed" label:@"Words per minute" required:YES value:@"240"
+            [form addField:@"speed" label:@"Words per minute" icon:LMIconClock required:YES value:@"240"
                 help:@"Adjust this to match your reading pace." remedy:@"Enter a whole number from 1 to 999999."];
+            [form pairField:@"words" withField:@"speed"];
         }
         sample=form;
     }

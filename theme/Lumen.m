@@ -213,15 +213,46 @@ static NSView *lmResolveScrollTarget(NSWindow *window) {
 }
 @end
 
-static void ring(NSRect r, CGFloat radius, unsigned color) {
+@interface NSObject (LMExpressiveFieldGeometry)
+- (BOOL)lmIsSearchField;
+- (void)lmFieldCornerRadiiTopLeft:(CGFloat *)tl topRight:(CGFloat *)tr bottomRight:(CGFloat *)br bottomLeft:(CGFloat *)bl;
+@end
+
+static void pillAsym(NSRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl,
+                     unsigned int fill, unsigned int edge, BOOL hasEdge) {
+    if (NSIsEmptyRect(r)) return;
+    if (fabs(tl - tr) < 0.01 && fabs(tl - br) < 0.01 && fabs(tl - bl) < 0.01) {
+        pill(r, tl, fill, edge, hasEdge);
+        return;
+    }
+    if (hasEdge) {
+        [rgb(edge) set];
+        [LMAsymmetricRoundedRect(r, tl, tr, br, bl) fill];
+        r = NSInsetRect(r, LMStrokeRule, LMStrokeRule);
+        if (NSIsEmptyRect(r)) return;
+        tl = MAX(0, tl - LMStrokeRule);
+        tr = MAX(0, tr - LMStrokeRule);
+        br = MAX(0, br - LMStrokeRule);
+        bl = MAX(0, bl - LMStrokeRule);
+    }
+    [rgb(fill) set];
+    [LMAsymmetricRoundedRect(r, tl, tr, br, bl) fill];
+}
+
+static void ringAsym(NSRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl, unsigned color) {
     CGFloat half = LMStrokeFocus / 2.0;
     r = NSInsetRect(r, half, half);
     if (NSIsEmptyRect(r)) return;
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r
-        xRadius:radius-half yRadius:radius-half];
+    NSBezierPath *path = (fabs(tl - tr) < 0.01 && fabs(tl - br) < 0.01 && fabs(tl - bl) < 0.01)
+        ? [NSBezierPath bezierPathWithRoundedRect:r xRadius:MAX(0, tl - half) yRadius:MAX(0, tl - half)]
+        : LMAsymmetricRoundedRect(r, MAX(0, tl - half), MAX(0, tr - half), MAX(0, br - half), MAX(0, bl - half));
     [path setLineWidth:LMStrokeFocus];
     [rgb(color) setStroke];
     [path stroke];
+}
+
+static void ring(NSRect r, CGFloat radius, unsigned color) {
+    ringAsym(r, radius, radius, radius, radius, color);
 }
 
 static void selection(NSRect r, NSView *view, unsigned base, const LMPalette *p) {
@@ -241,15 +272,15 @@ static void choiceMark(NSRect r, BOOL radio, NSInteger state, BOOL enabled, CGFl
     LMPalette p = LMPaletteCurrent();
     BOOL on = state != NSOffState;
     CGFloat side = MIN(NSWidth(r), NSHeight(r));
-    CGFloat radius = radio ? side/2 : LMSpace1;
-    unsigned fill = on ? LMMixHex(p.accentFill, 0, wash) : LMMixHex(p.canvas, p.ink, wash);
-    if (!enabled) fill = on ? LMMixHex(p.controlBg, p.ink, LMOpacityDisabledInk) : p.controlBg;
-    unsigned edge = enabled ? p.outline : p.disabledText;
+    CGFloat radius = radio ? side / 2.0 : (CGFloat)LMRadiusCheckbox;
+    unsigned fill = on ? LMMixHex(p.accentFill, 0, wash) : LMMixHex(p.fieldBg, p.ink, wash);
+    if (!enabled) fill = on ? LMMixHex(p.controlBg, p.ink, LMOpacityDisabledInk) : p.disabledButtonBg;
+    unsigned edge = enabled ? (on ? p.accentFill : p.fieldBorder) : LMMixHex(p.disabledButtonBorder, p.border, 0.65);
     pill(r, radius, fill, edge, !on || LMContrastRatio(fill, p.controlBg) < 3);
     if (!on) return;
     unsigned foreground = enabled ? p.onAccent : p.controlBg;
     if (radio) {
-        pillOpt(NSInsetRect(r, side*.3, side*.3), radius, foreground, 0);
+        pillOpt(NSInsetRect(r, side*.29, side*.29), radius, foreground, 0);
         return;
     }
     NSBezierPath *path = [NSBezierPath bezierPath];
@@ -262,8 +293,8 @@ static void choiceMark(NSRect r, BOOL radio, NSInteger state, BOOL enabled, CGFl
         [path lineToPoint:NSMakePoint(x+side*.25, y)];
     } else {
         [path moveToPoint:NSMakePoint(x-side*.26, y)];
-        [path lineToPoint:NSMakePoint(x-side*.08, y-d*side*.17)];
-        [path lineToPoint:NSMakePoint(x+side*.26, y+d*side*.19)];
+        [path lineToPoint:NSMakePoint(x-side*.07, y-d*side*.18)];
+        [path lineToPoint:NSMakePoint(x+side*.27, y+d*side*.20)];
     }
     [rgb(foreground) setStroke];
     [path stroke];
@@ -3458,21 +3489,74 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
 }
 
 - (void)drawButton:(NSRect)r in:(NSCell *)cell view:(NSView *)view style:(int)style state:(GSThemeControlState)s {
+    (void)style; (void)s;
     LMPalette p = [self currentPalette];
     CGFloat wash = buttonWash(cell, view);
     LMControlMotion *motion = [view lmMotion];
     CGFloat press = motion ? MAX(0, motion->press.value) : 0;
-    BOOL primary = [cell isEnabled] && primaryButton(cell, view);
-    BOOL selected = [cell isEnabled] && !primary && [cell state] != NSOffState && [cell isKindOfClass:[NSButtonCell class]]
-        && [(NSButtonCell *)cell showsStateBy] && ![cell isKindOfClass:[NSPopUpButtonCell class]];
-    CGFloat radius = selected ? LMInterpolateRadius(LMRadiusControlSelected, LMRadiusControl, press)
-                              : LMInterpolateRadius(LMRadiusControl, LMRadiusControlPressed, press);
-    if (press > 0 && [cell isEnabled]) {
+    BOOL enabled = [cell isEnabled];
+    if ([view isKindOfClass:[NSComboBox class]]) {
+        NSRect badge = NSInsetRect(r, 2.0, 3.0);
+        if (NSWidth(badge) >= 12.0 && NSHeight(badge) >= 12.0) {
+            pillOpt(badge, MIN(7.0, MIN(NSWidth(badge), NSHeight(badge)) * 0.5),
+                    enabled ? LMMixHex(p.buttonBg, p.ink, wash) : p.disabledButtonBg, 0);
+            CGFloat cx = NSMidX(badge), cy = NSMidY(badge);
+            CGFloat d = [view isFlipped] ? 1.0 : -1.0;
+            NSBezierPath *chev = [NSBezierPath bezierPath];
+            [chev setLineWidth:1.6];
+            [chev setLineCapStyle:NSRoundLineCapStyle];
+            [chev setLineJoinStyle:NSRoundLineJoinStyle];
+            [chev moveToPoint:NSMakePoint(cx - 3.5, cy - d * 1.5)];
+            [chev lineToPoint:NSMakePoint(cx, cy + d * 2.0)];
+            [chev lineToPoint:NSMakePoint(cx + 3.5, cy - d * 1.5)];
+            [rgb(enabled ? p.mutedStrong : p.disabledText) setStroke];
+            [chev stroke];
+        }
+        return;
+    }
+    BOOL isPopup = [cell isKindOfClass:[NSPopUpButtonCell class]];
+
+    // Choice menus / pop-ups use a 10-unit squircle on a raised surface with a
+    // trailing tonal chevron capsule—visually distinct from both pill action
+    // buttons and recessed 8-unit text input wells.
+    if (isPopup) {
+        CGFloat choiceR = LMInterpolateRadius(LMRadiusChoice, LMRadiusControl, press);
+        if (press > 0 && enabled) {
+            CGFloat inset = MIN(NSWidth(r), NSHeight(r)) * (LMSpringCompression * 0.3) * press;
+            r = NSInsetRect(r, inset, inset);
+        }
+        if (!enabled) {
+            pillOpt(r, LMRadiusChoice, p.disabledButtonBg, p.disabledButtonBorder);
+        } else {
+            unsigned fill = LMMixHex(p.controlBg, p.ink, wash);
+            unsigned edge = LMMixHex(p.buttonBorder, p.fieldBorder, 0.45);
+            pillOpt(r, choiceR, fill, edge);
+            if (NSWidth(r) >= 56 && NSHeight(r) >= 24) {
+                BOOL rtl = view && LMViewIsRTL(view);
+                CGFloat badgeH = MIN(22.0, MAX(16.0, NSHeight(r) - 10.0));
+                CGFloat badgeW = 20.0;
+                CGFloat bx = rtl ? (NSMinX(r) + 5.0) : (NSMaxX(r) - badgeW - 5.0);
+                NSRect badge = R(bx, round(NSMidY(r) - badgeH * 0.5), badgeW, badgeH);
+                pillOpt(badge, MIN(6.0, badgeH * 0.5), LMMixHex(p.buttonBg, p.ink, wash * 0.6), 0);
+            }
+        }
+        return;
+    }
+
+    BOOL primary = enabled && primaryButton(cell, view);
+    BOOL selected = enabled && !primary && [cell state] != NSOffState && [cell isKindOfClass:[NSButtonCell class]]
+        && [(NSButtonCell *)cell showsStateBy];
+    CGFloat pillR = MIN((CGFloat)LMRadiusButton, MIN(NSWidth(r), NSHeight(r)) * 0.5);
+    CGFloat pressTarget = MIN(pillR, (CGFloat)LMRadiusButtonPressed);
+    CGFloat radius = selected
+        ? LMInterpolateRadius(MIN(pillR, (CGFloat)LMRadiusControlSelected), pressTarget, press)
+        : LMInterpolateRadius(pillR, pressTarget, press);
+    if (press > 0 && enabled) {
         CGFloat inset = MIN(NSWidth(r), NSHeight(r)) * (LMSpringCompression * 0.4) * press;
         r = NSInsetRect(r, inset, inset);
     }
-    if (![cell isEnabled]) {
-        pillOpt(r, LMRadiusControl, p.disabledButtonBg, p.disabledButtonBorder);
+    if (!enabled) {
+        pillOpt(r, pillR, p.disabledButtonBg, p.disabledButtonBorder);
     } else if (primary) {
         BOOL loss = buttonRole(cell, view) == LMButtonRoleDestructiveConfirm;
         unsigned fill = LMMixHex(loss ? p.criticalFill : p.accentFill, 0, wash);
@@ -3481,9 +3565,18 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
         // GNUstep reports a pressed push button as 'selected' and a latched
         // on/off button as 'highlighted'. Read the actual cell state instead.
         BOOL loss = buttonRole(cell, view) == LMButtonRoleDestructiveAlternative;
-        unsigned fill = selected && !wash ? p.accentSoft : LMMixHex(p.controlBg, loss ? p.critical : p.ink, wash);
-        unsigned edge = selected ? p.accentText : loss ? LMMixHex(p.outline, p.critical, 0.35) : p.outline;
-        pillOpt(r, radius, fill, LMEnsureContrast(edge, fill, p.dark, 3));
+        if (selected) {
+            unsigned fill = LMMixHex(p.accentSoft, p.ink, wash);
+            pillOpt(r, radius, fill, p.accentBorder);
+        } else if (loss) {
+            unsigned fill = LMMixHex(p.controlBg, p.critical, (p.dark ? 0.14 : 0.07) + wash);
+            unsigned edge = LMMixHex(p.buttonBorder, p.critical, 0.48);
+            pillOpt(r, radius, fill, edge);
+        } else {
+            unsigned fill = LMMixHex(p.buttonBg, p.ink, wash);
+            unsigned edge = wash > 0.01 ? LMMixHex(p.buttonBorder, p.fieldBorder, 0.35) : p.buttonBorder;
+            pillOpt(r, radius, fill, edge);
+        }
     }
 }
 
@@ -3502,7 +3595,9 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
             CGFloat w = ceil([attrTitle size].width);
             if (lmIsLumenUIFont(baseFont) && [[attrTitle string] length])
                 w = MAX(w, LMStableTextWidth([attrTitle string], pt, LMTypeSemiBoldWeight));
-            size.width = MAX(size.width, w + 2*LMSpace3);
+            size.width = MAX(size.width, w + 2 * LMSizeButtonPad);
+            if ([[attrTitle string] length] >= 2)
+                size.width = MAX(size.width, LMSizeButtonMinWidth);
         }
         if ([cell imagePosition] == NSImageLeft || [cell imagePosition] == NSImageRight)
             size.width += LMSpace2 - GSCellTextImageXDist;
@@ -3515,6 +3610,7 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
 - (NSRect)_overrideNSButtonCellMethod_drawTitle:(NSAttributedString *)title
                                       withFrame:(NSRect)frame
                                          inView:(NSView *)view {
+    if ([view isKindOfClass:[NSComboBox class]]) return NSZeroRect;
     NSButtonCell *cell = (id)self;
     BOOL primary = primaryButton(cell, view);
     BOOL borderedPush = [cell isBordered] && ![cell isKindOfClass:[NSPopUpButtonCell class]];
@@ -3571,6 +3667,7 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
 }
 
 - (void)_overrideNSButtonCellMethod_drawImage:(NSImage *)image withFrame:(NSRect)frame inView:(NSView *)view {
+    if ([view isKindOfClass:[NSComboBox class]]) return;
     NSButtonCell *cell = (id)self;
     BOOL radio = image == [NSImage imageNamed:@"NSRadioButton"] || image == [NSImage imageNamed:@"NSHighlightedRadioButton"];
     if (radio || image == [NSImage imageNamed:@"NSSwitch"] || image == [NSImage imageNamed:@"NSHighlightedSwitch"]) {
@@ -3592,21 +3689,29 @@ static CGFloat buttonWash(NSCell *cell, NSView *view) {
 - (void)drawFocusFrame:(NSRect)r view:(NSView *)view {
     LMPalette p = [self currentPalette];
     unsigned color = p.accentFocus;
+    CGFloat radius = LMRadiusSelection;
     if ([view isKindOfClass:[NSButton class]]) {
         NSButtonCell *cell = [(NSButton *)view cell];
         if (![cell isEnabled]) return;
         r = [view bounds];
-        // AppKit clips to the control. Keep the gap and ring inside the edge.
-        if ([cell isBordered]) r = NSInsetRect(r, LMStrokeFocusGap, LMStrokeFocusGap);
+        if ([cell isBordered]) {
+            BOOL isPopup = [cell isKindOfClass:[NSPopUpButtonCell class]];
+            BOOL selected = !isPopup && !primaryButton(cell, view) && [cell state] != NSOffState && [cell showsStateBy];
+            r = NSInsetRect(r, LMStrokeFocusGap, LMStrokeFocusGap);
+            if (isPopup) radius = MAX(4.0, LMRadiusChoice - LMStrokeFocusGap);
+            else if (selected) radius = MAX(4.0, LMRadiusControlSelected - LMStrokeFocusGap);
+            else radius = MIN((CGFloat)LMRadiusButton, MIN(NSWidth(r), NSHeight(r)) * 0.5);
+        }
         if (primaryButton(cell, view)) color = p.onAccent;
     }
-    ring(r, LMRadiusSelection, color);
+    ring(r, radius, color);
 }
 
 // GNUstep normally draws the text field bezel between the two buttons.
 // Share the inset geometry with tracking, cursor placement and field editing.
 static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
-    return [cell isBezeled] && NSWidth(bounds) >= 60 ? NSInsetRect(bounds, 6, 0) : bounds;
+    if (![cell isBezeled] || NSWidth(bounds) < 60) return bounds;
+    return NSInsetRect(bounds, NSWidth(bounds) >= 76 ? 10 : 6, 0);
 }
 
 - (NSRect)_overrideNSSearchFieldCellMethod_searchButtonRectForBounds:(NSRect)bounds {
@@ -3669,16 +3774,70 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
     ((void(*)(id, SEL, id))fieldSetFont)(self, @selector(setFont:), font);
 }
 
-// AppKit fills a square inset after drawing the bezel. Clip that fill to
-// the same curves, retaining backgrounds supplied by the app.
+- (void)_overrideNSComboBoxMethod_setFrame:(NSRect)frame {
+    IMP base = [NSTextField instanceMethodForSelector:@selector(setFrame:)];
+    ((void(*)(id, SEL, NSRect))base)(self, @selector(setFrame:), frame);
+}
+
+- (NSSize)_overrideNSComboBoxCellMethod_cellSize {
+    NSComboBoxCell *cell = (id)self;
+    IMP base = [NSTextFieldCell instanceMethodForSelector:@selector(cellSize)];
+    NSSize size = ((NSSize(*)(id, SEL))base)(cell, @selector(cellSize));
+    NSView *cv = [cell controlView];
+    CGFloat minH = (cv && NSHeight([cv bounds]) >= LMSizeTarget) ? NSHeight([cv bounds]) : (CGFloat)LMSizeTarget;
+    size.height = MAX(size.height, minH);
+    return size;
+}
+
+static void lmFieldRadiiForView(NSView *v, NSRect r, CGFloat *tl, CGFloat *tr, CGFloat *br, CGFloat *bl) {
+    if ([v isKindOfClass:[NSComboBox class]]) {
+        *tl = *tr = *br = *bl = (CGFloat)LMRadiusChoice;
+        return;
+    }
+    BOOL isSearch = [v isKindOfClass:[NSSearchField class]] ||
+        ([v respondsToSelector:@selector(lmIsSearchField)] && [(id)v lmIsSearchField]);
+    if (isSearch) {
+        CGFloat pill = MIN(NSWidth(r), NSHeight(r)) * 0.5;
+        *tl = *tr = *br = *bl = pill;
+        return;
+    }
+    if ([v respondsToSelector:@selector(lmFieldCornerRadiiTopLeft:topRight:bottomRight:bottomLeft:)]) {
+        [(id)v lmFieldCornerRadiiTopLeft:tl topRight:tr bottomRight:br bottomLeft:bl];
+        return;
+    }
+    *tl = *tr = *br = *bl = (CGFloat)LMRadiusField;
+}
+
+static BOOL lmIsNeutralFieldBackground(NSColor *bg, const LMPalette *p) {
+    if (!bg) return YES;
+    NSColor *c = [bg colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+    if (!c) return YES;
+    if ([c alphaComponent] < 0.05) return YES;
+    unsigned hex = lmPackRgb([c redComponent], [c greenComponent], [c blueComponent]);
+    return hex == p->canvas || hex == p->controlBg || hex == p->fieldBg ||
+           hex == p->windowBg || hex == p->surfaceAltBg || hex == p->disabledButtonBg;
+}
+
+// AppKit fills a square inset after drawing the bezel. For standard neutral
+// fields, drawBorderType: already painted the recessed tonal well (fieldBg at
+// rest, canvas on active focus), so skip overwriting it with a square canvas
+// rectangle while keeping custom chromatic field tints clipped to the corners.
 - (void)_overrideNSTextFieldCellMethod__drawBackgroundWithFrame:(NSRect)r inView:(NSView *)view {
     NSTextFieldCell *cell = (id)self;
     BOOL clip = [cell isBezeled] && [cell drawsBackground] && [view isKindOfClass:[NSTextField class]];
     if (clip) {
+        LMPalette p = LMPaletteCurrent();
+        if (lmIsNeutralFieldBackground([cell backgroundColor], &p)) {
+            NSText *ed = [(NSTextField *)view currentEditor];
+            if (ed) [ed setBackgroundColor:rgb(p.canvas)];
+            return;
+        }
         [NSGraphicsContext saveGraphicsState];
         CGFloat d = LMStrokeFocus;
-        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,d,d)
-            xRadius:LMRadiusControl-d yRadius:LMRadiusControl-d] addClip];
+        CGFloat tl = LMRadiusField, tr = LMRadiusField, br = LMRadiusField, bl = LMRadiusField;
+        lmFieldRadiiForView(view, r, &tl, &tr, &br, &bl);
+        [LMAsymmetricRoundedRect(NSInsetRect(r, d, d),
+            MAX(0, tl - d), MAX(0, tr - d), MAX(0, br - d), MAX(0, bl - d)) addClip];
     }
     ((void(*)(id, SEL, NSRect, id))fieldBackground)(cell, @selector(_drawBackgroundWithFrame:inView:), r, view);
     if (clip) [NSGraphicsContext restoreGraphicsState];
@@ -3705,13 +3864,53 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
 
 - (void)drawBorderType:(NSBorderType)t frame:(NSRect)r view:(NSView *)v {
     if (t == NSNoBorder) return;
-    if ([v isKindOfClass:[NSTextField class]] || [v isKindOfClass:[NSDatePicker class]] || [v isKindOfClass:[NSScrollView class]]) {
+    if ([v isKindOfClass:[NSTextField class]] || [v isKindOfClass:[NSDatePicker class]]) {
+        if ([v isKindOfClass:[NSComboBox class]]) r = [v bounds];
         LMPalette p = [self currentPalette];
         BOOL enabled = ![v isKindOfClass:[NSControl class]] || [(NSControl *)v isEnabled];
+        BOOL editable = ![v isKindOfClass:[NSTextField class]] || [(NSTextField *)v isEditable];
         BOOL focus = enabled && [[v window] isKeyWindow] && [v isKindOfClass:[NSTextField class]]
             && [(NSTextField *)v currentEditor];
-        pillOpt(r, LMRadiusControl, p.canvas, enabled ? p.outline : p.border);
-        if (focus) ring(r, LMRadiusControl, p.accentFocus);
+        BOOL hover = enabled && editable && !focus && [v lmPointerInside];
+        CGFloat tl = LMRadiusField, tr = LMRadiusField, br = LMRadiusField, bl = LMRadiusField;
+        lmFieldRadiiForView(v, r, &tl, &tr, &br, &bl);
+        unsigned well = !enabled ? p.disabledButtonBg
+            : focus ? p.canvas
+            : !editable ? LMMixHex(p.fieldBg, p.windowBg, 0.5)
+            : hover ? LMMixHex(p.fieldBg, p.canvas, 0.45)
+            : p.fieldBg;
+        unsigned rim = !enabled ? p.disabledButtonBorder
+            : hover ? LMMixHex(p.fieldBorder, p.accentFocus, 0.35)
+            : p.fieldBorder;
+        pillAsym(r, tl, tr, br, bl, well, rim, YES);
+        if ([v isKindOfClass:[NSComboBox class]] && NSWidth(r) >= 56.0 && NSHeight(r) >= 18.0) {
+            BOOL rtl = LMViewIsRTL(v);
+            CGFloat bw = MIN(22.0, MAX(16.0, NSHeight(r) - 4.0));
+            CGFloat bh = MAX(14.0, NSHeight(r) - 6.0);
+            CGFloat bx = rtl ? (NSMinX(r) + 3.0) : (NSMaxX(r) - bw - 3.0);
+            NSRect badge = R(bx, round(NSMidY(r) - bh * 0.5), bw, bh);
+            pillOpt(badge, MIN(7.0, MIN(bw, bh) * 0.5), enabled ? p.buttonBg : p.disabledButtonBg, 0);
+            CGFloat cx = NSMidX(badge), cy = NSMidY(badge);
+            CGFloat d = [v isFlipped] ? 1.0 : -1.0;
+            NSBezierPath *chev = [NSBezierPath bezierPath];
+            [chev setLineWidth:1.5];
+            [chev setLineCapStyle:NSRoundLineCapStyle];
+            [chev setLineJoinStyle:NSRoundLineJoinStyle];
+            [chev moveToPoint:NSMakePoint(cx - 3.2, cy - d * 1.4)];
+            [chev lineToPoint:NSMakePoint(cx, cy + d * 1.8)];
+            [chev lineToPoint:NSMakePoint(cx + 3.2, cy - d * 1.4)];
+            [rgb(enabled ? p.mutedStrong : p.disabledText) setStroke];
+            [chev stroke];
+        }
+        if (focus) {
+            NSText *ed = [(NSTextField *)v currentEditor];
+            if (ed && lmIsNeutralFieldBackground([(NSTextField *)v backgroundColor], &p))
+                [ed setBackgroundColor:rgb(p.canvas)];
+            ringAsym(r, tl, tr, br, bl, p.accentFocus);
+        }
+    } else if ([v isKindOfClass:[NSScrollView class]]) {
+        LMPalette p = [self currentPalette];
+        pillOpt(r, LMRadiusField, p.canvas, p.border);
     } else [super drawBorderType:t frame:r view:v];
 }
 
@@ -3762,13 +3961,12 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
 - (void)drawSwitchInRect:(NSRect)r forState:(NSControlStateValue)s enabled:(BOOL)e {
     LMPalette p = [self currentPalette];
     CGFloat scale = MIN(1, MIN(NSHeight(r)/LMSizeSwitchHeight, NSWidth(r)/LMSizeSwitchWidth));
-    CGFloat h = scale*LMSizeSwitchHeight, w = scale*LMSizeSwitchWidth, thumb = scale*LMSizeThumb;
-    CGFloat inset = (h-thumb)/2;
+    CGFloat h = scale*LMSizeSwitchHeight, w = scale*LMSizeSwitchWidth;
     NSRect b = R(floor(NSMidX(r)-w/2), floor(NSMidY(r)-h/2), w, h);
     NSView *v = [NSView focusView];
     BOOL interactive = e && [v isKindOfClass:[NSSwitch class]];
     if (interactive && [[v window] isKeyWindow] && [[v window] firstResponder] == v)
-        ring(r, LMRadiusControl, p.accentFocus);
+        ring(NSInsetRect(b, -3, -3), h/2 + 3, p.accentFocus);
     BOOL hover = interactive && [v lmPointerInside];
     BOOL held = interactive && [[(NSControl *)v cell] isHighlighted];
     LMControlMotion *motion = interactive ? [v lmMotion] : NULL;
@@ -3777,16 +3975,48 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
         LMControlUpdate(motion, v, e, hover, held, s != NSOffState);
         fraction = motion->thumb.value;
     }
-    unsigned track = LMMixHex(p.switchOffBg, p.accentFill, MIN(1, MAX(0, fraction)));
-    if (motion) track = LMMixHex(track, 0, motion->wash.value);
-    if (!e) track = p.disabledText;
-    pill(b, h/2, track, p.outline, e && LMContrastRatio(track, p.controlBg) < 3);
-    CGFloat stretch = motion ? scale * LMSizeThumbStretch * MIN(1.0, MAX(0.0, motion->press.value) + fabs(motion->thumb.velocity) * 0.06) : 0;
-    CGFloat tw = thumb + round(stretch);
-    CGFloat tx = NSMinX(b) + inset + fraction * (w - 2 * inset - tw);
-    tx = MIN(NSMaxX(b) - 1 - tw, MAX(NSMinX(b) + 1, tx));
-    pillOpt(R(round(tx), NSMinY(b)+inset, tw, thumb), thumb/2,
-            e ? (s || !p.dark ? p.onAccent : p.canvas) : p.controlBg, 0);
+    CGFloat clamped = MIN(1.0, MAX(0.0, fraction));
+    unsigned track = LMMixHex(p.track, p.accentFill, clamped);
+    unsigned edge = LMMixHex(p.fieldBorder, p.accentFill, clamped);
+    if (motion && motion->wash.value > 0) track = LMMixHex(track, p.ink, motion->wash.value * (1.0 - 0.5 * clamped));
+    if (!e) {
+        track = p.disabledButtonBg;
+        edge = p.disabledButtonBorder;
+    }
+    pill(b, h/2, track, edge, !e || clamped < 0.85 || LMContrastRatio(track, p.controlBg) < 3);
+
+    // Thumb expands smoothly from LMSizeThumbOff (12) when off to LMSizeThumb (16) when on,
+    // stretching horizontally on press or mid-flight velocity, and revealing a crisp checkmark.
+    CGFloat thumbD = scale * (LMSizeThumbOff + (LMSizeThumb - LMSizeThumbOff) * clamped);
+    CGFloat pressVal = motion ? MAX(0.0, motion->press.value) : 0.0;
+    if (pressVal > 0.0 && clamped < 0.5) thumbD += scale * 2.0 * pressVal;
+    CGFloat stretch = motion ? scale * LMSizeThumbStretch * MIN(1.0, pressVal + fabs(motion->thumb.velocity) * 0.06) : 0;
+    CGFloat tw = thumbD + round(stretch);
+    CGFloat minPad = scale * 3.0;
+    CGFloat travelSpan = MAX(0.0, w - 2.0 * minPad - tw);
+    CGFloat tx = NSMinX(b) + minPad + clamped * travelSpan;
+    tx = MIN(NSMaxX(b) - 2.0 - tw, MAX(NSMinX(b) + 2.0, tx));
+    CGFloat ty = NSMidY(b) - thumbD * 0.5;
+    unsigned thumbColor = !e ? p.disabledText
+        : LMMixHex(p.fieldBorder, p.onAccent, MIN(1.0, clamped * 1.15));
+    NSRect thumbRect = R(round(tx), round(ty), tw, thumbD);
+    pillOpt(thumbRect, thumbD * 0.5, thumbColor, 0);
+
+    if (clamped > 0.42 && thumbD >= 10.0) {
+        CGFloat alpha = MIN(1.0, (clamped - 0.42) / 0.45);
+        CGFloat cx = NSMidX(thumbRect), cy = NSMidY(thumbRect);
+        CGFloat d = (v && [v isFlipped]) ? -1.0 : 1.0;
+        CGFloat u = thumbD * 0.22;
+        NSBezierPath *chk = [NSBezierPath bezierPath];
+        [chk setLineWidth:MAX(1.3, 1.65 * scale)];
+        [chk setLineCapStyle:NSRoundLineCapStyle];
+        [chk setLineJoinStyle:NSRoundLineJoinStyle];
+        [chk moveToPoint:NSMakePoint(cx - u * 1.05, cy - d * u * 0.05)];
+        [chk lineToPoint:NSMakePoint(cx - u * 0.25, cy - d * u * 0.85)];
+        [chk lineToPoint:NSMakePoint(cx + u * 1.15, cy + d * u * 0.90)];
+        [[rgb(e ? p.accentFill : p.controlBg) colorWithAlphaComponent:alpha] setStroke];
+        [chk stroke];
+    }
 }
 
 - (void)_overrideNSSegmentedCellMethod_drawSegment:(NSInteger)segment inFrame:(NSRect)r withView:(NSView *)v {
@@ -3829,13 +4059,20 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
 
 - (void)drawSegmentedControlSegment:(NSCell *)cell withFrame:(NSRect)r inView:(NSView *)v
      style:(NSSegmentStyle)style state:(GSThemeControlState)s roundedLeft:(BOOL)l roundedRight:(BOOL)right {
+    (void)cell; (void)v; (void)style;
     LMPalette p = [self currentPalette];
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(r);
-    pillOpt(R(NSMinX(r) - (l ? 0 : 9), NSMinY(r), NSWidth(r) + (l ? 0 : 9) + (right ? 0 : 9), NSHeight(r)),
-            LMRadiusControl, p.segmentedBg, 0);
-    if (s == GSThemeSelectedState || s == GSThemeSelectedFirstResponderState)
-        pillOpt(NSInsetRect(r, 2, 2), LMRadiusSelection, p.accentSoft, p.accentText);
+    CGFloat trackR = MIN((CGFloat)LMRadiusButton, NSHeight(r) * 0.5);
+    CGFloat pad = MAX(trackR, 18.0);
+    pillOpt(R(NSMinX(r) - (l ? 0 : pad), NSMinY(r), NSWidth(r) + (l ? 0 : pad) + (right ? 0 : pad), NSHeight(r)),
+            trackR, p.segmentedBg, p.border);
+    if (s == GSThemeSelectedState || s == GSThemeSelectedFirstResponderState) {
+        NSRect sel = NSInsetRect(r, 3, 3);
+        pillOpt(sel, MIN((CGFloat)LMRadiusButton, NSHeight(sel) * 0.5),
+                p.segmentedSelectedBg,
+                s == GSThemeSelectedFirstResponderState ? p.accentFocus : p.segmentedSelectedBorder);
+    }
     [NSGraphicsContext restoreGraphicsState];
 }
 
@@ -3848,23 +4085,59 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
     LMPalette p = [self currentPalette];
     NSRect k = [(NSSliderCell *)c knobRectFlipped:f];
     BOOL vert = NSHeight(r) > NSWidth(r);
-    CGFloat d = LMSizeSliderTrack/2.0;
-    NSRect b = vert ? R(NSMidX(r)-d, NSMinY(r), LMSizeSliderTrack, NSHeight(r))
-                    : R(NSMinX(r), NSMidY(r)-d, NSWidth(r), LMSizeSliderTrack);
-    pillOpt(b, d, p.track, 0);
-    if (!vert) b.size.width = NSMidX(k) - NSMinX(r);
-    else if (f) { b.size.height = NSMaxY(r) - NSMidY(k); b.origin.y = NSMidY(k); }
-    else b.size.height = NSMidY(k) - NSMinY(r);
-    pillOpt(b, d, [c isEnabled] ? p.accentFill : p.border, 0);
+    BOOL enabled = [c isEnabled];
+    CGFloat d = LMSizeSliderTrack / 2.0;
+    CGFloat gap = LMSizeThumb * 0.5 + 3.0;
+    unsigned activeColor = enabled ? p.accentFill : p.disabledText;
+    if (!vert) {
+        CGFloat kx = NSMidX(k);
+        CGFloat y = NSMidY(r) - d;
+        CGFloat activeW = MAX(0.0, MIN(NSWidth(r), kx - gap - NSMinX(r)));
+        if (activeW > 1.5) pillOpt(R(NSMinX(r), y, activeW, LMSizeSliderTrack), d, activeColor, 0);
+        CGFloat trailX = MAX(NSMinX(r), kx + gap);
+        CGFloat trailW = NSMaxX(r) - trailX;
+        if (trailW > 1.5) {
+            pillOpt(R(trailX, y, trailW, LMSizeSliderTrack), d, p.track, 0);
+            if (enabled && trailW > LMSizeSliderTrack * 2.0) {
+                pillOpt(R(NSMaxX(r) - LMSizeSliderTrack + 1.0, y + 1.0, LMSizeSliderTrack - 2.0, LMSizeSliderTrack - 2.0),
+                        d, p.accentBorder, 0);
+            }
+        }
+    } else {
+        CGFloat ky = NSMidY(k);
+        CGFloat x = NSMidX(r) - d;
+        if (f) {
+            CGFloat activeY = MAX(NSMinY(r), ky + gap);
+            CGFloat activeH = NSMaxY(r) - activeY;
+            if (activeH > 1.5) pillOpt(R(x, activeY, LMSizeSliderTrack, activeH), d, activeColor, 0);
+            CGFloat trailH = MAX(0.0, MIN(NSHeight(r), ky - gap - NSMinY(r)));
+            if (trailH > 1.5) pillOpt(R(x, NSMinY(r), LMSizeSliderTrack, trailH), d, p.track, 0);
+        } else {
+            CGFloat activeH = MAX(0.0, MIN(NSHeight(r), ky - gap - NSMinY(r)));
+            if (activeH > 1.5) pillOpt(R(x, NSMinY(r), LMSizeSliderTrack, activeH), d, activeColor, 0);
+            CGFloat trailY = MAX(NSMinY(r), ky + gap);
+            CGFloat trailH = NSMaxY(r) - trailY;
+            if (trailH > 1.5) pillOpt(R(x, trailY, LMSizeSliderTrack, trailH), d, p.track, 0);
+        }
+    }
 }
 
 - (void)drawKnobInCell:(NSCell *)c {
     LMPalette p = [self currentPalette];
-    NSRect k = [(NSSliderCell *)c knobRectFlipped:[[c controlView] isFlipped]];
-    CGFloat radius = LMSizeThumb/2.0;
-    NSRect b = R(NSMidX(k)-radius, NSMidY(k)-radius, LMSizeThumb, LMSizeThumb);
-    pillOpt(b, radius, [c isEnabled] ? p.accentBorder : p.disabledText, 0);
-    pillOpt(NSInsetRect(b, 2, 2), radius, p.controlBg, 0);
+    NSView *cv = [c controlView];
+    NSRect k = [(NSSliderCell *)c knobRectFlipped:[cv isFlipped]];
+    BOOL enabled = [c isEnabled];
+    BOOL hot = enabled && cv && [cv lmPointerInside];
+    CGFloat side = LMSizeThumb + (hot ? 2.0 : 0.0);
+    CGFloat radius = side / 2.0;
+    NSRect b = R(round(NSMidX(k) - radius), round(NSMidY(k) - radius), side, side);
+    if (hot) {
+        NSRect halo = NSInsetRect(b, -3.0, -3.0);
+        [[rgb(p.accentFill) colorWithAlphaComponent:p.dark ? 0.22 : 0.14] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:halo] fill];
+    }
+    pillOpt(b, radius, enabled ? p.accentFill : p.disabledText, 0);
+    pillOpt(NSInsetRect(b, 3.0, 3.0), MAX(1.0, radius - 3.0), p.controlBg, 0);
 }
 
 - (void)drawProgressIndicator:(NSProgressIndicator *)pi withBounds:(NSRect)b withClip:(NSRect)clip
@@ -3911,14 +4184,31 @@ static NSRect searchContentBounds(NSSearchFieldCell *cell, NSRect bounds) {
 }
 
 - (void)drawStepperCell:(NSCell *)c withFrame:(NSRect)r inView:(NSView *)v highlightUp:(BOOL)up highlightDown:(BOOL)down {
+    (void)v;
     LMPalette p = [self currentPalette];
-    pillOpt(r, LMRadiusControl, p.controlBg, [c isEnabled] ? p.outline : p.border);
+    BOOL enabled = [c isEnabled];
+    CGFloat rad = MIN((CGFloat)LMRadiusButton, MIN(NSWidth(r), NSHeight(r)) * 0.5);
+    pillOpt(r, rad, enabled ? p.buttonBg : p.disabledButtonBg, enabled ? p.buttonBorder : p.disabledButtonBorder);
+    if (enabled && (up || down)) {
+        [NSGraphicsContext saveGraphicsState];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 1) xRadius:MAX(0, rad - 1) yRadius:MAX(0, rad - 1)] addClip];
+        NSRect half = R(NSMinX(r), up ? NSMinY(r) : NSMidY(r), NSWidth(r), NSHeight(r) * 0.5);
+        [[rgb(p.ink) colorWithAlphaComponent:LMOpacityPressed] setFill];
+        NSRectFill(half);
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    if (NSWidth(r) > 10) {
+        [rgb(p.buttonBorder) setFill];
+        NSRectFill(R(NSMinX(r) + 4, floor(NSMidY(r)), NSWidth(r) - 8, LMStrokeRule));
+    }
     CGFloat x = NSMidX(r);
     for (int i = -1; i <= 1; i += 2) {
         CGFloat y = NSMidY(r) + i * NSHeight(r) / 4;
-        [rgb(![c isEnabled] ? p.disabledText : (i < 0 ? up : down) ? p.accentText : p.mutedStrong) set];
+        [rgb(!enabled ? p.disabledText : (i < 0 ? up : down) ? p.accentText : p.ink) set];
         NSBezierPath *path = [NSBezierPath bezierPath];
         [path setLineWidth:1.7];
+        [path setLineCapStyle:NSRoundLineCapStyle];
+        [path setLineJoinStyle:NSRoundLineJoinStyle];
         [path moveToPoint:NSMakePoint(x - 3, y - i)];
         [path lineToPoint:NSMakePoint(x, y + 2 * i)];
         [path lineToPoint:NSMakePoint(x + 3, y - i)];
