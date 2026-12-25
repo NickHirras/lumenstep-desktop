@@ -69,6 +69,11 @@ _BUILTIN_NAMES = {
     'org.lumenstep.recorder': 'Recorder',
     'lumencamera': 'Camera',
     'org.lumenstep.camera': 'Camera',
+    # Both open the camera themselves for a photo as the account's picture.
+    'lumenwelcome': 'Welcome',
+    'org.lumenstep.welcome': 'Welcome',
+    'lumensettings': 'System Settings',
+    'org.lumenstep.settings': 'System Settings',
     'obs': 'OBS Studio',
     'com.obsproject.studio': 'OBS Studio',
     'wf-recorder': 'Screen Recorder',

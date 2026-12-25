@@ -19,6 +19,14 @@ static int failures;
     } \
 } while (0)
 
+static NSDictionary *State(NSArray *pages, NSString *name, BOOL picture);
+// The same answer from a computer with a camera.
+static NSDictionary *StateWithCamera(NSArray *pages, id camera) {
+    NSMutableDictionary *state = [NSMutableDictionary dictionaryWithDictionary:State(pages, @"Alex", NO)];
+    [state setObject:camera forKey:@"camera"];
+    return state;
+}
+
 static NSDictionary *State(NSArray *pages, NSString *name, BOOL picture) {
     // A one-pixel PNG, as the helper would send a picture.
     NSString *photo = @"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -89,6 +97,25 @@ int main(void) {
     CHECK(![model takeState:[NSDictionary dictionaryWithObject:@"problem" forKey:@"event"]]);
     CHECK(![model takeState:[NSDictionary dictionaryWithObjectsAndKeys:@"state", @"event", @"picture", @"pages", nil]]);
     SAME(Walk(model), @"welcome");
+
+    // A camera is offered for the picture, and only for the picture.
+    model = [[LWModel new] autorelease];
+    CHECK([model takeState:State(all, @"Alex", NO)] && !model->camera);
+    CHECK([model takeState:StateWithCamera(all, @"/dev/video0")]);
+    SAME(model->camera, @"/dev/video0");
+    CHECK([model takeState:StateWithCamera(all, @"")] && !model->camera);
+    CHECK([model takeState:StateWithCamera(all, [NSNumber numberWithBool:YES])] && !model->camera);
+    CHECK([model takeState:StateWithCamera([NSArray arrayWithObjects:@"accounts", @"report", nil], @"/dev/video0")]
+        && !model->camera);
+    // Taking a photo happens inside the picture step. Its two pages are no steps of their own:
+    // the camera leads to the photo, using the photo leads back to the pictures, and so does giving it up.
+    CHECK([model takeState:StateWithCamera(all, @"/dev/video0")]);
+    SAME(Walk(model), @"welcome picture accounts assistant report way done");
+    SAME([model pageAfter:LWPhoto], LWTaken);
+    SAME([model pageAfter:LWTaken], LWPicture);
+    SAME([model pageBefore:LWPhoto], LWPicture);
+    SAME([model pageBefore:LWTaken], LWPicture);
+    SAME([model pageAfter:LWPicture], LWAccounts);
 
     // Skipping everything: the last page says where each step lives, and claims nothing.
     model = [[LWModel new] autorelease];

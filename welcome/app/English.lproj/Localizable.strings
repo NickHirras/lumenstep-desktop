@@ -21,6 +21,7 @@
 "picture.message" = "It's shown next to your name on the sign-in screen.";
 "picture.list" = "Pictures";
 "picture.file" = "Choose a File…";
+"picture.camera" = "Take a Photo…";
 "picture.panel" = "Choose a Picture";
 "picture.panel.choose" = "Choose";
 "picture.saving" = "Saving your picture…";
@@ -30,6 +31,7 @@
 "picture.name.initial" = "Your initial, %@";
 "picture.name.current" = "Your picture now";
 "picture.name.chosen" = "The file you chose";
+"picture.name.photo" = "The photo you took";
 "picture.name.cat" = "Orange cat";
 "picture.name.dog" = "Spotted dog";
 "picture.name.fox" = "Red fox";
@@ -42,6 +44,22 @@
 "picture.name.guitar" = "Acoustic guitar";
 "picture.name.coffee" = "Coffee cup";
 "picture.name.paper-plane" = "Paper plane";
+
+"photo.title" = "Take a photo";
+"photo.message" = "Look at the camera and take the photo when you're ready. You can take it again.";
+"photo.take" = "Take Photo";
+/* What a screen reader calls the picture, and what it says as the picture changes. */
+"photo.camera" = "Camera";
+"photo.starting" = "Starting the camera…";
+"photo.live" = "The camera is on.";
+"photo.silent" = "No picture is arriving from the camera. If another app is using it, close that app.";
+"photo.still" = "Your photo.";
+
+"taken.title" = "Use this photo?";
+"taken.message" = "This is how it will look next to your name.";
+"taken.use" = "Use Photo";
+"taken.retake" = "Retake";
+"taken.problem" = "The photo couldn't be kept, so nothing changed. Take it again, or go back and choose a picture.";
 
 "accounts.title" = "Add your accounts";
 "accounts.message" = "Sign in to Google or another service, and your mail, calendar and contacts show up in their apps. You type your password in that service's own sign-in window.";

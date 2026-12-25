@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+#import "LumenKit.h"
+#import "LumenSetup.h"
+
+// Taking a photo with this computer's camera. See "Take a photo" in
+// docs/hig/workflows.md. Import LumenCamera.inc once per app and link libv4l2.
+//
+// The camera is opened by the app itself, never by a helper, so the privacy
+// indicator names the app and the camera cannot outlive it. Nothing here
+// looks for a camera. Ask the service that already knows, without opening
+// anything, and offer the action only when it names one: desktop/media.py
+// behind System Settings, and the `state` answer of welcome/helper.
+//
+// LUMEN_CAMERA_SOURCE stands in for the camera in tests: a picture, or a
+// folder of pictures shown in turn. Anything else that is not a camera gives
+// no picture at all, which is how a camera in use by another app looks.
+
+// A camera, giving the picture people expect of themselves: the middle
+// square, mirrored. It reads in a thread of its own, so a slow or silent
+// camera never holds the window up.
+@interface LMCamera : NSObject {
+    NSString *device;
+    struct LMCameraFeed *feed;
+    unsigned long seen;
+}
+- (id)initWithDevice:(NSString *)path;
+- (void)open;
+// Returns once the camera is closed. Safe to call twice, and done on dealloc.
+- (void)close;
+- (BOOL)isOpen;
+// The newest picture if one has arrived since the last call, otherwise nil.
+- (NSBitmapImageRep *)nextPicture;
+@end
+
+typedef enum {
+    LMCameraOff,       // Nothing to show, and the camera is closed.
+    LMCameraStarting,  // Open, with no picture yet.
+    LMCameraLive,
+    LMCameraSilent,    // Open, and no picture is arriving.
+    LMCameraStill      // A photo. The camera is closed.
+} LMCameraState;
+
+// The live picture, then the photo, in the shape the sign-in screen gives an
+// account's picture. While there is nothing to show it says why, in the
+// app's words. It closes the camera when a photo is taken, when it leaves
+// its window, when that window closes and when the app quits.
+@interface LMCameraView : NSView {
+    LMCamera *camera;
+    NSTimer *clock;
+    NSImage *picture;
+    NSString *viewName, *starting, *live, *silent, *still;
+    LMCameraState state;
+    NSTimeInterval since, drawn, cost;
+    BOOL waiting;
+}
+// What a screen reader calls the view, and one sentence for each state. The
+// starting and silent sentences are also drawn where the picture would be.
+- (void)setName:(NSString *)name starting:(NSString *)first live:(NSString *)second
+         silent:(NSString *)third still:(NSString *)fourth;
+- (void)startWithDevice:(NSString *)path;
+- (void)stop;
+- (LMCameraState)state;
+// The picture on show becomes the photo and the camera closes. nil, and the
+// camera stays open, while no picture is arriving.
+- (NSImage *)takePhoto;
+// Show a photo taken earlier.
+- (void)showPhoto:(NSImage *)photo;
+- (NSImage *)photo;
+@end
+
+// A photo as a PNG in a folder only this account can read, for the service
+// that sets the picture. One photo is kept: saving replaces the last. Returns
+// the file's path, or nil when it could not be written.
+NSString *LMCameraSavePhoto(NSImage *photo);
+// Remove that folder, once nothing is reading from it.
+void LMCameraForgetPhotos(void);
+
+// A setup flow's page body: the camera view with a line under it for
+// something that just happened. Use one for the live picture and another for
+// the photo, so the two pages keep the picture in the same place. In one
+// column it asks the page for the picture at full size, and the symbol gives
+// way to it.
+@interface LMSetupPhoto : LMSetupPane {
+    LMCameraView *camera;
+    NSTextField *caption;
+}
+- (LMCameraView *)cameraView;
+- (void)setCaption:(NSString *)text attention:(BOOL)attention;
+- (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width;
+@end

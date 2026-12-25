@@ -272,19 +272,23 @@ typedef enum { LMSetupRoleInk, LMSetupRoleMuted, LMSetupRoleAttention } LMSetupR
 - (BOOL)lumenSetupMoveCandidateDown:(BOOL)down;
 @end
 
-// Pictures to choose from, one quiet action under them, such as choosing a
-// file instead, and a line for what just happened. The grid scrolls only when
-// it cannot fit, and the line's space is always kept.
+// Pictures to choose from, one or two quiet actions under them for a picture
+// of the person's own, such as choosing a file or taking a photo, and a line
+// for what just happened. The actions share a row while both fit and stack
+// when they do not. The grid scrolls only when it cannot fit, and the line's
+// space is always kept.
 @interface LMSetupGallery : LMSetupPane {
     LMScrollView *scroll;
     LMOptionGrid *grid;
-    LMBarButton *action;
+    LMBarButton *action, *second;
     NSTextField *caption;
 }
 - (id)initWithName:(NSString *)name;
 - (LMOptionGrid *)grid;
 - (void)setOptions:(NSArray *)options selected:(NSString *)key;
 - (LMBarButton *)setAction:(NSString *)title target:(id)target selector:(SEL)selector;
+// The action after the first. A nil title takes it away again.
+- (LMBarButton *)setSecondAction:(NSString *)title target:(id)target selector:(SEL)selector;
 - (void)setCaption:(NSString *)text attention:(BOOL)attention;
 @end
 

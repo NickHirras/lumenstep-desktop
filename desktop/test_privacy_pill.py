@@ -155,6 +155,19 @@ class PrivacyUnitTests(unittest.TestCase):
         self.assertEqual(found[0].app_name, 'Camera')
         self.assertEqual(found[0].pid, 300)
 
+        # Welcome and System Settings open the camera themselves to take the account's
+        # picture. Neither has an entry that names its program, and each is still named.
+        for pid, program, bundle in ((302, 'LumenWelcome', '/usr/lib/lumenstep/apps/LumenWelcome.app'),
+                                     (303, 'LumenSettings', '/opt/LumenSettings.app')):
+            entry = proc / str(pid)
+            (entry / 'fd').mkdir(parents=True)
+            (entry / 'comm').write_text(program + '\n', encoding='utf-8')
+            (entry / 'cmdline').write_bytes(f'{bundle}/{program}\0-GSBackend\0libgnustep-wayland\0'.encode())
+            os.symlink(str(dev / 'video4'), entry / 'fd' / '9')
+        found = privacy.probe_v4l2_camera_users(sysfs, dev, proc, resolver=self.resolver, own_pids=set())
+        self.assertEqual({access.pid: access.app_name for access in found},
+                         {300: 'Camera', 302: 'Welcome', 303: 'System Settings'})
+
     def test_screen_probe_reads_arguments_only_for_candidate_or_unknown_exe(self):
         proc = self.root / 'proc'
         for pid, exe, args in (

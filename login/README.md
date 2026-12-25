@@ -103,6 +103,8 @@ After building packages, run `bash login/greeter/test` to exercise the packaged 
 
 Open **System Settings → Users** in a personal session. The panel uses AccountsService for the signed-in user’s display name, email and picture. The login name and account type are read-only. Email here is profile information and does not connect an online account. Pictures are center-cropped and copied, so you can move the original. Lumen Greeter shows the cached 256-pixel PNG when you choose the account, with an initial as a fallback. Removing a picture clears the account icon without deleting your original.
 
+On a computer with a camera, **Take a Photo…** sits beside **Choose Picture…**. It opens a sheet with the camera's picture as a mirror shows it: **Take Photo**, then **Use Photo** or **Retake**. The photo is saved as it was seen. The camera is on only while the live picture is on show, and the privacy indicator in the panel names System Settings for as long as it is. `bash desktop/users-photo-ui-test` drives the button and the sheet with a drawn picture in place of a camera.
+
 **Change in Terminal** opens `/usr/bin/passwd` in Lumen Terminal. Type the current password and follow Debian’s prompts. No characters appear while typing. Close the tab after reading the result. Install `lumenstep-terminal` if you installed only the minimal session. Preview cannot modify the host account.
 
 If logout pauses for Terminal, choose **Review** to return to the window. Check for a foreground job or an open decision in each pane. Finish the work or close the pane to keep a resumable session running in the background before trying logout again.

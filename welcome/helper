@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What Welcome asks of the system, one request per run.
 
-    helper state              who is signed in, and which steps this computer can offer
+    helper state              who is signed in, which steps this computer can offer, and its camera
     helper seen               record that Welcome has appeared for this account
     helper picture PATH       show a PNG or JPEG beside the name at sign-in
     helper picture --remove   go back to the initial
@@ -116,6 +116,17 @@ def report_now():
     return report.report(setting('LUMEN_WELCOME_ROOT', '/'))
 
 
+def camera():
+    """The camera a photo would be taken with, or nothing. Found without opening one."""
+    try:
+        import media
+        chosen = media.webcam_devices(personal=True).get('selected') or {}
+    except Exception:  # noqa: BLE001 - a camera that cannot be named is not offered
+        return ''
+    device = chosen.get('device')
+    return device if isinstance(device, str) and device.startswith('/dev/') else ''
+
+
 def state():
     import pwd
     account = pwd.getpwuid(os.getuid())
@@ -138,7 +149,7 @@ def state():
     shown = name or account.pw_name
     emit(event='state', name=name.split()[0] if name else '', initial=shown[:1].upper(),
          picture=picture, photo=known.get('photo', '') if picture else '', pages=pages,
-         settings=bool(os.environ.get('LUMEN_RUN')))
+         camera=camera() if 'picture' in pages else '', settings=bool(os.environ.get('LUMEN_RUN')))
 
 
 def seen():

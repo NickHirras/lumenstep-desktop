@@ -2,7 +2,7 @@
 
 Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file copy, a long render and a queued invitation. Keep [controls](controls.md) consistent across apps. Apply [sheets and feedback](README.md#3-dialogs-and-feedback) at the smallest scope that can handle the decision.
 
-[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Disk images](#disk-images) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Time zone](#time-zone) · [Device continuity](#continue-on-another-device)
+[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Disk images](#disk-images) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Take a photo](#take-a-photo) · [Time zone](#time-zone) · [Device continuity](#continue-on-another-device)
 
 Follow [Protect the work](safety.md) for Undo, Trash, version history and offline changes. A notification can offer a shortcut to recovery. The owning app keeps the recovery command available.
 
@@ -196,7 +196,7 @@ Use a setup flow when someone who may never have seen LumenStep has to answer a 
 * Arrive with a default most people can accept by pressing Return. Skip a page that has nothing to ask: no network page when the computer is online, no language page while there is one language.
 * Write for someone who has never installed an operating system. Name a drive by its maker, its size and what is on it. Keep storage and startup terms out of the main flow. They belong in the saved details.
 * Offer choices as an option list: one Tab stop, arrows select, and a mark that shows the choice without relying on color. A long title or detail wraps. A choice that is unavailable stays visible, disabled, with its reason as the detail. A long list gets a search field. Typing highlights the best match and Return chooses it before the page can continue. A set too large to read, such as every town, shows a few likely answers before anything is typed and a bounded number of matches after, best first. It never opens on an alphabetical list.
-* Offer choices that are pictures, such as account pictures, as a grid of tiles. It is still one Tab stop. Arrows move in both directions and select, a check marks the choice and every tile has a spoken name. Tiles are `optionTile` wide and shrink towards `optionTileMin` before a row holds fewer than five.
+* Offer choices that are pictures, such as account pictures, as a grid of tiles. A picture of the person's own comes from one or two quiet actions under the grid: a file, and with a camera a [photo](#take-a-photo). They share a row and stack when it cannot hold both. It is still one Tab stop. Arrows move in both directions and select, a check marks the choice and every tile has a spoken name. Tiles are `optionTile` wide and shrink towards `optionTileMin` before a row holds fewer than five.
 * Validate on Continue, next to the field or list, and clear the message as soon as the answer changes. Keep what was typed when going back.
 
 **Nothing irreversible before the consequence page.** Every earlier page only collects answers. The last page before the change names the target, says exactly what will be lost and what will be left alone, and repeats the answers that matter. Forward and back keep their places. The act is the trailing button, labeled with what it does, such as **Erase and Install**. The way back is the leading button. After the change starts, show honest progress, say what must stay connected and what the person may do meanwhile, and disable actions that could interrupt it.
@@ -245,6 +245,38 @@ Use LumenKit's [setup flow](../../kit/README.md#build-a-setup-flow) for native i
 **Report in Settings acceptance.** With a sample report and a stand-in for the form, open **System Settings → About** in a session where the report's helper is missing: there is no **Hardware report** row and search does not offer one. With the helper, search for “hardware report” with Ctrl+F and press Return: focus is on **Review…**. Press Space: the sheet shows the whole report, focus is on **Don't Send**, and Return and Escape each close it with nothing sent and focus back on **Review…**. Tab reaches **Send** and then the report, where Select All and Copy work and the sheet stays open. Press Space on **Send**: the form receives one post whose text is exactly the text shown, also when the computer changed while the sheet was open, and the row then reads **Sent on** with the day and has no button. Make the form refuse: the row is as it was and nothing is said. Open Welcome again for that account: it has no report page. Change the computer's model or the LumenStep version: the row offers **Review…** again and Welcome asks again. **Copy System Info** still copies its own summary and sends nothing. Repeat by pointer, in dark appearance, at the largest text size and at 320 units, where the sheet scrolls as one and both answers stay in reach.
 
 **Rejected** — A single long form shows every question at once and makes the destructive step look like one more field. A wizard that writes as it goes cannot be abandoned safely.
+
+## Take a photo
+
+Use this wherever a person may give a picture of themselves, such as the picture beside their name at sign-in. It is always a second way beside choosing a file, never the only one.
+
+**Offer it only where there is a camera.** The action is **Take a Photo…**, beside **Choose a File…** or **Choose Picture…**. On a computer with no camera it is left out, not shown disabled. Looking for a camera never opens one.
+
+**The camera is on only while its picture is on show.** It opens when the live picture appears and closes on every way out: the photo taken, Back, Escape, Cancel, the window closed, the app quitting or failing. Nothing keeps it open behind another page, and the photo is shown with the camera already closed. The app that shows the picture opens the camera itself, so the [privacy indicator](README.md#hardware-privacy-indicator) names it and goes out with it.
+
+**Show it as a mirror, and keep what was seen.** The live picture is a square from the middle of what the camera sees, mirrored, because that is how people know their own face. The photo is that picture: the same square, still mirrored. There is no countdown. The person decides when, and can take it again.
+
+**Two steps, each with one decision.**
+
+| Step | The decision | Return and Escape |
+| --- | --- | --- |
+| The live picture | **Take Photo** is the primary | Return takes the photo, and so does Space on the button. Escape goes back |
+| The photo | **Use Photo** is the primary, **Retake** the plain button beside it | Return uses it. Escape goes back. **Retake** opens the camera again |
+
+* In a [setup flow](#setup-flows) these are two pages of the flow, each with **Back**. In a form they are one [sheet](README.md#3-dialogs-and-feedback) owned by the window: its verb is **Take Photo** and then **Use Photo**, **Retake** sits at the leading edge once there is a photo, and **Cancel** is always there.
+* **Use Photo** hands the photo to the place a chosen file would go and nothing more. In a flow the photo becomes the chosen picture and is saved only by **Continue**. Going back from either step leaves the picture as it was.
+* Until a picture arrives, its place says **Starting the camera…** and the verb does nothing. After four seconds (`cameraSilent`) with no picture it says so in a sentence with one thing to try, such as closing another app that is using the camera, and keeps trying. The way back always works, even when the camera does not answer.
+* The picture's place has a spoken name, and says what it shows: starting, on, no picture, or the photo.
+* Draw the live picture no faster than the screen can show it, so it never holds up the keyboard under software rendering. It is the one thing that moves, and it still moves with reduced motion, as a camera's picture is not decoration. The page change follows the flow's rules.
+* The photo is kept in a folder only the account can read, for the session at most, and removed once it has been saved or given up.
+
+Use LumenKit's [LumenCamera](../../kit/README.md) for the camera, the picture and the flow's page body, and `LMPhotoSheet` for the sheet. The values are the `cameraPreview`, `cameraFrame` and `cameraSilent` [tokens](tokens.json).
+
+**Acceptance.** With a drawn picture standing in for the camera, in Welcome on a computer with a camera: the picture page offers **Take a Photo…** after **Choose a File…**. Open it with the keyboard: the mirrored square appears and the camera is open. Press Return: the photo is shown and the camera is closed. Choose **Retake**, press Space on **Take Photo**, then Return: the picture page shows the photo as the choice and nothing has been saved. **Continue** saves it once, as a square PNG, mirrored. Take another: it is saved in its turn. Press Escape on the live picture, **Back** on it, and Escape on the photo: each returns to the pictures as they were, with nothing saved and the camera closed. Close the window on the live picture: the app ends and the camera with it. With a camera that gives no picture, Return does nothing, the page says no picture is arriving, and Escape goes back. With no camera the action is absent. Repeat at 360 × 640, in dark appearance and with reduced motion: the picture stays square and nothing truncates. `bash welcome/app/ui-test photo` runs these.
+
+In System Settings → Users: search for "take a photo" and press Return to land on **Take a Photo…**, between **Choose Picture…** and **Remove Picture**. Open the sheet, take, retake and use with the keyboard alone: Settings sends the photo the way it sends a chosen file, once, and focus returns to the button. Escape, Close and **Cancel** send nothing and close the camera, with or without a photo taken. Tab stays in the sheet. Repeat with the pointer, at 320 units wide, in dark appearance, with larger text and with reduced motion: the picture stays square and at least 160 units, and every action stays inside the window. With no camera the button is absent, and it appears when a camera does. `bash desktop/users-photo-ui-test` runs these. Neither test opens a real camera.
+
+**Rejected** — A countdown makes people wait for a picture they can take again at once. A picture saved the right way round looks wrong to the person in it, who just chose it from a mirror. Asking the shell or a portal to take the photo would name the wrong app in the privacy indicator and leave the camera's closing to someone else. A disabled **Take a Photo…** on a computer with no camera offers nothing.
 
 ## Time zone
 

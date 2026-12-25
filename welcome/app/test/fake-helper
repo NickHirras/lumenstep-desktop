@@ -7,8 +7,11 @@ $LW_FAKE_STATE, written by the test:
     name       the person's first name, or empty
     pages      the steps on offer, separated by spaces
     photo      a PNG the account already has as its picture, or absent
+    camera     yes | no, whether this computer has a camera
     delay      seconds before `state` answers
     picture    ok | unreadable | refused
+A picture that is saved is copied to $LW_FAKE_STATE/saved-picture, as it was
+at that moment.
     online     yes | no, read again every moment by `online`
     accounts   the addresses connected now, one per line
     add        an address the sign-in window adds, or: none | consent | unknown
@@ -22,6 +25,7 @@ $LW_FAKE_STATE, written by the test:
 import base64
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -87,13 +91,15 @@ if action == 'state':
     if os.path.exists(f'{STATE}/sent') and 'report' in pages:
         pages.remove('report')
     say(event='state', name=name, initial=(name or 'guest')[:1].upper(), picture=bool(photo), photo=photo,
-        pages=pages, settings=True)
+        pages=pages, camera='/dev/video0' if setting('camera', 'yes') == 'yes' else '', settings=True)
 elif action == 'seen':
     say(event='seen')
 elif action == 'picture':
     time.sleep(.4)
     if setting('picture', 'ok') != 'ok':
         problem(setting('picture'))
+    if arguments[0] != '--remove':
+        shutil.copyfile(arguments[0], f'{STATE}/saved-picture')
     say(event='picture')
 elif action == 'online':
     last = None

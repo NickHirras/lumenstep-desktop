@@ -406,6 +406,40 @@ int main(void) {
     [album makeFirstResponder:[gallery grid]];
     [album selectKeyViewFollowingView:[gallery grid]];
     NSCAssert([album firstResponder] == pick, @"Tab goes from the pictures to their action");
+    // A second action sits beside the first while both fit, and Tab reaches them in reading order.
+    [gallery setFrame:NSMakeRect(0, 0, 560, 400)];
+    NSRect alone = [pick frame], captionAlone = NSZeroRect;
+    for (NSView *view in [gallery subviews])
+        if ([view isKindOfClass:[NSTextField class]]) captionAlone = [view frame];
+    LMBarButton *photo = [gallery setSecondAction:@"Take a Photo…" target:owner selector:@selector(changed:)];
+    NSCAssert(NSEqualRects(alone, [pick frame]) && NSMinY([photo frame]) == NSMinY(alone)
+        && NSMinX([photo frame]) == NSMaxX(alone) + LMSpace2 && NSMaxX([photo frame]) <= 560
+        && NSHeight([[gallery grid] frame]) == gridHeight, @"two actions share a row, and the first keeps its place");
+    for (NSView *view in [gallery subviews])
+        if ([view isKindOfClass:[NSTextField class]])
+            NSCAssert(NSEqualRects(captionAlone, [view frame]), @"a second action in the same row moves nothing");
+    [album recalculateKeyViewLoop];
+    [album makeFirstResponder:[gallery grid]];
+    [album selectKeyViewFollowingView:[gallery grid]];
+    NSCAssert([album firstResponder] == pick, @"Tab goes to the first action");
+    [album selectKeyViewFollowingView:pick];
+    NSCAssert([album firstResponder] == photo, @"then to the second");
+    // On a narrow page both keep their whole words: too wide for one row, they stack at full width.
+    [gallery setFrame:NSMakeRect(0, 0, 288, 420)];
+    BOOL together = NSMinY([photo frame]) == NSMinY([pick frame]);
+    NSCAssert(together ? NSMaxX([photo frame]) <= 288 && NSMinX([photo frame]) >= NSMaxX([pick frame]) + LMSpace2
+        : NSMinY([photo frame]) == NSMaxY([pick frame]) + LMSpace2 && NSWidth([pick frame]) == 288 && NSWidth([photo frame]) == 288,
+        @"at 288 the actions share the row or stack, and never overlap or leave the page");
+    NSCAssert(NSWidth([pick frame]) >= ceil([pick fittingSize].width) && NSWidth([photo frame]) >= ceil([photo fittingSize].width),
+        @"neither label is cut short");
+    [gallery setFrame:NSMakeRect(0, 0, 200, 420)];
+    NSCAssert(NSMinY([photo frame]) == NSMaxY([pick frame]) + LMSpace2 && NSWidth([pick frame]) == 200
+        && NSWidth([photo frame]) == 200 && NSMaxY([photo frame]) < 420
+        && NSMaxY([[[gallery grid] enclosingScrollView] frame]) <= NSMinY([pick frame]), @"too narrow for a row, they stack under the pictures");
+    // Taking the second away puts the page back as it was.
+    [gallery setFrame:NSMakeRect(0, 0, 560, 400)];
+    NSCAssert(![gallery setSecondAction:nil target:nil selector:NULL] && NSEqualRects(alone, [pick frame])
+        && [photo superview] == nil, @"without its second action the gallery is as before");
     [gallery removeFromSuperview];
     [wayBack removeFromSuperview];
 

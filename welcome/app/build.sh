@@ -26,8 +26,9 @@ rm -rf "$app/Resources/Pictures"
 mkdir "$app/Resources/Pictures"
 cp welcome/pictures/*.png "$app/Resources/Pictures/"
 
+# libv4l2 is the camera, for a photo as the account's picture.
 gcc $(gnustep-config --objc-flags) -std=gnu11 -O2 -Wall -Werror -Iwelcome/app -o "$app/LumenWelcome" \
-    welcome/app/main.m welcome/app/LWModel.m $(gnustep-config --gui-libs) -lm
+    welcome/app/main.m welcome/app/LWModel.m $(gnustep-config --gui-libs) $(pkg-config --libs libv4l2) -lm
 
 rm -f "$app/LumenWelcome.d"
 chmod 755 "$app/LumenWelcome"

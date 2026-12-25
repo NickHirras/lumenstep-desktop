@@ -18,6 +18,6 @@ desktop=desktop-base, fonts-noto-core
 # Opening and writing disk images, writing discs, and USB drives that install Windows
 files=udisks2, dosfstools, xorriso, wimtools
 files=gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa
-kit-dev=libarchive-dev
+kit-dev=libarchive-dev, libv4l-dev
 tv=gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa
 desktop=gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-libav, gstreamer1.0-pulseaudio

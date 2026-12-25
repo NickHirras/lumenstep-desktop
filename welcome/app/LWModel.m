@@ -2,7 +2,8 @@
 #import "LWModel.h"
 
 NSString *const LWWelcome = @"welcome", *const LWPicture = @"picture", *const LWAccounts = @"accounts",
-    *const LWAssistant = @"assistant", *const LWReport = @"report", *const LWWay = @"way", *const LWDone = @"done";
+    *const LWAssistant = @"assistant", *const LWReport = @"report", *const LWWay = @"way", *const LWDone = @"done",
+    *const LWPhoto = @"photo", *const LWTaken = @"taken";
 
 @implementation LWLine
 + (LWLine *)line:(NSString *)key argument:(NSString *)argument count:(NSInteger)count {
@@ -28,7 +29,7 @@ NSString *const LWWelcome = @"welcome", *const LWPicture = @"picture", *const LW
     return self;
 }
 - (void)dealloc {
-    [name release]; [initial release]; [photo release]; [report release];
+    [name release]; [initial release]; [photo release]; [camera release]; [report release];
     [steps release]; [accounts release]; [accountsBefore release];
     [super dealloc];
 }
@@ -54,6 +55,9 @@ static NSString *LWString(id value) {
         if ([pages containsObject:step]) [offered addObject:step];
     [steps autorelease];
     steps = [offered copy];
+    // A camera matters only to the picture, so without that step there is none.
+    [camera autorelease];
+    camera = [offered containsObject:LWPicture] ? [LWString([answer objectForKey:@"camera"]) copy] : nil;
     return YES;
 }
 
@@ -99,12 +103,17 @@ static NSString *LWString(id value) {
 }
 
 - (NSString *)pageAfter:(NSString *)identifier {
+    // Taking a photo leads to the photo, and using it leads back to the pictures.
+    if ([identifier isEqual:LWPhoto]) return LWTaken;
+    if ([identifier isEqual:LWTaken]) return LWPicture;
     NSArray *order = [self order];
     NSUInteger at = [order indexOfObject:identifier];
     return at == NSNotFound || at + 1 >= [order count] ? nil : [order objectAtIndex:at + 1];
 }
 
 - (NSString *)pageBefore:(NSString *)identifier {
+    // Back from the camera or from the photo gives the photo up.
+    if ([identifier isEqual:LWPhoto] || [identifier isEqual:LWTaken]) return LWPicture;
     NSArray *order = [self order];
     NSUInteger at = [order indexOfObject:identifier];
     return at == NSNotFound || at == 0 ? nil : [order objectAtIndex:at - 1];

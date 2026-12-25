@@ -4,4 +4,6 @@ set -eu
 app=${1:-/opt/LumenSettings.app}
 mkdir -p "$app/Resources"
 echo '{ NSExecutable = LumenSettings; NSPrincipalClass = NSApplication; }' >"$app/Resources/Info-gnustep.plist"
-gcc $(gnustep-config --objc-flags) -std=gnu11 -o "$app/LumenSettings" desktop/LumenSettings.m $(gnustep-config --gui-libs)
+# libv4l2 is the camera, for a photo as the account's picture in Users.
+gcc $(gnustep-config --objc-flags) -std=gnu11 -o "$app/LumenSettings" desktop/LumenSettings.m $(gnustep-config --gui-libs) \
+    $(pkg-config --libs libv4l2)

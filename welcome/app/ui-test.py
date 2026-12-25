@@ -2,8 +2,10 @@
 """Drive Welcome by keyboard against a stand-in helper and capture every page.
 
 Nothing here can change an account: the helper is welcome/app/test/fake-helper.
-Run through welcome/app/ui-test.
+No camera is opened either: the camera is a drawn picture, or one that gives
+no picture. Run through welcome/app/ui-test.
 """
+import glob
 import os
 import subprocess
 import sys
@@ -16,14 +18,23 @@ RUNTIME = os.environ['XDG_RUNTIME_DIR']
 PICTURES = f'{APP}/Resources/Pictures'
 # With no panel to hand them to, the app's menus take this much off the top of its window.
 MENU = 20
+# What the camera sees in these tests: a drawn figure, with a red square at its left so a mirrored photo shows.
+CAMERA = f'{tempfile.mkdtemp(prefix="welcome-camera-")}/camera.png'
+subprocess.run(['convert', '-size', '640x480', 'gradient:#dbe7f5-#9db7d8',
+                '-fill', '#f2c9a0', '-draw', 'circle 350,200 350,290',
+                '-fill', '#3b5b92', '-draw', 'ellipse 350,480 170,150 0,360',
+                '-fill', '#d9480f', '-draw', 'rectangle 120,60 180,120', f'PNG24:{CAMERA}'], check=True)
 
 
 class Welcome:
-    def __init__(self, first='welcome', size=(960, 640), helper=None, motion=True, pick=None, state=None, **settings):
+    def __init__(self, first='welcome', size=(960, 640), helper=None, motion=True, pick=None, state=None, source=None,
+                 **settings):
         # `state` is an earlier run's folder, for the same account opening Welcome again.
         self.state = state or tempfile.mkdtemp(prefix='welcome-state-')
         self.set(**settings)
-        env = dict(os.environ, LUMEN_WELCOME_HELPER=helper or f'{FAKES}/fake-helper', LW_FAKE_STATE=self.state)
+        # Without a picture to stand in for it, the camera is one that gives no picture.
+        env = dict(os.environ, LUMEN_WELCOME_HELPER=helper or f'{FAKES}/fake-helper', LW_FAKE_STATE=self.state,
+                   LUMEN_CAMERA_SOURCE=source or 'none')
         if pick:
             env['LUMEN_WELCOME_PICK'] = pick
         if not motion:
@@ -99,6 +110,21 @@ class Welcome:
 
     def changes(self):
         return [call for call in self.calls() if call.split()[0] in ('picture', 'add-account', 'send', 'settings')]
+
+    def camera_open(self):
+        """The camera has a thread of its own in the app for as long as it is open."""
+        names = set()
+        for task in glob.glob(f'/proc/{self.process.pid}/task/*/comm'):
+            try:
+                with open(task) as file:
+                    names.add(file.read().strip())
+            except OSError:
+                pass
+        return 'lumen-camera' in names
+
+    def saved_picture(self):
+        """The picture the helper was last given, as it was then."""
+        return f'{self.state}/saved-picture'
 
     def sent(self):
         try:
@@ -265,6 +291,115 @@ def pictures():
     app.close()
 
 
+def photos():
+    return sorted(glob.glob(f'{RUNTIME}/lumenstep-photo-*/*'))
+
+
+def pixel(path, x, y):
+    spot = f'p{{{x},{y}}}'
+    found = subprocess.run(['convert', path, '-format', ' '.join(f'%[fx:int(255*{spot}.{c})]' for c in 'rgb'),
+                            'info:'], check=True, capture_output=True, text=True).stdout
+    return tuple(int(value) for value in found.split())
+
+
+def photo():
+    """A photo from the camera: take, retake and use, every way back, and a camera that gives no picture."""
+    appearance('light')
+    # A computer with no camera is not offered a photo. After Choose a File comes Back.
+    app = Welcome(camera='no', source=CAMERA)
+    app.go('picture')
+    app.shot('90-picture-no-camera')
+    app.key('Tab', 'Tab', 'space')
+    app.wait('welcome')
+    app.close()
+
+    app = Welcome(source=CAMERA)
+    app.go('picture')
+    app.shot('91-picture-with-camera')
+    assert not app.camera_open(), 'The camera was open before anyone asked for it'
+    # Take a Photo is the action after Choose a File.
+    app.go('photo', 'Tab', 'Tab', 'space')
+    assert app.camera_open()
+    app.shot('92-photo-live', settle=.5)
+    # Return takes the photo, and the camera is closed before the photo is shown.
+    app.go('taken')
+    assert not app.camera_open(), 'The camera stayed open after the photo'
+    app.shot('93-photo-taken')
+    # Retake is the button before Use Photo. It opens the camera again, and Space takes the photo too.
+    app.go('photo', 'shift+Tab', 'space')
+    assert app.camera_open()
+    time.sleep(.5)
+    app.go('taken', 'space')
+    assert not photos() and not app.changes(), 'A photo was kept before Use Photo'
+    # Use Photo is Return. The photo is the choice now, and nothing is saved before Continue.
+    app.go('picture')
+    app.shot('94-picture-photo-chosen')
+    assert not app.changes(), app.changes()
+    [taken] = photos()
+    assert os.stat(taken).st_mode & 0o777 == 0o600 and os.stat(os.path.dirname(taken)).st_mode & 0o777 == 0o700
+    app.go('accounts')
+    assert app.calls('picture') == [f'picture {taken}'], app.calls('picture')
+    # The photo is the square in the middle of what the camera saw, as a mirror shows it.
+    size = subprocess.run(['identify', '-format', '%w %h', app.saved_picture()], check=True, capture_output=True,
+                          text=True).stdout
+    assert size == '480 480', size
+    red, green, blue = pixel(app.saved_picture(), 410, 90)
+    assert red > 180 and blue < 80, f'The photo is not mirrored: {red} {green} {blue}'
+    red, green, blue = pixel(app.saved_picture(), 70, 90)
+    assert blue > 180, f'The photo is not mirrored: {red} {green} {blue}'
+    # Back keeps the choice and saves nothing twice. A second photo is saved in its turn.
+    app.go('picture', 'Escape')
+    app.go('accounts')
+    assert len(app.calls('picture')) == 1
+    app.go('picture', 'Escape')
+    app.go('photo', 'Tab', 'Tab', 'space')
+    app.go('taken')
+    app.go('picture')
+    app.go('accounts')
+    assert len(app.calls('picture')) == 2 and app.calls('picture')[1] == f'picture {photos()[0]}', app.calls()
+    assert app.calls('picture')[1] != app.calls('picture')[0] and len(photos()) == 1
+    app.close()
+    assert not photos(), 'A photo was left behind when Welcome closed'
+
+    # Escape on the camera, Back on the camera and Escape on the photo all lead to the pictures as they were.
+    app = Welcome(source=CAMERA)
+    app.go('picture')
+    app.go('photo', 'Tab', 'Tab', 'space')
+    app.go('picture', 'Escape')
+    assert not app.camera_open(), 'Escape left the camera open'
+    app.go('photo', 'Tab', 'Tab', 'space')
+    app.go('picture', 'Tab', 'space')
+    assert not app.camera_open(), 'Back left the camera open'
+    app.go('photo', 'Tab', 'Tab', 'space')
+    app.go('taken')
+    app.go('picture', 'Escape')
+    app.shot('95-picture-photo-given-up')
+    assert not photos() and not app.changes()
+    # The picture in use is still the choice, so Continue saves nothing.
+    app.go('accounts')
+    assert not app.changes(), app.changes()
+    # Closing the window while the camera is open closes both.
+    app.go('picture', 'Escape')
+    app.go('photo', 'Tab', 'Tab', 'space')
+    app.key('ctrl+w')
+    app.ended()
+    assert not app.changes() and not photos()
+
+    # A camera that gives no picture: the page says so, Return has nothing to take and the way back works.
+    app = Welcome()
+    app.go('picture')
+    app.go('photo', 'Tab', 'Tab', 'space')
+    app.shot('96-photo-starting')
+    app.stay('photo', 'Return')
+    time.sleep(3.5)
+    app.shot('97-photo-no-picture')
+    app.stay('photo', 'Return')
+    app.go('picture', 'Escape')
+    assert not app.camera_open() and not app.changes()
+    app.go('accounts')
+    app.close()
+
+
 def accounts():
     """Offline, a window that never opens, a window closed without signing in, and accounts from before."""
     appearance('light')
@@ -392,7 +527,7 @@ def ways_out():
     # The whole circle of Tab stops comes back to the pictures.
     app = Welcome()
     app.go('picture')
-    app.key('Tab', 'Tab', 'Tab', 'Tab', 'Right')
+    app.key('Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Right')
     app.go('accounts')
     assert app.calls('picture') == [f'picture {PICTURES}/cat.png'], app.calls('picture')
     app.close()
@@ -427,11 +562,17 @@ def ways_out():
 
 def looks(name, mode, size, motion=True):
     appearance(mode)
-    app = Welcome(size=size, motion=motion, add_delay=.6)
+    app = Welcome(size=size, motion=motion, add_delay=.6, source=CAMERA)
     app.shot(f'{name}-1-welcome')
     app.go('picture')
     app.key('Right', 'Right')
     app.shot(f'{name}-2-picture')
+    # The camera and the photo, then back with the photo given up.
+    app.go('photo', 'Tab', 'Tab', 'space')
+    app.shot(f'{name}-2a-photo', settle=.5)
+    app.go('taken')
+    app.shot(f'{name}-2b-taken')
+    app.go('picture', 'Escape')
     app.go('accounts')
     app.key('Tab', 'space')
     time.sleep(1.2)
@@ -471,8 +612,8 @@ def reduced_motion():
     appearance('light')
 
 
-SCENARIOS = [skip_everything, do_everything, pictures, accounts, refusals, fewer_steps, ways_out, dark, compact,
-             reduced_motion]
+SCENARIOS = [skip_everything, do_everything, pictures, photo, accounts, refusals, fewer_steps, ways_out, dark,
+             compact, reduced_motion]
 
 for scenario in SCENARIOS:
     if ONLY and scenario.__name__ not in ONLY:

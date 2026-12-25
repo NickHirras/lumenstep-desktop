@@ -1549,22 +1549,44 @@ typedef struct {
     [grid setOptions:options selected:key];
     [self arrange];
 }
-- (LMBarButton *)setAction:(NSString *)title target:(id)target selector:(SEL)selector {
-    if (!action) {
-        action = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-        [action setFont:LMFont(LMTypeActionSize, YES)];
-        [action setOutlined:YES];
-        [self addSubview:action];
+- (LMBarButton *)lmAction:(LMBarButton *)button title:(NSString *)title target:(id)target selector:(SEL)selector {
+    if (!button) {
+        button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [button setFont:LMFont(LMTypeActionSize, YES)];
+        [button setOutlined:YES];
+        // Tab reaches the actions in the order they read, after the pictures.
+        [self addSubview:button];
     }
-    [action setTarget:target];
-    [action setAction:selector];
-    [action configure:title label:title selected:NO palette:LMPaletteCurrent()];
+    [button setTarget:target];
+    [button setAction:selector];
+    [button configure:title label:title selected:NO palette:LMPaletteCurrent()];
+    return button;
+}
+- (LMBarButton *)setAction:(NSString *)title target:(id)target selector:(SEL)selector {
+    BOOL fresh = !action;
+    action = [self lmAction:action title:title target:target selector:selector];
+    if (fresh && second) {
+        // The second stays after the first, whichever was set first.
+        [[second retain] autorelease];
+        [second removeFromSuperview];
+        [self addSubview:second];
+    }
     [self arrange];
     return action;
+}
+- (LMBarButton *)setSecondAction:(NSString *)title target:(id)target selector:(SEL)selector {
+    if ([title length]) second = [self lmAction:second title:title target:target selector:selector];
+    else {
+        [second removeFromSuperview];
+        second = nil;
+    }
+    [self arrange];
+    return second;
 }
 - (void)recolor:(NSNotification *)note {
     [super recolor:note];
     if (action) [action configure:[action title] label:[action title] selected:NO palette:LMPaletteCurrent()];
+    if (second) [second configure:[second title] label:[second title] selected:NO palette:LMPaletteCurrent()];
 }
 - (void)setCaption:(NSString *)text attention:(BOOL)attention {
     BOOL changed = ![[caption stringValue] isEqual:text ?: @""];
@@ -1572,10 +1594,16 @@ typedef struct {
     [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:caption];
     if (changed) LMSetupAnnounce(caption, text);
 }
+- (CGFloat)lmActionWidth:(LMBarButton *)button within:(CGFloat)width {
+    return button ? MIN(width, MAX(LMSpace10 + LMSpace8, ceil([button fittingSize].width) + 2 * LMSpace2)) : 0;
+}
 - (void)arrange {
     NSRect b = [self bounds];
     CGFloat width = NSWidth(b), captionHeight = 2 * LMTypeLabelHeight;
-    CGFloat actionHeight = action ? LMSpace4 + LMSpace8 : 0;
+    CGFloat first = [self lmActionWidth:action within:width], other = [self lmActionWidth:second within:width];
+    // Two actions share a row while both fit. Otherwise each takes the full width, one under the other.
+    BOOL stacked = action && second && first + LMSpace2 + other > width;
+    CGFloat actionHeight = !(action || second) ? 0 : LMSpace4 + LMSpace8 + (stacked ? LMSpace2 + LMSpace8 : 0);
     // The pictures take what the lines under them leave, and scroll only when they must.
     CGFloat room = MAX(1, NSHeight(b) - actionHeight - LMSpace2 - captionHeight);
     BOOL fits = [grid heightForWidth:width] <= room;
@@ -1584,11 +1612,15 @@ typedef struct {
     [scroll setFrame:NSMakeRect(0, 0, width, MAX(1, height))];
     [grid fitWidth:[scroll contentSize].width];
     CGFloat y = height;
-    if (action) {
-        CGFloat extent = MIN(width, MAX(LMSpace10 + LMSpace8, ceil([action fittingSize].width) + 2 * LMSpace2));
-        [action setFrame:LMLogicalRect(b, NSMakeRect(0, y + LMSpace4, extent, LMSpace8), LMViewIsRTL(self))];
-        y += actionHeight;
+    BOOL rtl = LMViewIsRTL(self);
+    if (stacked) {
+        [action setFrame:NSMakeRect(0, y + LMSpace4, width, LMSpace8)];
+        [second setFrame:NSMakeRect(0, y + LMSpace4 + LMSpace8 + LMSpace2, width, LMSpace8)];
+    } else {
+        if (action) [action setFrame:LMLogicalRect(b, NSMakeRect(0, y + LMSpace4, first, LMSpace8), rtl)];
+        if (second) [second setFrame:LMLogicalRect(b, NSMakeRect(action ? first + LMSpace2 : 0, y + LMSpace4, other, LMSpace8), rtl)];
     }
+    y += actionHeight;
     [caption setFrame:NSMakeRect(0, y + LMSpace2, width, captionHeight)];
 }
 @end

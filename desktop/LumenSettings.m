@@ -11,6 +11,7 @@
 #import "../kit/LumenTransport.inc"
 #import "../kit/LumenClipboard.h"
 #import "../kit/LumenOptionSheet.inc"
+#import "../kit/LumenPhotoSheet.inc"
 #import "../kit/LumenPlaces.inc"
 #import "../kit/LumenPlaceOptions.inc"
 #include <sys/socket.h>
@@ -26,6 +27,13 @@ static id field(NSDictionary *d, NSString *key) {
 }
 static int number(NSDictionary *d, NSString *key) { return [field(d,key) intValue]; }
 static NSString *text(NSDictionary *d, NSString *key) { return field(d,key) ?: @""; }
+// The camera a photo is taken with, or nothing on a computer that has none.
+static NSString *cameraPath(NSDictionary *state) {
+    NSString *path=field(field(field(state,@"webcam"),@"selected"),@"device");
+    return [path isKindOfClass:[NSString class]] && [path hasPrefix:@"/dev/"] ? path : @"";
+}
+// A photo on its way to the account: 1 once sent, 2 while the service is busy with it.
+static int photoSent;
 static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",value]; }
 static NSArray *powerRules(void) { return words(@"ruleProfile|displayOff|lockDelay|sleepDelay|lidAction"); }
 static NSString *wallpaperName(NSString *value) {
@@ -238,6 +246,7 @@ static const Destination destinations[]={
     {9,@"accounts.consent",@"Add Google or DAV",@"drive cloud calendar contacts webdav caldav carddav"},
     {9,@"accounts.mail",@"Add Mail Account",@"email imap pop smtp incoming outgoing"},
     {11,@"user.photo",@"Choose picture",@"avatar profile photo"},
+    {11,@"user.camera",@"Take a photo",@"avatar profile picture camera webcam"},
     {11,@"name",@"Full name",@"profile"},
     {11,@"email",@"Email address",@"profile"},
     {11,@"user.password",@"Change password",@"local login"},
@@ -1888,6 +1897,7 @@ enum { PrinterRowCompact = 440 };
 - (void)hardwareReportRows;
 - (void)reviewHardwareReport;
 - (void)zoneChosen:(LMOptionSheet *)asked;
+- (void)takePhoto;
 @end
 
 @implementation WallpaperGrid
@@ -3271,7 +3281,9 @@ enum { PrinterRowCompact = 440 };
             [search setStringValue:@""];
         }
         NSDictionary *oldProfile=field(state,@"profile"), *newProfile=field(next,@"profile");
-        BOOL unchanged=!select && ((page==11 && [oldProfile isEqual:newProfile]) ||
+        // Plugging a camera in or out adds or removes Take a Photo.
+        BOOL unchanged=!select && ((page==11 && [oldProfile isEqual:newProfile] &&
+                [cameraPath(state) isEqual:cameraPath(next)]) ||
             (page==9 && number(state,@"accounts")==number(next,@"accounts") &&
              [field(state,@"online") isEqual:field(next,@"online")]));
         // A photo change or saving one field must not discard the other draft.
@@ -3283,6 +3295,10 @@ enum { PrinterRowCompact = 440 };
                 draftEmail=[[[profileEmail stringValue] copy] autorelease];
         }
         [state release]; state=[next retain];
+        // The service has read a photo once it has been busy with it and no longer is.
+        BOOL saving=number(newProfile,@"busy");
+        if (photoSent==1 && saving) photoSent=2;
+        else if (photoSent==2 && !saving) { photoSent=0; LMCameraForgetPhotos(); }
         // A new account closes the form. A failed attempt leaves it open for another try.
         int added=number(field(state,@"online"),@"added");
         if (added!=lastAdded) { lastAdded=added; adding=NO; [draft removeAllObjects]; [formError release]; formError=nil; }
@@ -3366,6 +3382,7 @@ enum { PrinterRowCompact = 440 };
     }
     if ([key isEqual:@"place.clear"]) { [self send:key value:[NSNull null]]; return; }
     if ([key isEqual:@"timeZone.change"]) { [self changeTimeZone]; return; }
+    if ([key isEqual:@"user.camera"]) { [self takePhoto]; return; }
     if ([key isEqual:@"recent.days"]) {
         NSInteger index=[(NSPopUpButton *)sender indexOfSelectedItem];
         NSArray *retention=field(field(state,@"recent"),@"retention");
@@ -4085,7 +4102,14 @@ enum { PrinterRowCompact = 440 };
     [self row:number(p,@"admin") ? @"Administrator" : @"Standard user" detail:text(p,@"login")];
     NSButton *choose=[self button:@"Choose Picture…" key:@"user.photo"], *remove=[self button:@"Remove Picture" key:@"user.remove"];
     [choose setEnabled:enabled]; [remove setEnabled:enabled && number(p,@"removable")];
-    [self buttons:[NSArray arrayWithObjects:choose,remove,nil]];
+    NSMutableArray *pictures=[NSMutableArray arrayWithObject:choose];
+    // Left out, not shown disabled, on a computer with no camera.
+    if ([cameraPath(state) length]) {
+        NSButton *take=[self button:@"Take a Photo…" key:@"user.camera"];
+        [take setEnabled:enabled]; [pictures addObject:take];
+    }
+    [pictures addObject:remove];
+    [self buttons:pictures];
     for (NSString *k in words(@"name|email")) {
         NSTextField *t=[self input:text(p,k) key:k];
         if ([k isEqual:@"name"]) profileName=t; else profileEmail=t;
@@ -5001,6 +5025,31 @@ enum { PrinterRowCompact = 440 };
     NSString *zone=[asked confirmed] ? LMPlaceZone([asked selectedKey]) : nil;
     [decision release]; decision=nil;
     if ([zone length]) [self send:@"timeZone.set" value:zone];
+}
+// A photo for the account, taken here. See "Take a photo" in docs/hig/workflows.md.
+// The camera is open only while the sheet shows the live picture.
+- (void)takePhoto {
+    NSString *camera=cameraPath(state);
+    if (decision || sheet || pairingSheet || ![camera length] || number(field(state,@"profile"),@"busy")) return;
+    LMPhotoSheet *asked=[LMPhotoSheet presentPhotoIn:[self window] header:0 device:camera title:@"Take a Photo"
+        explanation:@"Look at the camera. The picture shows you as a mirror would."
+        take:@"Take Photo" use:@"Use Photo" retake:@"Retake"
+        unsaved:@"The photo could not be saved. Take it again."
+        target:self action:@selector(photoAnswered:)];
+    if (!asked) return;
+    decision=[[NSArray alloc] initWithObjects:@"user.photo",nil];
+    [[asked cameraView] setName:@"Camera" starting:@"Starting the camera…" live:@"The camera is on"
+        silent:@"No picture is arriving from the camera. If another app is using it, close that app."
+        still:@"The photo you took"];
+    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+    [asked start];
+}
+// The photo goes the way a chosen file does, and its file goes once the account has it.
+- (void)photoAnswered:(LMPhotoSheet *)asked {
+    NSString *photo=[asked photoPath];
+    [decision release]; decision=nil;
+    if ([photo length]) { photoSent=1; [self send:@"user.photo" value:photo]; }
+    [self focusControl:[controls objectForKey:@"user.camera"]];
 }
 - (void)placeRows {
     NSString *place=text(state,@"placeLabel");
@@ -5959,7 +6008,10 @@ enum { PrinterRowCompact = 440 };
     [[menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@""] setTarget:settings];
     [window center]; [window makeKeyAndOrderFront:nil];
 }
-
+// A photo nobody is waiting for is not left behind.
+- (void)applicationWillTerminate:(NSNotification *)note {
+    if (!photoSent) LMCameraForgetPhotos();
+}
 @end
 
 int main(void) {

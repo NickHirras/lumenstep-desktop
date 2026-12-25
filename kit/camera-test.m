@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// The camera class, its view, the setup page body and the photo sheet, with a
+// stand-in for the camera. Nothing here opens a real one.
+//
+//     camera-test --device /dev/videoN [seconds]
+//
+// is the check by hand on a real camera. It reports numbers only: how many
+// pictures arrived, their size, how bright they are, how much one differs
+// from the next, and whether the square is the mirrored middle of what the
+// camera sent. It shows, keeps and writes no picture.
+#import <AppKit/AppKit.h>
+#import <LumenStep/LumenPhotoSheet.inc>
+#include <dirent.h>
+
+@interface LMCamera (Checks)
+- (LMCameraFeed *)feed;
+@end
+@implementation LMCamera (Checks)
+- (LMCameraFeed *)feed { return feed; }
+@end
+@interface LMCameraView (Checks)
+- (LMCamera *)camera;
+@end
+@implementation LMCameraView (Checks)
+- (LMCamera *)camera { return camera; }
+@end
+@interface LMPhotoSheet (Checks)
+- (NSButton *)verb;
+- (NSButton *)retake;
+- (NSButton *)cancelling;
+- (NSString *)said;
+@end
+@implementation LMPhotoSheet (Checks)
+- (NSButton *)verb { return confirmButton; }
+- (NSButton *)retake { return retakeButton; }
+- (NSButton *)cancelling { return cancelButton; }
+- (NSString *)said { return [caption stringValue]; }
+@end
+
+@interface Asker : NSObject {
+@public
+    NSUInteger answers;
+    BOOL confirmed;
+    NSString *path;
+}
+@end
+@implementation Asker
+- (void)dealloc { [path release]; [super dealloc]; }
+- (void)answered:(LMPhotoSheet *)sheet {
+    answers++;
+    confirmed = [sheet confirmed];
+    [path autorelease]; path = [[sheet photoPath] copy];
+}
+@end
+
+static void spin(NSTimeInterval seconds) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+#define UNTIL(condition, seconds) \
+    for (NSDate *limit_ = [NSDate dateWithTimeIntervalSinceNow:(seconds)]; !(condition) && [limit_ timeIntervalSinceNow] > 0;) spin(0.02)
+
+// A picture whose every pixel says where it was: red rises across, green
+// rises down, and blue tells one picture from the next.
+static unsigned char redAt(int x, int width) { return (unsigned char)(x * 255 / (width - 1)); }
+static unsigned char greenAt(int y, int height) { return (unsigned char)(y * 255 / (height - 1)); }
+static void writePicture(NSString *path, int width, int height, unsigned char blue) {
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height
+        bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
+        bytesPerRow:width * 3 bitsPerPixel:24] autorelease];
+    unsigned char *data = [rep bitmapData];
+    for (int y = 0; y < height; y++) {
+        unsigned char *to = data + y * [rep bytesPerRow];
+        for (int x = 0; x < width; x++, to += 3) { to[0] = redAt(x, width); to[1] = greenAt(y, height); to[2] = blue; }
+    }
+    BOOL wrote = [[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
+    NSCAssert(wrote, @"the sample picture is written");
+}
+static const unsigned char *pixel(NSBitmapImageRep *rep, int x, int y) {
+    return [rep bitmapData] + y * [rep bytesPerRow] + x * ([rep bitsPerPixel] / 8);
+}
+static NSBitmapImageRep *bitmap(NSImage *image) {
+    for (NSImageRep *rep in [image representations])
+        if ([rep isKindOfClass:[NSBitmapImageRep class]]) return (NSBitmapImageRep *)rep;
+    return nil;
+}
+static BOOL press(LMPhotoSheet *sheet, NSString *key, NSUInteger flags) {
+    return [sheet performKeyEquivalent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint
+        modifierFlags:flags timestamp:0 windowNumber:[[sheet window] windowNumber] context:nil
+        characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0]];
+}
+static int mode(NSString *path) {
+    struct stat info;
+    return stat([path fileSystemRepresentation], &info) == 0 ? (int)(info.st_mode & 0777) : -1;
+}
+// How many of this program's open files are the camera.
+static int holds(const char *device) {
+    int found = 0;
+    DIR *open = opendir("/proc/self/fd");
+    struct dirent *entry;
+    while (open && (entry = readdir(open))) {
+        char link[300], target[512];
+        snprintf(link, sizeof link, "/proc/self/fd/%s", entry->d_name);
+        ssize_t length = readlink(link, target, sizeof target - 1);
+        if (length > 0 && (target[length] = 0, strcmp(target, device) == 0)) found++;
+    }
+    if (open) closedir(open);
+    return found;
+}
+
+// The check by hand. Numbers only.
+static int checkDevice(const char *device, double seconds) {
+    unsetenv("LUMEN_CAMERA_SOURCE");
+    LMCamera *camera = [[[LMCamera alloc] initWithDevice:[NSString stringWithUTF8String:device]] autorelease];
+    [camera open];
+    [camera feed]->keepsSource = YES;
+    NSTimeInterval began = LMMotionNow(), first = 0;
+    unsigned char *before = NULL;
+    int pictures = 0, side = 0, held = 0;
+    double brightness = 0, change = 0, darkest = 255, brightest = 0;
+    while (LMMotionNow() - began < seconds) {
+        NSAutoreleasePool *pool = [NSAutoreleasePool new];
+        NSBitmapImageRep *rep = [camera nextPicture];
+        if (rep) {
+            if (!pictures) first = LMMotionNow() - began;
+            side = (int)[rep pixelsWide];
+            size_t count = (size_t)side * side * 3;
+            unsigned char *now = malloc(count);
+            double sum = 0, moved = 0;
+            for (int y = 0; y < side; y++) memcpy(now + (size_t)y * side * 3, pixel(rep, 0, y), (size_t)side * 3);
+            for (size_t i = 0; i < count; i++) {
+                sum += now[i];
+                if (before) moved += abs((int)now[i] - (int)before[i]);
+            }
+            double mean = sum / count;
+            brightness += mean;
+            darkest = MIN(darkest, mean);
+            brightest = MAX(brightest, mean);
+            if (before) change += moved / count;
+            free(before);
+            before = now;
+            pictures++;
+            held = MAX(held, holds(device));
+        }
+        [pool drain];
+        usleep(10000);
+    }
+    free(before);
+    // The newest square against the picture it was cut from.
+    LMCameraFeed *feed = [camera feed];
+    long wrong = -1;
+    int width = 0, height = 0;
+    pthread_mutex_lock(&feed->lock);
+    BOOL holding = feed->holding;
+    if (feed->source && feed->square) {
+        width = feed->sourceWidth; height = feed->sourceHeight;
+        int least = MIN(width, height), step = (least + LMCameraSideMax - 1) / LMCameraSideMax, cut = least / step;
+        int left = (width - cut * step) / 2, top = (height - cut * step) / 2;
+        wrong = cut == feed->side ? 0 : 1;
+        for (int y = 0; !wrong && y < cut; y++)
+            for (int x = 0; x < cut; x++)
+                if (memcmp(feed->square + ((size_t)y * cut + x) * 3,
+                        feed->source + ((size_t)(top + y * step) * width + left + (cut - 1 - x) * step) * 3, 3)) wrong++;
+    }
+    pthread_mutex_unlock(&feed->lock);
+    NSTimeInterval closing = LMMotionNow();
+    [camera close];
+    closing = LMMotionNow() - closing;
+    printf("pictures %d in %.1f s, the first after %.2f s\n", pictures, seconds, first);
+    printf("camera sent %d x %d, shown as a square of %d\n", width, height, side);
+    printf("brightness 0-255: mean %.1f, darkest picture %.1f, brightest %.1f\n",
+        pictures ? brightness / pictures : 0, pictures ? darkest : 0, brightest);
+    printf("change from one picture to the next, 0-255: %.2f\n", pictures > 1 ? change / (pictures - 1) : 0);
+    printf("pixels of the square that are not the mirrored middle: %ld\n", wrong);
+    printf("open while showing: %s (%d of this program's files), closed in %.0f ms, still open after: %d\n",
+        holding ? "yes" : "no", held, closing * 1000, holds(device));
+    BOOL good = pictures > 5 && side >= 240 && pictures && brightness / pictures > 8 && change > 0 && wrong == 0
+        && holding && held == 1 && holds(device) == 0;
+    printf(good ? "The camera check passed\n" : "The camera check FAILED\n");
+    return good ? 0 : 1;
+}
+
+int main(int argc, const char *argv[]) {
+    setenv("LUMEN_REDUCED_MOTION", "YES", 1);
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    for (int i = 1; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--device"))
+            return checkDevice(argv[i + 1], i + 2 < argc && atof(argv[i + 2]) > 0 ? atof(argv[i + 2]) : 3);
+    [NSApplication sharedApplication];
+
+    // The middle square, mirrored. A row may be longer than its pixels.
+    enum { W = 8, H = 6, STRIDE = W * 3 + 5 };
+    unsigned char small[STRIDE * H], cut[H * H * 3];
+    memset(small, 99, sizeof small);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) { small[y * STRIDE + x * 3] = x; small[y * STRIDE + x * 3 + 1] = y; small[y * STRIDE + x * 3 + 2] = 7; }
+    NSCAssert(LMCameraSquare(small, W, H, STRIDE, cut) == H, @"the square is as tall as the picture");
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < H; x++)
+            NSCAssert(cut[(y * H + x) * 3] == 1 + (H - 1 - x) && cut[(y * H + x) * 3 + 1] == y && cut[(y * H + x) * 3 + 2] == 7,
+                @"each pixel comes from the middle, mirrored");
+    // A tall picture loses its top and bottom instead.
+    unsigned char tall[4 * 3 * 3], across[3 * 3 * 3];
+    for (int i = 0; i < 4 * 3; i++) { tall[i * 3] = i % 3; tall[i * 3 + 1] = i / 3; tall[i * 3 + 2] = 0; }
+    NSCAssert(LMCameraSquare(tall, 3, 4, 9, across) == 3 && across[0] == 2 && across[1] == 0 && across[8 * 3 + 1] == 2,
+        @"a tall picture keeps its width");
+    // A large picture is thinned, still from the middle.
+    int wide = 1600, high = 1200;
+    unsigned char *large = malloc((size_t)wide * high * 3), *thinned = malloc((size_t)high * high * 3);
+    for (int y = 0; y < high; y++)
+        for (int x = 0; x < wide; x++) {
+            unsigned char *to = large + ((size_t)y * wide + x) * 3;
+            to[0] = x & 255; to[1] = y & 255; to[2] = (x >> 8) | ((y >> 8) << 4);
+        }
+    int side = LMCameraSquare(large, wide, high, wide * 3, thinned);
+    NSCAssert(side == 600, @"1200 rows become 600");
+    for (int y = 0; y < side; y += 37)
+        for (int x = 0; x < side; x += 41) {
+            int fromX = 200 + (side - 1 - x) * 2, fromY = y * 2;
+            const unsigned char *got = thinned + ((size_t)y * side + x) * 3;
+            NSCAssert(got[0] == (fromX & 255) && got[1] == (fromY & 255) && got[2] == ((fromX >> 8) | ((fromY >> 8) << 4)),
+                @"a thinned pixel is the one it stands for");
+        }
+    free(large); free(thinned);
+
+    // A stand-in camera: two pictures in turn, 640 × 480.
+    NSFileManager *files = [NSFileManager defaultManager];
+    char made[] = "/tmp/lumen-camera-test-XXXXXX";
+    NSCAssert(mkdtemp(made), @"a folder for the test");
+    NSString *folder = [NSString stringWithUTF8String:made], *pictures = [folder stringByAppendingPathComponent:@"pictures"];
+    [files createDirectoryAtPath:pictures withIntermediateDirectories:YES attributes:nil error:NULL];
+    writePicture([pictures stringByAppendingPathComponent:@"1.png"], 640, 480, 10);
+    writePicture([pictures stringByAppendingPathComponent:@"2.png"], 640, 480, 200);
+    setenv("XDG_RUNTIME_DIR", made, 1);
+    setenv("LUMEN_CAMERA_SOURCE", [pictures fileSystemRepresentation], 1);
+    LMCamera *camera = [[[LMCamera alloc] initWithDevice:@"/dev/video-none"] autorelease];
+    NSCAssert(![camera isOpen] && ![camera nextPicture], @"a camera starts closed");
+    [camera open];
+    NSBitmapImageRep *rep = nil;
+    UNTIL((rep = [camera nextPicture]), 3);
+    NSCAssert([camera isOpen] && rep && [rep pixelsWide] == 480 && [rep pixelsHigh] == 480, @"a square as tall as the picture");
+    NSCAssert(pixel(rep, 0, 0)[0] == redAt(559, 640) && pixel(rep, 479, 0)[0] == redAt(80, 640)
+        && pixel(rep, 0, 0)[1] == 0 && pixel(rep, 0, 479)[1] == 255, @"the middle of the picture, mirrored");
+    NSCAssert(![camera nextPicture], @"the same picture is given once");
+    BOOL first = NO, second = NO;
+    for (NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:3]; !(first && second) && [limit timeIntervalSinceNow] > 0; spin(0.02)) {
+        if (!(rep = [camera nextPicture])) continue;
+        if (pixel(rep, 5, 5)[2] == 10) first = YES;
+        if (pixel(rep, 5, 5)[2] == 200) second = YES;
+    }
+    NSCAssert(first && second, @"the picture keeps changing");
+    [camera close];
+    [camera close];
+    NSCAssert(![camera isOpen] && ![camera nextPicture], @"closed, and closing twice is safe");
+
+    // A camera that is not there is asked again every second. Closing does not wait for that.
+    unsetenv("LUMEN_CAMERA_SOURCE");
+    LMCamera *absent = [[[LMCamera alloc] initWithDevice:[folder stringByAppendingPathComponent:@"video9"]] autorelease];
+    [absent open];
+    spin(0.3);
+    NSTimeInterval began = LMMotionNow();
+    NSCAssert([absent isOpen] && ![absent nextPicture], @"no camera, no picture");
+    [absent close];
+    NSCAssert(LMMotionNow() - began < 0.5, @"closing is prompt");
+    setenv("LUMEN_CAMERA_SOURCE", [pictures fileSystemRepresentation], 1);
+
+    // The view: starting, live, then the photo, with the camera closed.
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 640)
+        styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [window setReleasedWhenClosed:NO];
+    [window makeKeyAndOrderFront:nil];
+    NSView *holder = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 520, 640)] autorelease];
+    [[window contentView] addSubview:holder];
+    LMCameraView *view = [[[LMCameraView alloc] initWithFrame:NSMakeRect(20, 20, 320, 320)] autorelease];
+    [view setName:@"Camera" starting:@"Starting the camera…" live:@"The camera is on." silent:@"No picture is arriving."
+            still:@"Your photo."];
+    [holder addSubview:view];
+    NSCAssert([view state] == LMCameraOff && ![view takePhoto] && ![view photo], @"nothing before it starts");
+    [view startWithDevice:@"/dev/video-none"];
+    NSCAssert([view state] == LMCameraStarting && [[view accessibilityHelp] isEqual:@"Starting the camera…"]
+        && [[view accessibilityLabel] isEqual:@"Camera"] && ![view takePhoto], @"starting says so, and there is nothing to take yet");
+    [window display];
+    UNTIL([view state] == LMCameraLive, 3);
+    NSCAssert([view state] == LMCameraLive && [[view camera] isOpen] && [[view accessibilityHelp] isEqual:@"The camera is on."],
+        @"the live picture");
+    [window display];
+    NSBitmapImageRep *drawn = [view bitmapImageRepForCachingDisplayInRect:[view bounds]];
+    [view cacheDisplayInRect:[view bounds] toBitmapImageRep:drawn];
+    const unsigned char *middle = pixel(drawn, (int)[drawn pixelsWide] / 2, (int)[drawn pixelsHigh] / 2);
+    NSCAssert(abs(middle[0] - 127) < 12 && abs(middle[1] - 127) < 12, @"the picture is what is drawn");
+    NSImage *photo = [view takePhoto];
+    NSCAssert(photo && [view state] == LMCameraStill && [view photo] == photo && ![view camera]
+        && [bitmap(photo) pixelsWide] == 480, @"the photo is the picture on show, and the camera is closed");
+    NSCAssert([view takePhoto] == nil, @"a photo is taken once");
+    [window display];
+
+    // The photo, saved for this account alone. One is kept.
+    NSString *saved = LMCameraSavePhoto(photo);
+    NSCAssert(saved && [saved hasPrefix:folder] && mode(saved) == 0600 && mode([saved stringByDeletingLastPathComponent]) == 0700,
+        @"a private file in the session's folder");
+    NSBitmapImageRep *read = (NSBitmapImageRep *)[NSBitmapImageRep imageRepWithContentsOfFile:saved];
+    NSCAssert([read pixelsWide] == 480 && [read pixelsHigh] == 480 && pixel(read, 0, 0)[0] == redAt(559, 640)
+        && pixel(read, 479, 479)[0] == redAt(80, 640) && pixel(read, 479, 479)[1] == 255, @"saved mirrored, as it was seen");
+    NSString *again = LMCameraSavePhoto(photo);
+    NSCAssert(again && ![again isEqual:saved] && ![files fileExistsAtPath:saved] && [files fileExistsAtPath:again],
+        @"a second photo replaces the first under a new name");
+    NSCAssert(!LMCameraSavePhoto(nil), @"nothing to save, nothing saved");
+    LMCameraForgetPhotos();
+    NSCAssert(![files fileExistsAtPath:[again stringByDeletingLastPathComponent]], @"forgotten");
+
+    // Taking again, and every way of leaving closes the camera.
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    NSCAssert([view state] == LMCameraLive && ![view photo], @"live again");
+    [holder removeFromSuperview];
+    NSCAssert([view state] == LMCameraOff && ![view camera], @"a view taken out of its window closes the camera");
+    [[window contentView] addSubview:holder];
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    [window close];
+    NSCAssert([view state] == LMCameraOff && ![view camera], @"closing the window closes the camera");
+    [window makeKeyAndOrderFront:nil];
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSApplicationWillTerminateNotification object:NSApp];
+    NSCAssert([view state] == LMCameraOff && ![view camera], @"quitting closes the camera");
+    [view showPhoto:photo];
+    NSCAssert([view state] == LMCameraStill && [view photo] == photo, @"a photo taken earlier can be shown again");
+    [view stop];
+    NSCAssert([view state] == LMCameraStill, @"stopping leaves a photo on show");
+
+    // A camera that gives no picture: its own sentence, nothing to take, and a prompt way out.
+    setenv("LUMEN_CAMERA_SOURCE", "/nonexistent/camera", 1);
+    [view startWithDevice:@"/dev/video-none"];
+    spin(1.0);
+    NSCAssert([view state] == LMCameraStarting, @"a slow start is not yet a problem");
+    UNTIL([view state] == LMCameraSilent, LMTimeCameraSilent / 1000.0 + 1);
+    NSCAssert([view state] == LMCameraSilent && [[view accessibilityHelp] isEqual:@"No picture is arriving."]
+        && ![view takePhoto] && [[view camera] isOpen], @"no picture is its own state, and the camera keeps being asked");
+    [window display];
+    began = LMMotionNow();
+    [view stop];
+    NSCAssert([view state] == LMCameraOff && LMMotionNow() - began < 0.5, @"the way out is prompt");
+    setenv("LUMEN_CAMERA_SOURCE", [pictures fileSystemRepresentation], 1);
+
+    // The page body keeps the picture square, in the middle, with room for a line under it.
+    LMSetupPhoto *body = [[[LMSetupPhoto alloc] initWithFrame:NSMakeRect(0, 0, 560, 440)] autorelease];
+    [body arrange];
+    NSRect square = [[body cameraView] frame];
+    NSCAssert(NSWidth(square) == LMSizeCameraPreview && NSHeight(square) == LMSizeCameraPreview
+        && NSMidX(square) == 280 && NSMinY(square) == 0, @"as large as the token allows on a wide page");
+    [body setFrame:NSMakeRect(0, 0, 288, 250)];
+    NSRect narrow = [[body cameraView] frame];
+    [body setCaption:@"The photo couldn't be saved." attention:YES];
+    NSCAssert(NSWidth(narrow) == NSHeight(narrow) && NSWidth(narrow) <= 250 - 2 * LMTypeLabelHeight && NSMinX(narrow) >= 0
+        && NSMaxX(narrow) <= 288 && NSEqualRects(narrow, [[body cameraView] frame]) && ![body acceptsFirstResponder],
+        @"smaller on a short page, and a caption moves nothing");
+
+    // The sheet: Return takes the photo, then uses it.
+    Asker *asker = [[Asker new] autorelease];
+    LMPhotoSheet *sheet = [LMPhotoSheet presentPhotoIn:window header:0 device:@"/dev/video-none" title:@"Take a Photo"
+        explanation:@"It's shown next to your name on the sign-in screen." take:@"Take Photo" use:@"Use Photo"
+        retake:@"Retake" unsaved:@"The photo couldn't be saved." target:asker action:@selector(answered:)];
+    NSCAssert(sheet && [LMReview activeIn:window] == sheet, @"the sheet is the window's one decision");
+    [[sheet cameraView] setName:@"Camera" starting:@"Starting the camera…" live:@"The camera is on."
+        silent:@"No picture is arriving." still:@"Your photo."];
+    NSCAssert([[sheet cameraView] state] == LMCameraOff, @"the camera waits to be started");
+    [sheet start];
+    NSCAssert([window firstResponder] == [sheet verb] && [[[sheet verb] title] isEqual:@"Take Photo"]
+        && [[sheet retake] isHidden], @"the verb has the keyboard, and there is nothing to retake yet");
+    NSCAssert(NSWidth([[sheet cameraView] frame]) == LMSizeCameraPreview, @"the picture at full size in a tall window");
+    NSCAssert(press(sheet, @"\r", 0) && [LMReview activeIn:window] == sheet && [[sheet cameraView] state] == LMCameraStarting,
+        @"Return before a picture arrives does nothing");
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    press(sheet, @"\t", 0);
+    NSCAssert([window firstResponder] == [sheet cancelling], @"Tab reaches Cancel");
+    press(sheet, @"\t", 0);
+    NSCAssert([window firstResponder] == [sheet verb], @"and comes back to the verb: two stops while the picture is live");
+    NSCAssert(press(sheet, @"\r", 0) && [[sheet cameraView] state] == LMCameraStill && ![[sheet cameraView] camera]
+        && [[[sheet verb] title] isEqual:@"Use Photo"] && ![[sheet retake] isHidden] && !asker->answers,
+        @"Return takes the photo: the camera closes and the verb becomes Use Photo");
+    NSCAssert(NSMinX([[sheet retake] frame]) < NSMinX([[sheet cancelling] frame])
+        && NSMaxX([[sheet cancelling] frame]) < NSMinX([[sheet verb] frame]), @"Retake leads, then Cancel, then the verb");
+    press(sheet, @"\t", 0);
+    NSCAssert([window firstResponder] == [sheet retake], @"Tab reaches Retake first, in reading order");
+    NSCAssert(press(sheet, @"\r", 0) && [[sheet cameraView] state] == LMCameraStarting && [[sheet retake] isHidden]
+        && [window firstResponder] == [sheet verb] && [[[sheet verb] title] isEqual:@"Take Photo"],
+        @"Retake opens the camera again and gives the keyboard back to the verb");
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    NSCAssert(press(sheet, @"\033", 0) && asker->answers == 1 && !asker->confirmed && !asker->path
+        && ![[sheet cameraView] camera] && ![LMReview activeIn:window], @"Escape cancels and closes the camera");
+
+    sheet = [LMPhotoSheet presentPhotoIn:window header:0 device:@"/dev/video-none" title:@"Take a Photo"
+        explanation:nil take:@"Take Photo" use:@"Use Photo" retake:@"Retake" unsaved:@"The photo couldn't be saved."
+        target:asker action:@selector(answered:)];
+    [sheet start];
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    [[sheet verb] performClick:nil];
+    NSCAssert([[sheet cameraView] state] == LMCameraStill && asker->answers == 1, @"a click takes the photo too");
+    // A photo that cannot be written says so and stays.
+    setenv("XDG_RUNTIME_DIR", "/nonexistent/runtime", 1);
+    NSString *elsewhere = NSTemporaryDirectory();
+    if (![files isWritableFileAtPath:elsewhere]) {
+        press(sheet, @"\r", 0);
+        NSCAssert([[sheet said] isEqual:@"The photo couldn't be saved."] && asker->answers == 1, @"an unsaved photo keeps the sheet");
+    }
+    setenv("XDG_RUNTIME_DIR", made, 1);
+    NSCAssert(press(sheet, @"\r", 0) && asker->answers == 2 && asker->confirmed && [files fileExistsAtPath:asker->path]
+        && mode(asker->path) == 0600, @"Return uses the photo: the owner is told once, with the file");
+    read = (NSBitmapImageRep *)[NSBitmapImageRep imageRepWithContentsOfFile:asker->path];
+    NSCAssert([read pixelsWide] == 480 && pixel(read, 0, 0)[0] == redAt(559, 640), @"the file is the photo");
+
+    // The owner closing takes the sheet and the camera with it.
+    sheet = [LMPhotoSheet presentPhotoIn:window header:0 device:@"/dev/video-none" title:@"Take a Photo"
+        explanation:nil take:@"Take Photo" use:@"Use Photo" retake:@"Retake" unsaved:@"The photo couldn't be saved."
+        target:asker action:@selector(answered:)];
+    [sheet start];
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    LMCameraView *watched = [[[sheet cameraView] retain] autorelease];
+    [window close];
+    NSCAssert(asker->answers == 3 && !asker->confirmed && ![watched camera] && [watched state] == LMCameraOff,
+        @"closing the window cancels, with the camera closed");
+
+    // A short window keeps the picture no smaller than its minimum and scrolls.
+    [window setContentSize:NSMakeSize(320, 300)];
+    [window makeKeyAndOrderFront:nil];
+    sheet = [LMPhotoSheet presentPhotoIn:window header:0 device:@"/dev/video-none" title:@"Take a Photo"
+        explanation:@"It's shown next to your name on the sign-in screen." take:@"Take Photo" use:@"Use Photo"
+        retake:@"Retake" unsaved:@"The photo couldn't be saved." target:asker action:@selector(answered:)];
+    [sheet start];
+    NSCAssert(NSWidth([[sheet cameraView] frame]) >= LMPhotoSheetSideMin && NSWidth([[sheet cameraView] frame]) < LMSizeCameraPreview
+        && NSMaxX([[sheet cameraView] frame]) <= 320, @"a smaller picture in a small window");
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    press(sheet, @"\r", 0);
+    NSCAssert([[sheet cameraView] state] == LMCameraStill && [[sheet retake] superview] == [[sheet cancelling] superview],
+        @"Retake joins the other actions wherever they are");
+    [window display];
+    press(sheet, @"\033", 0);
+    NSCAssert(asker->answers == 4 && !asker->confirmed, @"cancelled");
+
+    LMCameraForgetPhotos();
+    [files removeItemAtPath:folder error:NULL];
+    [window release];
+    [pool drain];
+    printf("LumenKit camera square, mirror, stand-in, view states, photo file, page body and photo sheet passed\n");
+    return 0;
+}

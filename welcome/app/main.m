@@ -5,7 +5,9 @@
 // later. A page then shows the way around the desktop, and the last page
 // says where each step lives.
 // The app changes nothing itself: welcome/helper does, through the same
-// services System Settings uses. See docs/welcome.md.
+// services System Settings uses. The one thing the app does itself is open
+// the camera for a photo, so that the privacy indicator names Welcome and
+// the camera closes with it. See docs/welcome.md.
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 #import <signal.h>
@@ -13,6 +15,7 @@
 #import "../../kit/LumenProgress.inc"
 #import "../../kit/LumenSetup.inc"
 #import "../../kit/LumenHelper.inc"
+#import "../../kit/LumenCamera.inc"
 #import "../../kit/LumenMenu.h"
 #import "LWModel.h"
 
@@ -243,9 +246,15 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
 
     LMSetupGallery *gallery;
     NSString *pictureNow;        // The tile that is the account's picture as it stands.
-    NSString *chosenFile;        // A file the person picked, offered as a tile of its own.
+    NSString *chosenFile;        // A file the person picked or a photo they took, offered as a tile of its own.
     NSImage *chosenImage;
+    BOOL chosenPhoto;            // That tile is a photo from the camera.
+    NSString *keptFile;          // The tile's picture as it was last saved to the account, to go back to.
+    NSImage *keptImage;
+    BOOL keptPhoto;
     BOOL showCurrent;            // The picture the account arrived with is still offered.
+    LMSetupPhoto *photoBody, *takenBody;
+    NSImage *takenPhoto;         // The photo on show, until it is used or given up.
 
     LMSetupNote *accountsNote;
     LMBarButton *addButton;
@@ -261,6 +270,9 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
 - (LMHelper *)run:(NSString *)action arguments:(NSArray *)arguments input:(NSData *)input;
 - (void)savePicture;
 - (void)pictureFinished;
+- (void)offerPicture:(NSString *)path image:(NSImage *)image photo:(BOOL)photo;
+- (void)takePhoto;
+- (void)usePhoto;
 - (void)showAccounts;
 - (void)continueFromAssistant;
 - (void)settingsFinished;
@@ -352,6 +364,9 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     [stateTask abandon:YES]; [onlineTask abandon:YES]; [accountsTask abandon:YES];
     [addTask abandon:YES]; [reportTask abandon:YES];
     [seenTask abandon:NO]; [pictureTask abandon:NO]; [sendTask abandon:NO]; [settingsTask abandon:NO];
+    [[photoBody cameraView] stop];
+    // A photo that is being saved to the account right now is still being read.
+    if (!pictureTask) LMCameraForgetPhotos();
     return NSTerminateNow;
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)application { return YES; }
@@ -402,7 +417,8 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
 - (void)listPictures:(NSString *)selected {
     NSMutableArray *options = [NSMutableArray array];
     if (chosenImage) {
-        LMOption *option = [LMOption optionWithKey:LWChosenTile title:LWText(@"picture.name.chosen") detail:nil];
+        LMOption *option = [LMOption optionWithKey:LWChosenTile
+            title:LWText(chosenPhoto ? @"picture.name.photo" : @"picture.name.chosen") detail:nil];
         option->image = [chosenImage retain];
         [options addObject:option];
     }
@@ -433,12 +449,45 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
         gallery = [[LMSetupGallery alloc] initWithName:LWText(@"picture.list")];
         [[gallery grid] setTarget:self changed:@selector(pictureChanged:) activated:@selector(pictureActivated:)];
         [gallery setAction:LWText(@"picture.file") target:self selector:@selector(chooseFile:)];
+        // A new account has no files of its own yet. With a camera, a photo is the way to one's own face.
+        if (model->camera) [gallery setSecondAction:LWText(@"picture.camera") target:self selector:@selector(openCamera:)];
         [self listPictures:pictureNow];
     }
     LMSetupPage *page = [self page:LWPicture shape:2 icon:LMIconImage];
     page->body = [gallery retain];
     page->focus = [[gallery grid] retain];
     page->primary = [LWText(@"action.continue") copy];
+    page->leading = [LWText(@"action.back") copy];
+    return page;
+}
+
+- (LMSetupPhoto *)cameraBody {
+    LMSetupPhoto *body = [[[LMSetupPhoto alloc] initWithFrame:NSZeroRect] autorelease];
+    [[body cameraView] setName:LWText(@"photo.camera") starting:LWText(@"photo.starting") live:LWText(@"photo.live")
+        silent:LWText(@"photo.silent") still:LWText(@"photo.still")];
+    return body;
+}
+
+// The live picture. The camera is opened when this page is shown and closed when it is left.
+- (LMSetupPage *)photoPage {
+    [photoBody release];
+    photoBody = [[self cameraBody] retain];
+    LMSetupPage *page = [self page:LWPhoto shape:4 icon:LMIconPerson];
+    page->body = [photoBody retain];
+    page->primary = [LWText(@"photo.take") copy];
+    page->leading = [LWText(@"action.back") copy];
+    return page;
+}
+
+// The photo, with the camera closed.
+- (LMSetupPage *)takenPage {
+    [takenBody release];
+    takenBody = [[self cameraBody] retain];
+    [[takenBody cameraView] showPhoto:takenPhoto];
+    LMSetupPage *page = [self page:LWTaken shape:2 icon:LMIconImage];
+    page->body = [takenBody retain];
+    page->primary = [LWText(@"taken.use") copy];
+    page->secondary = [LWText(@"taken.retake") copy];
     page->leading = [LWText(@"action.back") copy];
     return page;
 }
@@ -523,8 +572,12 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
         [onlineTask abandon:YES];
         [onlineTask release]; onlineTask = nil;
     }
+    // The camera is open only while its page is on show.
+    if (![identifier isEqual:LWPhoto]) [[photoBody cameraView] stop];
     LMSetupPage *page = [identifier isEqual:LWWelcome] ? [self welcomePage]
         : [identifier isEqual:LWPicture] ? [self picturePage]
+        : [identifier isEqual:LWPhoto] ? [self photoPage]
+        : [identifier isEqual:LWTaken] ? [self takenPage]
         : [identifier isEqual:LWAccounts] ? [self accountsPage]
         : [identifier isEqual:LWAssistant] ? [self assistantPage]
         : [identifier isEqual:LWReport] ? [self reportPage]
@@ -532,6 +585,7 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     BOOL first = [flow page] == nil;
     [flow setBusy:NO];
     [flow present:page forward:forward animated:!first];
+    if ([identifier isEqual:LWPhoto]) [[photoBody cameraView] startWithDevice:model->camera];
     if ([identifier isEqual:LWAccounts]) {
         [self showAccounts];
         if (!onlineTask) onlineTask = [self run:@"online" arguments:nil input:nil];
@@ -554,10 +608,16 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
         NSString *before = [model pageBefore:at];
         if (before) [self show:before forward:NO];
     } else if (action == LMSetupActionSecondary) {
+        // Retake opens the camera again.
+        if ([at isEqual:LWTaken]) { [self show:LWPhoto forward:NO]; return; }
         // Not now: Welcome closes, and everything it offered stays in System Settings.
         [window performClose:nil];
     } else if ([at isEqual:LWPicture]) {
         [self savePicture];
+    } else if ([at isEqual:LWPhoto]) {
+        [self takePhoto];
+    } else if ([at isEqual:LWTaken]) {
+        [self usePhoto];
     } else if ([at isEqual:LWAssistant]) {
         [self continueFromAssistant];
     } else if ([at isEqual:LWReport]) {
@@ -588,21 +648,52 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
         if ([panel runModalForDirectory:pictures file:nil] != NSOKButton) return;
         path = [[panel filenames] firstObject];
     }
-    NSImage *image = path ? [[[NSImage alloc] initWithContentsOfFile:path] autorelease] : nil;
-    BOOL usable = image && [image size].width >= 1 && [image size].height >= 1;
-    if (usable) {
-        [chosenFile autorelease]; chosenFile = [path copy];
-        [chosenImage autorelease]; chosenImage = [image retain];
-        [self listPictures:LWChosenTile];
-    }
-    [gallery setCaption:usable ? nil : LWText(@"picture.problem.unreadable") attention:!usable];
+    [self offerPicture:path image:path ? [[[NSImage alloc] initWithContentsOfFile:path] autorelease] : nil photo:NO];
     // Either way the pictures have the keyboard again, so Return is Continue.
     [[flow window] makeFirstResponder:[gallery grid]];
 }
 
+// A picture of the person's own, from a file or from the camera, becomes a
+// tile and the choice. Nothing is saved until Continue.
+- (void)offerPicture:(NSString *)path image:(NSImage *)image photo:(BOOL)photo {
+    BOOL usable = image && [image size].width >= 1 && [image size].height >= 1;
+    if (usable) {
+        [chosenFile autorelease]; chosenFile = [path copy];
+        [chosenImage autorelease]; chosenImage = [image retain];
+        chosenPhoto = photo;
+        [self listPictures:LWChosenTile];
+    }
+    [gallery setCaption:usable ? nil : LWText(@"picture.problem.unreadable") attention:!usable];
+}
+
+// The camera
+
+- (void)openCamera:(id)sender {
+    if (![flow isBusy] && model->camera) [self show:LWPhoto forward:YES];
+}
+
+- (void)takePhoto {
+    // Until a picture arrives there is nothing to take, and its place on the page says why.
+    NSImage *photo = [[photoBody cameraView] takePhoto];
+    if (!photo) return;
+    [takenPhoto autorelease]; takenPhoto = [photo retain];
+    [self show:LWTaken forward:YES];
+}
+
+- (void)usePhoto {
+    // From here the photo is a file like any other the person might have chosen.
+    NSString *path = LMCameraSavePhoto(takenPhoto);
+    if (!path) { [takenBody setCaption:LWText(@"taken.problem") attention:YES]; return; }
+    [self offerPicture:path image:takenPhoto photo:YES];
+    [takenPhoto release]; takenPhoto = nil;
+    [self show:LWPicture forward:NO];
+}
+
 - (void)savePicture {
     NSString *key = [[gallery grid] selectedKey];
-    if (!key || [key isEqual:pictureNow] || pictureTask) { if (!pictureTask) [self advance]; return; }
+    // The tile for a picture of one's own is in use only while it shows the picture that was saved.
+    BOOL inUse = [key isEqual:pictureNow] && (![key isEqual:LWChosenTile] || [chosenFile isEqual:keptFile]);
+    if (!key || inUse || pictureTask) { if (!pictureTask) [self advance]; return; }
     NSString *argument = [key isEqual:LWInitialTile] ? @"--remove"
         : [key isEqual:LWChosenTile] ? chosenFile : [self picturePath:key];
     pictureSaved = NO;
@@ -619,6 +710,11 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     [flow setBusy:NO];
     if (pictureSaved) {
         [pictureNow autorelease]; pictureNow = [key copy];
+        if ([key isEqual:LWChosenTile]) {
+            [keptFile autorelease]; keptFile = [chosenFile copy];
+            [keptImage autorelease]; keptImage = [chosenImage retain];
+            keptPhoto = chosenPhoto;
+        }
         model->pictureSet = ![key isEqual:LWInitialTile];
         model->hasPicture = NO;
         // The picture the account arrived with is gone, so its tile goes too.
@@ -629,9 +725,11 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     }
     // Nothing changed. Go back to the picture that is set, so Continue moves on.
     BOOL unreadable = [pictureProblem isEqual:@"unreadable"];
-    if (unreadable && [key isEqual:LWChosenTile]) {
-        [chosenFile release]; chosenFile = nil;
-        [chosenImage release]; chosenImage = nil;
+    if ([key isEqual:LWChosenTile] && (unreadable || keptImage)) {
+        // The tile goes back to the picture that was last saved from it, or goes.
+        [chosenFile autorelease]; chosenFile = [keptFile copy];
+        [chosenImage autorelease]; chosenImage = [keptImage retain];
+        chosenPhoto = keptPhoto;
     }
     [self listPictures:pictureNow];
     [gallery setCaption:LWText(unreadable ? @"picture.problem.unreadable" : @"picture.problem.refused") attention:YES];

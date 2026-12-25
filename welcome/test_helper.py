@@ -82,7 +82,9 @@ class Helper(unittest.TestCase):
                         # No test's report can go to the real form, whichever sender runs.
                         LUMEN_WELCOME_FORM=str(self.work / 'form.json'),
                         LUMEN_WELCOME_ASSISTANT=str(self.work / 'assistant'),
-                        LUMEN_WELCOME_ROOT=str(self.work / 'computer'))
+                        LUMEN_WELCOME_ROOT=str(self.work / 'computer'),
+                        # The computer that runs the test is not asked about its cameras.
+                        LUMEN_MEDIA_TEST_WEBCAMS='[]')
 
     def ask(self, *arguments, text=None, env=None, status=0):
         done = subprocess.run([str(HELPER), *arguments], input=text, capture_output=True, text=True,
@@ -114,6 +116,20 @@ class Helper(unittest.TestCase):
                                             LUMEN_WELCOME_HUB=str(self.work / 'none.py')))
         self.assertEqual(answer['pages'], ['report'])
         self.assertEqual(answer['initial'], answer['initial'].upper())
+
+    def test_state_names_the_camera_a_photo_would_be_taken_with(self):
+        self.assertEqual(self.ask('state')['camera'], '')
+        cameras = json.dumps([dict(device='/dev/video7', name='Integrated Camera')])
+        self.assertEqual(self.ask('state', env=dict(self.env, LUMEN_MEDIA_TEST_WEBCAMS=cameras))['camera'],
+                         '/dev/video7')
+        # Only a camera of this computer will do. A source that is not a device is not offered.
+        pretend = json.dumps([dict(device='testsrc2', name='Test Webcam')])
+        self.assertEqual(self.ask('state', env=dict(self.env, LUMEN_MEDIA_TEST_WEBCAMS=pretend))['camera'], '')
+        # Without the picture step there is nothing to take a photo for.
+        answer = self.ask('state', env=dict(self.env, LUMEN_MEDIA_TEST_WEBCAMS=cameras,
+                                            DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={self.work}/none'))
+        self.assertNotIn('picture', answer['pages'])
+        self.assertEqual(answer['camera'], '')
 
     def test_a_picture_is_set_as_the_sign_in_screen_needs_it_and_removed(self):
         kept = self.shared / 'icons/alex'
