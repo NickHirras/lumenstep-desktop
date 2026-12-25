@@ -1,0 +1,69 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A Word document from webmail, in a packaged session in a throwaway container:
+# Firefox downloads it from a stand-in on this computer, and a click in its
+# downloads list reaches "No app opens this yet", as does its Open with dialog
+# and a GTK file manager. Then the real LibreOffice Writer is installed, the
+# document opens in it from Firefox, from Files and from the dock's opener
+# with no question, and after Writer is removed the question is back.
+# Run after packaging. Building the image needs the network, the test has none.
+# Captures go to build/open-firefox.
+set -euo pipefail
+root=/usr/lib/lumenstep
+stage=${1:-host}
+if [[ $stage == host ]]; then
+    cd "$(dirname "$0")/.."
+    source login/suite
+    ls "$packages"/lumenstep-runtime_*.deb >/dev/null
+    image=${LUMEN_OPEN_FIREFOX_IMAGE:-localhost/lumen-open-firefox-test}
+    podman build -q -t "$image" --build-arg base="${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" \
+        -f open/test/Containerfile.firefox open/test
+    out=build/open-firefox
+    rm -rf "$out" && mkdir -p "$out"
+    exec podman run --rm --init --network=none --cpus=4 --security-opt mask=/usr/bin/Xwayland \
+        -v "$PWD/open:/src/open:ro" -v "$packages:/packages:ro" -v "$PWD/$out:/out" \
+        "$image" bash /src/open/firefox-test container
+fi
+[[ $stage == container && -e /run/.containerenv && $EUID == 0 ]] || { echo 'Only in the disposable container.' >&2; exit 2; }
+for f in /packages/lumenstep-*.deb; do
+    # The live session and installer are for the USB drive only.
+    [[ $f == */lumenstep-installer_* ]] || dpkg-deb -x "$f" /
+done
+# What installing the packages does through dpkg: index the apps that came with them.
+update-desktop-database /usr/share/applications
+# Someone this computer has never met, who has seen Welcome.
+rm -rf /home/lumen
+install -d -o lumen -g lumen /home/lumen /home/lumen/.config
+printf '{"version": 1, "state": "seen"}\n' >/home/lumen/.config/lumenstep-welcome.json
+chown lumen:lumen /home/lumen/.config/lumenstep-welcome.json
+runtime=$(mktemp -d)
+chown lumen "$runtime"
+# The person reads these whatever the checkout's permissions are.
+install -D -m644 /src/open/firefox-test.py /opt/open-test/firefox-test.py
+# The session asks for the app to be installed and removed. Only root can.
+(
+    while sleep .3; do
+        if [[ -e $runtime/ask-install ]]; then
+            rm "$runtime/ask-install"
+            status=0
+            nice -n 15 apt-get install -y --no-download --no-install-recommends libreoffice-gtk3 libreoffice-writer \
+                >"$runtime/install.log" 2>&1 || status=$?
+            echo "$status" >"$runtime/did-install"
+        elif [[ -e $runtime/ask-remove ]]; then
+            rm "$runtime/ask-remove"
+            status=0
+            nice -n 15 apt-get remove -y --autoremove libreoffice-gtk3 libreoffice-writer \
+                >"$runtime/remove.log" 2>&1 || status=$?
+            echo "$status" >"$runtime/did-remove"
+        fi
+    done
+) &
+status=0
+runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \
+    WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 840 dbus-run-session -- \
+    "$root/opt/lumen/labwc-native" -C "$root/desktop/config" -S 'python3 -B /opt/open-test/firefox-test.py' || status=$?
+cp "$runtime"/*.png "$runtime"/*.log /out/ 2>/dev/null || :
+cp -r /home/lumen/.local/state/lumenstep/logs /out/logs 2>/dev/null || :
+test -f "$runtime/passed" || { echo "The Firefox test failed ($status). See build/open-firefox."; tail -30 /out/steps.log 2>/dev/null; exit 1; }
+cat "$runtime/summary.log"
+echo 'Firefox and a GTK app reached the question, and stepped past it once a real app was there'

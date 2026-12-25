@@ -95,3 +95,9 @@
 "kind.sound.many" = "sound files of this kind";
 "kind.video.one" = "a video";
 "kind.video.many" = "videos of this kind";
+
+/* The hidden entry other programs find when they ask the system which app
+   opens a file that nothing opens. A browser may show the name beside
+   "Open with". */
+"claim.name" = "Find an App";
+"claim.comment" = "Says when no app on this computer opens a file, and leads to apps that do";

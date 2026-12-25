@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Firefox, a GTK file manager and the tool that indexes installed apps, on top
+# of the desktop image, for open/firefox-test. LibreOffice Writer is only
+# downloaded: the test installs it from here with no network, then removes it.
+# Nothing here is packaged.
+ARG base=localhost/lumen-desktop
+FROM ${base}
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        desktop-file-utils firefox-esr thunar \
+    && apt-get install -y --no-install-recommends --download-only \
+        libreoffice-gtk3 libreoffice-writer

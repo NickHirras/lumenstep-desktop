@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from gi.repository import Gio, GLib
 from catalog import STOCK
+from open_claims import ENTRY as OPENER_ENTRY
 
 PROFILE = Path.home() / '.config/lumenstep-desktop.json'
 ASK_RESTORE = 'Ask to restore previous session'
@@ -178,6 +179,9 @@ def _is_hidden_or_nodisplay(app):
 
 def _should_exclude_choice(app, installed_ids):
     app_id = app.get_id() or ''
+    # lumen-open's stand-in for kinds no app opens is not an app to choose.
+    if app_id == OPENER_ENTRY:
+        return True
     filename = getattr(app, 'get_filename', lambda: None)() or ''
     if filename != f'/usr/share/applications/{app_id}':
         return False

@@ -10,6 +10,8 @@
 //   lumen-open --alternative FILE open it in the app the question offered
 //   lumen-open --with ID FILE     open it in one app, and remember that app
 //                                 for the kind when nothing else claims it
+//   lumen-open --claims FOLDER    write the hidden entry that brings programs
+//                                 which ask the system for a default app here
 //
 // The file is only read to tell its kind. It is never changed, moved or sent
 // anywhere.
@@ -20,6 +22,7 @@
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenMenu.h"
+#import "../kit/LumenOpen.h"
 
 typedef enum { LOOpens, LOAsks, LOProgram, LOUnknown, LOMissing } LOVerdict;
 
@@ -99,19 +102,38 @@ static BOOL LOReadsAsText(const char *type) {
     [super dealloc];
 }
 
+// This app's own hidden entry (see LOWriteClaims). It stands in where no app
+// opens a kind, so it never counts as an app that does.
+static const char *const LOEntry = LMOpenerDesktopID;
+
+static BOOL LOIsOwn(GAppInfo *info) {
+    const char *identifier = info ? g_app_info_get_id(info) : NULL;
+    return identifier && !strcmp(identifier, LOEntry);
+}
+
 // An app that names this kind itself, not one that reaches it through what
 // the file is underneath. A Word document is a zip archive underneath, and
 // that makes Files no way to read it.
 static GAppInfo *LOAppFor(const char *type) {
     GList *named = g_app_info_get_recommended_for_type(type);
-    if (!named) return NULL;
     GAppInfo *chosen = g_app_info_get_default_for_type(type, FALSE), *app = NULL;
-    for (GList *item = named; item && chosen; item = item->next)
-        if (g_app_info_equal(item->data, chosen)) app = g_object_ref(chosen);
-    if (!app) app = g_object_ref(named->data);
+    for (GList *item = named; item; item = item->next) {
+        if (LOIsOwn(item->data)) continue;
+        if (!app) app = item->data;
+        if (chosen && g_app_info_equal(item->data, chosen)) { app = item->data; break; }
+    }
+    if (app) g_object_ref(app);
     if (chosen) g_object_unref(chosen);
     g_list_free_full(named, g_object_unref);
     return app;
+}
+
+// The app that shows a file as text.
+static GAppInfo *LOTextApp(const char *type) {
+    GAppInfo *app = g_app_info_get_default_for_type(type, FALSE);
+    if (!LOIsOwn(app)) return app;
+    g_object_unref(app);
+    return g_app_info_get_default_for_type("text/plain", FALSE);
 }
 
 + (LOFile *)fileAt:(NSString *)location {
@@ -150,7 +172,7 @@ static GAppInfo *LOAppFor(const char *type) {
     // new note would.
     BOOL empty = g_content_type_equals(type, "application/x-zerosize");
     if (!file->app && LOReadsAsText(type) && !file->kind)
-        file->app = g_app_info_get_default_for_type(empty ? "text/plain" : type, FALSE);
+        file->app = LOTextApp(empty ? "text/plain" : type);
     if (file->app) { file->verdict = LOOpens; return file; }
     file->family = [LOProgramFamily(type) copy];
     if (file->family) { file->verdict = LOProgram; return file; }
@@ -158,7 +180,7 @@ static GAppInfo *LOAppFor(const char *type) {
     file->verdict = LOAsks;
     // Text underneath opens in the editor, though seldom as its author
     // meant it to look.
-    if (g_content_type_is_a(type, "text/plain")) file->alternative = g_app_info_get_default_for_type(type, FALSE);
+    if (g_content_type_is_a(type, "text/plain")) file->alternative = LOTextApp(type);
     return file;
 }
 
@@ -339,8 +361,83 @@ static void LOPrint(NSDictionary *answer) {
     fflush(stdout);
 }
 
+// ---- The hidden entry ---------------------------------------------------------
+
+// The well-known kinds, and programs made for another system, that no app on
+// this computer names. Those are the files this app has something to say about.
+static NSArray *LOUnclaimedTypes(void) {
+    NSMutableArray *listed = [NSMutableArray array], *types = [NSMutableArray array];
+    for (NSDictionary *kind in [LOTable() objectForKey:@"kinds"]) {
+        NSArray *named = [kind objectForKey:@"types"];
+        if ([named isKindOfClass:[NSArray class]]) [listed addObjectsFromArray:named];
+    }
+    NSDictionary *programs = [LOTable() objectForKey:@"programs"];
+    for (NSString *family in [NSArray arrayWithObjects:@"windows", @"mac", @"android", nil]) {
+        NSArray *named = [programs objectForKey:family];
+        if ([named isKindOfClass:[NSArray class]]) [listed addObjectsFromArray:named];
+    }
+    NSCharacterSet *odd = [[NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.+-_/"] invertedSet];
+    for (NSString *type in listed) {
+        if (![type isKindOfClass:[NSString class]] || [types containsObject:type]) continue;
+        if ([type rangeOfCharacterFromSet:odd].location != NSNotFound ||
+            [[type componentsSeparatedByString:@"/"] count] != 2) continue;
+        GAppInfo *app = LOAppFor([type UTF8String]);
+        if (app) g_object_unref(app);
+        else [types addObject:type];
+    }
+    return types;
+}
+
+static BOOL LOWriteIfChanged(NSString *path, NSString *text) {
+    NSString *written = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    if ([written isEqual:text]) return YES;
+    return [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
+// A program's path as one word of a desktop entry's Exec line.
+static NSString *LOExecWord(NSString *path) {
+    NSMutableString *word = [NSMutableString stringWithString:path];
+    for (NSString *mark in [NSArray arrayWithObjects:@"\\", @"\"", @"`", @"$", nil])
+        [word replaceOccurrencesOfString:mark withString:[@"\\" stringByAppendingString:mark]
+            options:NSLiteralSearch range:NSMakeRange(0, [word length])];
+    [word replaceOccurrencesOfString:@"%" withString:@"%%" options:NSLiteralSearch range:NSMakeRange(0, [word length])];
+    return [NSString stringWithFormat:@"\"%@\"", word];
+}
+
+// Firefox, GTK and Qt apps do not come here by themselves: they ask the system
+// which app opens a kind of file and start that. So this app has a desktop
+// entry of its own that names the kinds nothing here opens. The session lists
+// FOLDER last among its data folders, which keeps the entry behind every real
+// app, and the shell rewrites it when the apps on the computer change, so a
+// kind leaves the entry as soon as an app for it is installed. It is hidden:
+// All Apps, search and the Dock never show it.
+static int LOWriteClaims(NSString *folder) {
+    NSString *apps = [folder stringByAppendingPathComponent:@"applications"];
+    if (![folder isAbsolutePath] || ![[NSFileManager defaultManager] createDirectoryAtPath:apps
+            withIntermediateDirectories:YES attributes:nil error:NULL]) {
+        fputs("lumen-open: --claims needs a folder it can write\n", stderr);
+        return 1;
+    }
+    NSArray *types = LOUnclaimedTypes();
+    NSString *program = LOEnvironment("LUMEN_OPEN") ?: @"/usr/lib/lumenstep/bin/lumen-open";
+    NSMutableString *entry = [NSMutableString stringWithFormat:
+        @"[Desktop Entry]\nType=Application\nName=%@\nComment=%@\nExec=%@ -- %%f\nIcon=org.lumenstep.store\n"
+        @"NoDisplay=true\nStartupNotify=false\n",
+        LOText(@"claim.name"), LOText(@"claim.comment"), LOExecWord(program)];
+    NSMutableString *index = [NSMutableString stringWithString:@"[MIME Cache]\n"];
+    if ([types count]) [entry appendFormat:@"MimeType=%@;\n", [types componentsJoinedByString:@";"]];
+    for (NSString *type in types) [index appendFormat:@"%@=%s;\n", type, LOEntry];
+    BOOL written = LOWriteIfChanged([apps stringByAppendingPathComponent:
+            [NSString stringWithUTF8String:LOEntry]], entry)
+        && LOWriteIfChanged([apps stringByAppendingPathComponent:@"mimeinfo.cache"], index);
+    printf("%lu\n", (unsigned long)[types count]);
+    return written ? 0 : 1;
+}
+
 static int LOUsage(void) {
-    fputs("usage: lumen-open [--probe | --find-apps | --alternative | --with ID] FILE\n", stderr);
+    fputs("usage: lumen-open [--probe | --find-apps | --alternative | --with ID] FILE\n"
+          "       lumen-open --claims FOLDER\n", stderr);
     return 2;
 }
 
@@ -351,7 +448,7 @@ int main(int argc, const char *argv[]) {
     for (int i = 1; i < argc; i++) {
         NSString *argument = [NSString stringWithUTF8String:argv[i]];
         if (!literal && [argument isEqual:@"--"]) literal = YES;
-        else if (!literal && [argument isEqual:@"--with"] && i + 1 < argc) {
+        else if (!literal && ([argument isEqual:@"--with"] || [argument isEqual:@"--claims"]) && i + 1 < argc) {
             mode = argument;
             with = [NSString stringWithUTF8String:argv[++i]];
         } else if (!literal && ([argument isEqual:@"--probe"] || [argument isEqual:@"--find-apps"]
@@ -361,6 +458,7 @@ int main(int argc, const char *argv[]) {
         else if (!literal && [argument hasPrefix:@"-"] && [argument length] > 1) return LOUsage();
         else if (!target) target = argument;
     }
+    if ([mode isEqual:@"--claims"]) return LOWriteClaims(with);
     if (![target length]) return LOUsage();
 
     LOFile *file = [LOFile fileAt:target];

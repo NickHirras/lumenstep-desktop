@@ -4110,6 +4110,10 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     NSString *defaultID = nil;
     NSArray *handlers = batch ? filesCommonBatchHandlers(filesAudioBatchTypes(nodes), &defaultID)
                               : filesHandlersForContentType(ctype, &defaultID, NULL);
+    if (getenv("LUMEN_FILES_TEST")) {
+        NSLog(@"FilesOpenWith: apps=%@ default=%@", [[handlers valueForKey:@"id"] componentsJoinedByString:@","],
+              defaultID ?: @"");
+    }
     BOOL hasSettings = !batch &&
         ([[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/bin/lumen-settings"] ||
          [[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/lib/lumenstep/show-apps"]);

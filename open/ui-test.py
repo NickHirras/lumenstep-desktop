@@ -171,10 +171,10 @@ def kind_arguments(kind, words, file):
 
 # ---- What happens to each kind of file ---------------------------------------
 
-def probe(file):
+def probe(file, env=None):
     """Open the file, or get the question an app's window would ask about it."""
     done = subprocess.run(['bash', f'{WORK}/open/start', '--probe', '--', f'{DOCS}/{file}'],
-                          env=ENV, capture_output=True, text=True, timeout=20)
+                          env=env or ENV, capture_output=True, text=True, timeout=20)
     return done.returncode, json.loads(done.stdout) if done.stdout.strip() else {}
 
 
@@ -312,6 +312,186 @@ def window():
     done = subprocess.run(['bash', f'{WORK}/login/xdg-open', f'{DOCS}/notes.txt'], env=ENV, timeout=20)
     assert done.returncode == 0
     until(lambda: lines(f'{FIX}/opened') == [f'org.lumenstep.editor {DOCS}/notes.txt'], 'notes.txt in Editor')
+
+
+# ---- Programs that ask the system -------------------------------------------
+
+ENTRY = 'org.lumenstep.open.desktop'
+PROGRAM = 'application/vnd.microsoft.portable-executable'
+
+
+def system_answers(env, kind):
+    """What a program is told when it asks the system which apps open a kind:
+    the one it would start, then every app named for the kind."""
+    ask = ('import sys\nfrom gi.repository import Gio\n'
+           'app = Gio.AppInfo.get_default_for_type(sys.argv[1], False)\n'
+           'print(app.get_id() if app else "-", *[a.get_id() for a in Gio.AppInfo.get_all_for_type(sys.argv[1])])\n')
+    done = subprocess.run([sys.executable, '-c', ask, kind], env=env, capture_output=True, text=True, timeout=20,
+                          check=True)
+    first, *named = done.stdout.split()
+    return first, named
+
+
+def claims():
+    """Firefox and GTK apps never run xdg-open: they ask the system which app
+    opens a file and start it. For a kind nothing here opens, the answer is the
+    opener's own hidden entry, until a real app arrives."""
+    folder = f'{FIX}/claims'
+    apps = f'{FIX}/data/applications'
+    entry = f'{folder}/applications/{ENTRY}'
+    # As the installed session has it: the entry's folder last among the data folders.
+    asking = dict(ENV, XDG_DATA_DIRS=f'{ENV["XDG_DATA_DIRS"]}:{folder}', LUMEN_OPEN_CLAIMS=folder)
+
+    def claimed():
+        fields = dict(line.split('=', 1) for line in lines(entry) if '=' in line)
+        return fields, [kind for kind in fields.get('MimeType', '').split(';') if kind]
+
+    def write():
+        done = subprocess.run(['bash', f'{WORK}/open/start', '--claims', folder], env=asking, capture_output=True,
+                              text=True, timeout=20)
+        assert done.returncode == 0, done.stderr
+        fields, kinds = claimed()
+        assert int(done.stdout) == len(kinds), (done.stdout, kinds)
+        assert lines(f'{folder}/applications/mimeinfo.cache') == ['[MIME Cache]'] + [f'{k}={ENTRY};' for k in kinds]
+        return fields, kinds
+
+    def writer(there):
+        """A made-up app that opens Word documents arrives, or goes again."""
+        index = [line for line in lines(f'{apps}/mimeinfo.cache') if 'org.example.writer' not in line]
+        if there:
+            with open(f'{apps}/org.example.writer.desktop', 'w') as file:
+                file.write(f'[Desktop Entry]\nType=Application\nName=Sample Writer\n'
+                           f'Exec={FIX}/data/record org.example.writer %F\nMimeType={WORD};\n')
+            index.append(f'{WORD}=org.example.writer.desktop;')
+        else:
+            os.unlink(f'{apps}/org.example.writer.desktop')
+        with open(f'{apps}/mimeinfo.cache.new', 'w') as file:
+            file.write('\n'.join(index) + '\n')
+        os.replace(f'{apps}/mimeinfo.cache.new', f'{apps}/mimeinfo.cache')
+
+    def asked_through_the_system(name, file):
+        """gio open is the call a GTK app makes for a file it does not show itself."""
+        return App(name, ['gio', 'open', f'{DOCS}/{file}'], '^Open$', XDG_DATA_DIRS=asking['XDG_DATA_DIRS'])
+
+    def left(app):
+        until(lambda: not app.find('^Open$'), f'the window of {app.name} to close', 8)
+        app.gone()
+
+    # What it names: the well-known kinds nothing here opens, and programs made
+    # for another system. Never a kind one of the apps here names itself.
+    fields, kinds = write()
+    assert fields['NoDisplay'] == 'true' and fields['Name'] == 'Find an App', fields
+    assert fields['Exec'] == f'"{WORK}/open/start" -- %f', fields
+    for kind in (WORD, SHEET, 'application/msword', 'image/svg+xml', PROGRAM):
+        assert kind in kinds, kind
+    for kind in ('text/plain', 'text/markdown', 'audio/mpeg', 'application/zip', 'inode/directory',
+                 'application/x-executable', 'application/octet-stream'):
+        assert kind not in kinds, kind
+    assert len(kinds) == len(set(kinds))
+    # Writing again changes neither file, so the shell's watch on the apps comes to rest.
+    before = [os.stat(path).st_mtime_ns for path in (entry, f'{folder}/applications/mimeinfo.cache')]
+    time.sleep(.05)
+    assert write()[1] == kinds
+    assert before == [os.stat(path).st_mtime_ns for path in (entry, f'{folder}/applications/mimeinfo.cache')]
+
+    # A program that asks is sent here for those kinds, and nowhere new for the rest.
+    assert system_answers(asking, WORD)[0] == ENTRY
+    assert system_answers(asking, PROGRAM)[0] == ENTRY
+    assert system_answers(asking, 'application/zip') == ('org.lumenstep.files.desktop', ['org.lumenstep.files.desktop'])
+    assert system_answers(asking, 'text/plain')[0] == 'org.lumenstep.editor.desktop'
+    assert system_answers(asking, 'audio/mpeg')[0] == 'org.lumenstep.music.desktop'
+    for kind in ('application/zip', 'text/plain', 'text/x-python', 'audio/mpeg', 'inode/directory'):
+        assert ENTRY not in system_answers(asking, kind)[1], kind
+    # The opener never takes its own entry for an app: the answers are as they were.
+    for file, find, alternative in (('Budget.docx', 'Find an App', None), ('logo.svg', 'Find an App', 'Open in Editor'),
+                                    ('setup.exe', None, None)):
+        status, answer = probe(file, asking)
+        assert status == 3 and answer.get('find') == find and answer.get('alternative') == alternative, answer
+    forget()
+    for file, app in (('notes.txt', 'editor'), ('song.mp3', 'music')):
+        assert probe(file, asking)[0] == 0
+    until(lambda: sorted(lines(f'{FIX}/opened')) == [f'org.lumenstep.editor {DOCS}/notes.txt',
+                                                     f'org.lumenstep.music {DOCS}/song.mp3'], 'the files with apps', 5)
+
+    # The same small window, reached the way Firefox and a GTK app reach it.
+    appearance('light')
+    forget()
+    app = asked_through_the_system('claims-word', 'Budget.docx')
+    app.shot('claims-word')
+    key('Tab', 'space')
+    left(app)
+    assert lines(f'{FIX}/store-asked') == kind_arguments(WORD, 'Word documents', 'Budget.docx'), \
+        lines(f'{FIX}/store-asked')
+    assert not lines(f'{FIX}/opened')
+    forget()
+    app = asked_through_the_system('claims-program', 'setup.exe')
+    app.shot('claims-program')
+    key('Return')
+    left(app)
+    assert not lines(f'{FIX}/opened') and not lines(f'{FIX}/store-asked')
+
+    # Files asks in its own sheet as before, and never lists the entry as an app.
+    app = files_app('claims-files', 'Budget.docx', XDG_DATA_DIRS=asking['XDG_DATA_DIRS'])
+    key('Return')
+    app.logged('FilesOpen: result=1')
+    key('Escape')
+    time.sleep(.6)
+    key('shift+F10')
+    app.logged('FilesOpenWith: apps=')
+    app.shot('claims-files-open-with', settle=1.0)
+    key('Escape')
+    time.sleep(.4)
+    listed = [line for line in lines(app.log_path) if 'FilesOpenWith: apps=' in line]
+    assert listed and not any(ENTRY in line for line in listed), listed
+    app.close()
+    assert not lines(f'{FIX}/opened') and not lines(f'{FIX}/store-asked')
+
+    # The shell keeps the entry in step by itself. Its watcher runs alone here.
+    watcher = subprocess.Popen([sys.executable, '-B', '/source/desktop/open_claims.py'], env=asking)
+    try:
+        time.sleep(1.5)
+        # An app for Word documents arrives. It is the answer at once, before
+        # anything is rewritten, because the entry's folder comes last.
+        writer(True)
+        assert system_answers(asking, WORD)[0] == 'org.example.writer.desktop'
+        until(lambda: WORD not in claimed()[1], 'Word documents to leave the entry', 10)
+        assert system_answers(asking, WORD) == ('org.example.writer.desktop',
+                                                ['org.example.writer.desktop', 'org.lumenstep.files.desktop'])
+        assert SHEET in claimed()[1] and system_answers(asking, SHEET)[0] == ENTRY
+        # From a program that asks, from the dock's opener and from Files: the app, and no question.
+        forget()
+        subprocess.run(['gio', 'open', f'{DOCS}/Budget.docx'], env=asking, check=True, timeout=20)
+        until(lambda: lines(f'{FIX}/opened') == [f'org.example.writer {DOCS}/Budget.docx'], 'the app from gio', 8)
+        forget()
+        subprocess.run([f'{WORK}/open/start', '--', f'{DOCS}/Budget.docx'], env=asking, check=True, timeout=20)
+        until(lambda: lines(f'{FIX}/opened') == [f'org.example.writer {DOCS}/Budget.docx'], 'the app from the dock', 8)
+        forget()
+        app = files_app('claims-files-app', 'Budget.docx', XDG_DATA_DIRS=asking['XDG_DATA_DIRS'])
+        key('Return')
+        app.logged('FilesOpen: result=0')
+        until(lambda: lines(f'{FIX}/opened') == [f'org.example.writer {DOCS}/Budget.docx'], 'the app from Files', 8)
+        key('shift+F10')
+        app.logged('FilesOpenWith: apps=org.example.writer.desktop,')
+        app.shot('claims-files-open-with-app', settle=1.0)
+        key('Escape')
+        time.sleep(.4)
+        assert not any(ENTRY in line for line in lines(app.log_path))
+        app.close()
+        assert not lines(f'{FIX}/store-asked')
+
+        # The app is removed again: the kind comes back to the entry.
+        writer(False)
+        until(lambda: WORD in claimed()[1], 'Word documents to return to the entry', 10)
+        assert system_answers(asking, WORD)[0] == ENTRY
+        assert sorted(claimed()[1]) == sorted(kinds)
+    finally:
+        watcher.terminate()
+        watcher.wait(5)
+    forget()
+    app = asked_through_the_system('claims-word-again', 'Budget.docx')
+    key('Escape')
+    left(app)
+    assert not lines(f'{FIX}/opened') and not lines(f'{FIX}/store-asked')
 
 
 # ---- Files ------------------------------------------------------------------
@@ -608,8 +788,8 @@ def real_catalog():
             app.close()
 
 
-SCENARIOS = dict(decisions=decisions, window=window, files=files, mail=mail, store_cold=store_cold, install=install,
-                 real_catalog=real_catalog)
+SCENARIOS = dict(decisions=decisions, window=window, claims=claims, files=files, mail=mail, store_cold=store_cold,
+                 install=install, real_catalog=real_catalog)
 
 sample_pictures()
 failed = []

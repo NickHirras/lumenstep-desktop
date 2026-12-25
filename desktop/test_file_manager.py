@@ -224,7 +224,13 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
         listen_app = fake_app('org.lumenstep.music.desktop', 'Listen', ('audio/mpeg', 'audio/flac'))
         cyn_app = fake_app('Cynthiune.desktop', 'Cynthiune', ('audio/mpeg',))
 
-        all_apps = [files_app, zipper_app, gws_app, listen_app, cyn_app]
+        # lumen-open's hidden entry for kinds no app opens: PDF has no app here,
+        # and GIO also names the entry for a kind underneath one it claims.
+        open_app = fake_app('org.lumenstep.open.desktop', 'Find an App', ('application/pdf', 'application/zip'),
+                            filename='/run/user/1000/lumenstep.sample/open/applications/org.lumenstep.open.desktop')
+        open_app.should_show.return_value = False
+
+        all_apps = [files_app, zipper_app, gws_app, listen_app, cyn_app, open_app]
         with patch.object(prefs_mod.Gio.AppInfo, 'get_all', return_value=all_apps), \
              patch.object(prefs_mod.Gio.AppInfo, 'get_all_for_type', side_effect=lambda m: [
                  a for a in all_apps if m in a.get_supported_types()
@@ -240,6 +246,8 @@ class MimeDefaultsAndPreferencesTests(unittest.TestCase):
             self.assertEqual(defaults['Folders'], {'names': ['Files'], 'index': -1})
             self.assertEqual(defaults['Archives'], {'names': ['Files'], 'index': 0})
             self.assertEqual(defaults['Audio'], {'names': ['Listen'], 'index': 0})
+            self.assertNotIn('PDF', defaults)
+            self.assertFalse([key for key, row in defaults.items() if 'Find an App' in row.get('names', ())])
             p.update('Archives', 0)
             arc_mimes = [c.args[0] for c in files_app.set_as_default_for_type.call_args_list]
             self.assertIn('application/zip', arc_mimes)

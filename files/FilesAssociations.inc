@@ -41,6 +41,8 @@ static BOOL filesShouldExcludeAppInfo(GAppInfo *app, NSSet *installedIDs)
         [appID isEqual:@"Zipper.desktop"]) {
         return YES;
     }
+    // lumen-open's stand-in for kinds no app opens is not an app to choose.
+    if ([appID isEqual:@LMOpenerDesktopID]) return YES;
     NSString *replacement = filesStockReplacementDesktopID(appID);
     if (replacement && [installedIDs containsObject:replacement]) {
         return YES;

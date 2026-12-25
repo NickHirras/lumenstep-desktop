@@ -16,6 +16,11 @@
 
 @class LMReview;
 
+// lumen-open's hidden desktop entry. It claims the kinds of file that no app
+// opens, so programs which ask the system for a default app arrive at the
+// same question. Leave it out of any list of apps a person chooses from.
+#define LMOpenerDesktopID "org.lumenstep.open.desktop"
+
 typedef enum {
     LMOpenOpened,       // The file's app has it.
     LMOpenAsked,        // The sheet is on screen. It finishes without the caller.

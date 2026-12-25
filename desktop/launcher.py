@@ -10,6 +10,7 @@ import cairo
 from gi.repository import Gtk, Gdk, Gio, GLib
 from arrangements import group_icon
 from catalog import Catalog, Pins
+from open_claims import Claims
 from tile_pairs import (
     LAYOUT_PAIR,
     cell_norm_box,
@@ -363,6 +364,10 @@ class Launcher:
         if programs is None:
             self.changes = Gio.AppInfoMonitor.get()
             self.changes.connect('changed', self.refresh)
+            # An app installed or removed changes which kinds of file no app opens.
+            self.claims = Claims()
+            self.changes.connect('changed', self.claims.refresh)
+            self.claims.refresh()
             if self.catalog.tree is not None:
                 self.catalog.tree.connect('changed', self.refresh)
         self._setup_dock_watch()

@@ -7,6 +7,13 @@ export LUMEN_LOGIN=1 LUMEN_DESKTOP=1 LUMEN_NATIVE=1 LUMEN_OUT="$LUMEN_RUN/out"
 export GDK_BACKEND=wayland PYTHONDONTWRITEBYTECODE=1
 export PATH="$root/bin:$PATH"
 source "$root/desktop/toolkit-env"
+# Last among the data folders comes lumen-open's hidden entry for the kinds of
+# file no app opens, so every real app is found before it. The shell keeps it
+# in step with the apps on the computer (desktop/open_claims.py), and it goes
+# with the session. See open/README.md.
+export LUMEN_OPEN_CLAIMS="$LUMEN_RUN/open"
+mkdir -p "$LUMEN_OPEN_CLAIMS/applications"
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$LUMEN_OPEN_CLAIMS"
 if [[ -n ${DISPLAY:-} ]]; then
     export GDK_BACKEND=wayland,x11 QT_QPA_PLATFORM='wayland;xcb'
     dbus-update-activation-environment --systemd DISPLAY || true
