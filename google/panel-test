@@ -97,7 +97,8 @@ def check():
             while desktop.settings.profile.get('name') != 'Robin Hill' and time.monotonic() < deadline:
                 time.sleep(.1)
             assert desktop.settings.profile.get('name') == 'Robin Hill'
-            click(1056, 436)  # Save Full name on the 1600×1000 fixture
+            # Full name is below the pictures and out of sight, so its Save is reached by keyboard.
+            activate('full name', 'Tab', 'space')
             # The initial profile read can still be the latest call on a slow runner.
             deadline = time.monotonic() + 5
             while call('name', 'Robin Hill') not in profile_service.mock_calls and time.monotonic() < deadline:
@@ -258,7 +259,7 @@ def check():
             activate('wallpaper', 'space')
             time.sleep(1)
             subprocess.run(['grim', str(OUT / 'wallpaper.png')], check=True)
-            click(913,545)
+            click(903,475)  # Dawn, the second picture
             selection = Path.home()/'.config/lumenstep-wallpaper.json'
             for _ in range(30):
                 if selection.exists():
@@ -347,16 +348,17 @@ def check():
             assert (OUT/'settings-page').read_text() == 'Users'
             for _ in range(12):
                 move('scroll-up')
-            compact_click(90,355)  # Input Devices near the top
-            assert (OUT/'settings-page').read_text() == 'Input Devices'
+            compact_click(90,177)  # The first row, back at the top
+            assert (OUT/'settings-page').read_text() == 'Network'
             activate('tap to click')
             move('900 630')
             for _ in range(12):
                 move('scroll-down')
             subprocess.run(['grim', str(OUT / 'compact.png')], check=True)
-            compact_click(940,355)  # Disable when a mouse is connected
+            compact_click(797,305)  # Right, the last choice on the Touchpad page: its primary button
             time.sleep(.6)
-            assert ET.parse(config).findtext('.//device[@category="touchpad"]/sendEventsMode') == 'disabledOnExternalMouse'
+            assert json.loads(input_cfg.read_text())['pad.leftHanded'] == 1
+            assert ET.parse(config).findtext('.//device[@category="touchpad"]/leftHanded') == 'yes'
             print('Verified independent Settings sidebar and content scrolling at 1024x540')
         assert not desktop.layers.had_failure, 'LumenShell exited during panel test'
         (OUT / 'passed').touch()
