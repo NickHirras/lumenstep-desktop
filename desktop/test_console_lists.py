@@ -73,6 +73,20 @@ class Lists(unittest.TestCase):
         self.assertIsNone(self.view.dashboard)
         self.assertFalse(self.view.line)
 
+    def test_pinned_count_uses_the_spare_row_and_yields_to_menu(self):
+        self.open('/apps')
+        pins = Mock()
+        pins.hint.return_value = '2 pinned · /context'
+        self.view.pins = object()
+        with patch.dict(sys.modules, console_pins=pins):
+            self.assertIn('2 pinned · /context', self.draw(12, 24))
+            self.keys(curses.KEY_RIGHT)
+            self.assertNotIn('2 pinned', self.draw())
+            pins.hint.return_value = ''
+            self.keys(curses.KEY_LEFT)
+            self.assertNotIn('2 pinned', self.draw())
+        self.assertFalse(self.calls)
+
     def test_nested_destination_and_refresh(self):
         self.open('/windows')
         self.keys(*'june', curses.KEY_RIGHT, curses.KEY_DOWN, curses.KEY_RIGHT)

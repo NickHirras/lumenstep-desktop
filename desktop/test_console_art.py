@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
 testenv.isolate()
 
-from console_art import Light, Palette, SWEEP, WIDE_COLUMNS
+from console_art import Light, Palette, SelectionTrail, SKIES, SWEEP, WIDE_COLUMNS, outcome
 
 
 class ArtTests(unittest.TestCase):
@@ -51,6 +51,65 @@ class ArtTests(unittest.TestCase):
         self.assertEqual(frame(.5, theme='mono'), frame(1, theme='mono'))
         with patch.dict(os.environ, LUMEN_REDUCED_MOTION='YES'):
             self.assertEqual(frame(.5), frame(1))
+
+    def test_progress_never_rounds_up_or_marks_unknown_as_success(self):
+        for palette in (Palette(), Palette('mono')):
+            def meter(fraction, cells=4):
+                output = []
+                def put(y, x, glyph, attr):
+                    self.assertEqual((y, x), (2, 8 + len(output)))
+                    output.append(glyph)
+                palette.progress(put, 2, 8, cells, fraction)
+                return ''.join(output)
+            self.assertEqual(meter(.499), '█▉─·')
+            self.assertEqual(meter(0), '───·')
+            self.assertEqual(meter(1), '████')
+            self.assertEqual(meter(None), '┄┄┄┄')
+            self.assertEqual(meter(1, 0), '')
+            self.assertEqual(meter(.5, 1), '▌')
+        self.assertEqual(outcome('completed'), ('✓', 'good'))
+        self.assertEqual(outcome('Failed'), ('×', 'error'))
+        for state in ('Canceled', 'Partial', 'Unknown', 'Requested', 'Other'):
+            self.assertNotEqual(outcome(state)[1], 'good')
+
+    def test_selection_reversal_preserves_motion_and_reduced_mode_settles(self):
+        palette = Palette()
+        trail = SelectionTrail()
+        cells = []
+        def focus(row, age):
+            trail.draw(lambda y, *args: cells.append(y), palette, row, age)
+        with patch('console_art.time.monotonic', side_effect=[0, 1, 1.03, 1.03, 1.04, 1.05]):
+            focus(4, None)
+            focus(7, 0)
+            self.assertEqual(cells, [4])
+            focus(7, .03)
+            self.assertGreater(trail.speed, 0)
+            last = trail.position, trail.speed
+            focus(4, 0)
+            self.assertEqual((trail.position, trail.speed), last)
+            cells.clear()
+            focus(4, None)
+            self.assertEqual((trail.position, trail.speed), (4, 0))
+            focus(12, 0)
+            self.assertFalse(cells)
+
+    def test_view_change_reveals_the_gradient_then_stops(self):
+        palette = Palette('glacier')
+        def rail(age, review=False):
+            cells = []
+            palette.rail(lambda y, x, text, style: cells.append((text, style)), 1, 68, age, review)
+            return cells
+        frame = rail(SWEEP/2)
+        self.assertEqual(len(frame), len(rail(None)))
+        self.assertEqual(frame[-1], ('─', palette.styles['rule']))
+        self.assertEqual(sum(ch == '◆' for ch, _ in frame), 1)
+        self.assertEqual(rail(SWEEP+1), rail(None))
+        self.assertEqual(rail(.2, True), rail(None, True))
+        light = Light(True)
+        light.trigger()
+        light.enabled = False
+        self.assertIsNone(light.sample(light.start+.01))
+        self.assertIsNone(light.start)
 
     def test_compact_and_full_sunrise_stay_within_the_banner(self):
         p = Palette()
@@ -98,7 +157,7 @@ class ArtTests(unittest.TestCase):
 
     def test_contrast_adjusted_skies_and_pair_budget_include_image_reserve(self):
         from console_preferences import THEMES
-        for theme in ('aurora', 'ember', 'orchid', 'lagoon', 'solstice'):
+        for theme in SKIES:
             palette = Palette(theme)
             dark = palette.ramp
             palette.adapt('light', '1766D8')
@@ -113,6 +172,7 @@ class ArtTests(unittest.TestCase):
                     palette.banner(put, 15, 80, age, False)
                     for preview in THEMES:
                         sample = palette.preview(preview)
+                        sample.selection(0)
                         sample.rail(put, 22, 120, age)
                         sample.banner(put, 4, 58, age, False)
                     return cells
@@ -135,6 +195,19 @@ class ArtTests(unittest.TestCase):
         self.assertEqual(rail('mono'), rail('mono', SWEEP/2))
         self.assertEqual(rail('ocean'), rail(None))
         self.assertIs(p.ramp, original)
+
+    def test_mono_can_preview_color_but_no_color_cannot(self):
+        p = Palette('mono')
+        p.adapt('light', '#16A34A')
+        sample = p.preview('meadow')
+        self.assertTrue(sample.rich and sample.light)
+        self.assertEqual(sample.styles['accent'], sample.pair(sample.ramp[5]))
+        self.assertFalse(p.rich or p.pairs)
+        self.assertEqual(p.selection(0), curses.A_REVERSE)
+        with patch.dict(os.environ, NO_COLOR=''):
+            self.init.reset_mock()
+            self.assertFalse(Palette('mono').preview('glacier').rich)
+            self.init.assert_not_called()
 
     def test_small_lockup_and_job_motion(self):
         for variant in ('lagoon', 'solstice'):

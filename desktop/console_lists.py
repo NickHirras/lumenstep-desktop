@@ -6,12 +6,11 @@ coordinates or positions, across live updates. A command is always explicit,
 never inferred from a searchable label.
 """
 import curses
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 import shlex
 
-from console_art import OMEGA, glow
+from console_art import SelectionTrail, glow, outcome
 from console_rich import clip, width
 from console_selection import Menu, Review, Selection, highlights
 
@@ -67,9 +66,10 @@ def action_command(line):
         case ('files' | 'desk' | 'activity' | 'status' | 'windows' | 'jobs' | 'audio' | 'network' | 'power' | 'apps' | 'workspace'
               | 'chats' | 'agents' | 'health' | 'board' | 'home' | 'layout' | 'tabs' | 'split' | 'examples' | 'find' | 'transcript' | 'preferences' | 'widgets'
               | 'bluetooth' | 'remote' | 'vm' | 'comparisons' | 'schedule' | 'workflow' | 'recipe'
-              | 'commands' | 'scene' | 'settings' | 'dev' | 'center',):
+              | 'commands' | 'scene' | 'settings' | 'dev' | 'center'
+              | 'today' | 'inbox' | 'context' | 'sidebar' | 'themes',):
             return Command(argv)
-        case ('dev', 'git' | 'queue' | 'ci' | 'debs'):
+        case ('dev', 'git' | 'queue' | 'ci' | 'debs' | 'failures' | 'release'):
             return Command(argv)
         case ('chat' | 'open' | 'doctor' | 'edit' | 'run' | 'session', _):
             return Command(argv)
@@ -94,7 +94,7 @@ class Browser:
         self.page = 1
         self.first = 0
         self.track = {}
-        self.cursor = self.trail = None
+        self.trail = SelectionTrail()
         self.depth = 0
         self.selected = spec.rows[spec.index].id if 0 <= spec.index < len(spec.rows) else None
         self.identities = {}
@@ -299,10 +299,12 @@ class Browser:
                 self.selection.anchor = self.selected
 
     def viewport(self, put, palette, h, track_x, index, size):
+        if self.page != h-7 or self.depth != len(self.stack):
+            self.trail = SelectionTrail()
         self.page = max(2, h-7)
         # Keep the viewport still until the selection reaches its edge.
         if self.depth != len(self.stack):
-            self.depth, self.first, self.cursor, self.trail = len(self.stack), 0, None, None
+            self.depth, self.first = len(self.stack), 0
         edge = min(2, self.page//4)
         first = max(index+edge+1-self.page, min(self.first, index-edge))
         first = self.first = max(0, min(first, size-self.page))
@@ -342,25 +344,20 @@ class Browser:
         put(3 if menu else 2, 2, '❯ ' + prompt, 'accent' if query else 'muted')
         targets = self.marked_ids
         count = len(targets)
-        if self.marked and not menu:
-            status = f'{count} marked'
+        if not menu:
+            status = f'{count} marked' if self.marked else ''
             if count != len(self.marked):
                 status += f' · {len(self.marked)-count} hidden'
-            put(3, 2, clip(status, w-4), 'accent')
+            if getattr(view, 'pins', None):
+                from console_pins import hint
+                pinned = hint(view)
+                combined = '   '.join(filter(None, (status, pinned)))
+                if width(combined) <= w-4:
+                    status = combined
+            if status:
+                put(3, 2, clip(status, w-4), 'accent')
         first = self.viewport(put, palette, h, w-2, index, len(rows))
-        # The actual selection and click targets move immediately. Only the
-        # leading accent follows the HIG spring between adjacent rows.
-        position = 4 + index-first
-        if self.cursor != position:
-            self.trail, self.cursor = self.cursor, position
-        if age is None or index < 0:
-            self.trail = None
-        if self.trail is not None and 0 < abs(self.trail-position) <= 3:
-            t = age * OMEGA
-            distance = (self.trail-position)*(1+t)*math.exp(-t)
-            y = position + round(distance)
-            if y != position and 4 <= y < h-3:
-                put(y, 1, '╹' if distance < 0 else '╻', palette.ink((y-4)/self.page))
+        self.trail.draw(put, palette, 4+index-first if index >= 0 else None, age)
         self.cells.clear()
         for i in range(first, min(len(rows), first+self.page)):
             row, y = rows[i], 4+i-first
@@ -371,6 +368,12 @@ class Browser:
                 put(y, 1, '▌', palette.ink((y-4)/self.page, glow(age, .12)))
                 put(y, 2, ' '*(w-4), style)
             detail = clip(row.detail, w//2-4) if w >= 52 or self.stack else ''
+            tone = 'muted'
+            if not menu and self.spec.title in ('Activity', 'Build queue', 'Jobs', 'Agents'):
+                mark, tone = outcome(row.detail)
+                if mark:
+                    # Keep the outcome visible even when the row fits only a mark.
+                    detail = mark + ' ' + row.detail if width(row.detail)+2 <= w//2-2 else mark
             prefix = '› ' if active else '  '
             if self.marked and not menu:
                 prefix += '✓ ' if row.id in self.marked else '  '
@@ -381,7 +384,7 @@ class Browser:
                 for start, end in highlights(label, query):
                     put(y, 4+width(label[:start]), label[start:end], ink | curses.A_UNDERLINE)
             if detail:
-                put(y, w-3-width(detail), detail, style if active else 'muted')
+                put(y, w-3-width(detail), detail, style if active else tone)
         if not rows:
             put(4, 2, 'No matches' if query else 'No items', 'muted')
         palette.rail(put, h-3, w, age)

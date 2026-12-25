@@ -6,6 +6,7 @@ import json
 import time
 
 import clock_format
+from console_art import outcome
 from console_dashboard import Samples
 from console_home import _count, _fetch, _fit, _hidden, _plural, _private, _threads
 import console_lists as lists
@@ -83,7 +84,17 @@ def _card(section, data, state, view, clock):
                 rows = [(start.title(label), 'Build') for label in jobs_summary(view)[:3]]
             except _ERRORS:
                 rows.append(('Build queue unavailable', ''))
-        jobs = [(name, detail) for name, _, detail, _ in start.jobs(data)]
+        # Keep measured percentages distinct from arbitrary application labels.
+        measured = {}
+        source = data.get('jobs')
+        if isinstance(source, list):
+            for job in source[:40]:
+                if isinstance(job, dict) and isinstance(job.get('id'), str):
+                    pct = job.get('percent')
+                    valid = type(pct) is int and 0 <= pct <= 100 and not job.get('stopping')
+                    measured.setdefault(job['id'], pct if valid else None)
+        jobs = [(name, measured[ident] if measured[ident] is not None else detail)
+                for name, _, detail, ident in start.jobs(data)]
         if data.get('unavailable'):
             jobs = [('Desktop jobs unavailable', '')]
         # Keep both sources visible even if only two lines fit.
@@ -405,13 +416,25 @@ class Center:
         if not rows:
             put(y+1, x+3, _fit(_EMPTY[section], cells-3), 'muted')
         for j, (name, detail) in enumerate(rows[:size-1], 1):
+            color = 'muted'
+            if type(detail) is int:
+                percent, detail = detail, f'{detail}%'
+                color = 'accent'
+                if cells >= 34:
+                    span = min(20, cells//3)
+                    palette.progress(put, y+j, end-5-span, span, percent/100)
+                    put(y+j, x+3, _fit(name, cells-span-10), 'text')
+                    put(y+j, end-width(detail), detail, color)
+                    continue
+            elif section in ('activity', 'agents'):
+                mark, color = outcome(detail)
+                if mark and width(detail)+2 <= cells-10:
+                    detail = mark + ' ' + detail
             if width(detail) > cells-10:
                 detail = ''
             space = cells-3-(width(detail)+2 if detail else 0)
             put(y+j, x+3, _fit(name, space), 'text')
             if detail:
-                color = 'warning' if detail in ('Permission', 'Needs answer', 'Failed') else (
-                    'accent' if detail == 'Undo available' else 'muted')
                 put(y+j, end-width(detail), detail, color)
 
     def _body(self, put, space, w):

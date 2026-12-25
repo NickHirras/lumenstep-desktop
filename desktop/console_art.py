@@ -19,6 +19,7 @@ else:
     raise FileNotFoundError('Missing LumenStep design tokens')
 SWEEP = _tokens['motion']['copyPulse'][0] / 1000
 OMEGA = _tokens['springs']['effectsDefault'][0]
+TRAVEL = _tokens['time']['progressTravel'] / 1000
 FRAME_MS = 33
 
 # Indexed inks leave the terminal's default background and ANSI palette intact.
@@ -33,9 +34,11 @@ SKIES = {
     'lagoon': (16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 8, 10),
     'solstice': (17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4),
     'orchid': (13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 0, 1),
+    'meadow': (10, 9, 8, 7, 6, 7, 6, 5, 4, 3, 4, 5),
+    'glacier': (16, 15, 14, 13, 12, 11, 12, 13, 14, 15, 16, 17),
 }
 _SELECTIONS = {'violet': 54, 'amber': 94, 'ocean': 23, 'aurora': 29, 'ember': 89, 'orchid': 55,
-               'lagoon': 23, 'solstice': 89}
+               'lagoon': 23, 'solstice': 89, 'meadow': 22, 'glacier': 24}
 
 SPECTRUM = (210, 209, 215, 221, 228, 191, 155, 119, 120, 84, 85, 86,
             123, 81, 75, 69, 105, 141, 135, 171, 213, 206, 205, 204)
@@ -122,7 +125,7 @@ class Light:
         if self.start is None:
             return None
         age = now - self.start
-        if age >= self.duration or reduced_motion():
+        if not self.enabled or age >= self.duration or reduced_motion():
             self.start = None
             return None
         return age
@@ -133,6 +136,52 @@ def glow(age, fraction):
         return 0
     t = max(0, age - fraction * SWEEP) * OMEGA
     return round(3 * t * math.exp(1 - t))
+
+
+class SelectionTrail:
+    """A one-cell accent. Focus, click targets and text always move immediately."""
+    target = None
+
+    def draw(self, put, palette, row, age):
+        if row is None or age is None or not palette.rich or self.target is None or abs(row-self.target) > 3:
+            self.target = self.position = row
+            self.speed = 0
+            self.when = time.monotonic()
+            return
+        # Evolve toward the previous target first so reversing direction
+        # preserves instantaneous position and velocity across key repeats.
+        now = time.monotonic()
+        elapsed = now-self.when
+        offset = self.position-self.target
+        travel = (self.speed + OMEGA*offset) * elapsed
+        decay = math.exp(-OMEGA*elapsed)
+        self.position = self.target + (offset+travel)*decay
+        self.speed = (self.speed-OMEGA*travel)*decay
+        self.target, self.when = row, now
+        y = round(self.position)
+        if y != row:
+            put(y, 1, '╹' if y < row else '╻', palette.ink(.5))
+
+
+def outcome(state):
+    """Always pair the mark with the actual state. Unknown never means success."""
+    match state.casefold():
+        case 'completed' | 'done' | 'verified' | 'succeeded' | 'saved':
+            return '✓', 'good'
+        case 'failed' | 'error':
+            return '×', 'error'
+        case 'permission' | 'needs answer' | 'blocked' | 'partial' | 'unknown' | 'unconfirmed':
+            return '!', 'warning'
+        case 'canceled' | 'cancelled' | 'skipped' | 'stopped':
+            return '–', 'muted'
+        case 'undone' | 'undo available':
+            return '↶', 'accent'
+        case 'queued' | 'requested':
+            return '○', 'muted'
+        case 'running' | 'stopping' | 'canceling':
+            return '…', 'accent'
+        case _:
+            return '', 'muted'
 
 
 class Palette:
@@ -159,6 +208,8 @@ class Palette:
 
     def adapt(self, scheme, accent):
         if not self.rich:
+            if self.variant == 'mono':
+                self._appearance = scheme, accent
             return
         # An explicit terminal background takes priority over the desktop.
         bg = os.getenv('COLORFGBG', '').split(';')[-1]
@@ -189,13 +240,24 @@ class Palette:
 
     def preview(self, theme):
         """Use the live pair cache without redefining any colors on screen."""
-        if theme == self.variant or not self.rich:
+        if theme == self.variant:
             return self
         if theme == 'mono':
             return Palette('mono')
+        if self.variant == 'mono':
+            # A saved Mono theme can still preview color on a capable terminal.
+            # The palette constructor enforces NO_COLOR and the terminal limits.
+            if not hasattr(self, '_preview'):
+                self._preview = Palette()
+            self._preview.adapt(*getattr(self, '_appearance', (None, None)))
+            return self._preview.preview(theme)
+        if not self.rich:
+            return self
         sample = copy(self)
         sample.variant = theme
         sample.ramp = ramp(theme, self.light, self.theme[1])
+        sample.styles = dict(self.styles, accent=self.pair(sample.ramp[5]),
+                             title=self.pair(sample.ramp[8]) | curses.A_BOLD)
         return sample
 
     def ink(self, fraction, shine=0):
@@ -221,23 +283,48 @@ class Palette:
             return '…'
         return '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[int(tick*7) % 10]
 
+    def progress(self, put, y, x, cells, fraction, *, tick=None, moving=False):
+        """Show only confirmed work. An unknown total travels on the job's own clock."""
+        if cells <= 0:
+            return
+        if fraction is None:
+            if not (moving and self.rich and tick is not None) or reduced_motion():
+                put(y, x, '┄' * cells, self.styles['muted'])
+                return
+            crest = int(tick / TRAVEL * cells) % cells
+            for i in range(cells):
+                distance = (crest-i) % cells
+                glyph = '╸━▓▒░'[distance] if distance < 5 else '─'
+                put(y, x+i, glyph, self.ink(i/max(1, cells-1), max(0, 3-distance)))
+            return
+        units = int(max(0, min(1, fraction)) * cells * 8)
+        for i in range(cells):
+            fill = min(8, max(0, units - 8*i))
+            if fill:
+                put(y, x+i, '▏▎▍▌▋▊▉█'[fill-1], self.ink(i/max(1, cells-1)))
+            else:
+                put(y, x+i, '·' if i == cells-1 else '─', self.styles['rule'])
+
     def stream(self, put, w, tick, moving):
-        """A fixed-width signal, advanced only by incoming turn refreshes."""
-        span = min(24, (w-5)//2)
-        head = int(tick * 4) % (span+5) if moving and self.rich and tick and not reduced_motion() else -1
-        for i in range(span):
-            distance = head-i
-            glyph = '╸━▓▒░'[distance] if 0 <= distance < 5 else '─'
-            put(1, 2+i, glyph, self.ink(i/(span-1), 3-distance if 0 <= distance < 3 else 0))
+        self.progress(put, 1, 2, min(24, (w-5)//2), None, tick=tick, moving=moving)
 
     def rail(self, put, y, w, age, reviewing=False):
         if reviewing:
             put(y, 1, '─' * (w-3), 'warning')
             return
+        # Reveal the destination gradient behind the glint. The rail is
+        # continuous from the first frame, even if a new view interrupts it.
+        if not self.rich:
+            age = None
+        crest = round((age-1/OMEGA)/SWEEP * (w-4)) + 1 if age is not None else w
         for x in range(1, w-2):
-            f = (x-1) / (w-4)
+            if x > crest:
+                put(y, x, '─', self.styles['rule'])
+                continue
+            f = (x-1) / max(1, w-4)
             shine = glow(age, f)
-            put(y, x, '━' if shine == 3 else '─', self.ink(f, shine))
+            ch = '◆' if x == crest else '━' if shine == 3 else '─'
+            put(y, x, ch, self.ink(f, shine))
 
     def banner(self, put, y, w, age, landscape):
         if w < max(map(len, LOGO)) + 6:

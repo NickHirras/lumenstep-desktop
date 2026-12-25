@@ -16,6 +16,7 @@ testenv.isolate()
 
 from assistant_broker import AssistantBroker
 from console_art import Palette
+from console_lists import action_command
 import console_preferences as prefs
 from console_rich import width
 
@@ -82,6 +83,55 @@ class ConsolePreferences(unittest.TestCase):
         self.assertIsNone(prefs.shortcut(saved, curses.KEY_F2))
         self.path.write_text(json.dumps(saved))
         self.assertEqual(prefs.load(), prefs.defaults())
+
+    def test_view_shortcuts_accept_only_the_exact_commands(self):
+        values = prefs.defaults()
+        for view in ('today', 'inbox', 'context', 'sidebar', 'themes', 'dev failures', 'dev release'):
+            for suffix in ('', ' extra'):
+                line = '/' + view + suffix
+                values['shortcuts'][0] = line
+                self.assertEqual(bool(prefs.shortcut(values, curses.KEY_F2)), not suffix)
+                self.assertEqual(bool(action_command(line)), not suffix)
+
+    def test_gallery_apply_cancel_and_concurrent_edits(self):
+        self.panel = prefs.Preferences(self.rpc, gallery=True)
+        self.assertFalse(self.keys(DOWN, ' ', ESC))
+        self.assertFalse(self.path.exists())
+        self.panel = prefs.Preferences(self.rpc, gallery=True)
+        self.assertEqual(self.keys(DOWN, ENTER), dict(prefs.defaults(), theme='ocean'))
+        self.panel = prefs.Preferences(self.rpc, gallery=True)
+        self.assertEqual(self.panel.preview, 'ocean')
+        other = prefs.Preferences(self.rpc)
+        other.values['motion'] = 'reduced'
+        saved = other.key('s')
+        self.assertIsNone(self.keys(DOWN, ENTER))
+        self.assertIn('changed', self.panel.note)
+        self.assertEqual(prefs.load(), saved)
+        self.path.write_bytes(b'{')
+        self.panel = prefs.Preferences(self.rpc, gallery=True)
+        self.assertIsNone(self.keys(DOWN, ENTER))
+        self.assertIn('/preferences', self.panel.note)
+        self.assertEqual(self.path.read_bytes(), b'{')
+        self.rpc.assert_not_called()
+
+    def test_no_color_gallery_click_preview_is_inert_double_click_applies(self):
+        view = SimpleNamespace(screen=Mock(), palette=Palette())
+        self.panel = prefs.Preferences(self.rpc, gallery=True)
+        def click(x, y, button):
+            self.panel.draw(view, lambda *args: None, 22, 80)
+            with patch('curses.getmouse', return_value=(0, x, y, 0, button)):
+                return self.keys(curses.KEY_MOUSE)
+        row = 3 + prefs.THEMES.index('meadow')
+        click(25, row, curses.BUTTON1_CLICKED)
+        self.assertEqual(self.panel.preview, 'meadow')
+        self.assertFalse(self.panel.still)
+        click(49, 5, curses.BUTTON1_DOUBLE_CLICKED)
+        self.assertEqual(self.panel.preview, 'meadow')
+        self.assertFalse(self.path.exists())
+        saved = click(4, row+1, curses.BUTTON1_DOUBLE_CLICKED)
+        self.assertEqual(saved['theme'], 'glacier')
+        self.assertEqual(prefs.load(), saved)
+        self.rpc.assert_not_called()
 
     def test_new_chats_only_and_catalog_recheck(self):
         self.keys(DOWN, DOWN, ENTER, DOWN, ENTER, ENTER, ENTER)
@@ -259,7 +309,7 @@ class ConsolePreferences(unittest.TestCase):
         view = SimpleNamespace(palette=Palette(), screen=Mock())
         self.panel.values['motion'] = 'reduced'
         self.keys(ENTER)
-        for h, w in ((12, 24), (16, 96), (25, 122)):
+        for h, w in ((12, 24), (14, 42), (12, 68), (18, 68), (16, 96), (25, 122)):
             def frame(age):
                 cells = {}
                 def put(y, x, text, style):
@@ -272,6 +322,13 @@ class ConsolePreferences(unittest.TestCase):
                 self.panel.index = i
                 settled = frame(None)
                 self.assertEqual(settled, frame(.2))
-                self.assertEqual(any('Preview' in text for text, _ in settled.values()), w >= 96)
+                text = ' '.join(value for value, _ in settled.values())
+                self.assertIn('Preview', text)
+                self.assertIn('62%', text)
+                self.assertIn(theme.capitalize(), text)
+                if h >= 18:
+                    self.assertIn('✓ Completed', text)
+                    self.assertIn('× Failed', text)
+        self.assertLess(len(view.palette.pairs), 84)
         self.assertEqual(self.panel.values['theme'], 'system')
         self.assertFalse(self.path.exists())

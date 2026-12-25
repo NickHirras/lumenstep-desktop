@@ -2,15 +2,22 @@
 
 ## Try a theme
 
-At an empty prompt, press **F6** or enter `/preferences`. Open **Theme** and use the arrows, mouse wheel or a click to select a palette. In a 256-color terminal, the line above the controls previews the gradient. Larger windows also show the Lumen wordmark. A filled circle marks the current choice.
+Enter **`/themes`** to open the gallery. Move with **↑** and **↓**, scroll the mouse wheel or click a theme. **❯** points to the preview and **●** marks your current choice. Press **Return** or double-click a theme to apply and save it. **Esc** leaves your settings unchanged.
 
-Press **Return** or double-click a theme to choose it. Press **s** or click **Save** to keep the change. **Esc** returns to the previous screen. Leaving Preferences without saving discards the draft.
+To try a theme alongside other settings, press **F6** at an empty prompt or enter `/preferences` and open **Theme**. Here **Return** or a double-click updates your draft. Press **s** or click **Save** to keep the changes. **Esc** goes back one level. Leaving Preferences without saving discards the draft. You can also assign `/themes` to a function key.
+
+The preview shows a selection and a sample progress bar. Wider terminals also show the wordmark and example jobs. These examples use local sample data and never start a job. A 256-color terminal shows a gradient beside each palette.
 
 * **System** uses your desktop accent. **Ocean**, **Violet** and **Amber** shift the gradient around one hue.
 * **Aurora** blends green, cyan and purple. **Ember** runs from gold to deep pink. **Orchid** moves from blue through violet to coral. **Lagoon** runs from blue through turquoise to green. **Solstice** blends indigo, pink and gold. These themes also recolor the mountains and their reflection on the welcome screen.
-* **Mono** and the `NO_COLOR` environment variable disable color. On terminals with a smaller palette, Lumen uses the terminal’s own colors. The selection arrow, checkboxes and diff markers work without color.
+* **Meadow** shifts from mint to lemon. **Glacier** pairs icy cyan with indigo.
+* **Mono** uses the terminal’s ink. You can still preview another palette in the gallery. Set `NO_COLOR` to suppress color even in previews. On terminals with a smaller palette, Lumen uses the terminal’s own colors. The selection arrow, checkboxes and diff markers work without color.
 
-The welcome screen uses a short sunrise animation. In lists the highlight moves immediately, with a brief trail along the left edge. Running jobs animate the tab marker when they refresh. Choose **Motion → Reduced** or start with `LUMEN_REDUCED_MOTION=1 lumen` for a still view. The desktop’s Reduce Motion setting takes precedence.
+## Follow work in progress
+
+Open `/center` to check jobs. When the desktop reports a percentage, Lumen shows the number and adds a bar where space permits. Streams with an unknown total show a traveling highlight as updates arrive. In **Activity**, **✓ Completed** and **× Failed** distinguish the outcomes of builds. **!** draws attention to a partial result or a question that needs your answer.
+
+The welcome screen uses a short sunrise animation. A glint crosses the rule when a view opens. In lists the highlight moves immediately, with a brief trail along the left edge. Choose **Motion → Reduced** or start with `LUMEN_REDUCED_MOTION=1 lumen` for a still view. The desktop’s Reduce Motion setting takes precedence. Counts, selection and results remain visible.
 
 ## Read a reply
 

@@ -14,10 +14,17 @@ import console_storage as storage
 THEMES = ('system', *console_art.HUES, *console_art.SKIES, 'mono')
 MOTION = ('system', 'reduced')
 _DEFAULTS = ('/chats', '/agents', '/chat new', '/status', '/preferences')
-_ACTIONS = (*_DEFAULTS, '/windows', '/jobs', '/audio', '/network', '/layout', '/find', '/transcript', '/tabs new', '/split', '')
+_ACTIONS = (*_DEFAULTS, '/windows', '/jobs', '/audio', '/network', '/layout', '/find', '/transcript',
+            '/tabs new', '/split', '/today', '/inbox', '/context', '/sidebar', '/themes',
+            '/dev failures', '/dev release', '')
+_TONES = dict(system='Desktop accent', ocean='Mint to violet', violet='Sky to coral', amber='Rose to mint',
+              aurora='Green to violet', ember='Gold to rose', lagoon='Blue to sea green',
+              solstice='Indigo to gold', orchid='Blue to coral', meadow='Mint to lemon',
+              glacier='Indigo and ice', mono='Terminal ink')
 _KEYS = (curses.KEY_F2, curses.KEY_F3, curses.KEY_F4, curses.KEY_F5, curses.KEY_F6)
 _LIMIT = 8192
 _INVALID = 'Unreadable preferences. Press r to restore defaults, then s to save.'
+_REPAIR = 'Restore defaults in /preferences first.'
 _CHANGED = 'Preferences changed elsewhere. Reopen /preferences.'
 _DEFAULT_AGENT = 'Assistant default'
 
@@ -79,7 +86,7 @@ def load():
 
 class Preferences:
     """Edit a private draft. Capture a fresh catalog only when choosing a provider."""
-    def __init__(self, rpc):
+    def __init__(self, rpc, *, gallery=False):
         self.rpc = rpc
         with _directory() as fd:
             self.original, self.version = _read(fd)
@@ -92,6 +99,20 @@ class Preferences:
         self.page = 1
         self.menu = ''
         self.revision = None
+        self.gallery = gallery
+        self.trail = console_art.SelectionTrail()
+        if gallery:
+            self._open()
+            if self.damaged:
+                self.note = _REPAIR
+
+    @property
+    def preview(self):
+        return self.items[self.index][0] if self.menu == 'theme' else self.values['theme']
+
+    @property
+    def still(self):
+        return self.values['motion'] == 'reduced' or self.preview == 'mono'
 
     def _save(self):
         if self.damaged:
@@ -116,6 +137,7 @@ class Preferences:
         return self.values
 
     def _pick(self, menu, items, current):
+        self.trail = console_art.SelectionTrail()
         self.menu, self.items = menu, items
         self.index = next((i for i, (value, _) in enumerate(items) if value == current), 0)
         self.current = current
@@ -178,6 +200,8 @@ class Preferences:
 
     def collection(self):
         rows = [Item(i, name) for i, name in enumerate(self._rows(False))]
+        if self.gallery:
+            return Collection('Themes', rows, self.index, lambda i: [('Apply theme', '\n')], ' ')
         if self.menu:
             return Collection('Choose ' + self.menu, rows, self.index, lambda i: [('Choose', '\n')], ' ')
         return Collection('Preferences', rows, self.row, lambda i: [('Change', '\n')], ' sr',
@@ -211,7 +235,7 @@ class Preferences:
                 self.row = min(3+len(_KEYS), max(0, self.row + delta))
             return
         if key in ('\x1b', '\x03', curses.KEY_LEFT):
-            if not self.menu:
+            if self.gallery or not self.menu:
                 return False
             self.note = ''
             if self.menu == 'effort':
@@ -222,6 +246,13 @@ class Preferences:
                 self.menu = ''
             return
         try:
+            if self.gallery:
+                if key in ('\r', '\n', curses.KEY_ENTER):
+                    if self.damaged:
+                        raise ValueError(_REPAIR)
+                    self.values['theme'] = self.preview
+                    return self._save()
+                return
             if key in ('\r', '\n', curses.KEY_ENTER, curses.KEY_RIGHT, ' '):
                 self.note = ''
                 if self.menu:
@@ -251,9 +282,36 @@ class Preferences:
         for label, value in zip(labels, values):
             yield label.ljust(18 if wide else 10) + value
 
+    def _sample(self, put, sample, h, w, age):
+        """A local example. Never fetch real jobs or reserve image color pairs."""
+        left = 40 + max(0, (w-96)//2)
+        span = min(52, w-left-3)
+        put(2, left, 'Preview  ·  ' + self.preview.capitalize(), sample.styles['title'])
+        y = 3 if h == 12 else 4
+        if w >= 96 and h >= 20:
+            sample.banner(lambda row, x, ch, style: put(row, left+x-4, ch, style),
+                          y, 58, age, landscape=False)
+            y += 6
+        elif h >= 16:
+            sample.banner(lambda row, x, ch, style: put(row, left+x-3, ch, style),
+                          y, 24, age, landscape=False)
+            y += 2
+        put(y, left, '❯ /jobs   Live Activities'.ljust(span), sample.selection(0))
+        put(y+1, left, '  /status System activity', sample.styles['muted'])
+        if y+3 < h-5:
+            put(y+3, left, 'Export', sample.styles['text'])
+            sample.progress(put, y+3, left+8, span-13, .62)
+            put(y+3, left+span-3, '62%', sample.styles['accent'])
+        for offset, (name, state) in enumerate((('Build', 'Completed'), ('Assistant', 'Needs answer'),
+                                                ('Print', 'Failed')), 4):
+            if y+offset < h-5:
+                mark, ink = console_art.outcome(state)
+                put(y+offset, left, name, sample.styles['text'])
+                put(y+offset, left+span-len(state)-2, mark + ' ' + state, sample.styles[ink])
+
     def draw(self, view, put, h, w, age=None):
         palette = view.palette
-        put(0, 2, 'lumen  /  Preferences', 'title')
+        put(0, 2, 'lumen  /  Themes' if self.gallery else 'lumen  /  Preferences', 'title')
         for x, ch in enumerate('lumen'):
             put(0, x+2, ch, palette.ink(x/4))
         if w >= 40:
@@ -262,22 +320,26 @@ class Preferences:
         put(1, 1, '─' * (w-3), 'rule')
         rows = list(self._rows(w >= 52))
         selected = self.index if self.menu else self.row
+        themes = self.menu == 'theme'
+        split = themes and w >= 68
+        swatches = themes and w >= 42
         title = ('Choose ' + self.menu) if self.menu else 'Console'
         if self.menu == 'shortcut':
             title = f'F{self.row-2} shortcut'
         put(2, 3, title, 'accent')
         if w >= 38:
-            put(2, w-9, f'{selected+1} / {len(rows)}', 'muted')
+            put(2, 28 if split else w-9, f'{selected+1} / {len(rows)}', 'muted')
         roomy = not self.menu and h >= 20
+        if self.page != h-8:
+            self.trail = console_art.SelectionTrail()
         self.page = h-8
         start = max(0, min(selected-self.page+1, len(rows)-self.page))
         self.cells = {}
-        preview = self.items[self.index][0] if self.menu == 'theme' else self.values['theme']
-        if self.values['motion'] == 'reduced' or preview == 'mono':
-            age = None
+        preview = self.preview
         sample = palette.preview(preview)
-        swatches = self.menu == 'theme' and palette.rich and w >= 42
-        self.row_end = 38 if swatches else w-3
+        if self.still or not sample.rich:
+            age = None
+        self.row_end = 38 if split else w-3
         y = 3
         for i in range(start, min(start+self.page, len(rows))):
             if roomy and i == 4:
@@ -288,32 +350,34 @@ class Preferences:
             if width(row) > w-5:
                 row = clip(row, w-6) + '…'
             if selected == i:
-                put(y, 1, '▌', palette.ink(0, console_art.glow(age, 0)))
+                if self.menu:
+                    self.trail.draw(put, sample, y, age)
+                put(y, 1, '▌', sample.ink(0, console_art.glow(age, 0)))
                 span = 18 if swatches else w-5
-                put(y, 2, row + ' '*(span-width(row)), palette.selection(0))
+                put(y, 2, row + ' '*(span-width(row)), sample.selection(0))
             else:
                 put(y, 2, row, 'text')
             if swatches:
                 theme = self.items[i][0]
-                if theme not in ('system', 'mono'):
-                    for k, ink in enumerate(console_art.ramp(theme, palette.light)):
-                        put(y, 23+k, '━', palette.pair(ink))
+                swatch = palette.preview(theme)
+                if swatch.rich:
+                    for k, ink in enumerate(swatch.ramp):
+                        put(y, 23+k, '━', swatch.pair(ink))
                 else:
-                    put(y, 23, 'Desktop accent' if theme == 'system' else 'Terminal ink', 'muted')
+                    put(y, 23, _TONES[theme], 'muted')
             y += 1
-        if swatches and w >= 96 and h >= 16:
-            # Keep the column fixed even as the picker scrolls at smaller heights.
-            left = 38 + (w-96)//2
-            put(3, left+4, 'Preview   ·   ' + preview.capitalize(), 'muted')
-            sample.banner(lambda row, x, ch, style: put(row, x+left, ch, style),
-                          5, 58, age, landscape=False)
-            if h >= 19:
-                for i, (cmd, label) in enumerate((('/status', 'System activity'), ('/jobs', 'Live Activities'))):
-                    put(11+i, left+4, cmd, sample.ink(.2+i*.6))
-                    put(11+i, left+16, label, 'text')
+        if split:
+            self._sample(put, sample, h, w, age)
         detail = self.note
         if not detail:
-            if self.menu == 'local model' or not self.menu and selected == 3:
+            if themes:
+                detail = f'● Current  {self.current.capitalize()}     {preview.capitalize()}  ·  {_TONES[preview]}'
+                if not split:
+                    detail = _TONES[preview]
+                    put(h-4, 2, 'Preview ', sample.selection(0))
+                    sample.progress(put, h-4, 11, w-17, .62)
+                    put(h-4, w-5, '62%', sample.styles['accent'])
+            elif self.menu == 'local model' or not self.menu and selected == 3:
                 detail = 'Use an offline model for unmatched requests. See /help plan.'
             elif width(rows[selected]) > w-7:
                 detail = ' '.join(rows[selected].split())
@@ -342,11 +406,12 @@ class Preferences:
         button(h-2, 2, '↑', curses.KEY_UP)
         button(h-2, 3, '↓', curses.KEY_DOWN)
         put(h-2, 5, 'Move', 'accent')
-        button(h-2, 12 if w >= 32 else 11, 'Return Choose' if w >= 32 else 'Enter Pick', curses.KEY_ENTER)
+        pick = 'Return Choose' if w >= 32 else 'Enter Pick'
+        button(h-2, 12 if w >= 32 else 11, 'Enter Apply' if self.gallery else pick, curses.KEY_ENTER)
         if not self.menu and w >= 44:
             button(h-2, 28, 'r Defaults', 'r')
         if self.menu:
-            button(h-1, 2, 'Esc Back', '\x1b')
+            button(h-1, 2, 'Esc Cancel' if self.gallery else 'Esc Back', '\x1b')
         else:
             button(h-1, 2, 's Save', 's')
             button(h-1, 11, 'Esc Cancel', '\x1b')

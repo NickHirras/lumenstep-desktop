@@ -89,6 +89,26 @@ class CenterTests(unittest.TestCase):
         self.assertIsNone(panel.next_tick)
         self.assertFalse(panel.cards or panel.cells or panel.samples.series['CPU'])
 
+    def test_measured_jobs_and_activity_outcomes_survive_without_color(self):
+        activity.build(self.view, 'packages', 0)
+        activity.build(self.view, 'build', 1)
+        panel = center.Center(self.view, [])
+        screen = self.render(panel, 34, 100)
+        for label in ('✓ Completed', '× Failed', '! Permission', '58%'):
+            self.assertIn(label, screen)
+        line = next(line for line in screen.splitlines() if 'Print booklet' in line)
+        self.assertIn('██', line)
+        panel.selected = 'jobs'
+        self.assertIn('58%', self.render(panel, 12, 24))
+        job = self.sources['jobs']['jobs'][0]
+        for change, label in ((dict(stopping=True), 'Canceling'),
+                              (dict(stopping=False, percent=None, app='50%'), '50%')):
+            job.update(change)
+            panel.key(self.view, '\x12')
+            line = next(line for line in self.render(panel, 34, 100).splitlines() if 'Print booklet' in line)
+            self.assertIn(label, line)
+            self.assertNotIn('██', line)
+
     def test_personal_counters_gaps_battery_and_privacy_reset(self):
         def system(samples, battery):
             for key, value in [('CPU', 25 if samples.cpu else None), ('Memory', 60), ('Battery', battery)]:
