@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 FROM localhost/lumen-desktop:latest
 ARG DEBIAN_FRONTEND=noninteractive
-COPY lumenstep-theme_*.deb lumenstep-runtime_*.deb lumenstep-virtual-machines_*.deb /tmp/packages/
+COPY lumenstep-theme_*.deb lumenstep-runtime_*.deb lumenstep-files_*.deb lumenstep-virtual-machines_*.deb /tmp/packages/
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/packages/*.deb xvfb xauth && \
     apt-get clean && rm -rf /tmp/packages

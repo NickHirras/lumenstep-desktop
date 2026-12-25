@@ -20,6 +20,61 @@
 }
 @end
 
+static void testMachineTrash(NSString *data)
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *trash = trashFolder();
+    assert([trash isEqual:[data stringByAppendingPathComponent:@"Trash/files"]]);
+    setenv("LUMEN_TRASH", [trash fileSystemRepresentation], 1);
+    NSString *entry = [trash stringByAppendingPathComponent:@"Example (Virtual Machine)"];
+    NSString *info = trashInfo(entry);
+    NSString *identifier = @"00112233445566778899aabbccddeeff";
+    NSString *library = [data stringByAppendingPathComponent:@"lumenstep/virtual-machines"];
+    NSString *original = [library stringByAppendingPathComponent:identifier];
+    for (NSString *dir in [NSArray arrayWithObjects:library, entry, [info stringByDeletingLastPathComponent], nil])
+        assert([fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL]);
+    assert(!chmod([entry fileSystemRepresentation], 0700));
+    NSString *metadata = [NSString stringWithFormat:@"[Trash Info]\nPath=%@\nDeletionDate=2026-12-24T11:11:11\n", original];
+    assert([metadata writeToFile:info atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    NSString *disk = [entry stringByAppendingPathComponent:@"disk"];
+    NSString *config = [entry stringByAppendingPathComponent:@"machine.json"];
+    NSString *lease = [entry stringByAppendingPathComponent:@"lease"];
+    NSString *extra = [entry stringByAppendingPathComponent:@"notes"];
+    NSString *json = [NSString stringWithFormat:@"{\"id\":\"%@\",\"trashed\":0}", identifier];
+    assert([json writeToFile:config atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([fm createFileAtPath:disk contents:nil attributes:nil]);
+    assert([fm createFileAtPath:lease contents:nil attributes:nil]);
+    FilesTransfer *remove = [FilesTransfer from:entry to:nil operation:FilesDelete];
+    assert(remove->machineFiles);
+    assert([@"edited" writeToFile:disk atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    assert([remove execute] && [fm fileExistsAtPath:disk]);
+    assert([fm createFileAtPath:extra contents:nil attributes:nil]);
+    remove = [FilesTransfer from:entry to:nil operation:FilesDelete];
+    assert(!remove->machineFiles && [remove execute] && [fm fileExistsAtPath:extra]);
+    assert([fm removeItemAtPath:extra error:NULL]);
+    NSString *link = [entry stringByAppendingPathComponent:@"disc.iso"];
+    assert(!symlink([disk fileSystemRepresentation], [link fileSystemRepresentation]));
+    assert(!trashedMachine(entry) && !unlink([link fileSystemRepresentation]));
+    int fd = open([lease fileSystemRepresentation], O_RDONLY);
+    assert(fd >= 0 && !flock(fd, LOCK_EX));
+    assert([[FilesTransfer from:entry to:nil operation:FilesDelete] execute]);
+    assert([[FilesTransfer from:entry to:original operation:FilesRestore] execute]);
+    close(fd);
+    assert(!mkdir([original fileSystemRepresentation], 0700));
+    assert([[FilesTransfer from:entry to:original operation:FilesRestore] execute]);
+    assert([fm fileExistsAtPath:info] && !rmdir([original fileSystemRepresentation]));
+    assert(![[FilesTransfer from:entry to:original operation:FilesRestore] execute]);
+    assert(![fm fileExistsAtPath:info] && [fm fileExistsAtPath:[original stringByAppendingPathComponent:@"disk"]]);
+    assert(!rename([original fileSystemRepresentation], [entry fileSystemRepresentation]));
+    assert([metadata writeToFile:info atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    remove = [FilesTransfer from:entry to:nil operation:FilesDelete];
+    assert([metadata writeToFile:info atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([remove execute] && [fm fileExistsAtPath:disk]);
+    assert(![[FilesTransfer from:entry to:nil operation:FilesDelete] execute]);
+    assert(![fm fileExistsAtPath:info] && ![fm fileExistsAtPath:entry]);
+    puts("Virtual machine restore, collision, changed review, lock and safe deletion passed");
+}
+
 int main(void)
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
@@ -31,6 +86,8 @@ int main(void)
     struct stat a,b;
     assert(!stat(local,&a) && !stat(remote,&b) && a.st_dev != b.st_dev);
     NSString *folder = [NSString stringWithUTF8String:local];
+    setenv("XDG_DATA_HOME", local, 1);
+    testMachineTrash(folder);
     NSString *other = [NSString stringWithUTF8String:remote];
     NSString *path = [folder stringByAppendingPathComponent:@"incoming"];
     NSString *dest = [other stringByAppendingPathComponent:@"published"];

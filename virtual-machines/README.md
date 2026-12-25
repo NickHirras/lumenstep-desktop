@@ -28,7 +28,11 @@ Click the screen or **Use Keyboard** to type inside the guest. The pointer alway
 
 **Machines** returns to the library. Closing the window leaves running guests in Activities. Select **Show Screen** to return. **Pause** keeps the machine’s memory in use. Before logging out, save your work and shut down inside each guest. **Shut Down** sends a power button request. Check the screen for prompts. **Force Off…** loses unsaved guest work.
 
-Move a stopped machine to **Trash** from its **…** menu. **Restore** brings back the machine and its disk. Only **Delete Permanently…** frees that space. Your original image stays where you put it.
+Choose **… → Move to Trash** on a stopped machine. Its settings, private disk and installer copy move together to your computer’s Trash. The image you started with stays where you put it.
+
+To get the machine back, open **Files → Trash**, right-click **Name (Virtual Machine)** and choose **Restore from Trash**. It reappears in Virtual Machines, ready to start. You can also choose **View → Trash** in Virtual Machines and click **Restore**. Both apps show the same machines.
+
+A machine in Trash still uses disk space. **Delete Permanently…** removes that machine and its disk. **Empty Trash…** in Files also deletes the other items in the review. You can’t recover a machine after permanent deletion.
 
 ## Scripts, agents and testing
 

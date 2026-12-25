@@ -47,9 +47,11 @@ After dispatch, distinguish an accepted request from a verified result. If conta
 
 Keep a clear boundary between this computer and the guest. Identify the guest and say where changes are written. Start offline and make access to the host or network an explicit choice. Use a private copy for writable media. A power or deletion review names the affected guest and explains the consequence for its work. Separate leaving a screen, pausing execution and ending a session.
 
+Move a stopped guest and its private storage to the system Trash as one named item. Show the same items in the app’s Trash. Restoring from either app returns the guest to the library without starting it. Include the loss of the virtual disk in permanent deletion reviews, including **Empty Trash** in Files.
+
 Give the guest keyboard focus only after a click or **Use Keyboard**. Keep the pointer free. While typing, put the release shortcut in the title and a clickable release in the host toolbar. Clear held keys and buttons on focus loss, disconnection or switch. Keep host controls outside the guest’s pixels even in full screen. **Leave Full Screen** must be visible and reachable by pointer. Offer a menu command for shortcuts the host reserves.
 
-**Acceptance.** Boot an installer from an image, type in the guest, release from the toolbar and return to the library. Reopen the running guest. Enter full screen, release with Ctrl+Alt+G and leave by pointer. Repeat at compact width and with reduced motion. Switch away while holding a modifier. It must be up on return. Cancel a forced power-off and verify the same guest still runs. Change the target in another client during review and verify the old command cannot affect the replacement. Restore a trashed guest and verify the source image is unchanged.
+**Acceptance.** Boot an installer from an image, type in the guest, release from the toolbar and return to the library. Reopen the running guest. Enter full screen, release with Ctrl+Alt+G and leave by pointer. Repeat at compact width and with reduced motion. Switch away while holding a modifier. It must be up on return. Cancel a forced power-off and verify the same guest still runs. Change the target in another client during review and verify the old command cannot affect the replacement. Restore a trashed guest from Files with the library open. Check that the same guest and disk return. Trash it again and empty Trash in Files. Verify that the guest disappears from both apps and the source image is unchanged.
 
 ## Open, save and export
 

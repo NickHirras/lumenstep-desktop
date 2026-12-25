@@ -470,12 +470,26 @@
 {
     if (![nodes count] || reviewedDeletion || [FilesActivity shared]->registration) return;
     NSMutableArray *batch = [NSMutableArray array];
-    for (FSNode *n in nodes) [batch addObject:[FilesTransfer from:[n path] to:nil operation:FilesDelete]];
+    NSUInteger machines = 0;
+    for (FSNode *n in nodes) {
+        FilesTransfer *item = [FilesTransfer from:[n path] to:nil operation:FilesDelete];
+        if (item->machineFiles) machines++;
+        [batch addObject:item];
+    }
     reviewedDeletion = [batch copy];
     NSString *title = [nodes count] == 1 ? [NSString stringWithFormat:@"Delete “%@” permanently?",[[nodes firstObject] name]]
         : [NSString stringWithFormat:@"Delete %lu items permanently?",(unsigned long)[nodes count]];
-    NSString *message = [NSString stringWithFormat:@"Files and empty folders cannot be recovered. Nonempty folders will be left in place.\n\n%@",
-        [[nodes valueForKey:@"path"] componentsJoinedByString:@"\n"]];
+    NSString *loss = @"Files and empty folders cannot be recovered. Nonempty folders will be left in place.";
+    if (machines) {
+        loss = machines == 1 ? @"Everything on this virtual machine’s disk will be lost." :
+            [NSString stringWithFormat:@"Everything on these %lu virtual machines’ disks will be lost.", (unsigned long)machines];
+        if (machines < [nodes count])
+            loss = [loss stringByAppendingString:@" Files and empty folders will also be deleted. Other nonempty folders will stay in Trash."];
+        else loss = [loss stringByAppendingString:machines == 1 ? @" Your original image will stay where it is." : @" Your original images will stay where they are."];
+        loss = [loss stringByAppendingString:@" You can’t undo this."];
+    }
+    NSString *message = machines && [nodes count] == 1 ? loss : [NSString stringWithFormat:@"%@\n\n%@",loss,
+        [[nodes valueForKey:machines ? @"name" : @"path"] componentsJoinedByString:@"\n"]];
     [LMReview presentIn:[self window] header:[self reviewHeaderHeight] title:title explanation:message
         confirm:@"Delete Permanently" target:self action:@selector(deleteReviewed:)];
 }

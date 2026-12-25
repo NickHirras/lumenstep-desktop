@@ -387,19 +387,21 @@ static NSArray *ImageTypes(void) {
         note = @"";
         action = @"Try Again";
     } else if (empty) {
-        heading = inTrash ? @"Trash is empty" : @"Try another operating system";
-        sub = inTrash ? @"You can restore machines you move here." :
+        heading = inTrash ? @"No virtual machines in Trash" : @"Try another operating system";
+        sub = inTrash ? @"Machines you move to Trash also appear in Files." :
             @"Choose an installer or disk image. Your virtual machine gets its own disk, separate from this computer’s files.";
         action = inTrash ? @"All Machines" : @"Choose Image…";
         icon = inTrash ? LMIconBack : LMIconFolder;
         note = inTrash ? @"" : @"You can also drop an ISO, IMG, RAW or QCOW2 file here.";
     } else {
         heading = VMName([self items],selected);
-        sub = inTrash ? @"In Trash" : VMState(selected);
+        sub = inTrash ? [NSString stringWithFormat:@"Moved to Trash on %@", [NSDateFormatter
+            localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"trashed"] doubleValue]]
+            dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle]] : VMState(selected);
         action = !available ? @"Refresh" : inTrash ? @"Restore" : live ? @"Show Screen" : @"Start";
         icon = !available ? LMIconRefresh : inTrash ? LMIconUndo : live ? LMIconComputer : LMIconPlay;
         note = !available ? @"Check that your virtual machine files are available, then refresh." :
-            inTrash ? @"Restoring brings back this machine and its virtual disk." :
+            inTrash ? @"Restore here or in Files. Emptying Trash in Files permanently deletes this machine and its virtual disk." :
             live ? @"Closing the screen leaves this machine on. Shut it down before logging out." :
             inserted ? @"The installer can only see the virtual disk. Eject the disc when you’re done installing." :
             @"Changes stay on this machine’s private disk.";
@@ -708,6 +710,8 @@ static NSArray *ImageTypes(void) {
         [self updateActivities];
         NSString *identifier = initial ? [[NSUserDefaults standardUserDefaults] stringForKey:@"Selected"] :
             [selected objectForKey:@"id"];
+        // Follow the selected machine when Files restores it.
+        if (inTrash && Find([snapshot objectForKey:@"machines"],identifier)) inTrash = NO;
         NSDictionary *match = Find([self items],identifier);
         if (viewing && !Live(match)) [self closeGuest];
         if (!match && !initial) detailPage = NO;

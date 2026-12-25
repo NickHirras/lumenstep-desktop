@@ -2,6 +2,7 @@
 // A transfer captures both ends once. Only the main thread owns the queue,
 // selection and presentation. A worker owns a single submitted item.
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <fcntl.h>
 #include <gio/gio.h>
 #import "FilesDisk.inc"
@@ -67,15 +68,60 @@ static NSString *trashInfo(NSString *entry)
 static NSString *originalPath(NSString *entry)
 {
     NSString *info = trashInfo(entry);
-    if (!plainPath(info)) return nil;
+    struct stat st;
+    if (!plainPath(info) || lstat([info fileSystemRepresentation], &st) ||
+        !S_ISREG(st.st_mode) || st.st_size > 16384) return nil;
     NSString *text = [NSString stringWithContentsOfFile:info encoding:NSUTF8StringEncoding error:NULL];
+    NSString *path = nil;
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         if (![line hasPrefix:@"Path="]) continue;
-        NSString *path = [[line substringFromIndex:5] stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
-        if ([path isAbsolutePath] && [[path stringByStandardizingPath] isEqual:path] &&
-            isStrictlyInsideRoot(path)) return path;
+        if (path) return nil;
+        path = [[line substringFromIndex:5] stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        if (![path isAbsolutePath] || ![[path stringByStandardizingPath] isEqual:path] ||
+            !isStrictlyInsideRoot(path)) return nil;
     }
-    return nil;
+    return path;
+}
+
+// VM disks are large sparse files. Review the small, fixed set of names
+// and their identities without copying the disk or descending into folders.
+// Keep Files usable even after the optional VM package is uninstalled.
+static NSDictionary *trashedMachine(NSString *entry)
+{
+    NSString *parent = [entry stringByDeletingLastPathComponent];
+    if (![parent isEqual:trashFolder()] || !isTrashDirectory(parent)) return nil;
+    struct stat st;
+    if (lstat([entry fileSystemRepresentation], &st) || !S_ISDIR(st.st_mode) ||
+        st.st_uid != getuid() || (st.st_mode & 077) || !plainPath(entry)) return nil;
+    NSString *original = originalPath(entry);
+    NSString *library = [[NSString stringWithUTF8String:g_get_user_data_dir()]
+        stringByAppendingPathComponent:@"lumenstep/virtual-machines"];
+    NSString *identifier = [original lastPathComponent];
+    if (![[original stringByDeletingLastPathComponent] isEqual:library] || [identifier length] != 32 ||
+        [identifier rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:
+            @"0123456789abcdef"] invertedSet]].location != NSNotFound) return nil;
+
+    NSArray *allowed = [NSArray arrayWithObjects:@"machine.json", @"disk", @"lease", @"disc.iso", @"variables", nil];
+    NSMutableDictionary *files = [NSMutableDictionary dictionary];
+    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:entry error:NULL]) {
+        if (![allowed containsObject:name]) return nil;
+        NSString *path = [entry stringByAppendingPathComponent:name];
+        if (lstat([path fileSystemRepresentation], &st) || !S_ISREG(st.st_mode) ||
+            st.st_nlink != 1 || st.st_uid != getuid()) return nil;
+        if ([name isEqual:@"machine.json"]) {
+            if (st.st_size > 65536) return nil;
+            NSData *data = [NSData dataWithContentsOfFile:path];
+            id config = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+            if (![config isKindOfClass:[NSDictionary class]] || ![identifier isEqual:[config objectForKey:@"id"]] ||
+                ![[NSNumber numberWithInt:0] isEqual:[config objectForKey:@"trashed"]]) return nil;
+        }
+        NSString *stamp = fileStamp(path, NO);
+        if (!stamp) return nil;
+        [files setObject:stamp forKey:name];
+    }
+    if (![files objectForKey:@"machine.json"] || ![files objectForKey:@"disk"] || ![files objectForKey:@"lease"])
+        return nil;
+    return files;
 }
 
 static NSString *describeFile(NSString *path)
@@ -129,6 +175,8 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
     NSString *reviewedStamp, *alternative;
     BOOL skipped, complete, collision, cloud, protectedSource, uncertain;
     NSArray *archiveSources;
+    NSDictionary *machineFiles;
+    NSString *machineInfo;
     NSDictionary *archiveSourceStamps;
     LMArchiveFormat archiveFormat;
     NSString *archiveEntryPath;
@@ -207,6 +255,10 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     item->target = [destination copy];
     item->revision = [fileStamp(path,NO) copy];
     item->destinationID = [fileStamp([destination stringByDeletingLastPathComponent],YES) copy];
+    if (kind == FilesRestore || kind == FilesDelete) {
+        item->machineFiles = [trashedMachine(path) copy];
+        if (item->machineFiles) item->machineInfo = [fileStamp(trashInfo(path), NO) copy];
+    }
     item->protectedSource = kind != FilesCopy && kind != FilesRestore &&
                             kind != FilesCompress && kind != FilesExtract &&
                             isProtectedItemPath(path);
@@ -363,7 +415,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 // Whether the destination name is taken before any work starts.
 - (BOOL)expectsCollision
 {
-    if (committed || ![target length] || [target isEqual:source]) return NO;
+    if (machineFiles || committed || ![target length] || [target isEqual:source]) return NO;
     if (operation == FilesTrash || operation == FilesDelete) return NO;
     if (operation == FilesExtract && ![archiveEntryPath length] && !explicitTargetPath) return NO;
     return fileStamp(target,YES) != nil;
@@ -375,6 +427,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 }
 - (void)dealloc
 {
+    [machineFiles release]; [machineInfo release];
     [source release]; [target release]; [revision release]; [destinationID release];
     [committed release]; [reason release]; [reviewedStamp release]; [alternative release];
     [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release]; [drive release]; [installer release];
@@ -566,6 +619,46 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 
 #import "FilesDiskJobs.inc"
 
+// Share the directory and running-guest locks with lumen-vm. A restore
+// keeps the exact library ID, even if a new occupant appeared during review.
+- (NSString *)executeMachine
+{
+    int dir = open([source fileSystemRepresentation], O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    if (dir < 0) return @"Virtual machine unavailable. Refresh Trash.";
+    int lease = -1;
+    @try {
+        if (flock(dir, LOCK_EX|LOCK_NB) ||
+            (lease = openat(dir, "lease", O_RDONLY|O_NOFOLLOW|O_NONBLOCK)) < 0 ||
+            flock(lease, LOCK_EX|LOCK_NB)) return @"Virtual machine in use. Try again after it shuts down.";
+        struct stat opened, current;
+        if (fstat(dir, &opened) || lstat([source fileSystemRepresentation], &current) ||
+            opened.st_dev != current.st_dev || opened.st_ino != current.st_ino ||
+            ![revision isEqual:fileStamp(source, NO)] || ![machineFiles isEqual:trashedMachine(source)] ||
+            ![machineInfo isEqual:fileStamp(trashInfo(source), NO)])
+            return @"Virtual machine changed. Review it again in Trash.";
+        if (g_cancellable_is_cancelled(cancel)) return @"Canceled";
+        if (operation == FilesRestore) {
+            NSString *parent = [target stringByDeletingLastPathComponent];
+            if (![target isEqual:originalPath(source)] || !plainPath(parent) ||
+                ![destinationID isEqual:fileStamp(parent, YES)] || !publishPath(source, target))
+                return @"Can’t restore to the original location. The machine is still in Trash.";
+        } else if (operation == FilesDelete) {
+            for (NSString *name in machineFiles) {
+                NSString *path = [source stringByAppendingPathComponent:name];
+                if (![[machineFiles objectForKey:name] isEqual:fileStamp(path, NO)] ||
+                    unlinkat(dir, [name fileSystemRepresentation], 0))
+                    return @"Couldn’t finish deleting this machine. Check its folder in Trash.";
+            }
+            if (rmdir([source fileSystemRepresentation])) return @"Some files remain in Trash.";
+        } else return @"Refresh Trash and try again.";
+        unlink([trashInfo(source) fileSystemRepresentation]);
+        return nil;
+    } @finally {
+        if (lease >= 0) close(lease);
+        close(dir);
+    }
+}
+
 - (NSString *)execute
 {
     collision = NO;
@@ -581,6 +674,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     if (protectedSource)
         return @"This item is protected or read-only.";
     if (cloud && operation != FilesCopy) return @"Move unavailable for cloud storage. Use Copy.";
+    if (machineFiles) return [self executeMachine];
     if (operation == FilesTrash) return [self trash];
     if (operation == FilesDelete) {
         // Never recursively unlink descendants that were absent from review.

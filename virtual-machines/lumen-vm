@@ -3,6 +3,7 @@
 """Per-user Virtual Machines library and JSON command API."""
 import argparse
 import contextlib
+import ctypes
 import errno
 import fcntl
 import hashlib
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import time
 import uuid
+from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 MiB, GiB = 1 << 20, 1 << 30
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
@@ -435,17 +437,213 @@ def start(folder, config):
     raise ValueError("Cannot start this virtual machine. Check its disk, memory and firmware.")
 
 
-def record(folder, config, state):
+def record(folder, config, state, trash_stamp=None):
     item = dict(config, id=folder.name, state=state, vnc="")
     item.setdefault("disk_bytes", config["disk"] * GiB)
     if state in ("running", "paused"):
         item["vnc"] = str(controls(folder, config) / "vnc")
     # Bind a review to the complete configuration, launch generation and power state.
-    item["revision"] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()[:32]
+    review = (item, trash_stamp) if trash_stamp else item
+    item["revision"] = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()[:32]
     item.pop("version")
     item.pop("format")
     item.pop("runtime", None)
     return item
+
+
+# A machine is a single folder in the freedesktop home Trash. Its on-disk
+# configuration stays ready to use: Files can restore it with one rename.
+TRASH = DATA / "Trash"
+FILES, INFO = TRASH / "files", TRASH / "info"
+SUFFIX = " (Virtual Machine)"
+MEMBERS = {"machine.json", "disk", "disc.iso", "variables", "lease"}
+DATE = "%Y-%m-%dT%H:%M:%S"
+
+
+def trash_dirs(create=False):
+    for path in (TRASH, FILES, INFO):
+        if create:
+            path.mkdir(mode=0o700, exist_ok=True)
+        st = path.lstat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022,
+                "Cannot use this computer’s Trash. Check its location and permissions.")
+
+
+def move_exclusive(source, target):
+    # os.rename can silently replace an empty directory. Reserve the name at
+    # the actual move, including when Files is restoring at the same time.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    if rename(-100, bytes(source), -100, bytes(target), 1):  # AT_FDCWD, RENAME_NOREPLACE
+        code = ctypes.get_errno()
+        if code == errno.EXDEV:
+            raise ValueError("The library and Trash must be on the same drive. Nothing was moved.")
+        raise OSError(code, os.strerror(code))
+
+
+def trash_info(folder):
+    return INFO / (folder.name + ".trashinfo")
+
+
+def metadata(folder):
+    info = trash_info(folder)
+    regular(info)
+    with info.open("rb") as f:
+        data = f.read(16385)
+    lines = data.decode("utf-8").splitlines()
+    require(len(data) <= 16384 and lines and lines[0] == "[Trash Info]", "Missing Trash information.")
+    fields = {}
+    for line in lines[1:]:
+        key, sep, value = line.partition("=")
+        if sep:
+            require(key not in fields, "Ambiguous Trash information.")
+            fields[key] = value
+    original = os.fsdecode(unquote_to_bytes(fields["Path"]))
+    ident = os.path.basename(original)
+    require(ID.fullmatch(ident) and original == str(LIBRARY / ident), "This is not a virtual machine.")
+    return ident, int(time.mktime(time.strptime(fields["DeletionDate"], DATE)))
+
+
+def trash_entries():
+    try:
+        trash_dirs()
+        # Files can also undo a restore through GIO, which uses the original ID.
+        for folder in FILES.iterdir():
+            if not (folder.name.endswith(SUFFIX) or ID.fullmatch(folder.name)):
+                continue
+            try:
+                ident, _ = metadata(folder)
+                yield ident, folder
+            except (ValueError, KeyError, OSError, OverflowError):
+                continue  # An unrelated item or a concurrent restore.
+    except (OSError, ValueError):
+        return
+
+
+def contents(folder):
+    # Never include unrelated files, links or subdirectories in a purge.
+    stamps = {}
+    with os.scandir(folder) as entries:
+        for child in entries:
+            require(child.name in MEMBERS, "Unexpected files in this machine. Check its folder in Files.")
+            path = folder / child.name
+            regular(path)
+            stamps[child.name] = source_id(path.lstat())
+    require({"disk", "lease", "machine.json"} <= stamps.keys(), "This machine is incomplete.")
+    return stamps
+
+
+def move_to_trash(folder, config):
+    trash_dirs(create=True)
+    contents(folder)
+    require(folder.stat().st_dev == FILES.stat().st_dev,
+            "The library and Trash must be on the same drive. Nothing was moved.")
+    # Make the name visible even when the VM's name starts with a dot. Leave
+    # room for the suffix, duplicate number and .trashinfo in a 255-byte name.
+    name = config["name"].replace("/", "∕").lstrip(". ").strip() or "Untitled"
+    name = name.encode()[:210].decode(errors="ignore")
+    deleted = config["trashed"] or int(time.time())
+    stamp = time.strftime(DATE, time.localtime(deleted))
+    data = f"[Trash Info]\nPath={quote_from_bytes(bytes(folder))}\nDeletionDate={stamp}\n"
+    updated = None
+    for i in range(1, 1001):
+        entry = FILES / (name + (f" {i}" if i > 1 else "") + SUFFIX)
+        if os.path.lexists(entry):
+            continue
+        info = trash_info(entry)
+        try:
+            stream = info.open("x", encoding="utf-8")
+        except FileExistsError:
+            continue
+        try:
+            with stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            sync(INFO)
+            # Rotate the revision even on a second trash in the same second.
+            # The ID binds the private files to their original library path.
+            if updated is None:
+                updated = dict(config, id=folder.name, trashed=0)
+                save(folder, updated)
+            move_exclusive(folder, entry)
+        except FileExistsError:
+            info.unlink()
+            continue
+        except BaseException:
+            info.unlink()
+            raise
+        sync(FILES)
+        sync(LIBRARY)
+        return trash_record(entry, updated, deleted, contents(entry))
+    raise ValueError("Too many machines with this name in Trash. Rename the machine and try again.")
+
+
+def trash_record(folder, config, deleted, files):
+    stamp = (folder.name, source_id(folder.lstat()), source_id(trash_info(folder).lstat()), files)
+    return record(LIBRARY / config["id"], dict(config, trashed=deleted), "stopped", stamp)
+
+
+def trashed_machine(folder, ident, args):
+    with contextlib.ExitStack() as stack:
+        fd = lock_folder(stack, folder, wait=False)
+        original, deleted = metadata(folder)
+        config = read_config(folder)
+        require(original == ident == config.get("id"), "Trash changed. Refresh the library.")
+        files = contents(folder)
+        item = trash_record(folder, config, deleted, files)
+        lease = os.open("lease", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        stack.callback(os.close, lease)
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Shut down this machine before making that change.") from None
+        if args.command in ("show", "list", "library"):
+            return item
+        require(args.if_revision is None or args.if_revision == item["revision"],
+                "This machine has changed. Review it again before continuing.")
+        if args.command == "restore":
+            try:
+                move_exclusive(folder, LIBRARY / ident)
+            except FileExistsError:
+                raise ValueError("A machine already occupies that location. This one is still in Trash.") from None
+            sync(LIBRARY)
+            result = record(LIBRARY / ident, config, "stopped")
+        else:
+            require(args.command == "purge" and args.yes and args.if_revision,
+                    "Deleting permanently removes this machine and its disk. Use --yes and --if-revision.")
+            require(trash_record(folder, config, deleted, contents(folder)) == item, "Trash changed. Review it again.")
+            for name, stamp in files.items():
+                require(source_id(os.stat(name, dir_fd=fd, follow_symlinks=False)) == stamp,
+                        "Trash changed. Check the remaining files in Files.")
+                os.unlink(name, dir_fd=fd)
+            folder.rmdir()
+            result = dict(id=ident, deleted=True)
+        sync(FILES)
+        trash_info(folder).unlink(missing_ok=True)
+        sync(INFO)
+        return result
+
+
+def lock_folder(stack, folder, wait=True):
+    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack.callback(os.close, fd)
+    fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    st = os.fstat(fd)
+    require(os.path.samestat(st, folder.lstat()) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
+            "The machine folder changed or is not private.")
+    return fd
+
+
+def read_config(folder):
+    path = folder / "machine.json"
+    regular(path)
+    require(path.stat().st_size <= 65536, "This virtual machine needs repair.")
+    config = json.loads(path.read_bytes())
+    validate(config)
+    require(type(config["trashed"]) is int and config["format"] in ("raw", "qcow2") and
+            config["iso"].isprintable() and config["media"] in ("", config["iso"]),
+            "This virtual machine needs repair.")
+    return config
 
 
 def action(folder, config, args, lease, monitor):
@@ -456,7 +654,10 @@ def action(folder, config, args, lease, monitor):
         return item
     require(args.if_revision is None or args.if_revision == item["revision"],
             "This machine has changed. Review it again before continuing.")
-    require(bool(config["trashed"]) == (verb in ("restore", "purge")),
+    # Earlier builds only marked deleted rows. Allow explicitly moving those
+    # to the desktop Trash, without migrating anything during a read.
+    require((not config["trashed"] and verb not in ("restore", "purge")) or
+            (config["trashed"] and verb in ("trash", "restore")),
             "This machine has moved. Refresh your library.")
     if verb in ("pause", "resume", "shutdown", "force-off"):
         allowed = {"pause": ("running",), "resume": ("paused",), "shutdown": ("running",),
@@ -493,14 +694,10 @@ def action(folder, config, args, lease, monitor):
         elif verb == "insert":
             require(config["iso"] and not config["media"], "There is no ejected disc to insert.")
             config["media"] = config["iso"]
-        elif verb == "purge":
-            require(args.yes and args.if_revision,
-                    "Deleting permanently removes this machine and its disk. Use --yes and --if-revision.")
-            shutil.rmtree(folder)
-            sync(LIBRARY)
-            return dict(id=folder.name, deleted=True)
-        else:
-            config["trashed"] = int(time.time()) if verb == "trash" else 0
+        elif verb == "trash":
+            return move_to_trash(folder, config)
+        elif verb == "restore":
+            config["trashed"] = 0
     save(folder, config)
     return record(folder, config, state)
 
@@ -509,16 +706,12 @@ def machine(folder, args):
     require(ID.fullmatch(folder.name) and folder.parent == LIBRARY and folder.exists(),
             "Cannot find this virtual machine. Refresh the library or check the ID.")
     with contextlib.ExitStack() as stack:
-        fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
-        stack.callback(os.close, fd)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        regular(folder / "machine.json")
-        config = json.loads((folder / "machine.json").read_text())
-        validate(config)
-        require(type(config["trashed"]) is int and config["format"] in ("raw", "qcow2") and
-                config["iso"].isprintable() and
-                config["media"] in ("", config["iso"]), "This virtual machine needs repair.")
-        lease = stack.enter_context(open(folder / "lease", "a"))
+        lock_folder(stack, folder)
+        config = read_config(folder)
+        require(config.get("id", folder.name) == folder.name, "The machine’s identity changed.")
+        lease = stack.enter_context(open(folder / "lease", "a", opener=lambda p, flags:
+                                         os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)))
+        regular(folder / "lease")
         monitor = None
         if running(lease):
             monitor = stack.enter_context(contextlib.closing(Monitor(controls(folder, config) / "qmp", folder.name)))
@@ -537,6 +730,12 @@ def library(args):
             item = dict(defaults(), id=folder.name, name="Unavailable machine", state="unavailable",
                         media="", iso="", revision="", vnc="", trashed=0)
         (trash if item["trashed"] else machines).append(item)
+    if args.command != "list" or args.trash:
+        for ident, folder in trash_entries():
+            try:
+                trash.append(trashed_machine(folder, ident, args))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                continue  # A partial or unrecognized bundle remains accessible in Files.
     machines.sort(key=lambda row: (row["name"].casefold(), row["id"]))
     trash.sort(key=lambda row: -row["trashed"])
     return dict(machines=machines, trash=trash, defaults=defaults())
@@ -601,7 +800,13 @@ def main():
             result = create(args)
         else:
             require(ID.fullmatch(args.id), "Use the full virtual machine ID from lumen-vm list.")
-            result = machine(LIBRARY / args.id, args)
+            folder = LIBRARY / args.id
+            if args.command in ("show", "restore", "purge") and (args.command != "show" or not folder.exists()):
+                matches = [f for ident, f in trash_entries() if ident == args.id]
+                require(len(matches) <= 1, "More than one machine has this ID. Check Trash in Files.")
+                result = trashed_machine(matches[0], args.id, args) if matches else machine(folder, args)
+            else:
+                result = machine(folder, args)
     if args.json:
         print(json.dumps(result))
     elif args.command == "defaults":

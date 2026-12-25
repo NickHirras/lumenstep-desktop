@@ -99,5 +99,72 @@ grim /out/stopped.png
 wtype -s 250 -M ctrl -k w -m ctrl
 wait "$app"
 sha256sum -c original
+
+# The same private disk must come back through Files without a VM import.
+library="$HOME/.local/share/lumenstep/virtual-machines"
+trash="$HOME/.local/share/Trash/files"
+entry="$trash/Trial (Virtual Machine)"
+info="$trash/../info/Trial (Virtual Machine).trashinfo"
+disk=$(stat -c '%d:%i' "$library/$id/disk")
+lumen-vm trash "$id"
+test -f "$entry/disc.iso"
+test -f "$info"
+test ! -e "$library/$id"
+lumen-virtual-machines >/out/library.log 2>&1 &
+app=$!
+wait_for title_contains 'Virtual Machines'
+sleep .8
+click 210 183
+grim /out/machine-trash.png
+lumen-files "$trash" >/out/files.log 2>&1 &
+files=$!
+wait_for wlrctl toplevel find app_id:LumenFiles
+sleep 1
+# Right-click the machine and choose Restore from Trash.
+wlrctl pointer move -4000 -4000
+sleep .1
+wlrctl pointer move 535 284
+sleep .1
+wlrctl pointer click right
+sleep .4
+wlrctl pointer move 94 302
+sleep .25
+grim /out/restore.png
+wlrctl pointer click left
+wait_for test -f "$library/$id/disk"
+wait_for test ! -e "$info"
+test "$(stat -c '%d:%i' "$library/$id/disk")" = "$disk"
+test "$(lumen-vm --json list --trash)" = '[]'
+lumen-vm list | grep -F "$id" | grep stopped
+sleep 2.5
+wlrctl toplevel focus app_id:LumenVirtualMachines
+sleep .4
+grim /out/restored.png
+
+# Empty Trash reviews the disk, defaults to Cancel and respects later arrivals.
+lumen-vm trash "$id"
+wlrctl toplevel focus app_id:LumenFiles
+sleep 2
+click 806 204
+grim /out/empty-trash.png
+wtype -k Return
+sleep .4
+test -f "$entry/disk"
+click 806 204
+sleep .3
+touch "$trash/added-during-review"
+wtype -k Tab -s 200 -k space
+wait_for test ! -e "$entry"
+wait_for test ! -e "$info"
+test -f "$trash/added-during-review"
+test "$(lumen-vm --json list --trash)" = '[]'
+test "$(lumen-vm --json list)" = '[]'
+wtype -M ctrl -k q -m ctrl
+wait "$files"
+wlrctl toplevel focus app_id:LumenVirtualMachines
+sleep .3
+wtype -M ctrl -k w -m ctrl
+wait "$app"
+sha256sum -c original
 touch /out/passed
-echo 'Virtual Machines package, import, keyboard release, full screen and shutdown passed'
+echo 'Virtual Machines package, import, keyboard release, full screen, shutdown and Files Trash passed'

@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from urllib.parse import unquote
 
 from test_guest import guest
 
@@ -88,6 +89,88 @@ class Machines(unittest.TestCase):
         self.vm("purge", ident, "--yes", "--if-revision", again["revision"])
         self.assertFalse((self.library / ident).exists())
         self.assertEqual(self.img.read_bytes(), bytes(1024))
+
+    def test_files_restore_and_duplicate_names(self):
+        data = self.home / "data + 50%"
+        self.env["XDG_DATA_HOME"] = str(data)
+        files, info = data / "Trash/files", data / "Trash/info"
+        ids = [self.vm("create", self.img, "--name", ".Try / Linux")["id"] for _ in range(2)]
+        for ident in ids:
+            self.vm("trash", ident)
+        entries = sorted(files.iterdir())
+        self.assertEqual([p.name for p in entries], ["Try ∕ Linux (Virtual Machine)", "Try ∕ Linux 2 (Virtual Machine)"])
+        self.assertEqual({item["id"] for item in self.vm("list", "--trash")}, set(ids))
+        for ident, entry in zip(ids, entries):
+            original = data / "lumenstep/virtual-machines" / ident
+            self.assertFalse(original.exists())
+            metadata = info / (entry.name + ".trashinfo")
+            header, path, date = metadata.read_text().splitlines()
+            self.assertEqual(header, "[Trash Info]")
+            self.assertTrue(date.startswith("DeletionDate="))
+            self.assertIn("data%20%2B%2050%25", path)
+            self.assertEqual(unquote(path[5:]), str(original))
+            # Files only knows how to rename. No registry or VM process involved.
+            inode = (entry / "disk").stat().st_ino
+            entry.rename(original)
+            metadata.unlink()
+            row = self.vm("show", ident)
+            self.assertEqual(row["trashed"], 0)
+            self.assertEqual((original / "disk").stat().st_ino, inode)
+            self.assertEqual((original / "disk").read_bytes(), guest())
+        self.assertEqual(self.vm("list", "--trash"), [])
+        self.assertEqual(len(self.vm("list")), 2)
+
+    def test_trash_safety(self):
+        ident = self.vm("create", self.img)["id"]
+        original = self.library / ident
+        trash = self.home / "data/Trash"
+        trash.symlink_to(self.home)
+        self.vm("trash", ident, rejected=True)
+        self.assertTrue((original / "disk").is_file())
+        self.assertFalse((self.home / "files").exists())
+        trash.unlink()
+        row = self.vm("trash", ident)
+        entry, = (trash / "files").iterdir()
+        metadata, = (trash / "info").iterdir()
+        self.assertEqual(self.vm("show", ident), row)
+        original.mkdir(mode=0o700)
+        self.vm("restore", ident, rejected=True)
+        original.rmdir()
+        self.assertTrue(metadata.exists())
+        text = metadata.read_text()
+        metadata.write_text(text.replace(ident, "0" * 32))
+        self.assertEqual(self.vm("list", "--trash"), [])
+        self.vm("restore", "0" * 32, rejected=True)
+        metadata.write_text(text)
+        row = self.vm("show", ident)
+        (entry / "disk").write_bytes(b"new disk")
+        self.vm("purge", ident, "--yes", "--if-revision", row["revision"], rejected=True)
+        row = self.vm("show", ident)
+        (entry / "disc.iso").symlink_to(self.img)
+        self.vm("purge", ident, "--yes", "--if-revision", row["revision"], rejected=True)
+        self.assertEqual(self.img.read_bytes(), guest())
+        (entry / "disc.iso").unlink()
+        (entry / "unexpected").touch()
+        self.assertEqual(self.vm("list", "--trash"), [])
+        self.assertEqual((entry / "disk").read_bytes(), b"new disk")
+        (entry / "unexpected").unlink()
+        with (entry / "lease").open() as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            self.vm("restore", ident, rejected=True)
+        self.vm("restore", ident)
+        self.assertFalse(metadata.exists())
+
+    def test_move_previously_hidden_machine(self):
+        ident = self.vm("create", self.img)["id"]
+        config = self.library / ident / "machine.json"
+        config.write_text(json.dumps(dict(json.loads(config.read_bytes()), trashed=1700000000)))
+        row, = self.vm("list", "--trash")
+        self.assertTrue(config.exists())
+        self.vm("trash", ident, "--if-revision", row["revision"])
+        self.assertFalse(config.exists())
+        self.assertEqual(self.vm("show", ident)["trashed"], 1700000000)
+        self.vm("restore", ident)
+        self.assertEqual(json.loads(config.read_bytes())["trashed"], 0)
 
     def test_unsafe_images_and_source_replacement(self):
         info = self.img.lstat()

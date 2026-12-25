@@ -86,7 +86,9 @@ For file reviews, pass `--if-source DEV:INO:SIZE:MTIME_NS:CTIME_NS` with decimal
 | `trash ID` / `restore ID` | Move a stopped machine to Trash or return it to the library |
 | `purge ID --yes --if-revision REV` | Permanently delete the reviewed machine in Trash, including its private disk |
 
-The library lives under `$XDG_DATA_HOME/lumenstep/virtual-machines` (normally `~/.local/share/lumenstep/virtual-machines`). Trash retains its disk space until permanent deletion. Keep backups of important work. Guest disks and firmware settings survive a restart. Live memory does not.
+The library lives under `$XDG_DATA_HOME/lumenstep/virtual-machines` (normally `~/.local/share/lumenstep/virtual-machines`). Each stopped machine moves as a single folder to the freedesktop home Trash under `$XDG_DATA_HOME/Trash`. Its `.trashinfo` points back to the original library ID. Restoring in Files needs no running VM service. `list --trash` reads this same Trash. Names can repeat, so use the ID and a fresh revision for actions. If the library and Trash are on different drives or Trash is unavailable, the move fails and the machine stays in the library.
+
+Trash retains its disk space until permanent deletion in either app, including **Empty Trash** in Files. Keep backups of important work. Guest disks and firmware settings survive a restart. Live memory does not.
 
 QEMU runs inside Bubblewrap with a private control directory, system software mounted read-only, the managed disk and firmware, and an optional read-only disc. It receives no home folder, clipboard, session bus or physical storage. Starting requires user namespaces. Losing contact with a running worker blocks changes to its disk. The app never kills a host PID on the basis of a stale record.
 
