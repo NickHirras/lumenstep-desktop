@@ -683,6 +683,7 @@
     [LTTerminalView enablePersistentSessions];
     [self installMainMenu];
     BOOL directCommand = ([cliProgram length] > 0);
+    BOOL summoned = directCommand && getenv("LUMEN_SUMMON_TERMINAL");
     if (!getenv("LUMEN_CHANGE_PASSWORD") && !directCommand) {
         workspace = [[LTWorkspace alloc] initWithDelegate:self];
         NSArray *live = [LTSessionStore sessionsForHost:nil error:NULL];
@@ -692,10 +693,23 @@
                 if ([[info objectForKey:@"id"] isEqual:[view sessionID]]) [view updateSessionInfo:info];
     }
     if (directCommand) {
+        // The Wayland backend derives app_id from the process name at map
+        // time. Only the shell's dedicated window gets the summon identity.
+        NSProcessInfo *process = [NSProcessInfo processInfo];
+        NSString *previous = nil;
+        if (summoned) {
+            unsetenv("LUMEN_SUMMON_TERMINAL");
+            previous = [[process processName] copy];
+            [process setProcessName:@"LumenSummon"];
+        }
         LTWindowController *ctrl = [[[LTWindowController alloc] initWithDelegate:self] autorelease];
         [windows addObject:ctrl];
         [ctrl openCommand:cliProgram arguments:cliArguments directory:cliDirectory title:cliTitle hold:cliHold];
         [ctrl showWindow];
+        if (previous) {
+            [process setProcessName:previous];
+            [previous release];
+        }
         [self rebuildTabsMenu];
     } else if ([cliDirectory length] > 0) {
         [self openSession:nil host:nil directory:cliDirectory];
@@ -703,7 +717,8 @@
         [self newWindow:nil];
     }
     if (workspace) [workspace checkpoint:[self windowLayouts]];
-    [LTBridge startForTarget:self];
+    // A hidden Lumen conversation must not take over Terminal's MCP bridge.
+    if (!summoned) [LTBridge startForTarget:self];
     refresh = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refreshSessions:)
                                             userInfo:nil repeats:YES];
 }

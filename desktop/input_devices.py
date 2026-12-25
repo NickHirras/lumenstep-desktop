@@ -18,13 +18,14 @@ SECOND = {'': 'None', **{k:v for k,v in LAYOUTS.items() if k}, 'ru': 'Russian',
           'ua': 'Ukrainian', 'gr': 'Greek', 'il': 'Hebrew', 'ara': 'Arabic'}
 COMPOSE = {'': 'System default', 'compose:menu': 'Menu', 'compose:rctrl': 'Right Control',
            'compose:ralt': 'Right Alt', 'compose:caps': 'Caps Lock'}
-CHOICES = {'layout': LAYOUTS, 'second': SECOND, 'compose': COMPOSE}
+SUMMON = {'': 'Super+F12', 'W-F11': 'Super+F11', 'W-S-F12': 'Super+Shift+F12', 'off': 'Off'}
+CHOICES = {'layout': LAYOUTS, 'second': SECOND, 'compose': COMPOSE, 'summon': SUMMON}
 POINTER = {'speed': 50, 'accelProfile': 1}
 MOUSE = dict(POINTER, naturalScroll=0, leftHanded=0)
 PAD = dict(MOUSE, tap=1, disableWhileTyping=1, sendEventsMode=0, clickMethod=0, scrollMethod=0)
 GROUPS = {'mouse': ('non-touch', MOUSE), 'pad': ('touchpad', PAD), 'stick': ('pointing-stick', POINTER)}
 DEFAULTS = {f'{group}.{k}': v for group, (_, prefs) in GROUPS.items() for k,v in prefs.items()}
-DEFAULTS.update(repeatRate=25, repeatDelay=600)
+DEFAULTS.update(repeatRate=25, repeatDelay=600, summonHeight=55)
 OPTIONS = {'accelProfile': ('flat','adaptive'), 'sendEventsMode': ('yes','disabledOnExternalMouse'),
            'clickMethod': ('clickfinger','buttonAreas'), 'scrollMethod': ('twoFinger','edge')}
 
@@ -32,7 +33,7 @@ OPTIONS = {'accelProfile': ('flat','adaptive'), 'sendEventsMode': ('yes','disabl
 def valid(key, value):
     if key in CHOICES:
         return isinstance(value, str) and value in CHOICES[key]
-    low, high = {'repeatRate': (1,60), 'repeatDelay': (200,1200),
+    low, high = {'repeatRate': (1,60), 'repeatDelay': (200,1200), 'summonHeight': (30,90),
                  'speed': (0,100)}.get(key.split('.')[-1], (0,1))
     return key in DEFAULTS and type(value) is int and low <= value <= high
 
@@ -106,6 +107,14 @@ class Profile:
         # Pointer and keyboard changes must retain the live decoration theme.
         if (self.config / 'rc.xml').is_file():
             tree.find('theme/name').text = ET.parse(self.config / 'rc.xml').findtext('theme/name')
+        shortcut = values.get('summon')
+        if shortcut:
+            keyboard = tree.find('keyboard')
+            binding = keyboard.find('keybind[@key="W-F12"]')
+            if shortcut == 'off':
+                keyboard.remove(binding)
+            else:
+                binding.set('key', shortcut)
         for k in ('repeatRate','repeatDelay'):
             if k in values:
                 ET.SubElement(tree.find('keyboard'), k).text = str(values[k])
@@ -136,7 +145,9 @@ class Profile:
             new['second'] = ''
         write(self.path, json.dumps(new).encode())
         self.values = new
-        if key in CHOICES:
+        if key == 'summonHeight':
+            return 'Saved for the next time you summon Lumen.'
+        if key in CHOICES and key != 'summon':
             return 'Layout and Compose changes take effect at your next login.'
         self.render(new)
         if not reload_compositor():

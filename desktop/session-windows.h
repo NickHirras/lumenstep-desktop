@@ -6,6 +6,7 @@
 #include <strings.h>
 #ifndef LUMEN_SESSION_OUTPUT_ID_TEST_ONLY
 #include "common/macros.h"
+#include "LumenTokens.h"
 #include "ssd.h"
 #endif
 
@@ -224,7 +225,8 @@ session_restore_view(struct view *v, const char *args)
 	view_maximize(v, VIEW_AXIS_NONE, false);
 	struct wlr_box box = session_fit(v, area, target ? &p : NULL);
 	view_set_output(v, out);
-	bool tiled = offset && restore_tile(v, args+offset, box);
+	bool summon = !maximized && !minimized && !strcmp(args + offset, " summon");
+	bool tiled = !summon && offset && restore_tile(v, args+offset, box);
 	if (maximized) {
 		v->natural_geometry = box;
 		view_maximize(v, VIEW_AXIS_BOTH, false);
@@ -232,6 +234,16 @@ session_restore_view(struct view *v, const char *args)
 		view_move_resize(v, box);
 	}
 	view_minimize(v, minimized != 0);
+	if (summon) {
+		/* Slide the presentation into place. The real view is ready for
+		 * input immediately. The shared springs honor reduced motion. */
+		lumen_view_anim_arm(v);
+		if (v->anim.armed) {
+			v->anim.armed_box = box;
+			v->anim.armed_box.y -= LMSizeHeader;
+			lumen_view_anim_start(v);
+		}
+	}
 	if (!target) {
 		v->displaced_tile = v->tile;
 		v->displaced = p;

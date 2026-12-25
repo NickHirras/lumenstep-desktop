@@ -23,6 +23,7 @@
     <keybind key="A-Down"><action name="None"/></keybind>
     <keybind key="Super_L" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-apps"/></keybind>
     <keybind key="Super_R" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-apps"/></keybind>
+    <keybind key="W-F12" onRelease="yes"><action name="Execute" command="/usr/lib/lumenstep/show-notifications summon"/></keybind>
     <keybind key="W-l"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
     <keybind key="XF86ScreenSaver"><action name="Execute" command="/usr/lib/lumenstep/lock"/></keybind>
     <keybind key="Print"><action name="Execute" command="/usr/lib/lumenstep/show-capture"/></keybind>
@@ -168,6 +169,9 @@
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="LumenTerminal" title="Lumen Terminal">
+      <action name="SetDecorations" decorations="border"/>
+    </windowRule>
+    <windowRule identifier="LumenSummon">
       <action name="SetDecorations" decorations="border"/>
     </windowRule>
     <windowRule identifier="LumenStore" title="Lumen Store">

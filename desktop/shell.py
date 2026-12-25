@@ -40,6 +40,7 @@ from lumen_mcp import MCPController
 from assistant_broker import AssistantBroker
 from widgets import WidgetBroker
 from console_server import ConsoleServer
+from console_summon import Summon
 
 PERSONAL = 'LUMEN_PERSONAL' in os.environ
 INSTALLED = 'LUMEN_INSTALLED' in os.environ
@@ -207,6 +208,44 @@ def control(*args):
     GLib.child_watch_add(proc.pid, lambda pid,status: setattr(proc,'returncode',os.waitstatus_to_exitcode(status)))
 
 
+def spawn_app(name, argv, args, restore_env, startup_id='', already_running=False):
+    """Launch a native app with the same runtime, working directory and log policy."""
+    log_ctx = nullcontext(subprocess.DEVNULL) if already_running else open_log(OUT, name)
+    with log_ctx as log:
+        cwd = None
+        argv = list(argv)
+        if INSTALLED:
+            index = argv.index('bash') + 1 if 'bash' in argv else 0
+            argv[index] = os.path.abspath(argv[index])
+            cwd = Path.home()
+        if name == 'Editor' and restore_env is None and not args:
+            sample = DOCUMENTS / 'Welcome.md' if PERSONAL else Path('/tmp/FieldNotes.md')
+            if sample.is_file():
+                argv = [*argv, '-LumenWelcome', str(sample)]
+        if args:
+            argv = [*argv, *args]
+        env = None
+        if INSTALLED:
+            env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
+        elif TEST and 'LUMEN_VIDEO' in os.environ and name in ('Mail', 'Calendar', 'Contacts'):
+            # Each client has an isolated fixture socket in the offline video seat.
+            env = dict(os.environ, LUMEN_PERSONAL='1', LUMEN_INSTALLED='1',
+                       LUMEN_RUN=os.path.join(os.environ['XDG_RUNTIME_DIR'], name),
+                       LUMEN_CALENDAR_TEST_DATE='1', TZ='America/Chicago')
+        if restore_env:
+            env = dict(env or os.environ, **restore_env)
+        if startup_id:
+            env = dict(env or os.environ, XDG_ACTIVATION_TOKEN=startup_id)
+        return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT)
+
+
+def launch_summon(args):
+    if 'Terminal' not in PROGRAMS:
+        raise FileNotFoundError('Terminal is not installed.')
+    return spawn_app('Lumen', PROGRAMS['Terminal'][1], args, {'LUMEN_SUMMON_TERMINAL': '1'})
+
+
 class MonitorView:
     """Map a live GDK output to display configuration and transient surfaces."""
     def __init__(self, desktop, monitor):
@@ -299,9 +338,12 @@ class Desktop:
         self.settings.attach_continuity(self.continuity)
         self.clipboard = Clipboard(self, ROOT, OUT, THEME, PERSONAL)
         self.file_manager = FileManagerBridge(self, PROGRAMS)
+        self.summon = Summon(self, launch_summon)
+        self.summon.watch(OUT / 'toggle-lumen')
         self.console = None
         try:
             self.console = ConsoleServer(self, PROGRAMS, GLib)
+            GLib.timeout_add_seconds(20, self._today_tick)
         except (OSError, ValueError) as exc:
             print(f'Lumen console unavailable: {exc}')
         self.activity_trigger = OUT / 'show-activity'
@@ -469,6 +511,10 @@ class Desktop:
     def online_accounts(self):
         self.settings.show(9)
 
+    def _today_tick(self):
+        import console_today_service
+        return console_today_service.tick(self)
+
     def _check_activity_trigger(self, *_):
         if self.activity_trigger.exists():
             self.activity_trigger.unlink(missing_ok=True)
@@ -565,6 +611,8 @@ class Desktop:
                    ('Widgets…     Super+W', self.widgets.show_browser),
                    ('Actions…     Super+/', self.clipboard.actions.show),
                    ('Clipboard History…     Super+V', self.clipboard.show)]
+        if 'Terminal' in PROGRAMS:
+            choices.append((self.summon.menu_label(), self.summon.toggle))
         if INSTALLED and self.accounts_hub.is_file():
             choices.append(('Online Accounts…', self.online_accounts))
         if 'Activity Monitor' in PROGRAMS:
@@ -640,6 +688,7 @@ class Desktop:
             prev_locked = getattr(self, '_was_locked', False)
             if locked_now and not prev_locked:
                 self.assistant.on_lock()
+                self.summon.forget()
             if locked_now != prev_locked and getattr(self, 'widgets', None):
                 self.widgets.on_lock_changed(locked_now)
             if locked_now != prev_locked and getattr(self, 'focus_session', None):
@@ -681,36 +730,9 @@ class Desktop:
                 return False
             if self._focus_existing(ident):
                 return False
-        log_ctx = nullcontext(subprocess.DEVNULL) if already_running else open_log(OUT, name)
-        with log_ctx as log:
-            cwd = None
-            argv = list(argv)
-            if INSTALLED:
-                index = argv.index('bash') + 1 if 'bash' in argv else 0
-                argv[index] = os.path.abspath(argv[index])
-                cwd = Path.home()
-            if name == 'Editor' and restore_env is None and not args:
-                sample = DOCUMENTS / 'Welcome.md' if PERSONAL else Path('/tmp/FieldNotes.md')
-                if sample.is_file():
-                    argv = [*argv, '-LumenWelcome', str(sample)]
-            if args:
-                argv = [*argv, *args]
-            env = None
-            if INSTALLED:
-                env = dict(os.environ, GNUSTEP_CONFIG_FILE=str(ROOT / 'runtime.conf'))
-            elif TEST and 'LUMEN_VIDEO' in os.environ and name in ('Mail', 'Calendar', 'Contacts'):
-                # Each client has an isolated fixture socket in the offline video seat.
-                env = dict(os.environ, LUMEN_PERSONAL='1', LUMEN_INSTALLED='1',
-                           LUMEN_RUN=os.path.join(os.environ['XDG_RUNTIME_DIR'], name),
-                           LUMEN_CALENDAR_TEST_DATE='1', TZ='America/Chicago')
-            if restore_env:
-                env = dict(env or os.environ, **restore_env)
-            if startup_id:
-                env = dict(env or os.environ, XDG_ACTIVATION_TOKEN=startup_id)
-            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=subprocess.STDOUT)
-            if name not in self.apps or self.apps[name].poll() is not None:
-                self.apps[name] = proc
+        proc = spawn_app(name, argv, args, restore_env, startup_id, already_running)
+        if name not in self.apps or self.apps[name].poll() is not None:
+            self.apps[name] = proc
         self.redraw_app(name)
         return False
 

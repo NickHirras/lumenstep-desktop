@@ -13,6 +13,7 @@ case "${0##*/}" in
 esac
 case ${1:-} in
     '') name=show-notifications ;;
+    summon) name=toggle-lumen ;;
     assistant) name=show-assistant ;;
     widgets|browse|--background-drain)
         arg=${2:-}

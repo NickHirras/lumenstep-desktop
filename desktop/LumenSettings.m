@@ -123,6 +123,8 @@ static const Destination destinations[]={
     {10,@"input.layout",@"Primary layout",@"keyboard"},
     {10,@"input.second",@"Second layout",@"keyboard switch"},
     {10,@"input.compose",@"Compose key",@"keyboard"},
+    {10,@"input.summon",@"Summon Lumen",@"keyboard shortcut console terminal"},
+    {10,@"input.summonHeight",@"Lumen height",@"console terminal"},
     {10,@"input.repeatRate",@"Repeat rate",@"keyboard typing"},
     {10,@"input.repeatDelay",@"Repeat delay",@"keyboard typing"},
     {10,@"input.mouse.speed",@"Mouse speed",@"pointer",1},
@@ -3950,7 +3952,8 @@ enum { PrinterRowCompact = 440 };
 - (void)slider:(NSString *)name key:(NSString *)key min:(int)min max:(int)max value:(int)value {
     NSSlider *s=[self control:[LMValueSlider class] key:key];
     [s setMinValue:min]; [s setMaxValue:max]; [s setIntValue:value]; [s setContinuous:NO];
-    NSString *unit=(max==100 || max==150) ? @"%" : max==60 ? @"/s" : max==1200 ? @"ms" : @"pt";
+    NSString *unit=(max==100 || max==150 || [key isEqual:@"input.summonHeight"]) ? @"%" :
+        max==60 ? @"/s" : max==1200 ? @"ms" : @"pt";
     NSString *title=[NSString stringWithFormat:@"%@ (%@)",name,unit];
     [s setToolTip:[NSString stringWithFormat:@"%@, %d, %d to %d",title,value,min,max]];
     NSTextField *exact=[self input:[NSString stringWithFormat:@"%d",value] key:[@"exact." stringByAppendingString:key]];
@@ -4126,6 +4129,10 @@ enum { PrinterRowCompact = 440 };
         [self choice:@"Compose key" key:@"input.compose" items:field(d,@"composeNames") index:number(d,@"compose")];
         [self slider:@"Repeat rate" key:@"input.repeatRate" min:1 max:60 value:number(d,@"repeatRate")];
         [self slider:@"Repeat delay" key:@"input.repeatDelay" min:200 max:1200 value:number(d,@"repeatDelay")];
+        if ([field(d,@"summonNames") count]) {
+            [self choice:@"Summon Lumen" key:@"input.summon" items:field(d,@"summonNames") index:number(d,@"summon")];
+            [self slider:@"Lumen height" key:@"input.summonHeight" min:30 max:90 value:number(d,@"summonHeight")];
+        }
         [self row:@"Switch layouts" detail:@"Super + Space after signing in again"];
         [form addRow:@"Try typing here" controls:[NSArray arrayWithObject:[self input:@"" key:@"typing"]]];
         return;
