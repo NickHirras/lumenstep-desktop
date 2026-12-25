@@ -45,7 +45,7 @@ Enter `/ambient` or run `lumen ambient` from a terminal. From a checkout use `./
 | `/ambient railway` | In Midnight Freight, downloads travel right and uploads left. Faster transfers send longer trains. A lone engine sometimes checks a quiet track. |
 | `/ambient christmas` | Snow, presents, festive hats and an occasional sleigh visit Night Shift. |
 
-**← →** change scenes. **i** cycles readings, a scrolling ticker and fictional stories. **t** changes the palette, **f** hides the controls and **?** shows help. **Space** pauses motion while readings continue. **e** toggles economy mode (four frames per second, the default over SSH). Reduce Motion keeps the picture still. **Return** leaves the scene for Agents or Status. **Esc** or **q** goes back, or exits when launched directly.
+The cursor hides while a scene has focus and returns when you switch to a prompt. **← →** change scenes. **i** cycles readings, a scrolling ticker and fictional stories. **t** changes the palette, **f** hides the controls and **?** shows help. **Space** pauses motion while readings continue. **e** toggles economy mode (four frames per second, the default over SSH). Reduce Motion keeps the picture still. **Return** leaves the scene for Agents or Status. **Esc** or **q** goes back, or exits when launched directly.
 
 A personal desktop login supplies readings. Preview uses labeled samples. Offline artwork still works. Sharing or locking clears readings. No chat text is displayed or sent to a model. A 256-color terminal at 80×24 or larger works best. Lumen Terminal adds a Nerd Font title icon.
 

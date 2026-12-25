@@ -203,6 +203,8 @@ def railway(c, t, rates, tracks):
 
 
 class Ambient:
+    hide_cursor = True
+
     def __init__(self, view, args):
         if len(args) > 1 or args and args[0] not in NAMES:
             raise ValueError('Use /ambient hearth, campfire, railway or christmas.')

@@ -131,6 +131,7 @@ class Surface:
 class Workspace:
     def __init__(self, first):
         self.root = first.screen
+        self.saved_cursor = None
         self.tabs = [Tab([first])]
         self.index = 0
         self.hits = []
@@ -368,7 +369,22 @@ class Workspace:
                         or pane.background_privacy()):
                     yield pane
 
+    def cursor(self, hide):
+        # Visibility belongs to the whole terminal, even with two panes.
+        if self.saved_cursor == -1 or hide == (self.saved_cursor is not None):
+            return
+        try:
+            if hide:
+                self.saved_cursor = curses.curs_set(0)
+            else:
+                curses.curs_set(self.saved_cursor)
+                self.saved_cursor = None
+        except curses.error:
+            # Some terminals cannot change cursor visibility.
+            self.saved_cursor = -1
+
     def draw_frame(self):
+        self.cursor(getattr(self.tab.current.panel, 'hide_cursor', False) is True)
         for tab in self.tabs:
             running = any(busy(p) for p in tab.panes)
             if tab.running and not running:
@@ -451,6 +467,7 @@ class Workspace:
                 view.error(exc)
 
     def stop(self):
+        self.cursor(False)
         console_queue.stop(self.tab.current)
         for pane in self.views():
             pane.stop()

@@ -127,3 +127,33 @@ class AfterHours(unittest.TestCase):
             self.view.submit()
             self.assertEqual(self.view.panel.index, index)
             self.view.key('q')
+
+    def test_cursor_follows_focus(self):
+        workspace = tui.console_tabs.Workspace(self.view)
+        self.screen.getmaxyx.return_value = 24, 120
+        self.screen.getyx.return_value = 1, 2
+        self.open('hearth')
+        with patch('curses.curs_set', return_value=2) as cursor:
+            workspace.draw_frame()
+            self.view.key('?')
+            workspace.draw_frame()
+            cursor.assert_called_once_with(0)
+            workspace.dispatch(curses.KEY_F9)
+            workspace.draw_frame()
+            cursor.assert_called_with(2)
+            workspace.dispatch(curses.KEY_F9)
+            workspace.draw_frame()
+            cursor.assert_called_with(0)
+            workspace.stop()
+            cursor.assert_called_with(2)
+
+    def test_unsupported_cursor(self):
+        workspace = tui.console_tabs.Workspace(self.view)
+        self.screen.getmaxyx.return_value = 24, 80
+        self.open('railway')
+        with patch('curses.curs_set', side_effect=curses.error) as cursor:
+            workspace.draw_frame()
+            workspace.draw_frame()
+            self.view.key('q')
+            workspace.draw_frame()
+            cursor.assert_called_once_with(0)
