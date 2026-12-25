@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #import <gio/gio.h>
+#import "../kit/LumenOpen.h"
 
 static BOOL filesAssociationsEnabled(void)
 {

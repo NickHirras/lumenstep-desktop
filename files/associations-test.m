@@ -47,6 +47,9 @@ int main(void)
     writePlayer(applications, player, runner, @"%F");
     writePlayer(applications, other, runner, @"%U");
     writePlayer(applications, single, runner, @"%f");
+    // lumen-open's own entry takes any number of files and is still not an app to choose.
+    NSString *opener = @LMOpenerDesktopID;
+    writePlayer(applications, opener, runner, @"%F");
     writeFixture([config stringByAppendingPathComponent:@"mimeapps.list"], [NSString stringWithFormat:
         @"[Default Applications]\naudio/mpeg=%@;\naudio/vnd.wave=%@;\n", player, player]);
 
@@ -73,7 +76,7 @@ int main(void)
     NSString *defaultID = nil;
     NSArray *choices = [filesCommonBatchHandlers(types, &defaultID) valueForKey:@"id"];
     assert([defaultID isEqual:player] && [choices containsObject:player] && [choices containsObject:other]);
-    assert(![choices containsObject:single]);
+    assert(![choices containsObject:single] && ![choices containsObject:opener]);
     assert(filesSetDefaultDesktopIDForType(other, @"audio/vnd.wave"));
     choices = [filesCommonBatchHandlers(types, &defaultID) valueForKey:@"id"];
     assert(!defaultID && [choices containsObject:player] && [choices containsObject:other]);
