@@ -199,7 +199,9 @@ rm -f /out/amara-okafor.vcf
 click 1060 114
 p=$(timeout 5 xdotool search --sync --onlyvisible --name '^Export Amara Okafor$' | head -1)
 xdotool windowfocus "$p" sleep .25
-xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+# The file panel's Name field, at the same distance from its bottom edge at any size.
+eval "$(xdotool getwindowgeometry --shell "$p" | grep '^HEIGHT=')"
+xdotool mousemove --window "$p" 220 $((HEIGHT - 52)) sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
 xdotool key Home shift+End BackSpace type --delay 20 '/out/amara-okafor.vcf'
 xdotool sleep .15 key Return sleep .4
 grep -q 'BEGIN:VCARD' /out/amara-okafor.vcf

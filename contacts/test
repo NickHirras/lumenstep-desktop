@@ -37,27 +37,40 @@ import -window "$win" main.png
 click() {
     xdotool mousemove --window "$win" "$1" "$2" sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .25
 }
+# The file panel keeps its Name field and its default button at the same
+# distances from its bottom edge, whatever size it opens at and whether or not
+# it shows a preview.
+panel_name() {
+    local WIDTH HEIGHT
+    eval "$(xdotool getwindowgeometry --shell "$1" | grep -E '^(WIDTH|HEIGHT)=')"
+    xdotool mousemove --window "$1" 220 $((HEIGHT - 52)) sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+}
+panel_default() {
+    local WIDTH HEIGHT
+    eval "$(xdotool getwindowgeometry --shell "$1" | grep -E '^(WIDTH|HEIGHT)=')"
+    xdotool mousemove --window "$1" $((WIDTH - 61)) $((HEIGHT - 21)) sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .35
+}
 panel_open() {
     local title=$1 path=$2 p dir base
     dir="${path%/*}/"
     base="${path##*/}"
     p=$(timeout 5 xdotool search --sync --onlyvisible --name "^${title}\$" | head -1)
     xdotool windowfocus "$p" sleep .25
-    xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+    panel_name "$p"
     xdotool key Home shift+End BackSpace type --delay 20 "$dir"
     xdotool sleep .15 key Return sleep .3
-    xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+    panel_name "$p"
     xdotool key Home shift+End BackSpace type --delay 20 "$base"
     xdotool sleep .15 key Return sleep .35
     if xdotool search --onlyvisible --name "^${title}\$" >/dev/null 2>&1; then
-        xdotool mousemove --window "$p" 340 396 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .35
+        panel_default "$p"
     fi
 }
 panel_save() {
     local title=$1 path=$2 p
     p=$(timeout 5 xdotool search --sync --onlyvisible --name "^${title}\$" | head -1)
     xdotool windowfocus "$p" sleep .25
-    xdotool mousemove --window "$p" 220 355 sleep .08 mousedown 1 sleep .08 mouseup 1 sleep .15
+    panel_name "$p"
     xdotool key Home shift+End BackSpace type --delay 20 "$path"
     xdotool sleep .15 key Return sleep .4
 }
