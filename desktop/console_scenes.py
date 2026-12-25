@@ -268,7 +268,9 @@ def _connection(desktop):
     return epoch
 
 
-def _save(desktop, windows):
+def _save(desktop, windows, *, reviewed=False):
+    if reviewed:
+        from console_layout_backend import _visible
     desks = desktop.workspaces
     desk = desks.workspaces[desks.active]['name']
     if sum(w['name'] == desk for w in desks.workspaces) != 1:
@@ -278,6 +280,9 @@ def _save(desktop, windows):
     ids = Counter(w['id'] for w in windows)
     for w in windows:
         if w['workspace'] != desks.active:
+            continue
+        if reviewed and not _visible(w):
+            skipped.append('Private or temporary window')
             continue
         app = w['app_id']
         if (not app or app.casefold() in restore.EXCLUDED or not _eligible(w, windows)
@@ -306,9 +311,9 @@ def _scene(desktop, args, windows, overrides=()):
         return dict(lines=scenes or ['No scenes. Use scene save NAME to save this desk.'], scenes=scenes)
     preview = args[2:] == ['--dry-run']
     revision = args[3] if len(args) == 4 and args[2] == '--revision' else None
-    if not ((len(args) == 2 and args[0] in ('save', 'show', 'remove'))
+    if not ((len(args) == 2 and args[0] in ('show', 'remove'))
             or (len(args) == 4 and args[0] == 'edit')
-            or (args[0] == 'apply' and (len(args) == 2 or preview or revision is not None))):
+            or (args[0] in ('apply', 'save') and (len(args) == 2 or preview or revision is not None))):
         raise ValueError('Use scene list, save NAME, show NAME, edit NAME FIELD VALUE, '
                          'apply NAME [--dry-run] or remove NAME.')
     action, name = args[0], _name(args[1])
@@ -316,10 +321,28 @@ def _scene(desktop, args, windows, overrides=()):
         desktop.console_scene_bindings = {}
     bindings = desktop.console_scene_bindings
     if action == 'save':
+        reviewed = preview or revision is not None
+        if reviewed and desktop.notifications.private():
+            raise ValueError('Stop screen sharing before saving this arrangement.')
         if name in library:
             raise ValueError('Scene already exists. Choose another name or remove the old scene first.')
-        scene, targets, skipped = _save(desktop, windows)
+        scene, targets, skipped = _save(desktop, windows, reviewed=reviewed)
         _validate(scene)
+        if reviewed:
+            review = [_connection(desktop), desktop.workspaces.active_id, name, scene, targets, skipped]
+            fingerprint = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
+            if preview:
+                lines = [f'{scene["desk"]} · {scene["mode"]} appearance']
+                if scene['dnd'] is not None:
+                    lines.append(f'Do Not Disturb · {"on" if scene["dnd"] else "off"}')
+                portable = {s['app'] for s in scene['windows']}
+                for wid, slot in targets:
+                    suffix = '' if slot['app'] in portable else ' · this session only'
+                    lines.append(f'@{wid} {slot["app"]} · {_describe(slot)}{suffix}')
+                lines.extend('Skipped · ' + item for item in skipped)
+                return dict(lines=lines, preview=True, revision=fingerprint)
+            if revision != fingerprint:
+                raise ValueError('Arrangement changed. Review the scene again.')
         library[name] = scene
         restore.save(dict(version=1, scenes=library), path)
         bindings[name] = (_connection(desktop), scene, targets)

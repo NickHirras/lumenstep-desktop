@@ -30,4 +30,21 @@ Try `Find the PDF I downloaded yesterday`. Press **Esc** to return to the prompt
 * `What else did I download that day?` lists other files in Downloads with the same local modification date. It skips the selected file. The date comes from the original search, even after midnight.
 * After `/find type:window` or `/find type:app`, try `Focus the second window` or `Launch the first app`. A numbered reference counts from the top of the search. Naming a type counts only that type.
 
-Each pane remembers one search in memory for five minutes. Lumen keeps the order you saw and checks the target again before acting. If the file changed or the window disappeared, repeat the search. An unrelated command, clearing the prompt with **Esc**, or losing private desktop access clears the reference. Follow-ups stay local and leave search terms out of saved sessions.
+You can also select an app in `/apps` or a single document in [`/files`](console-explorer.md), press **Esc** to return to the prompt and ask `Launch it` or `Preview it`.
+
+## Arrange open windows
+
+1. Ask `Show me my open windows`. Check the order of the windows, then press **Esc**. You can also start with a selection in [`/layout`](console-layout.md).
+2. Ask `Move the second one to the left`. Check the app and window ID. **Return** opens the review and **y** applies the plan. Press **Esc** to return to the prompt. The second window is now selected. Canceling leaves the earlier selection in place.
+3. Ask `Put Terminal beside it`. Check both windows in the plan, then review and confirm again. Both windows must already be open on the same display in the current workspace. If several Terminal windows are open, use the ID shown in `/layout`, as in `Put @12 beside it`.
+4. Ask `Save this arrangement as Development`. Review the current workspace, included windows, appearance and Do Not Disturb preference. Press **y** to save a new scene or **Esc** to cancel. An existing scene keeps its name and contents. Use `/scene` to find the saved arrangement later.
+
+## Ask about a process
+
+Ask `What's using all my memory?` and press **Esc**. The largest listed process is selected. Ask `Tell me more about that process` or `Tell me about the second process` to see its current state, thread count and resident memory. Press **Esc**, then ask `Is it safe to close?` for local guidance. To choose a process yourself, open [`/status`](console-dashboard.md), press **p**, select a row and return to the prompt with **Esc**.
+
+Lumen checks the process ID and start time on each follow-up. A personal login uses only your own processes. Other sessions show labeled examples. Process details stay out of the transcript and saved history. These questions never stop a process or send information to an agent.
+
+## How long a selection lasts
+
+Each pane remembers one set of results in memory for five minutes. The prompt shows the selected position. Lumen keeps the order you saw and checks the target again before acting. If the file changed, the window disappeared or the process exited, select a result again. An unrelated command, clearing the prompt with **Esc**, or losing private desktop access clears the reference. Follow-ups stay local and leave search terms out of saved sessions.

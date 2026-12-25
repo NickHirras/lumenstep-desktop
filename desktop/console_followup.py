@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Short-lived references to Find rows. Never turn an ordinal into a new search."""
+"""Short-lived references to visible local results. Never turn an ordinal into a new search."""
 import curses
 from dataclasses import dataclass
 from datetime import date
@@ -10,13 +10,23 @@ import time
 
 import console_cli
 import console_find as find
+import console_intents as intents
+import console_references as refs
 from console_lists import Item, BACK
 from console_rich import clip, width, wrap
 
 
 _ORDINALS = 'first second third fourth fifth sixth seventh eighth ninth tenth'.split()
 _ORD = '|'.join(_ORDINALS + ['last', 'next', 'previous', r'#?[1-9][0-9]{0,3}(?:st|nd|rd|th)?'])
-_REF = rf"(?:it|this|that|this one|that one|(?:the )?(?:{_ORD})(?: (?:one|result|file|pdf|window|app))?)"
+_NOUN = r'(?:one|result|file|pdf|window|app|process)'
+_REF = rf"(?:it|(?:this|that)(?: {_NOUN})?|(?:the )?(?:{_ORD})(?: {_NOUN})?)"
+_LIST = re.compile(r'(?:show(?: me)?|list) (?:all )?(?:(?:my|the) )?(?:(?:open )?windows|(?:installed )?apps)')
+_TILE = re.compile(rf'(?:put|move|tile|snap|place) ({_REF}) (?:to |on )?(?:the )?(left|right|top|bottom)(?: side| half)?')
+_BESIDE = re.compile(rf'(?:put|move|place|tile) (.+?) (?:beside|next to) ({_REF})')
+_SAVE = re.compile(r'save (?:this|the current) (?:arrangement|layout) as (.+)', re.I)
+_DETAILS = re.compile(rf'(?:tell me (?:more )?about|show (?:me )?details (?:for|about)|explain) ({_REF})')
+_SAFE = re.compile(rf'(?:is ({_REF}) safe to (?:close|quit)|(?:is it safe to|can i safely) (?:close|quit) ({_REF}))')
+_STOP = re.compile(rf'(?:kill|close|quit|stop|end|force quit) ({_REF})')
 _ACTION = re.compile(rf'(open|preview|show|reveal|focus|launch|switch to) ({_REF})( in files)?')
 _FOLDER = re.compile(rf"(?:(?:open|show|reveal)(?: me)? (?:its folder|the folder (?:it(?:'s| is) in|containing ({_REF})))|"
                      r"where (?:is it|did i save it))")
@@ -32,15 +42,24 @@ class Results:
     index: int
     day: date | None
     expires: float
+    source: str = 'Find'
+    personal: bool | None = None
+
+    @property
+    def hint(self):
+        kind = self.rows[self.index].id[0]
+        example = {'process': 'Tell me more about that process', 'windows': 'Move it to the left',
+                   'open': 'Launch it', 'files': 'Open it'}[kind]
+        return f'{self.source} · {self.index+1}/{len(self.rows)} · Try “{example}”'
 
     def choose(self, ref):
         words = ref.removeprefix('the ').split()
         word = words[0]
-        kind = {'file': 'files', 'pdf': 'files', 'app': 'open', 'window': 'windows'}.get(words[-1])
+        kind = {'file': 'files', 'pdf': 'files', 'app': 'open', 'window': 'windows', 'process': 'process'}.get(words[-1])
         indices = [i for i, row in enumerate(self.rows) if not kind or
                    (row.id[0] == kind and (words[-1] != 'pdf' or row.label.lower().endswith('.pdf')))]
         if word in ('it', 'that', 'this'):
-            return self.index
+            return self.index if self.index in indices else -1
         if word == 'next':
             return next((i for i in indices if i > self.index), -1)
         if word == 'previous':
@@ -54,18 +73,99 @@ class Results:
         return indices[n] if 0 <= n < len(indices) else -1
 
 
+def _store(view, rows, index, source, identities=None, *, day=None, personal=None):
+    view.matches = None
+    if (not 0 <= index < len(rows) or not rows[index].id[0] or os.getenv('LUMEN_MCP_SESSION_TOKEN')
+            or not view.private_desktop()):
+        return
+    ids = dict(identities or {})
+    if source != 'Layout' and any(row.id[0] == 'windows' for row in rows):
+        try:
+            data = refs.layout()
+            windows = {f"@{w['id']}": refs.window_identity(w) for w in data['views']}
+        except find._ERRORS:
+            windows = {}
+        # A protected or vanished window keeps its position, never its title.
+        rows = list(rows)
+        for i, row in enumerate(rows):
+            if row.id[0] == 'windows':
+                if row.id[-1] in windows:
+                    ids[row.id] = windows[row.id[-1]]
+                else:
+                    rows[i] = Item(('',), '')
+        if not rows[index].id[0] or not view.private_desktop():
+            return
+    view.matches = Results(tuple(rows), ids, index, day, time.monotonic()+300, source, personal)
+
+
 def remember(view, panel):
     b = panel.browser
     view.matches = None
-    if panel.hidden or b.index < 0 or not view.private_desktop():
+    if panel.hidden or b.index < 0:
         return
     # Never copy Recall snippets, query text, record IDs or conversation titles.
     # Keep gaps for unsupported results so absolute positions never shift.
     rows = tuple(Item(row.id, row.label, row.detail) if row.id[0] in ('windows', 'open', 'files')
                  else Item(('',), '') for row in b.visible)
-    if rows[b.index].id[0]:
-        ids = {row.id: panel.identities[row.id] for row in rows if row.id in panel.identities}
-        view.matches = Results(rows, ids, b.index, panel.download_day, time.monotonic()+300)
+    ids = {row.id: panel.identities[row.id] for row in rows if row.id in panel.identities}
+    _store(view, rows, b.index, 'Find', ids, day=panel.download_day)
+
+
+def _processes(view, processes, index, personal):
+    view.matches = None
+    if type(personal) is bool:
+        rows = [Item(('process', p.identity), p.name) for p in processes]
+        _store(view, rows, index, 'Processes', personal=personal)
+
+
+def remember_panel(view, panel):
+    """Called before the owning panel discards its rows. Ignore unrelated overlays."""
+    if isinstance(panel, Review):
+        return
+    from console_layout import Layout
+    from console_troubleshoot import Troubleshoot
+    from console_explorer import Explorer
+
+    if isinstance(panel, find.Find):
+        remember(view, panel)
+    elif isinstance(panel, Troubleshoot) and panel.topic == 'memory':
+        view.matches = None
+        if panel.report:
+            _processes(view, panel.process_rows, 0, panel.personal)
+    elif isinstance(panel, Layout):
+        rows = [Item(('windows', 'focus', f"@{w['id']}"), w['app'], f"@{w['id']}") for w in panel.rows]
+        ids = {row.id: refs.window_identity(w) for row, w in zip(rows, panel.rows)}
+        _store(view, rows, panel.index, 'Layout', ids)
+    elif isinstance(panel, Explorer):
+        view.matches = None
+        if panel.hidden or len(panel.selected) > 1:
+            return
+        item = next(iter(panel.selected), panel.current)
+        if item and not item.folder and find.public_path(item.path, Path.home()):
+            row = Item(('files', str(item.path)), item.path.name)
+            _store(view, [row], 0, 'Files', {row.id: item.identity})
+
+
+def remember_results(view, results, browser=None):
+    """Use the visible order, including filters, rather than the service order."""
+    if results.topic == 'status' and results.monitor.mode == 'processes':
+        if find._private(results.data) or find._private(results.status):
+            view.matches = None
+            return
+        m = results.monitor
+        _processes(view, m.processes, m.index, results.status.get('personal_login'))
+    elif results.topic in ('windows', 'apps'):
+        view.matches = None
+        if find._private(results.data) or find._private(results.status):
+            return
+        items, index = results.items, results.index
+        if browser:
+            by_id = {item['id']: item for item in items}
+            items = [by_id.get(r.id, {}) for r in browser.visible]
+            index = browser.index
+        verb = 'windows' if results.topic == 'windows' else 'open'
+        rows = [next(find._items(verb, [item]), Item(('',), '')) for item in items]
+        _store(view, rows, index, results.topic.capitalize())
 
 
 def _private(view):
@@ -76,10 +176,13 @@ def _private(view):
     return view.matches
 
 
-def _check(view, index):
+def _check(view, index, *, active=False):
     results = _private(view)
+    if not 0 <= index < len(results.rows):
+        raise ValueError(_STALE)
     row = results.rows[index]
     kind = row.id[0]
+    data = win = None
     try:
         if kind == 'files':
             path = Path(row.id[1])
@@ -87,29 +190,50 @@ def _check(view, index):
                 identity = find._identity(os.stat(path.name, dir_fd=fd, follow_symlinks=False))
             valid = identity and identity == results.identities.get(row.id) and find.public_path(path, Path.home())
         else:
-            topic, field = find._SOURCES[kind]
-            response = console_cli.rpc([topic])
-            valid = not find._private(response) and row in find._items(kind, response[field])
+            valid = results.source == 'Layout'
+            if not valid:
+                topic, field = find._SOURCES[kind]
+                response = console_cli.rpc([topic])
+                if not find._private(response):
+                    matches = [record for record in response[field] if '@' + str(record['id']) == row.id[-1]]
+                    valid = len(matches) == 1 and row in find._items(kind, matches)
+            if valid and kind == 'windows':
+                data = refs.layout()
+                win = refs.window(data, row.id[-1], results.identities[row.id])
     except find._ERRORS:
         valid = False
     if not valid:
         view.matches = None
         raise ValueError(_STALE)
+    if active and (not win or win['desk'] != data['active']):
+        raise ValueError('Switch to that workspace before arranging the window.')
     _private(view)
-    return row
+    return row, data
 
 
 def route(view, raw):
     if not raw or raw.startswith('/') or len(raw) > 128 or not raw.isprintable():
         return False
-    text = ' '.join(raw.lower().replace('’', "'").split()).removesuffix('?').removesuffix('.')
-    text = text.removeprefix('please ').removesuffix(' please')
+    line = ' '.join(raw.split()).removesuffix('?').removesuffix('.')
+    line = re.sub(r'^please | please$', '', line, flags=re.I)
+    text = line.casefold().replace('’', "'")
     action, folder = _ACTION.fullmatch(text), _FOLDER.fullmatch(text)
-    more = _MORE.fullmatch(text)
-    if not (more or action or folder):
+    more, listing = _MORE.fullmatch(text), _LIST.fullmatch(text)
+    tile, beside, save = _TILE.fullmatch(text), _BESIDE.fullmatch(text), _SAVE.fullmatch(line)
+    details, safe, stop = _DETAILS.fullmatch(text), _SAFE.fullmatch(text), _STOP.fullmatch(text)
+    if not (more or action or folder or listing or tile or beside or save or details or safe or stop):
         return False
     if view.record:
-        raise ValueError('Finish recording before referring to search results.')
+        raise ValueError('Finish recording before referring to desktop results.')
+    if stop:
+        raise ValueError('Lumen cannot close a process. Save your work and use Quit in the app.')
+    if (save or beside) and (intents.blocked(line) or re.search(r'[,;]|\b(?:and|then)\b', text)):
+        raise ValueError('Ask for one arrangement at a time.')
+    if listing:
+        view.matches = None
+        topic = text.split()[-1]
+        view._submit_command('/' + topic, [topic])
+        return True
     results = _private(view)
     view.set_line('')
     view.actions = []
@@ -119,12 +243,37 @@ def route(view, raw):
             raise ValueError('Start with “Find the PDF I downloaded yesterday”.')
         view.panel = find.Find(view, [], download_day=results.day, excluding=results.rows[results.index].id)
         view.matches = None
+    elif details or safe:
+        index = results.choose(details[1] if details else safe[1] or safe[2])
+        if index < 0 or results.rows[index].id[0] != 'process':
+            raise ValueError('Select a process in /status or ask “What’s using my memory?”')
+        row = results.rows[index]
+        try:
+            lines = refs.process_details(row, results.personal, bool(safe))
+        except find._ERRORS as exc:
+            view.matches = None
+            raise ValueError('Cannot verify that process. Check memory use again.') from exc
+        _private(view)
+        results.index = index
+        view.panel = Details('Process' if results.personal else 'Sample process', row.label, lines)
+    elif tile or beside or save:
+        index = results.choose(tile[1] if tile else beside[2] if beside else 'it')
+        if index < 0 or results.rows[index].id[0] != 'windows':
+            raise ValueError('Select an open window in /windows or /layout.')
+        row, data = _check(view, index, active=True)
+        if save:
+            view.panel = Scene(view, save[1], row, index)
+        else:
+            view.planner = refs.WindowPlan(view, index, data, tile[2] if tile else None,
+                                           beside[1] if beside else None)
     else:
         ref = (folder[1] or 'it') if folder else action[2]
         index = results.choose(ref)
         if index < 0 or not results.rows[index].id[0]:
             raise ValueError('No such file, window or app in those results. Try /find.')
-        row = _check(view, index)
+        if results.rows[index].id[0] == 'process':
+            raise ValueError('Try “Tell me more about that process”.')
+        row, _ = _check(view, index)
         kind = row.id[0]
         verb = 'reveal' if folder or action[3] else action[1]
         if verb not in {'files': ('open', 'show', 'reveal', 'preview'), 'windows': ('open', 'focus', 'switch to'),
@@ -173,14 +322,21 @@ class Review:
             return 'back'
         if key in (curses.KEY_UP, curses.KEY_DOWN):
             self.offset = max(0, self.offset + (1 if key == curses.KEY_DOWN else -1))
-        if key != 'y':
-            return
-        row = _check(view, self.index)
+        if key == 'y' and self.action:
+            return self.confirm(view)
+
+    def confirm(self, view):
+        row, data = _check(view, self.index)
         if row != self.row:
             raise ValueError(_STALE)
         if self.open_file:
             from console_explorer import open_document
             open_document(Path(row.id[1]), view.matches.identities[row.id])
+        elif row.id[0] == 'windows':
+            reply = console_cli.rpc(['windows', 'layout', data['revision'], 'focus', row.id[-1][1:]])
+            if find._private(reply):
+                view.matches = None
+                raise ValueError(_STALE)
         else:
             console_cli.rpc(list(row.id))
         view.matches.index = self.index
@@ -188,7 +344,8 @@ class Review:
         return 'back'
 
     def draw(self, view, put, h, w, age=None):
-        put(0, 2, 'lumen  /  Find', 'title')
+        source = view.matches.source if view.matches else self.tab_title
+        put(0, 2, 'lumen  /  ' + source, 'title')
         if w >= 48:
             put(0, w-17, 'Review match', 'muted')
         view.palette.rail(put, 1, w, age)
@@ -207,7 +364,7 @@ class Review:
             view.palette.rail(put, h-3, w, age)
             if view.matches and self.count > 1 and h >= 17 + len(lines):
                 top = 6 + len(lines)
-                put(top, 2, 'From your search', 'accent')
+                put(top, 2, 'From your search' if source == 'Find' else source, 'accent')
                 start = max(0, min(self.index-2, self.count-5))
                 for i, row in enumerate(view.matches.rows[start:start+5], start):
                     y = top + 2 + i-start
@@ -224,3 +381,62 @@ class Review:
                 self.buttons[y, x] = key
         view.screen.move(h-2, 0)
         view.screen.refresh()
+
+
+class Details(Review):
+    """A private, scrollable reading. Only a scene review has an approval key."""
+    action = None
+
+    def __init__(self, title, name, lines):
+        self.tab_title, self.name, self.lines = title, name, lines
+        self.offset, self.buttons = 0, {}
+
+    def close(self):
+        self.lines, self.name, self.row = [], '', None
+
+    def draw(self, view, put, h, w, age=None):
+        put(0, 2, clip('lumen  /  ' + self.tab_title, w-4), 'title')
+        view.palette.rail(put, 1, w, age)
+        rows = [(part, 'accent' if i == 0 else 'text') for i, line in enumerate([self.name, *self.lines])
+                for part in wrap(line, w-4, preserve=True)]
+        page = max(1, h-5)
+        self.offset = min(self.offset, max(0, len(rows)-page))
+        for y, (part, tone) in enumerate(rows[self.offset:self.offset+page], 2):
+            put(y, 2, part, tone)
+        if len(rows) > page:
+            put(h-3, 2, '↑↓ Scroll', 'muted')
+        self.buttons.clear()
+        controls = [(h-1, 'Esc Cancel' if self.action else 'Esc Back', '\x1b')]
+        if self.action:
+            controls.append((h-2, 'y ' + self.action, 'y'))
+        for y, label, key in controls:
+            put(y, 2, label, 'accent' if key == 'y' else 'muted')
+            for x in range(2, 2 + len(label)):
+                self.buttons[y, x] = key
+        view.screen.move(h-1, 0)
+        view.screen.refresh()
+
+
+class Scene(Details):
+    action = 'Save scene'
+
+    def __init__(self, view, name, row, index):
+        if len(name.encode()) > 32:
+            raise ValueError('Choose a scene name of up to 32 UTF-8 bytes.')
+        self.row, self.index = row, index
+        reply = console_cli.rpc(['scene', 'save', name, '--dry-run'])
+        if find._private(reply) or not reply.get('preview') or not reply.get('revision'):
+            raise ValueError('Cannot preview this arrangement. Check the desktop connection.')
+        _private(view)
+        self.revision = reply['revision']
+        super().__init__('Save scene', name, [*reply['lines'], 'No undo. Remove the scene with /scene remove.'])
+
+    def confirm(self, view):
+        row, _ = _check(view, self.index, active=True)
+        if row != self.row:
+            raise ValueError(_STALE)
+        reply = console_cli.rpc(['scene', 'save', self.name, '--revision', self.revision])
+        if find._private(reply):
+            raise ValueError('Check /scene to see whether the arrangement was saved.')
+        view.append(['Scene saved. Use /scene to see saved arrangements.'], 'muted')
+        return 'back'

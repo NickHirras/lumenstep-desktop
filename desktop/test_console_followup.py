@@ -23,7 +23,8 @@ class References(unittest.TestCase):
         self.fetch = self.enterContext(patch('console_tui.execute', return_value=self.status))
         self.windows = [dict(id=3, app='Editor', title='Study A'), dict(id=8, app='Editor', title='Study B')]
         self.rpc = self.enterContext(patch('console_cli.rpc', side_effect=lambda a: {
-            'status': self.status, 'windows': dict(windows=self.windows),
+            'status': self.status, 'windows': dict(windows=self.windows, revision='current',
+                views=[dict(w, desk=1, identity=str(w['id'])) for w in self.windows]),
             'apps': dict(apps=[dict(id='studio.desktop', name='Studio')]), 'settings': dict(pages=[]),
             'files': {}}[a[0]]))
         self.enterContext(patch('console_cli.execute', return_value=dict(threads=[])))
@@ -129,7 +130,7 @@ class References(unittest.TestCase):
         self.windows.reverse()
         self.submit('Focus the second window')
         self.view.key('y')
-        self.rpc.assert_any_call(['windows', 'focus', '@8'])
+        self.rpc.assert_any_call(['windows', 'layout', 'current', 'focus', '8'])
         self.submit('Switch to the previous one')
         self.windows[1]['title'] = 'New window'
         with self.assertRaisesRegex(ValueError, 'changed'):
