@@ -9,6 +9,7 @@ REPOSITORY = 'NickHirras/lumenstep-desktop'
 WEB = 'https://github.com/' + REPOSITORY
 HOST = 'api.github.com'
 LIMIT = 1024 * 1024
+MAIN = 'Main packages at HEAD · '
 
 
 def _get(path):
@@ -42,6 +43,7 @@ def _actions(head):
     if not isinstance(runs, list):
         raise ValueError
     matches = 0
+    main = None
     lines = []
     for run in runs[:10]:
         sha = _field(run['head_sha'], '[0-9a-f]{40}')
@@ -51,10 +53,14 @@ def _actions(head):
         branch = run.get('head_branch')
         ref = branch if isinstance(branch, str) and branch.isprintable() and len(branch) <= 100 else 'other ref'
         matches += sha == head
+        if (sha == head and ref == 'main' and run.get('path') == '.github/workflows/packages.yml'
+                and run.get('event') == 'push' and main is None):
+            main = state.replace('_', ' ')
         lines += [f'{state.replace("_", " ")} · {name}',
                   f'{"HEAD · " if sha == head else ""}{sha[:12]} · {ref} · {_date(run["updated_at"])}',
                   f'{WEB}/actions/runs/{ident}', '']
-    return [f'{matches} at local HEAD among {len(runs[:10])} recent runs', '', *lines]
+    return [f'{matches} at local HEAD among {len(runs[:10])} recent runs',
+            MAIN + (main or 'no recent push run'), '', *lines]
 
 
 def _release():

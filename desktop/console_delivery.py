@@ -57,11 +57,14 @@ def handle(args, root=None):
 
 
 class Delivery:
-    def __init__(self, view, args):
-        self.root = _source(view.project_root)
+    def __init__(self, view, args, *, detail=None):
         self.proc = self.next_tick = self.browser = None
         self.page = 1
         self.last = 0
+        if detail is not None:
+            self._open('detail', *detail)
+            return
+        self.root = _source(view.project_root)
         if args == ['ci']:
             self._request()
         elif args in (['packages'], ['packages', 'review']):

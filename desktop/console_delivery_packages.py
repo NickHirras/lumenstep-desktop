@@ -53,19 +53,34 @@ def inventory(root):
     return sorted(rows, key=lambda row: (row['name'], row['file']))
 
 
-def inspect(root, row):
+def control(root, row, *, depends=False):
+    """Check the inventory identity on both sides of the metadata read."""
     path = root / 'build/packages' / row['file']
     if path.resolve() != path or row['revision'] != _revision(path):
         raise ValueError(CHANGED)
+    fields = ['Package', 'Version', 'Architecture']
+    if depends:
+        fields.append('Depends')
     try:
-        result = subprocess.run(['/usr/bin/dpkg-deb', '-f', str(path), 'Package', 'Version', 'Architecture'],
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=4,
+        result = subprocess.run(['/usr/bin/dpkg-deb', '-f', str(path), *fields],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=4, cwd='/',
                                 env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'})
     except subprocess.TimeoutExpired:
         raise ValueError('Package inspection timed out. Check ' + row['file']) from None
     expected = {f'Package: {row["name"]}', f'Version: {row["version"]}', f'Architecture: {row["arch"]}'}
-    if result.returncode or set(result.stdout.splitlines()) != expected or row['revision'] != _revision(path):
+    lines = result.stdout.splitlines()
+    relations = ''
+    if depends and lines and lines[-1].startswith('Depends: '):
+        relations = lines.pop()[9:]
+    if (result.returncode or set(lines) != expected or len(lines) != 3 or
+            len(relations) > 16384 or not relations.isprintable() or row['revision'] != _revision(path)):
         raise ValueError('Cannot verify Debian package metadata for ' + row['file'])
+    return relations
+
+
+def inspect(root, row):
+    control(root, row)
+    path = root / 'build/packages' / row['file']
     return [row['name'], row['version'], row['arch'], f'{row["size"]:,} bytes', str(path),
             '', 'Control fields match the filename. The publisher has not been verified.']
 
