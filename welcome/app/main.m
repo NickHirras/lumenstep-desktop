@@ -2,7 +2,8 @@
 // Welcome. Opens once, the first time an account signs in, and offers a few
 // optional things: a picture, online accounts, the assistant and a hardware
 // report to send, shown whole first. Every step can be skipped and done
-// later, and the last page says where.
+// later. A page then shows the way around the desktop, and the last page
+// says where each step lives.
 // The app changes nothing itself: welcome/helper does, through the same
 // services System Settings uses. See docs/welcome.md.
 #import <AppKit/AppKit.h>
@@ -90,6 +91,139 @@ static NSString *LWSentence(LWLine *line) {
     CGFloat width = NSWidth([self bounds]), y = 0;
     if (![did isHidden]) y = [self place:did x:0 y:y width:width minimum:LMTypeBodyHeight] + LMSpace5;
     if (![later isHidden]) [self place:later x:0 y:y width:width minimum:LMTypeBodyHeight];
+}
+@end
+
+// Finding your way: a few things that are always in the same place, each
+// beside the symbol it has on the screen. Nothing here is a choice.
+typedef enum { LWSymbolApps, LWSymbolSettings, LWSymbolMenus, LWSymbolStar } LWSymbol;
+
+// Drawn as the dock and the panel draw theirs, on the kit's 20-unit grid:
+// nine dots for All Apps, crossed tools for System Settings, a screen with
+// the panel across its top, and the star, filled. ground is what is behind.
+static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *ground) {
+    NSAffineTransform *place = [NSAffineTransform transform];
+    [place translateXBy:NSMinX(rect) yBy:NSMinY(rect)];
+    [place scaleXBy:NSWidth(rect) / LMSizeIcon yBy:NSHeight(rect) / LMSizeIcon];
+    [NSGraphicsContext saveGraphicsState];
+    [place concat];
+    [ink set];
+    if (symbol == LWSymbolApps) {
+        NSBezierPath *dots = [NSBezierPath bezierPath];
+        for (int i = 0; i < 9; i++)
+            [dots appendBezierPathWithOvalInRect:NSMakeRect(3.6 + 5 * (i % 3), 3.6 + 5 * (i / 3), 2.8, 2.8)];
+        [dots fill];
+    } else if (symbol == LWSymbolSettings) {
+        // A wrench with an open jaw at each end, and a screwdriver lying across it.
+        NSBezierPath *wrench = [NSBezierPath bezierPath], *jaws = [NSBezierPath bezierPath];
+        [wrench appendBezierPathWithOvalInRect:NSMakeRect(1.2, 1.2, 8.2, 8.2)];
+        [wrench appendBezierPathWithOvalInRect:NSMakeRect(10.6, 10.6, 8.2, 8.2)];
+        [wrench fill];
+        [wrench removeAllPoints];
+        [wrench moveToPoint:NSMakePoint(5.3, 5.3)];
+        [wrench lineToPoint:NSMakePoint(14.7, 14.7)];
+        [wrench setLineWidth:2.4];
+        [wrench stroke];
+        [jaws moveToPoint:NSMakePoint(4.8, 4.8)];
+        [jaws lineToPoint:NSMakePoint(0.4, 0.4)];
+        [jaws moveToPoint:NSMakePoint(15.2, 15.2)];
+        [jaws lineToPoint:NSMakePoint(19.6, 19.6)];
+        NSBezierPath *blade = [NSBezierPath bezierPath], *handle = [NSBezierPath bezierPath];
+        [blade moveToPoint:NSMakePoint(17.2, 2.8)];
+        [blade lineToPoint:NSMakePoint(9.4, 10.6)];
+        [handle moveToPoint:NSMakePoint(8.8, 11.2)];
+        [handle lineToPoint:NSMakePoint(4, 16)];
+        [handle setLineCapStyle:NSRoundLineCapStyle];
+        // The jaws are cut out, and the screwdriver has a sliver of the plate around it.
+        [ground set];
+        [jaws setLineWidth:3]; [jaws stroke];
+        [blade setLineWidth:3.6]; [blade stroke];
+        [handle setLineWidth:5.8]; [handle stroke];
+        [ink set];
+        [blade setLineWidth:1.7]; [blade stroke];
+        [handle setLineWidth:3.8]; [handle stroke];
+    } else if (symbol == LWSymbolMenus) {
+        // A screen on its stand, with the bar the menus are in across its top.
+        NSRect glass = NSMakeRect(2.5, 3, 15, 10.5);
+        NSBezierPath *screen = [NSBezierPath bezierPathWithRoundedRect:glass xRadius:1.8 yRadius:1.8];
+        [NSGraphicsContext saveGraphicsState];
+        [screen addClip];
+        NSRectFill(NSMakeRect(NSMinX(glass), NSMinY(glass), NSWidth(glass), 3.6));
+        [NSGraphicsContext restoreGraphicsState];
+        [screen moveToPoint:NSMakePoint(10, 13.5)];
+        [screen lineToPoint:NSMakePoint(10, 16.8)];
+        [screen moveToPoint:NSMakePoint(6.5, 16.8)];
+        [screen lineToPoint:NSMakePoint(13.5, 16.8)];
+        [screen setLineWidth:LMStrokeIcon];
+        [screen setLineCapStyle:NSRoundLineCapStyle];
+        [screen setLineJoinStyle:NSRoundLineJoinStyle];
+        [screen stroke];
+    } else {
+        [LMIconPath(LMIconStar, NSMakeRect(0, 0, LMSizeIcon, LMSizeIcon), NO) fill];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+@interface LWGuide : LMSetupPane {
+    NSMutableArray *symbols, *titles, *sentences;
+}
+- (void)addSymbol:(LWSymbol)symbol title:(NSString *)title sentence:(NSString *)sentence;
+@end
+@implementation LWGuide
+- (id)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    symbols = [NSMutableArray new];
+    titles = [NSMutableArray new];
+    sentences = [NSMutableArray new];
+    return self;
+}
+- (void)dealloc { [symbols release]; [titles release]; [sentences release]; [super dealloc]; }
+- (void)addSymbol:(LWSymbol)symbol title:(NSString *)title sentence:(NSString *)sentence {
+    [symbols addObject:[NSNumber numberWithInt:symbol]];
+    [titles addObject:[self label:title font:LMFont(LMTypeBodySize, YES) role:LMSetupRoleInk]];
+    [sentences addObject:[self label:sentence font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted]];
+}
+// Rows down the pane, the symbol's tile before the words. With place set the
+// labels move. Returns the height the rows take with that much between them.
+- (CGFloat)rowsAtWidth:(CGFloat)width gap:(CGFloat)gap place:(BOOL)place {
+    CGFloat start = LMSpace8 + LMSpace3, room = MAX(1, width - start), y = 0;
+    BOOL rtl = LMViewIsRTL(self);
+    for (NSUInteger i = 0; i < [titles count]; i++) {
+        NSTextField *title = [titles objectAtIndex:i], *sentence = [sentences objectAtIndex:i];
+        CGFloat top = y;
+        CGFloat middle = y + MAX(LMTypeBodyHeight, LMSetupTextHeight([title stringValue], [title font], room));
+        y = middle + MAX(LMTypeLabelHeight, LMSetupTextHeight([sentence stringValue], [sentence font], room));
+        if (place) {
+            NSRect b = NSMakeRect(0, 0, width, y);
+            [title setFrame:LMLogicalRect(b, NSMakeRect(start, top, room, middle - top), rtl)];
+            [sentence setFrame:LMLogicalRect(b, NSMakeRect(start, middle, room, y - middle), rtl)];
+        }
+        y = MAX(y, top + LMSpace8) + (i + 1 < [titles count] ? gap : 0);
+    }
+    return y;
+}
+// In one column the page's symbol gives way before the rows are cut short.
+- (CGFloat)lumenSetupNeededHeightForWidth:(CGFloat)width { return [self rowsAtWidth:width gap:LMSpace2 place:NO]; }
+- (void)arrange {
+    NSRect b = [self bounds];
+    // As much air between the rows as the window has to give.
+    CGFloat gap = LMSpace5;
+    if ([self rowsAtWidth:NSWidth(b) gap:gap place:NO] > NSHeight(b)) gap = LMSpace3;
+    if ([self rowsAtWidth:NSWidth(b) gap:gap place:NO] > NSHeight(b)) gap = LMSpace2;
+    [self rowsAtWidth:NSWidth(b) gap:gap place:YES];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSColor *plate = LMRawColor(p.surfaceAltBg);
+    BOOL rtl = LMViewIsRTL(self);
+    for (NSUInteger i = 0; i < [titles count]; i++) {
+        NSRect tile = LMLogicalRect([self bounds],
+            NSMakeRect(0, NSMinY([[titles objectAtIndex:i] frame]), LMSpace8, LMSpace8), rtl);
+        [plate setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:tile xRadius:LMRadiusControlSelected yRadius:LMRadiusControlSelected] fill];
+        LWDrawSymbol([[symbols objectAtIndex:i] intValue], NSInsetRect(tile, LMSpace2, LMSpace2), LMRawColor(p.ink), plate);
+    }
 }
 @end
 
@@ -352,6 +486,19 @@ static NSString *LWSentence(LWLine *line) {
     return page;
 }
 
+- (LMSetupPage *)wayPage {
+    LWGuide *guide = [[LWGuide alloc] initWithFrame:NSZeroRect];
+    [guide addSymbol:LWSymbolApps title:LWText(@"way.apps") sentence:LWText(@"way.apps.detail")];
+    [guide addSymbol:LWSymbolSettings title:LWText(@"way.settings") sentence:LWText(@"way.settings.detail")];
+    [guide addSymbol:LWSymbolMenus title:LWText(@"way.menus") sentence:LWText(@"way.menus.detail")];
+    [guide addSymbol:LWSymbolStar title:LWText(@"way.star") sentence:LWText(@"way.star.detail")];
+    LMSetupPage *page = [self page:LWWay shape:0 icon:LMIconInfo];
+    page->body = guide;
+    page->primary = [LWText(@"action.continue") copy];
+    page->leading = [LWText(@"action.back") copy];
+    return page;
+}
+
 - (LMSetupPage *)donePage {
     NSMutableArray *did = [NSMutableArray array], *later = [NSMutableArray array];
     for (LWLine *line in [model did]) [did addObject:LWSentence(line)];
@@ -380,7 +527,8 @@ static NSString *LWSentence(LWLine *line) {
         : [identifier isEqual:LWPicture] ? [self picturePage]
         : [identifier isEqual:LWAccounts] ? [self accountsPage]
         : [identifier isEqual:LWAssistant] ? [self assistantPage]
-        : [identifier isEqual:LWReport] ? [self reportPage] : [self donePage];
+        : [identifier isEqual:LWReport] ? [self reportPage]
+        : [identifier isEqual:LWWay] ? [self wayPage] : [self donePage];
     BOOL first = [flow page] == nil;
     [flow setBusy:NO];
     [flow present:page forward:forward animated:!first];

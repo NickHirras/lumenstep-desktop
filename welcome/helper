@@ -7,7 +7,7 @@
     helper picture PATH       show a PNG or JPEG beside the name at sign-in
     helper picture --remove   go back to the initial
     helper online             say whether the computer is online, and again when that changes
-    helper accounts           list the online accounts already added
+    helper accounts           list the online accounts already added, and whether Google Drive is on for each
     helper add-account        open the sign-in window, then list the accounts
     helper report             the hardware report, as it would be sent
     helper send               send the report given on standard input
@@ -141,7 +141,13 @@ def accounts():
     if not isinstance(rows, list):
         return problem('accounts')
     listed = [account for account in map(online_accounts.clean_account, rows) if account]
-    emit(event='accounts', accounts=[dict(id=a['id'], email=a['email'], provider=a['provider']) for a in listed])
+    emit(event='accounts', accounts=[dict(id=a['id'], email=a['email'], provider=a['provider'], drive=drive(a))
+                                     for a in listed])
+
+
+def drive(account):
+    """Google Drive in Files is a switch of its own on an account that has it: on, off, or not there."""
+    return 'on' if 'files' in account['enabled'] else 'off' if 'files' in account['available'] else ''
 
 
 def add_account():

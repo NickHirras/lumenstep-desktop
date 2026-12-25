@@ -5,7 +5,7 @@
 #import <Foundation/Foundation.h>
 
 extern NSString *const LWWelcome, *const LWPicture, *const LWAccounts, *const LWAssistant,
-    *const LWReport, *const LWDone;
+    *const LWReport, *const LWWay, *const LWDone;
 
 // One sentence for the last page: a key in the string catalog and, for some, a blank to fill.
 @interface LWLine : NSObject {
@@ -25,6 +25,7 @@ extern NSString *const LWWelcome, *const LWPicture, *const LWAccounts, *const LW
     NSString *report;      // The hardware report as it would be sent, once it is ready.
     NSArray *steps;        // The optional steps on offer, in order.
     NSArray *accounts;     // Addresses connected now.
+    BOOL driveOff;         // One of them has Google Drive to turn on, and it is off.
     NSSet *accountsBefore; // Addresses connected before Welcome added any, or nil until the first list.
 }
 // What the helper says about the account and this computer. NO when it makes no sense.

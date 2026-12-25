@@ -26,12 +26,16 @@ static NSDictionary *State(NSArray *pages, NSString *name, BOOL picture) {
         @"A", @"initial", [NSNumber numberWithBool:picture], @"picture", picture ? photo : @"", @"photo", nil];
 }
 
-static NSDictionary *Accounts(NSArray *addresses) {
+// Google accounts, each with Google Drive on, off or, with an empty word, not there to turn on.
+static NSDictionary *AccountsWithDrive(NSArray *addresses, NSString *drive) {
     NSMutableArray *listed = [NSMutableArray array];
     for (NSString *address in addresses)
-        [listed addObject:[NSDictionary dictionaryWithObjectsAndKeys:address, @"email", @"Google", @"provider", nil]];
+        [listed addObject:[NSDictionary dictionaryWithObjectsAndKeys:address, @"email", @"Google", @"provider",
+            drive, @"drive", nil]];
     return [NSDictionary dictionaryWithObjectsAndKeys:@"accounts", @"event", listed, @"accounts", nil];
 }
+
+static NSDictionary *Accounts(NSArray *addresses) { return AccountsWithDrive(addresses, @""); }
 
 // The whole flow as a line of page names, walked forward.
 static NSString *Walk(LWModel *model) {
@@ -51,23 +55,29 @@ int main(void) {
     // Every step this computer offers, in Welcome's order, whatever order they arrive in.
     LWModel *model = [[LWModel new] autorelease];
     CHECK([model takeState:State(all, @"Alex", NO)]);
-    SAME(Walk(model), @"welcome picture accounts assistant report done");
+    SAME(Walk(model), @"welcome picture accounts assistant report way done");
     SAME(model->name, @"Alex");
     SAME(model->initial, @"A");
     CHECK(!model->hasPicture && !model->photo);
-    SAME([model pageBefore:LWDone], LWReport);
+    SAME([model pageBefore:LWDone], LWWay);
+    SAME([model pageBefore:LWWay], LWReport);
     SAME([model pageBefore:LWPicture], LWWelcome);
     CHECK(![model pageBefore:LWWelcome] && ![model pageAfter:LWDone] && ![model pageAfter:@"elsewhere"]);
 
     // A step this computer cannot do is not shown, and the way back skips it too.
     CHECK([model takeState:State([NSArray arrayWithObjects:@"picture", @"assistant", nil], @"", NO)]);
-    SAME(Walk(model), @"welcome picture assistant done");
+    SAME(Walk(model), @"welcome picture assistant way done");
     SAME([model pageBefore:LWAssistant], LWPicture);
     CHECK(!model->name && ![model offers:LWAccounts] && [model offers:LWAssistant]);
     // A report that could not be put together is left out once that is known.
     CHECK([model takeState:State(all, @"Alex", NO)]);
     [model withdraw:LWReport];
-    SAME(Walk(model), @"welcome picture accounts assistant done");
+    SAME(Walk(model), @"welcome picture accounts assistant way done");
+    SAME([model pageBefore:LWWay], LWAssistant);
+    // The way around the desktop is not a step: it is offered nothing, and cannot be asked for or left out.
+    CHECK(![model offers:LWWay]);
+    CHECK([model takeState:State([NSArray arrayWithObjects:@"way", @"picture", nil], @"Alex", NO)]);
+    SAME(Walk(model), @"welcome picture way done");
     // With nothing to set up there is one page, and it is the last.
     CHECK([model takeState:State([NSArray array], @"Alex", NO)]);
     SAME(Walk(model), @"welcome");
@@ -104,6 +114,18 @@ int main(void) {
     SAME([model accountsAdded], [NSArray array]);
     SAME(Lines([model did]), @"");
     SAME(Lines([model later]), @"done.later.assistant done.later.report");
+    // Google Drive is a switch on an account that is connected, from now or from before.
+    // While it is off the last page says where it is, and not once it is on.
+    NSArray *alex = [NSArray arrayWithObject:@"alex@example.com"];
+    [model takeAccounts:AccountsWithDrive(alex, @"off")];
+    SAME(Lines([model later]), @"done.later.drive done.later.assistant done.later.report");
+    SAME(Lines([model did]), @"");
+    [model takeAccounts:AccountsWithDrive(alex, @"on")];
+    SAME(Lines([model later]), @"done.later.assistant done.later.report");
+    [model takeAccounts:AccountsWithDrive(alex, @"off")];
+    [model takeAccounts:Accounts([NSArray array])];
+    CHECK(!model->driveOff);
+    [model takeAccounts:Accounts(alex)];
     // A step this computer does not offer is not left for later either.
     [model withdraw:LWReport];
     SAME(Lines([model later]), @"done.later.assistant");

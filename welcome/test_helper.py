@@ -92,9 +92,9 @@ class Helper(unittest.TestCase):
         self.assertEqual(len(answers), 0 if status == 2 else 1, done.stdout + done.stderr)
         return answers[0] if answers else None
 
-    def accounts(self, *emails, into=None):
-        rows = [dict(id=f'id-{email}', email=email, provider='Google', enabled=['mail'], available=['mail', 'calendar'],
-                     token='never shown') for email in emails]
+    def accounts(self, *emails, into=None, enabled=('mail',), available=('mail', 'calendar')):
+        rows = [dict(id=f'id-{email}', email=email, provider='Google', enabled=list(enabled),
+                     available=list(available), token='never shown') for email in emails]
         (into or Path(self.hub + '.accounts')).write_text(json.dumps(dict(accounts=rows)))
 
     def test_state_offers_only_the_steps_this_computer_can_do(self):
@@ -158,7 +158,11 @@ class Helper(unittest.TestCase):
         self.accounts('alex@example.com')
         answer = self.ask('accounts')
         self.assertEqual(answer, dict(event='accounts', accounts=[
-            dict(id='id-alex@example.com', email='alex@example.com', provider='Google')]))
+            dict(id='id-alex@example.com', email='alex@example.com', provider='Google', drive='')]))
+        # Google Drive is there to turn on for an account that has it, and says so once it is on.
+        for available, enabled, drive in ((['mail', 'files'], ['mail'], 'off'), (['mail', 'files'], ['files'], 'on')):
+            self.accounts('alex@example.com', available=available, enabled=enabled)
+            self.assertEqual(self.ask('accounts')['accounts'][0]['drive'], drive)
 
     def test_adding_an_account_opens_the_services_own_window_then_lists(self):
         self.accounts()

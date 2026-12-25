@@ -14,6 +14,8 @@ APP, THEME, OUT, FAKES = sys.argv[1:5]
 ONLY = sys.argv[5:]
 RUNTIME = os.environ['XDG_RUNTIME_DIR']
 PICTURES = f'{APP}/Resources/Pictures'
+# With no panel to hand them to, the app's menus take this much off the top of its window.
+MENU = 20
 
 
 class Welcome:
@@ -145,8 +147,10 @@ def skip_everything():
     app.shot('04-assistant')
     app.go('report')
     app.shot('05-report')
+    app.go('way')
+    app.shot('06-way')
     app.go('done')
-    app.shot('06-done-skipped')
+    app.shot('07-done-skipped')
     assert app.calls('seen') == ['seen'], app.calls()
     assert not app.changes(), app.changes()
     app.key('Return')
@@ -180,6 +184,7 @@ def do_everything():
     assert app.sent() is None
     app.key('Down')
     app.shot('14-report-send')
+    app.go('way')
     app.go('done')
     # What was sent is what the page showed, to the letter.
     assert app.sent().startswith('LumenStep hardware report 2\n\nComputer: Northwind Aurora 14\n'), app.sent()
@@ -288,6 +293,7 @@ def accounts():
     app = Welcome(accounts='alex@example.com', pages='accounts')
     app.go('accounts')
     app.shot('34-accounts-already-connected')
+    app.go('way')
     app.go('done')
     app.shot('35-done-nothing-new')
     assert not app.changes()
@@ -306,8 +312,9 @@ def refusals():
     app.go('report')
     assert app.calls('settings') == ['settings ai'], app.calls('settings')
     app.key('Down')
-    app.go('done')
+    app.go('way')
     assert app.calls('send') == ['send'] and app.sent() is None
+    app.go('done')
     # A report that was not sent is not thanked for. The page says where it can be sent from, as if it had been declined.
     app.shot('41-done-report-not-sent')
     app.close()
@@ -315,7 +322,7 @@ def refusals():
     # A report that could not be put together is not offered at all.
     app = Welcome(report='none', pages='assistant report')
     app.go('assistant')
-    app.go('done')
+    app.go('way')
     app.close()
 
 
@@ -324,6 +331,7 @@ def fewer_steps():
     appearance('light')
     app = Welcome(pages='picture')
     app.go('picture')
+    app.go('way')
     app.go('done')
     app.key('Return')
     app.ended()
@@ -384,6 +392,23 @@ def ways_out():
     app.wait('welcome')
     assert not app.changes(), app.changes()
     app.close()
+    # Finding your way has nothing to decide. The keyboard starts on Continue, Tab
+    # and Shift+Tab walk its two actions, Escape goes back and nothing is asked of the helper.
+    app = Welcome(pages='assistant')
+    app.go('assistant')
+    app.go('way')
+    app.go('assistant', 'Escape')
+    app.go('way')
+    app.key('Tab', 'space')
+    app.wait('assistant')
+    app.go('way')
+    app.key('shift+Tab', 'space')
+    app.wait('assistant')
+    app.go('way')
+    app.key('Tab', 'Tab', 'space')
+    app.wait('done')
+    assert not app.changes(), app.changes()
+    app.close()
 
 
 def looks(name, mode, size, motion=True):
@@ -401,8 +426,10 @@ def looks(name, mode, size, motion=True):
     app.shot(f'{name}-4-assistant')
     app.go('report')
     app.shot(f'{name}-5-report')
+    app.go('way')
+    app.shot(f'{name}-6-way')
     app.go('done')
-    app.shot(f'{name}-6-done')
+    app.shot(f'{name}-7-done')
     app.key('Return')
     app.ended()
 
@@ -414,6 +441,14 @@ def dark():
 def compact():
     looks('70-compact', 'light', (360, 640))
     looks('75-compact-dark', 'dark', (360, 640))
+    # The smallest the window goes, 320 × 520 under the menus this display puts in the window:
+    # the four facts are still whole, above the actions.
+    appearance('light')
+    app = Welcome(size=(320, 520 + MENU), pages='assistant')
+    app.go('assistant')
+    app.go('way')
+    app.shot('78-smallest-way')
+    app.close()
 
 
 def reduced_motion():

@@ -2,7 +2,7 @@
 #import "LWModel.h"
 
 NSString *const LWWelcome = @"welcome", *const LWPicture = @"picture", *const LWAccounts = @"accounts",
-    *const LWAssistant = @"assistant", *const LWReport = @"report", *const LWDone = @"done";
+    *const LWAssistant = @"assistant", *const LWReport = @"report", *const LWWay = @"way", *const LWDone = @"done";
 
 @implementation LWLine
 + (LWLine *)line:(NSString *)key argument:(NSString *)argument count:(NSInteger)count {
@@ -61,8 +61,10 @@ static NSString *LWString(id value) {
     id listed = [answer objectForKey:@"accounts"];
     if (![[answer objectForKey:@"event"] isEqual:@"accounts"] || ![listed isKindOfClass:[NSArray class]]) return nil;
     NSMutableArray *addresses = [NSMutableArray array];
+    driveOff = NO;
     for (id entry in listed) {
         if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        if ([[entry objectForKey:@"drive"] isEqual:@"off"]) driveOff = YES;
         // An account without an address is still an account. Its service names it.
         NSString *shown = LWString([entry objectForKey:@"email"]) ?: LWString([entry objectForKey:@"provider"]);
         if (shown && ![addresses containsObject:shown]) [addresses addObject:shown];
@@ -90,8 +92,9 @@ static NSString *LWString(id value) {
 - (NSArray *)order {
     NSMutableArray *order = [NSMutableArray arrayWithObject:LWWelcome];
     [order addObjectsFromArray:steps];
-    // With nothing to set up, the first page is also the last.
-    if ([steps count]) [order addObject:LWDone];
+    // With nothing to set up, the first page is also the last. Otherwise the
+    // way around the desktop comes after the steps, whichever of them there are.
+    if ([steps count]) [order addObjectsFromArray:[NSArray arrayWithObjects:LWWay, LWDone, nil]];
     return order;
 }
 
@@ -131,6 +134,8 @@ static NSString *LWString(id value) {
         [lines addObject:[LWLine line:@"done.later.picture" argument:nil count:0]];
     if ([self offers:LWAccounts] && ![accounts count])
         [lines addObject:[LWLine line:@"done.later.accounts" argument:nil count:0]];
+    // Not a step of Welcome's: a switch on a Google account, whenever that account was connected.
+    if (driveOff) [lines addObject:[LWLine line:@"done.later.drive" argument:nil count:0]];
     if ([self offers:LWAssistant] && !assistantOpened)
         [lines addObject:[LWLine line:@"done.later.assistant" argument:nil count:0]];
     // Declined or not delivered, the report reads the same: it is still on offer.

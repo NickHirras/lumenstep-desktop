@@ -70,6 +70,18 @@
 "report.yes" = "Send this report";
 "report.sending" = "Sending…";
 
+/* Finding your way. Name only what is on the screen, by the words it carries there. No key names. */
+"way.title" = "Finding your way";
+"way.message" = "Four things that are always in the same place.";
+"way.apps" = "All Apps";
+"way.apps.detail" = "The first button in the dock at the bottom of the screen. Open it and type to search.";
+"way.settings" = "System Settings";
+"way.settings.detail" = "The last button in the dock.";
+"way.menus" = "Menus";
+"way.menus.detail" = "Most apps keep their menus at the top of the screen, not in their window.";
+"way.star" = "The star";
+"way.star.detail" = "At the top left. Open it for Lock Screen, Log Out and Shut Down.";
+
 "done.title" = "You're all set";
 "done.message" = "Everything here can be changed in System Settings.";
 "done.did.picture" = "Your picture is set.";
@@ -79,5 +91,6 @@
 "done.did.report" = "Your hardware report was sent. Thank you.";
 "done.later.picture" = "Add a picture any time in System Settings → Users.";
 "done.later.accounts" = "Add accounts any time in System Settings → Online Accounts.";
+"done.later.drive" = "To see Google Drive in Files, turn on Drive in System Settings → Online Accounts.";
 "done.later.assistant" = "Set up Assistant any time in System Settings → Actions & AI.";
 "done.later.report" = "Send a hardware report any time by opening Welcome from All Apps.";

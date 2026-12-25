@@ -12,6 +12,7 @@ $LW_FAKE_STATE, written by the test:
     online     yes | no, read again every moment by `online`
     accounts   the addresses connected now, one per line
     add        an address the sign-in window adds, or: none | consent | unknown
+    drive      off | on | none, Google Drive for every account listed
     add-delay  seconds the sign-in window stays open
     report     ok | none
     send       ok | fail
@@ -66,7 +67,9 @@ def problem(code):
 
 
 def listed():
-    return [dict(id=f'id-{address}', email=address, provider='Google') for address in setting('accounts').split()]
+    drive = dict(off='off', on='on', none='')[setting('drive', 'off')]
+    return [dict(id=f'id-{address}', email=address, provider='Google', drive=drive)
+            for address in setting('accounts').split()]
 
 
 action, arguments = sys.argv[1], sys.argv[2:]

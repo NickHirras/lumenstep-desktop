@@ -1,6 +1,6 @@
 # Welcome at the first sign-in
 
-The installer asks only what it needs to install. What makes the computer someone's own comes after the first sign-in, in **Welcome**: a picture, online accounts, the assistant and an offer to send a hardware report. It asks for nothing the computer needs. Every step can be skipped and done later, and the last page says where.
+The installer asks only what it needs to install. What makes the computer someone's own comes after the first sign-in, in **Welcome**: a picture, online accounts, the assistant and an offer to send a hardware report, then one page on finding your way around. It asks for nothing the computer needs. Every step can be skipped and done later, and the last page says where.
 
 This page is for people working on it. [Setup flows](hig/workflows.md#setup-flows) in the HIG is the standard the screens follow, including the rules for an optional step, for a flow that opens unasked and for asking before anything is sent.
 
@@ -25,18 +25,32 @@ Welcome stays in All Apps and in search for anyone who wants it again. It is not
 | Add your accounts | **Add an Account…** opens the usual sign-in window. The primary is **Skip** until an account is connected, then **Continue** | Online Accounts |
 | Do you use an AI assistant? | **Not now**, or **Yes, set it up**, which opens System Settings on Actions & AI | Actions & AI |
 | Help LumenStep work on more computers | The whole report, then **Don't send** or **Send this report**. See below | Welcome, in All Apps |
+| Finding your way | Nothing to decide: four things that are always in the same place, each beside the symbol it has on the screen. **Continue** | |
 | You're all set | What was set up, and where each skipped step lives | |
 
 A page whose service is missing is left out: no picture page without AccountsService, no accounts page without the accounts hub, no assistant page without Assistant, no report page without its sender. With nothing to offer, the first page says the computer is ready and has only **Done**.
 
+Google Drive is not a step. Signing in to Google connects mail, calendar and contacts, and Drive in Files is a switch of its own, **Drive** in Online Accounts, with a sign-in of its own in the browser. So when a Google account is connected and that switch is off, the last page says where it is, among the things left for later. That holds for an account from before Welcome too, and the line goes once Drive is on. The account service offers the switch for every Google account, so there is no line without one.
+
 The picture page arrives on the picture the sign-in screen shows now. For a new account that is the initial: the `~/.face` Debian gives every new account is not a picture anyone chose, and the sign-in screen does not show it.
+
+**Finding your way** comes after the steps, whichever of them there are, and again whenever Welcome is opened from All Apps. With nothing to set up there is no such page: the first page is then also the last. Its four rows say what the desktop does:
+
+| Row | What it says | Where that is decided |
+| --- | --- | --- |
+| All Apps | The first button in the dock at the bottom of the screen. Open it and type to search | The dock's order in `desktop/native_launcher.py`. The search has the keyboard when All Apps opens. The dock stays at the bottom when it is set to dodge windows |
+| System Settings | The last button in the dock | The same order |
+| Menus | Most apps keep their menus at the top of the screen, not in their window | The panel, `desktop/native_panel.py`. An app that hands over no menus keeps them in its window, hence "most" |
+| The star | At the top left. Open it for Lock Screen, Log Out and Shut Down | `build_system_menu` in `desktop/shell.py`, for an installed session, which is the only place Welcome is offered |
+
+The page names only what is on the screen, by the words it carries there, and no keys. Its symbols are drawn in `welcome/app/main.m` to match what the desktop draws: the dock's nine dots and crossed tools, the bar across the top, and the panel's star. When the dock, the panel or the star's menu changes, change this page with it: the words are the `way.` entries of the catalog.
 
 The pictures in `welcome/pictures` were made for LumenStep. `welcome/pictures/README.md` records how, and the name a screen reader gives each.
 
 ## Parts
 
 - `welcome/app` is the app, built on LumenKit's [setup flow](../kit/README.md#build-a-setup-flow). `LWModel` holds the order of the steps and what was done. `main.m` builds each page from it. Every word is in `English.lproj/Localizable.strings`.
-- `welcome/helper` does everything outside the window and reports JSON lines: what this computer can offer, the picture (through AccountsService, as the account itself), the list of online accounts and the sign-in window (through the accounts hub), whether the computer is online, the report, and opening a System Settings page. It runs as the person and needs no password.
+- `welcome/helper` does everything outside the window and reports JSON lines: what this computer can offer, the picture (through AccountsService, as the account itself), the list of online accounts with whether Google Drive is on for each, and the sign-in window (through the accounts hub), whether the computer is online, the report, and opening a System Settings page. It runs as the person and needs no password.
 - `welcome/report.py` writes the hardware report.
 - `welcome/send-report` sends it, and `welcome/report-form.json` says where.
 - `desktop/first_sign_in.py` is the rule above, and `desktop/shell.py` asks it once at startup.
@@ -92,14 +106,14 @@ bash welcome/session-test        # after packaging: the packaged session, signed
 
 Nothing here touches a real account, a real accounts service or the network. **No test posts to the real form.** Every one that sends names a stand-in, `welcome/test/fake-form`, on the same computer.
 
-- `welcome/app/tests.m` covers the order of the steps, leaving one out, going back and what the last page lists.
+- `welcome/app/tests.m` covers the order of the steps, leaving one out, going back, where Finding your way comes and what the last page lists, the Google Drive line included.
 - `kit/copy-lint.py` reads the catalog: no technical words and no key missing or unused.
 - `welcome/test_report.py` builds a made-up computer with planted serial numbers, addresses and names, and checks that the report describes the computer and carries none of them. It also lists every file the report may open and fails when another is opened, so reading a new field is a decision. A chip with a driver and nothing to show for it, a radio switched off either way, a battery that reports nothing and a reader Debian cannot run each say so.
 - `welcome/test_send_report.py` runs the sender against the stand-in form: one post with the three answers and nothing that tells computers apart, a form that refuses, redirects, is slow or is not there, text that is not a report, and an address that is not `https`. It reads the real form's address from its file and connects to nothing.
 - `welcome/test_helper.py` runs the real helper against stand-ins on a private bus: an accounts service, an accounts hub, a sender, the form and System Settings.
 - `desktop/test_first_sign_in.py` covers the once-only rule, including an upgraded account, a live session and a record that cannot be written.
-- `welcome/app/ui-test.py` drives the real app under Xvfb against `welcome/app/test/fake-helper`: skipping everything with Return, doing everything, a refused picture and an unreadable file, a sign-in window that is closed, offline then online, a failed send, missing services, leaving by Not Now, Escape and closing the window, Tab and Shift+Tab around a page, and the regular, 360 × 640, dark and Reduce Motion variants.
-- `welcome/session-test` installs the built packages in a throwaway container and signs a made-up person with an empty home in to the real session, headless. Welcome opens by itself, a picture chosen with the arrow keys reaches a stand-in for the account service, **Yes, set it up** opens System Settings, **Send this report** posts the report once, as shown, to a stand-in form in the container, and **Done** closes it. The next sign-in stays quiet, and so does one with the record removed, which is what an account from before Welcome looks like. A sign-in whose Welcome never appeared is offered it again, and Return on every page of it sends nothing.
+- `welcome/app/ui-test.py` drives the real app under Xvfb against `welcome/app/test/fake-helper`: skipping everything with Return, doing everything, a refused picture and an unreadable file, a sign-in window that is closed, offline then online, a failed send, missing services, leaving by Not Now, Escape and closing the window, Tab and Shift+Tab around a page, Finding your way by keyboard, and the regular, 360 × 640, dark and Reduce Motion variants, with Finding your way at the smallest window as well.
+- `welcome/session-test` installs the built packages in a throwaway container and signs a made-up person with an empty home in to the real session, headless. Welcome opens by itself, a picture chosen with the arrow keys reaches a stand-in for the account service, **Yes, set it up** opens System Settings, **Send this report** posts the report once, as shown, to a stand-in form in the container, Finding your way is captured in front of the dock, the panel and the star it describes (`4-finding-your-way.png`, to compare by eye), and **Done** closes it. The next sign-in stays quiet, and so does one with the record removed, which is what an account from before Welcome looks like. A sign-in whose Welcome never appeared is offered it again, and Return on every page of it sends nothing.
 - `./lumen iso-test install` meets Welcome at the first sign-in of a newly installed system, chooses a picture through the real account service and checks that it is recorded. It leaves the report on **Don't send**, so nothing is posted. An ISO built before Welcome existed is noted and passed over.
 
 Not covered by any of these: a real Google sign-in, the assistant vendors' own installers, a post to the real form, and the report on hardware other than the sample and the computers it has been run on by hand. To check the real form, choose **Send this report** in a virtual machine and look for the row. Automated tests must not.
