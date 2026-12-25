@@ -21,6 +21,7 @@ _EXAMPLES = {
     'workspace': '/workspace create Studio', 'watch': '/watch jobs', 'help': '/help windows',
     'windows': '/windows list', 'open': '/open Editor', 'files': '/files ~/Documents',
     'layout': '/layout', 'tabs': '/tabs save Studio', 'split': '/split status', 'bg': '/bg doctor storage',
+    'desk': '/desk save Studio', 'activity': '/activity quiet',
     'find': '/find Editor', 'transcript': '/transcript storage',
     'health': '/health save Morning', 'home': '/home customize',
     'diagnose': '/diagnose Why is my laptop running hot?',

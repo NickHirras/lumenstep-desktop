@@ -29,13 +29,17 @@ The landscape on the welcome screen sits above a summary of your desktop. Enter 
 
 Press **Ctrl+P** to [search commands, apps, windows and files](console-palette.md). Try `editor` to find Editor alongside matching windows and files. Type `hlth` to find `/health`, then press **Ctrl+E** to edit an example. **Tab** fills the prompt. **→** opens actions. Press **Esc** to return to your draft.
 
-Press **Ctrl+O** at the prompt to browse local files. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. Press **Space** on a supported document or image for [Quick Look](console-quicklook.md). Read Markdown or code, zoom in on a PNG or JPEG, copy its path, open it in Editor or Files, or attach it to an unsent Assistant draft. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
+Open [**/files**](console-explorer.md) to browse files and folders. Press **→** to expand a folder, **Space** to preview a file and **x** to mark files for copying or moving. Use `/files browse ~/Downloads` to start in Downloads. The shorter `/files ~/Downloads` opens the desktop Files app.
+
+Press **Ctrl+O** at the prompt to choose a path. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. Press **Space** on a supported document or image for [Quick Look](console-quicklook.md). Read Markdown or numbered source code, zoom in on a PNG or JPEG, or page through a PDF. You can attach text and images to an unsent Assistant draft. PDFs stay in Quick Look. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
 
 In a chat, start an attachment with **Ctrl+V**, then use **Ctrl+O** in the path field. Selecting a file only fills the path. Reading it and sending it are separate steps. Outside that field **Ctrl+O** opens Assistant. **Ctrl+P** in chat still opens a pending question or permission request.
 
 Use **Ctrl+B** and **Ctrl+F** to move the divider in wide command, file, status and task board views. Narrowing the terminal collapses the second pane and preserves your selection.
 
 ## Search the desktop
+
+Try “Find the PDF I downloaded yesterday”. Press **Esc** to return to the prompt, then ask “Open the second one” or “What else did I download that day?” [Follow-up requests](console-find.md#ask-about-a-result) use the order you saw. A new search replaces it.
 
 Try `/find editor` for open windows, files and apps. Type to narrow the matches. Lumen also checks System Settings, conversations and workflows. Use `/find type:note pier` to look for notes in nested folders, or `/find type:pdf budget` to look for PDFs. On a personal desktop, searches of three or more characters can include text, PDF pages, calendar events, contacts and mail from the existing local Recall index. [See all filters and search limits](console-find.md).
 
@@ -96,7 +100,13 @@ For example, to pause a running machine, send its exact `id` and current `revisi
 
 Choose `start` for a stopped guest, `pause` or `shutdown` for a running guest and `resume` for a paused guest. Safe Mode asks for approval. If a request fails or a shutdown is still pending, check `vm_show` before deciding what to do next. These tools cannot force power off, delete a machine or send keystrokes.
 
+## Recent changes
+
+Open [**/activity**](console-activity.md) to see recent changes in this pane. Try `/activity quiet` after `/quiet 30m`. Press **u** to see what Lumen can restore and **y** to confirm. If you changed the setting again, Lumen keeps the later change. Press **r** on a supported entry to edit the command at the prompt.
+
 ## Tabs and split panes
+
+A [desk](console-desk.md) can reopen tabs, a project, a named session with its pins, a chat and a desktop scene together. Try `/tabs save Studio`, then `/desk save Studio`. Press **Space** to choose what to include, **Enter** to review and **y** to save. Use `/desk Studio` to restore it. Workflows and quiet timers always start unchecked when restoring.
 
 Try `/layout` to [arrange windows on a live map](console-layout.md). Press **→** for the selected window’s actions or **Enter** to focus it. Press **F9** to open a second prompt and type `/status` there. Both views stay visible at 81 columns or wider. In a narrower window, **F9** switches between them.
 
@@ -200,7 +210,7 @@ The views hide details while screen sharing is active. For a local [Demo Mode re
 
 ## Troubleshoot a problem
 
-Enter `/doctor audio` for a [guided sound check](console-troubleshoot.md). Press **i** to inspect the readings or **a** to prepare a question for Assistant. If a fix is available, review it before applying it. For memory and battery checks, try “What’s using all my memory?” or “Why is my battery draining so quickly?”
+Try [guided checks](console-troubleshoot.md) for `/doctor audio`, `/doctor network`, `/doctor bluetooth`, `/doctor storage`, `/doctor performance`, `/doctor displays` and `/doctor updates`. Press **i** to inspect the readings or **a** to prepare a question for Assistant. If a fix is available, review it before applying it. For memory and battery checks, try “What’s using all my memory?” or “Why is my battery draining so quickly?”
 
 Try “Why is my laptop running hot today?” or open [**/health**](console-health.md). Save a reading with `/health save Idle`, then run `/health compare Idle` while the laptop is busy. You can review a power mode change if one is available, export a report or put the readings into an unsent chat draft.
 

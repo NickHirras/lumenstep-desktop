@@ -127,6 +127,15 @@ class ActivityTest(unittest.TestCase):
         self.assertFalse(b.stack)
         self.assertIsNone(self.view.planner)
 
+    def test_unchanged_scene_has_no_activity_entry(self):
+        fetch = Mock(return_value=dict(scenes=['Studio'], lines=['Already arranged'], revision='1', changes=[]))
+        planner = Planner(fetch, plans.prepare([['scene', 'apply', 'Studio']], fetch))
+        planner.key(self.view, '\n')
+        planner.key(self.view, 'y')
+        self.finish(planner)
+        self.assertEqual(planner.outcomes[0][0], 'No change')
+        self.assertFalse(self.view.activity)
+
     def test_plan_and_cancelled_undo_preserve_other_receipts(self):
         v = self.view
         fetch = Mock(side_effect=lambda a: dict(lines=['PRIVATE'], revision='1', undo=a[-1], undo_label='PRIVATE'))

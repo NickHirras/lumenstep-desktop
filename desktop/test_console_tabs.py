@@ -69,6 +69,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(ws.tabs), 1)
         self.assertTrue(ws.dispatch('\x04'))
 
+    def test_exit_closes_only_the_selected_tab(self):
+        self.first.set_line('/help windows')
+        self.ws.dispatch(curses.KEY_F7)
+        self.ws.tab.current.set_line('/exit')
+        self.assertFalse(self.ws.dispatch('\n'))
+        self.assertEqual(len(self.ws.tabs), 1)
+        self.assertEqual(self.first.line, '/help windows')
+        self.first.set_line('/quit')
+        self.assertTrue(self.ws.dispatch('\n'))
+
     def test_mouse_switch_before_activating(self):
         ws = self.ws
         ws.dispatch(curses.KEY_F7)
@@ -229,6 +239,14 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(view.chat.handoff and view.chat.image_mode)
         view.key('\x1b')
         self.assertEqual((view.line, view.pos), ('What should I pack?', 3))
+
+    def test_restored_tab_checks_current_status_on_focus(self):
+        restored = self.ws.insert([['prompt']], background=True).current
+        self.assertEqual(restored.context, 'Desk')
+        self.fetch.return_value = dict(lines=['Studio'], personal=True, dnd=True, sharing=False)
+        self.screen.get_wch.side_effect = [curses.KEY_F8, '\x04', '\x04']
+        self.assertEqual(self.ws.loop(), 0)
+        self.assertEqual(restored.context, 'Studio · Quiet')
 
     def test_stream_timeout_without_data_does_not_redraw(self):
         self.first.stream = Mock()

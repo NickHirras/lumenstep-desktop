@@ -106,6 +106,8 @@ def change(argv, data):
             title = 'Undo scene'
         case ['desk', *_]:
             title = 'Restore desk'
+        case ['_files', action] if action in ('Copy', 'Move', 'Rename', 'Trash'):
+            title = 'Move to Trash' if action == 'Trash' else action + ' files'
         case _:
             return
     if after:

@@ -9,7 +9,7 @@ import sys
 import unittest
 
 required = {'python3', 'python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-3.0', 'gir1.2-gtklayershell-0.1',
-            'python3-pil', 'python3-defusedxml', 'tesseract-ocr', 'tesseract-ocr-eng'}
+            'gir1.2-poppler-0.18', 'python3-pil', 'python3-defusedxml', 'tesseract-ocr', 'tesseract-ocr-eng'}
 missing = required - {dep.split()[0] for dep in sys.argv[1].split(',') if dep.strip()}
 if missing:
     sys.exit('Missing shell Depends: ' + ', '.join(sorted(missing)))
@@ -18,6 +18,7 @@ if 'lumenstep-virtual-machines' in sys.argv[1] or 'qemu-system-' in sys.argv[1]:
 
 import gi
 gi.require_version('GtkLayerShell', '0.1')
+gi.require_version('Poppler', '0.18')
 directory = Path('/usr/lib/lumenstep/desktop')
 sys.path.insert(0, str(directory))
 modules = sorted(directory.glob('console_*.py'))

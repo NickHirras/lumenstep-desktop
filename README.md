@@ -207,7 +207,9 @@ Type [`/examples`](docs/console-natural-language.md) to browse requests like “
 
 Use **Ctrl+P** to [search for a command, app, window or file](docs/console-palette.md). Try [“Silence notifications until 4pm”](docs/console-requests.md) to review a change, or [`/doctor audio`](docs/console-troubleshoot.md) to check why your headphones stopped working.
 
-Open [`/layout`](docs/console-layout.md) to arrange windows on a live map. Press **F9** and run `/status` to keep an eye on system activity beside it. [Save the tab layout](docs/console.md#tabs-and-split-panes) with `/tabs save Studio`.
+Open [`/layout`](docs/console-layout.md) to arrange windows on a live map. Press **F9** and run `/status` to keep an eye on system activity beside it. [Save the tab layout](docs/console.md#tabs-and-split-panes) with `/tabs save Studio`. Use [`/desk save Studio`](docs/console-desk.md) to reopen those tabs with a project, session and window arrangement.
+
+Try “Find the PDF I downloaded yesterday”. Press **Esc**, then ask [“Open the second one”](docs/console-find.md#ask-about-a-result). Or browse [`/files`](docs/console-explorer.md) and press **Space** to preview a document. [`/activity`](docs/console-activity.md) shows recent changes and which ones you can undo.
 
 Try [`/find type:note`](docs/console-find.md) to find a note and press **Ctrl+O** for [Quick Look](docs/console-quicklook.md). Press **Ctrl+T** at the prompt to [ask Assistant about a result or save a workflow](docs/console-handoff.md). Open [Home](docs/console-home.md) to check agent requests and schedules. [Compare health readings](docs/console-health.md), [work in a Git checkout](docs/console-project.md) or [save an agent team and its tasks](docs/console-boards.md).
 

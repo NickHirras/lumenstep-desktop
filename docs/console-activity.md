@@ -21,6 +21,11 @@ workspace switches, selected power controls and reviewed scenes. A shell that
 was already running during an upgrade may need a new login to issue receipts
 for direct commands.
 
+Restoring tabs, a project or a session appears as **Restore desk**. Any desktop
+steps have their own entry. Undoing those steps leaves the restored tabs open.
+Completed file operations show the action only. To recover a trashed file,
+open **Files → Trash**.
+
 A reviewed plan has one row. Undo walks its reversible steps backwards. Opened
 apps and documents stay open. A Bluetooth connection or a stand-alone window
 arrangement has no receipt. A newer scene replaces the previous scene's receipt.

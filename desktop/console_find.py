@@ -12,7 +12,7 @@ import stat
 import time
 
 import console_cli
-from console_attachments import previewable
+from console_attachments import file_identity, previewable
 import console_lists as lists
 from console_recall import KINDS, RECORDS, public_path
 from console_rich import clip, width, wrap
@@ -80,7 +80,7 @@ def _folder(path):
 
 def _identity(info):
     if stat.S_ISREG(info.st_mode):
-        return info.st_dev, info.st_ino, info.st_ctime_ns
+        return file_identity(info)
 
 
 def _files(project, identities, download_day=None, excluding=None):

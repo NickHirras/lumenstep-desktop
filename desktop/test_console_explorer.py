@@ -141,6 +141,19 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual((self.dest/self.two.name).read_text(), 'second')
         self.assertFalse(self.one.exists())
         self.assertIn('2 files', self.panel.note)
+        self.assertEqual(self.view.activity[0].title, 'Move files')
+        self.assertNotIn(self.one.name, str(self.view.activity))
+        self.assertFalse(self.view.activity[0].receipts)
+
+    def test_file_actions_match_selection_and_format(self):
+        (self.root/'Zip archive.zip').touch()
+        self.key('f', 'x', 'x')
+        self.assertEqual({row.path for row in self.panel.selected}, {self.one})
+        self.assertIsNone(self.key(' '))
+        self.assertIn('No preview', self.panel.note)
+        self.assertNotIn('Quick Look', self.draw())
+        self.key(curses.KEY_HOME, curses.KEY_SF)
+        self.assertEqual({row.path for row in self.panel.selected}, {self.one})
 
     def test_filter_location_and_resize(self):
         self.key('/')

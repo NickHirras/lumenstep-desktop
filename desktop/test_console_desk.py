@@ -123,7 +123,9 @@ class DeskTests(unittest.TestCase):
         self.assertFalse(self.effects or self.view.chat or self.view.sessions.name)
         self.assertEqual(len(self.ws.tabs), 1)
         self.press('\x1b', '\n', 'y')
+        self.state['lines'] = ['Restored']
         self.finish(panel)
+        self.assertEqual(self.view.context, 'Restored')
         self.assertEqual(self.effects, [('scene', '')])
         self.assertEqual(len(self.ws.tabs[1].panes), 2)
         self.assertIs(self.ws.tab.current, self.view)
@@ -134,6 +136,8 @@ class DeskTests(unittest.TestCase):
         self.chat.assert_called_once_with(['_chat', self.tid])
         self.assertFalse(self.view.line)
         self.assertEqual(self.view.plan_undo[0].token, 'undo1')
+        self.assertEqual([row.title for row in self.view.activity], ['Apply scene', 'Restore desk'])
+        self.assertNotIn('Studio', str(self.view.activity))
 
     def test_changed_targets_block_everything(self):
         self.full()

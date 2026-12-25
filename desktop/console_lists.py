@@ -61,7 +61,7 @@ def action_command(line):
     if not argv or not line.startswith('/'):
         return None
     match argv:
-        case ('status' | 'windows' | 'jobs' | 'audio' | 'network' | 'power' | 'apps' | 'workspace'
+        case ('files' | 'desk' | 'activity' | 'status' | 'windows' | 'jobs' | 'audio' | 'network' | 'power' | 'apps' | 'workspace'
               | 'chats' | 'agents' | 'health' | 'board' | 'home' | 'layout' | 'tabs' | 'split' | 'examples' | 'find' | 'transcript' | 'preferences' | 'widgets'
               | 'bluetooth' | 'remote' | 'vm' | 'comparisons' | 'schedule' | 'workflow' | 'recipe'
               | 'commands' | 'scene' | 'settings' | 'dev',):

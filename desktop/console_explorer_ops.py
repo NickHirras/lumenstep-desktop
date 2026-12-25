@@ -12,7 +12,7 @@ import stat
 import subprocess
 from urllib.parse import quote
 
-from console_attachments import _identity, _pinned, safe_path
+from console_attachments import file_identity, _pinned, safe_path
 from console_storage import file_parent, private_directory
 
 LIST_LIMIT = 4096
@@ -60,7 +60,7 @@ class Entry:
 
     def check_info(self, info):
         # Coarse clocks can give consecutive writes the same ctime.
-        if (self.identity != _identity(info) or self.mode != info.st_mode or self.size != info.st_size
+        if (self.identity != file_identity(info) or self.mode != info.st_mode or self.size != info.st_size
                 or self.modified_ns != info.st_mtime_ns or (not self.folder and info.st_nlink != 1)):
             raise ValueError(_CHANGED)
 
@@ -82,7 +82,7 @@ def _entries(folder, fd, limit):
                 yield None
                 continue
             if stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
-                yield Entry(path, _identity(info), info.st_mode, info.st_size, info.st_mtime_ns)
+                yield Entry(path, file_identity(info), info.st_mode, info.st_size, info.st_mtime_ns)
             else:
                 yield None
 
@@ -105,7 +105,7 @@ def measure(folder):
         current = pending.pop()
         try:
             with file_parent(current.path/'entry') as (fd, _):
-                if _identity(os.fstat(fd)) != current.identity:
+                if file_identity(os.fstat(fd)) != current.identity:
                     raise ValueError(_CHANGED)
                 for item in _entries(current.path, fd, SIZE_LIMIT - visited + 1):
                     visited += 1
@@ -131,7 +131,7 @@ def open_document(path, identity=None):
     if not visible(path) or os.getenv('LUMEN_MCP_SESSION_TOKEN'):
         raise ValueError('Choose a visible document in your desktop session.')
     with _pinned(path) as (_, info):
-        if identity is not None and identity != _identity(info):
+        if identity is not None and identity != file_identity(info):
             raise ValueError(_CHANGED)
         if info.st_mode & 0o111 or path.suffix.casefold() in ('.desktop', '.appimage'):
             raise ValueError('Choose a document. Use Files to inspect launchers or programs.')
@@ -166,7 +166,7 @@ def _trash_dirs(create):
     with private_directory(_trash(), 'Trash', create=create, nonblocking=True) as root, \
             private_directory(_trash()/'files', 'Trash', create=create, nonblocking=True) as files, \
             private_directory(_trash()/'info', 'Trash', create=create, nonblocking=True) as info:
-        ids = tuple(_identity(os.fstat(fd))[:2] if fd is not None else None for fd in (root, files, info))
+        ids = tuple(file_identity(os.fstat(fd))[:2] if fd is not None else None for fd in (root, files, info))
         yield files, info, ids
 
 

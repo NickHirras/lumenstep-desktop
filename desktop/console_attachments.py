@@ -125,7 +125,7 @@ def _read(path, *, preview=False, expected=None):
         raise ValueError(_INVALID)
     with _pinned(path) as (fd, info):
         identity = file_identity(info)
-        if expected is not None and expected not in (identity, identity[:3]):
+        if expected is not None and expected != identity:
             raise ValueError('File changed. Preview it again.')
         if not 0 < info.st_size <= limit:
             if ext == '.pdf':

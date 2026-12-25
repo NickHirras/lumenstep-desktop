@@ -171,16 +171,19 @@ class Composer(unittest.TestCase):
         v = self.view
         self.submit('/session Studio')
         self.submit('/help')
-        commands = ['/files', '/files ~/Work', '/files "~/Work/Demo Project/README.md"']
+        commands = ['/files', '/files browse ~/Work', '/files ~/Work', '/files "~/Work/Demo Project/README.md"']
         for line in commands:
             self.submit(line)
+            if line == '/files' or line.startswith('/files browse '):
+                self.keys('\x1b')
         self.fetch.reset_mock()
         for line in reversed(commands):
             self.keys(curses.KEY_UP)
             self.assertEqual(v.line, line)
         self.keys(curses.KEY_UP)
         self.assertEqual(v.line, '/help')
-        self.keys(curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_DOWN)
+        for _ in commands:
+            self.keys(curses.KEY_DOWN)
         self.assertEqual(v.line, commands[-1])
         self.fetch.assert_not_called()
         self.keys('\n')
@@ -188,7 +191,7 @@ class Composer(unittest.TestCase):
         self.keys('\x12', *'README', '\n')
         self.assertEqual(v.line, commands[-1])
         self.submit('/history Work')
-        self.assertEqual([line for _, line in v.rows[-2:]], commands[1:])
+        self.assertEqual([line for _, line in v.rows[-3:]], commands[1:])
         self.submit('/theme dark')
         saved = next(Path(self.home).rglob('Studio.json')).read_text()
         self.assertNotIn('/files', saved)

@@ -134,7 +134,7 @@ def route(view, raw):
             if not find.can_preview(row.id):
                 raise ValueError('Quick Look is unavailable for this file.')
             from console_quicklook import QuickLook
-            preview = QuickLook(row.id[1])
+            preview = QuickLook(row.id[1], expected=results.identities[row.id])
             if view.preview_allowed():
                 view.quicklook = preview
                 results.index = index

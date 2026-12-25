@@ -113,6 +113,22 @@ class Completion(unittest.TestCase):
         self.view.record = 'Morning'
         self.assertEqual(self.draft('/record '), ['stop', 'cancel'])
 
+    def test_explorer_and_private_desk_completion(self):
+        Path('Demo').mkdir()
+        Path('Demo.txt').touch()
+        self.assertEqual(self.draft('/files bro')[0], 'browse')
+        self.keys('\t')
+        self.assertEqual(self.view.line, '/files browse ')
+        self.assertEqual(self.draft('/files browse ~/De'), ['~/Demo/'])
+        with patch('console_desk.names', return_value=['Morning studio']) as names:
+            self.assertEqual(self.draft('/desk Mor'), ['Morning studio'])
+            self.keys('\t')
+            self.assertEqual(tui.parse(self.view.line), ['desk', 'Morning studio'])
+            names.reset_mock()
+            self.view.completion_privacy(dict(sharing=True))
+            self.assertFalse(self.draft('/desk Mor'))
+            names.assert_not_called()
+
     def test_nested_paths_quote_once_and_read_one_directory_per_level(self):
         folder = Path("Documents/Nora's notes")
         folder.mkdir(parents=True)

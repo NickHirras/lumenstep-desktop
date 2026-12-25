@@ -224,7 +224,7 @@ class Planner:
                     self.receipts.append(plans.Receipt(label, token))
                     view.plan_undo = self.receipts.copy()
                 status = 'Requested' if data.get('requested') else 'Undone' if self.reversing else 'Done'
-                if data.get('changed') is False:
+                if data.get('changed') is False or data.get('changes') == []:
                     status = 'No change'
                 if data.get('skipped'):
                     status = 'Partial'

@@ -87,6 +87,8 @@ def _optional_commands():
 
 _optional_commands()
 INTERACTIVE = {
+    'desk': ('[NAME|list|save NAME|remove NAME]', 'Save or restore a workspace'),
+    'activity': ('[SEARCH]', 'Review recent activity and undo changes'),
     'tabs': ('[new [VIEW]|next|prev|N|zoom|close|save NAME|open NAME|list|remove NAME]', 'Manage tabs and saved layouts'),
     'split': ('[VIEW]', 'Open a pane beside this one or switch panes'),
     'bg': ('doctor [TOPIC]|packages', 'Run a check in a new background tab'),
@@ -109,6 +111,7 @@ INTERACTIVE = {
     'exit': ('', 'Return to your shell (alias for /quit)'),
 }
 CHOICES = {
+    'desk': ('list', 'save', 'remove'),
     'tabs': ('new', 'next', 'prev', 'zoom', 'close', 'save', 'open', 'list', 'remove'),
     'bg': ('doctor', 'packages'),
     'home': ('customize',), 'git': ('status', 'branches', 'diff'),
@@ -234,6 +237,9 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if interactive and (words == ['split'] or words == ['tabs', 'new']):
         from console_tabs import VIEWS
         return VIEWS
+    if interactive and cmd == 'desk' and args in ([], ['remove']):
+        from console_desk import names
+        return names() if args else (*CHOICES[cmd], *names())
     if interactive and cmd == 'tabs' and args in (['open'], ['remove']):
         from console_tabs import names
         return names()
@@ -299,8 +305,11 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
         return console_services.device_candidates(words, fetch)
     if cmd == 'trigger' and len(args) == 1 and args[0] in automation.TOPICS:
         return workflows.names()
-    if cmd == 'files' and not args and reference:
-        return console_refs.paths()
+    if cmd == 'files' and not args:
+        if reference:
+            return console_refs.paths()
+        if interactive:
+            return {'browse': ('[PATH]', 'Browse a folder in Lumen')}
     if cmd == 'scene' and args[:1] == ['edit']:
         if len(args) == 2:
             return tuple(SCENE_FIELDS)
@@ -388,6 +397,8 @@ def usage(args):
         lines = [f'lumen {cmd} {syntax}'.rstrip(), purpose]
         if cmd in ('doctor', 'explain', 'watch', 'events', 'dev'):
             lines.append(' · '.join(CHOICES[cmd]))
+        if cmd == 'files':
+            lines.append('In Lumen, /files opens the explorer. Use /files browse PATH to start in a folder.')
         if cmd in PROJECT_COMMANDS:
             lines.append('Open /project PATH inside Lumen for interactive tools. Shell output is read-only.')
         if cmd == 'board':
@@ -597,6 +608,9 @@ def execute(argv, *, interactive=False):
         return {'capture': [str(cmd if cmd.exists() else '/usr/bin/lumen-capture'), *args]}
     if argv == ['ask'] and not interactive and not sys.stdin.isatty():
         argv = ['ask', sys.stdin.read(LIMIT + 1)]
+    if interactive:
+        import console_activity
+        return console_activity.execute(argv, rpc)
     return rpc(argv)
 
 

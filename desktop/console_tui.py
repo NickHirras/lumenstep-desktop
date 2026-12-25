@@ -21,6 +21,9 @@ from console_composer import matches
 from console_dashboard import Dashboard
 import console_diagnose
 import console_requests
+import console_activity
+import console_desk
+import console_explorer
 import console_followup
 from console_find import Find
 import console_troubleshoot
@@ -47,6 +50,9 @@ from console_chat import Chat
 from console_art import FRAME_MS, WIDE_COLUMNS, PICTURE_WIDTH, Light, Palette, glow
 
 ERRORS = (OSError, RuntimeError, ValueError)
+PRIVATE_PANELS = (console_tabs.Check, console_requests.Request, console_followup.Review,
+                  console_desk.Desk, console_activity.Activity, console_explorer.Explorer,
+                  console_troubleshoot.Troubleshoot)
 PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
 
 
@@ -73,7 +79,7 @@ def local_recall(argv):
     # Keep the original /files command editable, including path quoting.
     # It stays private for transcript echo and named-session storage.
     if argv[:1] == ['files']:
-        return len(argv) <= 2
+        return len(argv) <= 2 or (len(argv) == 3 and argv[1] == 'browse')
     if any('/' in word for word in argv[1:]):
         return False
     match argv:
@@ -196,6 +202,10 @@ class Shortcuts:
             yield '', 'Empty prompt'
             for i, action in enumerate(view.prefs['shortcuts'], 2):
                 yield f'F{i}', action or 'Off'
+            yield '', 'Workspaces and files'
+            yield '/desk', 'Save or restore a workspace'
+            yield '/activity', 'Review recent changes and undo'
+            yield '/files', 'Browse files and folders'
         yield '', 'Tabs and panes'
         yield 'F7 / F8', 'New tab / Next tab'
         yield 'F9 / F10', 'Split or switch pane / Zoom pane'
@@ -295,6 +305,7 @@ class Console:
         self.pending = None
         self.planner = None
         self.plan_undo = []
+        self.activity = []
         self.offset = 0
         self.set_line('')
         self.palette = Palette(self.prefs['theme'])
@@ -888,13 +899,15 @@ class Console:
         self.pos = len(prefix)
         self.sweep.trigger()
 
-    def external(self, command, cwd=None):
+    def external(self, command, cwd=None, task=None):
         curses.def_prog_mode()
         redisplay = False
         try:
             paste(False)
             curses.endwin()
             code = subprocess.call(command, cwd=cwd)
+            if task in ('local-packages', 'packages'):
+                console_activity.build(self, task, code)
             redisplay = True
             input('Press Return to return to lumen…')
         finally:
@@ -930,12 +943,15 @@ class Console:
             self.output.clear()
             self.last = self.last_result = None
             self.plan_undo = []
+            self.activity = []
+            self.matches = None
         self.append(data['lines'])
         self.actions = data['actions']
         if data.get('confirm'):
             self.pending = (data['confirm'], lambda: self.session_result(data['apply'](), previous))
 
     def result(self, argv, data):
+        console_activity.record(self, argv, data)
         self.last = argv if safe_command(argv) else None
         self.last_result = snapshot(self.last, data)
         self.append(data['lines'])
@@ -1014,7 +1030,7 @@ class Console:
         data = execute(argv, interactive=True)
         if argv[0] == 'dev' and 'exec' in data:
             label = 'Start APT upgrade' if data['task'] == 'upgrade-local' else 'Run checkout'
-            self.pending = (label, lambda: self.external(data['exec'], data['checkout']))
+            self.pending = (label, lambda: self.external(data['exec'], data['checkout'], data['task']))
         elif argv[0] == 'capture' and len(argv) > 1:
             self.external(data['capture'])
             return
@@ -1123,8 +1139,21 @@ class Console:
 
     def _submit_command(self, raw, argv):
         verb, *args = argv
-        if argv == ['doctor', 'audio']:
-            self.troubleshoot('audio')
+        if verb == 'desk':
+            return console_desk.open_desk(self, args)
+        if verb == 'activity' or (verb == 'files' and (not args or args[0] == 'browse')):
+            if self.record:
+                raise ValueError('Finish recording before opening this view.')
+            panel = console_activity.Activity if verb == 'activity' else console_explorer.Explorer
+            self.panel = panel(self, args)
+            self.last = self.last_result = None
+            self.actions = []
+            self.set_line('')
+            self.sweep.trigger()
+            return
+        if (verb == 'doctor' and len(args) == 1 and args[0] in console_troubleshoot.TOPICS
+                and (self.check_sharing or args[0] not in ('storage', 'updates'))):
+            self.troubleshoot(args[0])
             self.sessions.remember(argv)
             return
         if verb in ('tabs', 'split', 'bg'):
@@ -1277,6 +1306,7 @@ class Console:
         if verb in ('exit', 'quit'):
             if self.record:
                 raise ValueError('Save or cancel the recording first.')
+            self.set_line('')
             return True
         if verb == 'clear':
             self.output.clear()
@@ -1449,7 +1479,7 @@ class Console:
 
     def sensitive(self):
         return (getattr(self.chat, 'handoff', False)
-                or isinstance(self.panel, (console_tabs.Check, console_requests.Request, console_followup.Review))
+                or isinstance(self.panel, PRIVATE_PANELS)
                 or getattr(self.planner, 'private', False)
                 or getattr(self.chat, 'planning', False) is True)
 
@@ -1476,6 +1506,8 @@ class Console:
         preview = self.quicklook
         try:
             result = preview.key(key)
+            if time.monotonic() >= self.preview_check and not self.preview_allowed():
+                return
             if not result:
                 return
             if result == 'back':
@@ -1531,7 +1563,10 @@ class Console:
                 from console_quicklook import QuickLook
                 if self.preview_allowed():
                     try:
-                        self.quicklook = QuickLook(value)
+                        expected = getattr(panel, 'identities', {}).get(('files', value))
+                        preview = QuickLook(value, expected=expected)
+                        if self.preview_allowed():
+                            self.quicklook = preview
                     except ERRORS as exc:
                         panel.note = str(exc)
                 return
@@ -1668,8 +1703,11 @@ class Console:
 
     def key(self, key):
         if self.masked and self.sensitive():
-            if isinstance(self.panel, (console_tabs.Check, console_requests.Request, console_followup.Review)) and key in ('\x1b', '\x03'):
-                self.stop()
+            if isinstance(self.panel, PRIVATE_PANELS) and key in ('\x1b', '\x03'):
+                if getattr(self.panel, 'running', False):
+                    self.panel.key(self, key)
+                else:
+                    self.stop()
             elif key in ('\x1b', '\x03') and getattr(self.planner, 'private', False):
                 self.planner.key(self, key)
             elif key in ('\x1b', '\x03') and self.chat:
@@ -2056,6 +2094,10 @@ class Console:
     def advance(self):
         if self.matches and time.monotonic() >= self.matches.expires:
             self.matches = None
+            if isinstance(self.panel, console_followup.Review):
+                self.panel.close()
+                self.panel = None
+                self.append(['Search expired. Use /find to choose a result again.'], 'muted')
         if self.sensitive() and time.monotonic() >= self.private_check:
             self.masked = not self.private_desktop()
             self.private_check = time.monotonic() + .75

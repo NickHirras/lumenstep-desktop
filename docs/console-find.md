@@ -12,7 +12,7 @@ Type `/find` in the [Lumen console](console.md#search-the-desktop) and start typ
 
 Use **↑↓** or the wheel to move and **→** to see actions. **Enter** or a double-click opens the selected record, reveals a file in Files, focuses a window or starts the indicated action. Workflows still open for review. **Tab** puts an editable command at the prompt when one is available. Calendar, Contacts and Mail records open directly in their apps and have no editable command.
 
-Select a text, source, PNG or JPEG file and press **Ctrl+O** or choose **Quick Look** in its actions. **Space** always types a space in the search field. At 92 columns or wider, **Ctrl+P** hides or shows details, including the file path or an excerpt when available.
+Select a text, source, PDF, PNG or JPEG file and press **Ctrl+O** or choose **Quick Look** in its actions. **Space** always types a space in the search field. At 92 columns or wider, **Ctrl+P** hides or shows details, including the file path or an excerpt when available.
 
 ## What gets searched
 

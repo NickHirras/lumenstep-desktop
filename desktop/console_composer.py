@@ -107,7 +107,7 @@ def path_choices(words, part, cache):
     match words:
         case ['files']:
             extensions = ('',)
-        case ['project'] | ['health', 'export'] | ['recipe', 'export', _]:
+        case ['project'] | ['files', 'browse'] | ['health', 'export'] | ['recipe', 'export', _]:
             extensions = ()
         case ['scene', 'edit', _, 'document'] if '/' in part:
             extensions = ('.txt', '.md')
@@ -139,8 +139,11 @@ def path_choices(words, part, cache):
             pass
         cache['directory'] = key
         cache['paths'] = sorted(rows, key=lambda row: (row[1] != 'Folder', row[0].casefold()))
-    return [(folder + word, label) for word, label in cache['paths']
-            if word.casefold().startswith(name.casefold()) and word != name]
+    choices = [(folder + word, label) for word, label in cache['paths']
+               if word.casefold().startswith(name.casefold()) and word != name]
+    if words == ['files'] and 'browse'.startswith(part) and part != 'browse':
+        choices.insert(0, ('browse', 'Browse a folder in Lumen'))
+    return choices
 
 
 def completion(line, word, message):

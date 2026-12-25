@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import time
 
+import console_activity
 import console_cli
 from console_chat import Chat
 import console_desk_store as store
@@ -278,6 +279,10 @@ class Desk:
                     self.lines.extend('Skipped · ' + step.label for step in review.plan.steps)
                 self._chat(False)
                 return
+        # The planner records the desktop steps with their own undo receipts.
+        # Restored tabs, projects and sessions remain open after a desktop undo.
+        if local:
+            console_activity.record(view, ['desk'], {})
         if review.plan:
             self.runner = Planner(self._fetch, review.plan, source=self.name)
             self.runner.phase = 'review'
@@ -336,6 +341,7 @@ class Desk:
             self.lines.extend('  ' + line for line in detail)
         if run.receipts:
             self.lines.append('Use /undo plan to review reversible desktop changes.')
+        self.view.status()
         self._chat(not run.cancel and run.phase == 'done')
 
     def close(self):

@@ -7,11 +7,13 @@ from pathlib import Path
 import stat
 import time
 
+import console_activity
 import console_cli
 import console_explorer_ops as ops
 from console_explorer_ops import open_document
 import console_lists as lists
 from console_art import glow
+from console_attachments import previewable
 from console_monitor import size
 from console_quicklook import breadcrumbs
 from console_rich import clip, width, wrap
@@ -102,15 +104,21 @@ class Explorer:
     def current(self):
         return self.rows[self.index] if self.rows else None
 
+    @property
+    def identities(self):
+        item = self.current
+        return {('files', str(item.path)): item.identity} if item else {}
+
     def _select(self, index, *, toggle=False, extend=False):
         self.index = index
         if extend:
             first, last = sorted((self.anchor, index))
-            self.selected = set(self.rows[first:last+1])
+            self.selected = {row for row in self.rows[first:last+1] if not row.folder}
         else:
             self.anchor = index
             if toggle:
-                self.selected.symmetric_difference_update([self.current])
+                if not self.current.folder:
+                    self.selected.symmetric_difference_update([self.current])
             else:
                 self.selected.clear()
 
@@ -155,7 +163,9 @@ class Explorer:
             if item.folder:
                 actions.append(('Collapse', curses.KEY_LEFT) if item in self.expanded else ('Expand', curses.KEY_RIGHT))
             else:
-                actions += [('Quick Look', ' '), ('Toggle selection', 'x')]
+                if previewable(item.path):
+                    actions.append(('Quick Look', ' '))
+                actions.append(('Toggle selection', 'x'))
             if not any(row.folder for row in self._items()):
                 actions += [('Copy…', 'c'), ('Move…', 'm')]
                 if len(self.selected) <= 1:
@@ -218,7 +228,7 @@ class Explorer:
         elif isinstance(key, str):
             self.paste(key)
 
-    def _review_key(self, key):
+    def _review_key(self, view, key):
         if key in (*_BACK, *lists.ENTER) or (key == ' ' and not self.confirm):
             self._cancel()
         elif key in ('\t', curses.KEY_BTAB):
@@ -231,6 +241,7 @@ class Explorer:
             focus = review.destination/review.names[0] if review.action == 'Rename' else self.current.path
             try:
                 done = ops.apply(review)
+                console_activity.record(view, ['_files', review.action], {})
                 result = f'{review.action} complete · {done} ' + ('file' if done == 1 else 'files')
             except ValueError as exc:
                 result = str(exc)
@@ -293,7 +304,7 @@ class Explorer:
                     return
             self.note = ''
             if self.review:
-                return self._review_key(key)
+                return self._review_key(view, key)
             if self.field:
                 return self._edit(key)
             if key in _BACK:
@@ -356,6 +367,8 @@ class Explorer:
                     elif item.folder:
                         self._load(item.path)
                     elif key == ' ':
+                        if not previewable(item.path):
+                            raise ValueError('No preview for this file. Press r to reveal it in Files.')
                         return 'preview', str(item.path)
                     else:
                         open_document(item.path, item.identity)
@@ -408,9 +421,20 @@ class Explorer:
             if self.field:
                 self._draw_field(view, put, h, w)
             else:
-                self._buttons(put, h-1, w, [('Tab Actions', '\t'), ('← Up', 'u'), ('Space Look', ' '),
-                                           ('x Select', 'x'), ('/ Filter', '/'), ('g Go', 'g'), ('Esc Back', '\x1b')])
-                hint = 'Enter Open   → Expand   i Info   f Refresh   Ctrl+A Select files'
+                item = self.current
+                buttons = [('Tab Actions', '\t'), ('← Back', curses.KEY_LEFT)]
+                if item and item.folder:
+                    buttons.append(('Space Size', ' '))
+                elif item:
+                    if previewable(item.path):
+                        buttons.append(('Space Preview', ' '))
+                    buttons.append(('x Select', 'x'))
+                buttons += [('/ Filter', '/'), ('g Go', 'g'), ('Esc Back', '\x1b')]
+                self._buttons(put, h-1, w, buttons)
+                hint = 'Enter Open   i Info   f Refresh   Ctrl+A Select files'
+                if item and item.folder:
+                    right = 'First child' if item in self.expanded else 'Expand'
+                    hint = f'Enter Open   → {right}   f Refresh   Ctrl+A Select files'
                 if self.selected:
                     hint = 'c Copy   m Move   n Rename   t Trash   j/k Focus   Esc Clear'
                 put(h-2, 2, clip(self.note or hint, w-4), 'warning' if self.note else 'muted')
@@ -436,7 +460,8 @@ class Explorer:
             if active:
                 put(y, 1, '▌', palette.ink(.3, glow(age, .2)))
                 put(y, 2, ' '*(self.edge-3), style)
-            put(y, 2, '[✓]' if item in self.selected else '[ ]', style)
+            if not item.folder:
+                put(y, 2, '[✓]' if item in self.selected else '[ ]', style)
             x = self._indent(item)
             if x > 6:
                 following = self.rows[index+1] if index+1 < len(self.rows) else None
@@ -461,8 +486,12 @@ class Explorer:
             for y, (text, style) in enumerate(lines, 3):
                 put(y, x, clip(text, w-x-2), style)
             if self.page >= 9 and not self.field:
-                for y, (label, key) in enumerate([('Open', 'o'), ('Reveal in Files', 'r'),
-                                                 ('Calculate size', 'i') if item.folder else ('Quick Look', ' ')], 10):
+                actions = [('Open', 'o'), ('Reveal in Files', 'r')]
+                if item.folder:
+                    actions.append(('Calculate size', 'i'))
+                elif previewable(item.path):
+                    actions.append(('Quick Look', ' '))
+                for y, (label, key) in enumerate(actions, 10):
                     self._buttons(put, y, w, [(label, key)], x)
 
     def _draw_field(self, view, put, h, w):

@@ -417,6 +417,10 @@ class Workspace:
                     continue
                 if key is not None and self.dispatch(key):
                     return 0
+                # A desk creates its tabs before applying the scene. Refresh
+                # the foreground prompt on focus, without polling idle tabs.
+                if self.tab.current is not view and topic(self.tab.current) == 'prompt':
+                    self.tab.current.status()
                 for pane in list(self.participants()):
                     try:
                         pane.advance()

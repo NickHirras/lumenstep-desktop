@@ -99,9 +99,11 @@ class References(unittest.TestCase):
             self.submit('open the last file')
             v.key('\x1b')
             self.assertEqual(v.matches.index, 0)
+            self.submit('Reveal it')
             v.matches.expires = 0
             v.advance()
             self.assertIsNone(v.matches)
+            self.assertIsNone(v.panel)
             model.assert_not_called()
 
     def test_privacy_recheck_at_dispatch_and_while_idle(self):

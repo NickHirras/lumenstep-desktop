@@ -18,7 +18,7 @@ near the top. A terminal running Lumen may itself have focus.
 | **Tab** | Fill the prompt without running anything. |
 | **→** | See actions for this result. You can also right-click the row. |
 | **Ctrl+E** | Insert the selected command’s example when available. |
-| **Ctrl+O** on text, source, PNG or JPEG files | Open [Quick Look](console-quicklook.md). Escape returns to the results. |
+| **Ctrl+O** on text, source, PDF, PNG or JPEG files | Open [Quick Look](console-quicklook.md). Escape returns to the results. |
 | **Ctrl+B** or **Ctrl+F** | Move the divider in a wide terminal. |
 | **Ctrl+U** | Clear the search. |
 | **Esc** or **←** | Close actions or return to the original draft and caret. |

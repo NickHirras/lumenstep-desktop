@@ -39,12 +39,12 @@ class Commands(unittest.TestCase):
         chat = self.enterContext(patch('console_chat.rpc', return_value=dict(id='t-12345678', running=False)))
         view = Console(Mock())
         execute.reset_mock()
-        view.set_line('/commands save desk /workspace switch {name}')
+        view.set_line('/commands save my-desk /workspace switch {name}')
         view.submit()
         view.key('\x1b')
         self.assertEqual(cli.execute(['commands'])['commands'], [])
-        commands.handle(['save', 'desk', '/workspace', 'switch', '{name}'])['apply']()
-        view.set_line('/desk name="Writing Room"')
+        commands.handle(['save', 'my-desk', '/workspace', 'switch', '{name}'])['apply']()
+        view.set_line('/my-desk name="Writing Room"')
         view.submit()
         self.assertEqual(shlex.split(view.line), ['/workspace', 'switch', 'Writing Room'])
         self.assertIsNone(view.chat)
@@ -100,8 +100,8 @@ class Commands(unittest.TestCase):
         self.assertEqual(shlex.split(data['draft']), ['/workspace', 'switch', target])
         for value in ('/other', 'A; /theme dark', '$(pwd)', '--help', '{workspace}'):
             self.assertRaises(ValueError, commands.expand, 'recap', ['name=' + value])
-        commands.handle(['save', 'desk', '/status'])['apply']()
-        self.assertEqual(commands.expand('desk', []), dict(chat=False, draft='/status'))
+        commands.handle(['save', 'my-desk', '/status'])['apply']()
+        self.assertEqual(commands.expand('my-desk', []), dict(chat=False, draft='/status'))
 
     def test_recipe_drafts_validate_parameters_without_loading_a_plan(self):
         self.save("/recipe run 'Quiet hours' duration={when} app={editor}")
