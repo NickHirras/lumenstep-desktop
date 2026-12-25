@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wireless Casting — LumenStep</title>
+<meta name="description" content="Cast your screen, a window, computer audio or media directly from Watch, Listen and Files to Google Cast, AirPlay 2 and Miracast TVs and speakers on native Wayland.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<nav><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../../apps/">Apps</a><a href="../../video/">Tour</a></nav>
+<main>
+<header>
+<h1>Wireless Casting</h1>
+<p>Stream your screen, a window, computer audio or media to Google Cast, AirPlay 2 and Miracast TVs and speakers from one calm top-panel menu.</p>
+<div class="links"><a href="#protocols">One Cast menu</a><a href="#privacy">Privacy &amp; lock safety</a><a href="#media">Media casting &amp; protocols</a><a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/hig/workflows.md#wireless-casting">Casting HIG ↗</a></div>
+</header>
+<section id="protocols">
+<div><h2>One Cast menu for Google TV, AirPlay 2 and Miracast.</h2>
+<p>Click the top-panel <strong>Cast</strong> icon to switch between <strong>Screen</strong>, <strong>Window</strong> and <strong>Audio</strong>, toggle <strong>Computer audio</strong> and start casting to any discovered TV or speaker in one click—using hardware <code>h264_vaapi</code> encoding when an encode-capable GPU is available, or bounded software H.264 otherwise.</p>
+<p>Open <strong>System Settings → Casting</strong> to set defaults (including <strong>Mute local speakers while casting</strong> and stream quality up to <strong>1080p · 60 fps</strong>), scan for nearby receivers, add a TV manually by IP address or hostname (probing ports <code>8009</code>, <code>7000</code> and <code>7250</code>), pair AirPlay 2 devices with a <strong>4-digit PIN</strong> sheet and review or forget saved pairings.</p></div>
+<a class="shot" href="../../screenshots/tour/casting.webp"><img src="../../screenshots/tour/casting.webp" width="1440" height="900" alt="System Settings Casting page beside the open top-panel Cast popover listing Miracast, Google Cast and AirPlay 2 receivers"></a>
+</section>
+<section id="privacy">
+<div><h2>Visible when sharing. Gone the moment you lock.</h2>
+<p>Active screen or window casting lights the green <strong>Hardware Privacy Pill</strong> (<strong>Screen Cast</strong>) with one-click <strong>Stop Sharing</strong> and adds a cancellable row to <strong>Activities</strong> so you can always see when your desktop leaves the device.</p>
+<p>Locking your screen immediately stops screen and window casting, deletes temporary HLS buffers, revokes the session capability token and restores local speaker mute. Preview and demo sessions stay completely offline and isolated.</p></div>
+<a class="shot" href="../../screenshots/tour/casting-active.webp"><img loading="lazy" src="../../screenshots/tour/casting-active.webp" width="1440" height="900" alt="Dark mode System Settings Casting page with an active Google Cast session, the green Screen privacy pill, the Casting Live Update pill and Stop controls"></a>
+</section>
+<h2 id="media">Cast straight from your apps, across three standards.</h2>
+<div class="gallery">
+<article><h3>Watch, Listen and Files</h3>
+<p>Share local videos, DVR recordings, live IPTV channels, songs, downloaded podcasts, audiobook chapters, live radio and photos using a shared <code>LumenCast.h</code> client. Media streams from a private, per-session 256-bit capability-token HTTP server restricted to the receiver’s IP address, with synced <strong>Play/Pause</strong>, <strong>Seek</strong> and <strong>Stop</strong> controls.</p></article>
+<article><h3>Google Cast &amp; Google TV</h3>
+<p>Connects over TLS to Sony Google TV, Android TV, Chromecast and Nest Audio receivers using mDNS discovery, the standard receiver app (<code>CC1AD845</code>), HTTP <code>206 Partial Content</code> byte ranges for seeking, and live fMP4 streaming with an AAC fallback when needed.</p></article>
+<article><h3>AirPlay 2 &amp; RAOP speakers</h3>
+<p>Supports Apple TV, AirPlay 2 TVs and AirPlay/RAOP audio speakers with transient pairing, 4-digit PIN HAP verification (saved securely so reconnects skip re-entering a code), rolling HLS segments for video and direct <code>/photo</code> display for images.</p></article>
+<article><h3>Miracast over LAN &amp; Wi-Fi Direct</h3>
+<p>Streams directly to Miracast displays over LAN via <code>[MS-MICE]</code> (TCP <code>7250</code>) or peer-to-peer through NetworkManager <code>WifiP2P</code>, negotiating Wi-Fi Display RTSP (<code>M1–M7</code>) and sending hardware-encoded MPEG-TS (<code>PT=33</code>) with automatic profile cleanup on stop.</p></article>
+</div>
+</main>
+<footer><a href="../../apps/">All apps</a><a href="../../">Try LumenStep →</a></footer>
+</body>
+</html>
