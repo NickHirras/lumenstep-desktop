@@ -84,8 +84,13 @@ grim /out/settings-auto.png
 search_settings 'reduce motion' 'Theme & Colors'
 wtype -k Return -s 120 -k space -s 200
 defaults read NSGlobalDomain LumenReducedMotion | grep -E ' (YES|1)$'
+# The shell service keeps the flag where the compositor looks.
+for _ in {1..20}; do [[ -e $XDG_RUNTIME_DIR/lumen-reduced-motion ]] && break; sleep .1; done
+test -e "$XDG_RUNTIME_DIR/lumen-reduced-motion"
 wtype -k space -s 200
 defaults read NSGlobalDomain LumenReducedMotion | grep -E ' (NO|0)$'
+for _ in {1..20}; do [[ ! -e $XDG_RUNTIME_DIR/lumen-reduced-motion ]] && break; sleep .1; done
+test ! -e "$XDG_RUNTIME_DIR/lumen-reduced-motion"
 search_settings 'chime' 'Notifications'
 search_settings 'font' 'Fonts & Text Size'
 grim /out/settings-typography.png
@@ -97,7 +102,7 @@ expect_active LumenActivity
 wlrctl toplevel minimize app_id:LumenActivity
 sleep .3
 click 32 18
-click 100 207  # Activity Monitor follows Clipboard History.
+click 100 237  # Activity Monitor follows Summon Lumen.
 expect_active LumenActivity
 test "$(wlrctl toplevel list | grep -c '^LumenActivity:')" -eq 1
 wlrctl toplevel close app_id:LumenActivity

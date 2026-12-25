@@ -57,6 +57,8 @@ if [[ -n ${LUMEN_INSTALLED:-} ]]; then
     # it, the shell says that logging out finishes it (desktop/update_notice.py).
     LUMEN_SESSION_VERSION=$(cat "$root/version" 2>/dev/null || :)
     export LUMEN_SESSION_VERSION
+    # The compositor and the shell follow Reduce motion from their first frame.
+    /usr/bin/python3 -IB "$root/desktop/motion.py" || echo 'Reduce motion was not restored.' >&2
 else
     export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data" HOME="$runtime/home"
     mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"

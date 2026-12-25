@@ -3435,12 +3435,7 @@ enum { PrinterRowCompact = 440 };
             [defaults setPersistentDomain:old forName:NSGlobalDomain];
             appearanceError=@"Could not save Reduce motion. Check your home folder permissions.";
         } else {
-            const char *run=getenv("LUMEN_RUN") ?: getenv("XDG_RUNTIME_DIR");
-            if (run && *run) {
-                NSString *flag=[[NSString stringWithUTF8String:run] stringByAppendingPathComponent:@"lumen-reduced-motion"];
-                if (on) [@"1\n" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-                else [[NSFileManager defaultManager] removeItemAtPath:flag error:NULL];
-            }
+            // The shell service tells the compositor and the shell (desktop/motion.py).
             [self send:@"motion" value:[NSNumber numberWithBool:on]];
         }
         [self render]; return;

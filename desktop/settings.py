@@ -22,6 +22,7 @@ from demo_mode import CHOICES as DEMO_CHOICES
 import status_controls
 from tray import Indicator
 import input_devices
+import motion
 import local_models
 import local_policy
 import local_runtime
@@ -243,6 +244,12 @@ def button(text, action):
     return widget
 
 
+def animate_gtk(animate):
+    gtk_settings = Gtk.Settings.get_default()
+    if gtk_settings is not None:
+        gtk_settings.set_property('gtk-enable-animations', bool(animate))
+
+
 class Settings:
     def __init__(self, desktop, root, theme):
         self.desktop, self.root, self.theme = desktop, root, theme
@@ -274,6 +281,9 @@ class Settings:
         time_zone.apply_to_process(self.time_zone_follower.zone)
         self.undo, self.redo = [], []
         self.appearance = ShellAppearance(None, None, PERSONAL)
+        # The session restored Reduce motion before the compositor started.
+        if motion.reduced():
+            animate_gtk(False)
         self.displays = Outputs(None, None, SEAT and PERSONAL)
         self.displays.changed = self.publish
         if SEAT and PERSONAL and not (getattr(desktop, 'restart', False) or os.getenv('LUMEN_SHELL_RESTART')):
@@ -2243,15 +2253,8 @@ class Settings:
                     raise OSError()
                 self.note = 'Recent file history cleared.'
             elif key == 'motion':
-                flag = RUNTIME / 'lumen-reduced-motion'
-                reduced = bool(value)
-                if reduced:
-                    flag.write_text('1\n')
-                else:
-                    flag.unlink(missing_ok=True)
-                gtk_settings = Gtk.Settings.get_default()
-                if gtk_settings is not None:
-                    gtk_settings.set_property('gtk-enable-animations', not reduced)
+                motion.follow(bool(value))
+                animate_gtk(not value)
             elif key == 'clipboard':
                 self.desktop.clipboard.set_enabled(value)
             elif key == 'clipboard.images':

@@ -128,7 +128,7 @@ def is_reduced_motion(env=None) -> bool:
     environ = os.environ if env is None else env
     if environ.get('LUMEN_REDUCED_MOTION', '').strip().lower() in ('yes', '1', 'true'):
         return True
-    rt = environ.get('LUMEN_RUN') or environ.get('XDG_RUNTIME_DIR')
+    rt = environ.get('XDG_RUNTIME_DIR') or environ.get('LUMEN_RUN')  # As motion.flag().
     if rt and (Path(rt) / 'lumen-reduced-motion').exists():
         return True
     return False

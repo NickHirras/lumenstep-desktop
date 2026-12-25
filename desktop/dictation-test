@@ -73,7 +73,7 @@ podman run --rm --init --network=none --cpus=4 \
         cd /desktop
         python3 -B test_dictation.py unit
         python3 -B test_privacy_pill.py unit
-        python3 -B -m unittest test_input_devices.py test_settings_accounts.py test_native_layers.py
+        python3 -B -m unittest test_input_devices.py test_motion.py test_settings_accounts.py test_native_layers.py
     '
 
 echo "=== Suite 2: Headless LumenSettings.app -> Input Devices -> Dictation ==="

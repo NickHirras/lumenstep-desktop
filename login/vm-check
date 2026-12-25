@@ -46,6 +46,30 @@ logout() {
 click() {
     { echo "$1 $2"; sleep .2; echo down; sleep .1; echo up; sleep .4; } | guest python3 /mnt/pointer.py
 }
+# What the compositor itself says about Reduce motion, from its workspace service.
+compositor_motion() {
+    guest python3 -c '
+import json, socket
+channel = socket.socket(socket.AF_UNIX)
+channel.settimeout(5)
+channel.connect("/run/user/1000/lumen-workspaces.sock")
+channel.sendall(b"{\"cmd\":\"state\"}\n")
+data = b""
+while True:
+    data += channel.recv(65536)
+    states = [json.loads(line) for line in data.split(b"\n")[:-1] if b"\"type\":\"state\"" in line]
+    if states:
+        break
+print("on" if states[-1]["reduced_motion"] else "off")'
+}
+wait_motion() {
+    for _ in {1..30}; do
+        if [[ $(compositor_motion) == "$1" ]]; then return 0; fi
+        sleep .2
+    done
+    echo "Expected Reduce motion $1 in the compositor"
+    return 1
+}
 wait_appearance() {
     local state=/run/user/1000/lumen-appearance
     for _ in {1..50}; do
@@ -321,10 +345,18 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     click 1185 610
     wait_appearance 'dark E11D48 1'
     test -s "$profile/.config/lumenstep-appearance.json"
+    # Reduce motion reaches the compositor from the switch in Settings.
+    wait_motion off
+    guest wtype -M ctrl -k f -m ctrl -s 200 -d 50 'reduce motion' -s 600 -k Return -s 300 -k space
+    wait_motion on
+    test -e /run/user/1000/lumen-reduced-motion
+    test ! -e "$runtime/lumen-reduced-motion"
     guest wlrctl toplevel close state:active
     sleep .5
 fi
 logout
+# As after a restart: the next sign-in finds no flag from this one.
+rm -f /run/user/1000/lumen-reduced-motion
 grep -qx keep "$profile/Documents/existing"
 # Logs outlive the runtime directory and stay private.
 test "$(stat -Lc '%U %a' "$logs")" = 'tester 700'
@@ -346,6 +378,10 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     touch /run/lumen-relogin
     systemctl restart greetd
     wait_login
+    # Signed in again, the compositor still reduces motion: the session restored the flag.
+    wait_motion on
+    test -e /run/user/1000/lumen-reduced-motion
+    echo LUMEN_MOTION_PASS
     sleep 2
     guest wlrctl toplevel list state:active | grep '^LumenTerminal:'
     guest wtype -d 50 'tty > terminal-tty' -k Return
@@ -369,7 +405,7 @@ if grep -q lumen.profile=desktop /proc/cmdline; then
     echo LUMEN_APPEARANCE_PASS
     grep -q SavedAcrossLogins "$profile/Documents/Welcome.md"
     click 23 18
-    click 100 335  # Switch to Light Mode below New Workspace
+    click 100 365  # Switch to Light Mode, below New Workspace and the separator
     wait_appearance 'light E11D48 1'
     grep -q '"current": "Dawn"' "$profile/.config/lumenstep-wallpaper.json"
     click 682 960
