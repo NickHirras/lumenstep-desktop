@@ -6,8 +6,8 @@ does what a person would do: it presses keys and looks at the screen. Each
 screen is kept as a screenshot under build/iso/test/<scenario>/shots.
 
     live       The USB drive starts a working desktop and changes no drive.
-    install    Whole-drive install with no network, restart, sign in and be
-               met by Welcome.
+    install    Whole-drive install with no network, restart, sign in, be
+               met by Welcome and keep a secret in the Login keyring.
     virtual    The same in the machine a virtual machine app sets up when
                nobody changes anything: a 20 GiB virtio drive, the ISO as a
                disc and Secure Boot off. Then an update of everything fits.
@@ -441,6 +441,35 @@ def virtual(run):
         run.note(line)
 
 
+# A program of the session keeps a secret in the keyring it is given, and is asked nothing.
+KEYRING = r"""
+import secretstorage
+from contextlib import closing
+with closing(secretstorage.dbus_init()) as bus:
+    ring = secretstorage.Collection(bus)
+    print(ring.get_label(), 'locked' if ring.is_locked() else 'open')
+    item = ring.create_item('LumenStep test', {'application': 'org.lumenstep.test'}, b'sesame', replace=True)
+    print(item.get_secret().decode())
+    item.delete()
+"""
+
+
+def keyring(run, login):
+    """What programs in the session of login find: 'Login open' and the secret
+    they kept, when signing in with a password opened the Login keyring."""
+    return run.guest(f"""uid=$(id -u {login})
+        runuser -u {login} -- env XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus \\
+            timeout 20 python3 -c "$(cat <<'CHECK'
+{KEYRING}
+CHECK
+)" 2>&1 | tail -n 2""", check=False).splitlines()
+
+
+def keyring_open(run, login):
+    found = keyring(run, login)
+    assert found == ['Login open', 'sesame'], f'programs cannot keep a secret in the Login keyring of {login}: {found}'
+
+
 def sign_in(run, shot=None):
     """Wait for the sign-in screen, give the password, and wait for the desktop."""
     machine = run.machine
@@ -493,6 +522,16 @@ def first_start(run, disk, model=DRIVE, started=False):
     else:
         run.note('this ISO was built before Welcome existed, so nothing met the first sign-in')
     run.shot('installed-desktop')
+    # The owner's very first session: their password has opened the Login
+    # keyring, and programs can keep a secret in it without being asked.
+    found = keyring(run, LOGIN)
+    if found == ['Login open', 'sesame']:
+        run.note('the Login keyring is open in this first session and keeps a secret')
+    else:
+        # Debian's keyring alone does not serve it until the next sign-in.
+        assert not run.guest('ls /usr/lib/systemd/user/gnome-keyring-daemon.service.d/lumenstep-*.conf 2>/dev/null || true'), \
+            f'programs cannot keep a secret in the Login keyring in this first session: {found}'
+        run.note('this ISO was built before LumenStep had the keyring serve a first session, so nothing is kept until the next sign-in')
     try:
         run.guest(run.checks)
     except vm.Failure:

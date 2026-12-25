@@ -261,6 +261,8 @@ else
     HOME=/tmp python3 desktop/decorations.py
     cp -r /tmp/.local/share/themes /seed "$root/"
 fi
+# The keyring serves the Login keyring in an account's first session too. See the file.
+install -Dm644 login/gnome-keyring-daemon.conf "$dest/usr/lib/systemd/user/gnome-keyring-daemon.service.d/lumenstep-$name.conf"
 finish 'LumenStep panel, dock and desktop artwork' runtime
 
 begin session all
@@ -352,6 +354,8 @@ else
 fi
 install -m644 google/{sync_service,model,eds,launch,profiles,hub,library_eds,google_card,mailbox_service,drive_mount}.py "$root/google/"
 install -m644 google/README.md "$doc/README.md"
+# The keyring serves the Login keyring in an account's first session too. See the file.
+install -Dm644 login/gnome-keyring-daemon.conf "$dest/usr/lib/systemd/user/gnome-keyring-daemon.service.d/lumenstep-$name.conf"
 finish 'Online Accounts for mail, calendars, contacts and Google Drive' runtime
 
 begin google all

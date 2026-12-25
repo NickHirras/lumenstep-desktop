@@ -2,7 +2,8 @@
 # Whatever keeps secrets names both keyring packages: gnome-keyring is the service, and
 # libpam-gnome-keyring opens the Login keyring with the sign-in password. The second is only a
 # Recommends of the first, so an install without recommendations would otherwise ask the owner
-# to set a keyring up by hand. login/test-keyring checks this.
+# to set a keyring up by hand. It also installs login/gnome-keyring-daemon.conf, without which
+# an account's first session cannot keep a secret. login/test-keyring checks both.
 # locales is the data and the tools region-formats makes a place's formats from, with no network.
 # Require a concrete authentication agent before APT resolves the NetworkManager
 # applet, so APT cannot pick another desktop's polkit-1-auth-agent provider.

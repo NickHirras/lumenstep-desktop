@@ -43,13 +43,6 @@ PASSWORD = scenarios.PASSWORD
 ZONE = 'America/Chicago'
 ASK = f'runuser -u {WHO} -- {HERE}/ask'
 PEOPLE = "awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' /etc/passwd | paste -sd,"
-# The Login keyring as a program of the session finds it. Not first start's to
-# open: see signed_in.
-KEYRING = r"""
-import secretstorage
-ring = secretstorage.Collection(secretstorage.dbus_init())
-print(ring.get_label(), 'locked' if ring.is_locked() else 'open')
-"""
 
 
 def prepare(run, keep_home):
@@ -215,20 +208,11 @@ def signed_in(run, login, first_start=True):
     opened = run.guest(f"""journalctl -b --no-pager -o cat -t greetd | grep -c 'gkr-pam: unlocked login keyring' || true
         test -s /home/{login}/.local/share/keyrings/login.keyring && echo written""").split()
     assert int(opened[0]) >= 1 and opened[-1] == 'written', f'signing in did not open the Login keyring: {opened}'
-    # KNOWN PROBLEM, not first start's and not asserted here: in an account's
-    # very first session the Secret Service names the Login keyring but does
-    # not serve it, after a sign-in at the ordinary sign-in screen as well. It
-    # is being fixed in the session. Until then this only reports.
-    ring = run.guest(f"""uid=$(id -u {login})
-        runuser -u {login} -- env XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus \\
-            timeout 20 python3 -c "$(cat <<'CHECK'
-{KEYRING}
-CHECK
-)" 2>&1 | tail -n 1""", check=False)
-    served = 'programs find it open' if ring == 'Login open' else \
-        f'programs do not find it in this first session, a known problem of the session ({ring[:80]})'
+    # And what the session owes its programs: they find that keyring open and
+    # keep a secret in it, in an account's very first session as in any other.
+    scenarios.keyring_open(run, login)
     how = 'signed in directly' if first_start else 'signed in at the sign-in screen'
-    run.note(f'{login} is {how} on the seat; the password opened the Login keyring; {served}')
+    run.note(f'{login} is {how} on the seat; the password opened the Login keyring, and programs keep a secret in it')
 
 
 def wifi(run):
@@ -337,6 +321,7 @@ def first_start(run):
     machine.wait_restart(before, 300)
     scenarios.LOGIN = 'sam'
     scenarios.sign_in(run, 'restarted-sign-in')
+    signed_in(run, 'sam', first_start=False)
     facts = run.guest(f'''tr '\\0' ' ' </proc/$(pgrep -xo greetd)/cmdline; echo
         echo "socket $(systemctl show lumenstep-first-start.socket -p ActiveState --value)," \\
             "condition $(systemctl show lumenstep-first-start.socket -p ConditionResult --value)"

@@ -1,31 +1,114 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Check that a new owner has a working keyring without installing or answering anything.
-# A bare Debian gets greetd and only the keyring packages lumenstep-shell depends on, with
-# APT's recommendations off. A disposable account then signs in through greetd's PAM service
-# and saves a widget key: the Login keyring must already be there and open. Needs network.
+# A bare Debian that runs systemd gets greetd's sign-in rules and only the keyring packages
+# lumenstep-shell depends on, with APT's recommendations off, and the setting LumenStep adds
+# to the keyring's unit. A disposable account then signs in with its password, which starts
+# its systemd user session, and saves a widget key: the Login keyring must be there and open
+# in the account's very first session, and again in its second. An account that signs in
+# without a password has no Login keyring, and looking for a key asks it nothing.
+# Needs network, no packages built.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-source login/suite
-group() { sed -n "s/^$1=//p" login/dependencies | tr ',' '\n' | tr -d ' ' | grep -E '^(gnome-keyring|libpam-gnome-keyring|python3-secretstorage)$' | sort | xargs; }
-wanted='gnome-keyring libpam-gnome-keyring python3-secretstorage'
-for name in shell accounts; do
-    [[ $(group "$name") == "$wanted" ]] || { echo "lumenstep-$name must depend on: $wanted"; exit 1; }
-done
-podman run --rm --init -e DEBIAN_FRONTEND=noninteractive -e KEYRING="$wanted" \
-    -v "$PWD/desktop:/desktop:ro" "docker.io/library/debian:$suite-slim" bash -ec '
-    apt-get -o APT::Update::Error-Mode=any update -qq
-    apt-get install -y -qq --no-install-recommends greetd pamtester dbus-daemon python3 $KEYRING >/dev/null
-    useradd -m alex
-    secret=$(od -An -N10 -tx1 /dev/urandom | tr -d " \n")
-    printf "alex:%s\n" "$secret" | chpasswd
-    # logind would make this directory and name it in the PAM environment.
-    run=/tmp/runtime-alex
-    install -d -m700 -o alex -g alex "$run"
-    cp -r /desktop /tmp/desktop && chmod -R a+rX /tmp/desktop
-    printf "%s\n" "$secret" | pamtester -E XDG_RUNTIME_DIR="$run" greetd alex authenticate open_session >/dev/null 2>&1 ||
-        { echo "The disposable account could not sign in"; exit 1; }
-    runuser -u alex -- env HOME=/home/alex XDG_RUNTIME_DIR="$run" LUMEN_WIDGET_KEYRING_TEST=1 \
-        dbus-run-session -- timeout 60 python3 -B /tmp/desktop/test_widget_keyring.py signed-in
-    echo "Verified the sign-in keyring on $(cat /etc/debian_version)"
-'
+if [[ ${1:-} != inside ]]; then
+    cd "$(dirname "$0")/.."
+    source login/suite
+    group() { sed -n "s/^$1=//p" login/dependencies | tr ',' '\n' | tr -d ' ' | grep -E '^(gnome-keyring|libpam-gnome-keyring|python3-secretstorage)$' | sort | xargs; }
+    wanted='gnome-keyring libpam-gnome-keyring python3-secretstorage'
+    for name in shell accounts; do
+        [[ $(group "$name") == "$wanted" ]] || { echo "lumenstep-$name must depend on: $wanted"; exit 1; }
+        sed -n "/^begin $name\$/,/^finish /p" login/package | grep -q 'login/gnome-keyring-daemon.conf' ||
+            { echo "lumenstep-$name must install login/gnome-keyring-daemon.conf"; exit 1; }
+    done
+    # systemd is the container's first process, as on a computer, once APT has put it there.
+    machine=lumen-keyring-test-$$
+    trap 'podman rm -f -t 0 "$machine" >/dev/null 2>&1 || :' EXIT
+    podman run -d --name "$machine" --systemd=always --cpus=2 -e DEBIAN_FRONTEND=noninteractive -e KEYRING="$wanted" \
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/login:/login:ro" "docker.io/library/debian:$suite-slim" bash -ec '
+        apt-get -o APT::Update::Error-Mode=any update -qq
+        apt-get install -y -qq --no-install-recommends systemd-sysv dbus dbus-user-session libpam-systemd greetd \
+            python3 python3-pam $KEYRING >/dev/null
+        exec /sbin/init' >/dev/null
+    for (( waited = 0; ; waited += 2 )); do
+        state=$(podman exec "$machine" systemctl is-system-running 2>/dev/null || :)
+        [[ $state == running || $state == degraded ]] && break
+        if (( waited > 300 )) || [[ $(podman inspect -f '{{.State.Running}}' "$machine" 2>/dev/null) != true ]]; then
+            podman logs --tail 20 "$machine" >&2 || :
+            echo 'The disposable Debian did not start'; exit 1
+        fi
+        sleep 2
+    done
+    podman exec "$machine" timeout 240 bash /login/test-keyring inside
+    exit
+fi
+
+# Inside the disposable Debian, as root.
+install -Dm644 /login/gnome-keyring-daemon.conf /usr/lib/systemd/user/gnome-keyring-daemon.service.d/lumenstep.conf
+cp -r /desktop /tmp/desktop && chmod -R a+rX /tmp/desktop
+# Sign in the way greetd does, by its own rules, and run a command as the account in the
+# session that opens. greetd itself locks its memory, which a container that is not root on
+# the host may not do beyond a few megabytes, and then cannot load the systemd module.
+cat >/usr/local/bin/sign-in <<'SIGN_IN'
+#!/usr/bin/python3
+import os
+import pwd
+import sys
+
+import PAM
+
+user, password, command = sys.argv[1], sys.argv[2], sys.argv[3:]
+session = PAM.pam()
+session.start('greetd')
+session.set_item(PAM.PAM_USER, user)
+session.set_item(PAM.PAM_CONV, lambda _, asked, __: [(password if kind == PAM.PAM_PROMPT_ECHO_OFF else '', 0)
+                                                    for _, kind in asked])
+session.authenticate()
+session.acct_mgmt()
+session.setcred(PAM.PAM_ESTABLISH_CRED)
+session.open_session()
+who = pwd.getpwnam(user)
+child = os.fork()
+if not child:
+    os.initgroups(user, who.pw_gid)
+    os.setgid(who.pw_gid)
+    os.setuid(who.pw_uid)
+    os.chdir(who.pw_dir)
+    os.execvpe(command[0], command, dict(os.environ, HOME=who.pw_dir, USER=user,
+                                         **dict(each.split('=', 1) for each in session.getenvlist())))
+status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+session.close_session()
+sys.exit(status)
+SIGN_IN
+# What the account does once signed in. The keyring's daemon must be the one systemd started
+# when signing in reached it, or this is not the sign-in of an installed system. The check
+# gets a runtime directory of its own, as every desktop test does, and the session's bus.
+cat >/usr/local/bin/signed-in <<'SIGNED_IN'
+#!/bin/bash
+set -e
+[[ $XDG_RUNTIME_DIR == /run/user/$(id -u) && $(systemctl --user is-active gnome-keyring-daemon.service) == active ]] ||
+    { echo 'Signing in did not start the keyring in a systemd user session'; exit 1; }
+if [[ $1 == no-keyring && -e $HOME/.local/share/keyrings/login.keyring ]]; then
+    echo 'An account with no password was given a Login keyring'; exit 1
+fi
+XDG_RUNTIME_DIR=$(mktemp -d) LUMEN_WIDGET_KEYRING_TEST=1 timeout 60 python3 -B /tmp/desktop/test_widget_keyring.py "$1"
+SIGNED_IN
+chmod 755 /usr/local/bin/sign-in /usr/local/bin/signed-in
+# session ACCOUNT PASSWORD CHECK: sign in, check, sign out and wait for systemd to end the user session.
+session() {
+    sign-in "$1" "$2" signed-in "$3" || { echo "The session of $1 failed"; journalctl -b --no-pager -o cat | grep gkr-pam | tail -n 4; exit 1; }
+    for (( i = 0; i < 150; i++ )); do
+        [[ -d /run/user/$(id -u "$1") ]] || return 0
+        sleep .2
+    done
+    echo "The session of $1 did not end"; exit 1
+}
+useradd -m alex
+secret=$(od -An -N10 -tx1 /dev/urandom | tr -d " \n")
+printf "alex:%s\n" "$secret" | chpasswd
+session alex "$secret" signed-in
+echo "First session: the Login keyring was there and open."
+session alex "$secret" signed-in
+echo "Second session: the same."
+useradd -m sam
+passwd -d sam >/dev/null
+session sam '' no-keyring
+echo "Verified the sign-in keyring on $(cat /etc/debian_version) with gnome-keyring $(dpkg-query -W -f='${Version}' gnome-keyring)"
