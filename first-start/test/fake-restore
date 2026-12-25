@@ -1,17 +1,36 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# A stand-in for Restore's "restore ready" and "setup --set-up". It writes down
-# what was there when a copy was asked for: a copy must hold neither the
-# marker nor a journal.
+# A stand-in for Restore's "restore ready", "restore forget-unowned PATH" and
+# "setup --set-up", with copies that are folders under /run/fake-copies. It
+# writes down what was there each time it was asked: the earlier copies go
+# only once the marker has, and the new copy must hold neither the marker nor
+# a journal.
 state=/var/lib/lumenstep-first-start
-case "${0##*/} $*" in
+copies=/run/fake-copies
+people() { awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' "$1" | paste -sd,; }
+case "${0##*/} $1" in
     'restore ready') exit 0 ;;
+    'restore forget-unowned')
+        {
+            [[ -e $state/pending ]] && echo marker
+            echo "forget ${*:2}"
+        } >>/run/fake-restore.log
+        [[ ! -e /run/fake-restore.keeps ]] || exit 1
+        for copy in "$copies"/*/; do
+            [[ -d $copy ]] || continue
+            if [[ -z $(people "$copy/etc/passwd") || -e $copy/$2 ]]; then rm -rf "$copy"; fi
+        done ;;
     'setup --set-up')
         {
             [[ -e $state/pending ]] && echo marker
             [[ -e $state/journal ]] && echo journal
-            echo "copy $(awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' /etc/passwd | paste -sd,)"
+            echo "copy $(people /etc/passwd)"
         } >>/run/fake-restore.log
-        [[ ! -e /run/fake-restore.fails ]] ;;
+        [[ ! -e /run/fake-restore.fails ]] || exit 1
+        last=$(ls "$copies" 2>/dev/null | sort -n | tail -1)
+        new=$copies/$((${last:-0} + 1))
+        mkdir -p "$new/etc" "$new$state"
+        cp /etc/passwd "$new/etc/passwd"
+        cp -a "$state/." "$new$state/" ;;
     *) exit 2 ;;
 esac

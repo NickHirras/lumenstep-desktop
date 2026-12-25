@@ -164,11 +164,11 @@ A request is one line of JSON, at most 16 KB, read within 15 seconds: `{"action"
 | `helper recover` | From the chooser, before greetd, and before each request | Finishing or undoing an interrupted Finish changes accounts |
 | `helper serve`: status | A request | Nothing. It answers whether first start is due |
 | `helper serve`: network | A request | The first-start account has no rights of its own with NetworkManager, and a network joined now must be saved for every account. Runs `/usr/lib/lumenstep/setup-network` (`join --as system`) |
-| `helper serve`: finish | A request | `useradd`, `chpasswd`, `/etc/localtime`, the formats of the place, a saved copy, removing the marker |
+| `helper serve`: finish | A request | `useradd`, `chpasswd`, `/etc/localtime`, the formats of the place, removing the marker and the copies saved before the account, a saved copy |
 | `first-start/rules` | Inside finish, **as `nobody`** | It reads what was typed. See below |
 | `useradd`, `chpasswd`, `userdel` | Inside finish and recover | Debian's own account tools |
 | `region-formats apply --zone ZONE` | Inside finish and recover, when the shell has it | It writes the system's locale file. It is given the time zone, which was checked, and nothing else that was typed |
-| `restore/restore ready`, `restore/setup --set-up` | After Finish, when Restore is installed | Saving a copy of the system |
+| `restore/restore ready`, `restore/restore forget-unowned`, `restore/setup --set-up` | At the end of Finish and of a recovery, when Restore is installed | Removing the copies saved before the account, and saving one of the system as set up |
 
 The first-start account has no polkit rule and no sudo rule. A standing permission over the account service would also have let it change and delete accounts. The helper can make exactly one, once.
 
@@ -185,10 +185,11 @@ The first-start account has no polkit rule and no sudo rule. A standing permissi
 | The kit's rules, asked again as root | `first-start/rules` | The pages check as someone types. The helper never trusts that they did |
 | What a tool's input can carry | The helper, after the rules | `chpasswd` reads `name:password` lines. A line break in a password would be a second line, for a second account. The sign-in name also becomes a folder name and an argument |
 | Only this system's time zones | The helper | The name becomes a path under `/usr/share/zoneinfo`: a name of the right shape, naming a zone file, not under `posix/` or `right/` |
-| The home folder is never erased, overwritten or handed to another name | The helper | See [Going back to an earlier copy](#going-back-to-an-earlier-copy) |
+| The home folder is never erased, overwritten or handed to another name | The helper | See [A home folder that is already there](#a-home-folder-that-is-already-there) |
 | One Finish at a time | A lock on the state folder | Two requests cannot both find the computer without an account |
 | The journal | The helper | An interruption can be completed or undone. See below |
-| The marker goes last | The helper | Until every step is on the drive, the next start can still tell that this is first start |
+| The marker goes only when the account is whole and on the drive | The helper | Until then the next start can still tell that this is first start. No interruption leaves a computer with neither an owner nor a first start |
+| No copy from before the account outlives Finish | The helper, through Restore | Going back to one would bring first start back for whoever is at the keyboard. See [Copies saved before the account](#copies-saved-before-the-account) |
 | Stop listening after Finish | The helper stops the socket | Nothing is left to ask for. At the next start the condition keeps it off |
 
 **One set of rules for a name.** [LumenAccount](../kit/LumenAccount.h) in the kit says what a name, a sign-in name and a password may be, for the installer and for these pages. `first-start/rules` is that same source built as a small program, so the helper asks the kit's rules and has none of its own that could come to differ. It gets the three answers on its standard input and runs as `nobody`.
@@ -203,9 +204,11 @@ One request makes one account, and it is an administrator:
 4. `chpasswd`, with the password on its standard input. The helper then reads back that the account has a password that can be typed.
 5. The time zone, as the installer writes it: `/etc/localtime` and `/etc/timezone`.
 6. The formats of the place (dates, the clock, numbers, money), from the time zone: `/usr/lib/lumenstep/region-formats apply --zone ZONE`, the shell's script that the installer's last step also runs. A place it does not know, a failure, or a desktop without the script leaves the formats as the language has them and holds nothing up.
-7. Everything is flushed to the drive, the marker is removed, then the journal.
-8. When Restore is installed and the drive is arranged for it, a copy of the system **as set up** is saved (`restore/setup --set-up`), listed as "When this computer was set up".
-9. The answer is sent, and the socket is stopped.
+7. Everything is flushed to the drive, the journal says that the marker is going, and the marker is removed.
+8. When Restore is installed and the drive is arranged for it, every copy saved before the account is removed (`restore/restore forget-unowned`). See [below](#copies-saved-before-the-account).
+9. The journal is removed.
+10. A copy of the system **as set up** is saved (`restore/setup --set-up`), listed as "When this computer was set up". It is now the earliest copy there is.
+11. The answer is sent, and the socket is stopped.
 
 No root account is made or unlocked. Root stays locked, and the owner administers the computer with their own password, as after an ordinary installation.
 
@@ -218,8 +221,9 @@ A power cut before Finish leaves nothing written, and first start begins again.
 During Finish the journal (`/var/lib/lumenstep-first-start/journal`, root, 600) names the last completed step. `helper recover` reads it under the lock: from the chooser at each start of greetd, and before each request, so a helper that was killed without a restart is tidied up by the next thing the flow asks.
 
 - **The account has no password yet.** The password was only ever in memory, so the account cannot be completed. It is removed with `userdel`, without `--remove`, and first start begins again. It is only removed when the marker stands, the journal names it, it is locked, and it is the one account on the computer. The home folder made for it stays, with nothing in it but the system's starting files: the same sign-in name gets it back, and another name is kept away from it, as below.
-- **The account has its password.** It is whole. The remaining steps are carried out from the journal: the time zone, the formats, the marker, the copy. The socket is stopped then as after Finish.
-- **A journal that cannot be read**, that names an account which is not there, or that is found without the marker, is thrown away and nothing else happens. The marker gates recovery as it gates everything: beside a marker that is not as the installer writes it, a half-made account is left as it is, locked, and the log says so.
+- **The account has its password.** It is whole. The remaining steps are carried out from the journal: the time zone, the formats, the marker, the copies from before the account, the copy as set up. The socket is stopped then as after Finish.
+- **The marker is gone and the journal says it was going.** The account was whole. What is owed is the removal of the copies saved before it and the copy as set up, which touch no account, so this is carried out whoever has an account by now.
+- **A journal that cannot be read**, that names an account which is not there, or that is found without the marker, is thrown away and nothing else happens (the case above is the one exception). The marker gates recovery as it gates everything: beside a marker that is not as the installer writes it, a half-made account is left as it is, locked, and the log says so.
 
 The removal of a half-made account is flushed to the drive before its journal goes, so a second power cut cannot leave the account without the journal that would remove it.
 
@@ -227,19 +231,30 @@ Each remaining step can be done twice without harm. If a tool fails during Finis
 
 `LUMEN_FIRST_START_STOP_AFTER=STEP` in the helper's environment makes it kill itself after writing that step to the journal. It exists for the tests, which set it through a systemd drop-in. All it can do is interrupt.
 
-## Going back to an earlier copy
+## Copies saved before the account
 
-[Restore](../restore/README.md) saves copies of the system and never of home folders. On a computer set up for someone else, the copy "When LumenStep was installed" holds the marker and no account, and so does every copy saved before first start was finished (one is saved at each start). The copy Finish saves, and every later one, holds the account and no marker.
+[Restore](../restore/README.md) saves copies of the system and never of home folders. On a computer set up for someone else, nobody has an account in any copy saved before Finish: the installer's "When LumenStep was installed", one from each start, the hourly ones, the ones before and after an update.
 
-**First start can therefore be due again**: exactly when someone goes back to a copy saved before first start was finished. They would see the first-start pages again, on a computer whose `/home` still holds the home folder from before.
+Going back to a copy from the startup menu needs no password, by design, so that a desktop that will not start can be repaired. Going back to one of these would bring first start back, for whoever is at the keyboard, on a computer whose `/home` still holds the owner's folder. Naming themselves as the owner did, they would be handed it with a password of their own choosing. A copy of a computer with no owner is also of little use as a place to go back to. So **Finish removes them** (the maintainer's decision of 2026-12-25), and the copy "When this computer was set up" becomes the earliest.
+
+- **Which copies.** Every copy nobody has an account in, and every copy that holds the marker. It is decided by what a copy holds and not by its label or its date: the clock and the time zone may change at Finish, and a copy saved while Finish was under way can hold the account and the marker both.
+- **Who removes them.** Restore, with `restore forget-unowned`, as root. snapper deletes them, and the startup menu is written again before the command returns. The helper deletes nothing itself.
+- **The order.** The account is whole and on the drive, the journal says the marker is going, the marker goes, the earlier copies go, the journal goes, the new copy is saved.
+  - The marker goes first because a copy is a picture of the system. Only when the system no longer holds the marker can no new copy hold it. Removing the copies first would leave a moment in which a start or the hour saves one more.
+  - The journal stays until the copies are gone. If they could not be removed, or the power went in between, `helper recover` asks again at each start of greetd until none is left. Finish does not wait for that: the owner has their account and is signed in, and `copy` says `failed`.
+  - The new copy comes last, so that it is not saved beside copies that are still owed a removal, and holds no journal.
+- **If the new copy cannot be saved**, the earlier ones are gone all the same. A computer with no copy for an hour is the smaller harm, and the next start saves one.
+- **What is not removed.** A system that Restore set aside when someone went back to a copy from the startup menu before Finish (`@rootfs_backup_…`) is not a copy. Nothing offers it, and only an administrator's own tools reach it. Restore keeps the newest and removes older ones as before.
+
+One more guard was considered and not built: a record that first start was finished, kept outside the system so that no copy could undo it. Every part of the drive that Restore leaves alone (`/home`, `/var/log`, `/var/cache`, the copies' own folder) belongs to something else, and a record that outlived a new installation on the same drive would keep that installation's first start from ever beginning. Removing the copies needs no such record.
+
+### A home folder that is already there
+
+First start can still meet a home folder for the name it is given: Finish was interrupted after the account's folder was made, a copy from before the account could not be removed yet and someone went back to it, or the drive held one before LumenStep was installed.
 
 - **The same sign-in name** gets that folder back as it is. The account is made with the number that owns the folder, nothing is copied into it and nothing in it is changed. The answer says `"home": "kept"`.
 - **A different sign-in name** gets a new, empty home, and a number that owns no folder in `/home`. The earlier folder stays where it is, belonging to nobody.
 - **Something else in that place** (a link, a file, a folder of root's or of a system account) is refused with `home` and left alone.
-
-The password is whatever is typed this time. Going back does not need the earlier one.
-
-That last point deserves saying plainly, because it is a decision and not an accident of the code. Going back to a copy from the startup menu needs no password, by design, so that a desktop that will not start can be repaired. On a computer that was set up for someone else, a person at the keyboard can go back to "When LumenStep was installed", run first start, name themselves as the owner did, and be handed the owner's home folder with a password of their own choosing. Nothing on the drive is encrypted, so someone with the computer in their hands could already read it by other means. This makes it a matter of two menus. Closing it means removing, at Finish, every copy saved before the account existed, which is a decision about people's saved copies and is not made here.
 
 ## Tests
 
@@ -255,8 +270,9 @@ Everything here that makes or removes an account runs in a throwaway container o
   - installing and upgrading on a computer with accounts and no marker changes no account, sign-in rule or service, and nothing listens;
   - the order in which `greetd.service` takes its settings: the sign-in screen's, then the chooser, then the USB drive's;
   - every refusal: no marker, a marker beside an account, a forged marker (other contents, a link, another owner, loose permissions), another account asking, root asking, and 31 requests with a bad name, sign-in name, password, time zone or shape;
-  - Finish: the groups, a working password and a wrong one, root still locked, the time zone, the copy saved after the marker and the journal are gone, the socket stopped, a second Finish refused;
-  - the helper killed after each of the five steps, and a tool that fails: undone or completed, the marker standing until the end, and the socket stopped once it is completed;
+  - Finish: the groups, a working password and a wrong one, root still locked, the time zone, the copies from before the account removed once the marker is gone, the copy saved after the marker and the journal are gone, the socket stopped, a second Finish refused;
+  - the helper killed after each of the six steps, and a tool that fails: undone or completed, the marker standing until the end, and the socket stopped once it is completed;
+  - cut off after the marker went, or with copies that cannot be removed yet: they go at a later start, and no account is touched for it;
   - a journal that is broken, names somebody else's account, or stands beside an empty marker: nobody is removed;
   - a home folder adopted byte for byte, a different name kept away from it, and what is not a home folder refused;
   - the network requests through a stand-in for `setup-network`, with the Wi-Fi password only on its standard input, and the time zone estimate asked without root;
@@ -265,6 +281,6 @@ Everything here that makes or removes an account runs in a throwaway container o
   - removing the package.
 - `./lumen first-start-test` checks the pages alone, against a stand-in for `ask`: see [Trying it without a computer to set up](#trying-it-without-a-computer-to-set-up).
 - `login/greeter/test` checks the packaged chooser and session: a marker and no account starts the flow, and a marker beside an account, no marker or a forged one starts the sign-in screen as before. It then drives the pages by keyboard in that session to Finish, against stand-ins for the helper and greetd.
-- `first-start/vm-test.py` takes an installed system on a virtual drive (`build/iso/test/installed.qcow2`), installs the built packages into it, removes its account and writes the marker, as the installer does. It then drives the pages by keyboard: Escape on the first page, a simulated Wi-Fi network with a wrong and a right password, the time zone by a town, a name, and passwords that are too short and that differ before the right ones. It checks the owner is signed in on the seat, that their password opened the Login keyring, that Welcome meets them, that the helper refuses from then on, and that after a restart the sign-in screen is back. `kill` turns the computer off from the flow's own **Shut Down**, then switches the machine off during Finish, once before the password is set and once after. At each of those sign-ins, the owner's very first included, a program of the session must find the Login keyring open and keep a secret in it without being asked anything (see [What APT installs](../login/README.md#what-apt-installs)).
+- `first-start/vm-test.py` takes an installed system on a virtual drive (`build/iso/test/installed.qcow2`), installs the built packages into it, removes its account and writes the marker, as the installer does. It then drives the pages by keyboard: Escape on the first page, a simulated Wi-Fi network with a wrong and a right password, the time zone by a town, a name, and passwords that are too short and that differ before the right ones. It checks the owner is signed in on the seat, that their password opened the Login keyring, that Welcome meets them, that the helper refuses from then on, and that after a restart the sign-in screen is back. It checks that no copy from before the account is left on the drive, in Restore or in the startup menu, then goes back to the copy "When this computer was set up" and finds the owner's account and no first start. `kill` turns the computer off from the flow's own **Shut Down**, then switches the machine off during Finish, once before the password is set and once after. At each of those sign-ins, the owner's very first included, a program of the session must find the Login keyring open and keep a secret in it without being asked anything (see [What APT installs](../login/README.md#what-apt-installs)).
 
 Not covered: real Wi-Fi hardware before an account exists (the virtual machine has simulated radios), and real firmware with Secure Boot.

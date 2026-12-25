@@ -107,17 +107,52 @@ def remove(login, home=True):
         shutil.rmtree(f'/home/{login}', ignore_errors=True)
 
 
+COPIES = '/run/fake-copies'
+FORGOT = f'forget {MARKER[1:]}\n'
+
+
+def copies():
+    """What each saved copy of the stand-in for Restore holds: who has an
+    account in it, and whether the marker or a journal is in it."""
+    found = []
+    for name in os.listdir(COPIES) if os.path.isdir(COPIES) else []:
+        with open(f'{COPIES}/{name}/etc/passwd') as table:
+            who = [line.split(':')[0] for line in table if 1000 <= int(line.split(':')[2]) < 65534]
+        found.append(','.join(who) + ''.join(f'+{kind}' for kind, path in (('marker', MARKER), ('journal', JOURNAL))
+                                              if os.path.lexists(f'{COPIES}/{name}{path}')))
+    return sorted(found)
+
+
+# The three that seed_copies leaves.
+BEFORE = ['', '+marker', '+marker']
+
+
+def seed_copies():
+    """What has been saved before first start, with nobody in any of them:
+    one from before the installer wrote the marker, the installer's own, and
+    one from a start of the computer."""
+    shutil.rmtree(COPIES, ignore_errors=True)
+    for number, marker in ((1, False), (2, True), (3, True)):
+        os.makedirs(f'{COPIES}/{number}/etc')
+        shutil.copy('/etc/passwd', f'{COPIES}/{number}/etc/passwd')
+        if marker:
+            os.makedirs(f'{COPIES}/{number}{STATE}')
+            shutil.copy(MARKER, f'{COPIES}/{number}{MARKER}')
+
+
 def start_over():
     """A computer set up for someone else, before anyone has started it."""
     for login in ('sam', 'riley', 'alex', 'casey', 'maya'):
         remove(login)
     for path in (JOURNAL, JOURNAL + '.new', HOOK, '/run/fake-restore.log', '/run/fake-restore.fails',
+                 '/run/fake-restore.keeps',
                  '/run/fake-network.json', '/run/fake-formats.log', '/run/fake-formats.fails'):
         if os.path.exists(path):
             os.unlink(path)
     sh('systemctl daemon-reload; ln -sfn /usr/share/zoneinfo/Etc/UTC /etc/localtime; echo Etc/UTC >/etc/timezone')
     mark()
     assert listen() and armed() and people() == []
+    seed_copies()
 
 
 def stop_after(step):
@@ -304,11 +339,13 @@ def finishes(groups):
     assert sh('getent shadow root') == root and sh('passwd -S root').split()[1] == 'L', 'root is no longer locked'
     assert zone() == 'America/Chicago' and open('/etc/timezone').read() == 'America/Chicago\n'
     assert os.listdir(STATE) == [], os.listdir(STATE)
-    # The copy was saved once, holding the account and neither the marker nor a journal.
-    assert open('/run/fake-restore.log').read() == 'copy sam\n', open('/run/fake-restore.log').read()
+    # The copies from before the account went once the marker had, all three. Then the copy was
+    # saved, once, holding the account and neither the marker nor a journal. It is the only one.
+    assert open('/run/fake-restore.log').read() == FORGOT + 'copy sam\n', open('/run/fake-restore.log').read()
+    assert copies() == ['sam'], copies()
     passed('Finish makes one administrator with the installer\'s groups and a working password, sets the time '
-           'zone and the formats of the place, leaves root locked and saves a copy that holds the account and no '
-           'marker')
+           'zone and the formats of the place, leaves root locked, removes every copy saved before the account '
+           'and saves one that holds the account and no marker')
 
     time.sleep(1)
     assert sh(f'systemctl is-active {SOCKET}', check=False) != 'active', 'still listening after Finish'
@@ -329,6 +366,8 @@ def finishes(groups):
     open('/run/fake-formats.fails', 'w').close()
     assert finish()['copy'] == 'failed' and people() == ['sam'] and os.listdir(STATE) == []
     assert open('/run/fake-formats.log').read() == '0 apply --zone America/Chicago\n'
+    # The earlier copies go all the same: none at all is better than one that brings first start back.
+    assert copies() == [] and open('/run/fake-restore.log').read() == FORGOT + 'copy sam\n'
     start_over()
     shutil.rmtree('/usr/lib/lumenstep/restore')
     os.unlink(FORMATS)
@@ -344,12 +383,13 @@ def interrupted():
     """The helper is killed after each step, as by a power cut. The next start
     (helper recover, which the chooser runs before greetd) completes or undoes."""
     for step, whole in (('begin', False), ('account', False), ('password', True), ('timezone', True),
-                        ('formats', True)):
+                        ('formats', True), ('marker', True)):
         start_over()
         stop_after(step)
         refused(finish(), 'unavailable')
         journal = json.load(open(JOURNAL))
         assert journal['step'] == step and os.path.exists(MARKER), f'{step}: the marker went before the end'
+        assert copies() == BEFORE and not os.path.exists('/run/fake-restore.log'), f'{step}: copies went early'
         assert PASSWORD not in open(JOURNAL).read() and sh(f'stat -c "%U %a" {JOURNAL}') == 'root 600'
         if step == 'account':
             # Half made: an account nobody can sign in to. Never one without a password.
@@ -362,21 +402,59 @@ def interrupted():
         if whole:
             assert people() == ['sam'] and signs_in('sam', PASSWORD), step
             assert zone() == 'America/Chicago' and not os.path.exists(MARKER) and not armed(), step
-            assert open('/run/fake-restore.log').read() == 'copy sam\n', step
+            assert open('/run/fake-restore.log').read() == FORGOT + 'copy sam\n', step
+            assert copies() == ['sam'], step
             # Nothing is left to ask for, so nothing listens until the next start either.
             time.sleep(1)
             assert sh(f'systemctl is-active {SOCKET}', check=False) != 'active', f'{step}: still listening'
         else:
             assert people() == [] and armed() and zone() == 'Etc/UTC', step
-            assert not os.path.exists('/run/fake-restore.log')
+            # First start is still to come, so the copies from before it stay until it has.
+            assert not os.path.exists('/run/fake-restore.log') and copies() == BEFORE, step
             # First start begins again, and this time it finishes.
-            assert finish()['event'] == 'finished' and signs_in('sam', PASSWORD), step
+            assert finish()['event'] == 'finished' and signs_in('sam', PASSWORD) and copies() == ['sam'], step
         # Doing it again changes nothing.
         before = fingerprint('/etc/passwd', '/etc/shadow')
         sh(f'{HERE}/helper recover')
         assert fingerprint('/etc/passwd', '/etc/shadow') == before
-    passed('killed after each of five steps: before the password the account is undone and first start begins '
+    passed('killed after each of six steps: before the password the account is undone and first start begins '
            'again, after it the next start completes it, and the marker stands until the end')
+
+    # Cut off after the marker went and before the earlier copies did. Nothing but the journal
+    # says they are owed, and the next start removes them.
+    start_over()
+    stop_after('marker')
+    refused(finish(), 'unavailable')
+    os.unlink(HOOK)
+    sh('systemctl daemon-reload')
+    os.unlink(MARKER)
+    assert copies() == BEFORE and not armed()
+    sh(f'{HERE}/helper recover')
+    assert copies() == ['sam'] and os.listdir(STATE) == [] and people() == ['sam'] and signs_in('sam', PASSWORD)
+    assert open('/run/fake-restore.log').read() == FORGOT + 'copy sam\n'
+
+    # Copies that cannot be removed hold nothing up, and are asked for again at every start until
+    # they are gone, whoever has an account by then. The copy as set up waits for that.
+    start_over()
+    open('/run/fake-restore.keeps', 'w').close()
+    report = finish()
+    assert report == {'event': 'finished', 'login': 'sam', 'home': 'new', 'copy': 'failed'}, report
+    assert signs_in('sam', PASSWORD) and not armed() and not os.path.lexists(MARKER)
+    assert json.load(open(JOURNAL))['step'] == 'marker' and copies() == BEFORE
+    time.sleep(1)
+    assert sh(f'systemctl is-active {SOCKET}', check=False) != 'active', 'still listening'
+    sh(f'{HERE}/helper recover')
+    assert copies() == BEFORE and os.path.exists(JOURNAL) and open('/run/fake-restore.log').read() == FORGOT * 2
+    sh('useradd -m riley')
+    before = fingerprint('/etc/passwd', '/etc/shadow')
+    os.unlink('/run/fake-restore.keeps')
+    sh(f'{HERE}/helper recover')
+    assert copies() == ['sam,riley'] and os.listdir(STATE) == [] and fingerprint('/etc/passwd', '/etc/shadow') == before
+    assert open('/run/fake-restore.log').read() == FORGOT * 3 + 'copy sam,riley\n'
+    sh(f'{HERE}/helper recover')
+    assert copies() == ['sam,riley'] and open('/run/fake-restore.log').read() == FORGOT * 3 + 'copy sam,riley\n'
+    passed('cut off after the marker went, or with copies that cannot be removed yet: the copies from before the '
+           'account go at a later start, and no account is touched for it')
 
     # Without a restart in between, the next request undoes the half-made account itself.
     start_over()

@@ -6,6 +6,9 @@
     restore apply NUMBER    go back to that copy (root)
     restore menu            refresh the copies offered when the computer starts (root)
     restore tidy            remove what earlier restores set aside, except the newest (root)
+    restore forget-unowned [PATH…]
+                            remove the copies saved before this computer had an owner:
+                            those nobody has an account in, and those that hold PATH (root)
     restore console         ask in plain text, on a computer started from a copy (root)
 
 snapper takes the copies, Btrfs Assistant puts one back and grub-btrfs writes
@@ -20,6 +23,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +36,9 @@ GRUB = '/boot/grub'
 GENERATOR = '/etc/grub.d/41_snapshots-btrfs'
 SYSTEM = '@rootfs'
 COPIES = '@snapshots'
+KEPT = '/.snapshots'
+# The accounts a sign-in screen lists: people, whatever their shell.
+PEOPLE = range(1000, 65534)
 COPY = re.compile(r'^/@snapshots/([1-9][0-9]*)/snapshot$')
 SET_ASIDE = re.compile(r'^@rootfs_backup_[0-9TZ:.\-]+$')
 PATH = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'}
@@ -470,11 +477,90 @@ def tidy():
     return 0
 
 
+def holds(root, path):
+    """Whether the system kept at root has something at path. Nothing in a copy
+    is followed out of it: a link on the way there holds nothing."""
+    where = root
+    pieces = path.split('/')
+    for piece in pieces[:-1]:
+        where = os.path.join(where, piece)
+        try:
+            if not stat.S_ISDIR(os.lstat(where).st_mode):
+                return False
+        except OSError:
+            return False
+    return os.path.lexists(os.path.join(where, pieces[-1]))
+
+
+def owned(root):
+    """Whether somebody has an account in the system kept at root, or None
+    when its accounts cannot be read."""
+    try:
+        if not holds(root, 'etc/passwd') or not stat.S_ISREG(os.lstat(root + '/etc/passwd').st_mode):
+            return None
+        with open(root + '/etc/passwd', errors='replace') as table:
+            numbers = [line.split(':')[2] for line in table if line.count(':') >= 6]
+    except OSError:
+        return None
+    return any(number.isascii() and number.isdigit() and int(number) in PEOPLE for number in numbers)
+
+
+def forget_unowned(paths):
+    """Remove every copy saved before this computer had an owner. Going back
+    to one would bring back a computer that nobody can sign in to, or one
+    that asks whoever is at the keyboard to become its owner. A copy is one
+    of them when nobody has an account in it, or when it holds one of paths,
+    which the caller knows to be there only until the owner has an account.
+
+    Says which copies went and which could not be removed, and fails while
+    any is left, so that the caller asks again."""
+    _, started = layout()
+    if started is not None:
+        raise Stop('unsupported', 'Copies are not removed while the computer is started from one')
+    lock = only_one(wait=120)
+    try:
+        # Every copy on the drive, listed by snapper or not: one that is
+        # being saved at this moment has no entry in its list yet.
+        try:
+            found = sorted(int(name) for name in os.listdir(KEPT)
+                           if name.isascii() and name.isdigit() and int(name) > 0
+                           and os.path.isdir(f'{KEPT}/{name}/snapshot'))
+        except OSError:
+            raise Stop('tool', 'The saved copies could not be looked at') from None
+        unowned = []
+        for number in found:
+            root = f'{KEPT}/{number}/snapshot'
+            someone = owned(root)
+            if any(holds(root, path) for path in paths) or someone is False:
+                unowned.append(number)
+            elif someone is None:
+                note(f'copy {number} was left: its accounts could not be read')
+        left = unowned
+        # Through snapper's service first, so that it does not go on listing
+        # them. Without it when the service cannot be reached.
+        for how in ([], ['--no-dbus']):
+            if left:
+                run(['snapper', *how, '-c', 'root', 'delete', *map(str, left)], check=False)
+                left = [number for number in left if os.path.lexists(f'{KEPT}/{number}/snapshot')]
+        gone = [number for number in unowned if number not in left]
+        if gone:
+            note(f'removed the copies from before this computer had an owner: {", ".join(map(str, gone))}')
+        if left:
+            note(f'could not remove the copies from before this computer had an owner: {", ".join(map(str, left))}')
+        if unowned:
+            # The startup menu must not go on offering them.
+            menu()
+    finally:
+        os.close(lock)
+    say(event='forgotten', numbers=gone, left=left)
+    return 1 if left else 0
+
+
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else ''
     if action == 'list' and len(sys.argv) == 2:
         return listing()
-    if action not in ('apply', 'menu', 'tidy', 'ready', 'console'):
+    if action not in ('apply', 'menu', 'tidy', 'ready', 'console', 'forget-unowned'):
         sys.exit(__doc__)
     if action == 'ready':
         try:
@@ -490,6 +576,17 @@ def main():
     if action == 'menu' and sys.argv[2:] == ['--word']:
         # Called while the entries are being written, by whoever is writing them.
         return menu(generate=False)
+    if action == 'forget-unowned':
+        paths = sys.argv[2:]
+        # Each names a place inside a copy, and nothing above or outside it.
+        if any(path.startswith('/') or not all(piece not in ('', '.', '..') for piece in path.split('/'))
+               for path in paths):
+            sys.exit(__doc__)
+        try:
+            return forget_unowned(paths)
+        except Stop as stop:
+            say(event='failed', code=stop.code, message=str(stop), changed=False)
+            return 1
     if action in ('menu', 'tidy'):
         try:
             lock = only_one(wait=120)

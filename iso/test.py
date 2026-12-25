@@ -44,6 +44,7 @@ iso/media.py sets up on first use, and are run by name or with `beside`:
 
 Only virtual drives below build/ are attached. See iso/vm.py.
 """
+import json
 import os
 import re
 import shutil
@@ -1426,6 +1427,52 @@ def copies(run, moment):
     return saved, titles
 
 
+# The number of the copy first start saves once the owner has an account.
+SET_UP_COPY = "snapper --no-dbus -c root list --columns number,description | " \
+              "sed -n 's/^ *\\([0-9]\\+\\)[^|]*| set up *$/\\1/p' | tail -1"
+
+
+def owners_copies(run, login):
+    """After first start, no saved copy is from before the owner had an
+    account: not on the drive, not in Restore's list and not in the startup
+    menu. The copy saved when the computer was set up is there, with the
+    account in it and nothing of first start. Returns its number and the
+    numbers of all the copies kept."""
+    run.wait_for('! systemctl is-active -q lumenstep-restore-menu.service && '
+                 'grep -q "When this computer was set up" /boot/grub/grub-btrfs.cfg', 180, 'the copy in the startup menu')
+    time.sleep(3)
+    held = run.guest(rf"""set -e
+        {NEVER}
+        number=$({SET_UP_COPY})
+        test -n "$number"
+        copy=/.snapshots/$number/snapshot
+        grep -q '^{login}:' $copy/etc/passwd
+        test -d $copy{FIRST_START_STATE} && test -z "$(ls -A $copy{FIRST_START_STATE})"
+        # By what each copy on the drive holds: somebody's account, and no marker.
+        for kept in /.snapshots/[0-9]*/snapshot; do
+            never test -e $kept{FIRST_START_STATE}/pending
+            test -n "$(awk -F: '$3 >= 1000 && $3 < 65534' $kept/etc/passwd)"
+        done
+        # The startup menu offers only copies that are there, and not the installer's.
+        for offered in $(grep -o 'subvol="@snapshots/[0-9]*/snapshot"' /boot/grub/grub-btrfs.cfg | grep -o '[0-9]\+' | sort -u); do
+            test -d /.snapshots/$offered/snapshot
+        done
+        never grep -q 'When LumenStep was installed' /boot/grub/grub-btrfs.cfg
+        echo "$number"
+        ls /.snapshots | grep -E '^[1-9][0-9]*$' | sort -n | paste -sd,
+        /usr/lib/lumenstep/restore/restore list
+        runuser -u {login} -- /usr/lib/lumenstep/restore/restore list""")
+    number, there, as_root, as_owner = held.splitlines()
+    there = [int(kept) for kept in there.split(',')]
+    for asked in (as_root, as_owner):
+        listed = json.loads(asked).get('copies')
+        assert listed is not None, f'Restore could not list its copies: {held}'
+        assert all(copy['number'] in there for copy in listed), f'Restore lists a copy that is gone: {held}'
+        assert not any(copy['label'] == 'When LumenStep was installed' for copy in listed), held
+    assert 'When this computer was set up' in [copy['label'] for copy in json.loads(as_root)['copies']], held
+    return int(number), there
+
+
 def checked(run, checks):
     """Hold the system to a list of checks, and say which one failed."""
     try:
@@ -1520,7 +1567,14 @@ def someone_else(run):
              'open, and first start is over')
     welcomed(run)
     run.shot('owner-desktop')
-    copies(run, 'after first start')
+    # None of those copies is left, and the one saved as set up is the earliest there is.
+    set_up, kept = owners_copies(run, LOGIN)
+    saved, titles = copies(run, 'after first start')
+    assert set_up == min(kept) and 'installed' not in saved, (set_up, kept, saved)
+    assert any('When this computer was set up' in title for title in titles), titles
+    assert not any('When LumenStep was installed' in title for title in titles), titles
+    run.note('every copy saved before the owner had an account is gone from the drive, from Restore and from the '
+             'startup menu, and "When this computer was set up" is the earliest copy')
 
     # Signing out, then a restart: the ordinary sign-in screen, and the owner's password.
     run.guest(f'loginctl terminate-user {LOGIN}')

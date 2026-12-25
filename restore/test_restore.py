@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -72,6 +73,8 @@ class Machine:
     def __init__(self, root='/@rootfs', restore_fails=False, mapped='@rootfs'):
         self.root, self.restore_fails, self.mapped = root, restore_fails, mapped
         self.commands = []
+        self.kept = None            # Where the copies are kept, once a test makes some.
+        self.deletes = lambda command: True   # Whether snapper removes what it is asked to.
         self.parts = {
             '@rootfs': ('uuid-system', '-'), '@home': ('uuid-home', '-'), '@snapshots': ('uuid-copies', '-'),
             **{f'@snapshots/{n}/snapshot': (f'uuid-copy-{n}', 'uuid-system') for n in range(1, 6)},
@@ -85,6 +88,11 @@ class Machine:
         name = command[0]
         if name == 'snapper' and 'list' in command:
             return result(json.dumps(SNAPPER))
+        if name == 'snapper' and 'delete' in command:
+            if not self.deletes(command):
+                return result('', 1, 'no')
+            for number in command[command.index('delete') + 1:]:
+                shutil.rmtree(f'{self.kept}/{number}')
         if name == 'btrfs' and command[1:3] == ['subvolume', 'list']:
             return result(''.join(f'ID 1 gen 1 top level 5 parent_uuid {parent} uuid {own} path {path}\n'
                                   for path, (own, parent) in self.parts.items()))
@@ -167,7 +175,8 @@ class RestoreTest(unittest.TestCase):
         self.assertEqual(report['copies'][0]['date'], '2026-12-23T13:33:02')
 
     def test_words_the_copies_from_installing_and_from_first_start(self):
-        # A computer set up for someone else has both: the second is the first with an account in it.
+        # What an installation saves, and what first start saves on a computer set up for someone
+        # else, where it takes the first one's place.
         made = [{'number': 1, 'type': 'single', 'date': '2026-12-20 10:00:00', 'description': 'installed'},
                 {'number': 2, 'type': 'single', 'date': '2026-12-24 17:30:00', 'description': 'set up'}]
         with mock.patch.dict(SNAPPER, root=made):
@@ -175,7 +184,7 @@ class RestoreTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual([(copy['number'], copy['kind'], copy['label']) for copy in report['copies']], [
             (2, 'installed', 'When this computer was set up'), (1, 'installed', 'When LumenStep was installed')])
-        # Both were made for a reason, so the startup menu offers both.
+        # Each was made for a reason, so the startup menu offers it.
         self.assertEqual([copy['number'] for copy in restore.offered(report['copies'])], [2, 1])
 
     def test_knows_the_copy_it_started_from(self):
@@ -348,6 +357,109 @@ class RestoreTest(unittest.TestCase):
         self.assertIn('@rootfs', self.machine.parts)
         self.assertEqual(len([p for p in self.machine.parts if p.startswith('@snapshots/')]), 5)
         self.assertEqual(self.ran('umount'), [['umount', restore.STATE + '/drive']])
+
+    def keep(self, **copies):
+        """Copies on the drive, each with the lines of its accounts (None for
+        no table at all) and whether it holds first start's marker."""
+        self.machine.kept = self.state + '/kept'
+        self.patch(KEPT=self.machine.kept)
+        system = 'root:x:0:0:root:/root:/bin/bash\n_greetd:x:100:100::/nonexistent:/usr/sbin/nologin\n' \
+                 'nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n'
+        for name, (people, marker) in copies.items():
+            root = Path(self.machine.kept, name.lstrip('n'), 'snapshot')
+            (root / 'etc').mkdir(parents=True)
+            if people is not None:
+                (root / 'etc/passwd').write_text(system + ''.join(
+                    f'{login}:x:{number}:{number}:,,,:/home/{login}:/bin/bash\n' for login, number in people))
+            if marker:
+                (root / 'var/lib/first').mkdir(parents=True)
+                (root / 'var/lib/first/pending').write_text('first 1\n')
+        return sorted(int(name) for name in os.listdir(self.machine.kept))
+
+    def kept(self):
+        return sorted(int(name) for name in os.listdir(self.machine.kept) if name.isdigit())
+
+    def test_forgets_the_copies_from_before_the_computer_had_an_owner(self):
+        maya = [('maya', 1000)]
+        self.keep(n1=([], True),       # As installed for someone else: the marker and nobody.
+                  n2=([], False),      # Saved before the marker was written. Nobody could sign in to it.
+                  n3=(maya, True),     # Saved during Finish: the account, and still the marker.
+                  n4=(maya, False),    # The owner's.
+                  n5=(None, False),    # Not a system anyone could read. Left, and said.
+                  n7=([('guest', 65533)], False))
+        Path(self.machine.kept, '6').mkdir()            # A copy that is only half there.
+        Path(self.machine.kept, 'notes').mkdir()        # Not a copy.
+        with mock.patch.object(restore, 'menu') as menu:
+            status, (report,) = self.call('forget-unowned', 'var/lib/first/pending')
+        self.assertEqual((status, report), (0, {'event': 'forgotten', 'numbers': [1, 2, 3], 'left': []}))
+        self.assertEqual(self.kept(), [4, 5, 6, 7])
+        # Through snapper's own service, in one go, and the startup menu follows.
+        self.assertEqual(self.ran('snapper'), [['snapper', '-c', 'root', 'delete', '1', '2', '3']])
+        menu.assert_called_once_with()
+        log = Path(self.state, 'log').read_text()
+        self.assertIn('removed the copies from before this computer had an owner: 1, 2, 3', log)
+        self.assertIn('copy 5 was left', log)
+        # Asked again, there is nothing left to do and nothing is touched.
+        with mock.patch.object(restore, 'menu') as menu:
+            self.assertEqual(self.call('forget-unowned', 'var/lib/first/pending'),
+                             (0, [{'event': 'forgotten', 'numbers': [], 'left': []}]))
+        self.assertEqual(len(self.ran('snapper')), 1)
+        menu.assert_not_called()
+
+    def test_forgets_without_snappers_service_and_says_what_is_left(self):
+        self.keep(n1=([], True), n2=([], True), n3=([('maya', 1000)], False))
+        self.machine.deletes = lambda command: '--no-dbus' in command
+        with mock.patch.object(restore, 'menu'):
+            status, (report,) = self.call('forget-unowned', 'var/lib/first/pending')
+        self.assertEqual((status, report['numbers'], self.kept()), (0, [1, 2], [3]))
+        self.assertEqual([command[1] for command in self.ran('snapper')], ['-c', '--no-dbus'])
+
+        self.keep(n8=([], False), n9=([], True))
+        self.machine.deletes = lambda command: False
+        with mock.patch.object(restore, 'menu') as menu:
+            status, (report,) = self.call('forget-unowned', 'var/lib/first/pending')
+        # Failing is what has the caller ask again. The menu is still brought up to date.
+        self.assertEqual((status, report), (1, {'event': 'forgotten', 'numbers': [], 'left': [8, 9]}))
+        self.assertEqual(self.kept(), [3, 8, 9])
+        menu.assert_called_once_with()
+        self.assertIn('could not remove the copies from before this computer had an owner: 8, 9',
+                      Path(self.state, 'log').read_text())
+
+    def test_forgetting_follows_nothing_out_of_a_copy(self):
+        self.keep(n1=([('maya', 1000)], False), n2=([('maya', 1000)], False))
+        outside = Path(self.state, 'outside/lib/first')
+        outside.mkdir(parents=True)
+        (outside / 'pending').write_text('first 1\n')
+        # A link on the way to the marker, and an account table that is a link to an empty one.
+        os.symlink(self.state + '/outside', f'{self.machine.kept}/1/snapshot/var')
+        os.remove(f'{self.machine.kept}/2/snapshot/etc/passwd')
+        os.symlink('/dev/null', f'{self.machine.kept}/2/snapshot/etc/passwd')
+        with mock.patch.object(restore, 'menu') as menu:
+            status, (report,) = self.call('forget-unowned', 'var/lib/first/pending')
+        self.assertEqual((status, report['numbers'], self.kept()), (0, [], [1, 2]))
+        self.assertFalse(self.ran('snapper'))
+        menu.assert_not_called()
+
+    def test_forgetting_needs_root_a_normal_start_and_a_place_inside_a_copy(self):
+        self.keep(n1=([], True))
+        for path in ('/var/lib/first/pending', '../1/snapshot/etc', 'var//lib', 'var/./lib', ''):
+            with self.assertRaises(SystemExit):
+                self.call('forget-unowned', path)
+        with mock.patch.object(os, 'geteuid', lambda: 1000):
+            status, (report,) = self.call('forget-unowned', 'var/lib/first/pending')
+        self.assertEqual((status, report['code']), (1, 'denied'))
+        self.use(Machine(root='/@snapshots/4/snapshot'))
+        self.machine.kept = self.state + '/kept'
+        status, (report,) = self.call('forget-unowned', 'var/lib/first/pending')
+        self.assertEqual((status, report['code']), (1, 'unsupported'))
+        held = restore.only_one()
+        self.use(Machine())
+        self.machine.kept = self.state + '/kept'
+        status, (report,) = self.call('forget-unowned', 'var/lib/first/pending')
+        self.assertEqual((status, report['code']), (1, 'busy'))
+        os.close(held)
+        self.assertEqual(self.kept(), [1])
+        self.assertFalse(self.ran('snapper'))
 
     def test_tidy_leaves_a_single_set_aside_system(self):
         self.machine.parts['@rootfs_backup_2026-12-23T19:00:00.000Z'] = ('uuid-a', '-')

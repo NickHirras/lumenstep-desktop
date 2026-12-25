@@ -117,8 +117,19 @@ def prepare(run, keep_home):
         rm -rf /var/lib/AccountsService/users/{scenarios.LOGIN} /var/lib/AccountsService/icons/{scenarios.LOGIN}
         test -z "$({PEOPLE})"
         ln -sfn /usr/share/zoneinfo/Etc/UTC /etc/localtime && echo Etc/UTC >/etc/timezone
+        # Nothing saved so far may hold an account either. The copies of this
+        # drive's earlier life go, one is saved before the marker is written,
+        # and the installer's own after it.
+        for number in $(ls /.snapshots | grep -E '^[1-9][0-9]*$'); do
+            snapper --no-dbus -c root delete "$number"
+        done
+        snapper --no-dbus -c root create --description boot --cleanup-algorithm number
         printf 'lumenstep-first-start 1\\n' >{STATE}/pending && chmod 644 {STATE}/pending
         test "$(stat -c '%U:%G %a' {STATE})" = 'root:root 755'
+        /usr/lib/lumenstep/restore/setup --first
+        test "$(ls /.snapshots | grep -cE '^[1-9][0-9]*$')" = 2
+        # snapper's service has seen none of this. It starts afresh when next asked.
+        systemctl stop snapperd.service 2>/dev/null || true
         # The installer leaves a drive that was unmounted: all of this is on it.
         sync
         systemctl restart greetd''')
@@ -205,18 +216,35 @@ def over(run, login, name, groups, computer):
 
 
 def copy_holds(run, login):
-    """The copy saved at Finish holds the account and neither the marker nor a journal."""
-    run.wait_for('! systemctl is-active -q lumenstep-restore-menu.service && '
-                 'grep -q "When this computer was set up" /boot/grub/grub-btrfs.cfg', 120, 'the copy in the startup menu')
-    held = run.guest(f'''set -e
-        number=$(snapper --no-dbus -c root list --columns number,description | sed -n 's/^ *\\([0-9]\\+\\)[^|]*| set up *$/\\1/p' | tail -1)
-        test -n "$number"
-        copy=/.snapshots/$number/snapshot
-        grep -q '^{login}:' $copy/etc/passwd
-        test -d $copy{STATE} && test -z "$(ls -A $copy{STATE})"
-        /usr/lib/lumenstep/restore/restore list | grep -o 'When this computer was set up' | head -1''')
-    assert 'When this computer was set up' in held, held
-    run.note('the copy "When this computer was set up" holds the account and no marker, and is in the startup menu')
+    """The copy saved at Finish holds the account and neither the marker nor a
+    journal. Every copy saved before the account is gone: from the drive, from
+    Restore's list and from the startup menu."""
+    _number, there = scenarios.owners_copies(run, login)
+    run.note('the copy "When this computer was set up" holds the account and no marker, and is in the startup menu. '
+             f'No copy from before the account is left on the drive, in Restore or in the startup menu ({len(there)} '
+             'kept)')
+
+
+def goes_back(run, login):
+    """The copy saved at Finish is a place to go back to: the computer comes
+    back with its owner and without first start."""
+    number = run.guest(scenarios.SET_UP_COPY)
+    report = run.guest(f'touch /etc/lumenstep-after-set-up; /usr/lib/lumenstep/restore/restore apply {number}', seconds=300)
+    assert '"event": "done"' in report, report
+    before = run.machine.boot()
+    run.guest('systemctl reboot', check=False)
+    run.machine.wait_restart(before, 300)
+    scenarios.sign_in(run, 'gone-back-sign-in')
+    facts = run.guest(f"""test ! -e /etc/lumenstep-after-set-up && echo 'went back'
+        {PEOPLE}
+        ls -A {STATE} | wc -l
+        {HERE}/helper armed && echo due || echo 'not due'
+        systemctl is-active lumenstep-first-start.socket || true
+        tr '\\0' ' ' </proc/$(pgrep -xo greetd)/cmdline""", check=False).splitlines()
+    assert facts[:5] == ['went back', login, '0', 'not due', 'inactive'], facts
+    assert '-c /usr/lib/lumenstep/greeter/greetd.toml' in facts[5], facts
+    run.note(f'going back to the copy "When this computer was set up" brings the computer back with {login}\'s '
+             'account, the sign-in screen and no first start')
 
 
 def signed_in(run, login, first_start=True):
@@ -375,6 +403,7 @@ def first_start(run):
     assert '"code": "unavailable"' in facts and facts.splitlines()[-1] == 'sam', facts
     run.note('after a restart: the ordinary sign-in screen, the owner signs in with their password, and a request '
              'to make another account reaches nobody')
+    goes_back(run, 'sam')
 
 
 def switch_off_during(run, machine, step, name, login, flushed=False):

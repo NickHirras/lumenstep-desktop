@@ -67,7 +67,7 @@ TOOLS = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C.UTF-8'}
 REQUEST_LIMIT = 16384
 REQUEST_SECONDS = 15
 # The steps of Finish, in order. The journal names the last one completed.
-STEPS = ('begin', 'account', 'password', 'timezone', 'formats')
+STEPS = ('begin', 'account', 'password', 'timezone', 'formats', 'marker')
 
 
 class Refused(Exception):
@@ -340,19 +340,45 @@ def complete(journal):
         if not os.access(FORMATS, os.X_OK) or not tool(FORMATS, 'apply', '--zone', journal['timezone'], seconds=300):
             note('the formats were left as the language has them')
         write_journal(journal, 'formats')
-    # Everything above must be on the drive before the marker goes.
-    os.sync()
-    os.unlink(MARKER)
+    if done < STEPS.index('marker'):
+        # Everything above must be on the drive before the marker goes, and so
+        # must the word that it is going: without the marker, only the journal
+        # says that the copies below are still owed.
+        os.sync()
+        write_journal(journal, 'marker')
+    try:
+        os.unlink(MARKER)
+        synced(STATE)
+        note('first start is over')
+    except FileNotFoundError:
+        pass
+    # Only now can no new copy hold the marker, so only now can the last of
+    # them go. Until they have, the journal stays and each start asks again.
+    if not forget_earlier_copies():
+        note('copies from before the account are still there: the next start tries again')
+        return 'failed'
     forget_journal()
-    note('first start is over')
     return save_copy()
 
 
+def forget_earlier_copies():
+    """Every saved copy from before the owner had an account goes: the one the
+    installer saved, and any saved at a start, on the hour or around an
+    update since. Going back to one would bring first start back, for whoever
+    is at the keyboard, beside the owner's home folder. Restore removes them
+    and takes them off the startup menu. Says whether none is left."""
+    # Where Restore is not installed, or the drive is not arranged for copies, there are none.
+    if not os.access(RESTORE + '/restore', os.X_OK) or not tool(RESTORE + '/restore', 'ready'):
+        return True
+    return tool(RESTORE + '/restore', 'forget-unowned', os.path.relpath(MARKER, '/'), seconds=600)
+
+
 def save_copy():
-    """A saved copy of the system as set up. It comes after the marker and the
-    journal are gone, because it must hold neither: going back to it later
-    must find a computer with an account and nothing left to finish. An
-    interruption here costs this one copy and nothing else."""
+    """A saved copy of the system as set up, and from then on the earliest
+    there is. It comes after the marker and the journal are gone, because it
+    must hold neither: going back to it later must find a computer with an
+    account and nothing left to finish. An interruption here costs this one
+    copy and nothing else: the next start saves one of its own."""
     # Only where Restore is installed and the drive is arranged for copies.
     if not os.access(RESTORE + '/setup', os.X_OK) or not tool(RESTORE + '/restore', 'ready'):
         return 'none'
@@ -371,7 +397,10 @@ def recover():
     way no home folder is touched.
 
     Without the marker this computer is not first start's to change, so a
-    journal found then is dropped and any account is left as it is."""
+    journal found then is dropped and any account is left as it is. The one
+    exception is a journal that says the marker was being removed: then the
+    account was whole, and what is still owed is the removal of the copies
+    saved before it, which touches no account."""
     journal = read_journal()
     if journal is None:
         return
@@ -380,8 +409,13 @@ def recover():
         forget_journal()
         return
     login = journal['login']
+    if STEPS.index(journal['step']) >= STEPS.index('marker') and not os.path.lexists(MARKER):
+        # The account was whole and the marker went. What is owed touches no account.
+        note('finishing an interrupted first start: the saved copies')
+        complete(journal)
+        stop_listening()
+        return
     if not marker_stands():
-        # The usual case: Finish removed the marker and was cut off before the journal.
         if os.path.lexists(MARKER):
             note('the marker is not as the installer writes it: nothing was done for an interrupted first start')
         forget_journal()

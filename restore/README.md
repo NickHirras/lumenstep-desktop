@@ -16,7 +16,9 @@ Nothing here arranges a drive itself. Three existing tools do the work, and this
 
 `setup` turns copies on, with the same snapper settings as the maintainer's own machine. It runs when the package is configured and when the installer finishes, and only where `/` is the `@rootfs` subvolume and `/.snapshots` is `@snapshots` on the same Btrfs drive. Anywhere else it changes nothing, and the app says copies are not available. An existing snapper `root` configuration is left exactly as it is.
 
-`setup --first` saves the copy "When LumenStep was installed". On a computer set up for someone else that copy has no account in it, so [first start](../first-start/README.md#going-back-to-an-earlier-copy) asks for a second one with `setup --set-up` once the owner has theirs: "When this computer was set up".
+`setup --first` saves the copy "When LumenStep was installed". On a computer set up for someone else that copy has no account in it, and neither has any other saved before its owner made one. Going back to one would bring back a computer nobody can sign in to, or one that asks whoever is at the keyboard to become its owner. So [first start](../first-start/README.md#copies-saved-before-the-account) removes them when the owner has an account and asks for a new first copy with `setup --set-up`: "When this computer was set up".
+
+`restore forget-unowned [PATH…]` is what removes them. As root, it removes every copy in which nobody has an account (no line of its `/etc/passwd` has a number from 1000 to 65533), and every copy that holds one of the paths it is given, which first start uses for its marker. It looks at each copy on the drive, follows no link out of one, and leaves a copy whose accounts it cannot read. snapper deletes them, through its service when that answers so that it stops listing them, and the startup menu is written again. It reports `{"event": "forgotten", "numbers": […], "left": […]}` and fails while any is left, so that the caller asks again. It does nothing while the computer is started from a copy.
 
 ## From the desktop
 
@@ -34,7 +36,7 @@ The person at the keyboard gets no shell and no password prompt here. They can a
 
 | Path | Purpose |
 | --- | --- |
-| `restore` | The helper: `list`, `apply NUMBER`, `menu`, `tidy`, `ready`, `console`. Reports JSON lines. Log in `/var/log/lumenstep-restore.log`. |
+| `restore` | The helper: `list`, `apply NUMBER`, `menu`, `tidy`, `ready`, `console`, `forget-unowned`. Reports JSON lines. Log in `/var/log/lumenstep-restore.log`. |
 | `setup` | Turns saved copies on. Safe to run again. |
 | `app/` | The app, built on the LumenKit setup flow. Words in `app/English.lproj`. |
 | `screen`, `rc.xml`, `pam`, `systemd/` | The restore screen, its plain-text fallback, and the units that show it, keep the startup entries current and hold snapper back while started from a copy. |
