@@ -13,7 +13,7 @@ import testenv
 testenv.isolate()
 
 
-def exercise(path, model):
+def exercise(path, model, all_devices):
     import assistant_drivers as drivers
     import local_runtime
     import local_models
@@ -31,17 +31,36 @@ def exercise(path, model):
     provider = next(p for p in local_models.providers() if p['id'] == 'local')
     assert not local_runtime.status()['loaded']
     assert local_models._verify(path, local_models.CATALOG[model], lambda: False)
+    devices = local_runtime._devices(path)
+    profile = local_runtime._profile(path, devices)
+    prompt = user('Reply with just the word Emerald.')
+    if all_devices:
+        # Exercise the real preference and fallback path. A failed accelerator
+        # must not get credit for another device's successful response.
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        for device in devices:
+            profile.write_text(device.id)
+            assert ask([prompt])
+            actual = local_runtime.status()['device_id']
+            assert actual == device.id, f'{device.id} fell back to {actual}'
+            print('Verified', device.label, device.id)
+            assert local_runtime.unload()
+        profile.unlink()
+
     print(local_runtime.optimize(path, lambda portion: print(f'Calibration {portion:.0%}'), lambda: False))
     assert not local_runtime.status()['loaded']
-    prompt = user('Reply with just the word Emerald.')
+    selected = profile.read_text().strip()
+    assert selected in {device.id for device in devices}
     deltas = []
     answer = ask([prompt], deltas.append)
     assert answer == ''.join(deltas) and answer
+    assert local_runtime.status()['device_id'] == selected
     sample = local_models.monitor()
     print('Worker', sample['device'], sample['name'])
     assert local_models.monitor(sample['instance'])['unloaded']
     assert not local_models.monitor()
     answer = ask([prompt, dict(role='assistant', content=answer), user('What color did I just ask for?')])
+    assert local_runtime.status()['device_id'] == selected
     print('After unload:', answer[:80])
     assert answer and not local_runtime.unload(expected=sample['instance'])
     handle = drivers.BaseTurnHandle()
@@ -71,6 +90,8 @@ def main():
     parser.add_argument('package', type=Path)
     parser.add_argument('model_id')
     parser.add_argument('gguf', type=Path)
+    parser.add_argument('--all-devices', action='store_true',
+                        help='Require each discovered processor to answer before calibration')
     args = parser.parse_args()
     with TemporaryDirectory() as home:
         os.environ.update(HOME=home, XDG_DATA_HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home,
@@ -85,7 +106,7 @@ def main():
         subprocess.run(['cp', '--reflink=auto', args.gguf.resolve(), destination], check=True)
         destination.chmod(0o600)
         try:
-            exercise(destination, args.model_id)
+            exercise(destination, args.model_id, args.all_devices)
         finally:
             local_runtime.shutdown()
 

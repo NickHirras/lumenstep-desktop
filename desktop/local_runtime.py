@@ -14,7 +14,8 @@ import tempfile
 from threading import Event, Lock, Thread
 import time
 
-_BIN = 'llama-server'
+import local_backends as backends
+
 _RUNTIME = Path('/usr/lib/lumenstep/inference')
 if not _RUNTIME.exists() and Path(__file__).parent == Path('/desktop'):
     _RUNTIME = Path('/opt/inference')
@@ -39,7 +40,7 @@ def set_power(*, on_ac, saver):
 def _read(path):
     try:
         return path.read_text().strip()
-    except OSError:
+    except (OSError, UnicodeError):
         return ''
 
 
@@ -50,41 +51,15 @@ def _free_ram():
     return None
 
 
-def _devices():
-    """Try discrete memory first. A render node is the only device exposed per trial."""
-    devices = []
-    for node in Path('/dev/dri').glob('renderD[0-9]*'):
-        if not os.access(node, os.R_OK | os.W_OK):
-            continue
-        sys = Path('/sys/class/drm') / node.name / 'device'
-        total = int(_read(sys/'mem_info_vram_total') or 0)
-        devices.append((total, node))
-    return [node for _, node in sorted(devices, reverse=True)] + [None]
+def _devices(path):
+    return backends.discover(_RUNTIME, path)
 
 
 def _profile(path, devices):
-    # An update to the runtime, weights, kernel, Mesa or device mapping invalidates the result.
-    signature = [os.uname().release, str((_RUNTIME/_BIN).stat().st_mtime_ns),
-                 path.name, str(path.stat().st_mtime_ns)]
-    for node in devices:
-        if node:
-            sys = Path('/sys/class/drm') / node.name / 'device'
-            signature.extend((node.name, str(sys.resolve()), _read(sys/'vendor'), _read(sys/'device')))
-    for lib in sorted(Path('/usr/lib').glob('*-linux-gnu/libvulkan*.so*')):
-        try:
-            signature.append(str(lib.stat().st_mtime_ns))
-        except OSError:
-            pass
+    signature = (os.uname().machine, os.uname().release, backends.stamp(path),
+                 tuple(d.signature() for d in devices))
     cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')
     return cache/'lumenstep/inference'/sha256(repr(signature).encode()).hexdigest()
-
-
-def _label(device):
-    if not device:
-        return 'CPU'
-    cards = (Path('/sys/class/drm') / device.name / 'device/drm').glob('card[0-9]*')
-    number = next((p.name[4:] for p in cards if p.name[4:].isdigit()), None)
-    return f'GPU {number} · Vulkan' if number else f'Vulkan · {device.name}'
 
 
 def _command(path, directory, device):
@@ -94,21 +69,20 @@ def _command(path, directory, device):
             '--ro-bind-try', '/usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev',
             '--tmpfs', '/tmp', '--chdir', '/tmp', '--setenv', 'HOME', '/tmp',
             '--setenv', 'LD_LIBRARY_PATH', '/runtime',
-            '--ro-bind', str(_RUNTIME), '/runtime', '--ro-bind', str(path), '/model.gguf',
+            '--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf',
             '--bind', directory, '/ipc']
-    if device:
-        args.extend(['--dev-bind', str(device), str(device), '--ro-bind', '/sys', '/sys',
-                     '--ro-bind', '/usr/share/vulkan', '/usr/share/vulkan',
-                     '--ro-bind-try', '/usr/share/libdrm', '/usr/share/libdrm'])
+    if device.node is not None:
+        args.extend(['--dev-bind', str(device.node), str(device.node)])
+    for resource in device.resources:
+        args.extend(['--ro-bind-try', str(resource), str(resource)])
+    for name, value in device.env:
+        args.extend(['--setenv', name, value])
     threads = str(max(1, min(6, len(os.sched_getaffinity(0)) // 2)))
-    args.extend(['/runtime/' + _BIN, '--model', '/model.gguf', '--host', '/ipc/ai.sock',
+    args.extend(['/runtime/' + backends.SERVER, '--model', '/model.gguf', '--host', '/ipc/ai.sock',
                  '--offline', '--no-ui', '--parallel', '1', '--ctx-size', '4096',
                  '--cache-ram', '0', '--no-context-shift', '--reasoning', 'off',
                  '--threads', threads, '--threads-batch', threads, '--threads-http', '2'])
-    if device:
-        args.extend(['--device', 'Vulkan0', '--fit', 'on', '--fit-target', '768'])
-    else:
-        args.extend(['--device', 'none', '--gpu-layers', '0'])
+    args.extend(device.options)
     return args
 
 
@@ -250,7 +224,7 @@ class _Worker:
 
 
 def _available():
-    return (os.access(_RUNTIME/_BIN, os.X_OK) and os.access('/usr/bin/bwrap', os.X_OK)
+    return (os.access(_RUNTIME/backends.SERVER, os.X_OK) and os.access('/usr/bin/bwrap', os.X_OK)
             and bool(os.getenv('XDG_RUNTIME_DIR')))
 
 
@@ -260,7 +234,8 @@ def status():
     remaining = max(0, round(worker.last + _idle - time.monotonic())) if live and not _gate.locked() else 0
     return dict(available=_available(), remaining=remaining,
                 instance=Path(worker.directory.name).name if live else '', loaded=worker.path.name if live else '',
-                device=_label(worker.device) if live else '', busy=_gate.locked())
+                device_id=worker.device.id if live else '', device=worker.device.label if live else '',
+                busy=_gate.locked())
 
 
 def _drop():
@@ -341,9 +316,9 @@ def generate(model_path, messages, on_text, cancelled, *, grammar=None):
     with _turn(model_path, cancelled):
         if not (_worker and _worker.path == model_path and not _worker.dead.is_set()
                 and not _worker.stop.is_set()):
-            devices = _devices()
+            devices = _devices(model_path)
             saved = _read(_profile(model_path, devices))
-            devices.sort(key=lambda device: _label(device) != saved)
+            devices.sort(key=lambda device: device.id != saved)
             if not any(_start(model_path, device, cancelled) for device in devices):
                 raise RuntimeError('Could not start the isolated model. Check Bubblewrap and graphics drivers.')
         _worker.deadline = time.monotonic() + 300
@@ -372,7 +347,7 @@ def optimize(path, progress, cancelled):
         return cancelled() or time.monotonic() >= deadline
 
     with _turn(path, expired):
-        devices = _devices()
+        devices = _devices(path)
         scores = []
         for index, device in enumerate(devices):
             progress(index / len(devices))
@@ -384,7 +359,7 @@ def optimize(path, progress, cancelled):
                                            lambda _: None, limit=24)
                 elapsed = time.monotonic() - start
                 if '1' in answer and '2' in answer and '3' in answer:
-                    scores.append((elapsed, _label(device)))
+                    scores.append((elapsed, device))
             except (OSError, HTTPException, RuntimeError):
                 _check(cancelled)
             finally:
@@ -392,11 +367,16 @@ def optimize(path, progress, cancelled):
         _check(expired)
         if not scores:
             raise RuntimeError('No processor completed the test. Try again with a smaller model.')
-        choice = min(scores)[1]
+        choice = min(scores, key=lambda entry: entry[0])[1]
         profile = _profile(path, devices)
-        profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with tempfile.NamedTemporaryFile(dir=profile.parent, mode='w', delete=False) as out:
-            out.write(choice)
-        os.replace(out.name, profile)
+        try:
+            profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with tempfile.TemporaryDirectory(dir=profile.parent) as temp:
+                staged = Path(temp)/'device'
+                staged.write_text(choice.id)
+                os.replace(staged, profile)
+        except OSError:
+            progress(1.0)
+            return f'{choice.label} was fastest. Could not save the result.'
         progress(1.0)
-        return f'Optimized for {choice}.'
+        return f'Optimized for {choice.label}.'

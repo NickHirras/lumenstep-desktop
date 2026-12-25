@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import testenv
 testenv.isolate()
+import local_backends as backends
 import local_runtime as runtime
 
 # Same socket and protocol as the bundled binary. The assertions run *inside*
@@ -66,16 +67,33 @@ class Worker(unittest.TestCase):
                                      DBUS_SESSION_BUS_ADDRESS='forbidden'))
         self.path = self.root/'fixture.gguf'
         self.path.write_bytes(b'fixture')
-        binary = self.root/'runtime'
-        binary.mkdir()
-        shutil.copy('/usr/bin/python3', binary/'python')
-        (binary/'llama-server').write_text(SERVER)
-        (binary/'llama-server').chmod(0o755)
-        self.enterContext(patch.object(runtime, '_RUNTIME', binary))
-        self.enterContext(patch.object(runtime, '_devices', return_value=[None]))
+        self.enterContext(patch.object(runtime, '_RUNTIME', self.package('runtime', SERVER)))
+        self.enterContext(patch.object(backends, 'ACCELERATORS', ()))
         self.enterContext(patch.object(runtime, '_idle', 60))
         self.enterContext(patch.object(runtime, '_free_ram', return_value=4096))
         self.addCleanup(runtime.unload)
+
+    def package(self, name, server):
+        directory = self.root/name
+        directory.mkdir()
+        shutil.copy('/usr/bin/python3', directory/'python')
+        binary = directory/'llama-server'
+        binary.write_text(server)
+        binary.chmod(0o755)
+        return directory
+
+    def accelerator(self, server, label='Fixture accelerator'):
+        directory = self.package('accelerator', server)
+        device = backends.Device(id='fixture:0', label=label, runtime=directory,
+                                 options=('--device', 'Fixture0'),
+                                 env=(('GGML_FIXTURE_DEVICE', 'Fixture0'),))
+
+        def discover(runtime_path, model_path):
+            self.assertEqual(runtime_path, runtime._RUNTIME)
+            self.assertEqual(model_path, self.path)
+            return (device,)
+
+        self.enterContext(patch.object(backends, 'ACCELERATORS', (discover,)))
 
     def ask(self, content='private words', cancelled=lambda: False):
         return runtime.generate(self.path, [dict(role='user', content=content)], lambda _: None, cancelled)
@@ -116,8 +134,68 @@ class Worker(unittest.TestCase):
         updates = []
         runtime.optimize(self.path, updates.append, lambda: False)
         self.assertEqual(updates, [0, 1])
-        self.assertEqual(runtime._profile(self.path, [None]).read_text(), 'CPU')
+        devices = runtime._devices(self.path)
+        self.assertEqual(runtime._profile(self.path, devices).read_text(), 'cpu')
         self.assertFalse(runtime.status()['loaded'])
+
+    def test_calibration_reports_unwritable_cache_and_generation_still_works(self):
+        cache = self.root/'cache'
+        cache.touch()
+        with patch.dict(os.environ, XDG_CACHE_HOME=str(cache)):
+            updates = []
+            result = runtime.optimize(self.path, updates.append, lambda: False)
+            self.assertIn('Could not save the result', result)
+            self.assertEqual(updates, [0, 1])
+            self.assertFalse(runtime.status()['loaded'])
+            self.assertEqual(self.ask(), '1 2 3')
+
+    def test_failed_profile_replace_keeps_previous_preference_and_cleans_staging(self):
+        profile = runtime._profile(self.path, runtime._devices(self.path))
+        profile.parent.mkdir(parents=True)
+        profile.write_text('previous')
+        with patch.object(runtime.os, 'replace', side_effect=OSError('disk full')):
+            result = runtime.optimize(self.path, lambda _: None, lambda: False)
+        self.assertIn('Could not save the result', result)
+        self.assertEqual(profile.read_text(), 'previous')
+        self.assertEqual(list(profile.parent.iterdir()), [profile])
+        self.assertFalse(runtime.status()['loaded'])
+
+    def test_optional_backend_runs_its_own_package_with_its_options(self):
+        server = SERVER.replace(
+            "assert os.environ['HOME'] == '/tmp'",
+            "assert sys.argv[sys.argv.index('--device') + 1] == 'Fixture0'\n"
+            "assert os.environ['GGML_FIXTURE_DEVICE'] == 'Fixture0'\n"
+            "assert os.environ['HOME'] == '/tmp'",
+        ).replace('1 2 3', 'accelerated')
+        self.accelerator(server)
+        self.assertEqual(self.ask(), 'accelerated')
+        self.assertEqual(runtime.status()['device'], 'Fixture accelerator')
+
+    def test_unrecognized_profile_data_cannot_create_a_candidate(self):
+        devices = runtime._devices(self.path)
+        profile = runtime._profile(self.path, devices)
+        profile.parent.mkdir(parents=True)
+        for saved in (b'/dev/accel/accel1 --device other', b'\xff'):
+            profile.write_bytes(saved)
+            self.assertEqual(self.ask(), '1 2 3')
+            self.assertEqual(runtime.status()['device_id'], 'cpu')
+            self.assertTrue(runtime.unload())
+
+    def test_cpu_fallback_when_accelerator_exits_at_startup(self):
+        self.accelerator('#!/runtime/python -I\nraise SystemExit(1)\n')
+        with patch.object(runtime, '_start', wraps=runtime._start) as start:
+            self.assertEqual(self.ask(), '1 2 3')
+        self.assertEqual([call.args[1].id for call in start.call_args_list],
+                         ['fixture:0', 'cpu'])
+        self.assertEqual(runtime.status()['device'], 'CPU')
+
+    def test_calibration_selects_device_id_with_duplicate_labels(self):
+        self.accelerator(SERVER.replace('1 2 3', '4 5 6'), label='CPU')
+        self.assertEqual(self.ask(), '4 5 6')
+        runtime.optimize(self.path, lambda _: None, lambda: False)
+        devices = runtime._devices(self.path)
+        self.assertEqual(runtime._profile(self.path, devices).read_text(), 'cpu')
+        self.assertEqual(self.ask(), '1 2 3')
 
     def test_context_recovery_drops_only_old_pairs(self):
         history = [dict(role='user', content='oversize'), dict(role='assistant', content='previous')]
