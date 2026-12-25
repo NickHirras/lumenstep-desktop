@@ -209,6 +209,23 @@ class Sessions:
         with _directory() as fd:
             return _names(fd)
 
+    @property
+    def identity(self):
+        return self._data['identity']
+
+    @classmethod
+    def existing(cls, name):
+        """Load a named session for a desk without creating or switching anything."""
+        if not _name(name):
+            raise ValueError('Choose a saved session.')
+        with _directory() as fd:
+            data, info = _load(fd, name)
+            if not data:
+                raise ValueError('Session missing. Check /session list.')
+            session = cls()
+            session._activate(name, data)
+            return session, (info.st_dev, info.st_ino, info.st_ctime_ns)
+
     @contextmanager
     def _edit(self):
         if not self.name:

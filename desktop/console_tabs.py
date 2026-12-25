@@ -61,7 +61,7 @@ def saved(action, name, layout=None):
             if (isinstance(data, list) and 1 <= len(data) <= MAX_TABS and all(
                     isinstance(row, list) and 1 <= len(row) <= 2 and all(v in VIEWS for v in row)
                     for row in data)):
-                return data
+                return (data, identity) if action == 'snapshot' else data
         except (ValueError, RecursionError):
             pass
         raise ValueError('This saved layout is damaged.')
@@ -76,7 +76,7 @@ def topic(view):
 
 
 def busy(view):
-    return bool((view.panel and getattr(view.panel, 'proc', None))
+    return bool((view.panel and (getattr(view.panel, 'proc', None) or getattr(view.panel, 'running', False)))
                 or (view.chat and view.chat.state.get('running'))
                 or (view.planner and view.planner.running)
                 or (view.compare and view.compare.next_tick))
@@ -192,7 +192,7 @@ class Workspace:
         tab = self.tab
         view = tab.current
         if (view.record or view.trigger or view.pending or view.line or view.planner or view.preferences
-                or any(getattr(view.panel, k, None) for k in ('proc', 'draft', 'workflow'))
+                or any(getattr(view.panel, k, None) for k in ('proc', 'draft', 'workflow', 'running'))
                 or view.chat and (view.chat.review or view.chat.attachment or view.chat.path_draft is not None)):
             self.notice = 'Finish or cancel the current work before closing.'
             return
