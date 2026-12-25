@@ -136,6 +136,11 @@ class Scenario:
     def guest(self, script, seconds=120, check=True):
         return self.machine.guest(script, seconds=seconds, check=check)[1].strip()
 
+    def power(self, action):
+        """Reboot or power off a second from now, so that the guest has answered
+        before the system stops."""
+        self.guest(f'systemd-run -q --on-active=1 --timer-property=AccuracySec=100ms systemctl {action}')
+
     def page(self, app='installer'):
         return self.guest(f'cat /run/user/*/lumenstep-{app}.page 2>/dev/null || true')
 
@@ -428,7 +433,7 @@ def install(run, size='64G', model=DRIVE, disc=False):
     assert sorted(folders.lower().split()) == ['boot', 'debian'], folders
     run.guest(INSTALLED)
     # Kept for the scenarios that start from an installed system.
-    run.guest('systemctl poweroff', check=False)
+    run.power('poweroff')
     run.machine.wait_off(90)
     run.stop()
     for name, kept in (('drive.qcow2', 'installed.qcow2'), ('firmware.fd', 'installed.fd')):
@@ -576,6 +581,15 @@ def offered(menu):
     return names
 
 
+def stop_at_menu(run, seconds):
+    """Wait for the startup menu, with its countdown stopped. Reading the screen
+    can take longer than the countdown on a busy computer, so a key is pressed
+    before each look. Up does nothing on the first entry, where the menu opens."""
+    path = os.path.join(run.dir, 'shots', 'menu-wait.png')
+    run.machine.wait_text('Enter Start', path, seconds, press='up')
+    os.unlink(path)
+
+
 def restart_to_menu(run, restart=None):
     """Restart, and stop the startup menu's countdown before it chooses."""
     machine = run.machine
@@ -584,11 +598,9 @@ def restart_to_menu(run, restart=None):
     if restart:
         restart()
     else:
-        run.guest('systemctl reboot', check=False)
+        run.power('reboot')
     machine.wait_event('RESET', 120)
-    path = os.path.join(run.dir, 'shots', 'menu-wait.png')
-    machine.wait_text('Starting in', path, 60)
-    os.unlink(path)
+    stop_at_menu(run, 60)
     return before
 
 
@@ -946,12 +958,7 @@ def install_beside(run, disk, model, system):
     run.stop()
     # The USB drive is out. The startup menu waits, then starts LumenStep.
     machine = run.start(disks=[(disk, model)], network='none')
-    path = os.path.join(run.dir, 'shots', 'menu-wait.png')
-    machine.wait_text('Starting in', path, 90)
-    os.unlink(path)
-    machine.key('down')
-    machine.key('up')
-    time.sleep(0.5)
+    stop_at_menu(run, 90)
     run.shot('menu')
     machine.key('ret')
     first_start(run, disk, model, started=True)
@@ -1521,7 +1528,7 @@ def someone_else(run):
     time.sleep(4)
     run.shot('signed-out')
     before = machine.boot()
-    run.guest('systemctl reboot', check=False)
+    run.power('reboot')
     machine.wait_restart(before, 300)
     sign_in(run, 'restarted-sign-in')
     checked(run, owned)

@@ -421,12 +421,15 @@ class Machine:
                 raise Failure(f"the screen was still changing after {seconds} seconds: {path}")
             time.sleep(0.15)
 
-    def wait_text(self, words, path, seconds=60, pale=False, tinted=False):
+    def wait_text(self, words, path, seconds=60, pale=False, tinted=False, press=None):
         """Wait until the screen shows the given words, and keep that screenshot.
         pale looks for pale words on a coloured ground: see pale_text. tinted
-        looks for small coloured ones in the middle: see tinted_text."""
+        looks for small coloured ones in the middle: see tinted_text. press
+        is a key to press before each look."""
         deadline = time.monotonic() + seconds
         while True:
+            if press:
+                self.key(press)
             self.screenshot(path)
             seen = " ".join((self.pale_text() if pale else self.tinted_text() if tinted else ocr(path)).split())
             if words.lower() in seen.lower():
