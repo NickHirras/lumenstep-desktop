@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Virtual Machines — LumenStep</title>
+<meta name="description" content="Try Linux in a window with LumenStep’s optional Virtual Machines app. Start from an ISO or a verified download, save restore points and test changes in an offline sandbox.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../site.css">
+<link rel="stylesheet" href="../../tour.css">
+</head>
+<body>
+<nav><strong><a href="../../"><span aria-hidden="true">✦</span>LumenStep</a></strong><a href="../">Apps</a><a href="../../video/">Tour</a></nav>
+<main>
+<header>
+<h1><span>Virtual Machines</span></h1>
+<p>Try another operating system in a window. The installer sees a new virtual disk. Your computer’s drives and the original image stay separate.</p>
+<div class="links"><a href="#install">How to install</a><a href="#sandbox">Try a sandbox</a><a href="#automation">Scripts &amp; agents</a></div>
+</header>
+
+<fieldset class="tour">
+<legend>Follow a virtual machine from setup to the desktop</legend>
+<input id="choose" name="view" type="radio" checked aria-describedby="choose-tip">
+<label for="choose">Choose a system</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/virtual-machines.webp"><img src="../../screenshots/tour/virtual-machines.webp" width="1160" height="736" alt="LumenStep, Ubuntu, Debian and Alpine Linux in the installer catalog on an amd64 PC"></a>
+<figcaption id="choose-tip">Choose <b>Download an OS…</b> for installers that match your computer. Already have an ISO or disk image? Drop it into the window. The app works from a private copy.</figcaption>
+</figure>
+<input id="review" name="view" type="radio" aria-describedby="review-tip">
+<label for="review">Review settings</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/virtual-machines-review.webp"><img loading="lazy" src="../../screenshots/tour/virtual-machines-review.webp" width="1160" height="736" alt="New Virtual Machine suggests 4 GiB of memory, two processors and a 64 GiB disk for LumenStep Live, with Network set to Offline"></a>
+<figcaption id="review-tip">Give the machine a name and choose <b>Download and Start</b>. Your computer downloads and verifies the installer. The new machine can stay offline.</figcaption>
+</figure>
+<input id="run" name="view" type="radio" aria-describedby="run-tip">
+<label for="run">Use the keyboard</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/virtual-machines-guest.webp"><img loading="lazy" src="../../screenshots/tour/virtual-machines-guest.webp" width="1160" height="736" alt="The LumenStep live desktop inside a window, with the keyboard release shortcut in the title and Release Keyboard in the toolbar"></a>
+<figcaption id="run-tip">Click inside the window to type. Your pointer stays free. Click <b>Release Keyboard</b> or press <kbd>Ctrl+Alt+G</kbd> to type on your computer again. In full screen, <b>Leave Full Screen</b> stays at the top.</figcaption>
+</figure>
+<input id="library" name="view" type="radio" aria-describedby="library-tip">
+<label for="library">Return later</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/virtual-machines-library.webp"><img loading="lazy" src="../../screenshots/tour/virtual-machines-library.webp" width="1160" height="736" alt="The library shows a live preview of LumenStep Live, its running status and the Show Screen button"></a>
+<figcaption id="library-tip">Each machine has its own window. Close the window to leave it running in the background. Choose <b>Show Screen</b> to return, or shut down inside the machine when you’re finished.</figcaption>
+</figure>
+</fieldset>
+
+<section id="sandbox">
+<div><h2>Try a change on a copy.</h2>
+<p>To test an update, choose <b>Machine → Create Sandbox…</b> while the machine is shut down. The copy includes its files and accounts. It stays offline with clipboard and file sharing disabled.</p>
+<p>Keep the copy as a regular machine or discard it to the system Trash. The original stays as you left it.</p></div>
+<a class="shot" href="../../screenshots/tour/virtual-machines-sandbox.webp"><img loading="lazy" src="../../screenshots/tour/virtual-machines-sandbox.webp" width="1160" height="736" alt="Create Sandbox explains what the copy includes and lets you name it before continuing"></a>
+</section>
+
+<h2>While you explore</h2>
+<div class="gallery">
+<article><h3>Save a restore point</h3>
+<p>After a fresh install, shut down and choose <b>Restore Points → Create Restore Point…</b> to save that moment. When you go back, the app saves your latest changes as <b>Before restore</b> so you can recover them too.</p></article>
+<article><h3>Get a machine back</h3>
+<p>Open <a href="../files/">Files</a> → <b>Trash</b>, right-click the machine and choose <b>Restore from Trash</b>. Its disk and restore points return together. Emptying Trash deletes them permanently.</p></article>
+<article><h3>Share one item at a time</h3>
+<p>Clipboard and file sharing are off by default. Install <code>spice-vdagent</code> inside a trusted machine, then shut it down and turn on the sharing you want in Settings. Use <b>Share</b> to review each transfer. Text can go both ways. Files go into the machine.</p></article>
+<article><h3>Capture just the guest</h3>
+<p>Choose <b>View → Save Guest Screenshot</b> to save a picture at the guest’s own resolution. Your other windows, the toolbar and the rest of your desktop stay out of the picture.</p></article>
+</div>
+
+<h2 id="automation">Scripts and agents</h2>
+<div class="gallery">
+<article><h3>Manage machines from Terminal</h3>
+<p>With the app installed, open <a href="../lumen/">Lumen</a> and enter <code>/vm</code> to browse machines or <code>/vm catalog</code> to choose an installer. For scripts, try <code>lumen-vm --json list</code>.</p>
+<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/virtual-machines/cli.md">Command and JSON guide ↗</a></article>
+<article><h3>Review a command in a sandbox</h3>
+<p>Start from a clean machine with <code>qemu-guest-agent</code> installed. Turn on <b>Guest commands</b> in the sandbox’s settings before starting it. In <a href="../assistant/">Assistant</a> Safe Mode, review each Desktop MCP command before it runs. Commands can run as administrator and reveal file contents from the copy.</p>
+<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/console.md#desktop-mcp-for-virtual-machines">Desktop MCP guide ↗</a></article>
+</div>
+
+<div class="install" id="install">
+<h2>Get Virtual Machines</h2>
+<p id="vm-availability">This optional app is currently available in <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/login/README.md#build-and-test">development builds</a>. To add it to a matching LumenStep installation, run this command from the build’s package folder.</p>
+<div class="command"><code>sudo apt install ./lumenstep-virtual-machines_*.deb</code></div>
+<p><a href="https://github.com/NickHirras/lumenstep-desktop/tree/main/virtual-machines#install">Installation and first steps ↗</a></p>
+</div>
+</main>
+<footer><a href="../">All apps</a><a href="../../">Try LumenStep →</a></footer>
+</body>
+</html>

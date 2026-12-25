@@ -95,7 +95,7 @@ Some views have single-letter shortcuts. Start with **/** in Home, projects or b
 
 ## Virtual Machines
 
-Install [Virtual Machines](../virtual-machines/README.md) with `sudo apt install lumenstep-virtual-machines`. Lumen adds **/vm** when it finds the app. The console works on its own without the package or QEMU.
+Follow the [Virtual Machines installation instructions](https://lumenstep.org/apps/virtual-machines/#install) for the current release or a matching [local build](../virtual-machines/README.md#install). Lumen adds **/vm** when it finds the app. The console works on its own without the package or QEMU.
 
 Type **/vm** and filter by name, ID or state. **Enter** shows the selected machine’s memory, processors, network setting, virtual disk capacity, space used on this computer and boot help. Press **Enter** again to show it in the app. Opening a machine leaves its power state alone.
 

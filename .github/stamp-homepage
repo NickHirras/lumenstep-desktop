@@ -11,3 +11,20 @@ if compgen -G 'apt/trixie/*_arm64.deb' >/dev/null; then
     sed -i 's|<!--arm64-->| and arm64|' index.html
 fi
 sed -i "s|<!--release-version-->| v$display|;s|/releases/latest\"|/releases/tag/v$version\"|" index.html
+
+# The app tour can ship before the optional package reaches the signed archive.
+vm_page=apps/virtual-machines/index.html
+grep -q '^<p id="vm-availability">.*</p>$' "$vm_page"
+platforms=
+for arch in amd64 arm64; do
+    if [[ -f "apt/trixie/lumenstep-virtual-machines_${version}_${arch}.deb" ]]; then
+        platforms="${platforms:+$platforms and }$arch"
+    fi
+done
+if [[ -n $platforms ]]; then
+    sed -i "
+        s|^<p id=\"vm-availability\">.*</p>$|<p id=\"vm-availability\">On $platforms, add this optional app using the LumenStep APT repository.</p>|
+        s|sudo apt install \./lumenstep-virtual-machines_\*\.deb|sudo apt install lumenstep-virtual-machines|
+    " "$vm_page"
+    grep -qF '<code>sudo apt install lumenstep-virtual-machines</code>' "$vm_page"
+fi
