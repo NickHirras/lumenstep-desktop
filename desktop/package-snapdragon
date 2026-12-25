@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Local use only. Keep this out of login/package, build/packages and release bundles.
+set -euo pipefail
+archive=$(realpath "${1:?Supply the upstream b13368 Linux arm64 Snapdragon tar.gz}")
+cd "$(dirname "$0")/.."
+source login/suite
+mkdir -p build/snapdragon
+podman run -i --rm --network=none --cpus=2 --userns=keep-id \
+    -v "$archive:/input:ro" -v "$PWD/build/snapdragon:/out" \
+    docker.io/library/debian:trixie-slim bash -es -- "$version" <<'BUILD'
+set -euo pipefail
+cd /tmp
+# b13368 and v1.2.0 both resolve to 7b923e60af99239b876f33c192b736623ab573cf.
+cp /input upstream.tar.gz
+echo 'f09d99adb582494b10d8d87411c010b34582a95033fcf8c67a97977f4f59c435  upstream.tar.gz' | sha256sum -c -
+tar xzf upstream.tar.gz
+name=lumenstep-inference-snapdragon
+runtime=pkg/usr/lib/lumenstep/inference-snapdragon
+mkdir -p pkg/DEBIAN "$runtime" "pkg/usr/share/doc/$name"
+cp llama-b13368/LICENSE "pkg/usr/share/doc/$name/copyright"
+# The Snapdragon build links its backends directly. Keep its ABI set together.
+cp llama-b13368/bin/llama-server "$runtime/"
+cp -L llama-b13368/lib/{libllama-server-impl.so,lib*.so.1,libggml-htp-v{73,75,79,81,85}.so} "$runtime/"
+cat >pkg/DEBIAN/control <<CONTROL
+Package: $name
+Version: $1+b13368
+Architecture: arm64
+Section: utils
+Priority: optional
+Maintainer: LumenStep contributors <lumenstep@users.noreply.github.com>
+Depends: lumenstep-inference (= $1), ocl-icd-libopencl1
+Description: Experimental local Snapdragon inference worker for LumenStep
+ Requires compatible system drivers and firmware. Built for local use.
+CONTROL
+dpkg-deb --root-owner-group --threads-max=2 --build pkg /out/
+BUILD

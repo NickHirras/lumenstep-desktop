@@ -129,7 +129,7 @@ The test starts each processor separately and asks it to count twice, without us
 
 Package energy covers startup and both requests when Linux exposes readable, comparable CPU package counters. It includes other work, can miss discrete graphics and cannot establish whole-computer efficiency. Missing, restricted or ambiguous readings are unavailable. The desktop never asks for extra access or changes permissions to obtain them.
 
-Only processor IDs and numerical results are saved under `$XDG_CACHE_HOME/lumenstep/inference` (normally `~/.cache/lumenstep/inference`). A changed model, processor inventory, driver fingerprint, kernel, CPU allocation or runtime can invalidate the comparison. Run **Optimize** again after an upgrade. A canceled test leaves the previous completed comparison intact. Old single-processor results are ignored. Experimental NPUs are eligible only after winning the current model’s comparison.
+Only processor IDs and numerical results are saved under `$XDG_CACHE_HOME/lumenstep/inference` (normally `~/.cache/lumenstep/inference`). A changed model, processor inventory, driver fingerprint, kernel, CPU allocation or runtime can invalidate the comparison. Run **Optimize** again after an upgrade. A canceled test leaves the previous completed comparison intact. Old single-processor results are ignored. Experimental processors are eligible only after winning the current model’s comparison.
 
 ## Intel NPU (experimental)
 
@@ -154,6 +154,47 @@ Check the [FastFlowLM Linux requirements](https://fastflowlm.com/docs/install_li
 
 Keep choosing **On This Device** and the original model in Assistant. The worker verifies all four extra files before launch and checks the loaded model and processor before sending text. FastFlowLM's loopback server runs inside the worker's private network namespace. It opens no port on the host and exits with the worker on cancellation or unload. Startup failures fall back to Vulkan or CPU locally. Requests that need a grammar or Desktop MCP tools, including console plans and tool-enabled Assistant turns, use llama.cpp.
 
+## Snapdragon on Linux arm64 (experimental)
+
+The local add-on can test **Hexagon NPU** and **Adreno OpenCL** separately. Neither has been validated on physical hardware in LumenStep. Keep the ordinary `lumenstep-inference` package installed. No add-on is needed for Vulkan or CPU.
+
+**Before you build.** The [upstream Linux build](https://github.com/ggml-org/llama.cpp/blob/v1.2.0/docs/backend/snapdragon/linux.md) needs arm64 with FP16 and dot product instructions. LumenStep also checks the Qualcomm device tree. A Snapdragon name alone is insufficient. Check the applicable row on the target computer.
+
+| Processor | Required on the host |
+| --- | --- |
+| Hexagon | A running CDSP with compatible kernel, firmware, unsigned process support and DSP queues. The account needs read access to the nonsecure `/dev/fastrpc-cdsp` and read/write access to `/dev/dma_heap/system`. Install matching board support, including [FastRPC](https://github.com/qualcomm/fastrpc) and the [DSP binaries](https://github.com/linux-msm/hexagon-dsp-binaries). Debian 13 backports provides [libfastrpc1](https://packages.debian.org/trixie-backports/arm64/libfastrpc1/filelist) and [fastrpc-support](https://packages.debian.org/trixie-backports/fastrpc-support) in contrib, plus board-specific packages in non-free-firmware. The support package supplies daemons and device rules for the `fastrpc` group. Stock Debian 13 alone is insufficient. |
+| Adreno | An accessible `msm` or `msm_drm` render node and a compatible Linux Adreno ICD at `/usr/lib/aarch64-linux-gnu/libOpenCL_adreno.so.1`. The [OpenCL backend](https://github.com/ggml-org/llama.cpp/blob/v1.2.0/ggml/src/ggml-opencl/ggml-opencl.cpp) checks OpenCL C 2 or later, FP16 and subgroup support. Debian's [ICD loader](https://manpages.debian.org/trixie/ocl-icd-libopencl1/libOpenCL.7.en.html) alone cannot provide the driver. KGSL-only devices and Android drivers are outside this integration. |
+
+Hexagon discovery is limited to the Debian board layouts for Hamoa IoT EVK, Glymur CRD, IQ9075 EVK (Lemans) and IQ8275 EVK (Monaco). The board's `fastrpc_shell_unsigned_3` must be present under `/usr/share/hexagon-dsp`. Do not substitute another board's files or grant access to secure DSP nodes. Consumer Snapdragon laptops need their own verified board mapping and working FastRPC stack before they can be tried. The upstream build includes HTP v73, v75, v79, v81 and v85 libraries. An architecture query failure, unsupported device or failed DSP operation invalidates the trial.
+
+**Build for local use.** From a checkout matching your base package, download [llama-b13368-bin-linux-arm64-snapdragon.tar.gz](https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-linux-arm64-snapdragon.tar.gz) yourself after reviewing [the distribution notes](../LICENSING.md). Run these commands from the project root. Install only on the target arm64 test system.
+
+```sh
+desktop/package-snapdragon /path/to/llama-b13368-bin-linux-arm64-snapdragon.tar.gz
+sudo apt install ./build/snapdragon/lumenstep-inference-snapdragon_*.deb
+```
+
+The builder checks the SHA-256 before unpacking the archive, keeps the linked worker and libraries together and writes outside the release directory. It includes no models or host drivers. Model downloads contain no executable code. Before upgrading the base package, rebuild the add-on for the new version or remove it. To revert, remove `lumenstep-inference-snapdragon` and run **Optimize** again.
+
+**Try it.** In **System Settings → Actions & AI → On-Device Models**, download **Qwen 3 · 0.6B** or **1.7B**, then choose **Optimize**. Both reuse the verified Q8_0 GGUF. [Hexagon](https://github.com/ggml-org/llama.cpp/blob/v1.2.0/ggml/src/ggml-hexagon/htp-repack.cpp) and [OpenCL](https://github.com/ggml-org/llama.cpp/blob/v1.2.0/docs/backend/OPENCL.md#datatype-supports) handle this quantization. Larger mixed quantizations and SmolVLM stay on the standard runtime on these systems. Some operations may still run on CPU.
+
+Each experimental processor must win the model's comparison. Before sending a prompt the worker checks the selected device, nonzero layers and device-resident model weights. Hexagon also requires a nonempty, timed [DSP operation batch](https://github.com/ggml-org/llama.cpp/blob/v1.2.0/ggml/src/ggml-hexagon/ggml-hexagon.cpp#L1868) during warm-up and a fresh batch for each request, including both measurements. The runtime consumes diagnostics in memory and discards them. Profiling overhead counts toward the measurement. A missing prerequisite skips the processor. A failed trial shows **Test failed**. If a winning device cannot start or prove its identity later, the worker tries Vulkan and CPU locally.
+
+**What has been checked.** With Debian 13 arm64 libraries under QEMU, the verified server rejects both devices without drivers. With the [FastRPC 1.0.10 backport](https://packages.debian.org/trixie-backports/libfastrpc1) it can list HTP0 with zero memory even after a failed capability query. Opening the DSP session then fails. This is why the desktop rejects a guessed HTP version and checks returned work.
+
+**Hardware acceptance.** Use a disposable session offline with the matching base package and verified weights. Run each applicable check separately. Add `--all-devices` to require every discovered processor to pass.
+
+```sh
+nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb \
+  qwen3-0.6b /path/to/Qwen3-0.6B-Q8_0.gguf \
+  --hexagon-package build/snapdragon/lumenstep-inference-snapdragon_*.deb
+nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb \
+  qwen3-0.6b /path/to/Qwen3-0.6B-Q8_0.gguf \
+  --adreno-package build/snapdragon/lumenstep-inference-snapdragon_*.deb
+```
+
+Record the board, kernel, firmware, driver versions, model and processor results. Require a verified reply from the requested backend even if another processor wins. Check reply quality, Activity Monitor, cancellation, idle unload and restart. Repeat with the add-on removed to verify local fallback. A successful arm64 loader test under emulation does not qualify a board.
+
 ## Where data goes
 
 Settings downloads pinned GGUF files from Hugging Face and verifies the byte count and SHA-256 before publishing them in `$XDG_DATA_HOME/lumenstep/models` (normally `~/.local/share/lumenstep/models`). The [catalog](../desktop/local_models.py) identifies each source and revision.
@@ -168,7 +209,7 @@ The model runs offline, but a tool can still act on the desktop once you approve
 
 The base `lumenstep-inference` package remains required for CPU fallback. Register a trusted discovery function in `ACCELERATORS` in [local_backends.py](../desktop/local_backends.py). The runtime reserves the ID `cpu` and appends the CPU after all accelerators. It receives the packaged runtime directory and model path. Yield a `Device` for each compatible processor, or none if the model or driver is unsupported. Each device identifies a packaged runtime and supplies a hardware and driver fingerprint. A `llama-server` device can supply a read-only ggml plug-in, device options and `GGML_` variables. [FastFlowLM](../desktop/local_ryzen.py) uses a dedicated launch path and a private socket relay. Use a stable ID independent of the display label.
 
-`desktop/local_runtime.py` owns the sandbox, private socket, sequential calibration and worker lifetime. Each worker can access at most one render or accelerator node. The `_DRIVER_FILES` allowlist limits extra read-only driver mounts to `/sys`, `/usr/share/vulkan` and `/usr/share/libdrm`. A saved preference only selects a discovered ID. Changing the model, device mapping, driver fingerprint, kernel or runtime invalidates the result. Users who calibrated before this change can run **Optimize** again. See `desktop/test_local_runtime.py` for a test backend with a separate runtime package.
+`desktop/local_runtime.py` owns the sandbox, private socket, sequential calibration and worker lifetime. Each worker can access at most one render or accelerator node. Only the Hexagon worker can also access the system DMA heap and the read-only Debian DSP files. The `_DRIVER_FILES` allowlist limits extra read-only driver mounts to `/sys`, `/usr/share/vulkan` and `/usr/share/libdrm`. A saved preference only selects a discovered ID. Changing the model, device mapping, driver fingerprint, kernel or runtime invalidates the result. Users who calibrated before this change can run **Optimize** again. See `desktop/test_local_runtime.py` for a test backend with a separate runtime package.
 
 ## Verification
 

@@ -158,6 +158,83 @@ class Backends(unittest.TestCase):
         payload.symlink_to(self.server)
         self.assertFalse(list(backends.amd_npu(base, model)))
 
+    def test_snapdragon_requires_arm_features_known_firmware_and_matching_drivers(self):
+        model = self.root/'qwen3-0.6b.gguf'
+        base = self.root/'inference'
+        engine = self.root/'inference-snapdragon'
+        engine.mkdir()
+        (engine/backends.SERVER).touch(mode=0o700)
+        for name in ('libggml-hexagon.so.1', 'libggml-opencl.so.1', 'libllama-server-impl.so'):
+            (engine/name).touch()
+        for version in (73, 75, 79, 81, 85):
+            (engine/f'libggml-htp-v{version}.so').touch()
+        board = 'Qualcomm Technologies, Inc. Hamoa IoT EVK'
+        for name in ('_ARM_LIB', '_TREE', '_DSP', '_DRI', '_DRM'):
+            self.enterContext(patch.object(backends, name, self.root))
+        arch = self.enterContext(patch.object(backends.os, 'uname')).return_value
+        arch.machine = 'aarch64'
+        read = backends._read
+        features = 'asimdhp fphp asimddp'
+        self.enterContext(patch.object(backends, '_read', side_effect=lambda path:
+                                      features if str(path) == '/proc/cpuinfo' else read(path)))
+        (self.root/'model').write_text(board + '\0')
+        (self.root/'compatible').write_text('vendor,board\0qcom,x1e80100\0')
+        (self.root/'libOpenCL.so.1').touch()
+        (self.root/'libcdsprpc.so.1').touch()
+        shell = self.root/backends._DSP_BOARDS[board]/'dsp/cdsp/fastrpc_shell_unsigned_3'
+        shell.parent.mkdir(parents=True)
+
+        def candidates(path=model):
+            return list(backends.snapdragon(base, path))
+
+        self.assertFalse(candidates())
+        shell.touch()
+        npu, = candidates()
+        self.assertTrue(npu.requires_optimization)
+        with patch.object(backends, '_matches_device', return_value=True) as valid:
+            self.assertTrue(npu.available())
+            valid.side_effect = [True, False]
+            self.assertFalse(npu.available())
+            self.assertFalse(replace(npu, node=Path('/dev/fastrpc-cdsp-secure')).available())
+        args = runtime._command(model, '/ipc', npu)
+        self.assertEqual([args[i+1] for i, key in enumerate(args) if key == '--dev-bind'],
+                         ['/dev/fastrpc-cdsp', '/dev/dma_heap/system'])
+        self.assertIn('GGML_HEXAGON_PROFILE', args)
+        self.assertIn('ADSP_LIBRARY_PATH', args)
+        self.assertNotIn('OCL_ICD_VENDORS', args)
+        self.assertEqual(args[args.index('--device')+1], 'HTP0')
+        shell.write_bytes(b'new shell')
+        self.assertNotEqual(npu.signature(), candidates()[0].signature())
+        for key in ('qwen3-4b', 'smolvlm-500m', 'unknown'):
+            self.assertFalse(candidates(self.root/(key + '.gguf')))
+        arch.machine = 'x86_64'
+        self.assertFalse(candidates())
+        arch.machine = 'aarch64'
+        features = 'asimdhp fphp'
+        self.assertFalse(candidates())
+        features += ' asimddp'
+        (engine/'libggml-htp-v73.so').unlink()
+        self.assertFalse(candidates())
+        (engine/'libggml-htp-v73.so').touch()
+        (self.root/'model').write_text('Unknown')
+        self.assertFalse(candidates())
+        (self.root/'libOpenCL_adreno.so.1').touch()
+        sys = self.root/'renderD135/device'
+        sys.mkdir(parents=True)
+        self.assertFalse(candidates())
+        (sys/'driver').symlink_to(self.root/'msm')
+        (self.root/'msm').mkdir()
+        gpu, = candidates()
+        self.assertTrue(gpu.requires_optimization)
+        args = runtime._command(model, '/ipc', gpu)
+        self.assertEqual(args.count('--dev-bind'), 1)
+        self.assertIn('OCL_ICD_VENDORS', args)
+        self.assertEqual(args[args.index('--device')+1], 'GPUOpenCL')
+        self.assertNotIn('/dev/fastrpc-cdsp', args)
+        self.assertNotIn('/dev/dma_heap/system', args)
+        (self.root/'compatible').write_text('other,board')
+        self.assertFalse(candidates())
+
     def test_failed_probes_and_missing_packages_keep_cpu(self):
         def unavailable(runtime_path, model_path):
             yield replace(self.cpu, id='missing', runtime=self.root/'missing')

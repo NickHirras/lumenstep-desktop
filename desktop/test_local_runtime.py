@@ -370,6 +370,52 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
         self.assertEqual([call.args[1].id for call in start.call_args_list], ['fixture:0', 'cpu'])
         self.assertEqual(runtime.status()['device_id'], 'cpu')
 
+    def test_hexagon_requires_real_batch_each_trial_and_revalidates_after_unload(self):
+        # Simulate the two device mounts with empty files in our disposable home.
+        cdsp, heap = self.root/'cdsp', self.root/'heap'
+        cdsp.touch()
+        heap.touch()
+        dsp = self.root/'dsp'
+        dsp.mkdir()
+        self.enterContext(patch.object(backends, '_CDSP', cdsp))
+        self.enterContext(patch.object(backends, '_HEAP', heap))
+        self.enterContext(patch.object(backends, '_DSP', dsp))
+        self.enterContext(patch.object(backends, '_matches_device', return_value=True))
+        batch = 'ggml-hex: HTP0 profile-op OPBATCH|----|n-ops 8|----|----|----|usec 18 cycles 437 start 5 mhz 24.3'
+        server = SERVER.replace('class Handler', f"""
+assert os.environ['ADSP_LIBRARY_PATH'] == '/runtime'
+assert Path('/driver/libcdsprpc.so').is_symlink()
+def record():
+    print({batch!r}, file=sys.stderr, flush=True)
+print('llama_prepare_model_devices: using device HTP0 (Hexagon) (unknown id) - 1024 MiB free', file=sys.stderr)
+print('load_tensors: offloaded 29/29 layers to GPU', file=sys.stderr)
+print('load_tensors:       HTP0 model buffer size = 512.01 MiB', file=sys.stderr)
+if not Path('/runtime/cpu').exists():
+    record()
+class Handler""").replace("        body = json.loads", """        record()  # Late warm-up output must not satisfy this request.
+        print('slot launch_slot_: id  0 | task 0 | processing task, is_child = 0', file=sys.stderr, flush=True)
+        if not Path('/runtime/no-batch').exists():
+            record()
+        body = json.loads""").replace('1 2 3', 'DSP 1 2 3')
+        engine = self.package('snapdragon', server)
+        device = backends.Device('hexagon:cdsp', 'Hexagon', engine, ('--device', 'HTP0'),
+                                 node=cdsp, requires_optimization=True)
+        self.enterContext(patch.object(backends, 'ACCELERATORS', (lambda *_: (device,),)))
+        self.assertEqual(self.ask(), '1 2 3')
+        (engine/'no-batch').touch()
+        runtime.optimize(self.path, lambda _: None, lambda: False)
+        self.assertIn('Test failed', runtime.benchmarks(self.path)[0])
+        (engine/'no-batch').unlink()
+        binary = runtime._RUNTIME/backends.SERVER
+        binary.write_text(SERVER.replace('1 2 3', 'wrong'))
+        self.assertIn('Hexagon', runtime.optimize(self.path, lambda _: None, lambda: False))
+        self.assertEqual(self.ask(), 'DSP 1 2 3')
+        self.assertEqual(runtime.status()['device_id'], device.id)
+        self.assertTrue(runtime.unload())
+        (engine/'cpu').touch()
+        self.assertEqual(self.ask(), 'wrong')
+        self.assertEqual(runtime.status()['device_id'], 'cpu')
+
     def ryzen_fixture(self, reported='npu'):
         key = 'qwen3-0.6b'
         self.path = self.path.rename(self.root/(key + '.gguf'))
@@ -499,6 +545,42 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
 
 
 TOOL = dict(type='function', function=dict(name='desktop_search', parameters=dict(type='object', properties={})))
+
+
+class Offload(unittest.TestCase):
+    def test_driver_identity_and_real_model_buffers_are_required(self):
+        for backend, description, buffer in (
+                ('adreno', 'GPUOpenCL (QUALCOMM Adreno(TM) 830)', 'OpenCL'),
+                ('openvino', 'OPENVINO0 (GGML_OPENVINO_DEVICE=NPU (selected) - Intel)', 'OPENVINO0')):
+            lines = (f'llama_prepare_model_devices: using device {description} (unknown id) - 1024 MiB free\n'
+                     'load_tensors: offloaded 29/29 layers to GPU\n'
+                     f'load_tensors:     {buffer} model buffer size =   512.01 MiB\n')
+            for text, expected in ((lines, True), (lines.replace(description, 'CPU'), False),
+                                   (lines.replace('29/29', '0/29'), False),
+                                   (lines.replace(buffer + ' model', 'CPU model'), False),
+                                   (lines.replace('512.01', '0.00'), False),
+                                   (lines.replace('Adreno', 'CPU').replace('NPU', 'CPU'), False)):
+                proof = runtime._Offload(backend)
+                proof.observe(io.BytesIO(text.encode()))
+                self.assertEqual(proof.ready.is_set(), expected, text)
+
+    def test_missing_hardware_can_still_report_a_hexagon_device(self):
+        proof = runtime._Offload('hexagon')
+        proof.observe(io.BytesIO(
+            b'0.00.150.920 E ggml-hex: failed to query HTP version (err 114) defaulting to v73\n'
+            b'0.00.688.175 I llama_prepare_model_devices: using device HTP0 (Hexagon) (unknown id) - 0 MiB free\n'))
+        self.assertTrue(proof.failed)
+        self.assertFalse(proof.ready.is_set())
+
+    def test_wrong_session_or_empty_batch_does_not_count(self):
+        batch = b'ggml-hex: HTP0 profile-op OPBATCH|----|n-ops 7|----|----|----|usec 19 cycles 37 start 1 mhz 1.9\n'
+        for old, new in ((b'HTP0', b'HTP1'), (b'ops 7', b'ops 0'), (b'cycles 37', b'cycles 0')):
+            proof = runtime._Offload('hexagon')
+            start = b'slot launch_slot_: id  0 | task 0 | processing task, is_child = 0\n'
+            proof.observe(io.BytesIO(start + batch.replace(old, new)))
+            self.assertFalse(proof.batch.is_set())
+        proof.observe(io.BytesIO(b'ggml-hex: HTP0 dspcall : dsp-rsp failure\n' + batch))
+        self.assertTrue(proof.failed)
 
 
 class Command(unittest.TestCase):

@@ -83,6 +83,18 @@ class Placement(unittest.TestCase):
         self.rows[self.npu.id]['startup'] = 300
         self.assertNotIn(self.npu, self.order())
 
+    def test_adreno_only_after_winning_and_yields_to_a_busy_gpu(self):
+        adreno = replace(self.gpu, id='adreno:a', requires_optimization=True)
+        self.devices.insert(0, adreno)
+        self.assertNotIn(adreno, self.order())
+        self.trial(self.cpu, 2)
+        self.trial(adreno, 1)
+        self.assertEqual(self.order()[0], adreno)
+        self.assertEqual(self.order(saver=True)[0], self.cpu)
+        self.busy.return_value = 90
+        self.assertEqual(self.order()[0], self.cpu)
+        self.assertEqual(self.order('performance')[0], adreno)
+
     def test_profile_fails_closed(self):
         path = self.root/'profile'
         self.trial(self.npu, 1)

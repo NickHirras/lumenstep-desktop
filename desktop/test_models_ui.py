@@ -29,15 +29,18 @@ SAMPLES = [
 ]
 
 
-def push(d, installed=False, paused=False, connected=False, multiple=False, ryzen=None, extra=None, **kw):
+def push(d, installed=False, paused=False, connected=False, multiple=False, ryzen=None, extra=None,
+         installed_id=QWEN, samples=SAMPLES, **kw):
     models = [dict(id=key, name=name, detail='ggml-org · Gemma terms' if key.startswith('gemma') else 'Qwen · Apache 2.0',
-                   size=size, installed=(installed and key == QWEN) or (multiple and key == GEMMA), partial=paused and key == QWEN,
-                   **local_models._guidance(local_models.CATALOG[key], key == QWEN, 16 << 30, 8),
-                   benchmarks=SAMPLES if installed and key == QWEN else [],
+                   size=size, installed=(installed and key == installed_id) or (multiple and key == GEMMA), partial=paused and key == QWEN,
+                   **local_models._guidance(local_models.CATALOG[key], key == installed_id, 16 << 30, 8),
+                   benchmarks=samples if installed and key == installed_id else [],
                    terms=TERMS if key.startswith('gemma') else '') for key, name, size in (
         (QWEN, NAME, '2.50 GB'), ('qwen3-0.6b', 'Qwen 3 · 0.6B', '0.64 GB'),
         ('qwen3-1.7b', 'Qwen 3 · 1.7B', '1.83 GB'), (GEMMA, 'Gemma 3 · 1B', '0.81 GB'),
         ('gemma3-4b', 'Gemma 3 · 4B', '2.49 GB'))]
+    # Keep the recommended model first so Shift+Tab reaches Unload Now.
+    models.sort(key=lambda model: model['id'] != installed_id)
     vision = local_models.CATALOG['smolvlm-500m']
     models.append(dict(id='smolvlm-500m', name=vision.name, detail='ggml-org · Apache 2.0',
                        size=f'{vision.total_size / 1e9:.2f} GB', installed=False, terms='',
@@ -114,6 +117,15 @@ def check(d):
     d.goto('openvino')
     d.focused('Optimize ' + NAME)
     d.shot('intel-npu')
+    labels = ('Hexagon NPU (experimental)', 'Adreno OpenCL (experimental)')
+    samples = [SAMPLES[0].replace('GPU 0 · Vulkan', labels[0]), labels[1] + ' · Test failed', *SAMPLES]
+    push(d, installed=True, installed_id='qwen3-0.6b', samples=samples,
+         loaded='Qwen 3 · 0.6B', device=labels[0])
+    d.goto('hexagon')
+    d.focused('Optimize Qwen 3 · 0.6B')
+    d.shot('snapdragon')
+    d.goto('adreno')
+    d.focused('Optimize Qwen 3 · 0.6B')
     d.key('shift+Tab')
     action(d, 'unload', 'sample')
     push(d, installed=True)

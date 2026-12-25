@@ -75,7 +75,7 @@ def fastest(data):
 
 
 def candidates(devices, data, mode, *, on_ac, saver, pressure, grammar):
-    """Rank only at a turn boundary. An experimental NPU must win Optimize."""
+    """Rank only at a turn boundary. An experimental backend must win Optimize."""
     winner = fastest(data)
     choices = [d for d in devices if (not d.requires_optimization or d.id == winner)
                and not (grammar and d.fastflow)]
@@ -95,7 +95,7 @@ def candidates(devices, data, mode, *, on_ac, saver, pressure, grammar):
     def rank(device):
         row = data.get(device.id, {})
         elapsed = latency(row)
-        busy = (device.id.startswith('vulkan:') and mode != 'performance'
+        busy = (device.backend in ('vulkan', 'adreno') and mode != 'performance'
                 and (local_metrics.gpu_busy(device.node) or 0) >= 80)
         if pressure:
             return (not row, row.get('ram_mib', math.inf), busy, elapsed)

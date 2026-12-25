@@ -12,6 +12,19 @@ SERVER = 'llama-server'
 _DRI = Path('/dev/dri')
 _DRM = Path('/sys/class/drm')
 _ACCEL = Path('/sys/class/accel')
+_ARM_LIB = Path('/usr/lib/aarch64-linux-gnu')
+_TREE = Path('/sys/firmware/devicetree/base')
+_DSP = Path('/usr/share/hexagon-dsp')
+_CDSP = Path('/dev/fastrpc-cdsp')
+_HEAP = Path('/dev/dma_heap/system')
+# Debian's hexagon-dsp-binaries board configurations. Don't guess from a
+# Snapdragon marketing name or use an arbitrary board's unsigned DSP shell.
+_DSP_BOARDS = {
+    'Qualcomm Technologies, Inc. Hamoa IoT EVK': 'x1e80100/Qualcomm/Hamoa-IoT-EVK',
+    'Qualcomm Technologies, Inc. Glymur CRD': 'glymur/Qualcomm/Glymur-CRD',
+    'Qualcomm Technologies, Inc. Lemans EVK': 'sa8775p/Qualcomm/IQ9075-EVK',
+    'Qualcomm Technologies, Inc. Monaco EVK': 'qcs8300/Qualcomm/IQ8275-EVK',
+}
 _INTEL_LIB = Path('/usr/lib/x86_64-linux-gnu')
 _NPU_MODELS = {'qwen3-0.6b.gguf', 'qwen3-1.7b.gguf', 'qwen3-4b.gguf', 'gemma3-4b.gguf'}
 _DRIVER_FILES = (Path('/sys'), Path('/usr/share/vulkan'), Path('/usr/share/libdrm'))
@@ -33,11 +46,19 @@ class Device:
     requires_optimization: bool = False
     fastflow: bool = False
 
+    @property
+    def backend(self):
+        return self.id.partition(':')[0]
+
     def available(self):
         server = self.runtime / ('flm-real' if self.fastflow else SERVER)
         if not server.is_file() or not os.access(server, os.X_OK):
             return False
-        if self.node is not None:
+        if self.backend == 'hexagon':
+            if self.node != _CDSP or not (_matches_device(_CDSP, 'misc', os.R_OK)
+                                          and _matches_device(_HEAP, 'dma_heap', os.R_OK | os.W_OK)):
+                return False
+        elif self.node is not None:
             if not re.fullmatch(r'/dev/(?:dri/renderD|accel/accel)[0-9]+', str(self.node)):
                 return False
             if (self.node.is_symlink() or not self.node.is_char_device()
@@ -71,6 +92,13 @@ def _read(path):
         return path.read_text().strip()
     except (OSError, UnicodeError):
         return ''
+
+
+def _matches_device(node, subsystem, access):
+    if node.is_symlink() or not node.is_char_device() or not os.access(node, access):
+        return False
+    number = node.stat().st_rdev
+    return _read(Path('/sys/class')/subsystem/node.name/'dev') == f'{os.major(number)}:{os.minor(number)}'
 
 
 def cpu(runtime):
@@ -128,7 +156,7 @@ def intel_npu(runtime, model_path):
                      ('--device', 'OPENVINO0', '--gpu-layers', 'all', '--fit', 'off'),
                      node=Path('/dev/accel') / accel.name, resources=(Path('/sys'),),
                      env=(('GGML_OPENVINO_DEVICE', 'NPU'), ('GGML_OPENVINO_COMPILATION_NUM_THREADS', '4')),
-                     plugin=plugin / 'libggml-openvino.so', fingerprint=(_read(sys / 'device'), *libraries),
+                     plugin=plugin / 'libggml-openvino.so', fingerprint=('verify-offload-v1', _read(sys / 'device'), *libraries),
                      startup_seconds=300, requires_optimization=True)
 
 
@@ -169,9 +197,52 @@ def amd_npu(runtime, model_path):
         yield replace(device, fingerprint=device.fingerprint + tuple(files))
 
 
+def snapdragon(runtime, model_path):
+    """Only the two dense Q8_0 text GGUFs are candidates for the local b13368 build."""
+    if os.uname().machine != 'aarch64' or model_path.name not in ('qwen3-0.6b.gguf', 'qwen3-1.7b.gguf'):
+        return
+    engine = runtime.with_name('inference-snapdragon')
+    loader = _ARM_LIB/'libOpenCL.so.1'
+    # Both accelerators are direct dependencies, even when only one is selected.
+    if not loader.is_file() or not all((engine/name).is_file() for name in (
+            SERVER, 'libggml-hexagon.so.1', 'libggml-opencl.so.1', 'libllama-server-impl.so')):
+        return
+    # The upstream Linux binary targets armv8.2-a+fp16+dotprod.
+    if not {'asimdhp', 'fphp', 'asimddp'} <= set(_read(Path('/proc/cpuinfo')).split()):
+        return
+    board = _read(_TREE/'model').rstrip('\0')
+    compatible = _read(_TREE/'compatible').split('\0')
+    if not any(item.startswith('qcom,') for item in compatible):
+        return
+    base = (board, *compatible, str(stamp(loader)))
+    options = ('--gpu-layers', 'all', '--fit', 'off')
+    driver = _ARM_LIB/'libcdsprpc.so.1'
+    firmware = _DSP/_DSP_BOARDS[board]/'dsp/cdsp' if board in _DSP_BOARDS else None
+    if (firmware and driver.is_file() and (firmware/'fastrpc_shell_unsigned_3').is_file()
+            and all((engine/f'libggml-htp-v{arch}.so').is_file() for arch in (73, 75, 79, 81, 85))):
+        yield Device('hexagon:cdsp', 'Hexagon NPU (experimental)', engine,
+                     ('--device', 'HTP0', *options),
+                     node=_CDSP, resources=(Path('/sys'),),
+                     env=(('GGML_HEXAGON_DEVICES', 'HTP0'), ('GGML_HEXAGON_PROFILE', '1')),
+                     fingerprint=(*base, str(stamp(driver)), str(stamp(firmware/'fastrpc_shell_unsigned_3'))),
+                     requires_optimization=True)
+
+    icd = _ARM_LIB/'libOpenCL_adreno.so.1'
+    if not icd.is_file():
+        return
+    for node in sorted(_DRI.glob('renderD[0-9]*')):
+        sys = _DRM/node.name/'device'
+        if (sys/'driver').resolve().name not in ('msm', 'msm_drm'):
+            continue
+        yield Device(f'adreno:{sys.resolve()}', 'Adreno OpenCL (experimental)', engine,
+                     ('--device', 'GPUOpenCL', *options), node=node, resources=(Path('/sys'),),
+                     fingerprint=(*base, str(stamp(icd)), _read(sys/'uevent')),
+                     requires_optimization=True)
+
+
 # A probe may filter by model, skip missing hardware, or choose a separate package.
 # Never load code, launch arguments or device paths from settings or cached profiles.
-ACCELERATORS = (intel_npu, amd_npu, vulkan)
+ACCELERATORS = (intel_npu, amd_npu, snapdragon, vulkan)
 
 
 def discover(runtime, model_path):

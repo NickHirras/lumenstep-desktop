@@ -15,7 +15,7 @@ import testenv
 testenv.isolate()
 
 
-def exercise(path, model, all_devices, require_npu):
+def exercise(path, model, all_devices, required):
     import assistant_drivers as drivers
     import local_runtime
     import local_policy
@@ -46,9 +46,8 @@ def exercise(path, model, all_devices, require_npu):
     assert not local_runtime.status()['loaded']
     local_models._verify_model(model, lambda: False)
     devices = local_runtime._devices(path)
-    if require_npu and not any(d.id.startswith(require_npu + ':') for d in devices):
-        name = 'AMD Ryzen AI' if require_npu == 'ryzen' else 'Intel'
-        raise SystemExit(f'No compatible {name} NPU found. Check the model, drivers and device permissions.')
+    if required and not any(d.id.startswith(required + ':') for d in devices):
+        raise SystemExit(f'No compatible {required} device found. Check the model, drivers and device permissions.')
     profile = local_runtime._profile(path, devices, projector)
     prompt = user('Reply with just the word Emerald.')
     print(local_runtime.optimize(path, lambda portion: print(f'Calibration {portion:.0%}'), lambda: False, projector=projector))
@@ -60,11 +59,13 @@ def exercise(path, model, all_devices, require_npu):
     for summary in local_runtime.benchmarks(path, projector=projector):
         print(summary)
     local_models.action('performance', 'performance')
-    if all_devices or require_npu:
+    if all_devices or required:
         # Give each successfully calibrated device its own turn, without
         # inventing a successful trial or silently accepting a fallback.
         try:
             for device in devices:
+                if not all_devices and required in ('hexagon', 'adreno') and device.backend != required:
+                    continue
                 assert rows[device.id], f'{device.id} failed calibration'
                 trial = {d.id: rows[d.id] if d == device else {} for d in devices}
                 local_policy.save(profile, json.dumps(trial))
@@ -174,8 +175,15 @@ def main():
                         help='Require a Ryzen AI NPU and matching downloaded companion files beside the GGUF')
     addons.add_argument('--openvino-package', type=Path, metavar='DEB',
                         help='Unpack the optional backend and require an actual Intel NPU response')
+    addons.add_argument('--hexagon-package', type=Path, metavar='DEB',
+                        help='Require Hexagon DSP work with the local Snapdragon package')
+    addons.add_argument('--adreno-package', type=Path, metavar='DEB',
+                        help='Require Adreno OpenCL offload with the local Snapdragon package')
     args = parser.parse_args()
-    if args.assistance and (args.ryzen_package or args.openvino_package or args.all_devices):
+    required, addon = next(((name, path) for name, path in (
+        ('openvino', args.openvino_package), ('ryzen', args.ryzen_package),
+        ('hexagon', args.hexagon_package), ('adreno', args.adreno_package)) if path), ('', None))
+    if args.assistance and (addon or args.all_devices):
         parser.error('Run the processor checks separately from --assistance.')
     with TemporaryDirectory() as home:
         os.environ.update(HOME=home, XDG_DATA_HOME=home, XDG_STATE_HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home,
@@ -185,7 +193,6 @@ def main():
         if args.model_id not in local_models.CATALOG:
             parser.error('Choose one of ' + ', '.join(local_models.CATALOG))
         subprocess.run(['dpkg-deb', '-x', args.package.resolve(), home], check=True)
-        addon = args.openvino_package or args.ryzen_package
         if addon:
             subprocess.run(['dpkg-deb', '-x', addon.resolve(), home], check=True)
         local_runtime._RUNTIME = Path(home)/'usr/lib/lumenstep/inference'
@@ -208,7 +215,6 @@ def main():
         try:
             if args.assistance:
                 return exercise_assistance()
-            required = 'ryzen' if args.ryzen_package else 'openvino' if args.openvino_package else ''
             exercise(destination, args.model_id, args.all_devices, required)
         finally:
             local_runtime.shutdown()

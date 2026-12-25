@@ -145,6 +145,18 @@ def _command(path, directory, device, projector=None):
         args.extend(['--ro-bind-try', str(resource), str(resource)])
     for name, value in device.env:
         args.extend(['--setenv', name, value])
+    if device.backend == 'hexagon':
+        # Debian ships the versioned FastRPC library. The pinned loader opens
+        # libcdsprpc.so. Supply that alias only inside this worker.
+        args.extend(['--dev-bind', str(backends._HEAP), str(backends._HEAP),
+                     '--ro-bind', str(backends._DSP), str(backends._DSP),
+                     '--symlink', str(backends._ARM_LIB/'libcdsprpc.so.1'), '/driver/libcdsprpc.so',
+                     '--setenv', 'LD_LIBRARY_PATH', '/runtime:/driver',
+                     '--setenv', 'ADSP_LIBRARY_PATH', '/runtime'])
+    elif device.backend == 'adreno':
+        # Point Debian's ICD loader directly at the one system driver. Never
+        # expose /etc/OpenCL, a CPU ICD, or the CDSP to the graphics worker.
+        args.extend(['--setenv', 'OCL_ICD_VENDORS', str(backends._ARM_LIB/'libOpenCL_adreno.so.1')])
     if device.fastflow:
         return args + ryzen.sandbox(path, device.runtime)
     args.extend(['--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf'])
@@ -159,6 +171,9 @@ def _command(path, directory, device, projector=None):
         args.extend(['--mmproj', '/projector.gguf'])
         if device.id == 'cpu':
             args.append('--no-mmproj-offload')
+    if device.backend in _OFFLOAD:
+        args.extend(['--no-log-prefix', '--log-colors', 'off',
+                     '--verbosity', '5' if device.backend == 'hexagon' else '4'])
     args.extend(device.options)
     return args
 
@@ -278,10 +293,59 @@ def read_stream(response, on_text, cancelled, limit=1024, stats=None):
     raise RuntimeError('The service sent an incomplete response. Try again.')
 
 
+# Pinned llama.cpp device descriptions and non-host model buffer names.
+_OFFLOAD = {
+    'hexagon': (rb'HTP0 \(Hexagon\)', b'HTP0'),
+    'adreno': (rb'GPUOpenCL \([^)]*Adreno', b'OpenCL'),
+    'openvino': (rb'OPENVINO0 \(GGML_OPENVINO_DEVICE=NPU(?:\.\d+)? \(selected\)', b'OPENVINO0'),
+}
+
+
+class _Offload:
+    """Observe one worker's stderr without saving prompts or diagnostic text."""
+    def __init__(self, backend):
+        description, buffer = _OFFLOAD[backend]
+        self.selected = re.compile(rb'llama_prepare_model_devices: using device ' + description)
+        self.weights = re.compile(rb'load_tensors:\s+' + buffer + rb' model buffer size\s*=\s*[1-9]\d*\.\d+ MiB')
+        self.hexagon = backend == 'hexagon'
+        self.ready = Event()
+        self.batch = Event()
+        self.failed = False
+
+    def observe(self, stream):
+        selected = weights = layers = warmed = pending = False
+        with stream:
+            while line := stream.readline(8192):
+                # Some early driver messages predate --no-log-prefix.
+                line = re.sub(rb'^(?:\d+\.\d+\.\d+\.\d+ )?[IDWE] ', b'', line)
+                if self.hexagon:
+                    if line.startswith((b'ggml-hex: HTP0 dspcall : dsp-rsp ', b'ggml-hex: failed to query HTP',
+                                        b'ggml-hex: Hexagon arch v')):
+                        self.failed = True
+                    # One slot, one active request. A late batch from warm-up
+                    # or an earlier turn cannot establish work on the next one.
+                    if line.startswith(b'slot ') and b'| processing task, is_child = 0' in line:
+                        pending = True
+                    if re.match(rb'ggml-hex: HTP0 profile-op OPBATCH\|----\|n-ops [1-9]\d*\|.*'
+                                rb'\|usec [1-9]\d* cycles [1-9]\d* start ', line):
+                        if pending:
+                            self.batch.set()
+                            pending = False
+                        else:
+                            warmed = True
+                if not self.ready.is_set():
+                    selected = selected or self.selected.match(line) is not None
+                    weights = weights or self.weights.match(line) is not None
+                    layers = layers or bool(re.match(rb'load_tensors: offloaded [1-9]\d*/[1-9]\d* layers to GPU', line))
+                    if selected and weights and layers and (not self.hexagon or warmed):
+                        self.ready.set()
+
+
 class _Worker:
     def __init__(self, path, device, cancelled, projector=None):
         self.projector = projector
         self.path, self.device = path, device
+        self.proof = _Offload(device.backend) if device.backend in _OFFLOAD else None
         self.pid = None
         self.profile = None
         self.order = ()
@@ -304,10 +368,13 @@ class _Worker:
         try:
             process = subprocess.Popen(_command(self.path, self.directory.name, self.device, self.projector),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, start_new_session=True,
+                                       stderr=subprocess.PIPE if self.proof else subprocess.DEVNULL,
+                                       start_new_session=True,
                                        env={'PATH': '/usr/bin:/bin', 'OMP_NUM_THREADS': '6'})
             self.pid = process.pid
             try:
+                if self.proof:
+                    Thread(target=self.proof.observe, args=(process.stderr,), daemon=True).start()
                 while process.poll() is None and not self.stop.wait(.15):
                     cancel = self.cancelled
                     now = time.monotonic()
@@ -345,6 +412,9 @@ class _Worker:
                 conn.request('GET', '/api/ps' if self.device.fastflow else '/health')
                 response = conn.getresponse()
                 if response.status == 200:
+                    if self.proof:
+                        # Drain any final warm-up records queued before /health.
+                        return self.proof.ready.wait(.5) and not self.proof.failed
                     if not self.device.fastflow:
                         return True
                     return ryzen.resident(json.loads(response.read(65536)), self.path.stem)
@@ -364,7 +434,11 @@ class _Worker:
             self.stats['chars'] += len(text)
             on_text(text)
 
+        if self.proof and self.proof.hexagon:
+            self.proof.batch.clear()
         answer = self._stream(messages, delta, limit, grammar)
+        if self.proof and self.proof.hexagon and (not self.proof.batch.wait(.5) or self.proof.failed):
+            raise RuntimeError('Hexagon did not confirm this request. Run Optimize again.')
         elapsed = time.monotonic() - start
         self.stats['total'] = elapsed
         if 'tokens' in self.stats and elapsed > 0:

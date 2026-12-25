@@ -210,7 +210,7 @@ static const Destination destinations[]={
     {2,@"lock",@"Lock now",@"manual"},
     {17,@"ambient.enabled",@"On-Device Assistance",@"ambient semantic recall natural language launcher writing notification summaries meeting transcript organization classification indexing pause"},
     {17,@"ambient.clear",@"Clear Recall Index…",@"delete local search data"},
-    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm"},
+    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm qualcomm snapdragon hexagon adreno opencl"},
     {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor"},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
     {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect"},
