@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Short-lived references to visible local results. Never turn an ordinal into a new search."""
 import curses
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
+from functools import cached_property
 import os
 from pathlib import Path
 import re
@@ -12,13 +13,14 @@ import console_cli
 import console_find as find
 import console_intents as intents
 import console_references as refs
+import console_search as search
 from console_lists import Item, BACK
 from console_rich import clip, width, wrap
 
 
 _ORDINALS = 'first second third fourth fifth sixth seventh eighth ninth tenth'.split()
 _ORD = '|'.join(_ORDINALS + ['last', 'next', 'previous', r'#?[1-9][0-9]{0,3}(?:st|nd|rd|th)?'])
-_NOUN = r'(?:one|result|file|pdf|window|app|process)'
+_NOUN = r'(?:one|result|file|document|pdf|window|app|process)'
 _REF = rf"(?:it|(?:this|that)(?: {_NOUN})?|(?:the )?(?:{_ORD})(?: {_NOUN})?)"
 _LIST = re.compile(r'(?:show(?: me)?|list) (?:all )?(?:(?:my|the) )?(?:(?:open )?windows|(?:installed )?apps)')
 _TILE = re.compile(rf'(?:put|move|tile|snap|place) ({_REF}) (?:to |on )?(?:the )?(left|right|top|bottom)(?: side| half)?')
@@ -31,6 +33,11 @@ _ACTION = re.compile(rf'(open|preview|show|reveal|focus|launch|switch to) ({_REF
 _FOLDER = re.compile(rf"(?:(?:open|show|reveal)(?: me)? (?:its folder|the folder (?:it(?:'s| is) in|containing ({_REF})))|"
                      r"where (?:is it|did i save it))")
 _MORE = re.compile(r"(?:what else did i download|show (?:me )?(?:the )?other downloads) (?:that day|on the same day)")
+_NARROW = re.compile(r'(?:(?:just|only) (?:show (?:me )?)?|show (?:me )?(?:just|only) |'
+                     r'(?:filter|narrow)(?: (?:them|it|the results))? to )'
+                     r'(?:the )?(documents|files|notes|pdfs|apps|windows)(?: only)?')
+_PAIR = re.compile(r'(?:open|show|preview) (?:the )?(?:two|2) (?:most recent|newest|latest) '
+                   r'(ones|documents|files|pdfs) side[ -]by[ -]side')
 _STALE = 'That match changed. Search again with /find.'
 _MISSING = 'Choose a result in /find, then press Esc to ask about it.'
 
@@ -45,9 +52,18 @@ class Results:
     source: str = 'Find'
     personal: bool | None = None
 
+    @cached_property
+    def documents(self):
+        return sum(search.matches_type(row, 'document') for row in self.rows)
+
     @property
     def hint(self):
         kind = self.rows[self.index].id[0]
+        if self.source == 'Find' and self.documents:
+            if self.documents == len(self.rows) and len(self.rows) >= 2:
+                return f'Find · {self.index+1}/{len(self.rows)} · Try “Open the two newest ones side by side”'
+            if len(self.rows) > 1:
+                return f'Find · {self.index+1}/{len(self.rows)} · Try “Just show me the documents”'
         example = {'process': 'Tell me more about that process', 'windows': 'Move it to the left',
                    'open': 'Launch it', 'files': 'Open it'}[kind]
         return f'{self.source} · {self.index+1}/{len(self.rows)} · Try “{example}”'
@@ -55,9 +71,8 @@ class Results:
     def choose(self, ref):
         words = ref.removeprefix('the ').split()
         word = words[0]
-        kind = {'file': 'files', 'pdf': 'files', 'app': 'open', 'window': 'windows', 'process': 'process'}.get(words[-1])
-        indices = [i for i, row in enumerate(self.rows) if not kind or
-                   (row.id[0] == kind and (words[-1] != 'pdf' or row.label.lower().endswith('.pdf')))]
+        kind = words[-1] if words[-1] in ('file', 'document', 'pdf', 'app', 'window', 'process') else ''
+        indices = [i for i, row in enumerate(self.rows) if search.matches_type(row, search.TYPES.get(kind, kind))]
         if word in ('it', 'that', 'this'):
             return self.index if self.index in indices else -1
         if word == 'next':
@@ -75,7 +90,7 @@ class Results:
 
 def _store(view, rows, index, source, identities=None, *, day=None, personal=None):
     view.matches = None
-    if (not 0 <= index < len(rows) or not rows[index].id[0] or os.getenv('LUMEN_MCP_SESSION_TOKEN')
+    if (not 0 <= index < len(rows) or os.getenv('LUMEN_MCP_SESSION_TOKEN')
             or not view.private_desktop()):
         return
     ids = dict(identities or {})
@@ -93,14 +108,18 @@ def _store(view, rows, index, source, identities=None, *, day=None, personal=Non
                     ids[row.id] = windows[row.id[-1]]
                 else:
                     rows[i] = Item(('',), '')
-        if not rows[index].id[0] or not view.private_desktop():
+        if not view.private_desktop():
             return
+    # The highlighted result can be a private record. Leave its position
+    # empty but keep documents available for an explicit group follow-up.
+    if not rows[index].id[0] and not (source == 'Find' and any(search.matches_type(r, 'document') for r in rows)):
+        return
     view.matches = Results(tuple(rows), ids, index, day, time.monotonic()+300, source, personal)
 
 
 def remember(view, panel):
     b = panel.browser
-    view.matches = None
+    previous, view.matches = view.matches, None
     if panel.hidden or b.index < 0:
         return
     # Never copy Recall snippets, query text, record IDs or conversation titles.
@@ -108,7 +127,12 @@ def remember(view, panel):
     rows = tuple(Item(row.id, row.label, row.detail) if row.id[0] in ('windows', 'open', 'files')
                  else Item(('',), '') for row in b.visible)
     ids = {row.id: panel.identities[row.id] for row in rows if row.id in panel.identities}
-    _store(view, rows, b.index, 'Find', ids, day=panel.download_day)
+    if isinstance(panel, Narrowed):
+        if (previous and time.monotonic() < previous.expires and not os.getenv('LUMEN_MCP_SESSION_TOKEN')
+                and view.private_desktop()):
+            view.matches = replace(previous, rows=rows, identities=ids, index=b.index)
+    else:
+        _store(view, rows, b.index, 'Find', ids, day=panel.download_day)
 
 
 def _processes(view, processes, index, personal):
@@ -214,14 +238,17 @@ def _check(view, index, *, active=False):
 def route(view, raw):
     if not raw or raw.startswith('/') or len(raw) > 128 or not raw.isprintable():
         return False
-    line = ' '.join(raw.split()).removesuffix('?').removesuffix('.')
+    line = ' '.join(raw.split()).rstrip('?.!')
     line = re.sub(r'^please | please$', '', line, flags=re.I)
     text = line.casefold().replace('’', "'")
     action, folder = _ACTION.fullmatch(text), _FOLDER.fullmatch(text)
+    narrow, pair = _NARROW.fullmatch(text), _PAIR.fullmatch(text)
     more, listing = _MORE.fullmatch(text), _LIST.fullmatch(text)
     tile, beside, save = _TILE.fullmatch(text), _BESIDE.fullmatch(text), _SAVE.fullmatch(line)
     details, safe, stop = _DETAILS.fullmatch(text), _SAFE.fullmatch(text), _STOP.fullmatch(text)
-    if not (more or action or folder or listing or tile or beside or save or details or safe or stop):
+    if not (narrow or pair) and (_NARROW.match(text) or _PAIR.match(text)):
+        raise ValueError('Ask for one search follow-up at a time.')
+    if not (narrow or pair or more or action or folder or listing or tile or beside or save or details or safe or stop):
         return False
     if view.record:
         raise ValueError('Finish recording before referring to desktop results.')
@@ -238,7 +265,20 @@ def route(view, raw):
     view.set_line('')
     view.actions = []
     view.last = view.last_result = None
-    if more:
+    if narrow or pair:
+        if results.source != 'Find':
+            raise ValueError(_MISSING)
+        if narrow:
+            kind = search.TYPES.get(narrow[1], narrow[1])
+            rows = tuple(row for row in results.rows if search.matches_type(row, kind))
+            if not rows:
+                raise ValueError('No such matches in that search. Try /find.')
+            ids = {row.id: results.identities[row.id] for row in rows if row.id in results.identities}
+            view.matches = replace(results, rows=rows, identities=ids, index=0)
+            view.panel = Narrowed(view, narrow[1])
+        else:
+            view.panel = Pair(view, results, pair[1])
+    elif more:
         if not results.day:
             raise ValueError('Start with “Find the PDF I downloaded yesterday”.')
         view.panel = find.Find(view, [], download_day=results.day, excluding=results.rows[results.index].id)
@@ -291,6 +331,48 @@ def route(view, raw):
             view.panel = Review(row, index, len(results.rows), verb)
     view.sweep.trigger()
     return True
+
+
+class Narrowed(find.Find):
+    """Keep only frozen rows. Even Ctrl+U and a timer tick cannot widen the search."""
+    tab_title = 'Find'
+
+    def __init__(self, view, scope):
+        self.scope = 'PDFs' if scope == 'pdfs' else scope.capitalize()
+        self.results = view.matches
+        super().__init__(view, [], download_day=self.results.day)
+
+    def _recall_args(self):
+        return None
+
+    def refresh(self, reset=False, *, submitted=False):
+        if not self.results or time.monotonic() >= self.results.expires:
+            return self._hide('Search expired')
+        if reason := find._status(self):
+            return self._hide(reason)
+        if reset:
+            self.rows, self.identities = self.results.rows, self.results.identities
+            self._filter('')
+        self.next_tick = min(self.results.expires, time.monotonic()+1)
+
+    def close(self):
+        self.results = None
+        super().close()
+
+    def _hide(self, reason):
+        super()._hide(reason)
+        self.next_tick = None
+
+    def _verify(self, view, target):
+        if not self.results or self.results is not view.matches:
+            raise ValueError(_MISSING)
+        row = self.browser.visible[self.browser.index]
+        try:
+            _check(view, self.results.rows.index(row))
+        except ValueError:
+            self._hide(_STALE)
+            raise
+        return True
 
 
 class Review:
@@ -384,7 +466,7 @@ class Review:
 
 
 class Details(Review):
-    """A private, scrollable reading. Only a scene review has an approval key."""
+    """A private, scrollable reading. Reviews name their approval action."""
     action = None
 
     def __init__(self, title, name, lines):
@@ -440,3 +522,105 @@ class Scene(Details):
             raise ValueError('Check /scene to see whether the arrangement was saved.')
         view.append(['Scene saved. Use /scene to see saved arrangements.'], 'muted')
         return 'back'
+
+
+class Pair(Details):
+    """A single approval opens both checked revisions inside this private pane."""
+    action = 'Open both'
+
+    def __init__(self, view, results, noun):
+        if noun == 'ones' and any(row.id[0] != 'files' for row in results.rows):
+            raise ValueError('Narrow the results first. Try “Just show me the documents”.')
+        kind = 'files' if noun == 'ones' else search.TYPES.get(noun, noun)
+        indices = [i for i, row in enumerate(results.rows) if search.matches_type(row, kind)]
+        if len(indices) < 2:
+            raise ValueError('Find at least two matching files in /find.')
+
+        # Stable sort keeps the visible order on a tie. Never substitute an
+        # older previewable file for a newer unsupported or changed one.
+        def stamp(index):
+            return results.identities[results.rows[index].id][4]
+
+        self.indices = sorted(indices, key=stamp, reverse=True)[:2]
+        self.targets = [(results.rows[i], results.identities[results.rows[i].id]) for i in self.indices]
+        self.panes = []
+        self.focus = self.split = 0
+        self._validate(view)
+        lines = ['Two most recently modified files · Read only']
+        for side, (row, identity) in zip(('Left', 'Right'), self.targets):
+            if not find.can_preview(row.id):
+                raise ValueError('Quick Look cannot show both formats. Narrow your search.')
+            lines.extend([side + ' · ' + search.modified(identity), row.id[1]])
+        super().__init__('Find', 'Open side by side in Quick Look', lines)
+
+    def _validate(self, view):
+        for index, (row, identity) in zip(self.indices, self.targets):
+            current, _ = _check(view, index)
+            if current != row or view.matches.identities.get(current.id) != identity:
+                raise ValueError(_STALE)
+
+    def confirm(self, view):
+        from console_quicklook import QuickLook
+        self._validate(view)
+        panes = []
+        for row, identity in self.targets:
+            panes.append(QuickLook(row.id[1], expected=identity))
+            _private(view)
+        self._validate(view)
+        self.panes = panes
+        self.buttons.clear()
+
+    def close(self):
+        self.targets, self.panes = [], []
+        super().close()
+
+    def key(self, view, key):
+        if not self.panes:
+            return super().key(view, key)
+        if key in ('\x1b', '\x03', '\x04', ' '):
+            return 'back'
+        if key == '\t':
+            self.focus = 1 - self.focus
+            return
+        if key == curses.KEY_MOUSE:
+            _, x, _, _, event = curses.getmouse()
+            self.focus = int(x > self.split) if self.split else self.focus
+            if event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED):
+                key = curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN
+        if key in (curses.KEY_HOME, curses.KEY_END, curses.KEY_NPAGE, curses.KEY_PPAGE, curses.KEY_UP,
+                   curses.KEY_DOWN, curses.KEY_RIGHT, curses.KEY_LEFT, '+', '-', '0', '='):
+            _private(view)
+            self.panes[self.focus].key(key)
+
+    def draw(self, view, put, h, w, age=None):
+        if not self.panes:
+            return super().draw(view, put, h, w, age)
+        self.split = w//2 if w >= 56 else 0
+        if self.split:
+            for y in range(h-3):
+                put(y, self.split, '│', 'muted')
+        for i, pane in enumerate(self.panes):
+            if not self.split and i != self.focus:
+                continue
+            offset = i * self.split
+            span = self.split or w
+
+            def column(y, x, text, style='text'):
+                put(y, offset+x, clip(text, span-x-1), style)
+
+            active = self.focus == i
+            column(0, 1, ('▌ ' if active else '  ') + ('Left' if not i else 'Right') + ' · Quick Look',
+                   'accent' if active else 'muted')
+            column(2, 2, pane.path.name, 'title')
+            pane.page = h-7
+            position = pane._draw_image(column, span) if pane.image else pane._draw_text(column, span-4)
+            column(h-2, 2, position, 'muted')
+        view.palette.rail(put, 1, w, age)
+        view.palette.rail(put, h-3, w, age)
+        controls = 'Tab Switch  Esc Back'
+        if w >= 55:
+            movement = 'PgUp/PgDn  +/− Zoom' if self.panes[self.focus].image else '↑↓ Scroll  PgUp/PgDn'
+            controls = f'Tab Switch   {movement}   Esc Back'
+        put(h-1, 1, controls, 'accent')
+        view.screen.move(h-1, 0)
+        view.screen.refresh()

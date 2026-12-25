@@ -12,6 +12,7 @@ import stat
 import time
 
 import console_cli
+import console_search as search
 from console_attachments import file_identity, previewable
 import console_lists as lists
 from console_recall import KINDS, RECORDS, public_path
@@ -47,7 +48,7 @@ def _safe(value):
 
 def _private(data):
     return (not isinstance(data, dict) or data.get('sharing', False) is not False
-            or any(data.get(k) for k in ('locked', 'redacted', 'offline', 'unavailable')))
+            or any(data.get(k) for k in ('locked', 'redacted', 'offline', 'unavailable', 'protected', 'error')))
 
 
 def _status(panel):
@@ -141,33 +142,42 @@ def _query(text):
             kind = word[5:].casefold().lstrip('.')
         else:
             words.append(word)
-    return ' '.join(words), {'calendar': 'event', 'contacts': 'contact', 'notes': 'note',
-                             'file': 'files', 'app': 'open', 'window': 'windows',
-                             'workflow': 'run', 'conversation': 'chat'}.get(kind, kind)
+    return ' '.join(words), search.TYPES.get(kind, kind)
 
 
-def _matches_type(row, kind):
-    if not kind or row.id[0] == kind:
-        return True
-    if row.id[0] == 'files':
-        ext = Path(row.label).suffix.lower().lstrip('.')
-        return ext in ('md', 'markdown', 'txt', 'org', 'rst') if kind == 'note' else ext == kind
-    return False
+def route(view, raw):
+    query = search.request(raw)
+    if query is None:
+        return False
+    if view.record:
+        raise ValueError('Finish recording before opening Find.')
+    view.matches = view.file_context = view.last = view.last_result = None
+    view.actions = []
+    view.set_line('')
+    view.panel = Find(view, [query])
+    view.sweep.trigger()
+    return True
 
 
 def _score(row, words):
     name, detail = row.label.casefold(), row.detail.casefold()
+    if words and name == ' '.join(words):
+        return -1
+    if row.id[0] == 'settings':
+        detail += ' ' + row.id[-1] + ' ' + row.search.casefold()
     score = 0
     for word in words:
         if name.startswith(word):
             continue
-        if word in name or word in detail:
+        if word in name:
             score += 1
+        elif word in detail:
+            score += 2
         else:
             letters = iter(name)
             if not all(c in letters for c in word):
                 return None
-            score += 2
+            score += 3
     return score
 
 
@@ -211,7 +221,10 @@ def _items(verb, records):
     for row in records[:512]:
         if verb == 'settings':
             if _safe(row) and row.isidentifier():
-                yield lists.Item(('settings', 'open', row), row.capitalize(), 'System Settings')
+                if row == 'ai' and 'actions' in records:
+                    continue
+                title, keywords = search.PAGES.get(row, (row.capitalize(), ''))
+                yield lists.Item(('settings', 'open', row), title, 'System Settings', keywords)
         elif isinstance(row, dict):
             target = row.get('id')
             if verb == 'windows' and type(target) is int and target > 0:
@@ -224,7 +237,9 @@ def _items(verb, records):
             elif verb == 'open' and _safe(target):
                 yield lists.Item(('open', '@' + target), _text(row.get('name')) or target, '@' + target)
             elif verb == 'chat' and _safe(target) and _THREAD.fullmatch(target):
-                yield lists.Item(('chat', target), _text(row.get('title')) or 'Conversation', target)
+                detail = ' · '.join(filter(None, (_text(row.get('provider')), _text(row.get('state')), target)))
+                yield lists.Item(('chat', target), _text(row.get('title')) or 'Conversation', detail,
+                                 identity=_text(row.get('revision')))
 
 
 def can_preview(target):
@@ -233,7 +248,7 @@ def can_preview(target):
 
 def _actions(argv):
     if argv[0] in RECORDS:
-        return [('Open in ' + _GROUPS[argv[0]][0], 'record')]
+        return [('Open in ' + _GROUPS[argv[0]][0], 'record'), ('View details', 'details')]
     cmd = lists.Command(argv)
     choices = [(_GROUPS[argv[0]][1], cmd)]
     if can_preview(argv):
@@ -243,14 +258,26 @@ def _actions(argv):
     elif argv[0] == 'chat':
         choices.append(('Open in Assistant', lists.Command(('assistant', 'open', argv[-1]))))
     choices.append(('Edit command', lists.Command(argv, draft=True)))
+    if not can_preview(argv):
+        choices.append(('View details', 'details'))
     return choices
 
 
 def _collection(rows):
-    return lists.Collection('Find', rows, -1, lambda i: _actions(rows[i].id))
+    multiple = len({row.id[0] for row in rows}) > 1
+
+    def actions(i):
+        options = _actions(rows[i].id)
+        if multiple:
+            options.append(('Only this group', 'group'))
+        return options
+
+    return lists.Collection('Find', rows, -1, actions)
 
 
 class Find:
+    scope = ''
+
     def __init__(self, view, args, *, download_day=None, excluding=None):
         self.project = view.project_root
         # A request for downloaded PDFs stays scoped even when the search is
@@ -260,17 +287,26 @@ class Find:
         self.recent = view.find_recent = getattr(view, 'find_recent', deque(maxlen=32))
         self.details = True
         self.hidden = self.note = ''
-        self.close()
+        self._reset()
         self.browser.query = console_cli.clean(redact_terminal_scrollback(' '.join(args)[:128]))[:128]
-        self.refresh(reset=True)
+        self.refresh(reset=True, submitted=True)
+
+    def _verify(self, view, target):
+        self.refresh(submitted=target[0] == 'chat' and bool(self.conversations))
+        return self.browser.selected == target
 
     def collection(self):
         # Own the Browser so both filter and menu are revoked on a privacy change.
         return None
 
     def close(self):
+        self._reset()
+
+    def _reset(self):
+        self.inspector = None
         self.next_tick = None
         self.rows, self.identities = [], {}
+        self.conversations = []
         self.browser = lists.Browser(_collection([]))
 
     def _hide(self, reason):
@@ -283,10 +319,12 @@ class Find:
         if self.download_day:
             return
         query, kind = _query(self.browser.query)
+        if kind == 'document':
+            kind = 'files'
         if self.personal and len(query.replace(' ', '')) >= 3 and kind in ('', 'files', *KINDS):
             return ['_find', query, kind]
 
-    def refresh(self, reset=False):
+    def refresh(self, reset=False, *, submitted=False):
         if reason := _status(self):
             return self._hide(reason)
         rows, missing, identities = [], [], {}
@@ -308,6 +346,7 @@ class Find:
             except _ERRORS:
                 missing.append(_GROUPS[verb][0])
         hits = []
+        query, kind = _query(self.browser.query)
         if args := self._recall_args():
             try:
                 data = console_cli.rpc(args)
@@ -316,14 +355,38 @@ class Find:
                 hits = list(_recall_rows(data['results'], identities))
             except _ERRORS:
                 missing.append('Recall')
+        # Only a submitted query may search conversation text. The library
+        # returns matching metadata, never the message, draft or tool output.
+        if submitted:
+            self.conversations = []
+            if (not self.download_day and self.personal and kind in ('', 'chat')
+                    and len(query.replace(' ', '')) >= 3):
+                try:
+                    data = console_cli.execute(['chats', query])
+                    if _private(data):
+                        return self._hide(_UNAVAILABLE)
+                    self.conversations = list(_items('chat', data['threads']))
+                except _ERRORS:
+                    missing.append('Conversation text')
         if reason := _status(self):
             return self._hide(reason)
         self.note = 'Unavailable · ' + ', '.join(missing) if missing else ''
         b = self.browser
         if b.selected in self.identities and self.identities[b.selected] != identities.get(b.selected):
             b.selected = None
+        current = {row.id: row for row in rows if row.id[0] == 'chat'}
+        self.conversations = [row for row in self.conversations if row.identity and row == current.get(row.id)]
+        if self.personal:
+            hits.extend(self.conversations)
+        else:
+            self.conversations.clear()
+        if b.selected and b.selected[0] == 'chat' and b.index >= 0:
+            if current.get(b.selected) != b.visible[b.index]:
+                b.selected = None
         self.rows, self.identities = rows, identities
         self._filter(b.query, hits if self.personal else [], reset=reset or bool(self.hidden))
+        if self.inspector and (not b.selected or self.inspector.row != b.visible[b.index]):
+            self.inspector = None
         self.hidden = ''
         self.next_tick = time.monotonic() + 2
 
@@ -331,17 +394,19 @@ class Find:
         # Only Recall knows whether an indexed body matched. Its snippet need
         # not contain every word, and is dropped on the very next edit.
         b = self.browser
+        if reset and text != b.query:
+            self.conversations.clear()
         query, kind = _query(text)
         words = query.casefold().split()
         recent = {key: i for i, key in enumerate(self.recent)}
         matches = {}
         for row in self.rows:
-            if _matches_type(row, kind) and (score := _score(row, words)) is not None:
+            if search.matches_type(row, kind) and (score := _score(row, words)) is not None:
                 matches[row.id] = score, row
         for row in hits:
-            if _matches_type(row, kind):
+            if search.matches_type(row, kind):
                 score = _score(row, words)
-                matches[row.id] = (score if score is not None else 1), row
+                matches[row.id] = (score if score is not None else 2), row
         order = {name: i for i, name in enumerate(_GROUPS)}
 
         def rank(pair):
@@ -349,7 +414,9 @@ class Find:
             index = recent.get(_recent_key(row.id), -1) if recent else -1
             return order[row.id[0]], score, -index
 
-        rows = [row for _, row in sorted(matches.values(), key=rank)]
+        # A follow-up is an ordered subset of the original list.
+        ranked = matches.values() if self.scope else sorted(matches.values(), key=rank)
+        rows = [row for _, row in ranked]
         # The shared browser owns selection and its action stack. Feed it the
         # already filtered collection without applying its substring filter.
         b.query = ''
@@ -360,11 +427,15 @@ class Find:
 
     def paste(self, text):
         b = self.browser
-        if not self.hidden and not b.stack:
+        if not self.hidden and not b.stack and not self.inspector:
             self._filter(console_cli.clean(redact_terminal_scrollback((b.query + text)[:128]))[:128])
 
     def key(self, view, key):
         b = self.browser
+        if self.inspector:
+            if self.inspector.key(view, key) == 'back':
+                self.inspector = None
+            return
         if key in lists.BACK and not b.stack:
             return 'back'
         if self.hidden:
@@ -375,19 +446,40 @@ class Find:
         if not b.stack and key in ('\x15', '\x7f', '\b', curses.KEY_BACKSPACE):
             self._filter('' if key == '\x15' else b.query[:-1])
             return
+        if not b.stack and key == '\x12':
+            self.refresh(reset=not b.visible, submitted=True)
+            return
         if not b.stack and key == '\x10':
             self.details = not self.details
             return
-        if not b.stack and key == '\x0f' and can_preview(b.selected):
-            result = 'preview'
+        if not b.stack and key == '\x0f' and b.selected:
+            result = 'preview' if can_preview(b.selected) else 'details'
         else:
             result = b.key(key)
-        if isinstance(result, lists.Command) or result in ('record', 'preview'):
+        if result == 'group':
+            query, _ = _query(b.query)
+            kind = {'open': 'app', 'run': 'workflow'}.get(b.selected[0], b.selected[0])
+            scoped = f'type:{kind} {query}'
+            b.stack.clear()
+            if len(scoped) > 128:
+                self.note = 'Shorten the search before adding a filter.'
+                return
+            b.query = scoped
+            self.refresh(submitted=True)
+            return
+        if isinstance(result, lists.Command) or result in ('record', 'preview', 'details'):
             # Re-fetch before sending even a draft to the prompt. Never retarget
             # a stale click or menu slot when its original match disappeared.
             target = b.selected
-            self.refresh()
-            if self.browser.selected != target:
+            if not self._verify(view, target):
+                return
+            if result == 'details':
+                from console_followup import Details
+                row = b.visible[b.index]
+                b.stack.clear()
+                lines = [text for text, style in self._details(row) if style != 'title']
+                self.inspector = Details(_GROUPS[target[0]][0], row.label, lines)
+                self.inspector.row = row
                 return
             if result == 'record':
                 try:
@@ -417,28 +509,40 @@ class Find:
 
     def draw(self, view, put, h, w, age=None):
         b, palette = self.browser, view.palette
+        if self.inspector:
+            return self.inspector.draw(view, put, h, w, age)
         if b.stack:
             return b.draw(view, put, h, w, age)
         count = f'{b.index+1} / {len(b.visible)}'
-        title = 'Downloads' if self.download_day else 'Find'
+        title = self.scope or ('Downloads' if self.download_day else 'Find')
         put(0, 2, 'lumen  /  ' + title if w >= 36 else title, 'title')
         put(0, w-2-len(count), count, 'muted')
         palette.rail(put, 1, w, age)
         query = b.query
         while width(query) > w-6:
             query = query[1:]
-        placeholder = 'Search the desktop'
-        if self.download_day:
+        placeholder = 'Filter these results' if self.scope else 'Search the desktop'
+        if self.download_day and not self.scope:
             placeholder = 'Filter other downloads' if self.excluding else 'Filter PDF names'
         put(2, 2, '❯ ' + (query or clip(placeholder, w-6)), 'accent' if query else 'muted')
-        if self.download_day and not self.hidden:
+        if self.scope and not self.hidden:
+            put(3, 2, clip('From your search · Esc to follow up', w-4), 'muted')
+        elif self.download_day and not self.hidden:
             label = 'PDFs modified' if w >= 29 and not self.excluding else 'Modified'
             put(3, 2, f'{label} {self.download_day}', 'muted')
+        elif not self.hidden and self.personal:
+            phrase, kind = _query(b.query)
+            if kind in ('', 'chat') and len(phrase.replace(' ', '')) >= 3:
+                put(3, 2, clip('Ctrl+R Search conversation text', w-4), 'muted')
         b.cells.clear()
         if self.hidden or not b.visible:
             put(4, 2, clip(self.hidden or 'No matches', w-4), 'muted')
-            retry = 'Esc for a wider search' if self.download_day else 'Try a name or ID'
-            put(5, 2, clip('Retrying automatically' if self.hidden else retry, w-4), 'muted')
+            retry = 'Ctrl+U Clear filter' if self.scope else 'Try a name or ID'
+            if self.download_day:
+                retry = 'Esc for a wider search'
+            if self.hidden:
+                retry = 'Esc Back' if self.scope else 'Retrying automatically'
+            put(5, 2, clip(retry, w-4), 'muted')
         else:
             split = w * 3 // 5 if self.details and w >= 92 and b.index >= 0 else w
             self._draw_rows(put, palette, h, split)
@@ -453,8 +557,7 @@ class Find:
             row = b.visible[b.index]
             record = b.selected[0] in RECORDS
             hint = f'↑↓ Move   Enter {verb}   → Actions'
-            if can_preview(b.selected):
-                hint += '   Ctrl+O Quick Look'
+            hint += '   Ctrl+O Quick Look' if can_preview(b.selected) else '   Ctrl+O Inspect'
             if not record:
                 hint += '   Tab Edit'
             if w >= 92:
@@ -462,7 +565,9 @@ class Find:
             hint += '   Esc Back'
             if b.selected[0] in ('open', 'files', 'windows') and width(hint)+14 <= w-3:
                 hint += ' & follow up'
-            detail = (row.search or row.detail) if record else lists.Command(b.selected).line
+            detail = row.search or row.detail
+            if not record and not row.search:
+                detail = lists.Command(b.selected).line
             if width(hint) > w-3:
                 hint = f'Enter {verb}  →  Esc'
                 if w >= 92:
@@ -472,17 +577,26 @@ class Find:
         view.screen.move(h-2, 0)
         view.screen.refresh()
 
+    def _details(self, row):
+        lines = [(row.label, 'title'), (row.detail, 'muted')]
+        if row.search:
+            lines.append((row.search, 'text'))
+        if row.id[0] == 'chat' and row in self.conversations:
+            query, _ = _query(self.browser.query)
+            if _score(row, query.casefold().split()) is None:
+                lines.append(('Match in conversation text', 'text'))
+        if row.id[0] == 'files':
+            identity = self.identities[row.id]
+            lines.append((f'Modified {search.modified(identity)} · {identity[3]:,} B', 'text'))
+            lines.append((row.id[1], 'muted'))
+        return lines
+
     def _draw_details(self, put, h, w, split):
         row = self.browser.visible[self.browser.index]
         for y in range(4, h-3):
             put(y, split, '│', 'muted')
-        lines = [('DETAILS', 'accent'), (row.label, 'title'), (row.detail, 'muted')]
-        if row.search:
-            lines.append((row.search, 'text'))
-        if row.id[0] == 'files':
-            lines.append((row.id[1], 'muted'))
         y = 4
-        for text, style in lines:
+        for text, style in [('DETAILS', 'accent'), *self._details(row)]:
             for line in wrap(text, w-split-4):
                 if y >= h-3:
                     return
