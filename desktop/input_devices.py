@@ -21,14 +21,14 @@ COMPOSE = {'': 'System default', 'compose:menu': 'Menu', 'compose:rctrl': 'Right
 SUMMON = {'': 'Super+F12', 'W-F11': 'Super+F11', 'W-S-F12': 'Super+Shift+F12', 'off': 'Off'}
 CHOICES = {'layout': LAYOUTS, 'second': SECOND, 'compose': COMPOSE, 'summon': SUMMON}
 POINTER = {'speed': 50, 'accelProfile': 1}
-MOUSE = dict(POINTER, naturalScroll=0, leftHanded=0)
-PAD = dict(MOUSE, naturalScroll=1, tap=1, disableWhileTyping=1, sendEventsMode=0, clickMethod=0, scrollMethod=0)
+MOUSE = dict(POINTER, naturalScroll=1, leftHanded=0)
+PAD = dict(MOUSE, tap=1, disableWhileTyping=1, sendEventsMode=0, clickMethod=0, scrollMethod=0)
 GROUPS = {'mouse': ('non-touch', MOUSE), 'pad': ('touchpad', PAD), 'stick': ('pointing-stick', POINTER)}
 DEFAULTS = {f'{group}.{k}': v for group, (_, prefs) in GROUPS.items() for k,v in prefs.items()}
 DEFAULTS.update(repeatRate=25, repeatDelay=600, summonHeight=55)
 # The compositor leaves an unwritten option to the device. These defaults are
 # ours, so they are written for an account that never chose.
-WRITTEN = {'pad.naturalScroll': DEFAULTS['pad.naturalScroll']}
+WRITTEN = {key: DEFAULTS[key] for key in ('mouse.naturalScroll', 'pad.naturalScroll')}
 OPTIONS = {'accelProfile': ('flat','adaptive'), 'sendEventsMode': ('yes','disabledOnExternalMouse'),
            'clickMethod': ('clickfinger','buttonAreas'), 'scrollMethod': ('twoFinger','edge')}
 
