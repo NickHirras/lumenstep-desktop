@@ -58,7 +58,7 @@ FROM docker.io/library/debian:trixie-slim AS locker
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gcc libcairo2-dev libpam0g-dev libwayland-dev \
-    libxkbcommon-dev meson pkg-config wayland-protocols xz-utils && \
+    libxkbcommon-dev meson patch pkg-config wayland-protocols xz-utils && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /locker
 COPY login/locker/ /locker/

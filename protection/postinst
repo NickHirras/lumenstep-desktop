@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+[ "$1" = configure ] || exit 0
+# Debian's own tool puts the sign-in wait into the system's sign-in rules, and
+# leaves them alone where an administrator has written them by hand.
+pam-auth-update --package

@@ -44,6 +44,7 @@ The ISO is amd64 and UEFI only. It is not built in CI and is not part of a relea
 | Browser | Firefox ESR from Debian | Pinned beside Files in the dock. |
 | Installer | `lumenstep-installer`, for the USB drive only | The app, its helpers and the engine configuration. Removed from the installed system. The archive carries it for one purpose: a USB drive [updating its installer](#updating-the-installer). |
 | Saved copies | `lumenstep-restore` | See [restore/README.md](../restore/README.md). |
+| Protection | `lumenstep-protection` | A 30-second wait after five wrong passwords, and Debian's security updates installed on their own. Neither runs from the USB drive: its account has no password, and `lumenstep-installer` holds the update timers back. See [protection/README.md](../protection/README.md). |
 | Updates | Debian's archive and `lumenstep-archive` | An installed system updates from `deb.debian.org` and from LumenStep's signed archive. The build checks the archive key against the one `docs/install.sh` pins. |
 
 ## Design

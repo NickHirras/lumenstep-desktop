@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run by PAM, as root, when someone's session opens. pam_faillock keeps each
+# account's wrong passwords in a file that account owns, and only root can make
+# one. The lock screen checks a password as the person it locks, not as root,
+# so without a file already there it could count nothing.
+set -eu
+[ "${PAM_TYPE:-}" = open_session ] || exit 0
+name=${PAM_USER:-}
+case $name in ''|.*|*/*) exit 0 ;; esac
+id -u -- "$name" >/dev/null 2>&1 || exit 0
+[ -d /run/faillock ] || install -d -m 755 /run/faillock
+[ -e "/run/faillock/$name" ] || install -m 600 -o "$name" /dev/null "/run/faillock/$name"

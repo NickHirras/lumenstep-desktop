@@ -1,0 +1,108 @@
+SPDX-License-Identifier: MIT
+
+Tell a wrong password from an account that was turned away before its password
+was asked for, which is what PAM does while someone has to wait after too many
+wrong ones. The check and the process it runs in are otherwise swaylock's own.
+
+diff -u -r src/comm.c new/comm.c
+--- src/comm.c
++++ new/comm.c
+@@ -79,8 +79,8 @@
+ 	return size;
+ }
+ 
+-bool write_comm_reply(bool success) {
+-	return write_full(comm[1][1], &success, sizeof(success));
++bool write_comm_reply(char reply) {
++	return write_full(comm[1][1], &reply, sizeof(reply));
+ }
+ 
+ bool spawn_comm_child(void) {
+@@ -132,8 +132,8 @@
+ 	return result;
+ }
+ 
+-bool read_comm_reply(bool *auth_success) {
+-	if (read_full(comm[1][0], auth_success, sizeof(*auth_success)) <= 0) {
++bool read_comm_reply(char *reply) {
++	if (read_full(comm[1][0], reply, sizeof(*reply)) <= 0) {
+ 		swaylock_log(LOG_ERROR, "Failed to read pw result");
+ 		return false;
+ 	}
+diff -u -r src/include/comm.h new/include/comm.h
+--- src/include/comm.h
++++ new/include/comm.h
+@@ -7,11 +7,17 @@
+ 
+ bool spawn_comm_child(void);
+ ssize_t read_comm_request(char **buf_ptr);
+-bool write_comm_reply(bool success);
++// The answer to a request is one of these.
++enum comm_reply {
++	COMM_REPLY_WRONG,
++	COMM_REPLY_RIGHT,
++	COMM_REPLY_REFUSED, // turned away before the password was asked for
++};
++bool write_comm_reply(char reply);
+ // Requests the provided password to be checked. The password is always cleared
+ // when the function returns.
+ bool write_comm_request(struct swaylock_password *pw);
+-bool read_comm_reply(bool *auth_success);
++bool read_comm_reply(char *reply);
+ // FD to poll for password authentication replies.
+ int get_comm_reply_fd(void);
+ 
+diff -u -r src/include/swaylock.h new/include/swaylock.h
+--- src/include/swaylock.h
++++ new/include/swaylock.h
+@@ -97,6 +97,7 @@
+ 	enum input_state input_state; // state of the password buffer and key inputs
+ 	uint32_t highlight_start; // position of highlight; 2048 = 1 full turn
+ 	int failed_attempts;
++	bool refused; // the last attempt was turned away unasked
+ 	bool run_display, locked;
+ 	struct ext_session_lock_manager_v1 *ext_session_lock_manager_v1;
+ 	struct ext_session_lock_v1 *ext_session_lock_v1;
+diff -u -r src/main.c new/main.c
+--- src/main.c
++++ new/main.c
+@@ -1038,11 +1038,12 @@
+ 
+ static void comm_in(int fd, short mask, void *data) {
+ 	if (mask & POLLIN) {
+-		bool auth_success = false;
+-		if (!read_comm_reply(&auth_success)) {
++		char reply = COMM_REPLY_WRONG;
++		if (!read_comm_reply(&reply)) {
+ 			exit(EXIT_FAILURE);
+ 		}
+-		if (auth_success) {
++		state.refused = reply == COMM_REPLY_REFUSED;
++		if (reply == COMM_REPLY_RIGHT) {
+ 			// Authentication succeeded
+ 			state.run_display = false;
+ 		} else {
+diff -u -r src/pam.c new/pam.c
+--- src/pam.c
++++ new/pam.c
+@@ -116,6 +116,10 @@
+ 
+ 		state.password = pw_buf;
+ 		int pam_status = pam_authenticate(auth_handle, 0);
++		/* The conversation takes the password when PAM asks for it. Still
++		 * here, nothing asked: the account was turned away first, as it is
++		 * while it has to wait after too many wrong passwords. */
++		bool asked = state.password == NULL;
+ 		password_buffer_destroy(pw_buf, size);
+ 		pw_buf = NULL;
+ 		state.password = NULL;
+@@ -126,7 +130,8 @@
+ 				get_pam_auth_error(pam_status));
+ 		}
+ 
+-		if (!write_comm_reply(success)) {
++		if (!write_comm_reply(success ? COMM_REPLY_RIGHT :
++				asked ? COMM_REPLY_WRONG : COMM_REPLY_REFUSED)) {
+ 			exit(EXIT_FAILURE);
+ 		}
+ 

@@ -40,4 +40,5 @@ sddm-theme=sddm, qml6-module-qtquick-controls, qml6-module-qtqml-workerscript, f
 boot=grub2-common, plymouth, plymouth-label, fonts-dejavu-core, initramfs-tools
 greeter=greetd, kbd, mate-polkit, python3-gi, swaybg, libpam-systemd, dbus-user-session, systemd, sed
 installer=live-boot, live-boot-initramfs-tools, sudo, apt, qt6-qpa-plugins, btrfs-progs, dosfstools, e2fsprogs, ntfs-3g, rsync, squashfs-tools, os-prober, efibootmgr, grub-efi-amd64-signed, shim-signed
+protection=libpam-modules, libpam-modules-bin, libpam-runtime, unattended-upgrades
 restore=snapper, btrfs-assistant, btrfs-progs, grub2-common, grub-common, pkexec, polkitd, python3, swaybg, util-linux, sed

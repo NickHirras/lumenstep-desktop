@@ -1,0 +1,10 @@
+Name: LumenStep sign-in wait: forget the count after the right password
+Default: yes
+Priority: 0
+Auth-Type: Additional
+Auth:
+	optional	pam_faillock.so authsucc conf=/etc/security/lumenstep-sign-in.conf
+Session-Type: Additional
+Session-Interactive-Only: yes
+Session:
+	optional	pam_exec.so quiet /usr/lib/lumenstep/protection/count

@@ -363,6 +363,20 @@ printf '%s\n' /etc/grub.d/41_snapshots-btrfs /etc/grub.d/42_lumenstep-restore /e
 install -m755 restore/{postinst,prerm,postrm} "$dest/DEBIAN/"
 finish 'Saved copies of LumenStep and the way back to one' runtime compositor
 
+# What looks after a computer that LumenStep is the system of: a short wait
+# after too many wrong passwords, and Debian's security updates on their own.
+# Like Restore it changes the whole computer, so the desktop does not pull it
+# in on a Debian that somebody else set up. The USB drive carries it.
+begin protection all
+install -Dm644 -t "$dest/usr/share/pam-configs" protection/pam/*
+install -Dm644 protection/sign-in.conf "$dest/etc/security/lumenstep-sign-in.conf"
+install -Dm644 protection/notice "$root/protection/notice"
+install -m755 protection/count "$root/protection/count"
+install -m644 protection/README.md "$doc/README.md"
+echo /etc/security/lumenstep-sign-in.conf >"$dest/DEBIAN/conffiles"
+install -m755 protection/{postinst,prerm} "$dest/DEBIAN/"
+finish 'A wait after too many wrong passwords, and automatic security updates'
+
 # What an account is offered at its first sign-in. Its helper uses the shell's
 # own modules for the picture and the accounts, so it needs this version of it.
 begin welcome
@@ -395,6 +409,9 @@ if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     install -Dm644 installer/live/greetd.conf "$dest/usr/lib/systemd/system/greetd.service.d/zz-lumenstep-live.conf"
     install -Dm644 installer/live/lumenstep-live-user.service "$dest/usr/lib/systemd/system/lumenstep-live-user.service"
     install -Dm644 installer/live/initramfs.conf "$dest/usr/share/initramfs-tools/conf.d/lumenstep-live"
+    for timer in apt-daily apt-daily-upgrade; do
+        install -Dm644 installer/live/no-updates.conf "$dest/usr/lib/systemd/system/$timer.timer.d/lumenstep-live.conf"
+    done
     # The app, and the helpers it asks about drives and networks.
     mkdir -p "$root/opt"
     cp -r /opt/LumenInstaller.app "$root/opt/"

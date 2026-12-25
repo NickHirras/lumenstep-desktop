@@ -373,7 +373,8 @@ static void drawFieldChrome(NSTextField *field) {
     BOOL caps, warning, checkingPower, shared, cardPresented, waiting;
     // `direct` skips the username of the only account. `opening` marks the first
     // question of that sign-in, which appears before anyone has touched the form.
-    BOOL direct, opening;
+    // `mustWait` is a sign-in the system refused to start until a wait is over.
+    BOOL direct, opening, mustWait;
     NSTask *powerTask;
     NSArray *indicators;
 }
@@ -1067,8 +1068,20 @@ static NSString *formattedGreeterClock(void) {
     return self;
 }
 
+// After too many wrong passwords the system answers the next try with this
+// sentence in place of a question (protection/notice, sent by PAM). It is the
+// reason, so it stays up in place of advice about usernames and keyboards.
+- (BOOL)tellsToWait:(NSString *)text {
+    NSString *notice = [NSString stringWithContentsOfFile:@"/usr/lib/lumenstep/protection/notice"
+                                                 encoding:NSUTF8StringEncoding error:NULL];
+    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    notice = [notice stringByTrimmingCharactersInSet:space];
+    return [notice length] && [[text stringByTrimmingCharactersInSet:space] isEqualToString:notice];
+}
+
 - (void)reset:(NSString *)message {
-    phase = Choose; entry = nil; deadline = 0; opening = NO; pendingPower = nil; promptHeight = 24.0;
+    BOOL waited = mustWait;
+    phase = Choose; entry = nil; deadline = 0; opening = NO; mustWait = NO; pendingPower = nil; promptHeight = 24.0;
     [prompt release]; prompt = nil;
     [secret setStringValue:@""]; [visible setStringValue:@""];
     [secret setHidden:YES]; [visible setHidden:YES]; [cancel setHidden:YES];
@@ -1084,6 +1097,9 @@ static NSString *formattedGreeterClock(void) {
         [self setStatusText:message isWarning:YES nudge:!alreadyShown];
     } else [self message:nil];
     if (direct) [self begin]; else [self focusEntry];
+    // Someone told to wait has usually just typed a password, and may type it
+    // again. Continue takes the keyboard, so those keys land in no field.
+    if (waited) [[self window] makeFirstResponder:submit];
 }
 
 // The field that takes typing now. The pills hand the keyboard back to it.
@@ -1179,8 +1195,14 @@ static NSString *formattedGreeterClock(void) {
         [self reset:status]; return;
     }
     NSString *kind = [response objectForKey:@"auth_message_type"];
+    NSString *text = [response objectForKey:@"auth_message"];
+    BOOL said = [type isEqual:@"auth_message"] && [text isKindOfClass:[NSString class]];
+    if (said && [kind isEqual:@"info"] && [self tellsToWait:text]) {
+        mustWait = YES;
+        [self warn:[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]];
+    }
     opening = direct && phase == Creating;
-    if (opening && !([type isEqual:@"auth_message"] && ([kind isEqual:@"secret"] || [kind isEqual:@"visible"]))) {
+    if (opening && !(said && ([kind isEqual:@"secret"] || [kind isEqual:@"visible"]))) {
         // Nobody has asked to sign in yet. An account without a password, a
         // fingerprint reader or a refusal waits for Continue at the username.
         direct = NO;
@@ -1188,9 +1210,10 @@ static NSString *formattedGreeterClock(void) {
         return;
     }
     if ([type isEqual:@"error"]) {
-        [self warn:phase == Starting ? @"Couldn’t open the desktop. Try signing in again." :
-            direct ? @"Sign-in failed. Check your keyboard layout." :
-            @"Sign-in failed. Check your username and keyboard layout, then try again."];
+        if (!mustWait)
+            [self warn:phase == Starting ? @"Couldn’t open the desktop. Try signing in again." :
+                direct ? @"Sign-in failed. Check your keyboard layout." :
+                @"Sign-in failed. Check your username and keyboard layout, then try again."];
         [self request:[NSDictionary dictionaryWithObject:@"cancel_session" forKey:@"type"] phase:Cancelling];
         return;
     }
@@ -1205,11 +1228,12 @@ static NSString *formattedGreeterClock(void) {
                 phase:Starting];
         return;
     }
-    if (![type isEqual:@"auth_message"] || (phase != Creating && phase != Answering)) _exit(1);
-    NSString *text = [response objectForKey:@"auth_message"];
-    if (![text isKindOfClass:[NSString class]]) _exit(1);
+    if (!said || (phase != Creating && phase != Answering)) _exit(1);
     if ([kind isEqual:@"info"] || [kind isEqual:@"error"]) {
-        if ([kind isEqual:@"error"]) [self warn:text]; else [self message:text];
+        // The sentence about waiting is already up, and it stays.
+        if (!mustWait) {
+            if ([kind isEqual:@"error"]) [self warn:text]; else [self message:text];
+        }
         [self request:[NSDictionary dictionaryWithObject:@"post_auth_message_response" forKey:@"type"] phase:Answering];
         return;
     }

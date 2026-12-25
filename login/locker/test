@@ -4,7 +4,7 @@
 # against a host account. Successful PAM login is tested in login/vm-check.
 set -euo pipefail
 if [[ -z ${1:-} ]]; then
-    exec timeout 45 podman run --rm --init --network=none -v "$PWD:/src:ro" \
+    exec timeout 90 podman run --rm --init --network=none -v "$PWD:/src:ro" \
         "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash /src/login/locker/test container
 fi
 test -e /run/.containerenv
@@ -12,13 +12,25 @@ if [[ $1 = container ]]; then
     for p in compositor session; do
         dpkg-deb -x /src/build/packages/lumenstep-${p}_*.deb /
     done
-    printf 'auth required pam_deny.so\n' >/etc/pam.d/swaylock
+    install -Dm644 /src/protection/notice /usr/lib/lumenstep/protection/notice
     install -m 755 /src/login/locker/test /tmp/locker-test
-    install -m 700 -d -o lumen /tmp/seat
-    runuser -u lumen -- env XDG_RUNTIME_DIR=/tmp/seat LUMEN_SEAT_RUNTIME=/tmp/seat \
-        WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
-        dbus-run-session -- /opt/lumen/labwc-native -S 'bash /tmp/locker-test guest'
-    test -f /tmp/seat/passed
+    # Two answers from the system. It asks for the password and finds it wrong:
+    # the made-up account has none. Or it turns the try away unasked, with its
+    # sentence about waiting, as it does after too many wrong passwords.
+    for answer in wrong refused; do
+        if [[ $answer = wrong ]]; then
+            printf 'auth requisite pam_unix.so\n' >/etc/pam.d/swaylock
+        else
+            printf 'auth optional pam_echo.so file=/usr/lib/lumenstep/protection/notice\nauth requisite pam_deny.so\n' \
+                >/etc/pam.d/swaylock
+        fi
+        rm -rf /tmp/seat
+        install -m 700 -d -o lumen /tmp/seat
+        runuser -u lumen -- env XDG_RUNTIME_DIR=/tmp/seat LUMEN_SEAT_RUNTIME=/tmp/seat \
+            WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH=/opt/lumen \
+            dbus-run-session -- /opt/lumen/labwc-native -S "bash /tmp/locker-test $answer"
+        test -f /tmp/seat/passed
+    done
     exit
 fi
 trap 'labwc -e' EXIT
@@ -32,19 +44,37 @@ grim typed.png
 wtype -k Escape -s 200
 grim cleared.png
 wtype -d 35 'incorrect' -k Return
-sleep .7
-grim retry.png
-pgrep -x swaylock-lumen >/dev/null
-python3 - <<'PY'
-from PIL import Image, ImageChops
+python3 - "$1" "$(cat /usr/lib/lumenstep/protection/notice)" <<'PY'
+import subprocess
+import sys
+import time
+from PIL import Image, ImageChops, ImageOps
+answer, notice = sys.argv[1:]
 def field(file):
     im = Image.open(file + '.png').convert('RGB')
     x,y = im.width//2, im.height//2
     return im.crop((x-164,y+16,x+164,y+100))
 idle = field('initial')
+# The system takes a moment over a wrong password, and the answer stays up for three seconds.
+end = time.monotonic() + 10
+while True:
+    subprocess.run(['grim', 'retry.png'], check=True)
+    if (196,67,86) in field('retry').getdata():
+        break
+    assert time.monotonic() < end, 'the try was never shown as turned down'
+    time.sleep(.2)
+subprocess.run(['pgrep', '-x', 'swaylock-lumen'], check=True, stdout=subprocess.DEVNULL)
 for state in ('typed', 'cleared', 'retry'):
     assert ImageChops.difference(idle, field(state)).getbbox(), state
-assert (196,67,86) in field('retry').getdata()
-print('Verified locked, masked input, clear and authentication rejection states')
+# What it says under the field is the reason: a wrong password, or the wait.
+x, y = Image.open('retry.png').size
+card = Image.open('retry.png').crop((x // 2 - 230, y // 2 - 160, x // 2 + 230, y // 2 + 160))
+card = card.resize((card.width * 2, card.height * 2), Image.LANCZOS)
+ImageOps.autocontrast(ImageOps.grayscale(card)).save('words.png')
+said = ' '.join(subprocess.run(['tesseract', 'words.png', '-', '--psm', '11'],
+                               capture_output=True, text=True, check=True).stdout.split())
+assert (notice in said) == (answer == 'refused'), said
+assert ('unlock. Try again' in said) == (answer == 'wrong'), said
+print('Verified locked, masked input, clear and a try that was', answer)
 PY
 touch passed

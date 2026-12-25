@@ -13,6 +13,9 @@ screen is kept as a screenshot under build/iso/test/<scenario>/shots.
                disc and Secure Boot off. Then an update of everything fits.
     restore    Break the installed system twice and restore it: from the
                desktop, and from the startup menu when the desktop won't start.
+    protection Five wrong passwords at the installed system's sign-in screen,
+               and five more at its lock screen: each time the next try
+               waits, the wait ends, and the right password still works.
     small      A drive too small to install on stops the flow, untouched.
     failure    The drive fails in the middle of an installation.
 
@@ -69,6 +72,9 @@ openssl x509 -noout -subject -in /etc/ssl/certs/ssl-cert-snakeoil.pem | grep -q 
 [ "$(stat -c '%a %U:%G' /etc/ssl/private/ssl-cert-snakeoil.key)" = '640 root:ssl-cert' ]
 [ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/America/Chicago ]
 /usr/lib/lumenstep/restore/restore ready
+apt-config dump | grep -qx 'APT::Periodic::Unattended-Upgrade "1";'
+systemctl is-active -q apt-daily.timer apt-daily-upgrade.timer
+grep -q 'pam_faillock.so preauth' /etc/pam.d/common-auth
 grep -q "Restore LumenStep" /boot/grub/grub.cfg
 grep -q "^menuentry 'LumenStep GNU/Linux' " /boot/grub/grub.cfg
 ! grep -q "^menuentry 'Debian" /boot/grub/grub.cfg
@@ -277,6 +283,7 @@ def live(run):
         mokutil --sb-state; grep -ow boot=live /proc/cmdline
         echo "swap in use: $(swapon --noheadings | wc -l)"
         echo "failed units: $(systemctl --failed --no-legend | wc -l)"
+        echo "updates on their own: $(systemctl is-active apt-daily.timer apt-daily-upgrade.timer | paste -sd' ')"
         pgrep -u live -x labwc-native >/dev/null && echo compositor running
         pgrep -u live -f desktop/shell.py >/dev/null && echo shell running
         ls /etc/ssl/private/*.key 2>/dev/null | sed 's/^/made with the image: /'
@@ -286,6 +293,8 @@ def live(run):
     assert 'SecureBoot enabled' in state and 'boot=live' in state, state
     assert 'swap in use: 0' in state and 'compositor running' in state and 'shell running' in state, state
     assert 'failed units: 0' in state, run.guest('systemctl --failed --no-legend')
+    # Nothing fetches or installs updates while the computer runs from the USB drive.
+    assert 'updates on their own: inactive inactive' in state, state
     # No private key that every copy of the ISO would share.
     assert 'made with the image' not in state, state
     estimated_zone(run)
@@ -686,6 +695,88 @@ def restore(run):
     aside = run.guest('btrfs subvolume list / | grep -c rootfs_backup')
     run.note(f'systems set aside after tidying: {aside}')
     assert aside == '1', aside
+
+
+def protection(run):
+    base = os.path.join(OUT, 'installed.qcow2')
+    if not os.path.exists(base):
+        raise vm.Failure('no installed drive: run the install scenario first')
+    disk = vm.overlay(base, os.path.join(run.dir, 'drive.qcow2'))
+    shutil.copyfile(os.path.join(OUT, 'installed.fd'), os.path.join(run.dir, 'firmware.fd'))
+    machine = run.start(disks=[(disk, DRIVE)], network='none')
+    machine.wait_agent(240)
+    run.wait_for('pgrep -x LumenGreeter >/dev/null', 180, 'the sign-in screen')
+    time.sleep(5)
+    tries, wait = (int(run.guest(f"sed -n 's/^{name} = //p' /etc/security/lumenstep-sign-in.conf"))
+                   for name in ('deny', 'unlock_time'))
+    notice = run.guest('cat /usr/lib/lumenstep/protection/notice')
+    run.note(f'{tries} wrong passwords, then: {notice}')
+
+    def counted():
+        return int(run.guest(f"faillock --user {LOGIN} | grep -c ' V$' || true"))
+
+    def wrong_passwords():
+        for attempt in range(1, tries + 1):
+            machine.type('not it')
+            machine.key('ret')
+            run.wait_for(f"[ $(faillock --user {LOGIN} | grep -c ' V$') = {attempt} ]", 30,
+                         f'wrong password {attempt} to be counted')
+            # The system holds its answer to a wrong password for up to three
+            # seconds after counting it. Then the question comes back.
+            time.sleep(5)
+
+    def told(name):
+        run.count += 1
+        path = os.path.join(run.dir, 'shots', f'{run.count:02d}-{name}.png')
+        machine.wait_text(notice, path, 20, tinted=True)
+
+    # 1. The sign-in screen. The fifth wrong password is answered with the
+    # wait at once, and the password field is gone.
+    wrong_passwords()
+    told('sign-in-wait')
+    # A password typed again out of habit lands in no field, and Continue is
+    # turned away while the wait lasts. Neither is counted. Had the keys
+    # reached the username, Continue would have asked about somebody else and
+    # been given a password to ask for.
+    machine.type('habit')
+    machine.key('ret')
+    time.sleep(3)
+    told('sign-in-still-waiting')   # Still about maya: the keys reached no field.
+    assert counted() == tries, 'a try during the wait was counted'
+    assert not run.guest(f'pgrep -u {LOGIN} -f desktop/shell.py || true'), 'signed in during the wait'
+    time.sleep(wait + 1)
+    machine.key('ret')
+    time.sleep(3)
+    run.shot('sign-in-after-the-wait')
+    machine.type(PASSWORD)
+    machine.key('ret')
+    run.wait_for(f'pgrep -u {LOGIN} -f desktop/shell.py >/dev/null', 120, 'the desktop after the wait')
+    assert counted() == 0, 'the right password did not forget the count'
+    run.note('sign-in screen: the wait was shown, ended, and the right password signed in')
+    time.sleep(8)
+
+    # 2. The lock screen, which checks the password as the person it locks.
+    # The count is a file of theirs that opening the session made.
+    owner = run.guest(f'stat -c %U /run/faillock/{LOGIN}')
+    assert owner == LOGIN, f'the count for {LOGIN} belongs to {owner}'
+    machine.key('meta_l', 'l')
+    run.wait_for('pgrep -x swaylock-lumen >/dev/null', 30, 'the lock screen')
+    time.sleep(3)
+    run.shot('locked')
+    wrong_passwords()
+    # It says so on the next try, even with the right password.
+    machine.type(PASSWORD)
+    machine.key('ret')
+    told('lock-wait')
+    assert counted() == tries, 'a try during the wait was counted'
+    assert run.guest('pgrep -x swaylock-lumen'), 'unlocked during the wait'
+    time.sleep(wait + 1)
+    machine.type(PASSWORD)
+    machine.key('ret')
+    run.wait_for('! pgrep -x swaylock-lumen >/dev/null', 30, 'the screen to unlock after the wait')
+    assert counted() == 0, 'unlocking did not forget the count'
+    run.shot('unlocked')
+    run.note('lock screen: the wait was shown, ended, and the right password unlocked')
 
 
 def small(run):
@@ -1197,7 +1288,8 @@ def update_offline(run):
     run.untouched('offline, up to the name')
 
 
-SCENARIOS = {'live': live, 'install': install, 'virtual': virtual, 'restore': restore, 'small': small, 'failure': failure}
+SCENARIOS = {'live': live, 'install': install, 'virtual': virtual, 'restore': restore, 'protection': protection,
+             'small': small, 'failure': failure}
 BESIDE = {'beside-linux': beside_linux, 'beside-windows': beside_windows, 'beside-stops': beside_stops}
 UPDATES = {'update': update, 'update-refused': update_refused, 'update-offline': update_offline}
 

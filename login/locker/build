@@ -7,6 +7,8 @@ echo 'e7e4561aa04a2e94e04d301accac5b923322219bbbfc833de69be34cbd31ee77  source.t
 tar xf source.tar.xz --strip-components=1
 # Replace only the circular indicator. Retain upstream buffer ownership,
 # frame callbacks, lock acknowledgement, input, PAM and process isolation.
+# The one change to the password check is what it reports back.
+patch -p1 --fuzz=0 <refused.patch
 sed -e '/^const float TYPE_INDICATOR_RANGE/,/^static void surface_frame_handle_done/{ /^static void surface_frame_handle_done/!d; }' \
     -e '/^static void configure_font_drawing/,$d' render.c >lumen.c
 cat indicator.c >>lumen.c

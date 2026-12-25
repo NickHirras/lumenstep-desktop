@@ -1,0 +1,7 @@
+Name: LumenStep sign-in wait: count a wrong password
+Default: yes
+Priority: 0
+Auth-Type: Primary
+Auth:
+	[success=1 default=ignore]	pam_succeed_if.so quiet service = sshd
+	[default=die]	pam_faillock.so authfail conf=/etc/security/lumenstep-sign-in.conf

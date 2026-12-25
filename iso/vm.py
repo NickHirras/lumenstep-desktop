@@ -382,6 +382,27 @@ class Machine:
         finally:
             os.unlink(path)
 
+    def tinted_text(self):
+        """The text in the middle of the screen where it is small and coloured
+        on a tint of its own colour, as the warning under a password field is.
+        The reader makes little of that, so it is given the middle alone, twice
+        the size, in the one colour that sets red words apart from pink."""
+        width, height, pixels = self.pixels()
+        across, down = min(width, 520), min(height, 400)
+        left, top = (width - across) // 2, (height - down) // 2
+        rows = []
+        for row in range(top, top + down):
+            start = (row * width + left) * 3 + 1
+            wide = bytes(value for value in pixels[start:start + across * 3:3] for _ in range(2))
+            rows += [wide, wide]
+        path = os.path.join(self.work, "tinted.pgm")
+        with open(path, "wb") as picture:
+            picture.write(b"P5 %d %d 255\n" % (across * 2, down * 2) + b"".join(rows))
+        try:
+            return ocr(path)
+        finally:
+            os.unlink(path)
+
     def settle(self, path, seconds=20, quiet=0.6):
         """Take a screenshot once the picture has stopped changing."""
         deadline = time.monotonic() + seconds
@@ -400,13 +421,14 @@ class Machine:
                 raise Failure(f"the screen was still changing after {seconds} seconds: {path}")
             time.sleep(0.15)
 
-    def wait_text(self, words, path, seconds=60, pale=False):
+    def wait_text(self, words, path, seconds=60, pale=False, tinted=False):
         """Wait until the screen shows the given words, and keep that screenshot.
-        pale looks for pale words on a coloured ground: see pale_text."""
+        pale looks for pale words on a coloured ground: see pale_text. tinted
+        looks for small coloured ones in the middle: see tinted_text."""
         deadline = time.monotonic() + seconds
         while True:
             self.screenshot(path)
-            seen = " ".join((self.pale_text() if pale else ocr(path)).split())
+            seen = " ".join((self.pale_text() if pale else self.tinted_text() if tinted else ocr(path)).split())
             if words.lower() in seen.lower():
                 return path
             if time.monotonic() > deadline:

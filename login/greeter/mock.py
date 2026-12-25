@@ -69,6 +69,27 @@ def accounts(*names):
     Path('/etc/passwd').write_text('\n'.join(kept) + '\n')
 
 
+def quiet():
+    """Nothing more is asked of the system until someone presses a key."""
+    time.sleep(1)
+    assert not select.select([conn], [], [], 0)[0], 'asked again without a key press'
+
+
+def shown():
+    """The words on the sign-in card, enlarged and in grey so the small coloured ones read."""
+    words = ''
+    for output in ('HEADLESS-1', 'HEADLESS-2'):
+        data = subprocess.check_output(['grim', '-o', output, '-s', '1', '-t', 'ppm', '-'])
+        screen = Image.open(io.BytesIO(data))
+        x, y = screen.width // 2, screen.height // 2
+        card = screen.crop((x - 230, y - 160, x + 230, y + 160))
+        card = card.resize((card.width * 2, card.height * 2), Image.LANCZOS)
+        ImageOps.autocontrast(ImageOps.grayscale(card)).save(home / 'shown.png')
+        words += subprocess.run(['tesseract', str(home / 'shown.png'), '-', '--psm', '11'],
+                                capture_output=True, text=True, check=True).stdout
+    return ' '.join(words.split())
+
+
 def wait_for(done):
     end = time.monotonic() + PATIENCE
     while not done():
@@ -82,6 +103,11 @@ helper = Path('/usr/lib/lumenstep/greeter/power.py')
 assert os.path.exists('/run/.containerenv')
 helper.parent.mkdir(parents=True, exist_ok=True)
 helper.write_text(f'import sys\nopen({str(power)!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n')
+# The sentence the system sends in place of a question while an account waits.
+notice = Path('/src/protection/notice').read_text()
+waits = Path('/usr/lib/lumenstep/protection/notice')
+waits.parent.mkdir(parents=True, exist_ok=True)
+waits.write_text(notice)
 
 # Before any client paints, the compositor must cover both outputs with
 # the same centered, cropped landscape, including after a scale change.
@@ -102,10 +128,10 @@ with socket.socket(socket.AF_UNIX) as server:
     server.listen()
     bare = screen()
     server.settimeout(PATIENCE)
-    for case in ("invalid", "normal", "preview", "single", "blank", "finger", "pick"):
+    for case in ("invalid", "normal", "preview", "single", "blank", "finger", "wait", "pick"):
         invalid = case == "invalid"
         # With several accounts nothing is chosen. The only account needs no choice.
-        accounts(*(['fixture'] if case in ("single", "blank", "finger") else ['fixture', 'other']))
+        accounts(*(['fixture'] if case in ("single", "blank", "finger", "wait") else ['fixture', 'other']))
         wait_for(lambda: screen() == bare)
         app = subprocess.Popen([program, '-GSBackend', 'libgnustep-wayland',
                                 '-GSTheme', os.environ['ROOT'] + '/work/build/Lumen.theme', '-GSSuppressAppIcon', 'YES'])
@@ -180,6 +206,49 @@ with socket.socket(socket.AF_UNIX) as server:
                 reply('success')
                 assert app.wait(PATIENCE) == 0
                 continue
+            if case == "wait":
+                # After too many wrong passwords the system answers with its
+                # sentence about waiting where the question would be. It stays
+                # up, nothing asks again by itself, and a password typed out of
+                # habit reaches no field.
+                assert request('create_session') == {'username': 'fixture'}
+                reply('auth_message', auth_message_type='secret', auth_message='Password: ')
+                submit('wrong')
+                assert request('post_auth_message_response')['response'] == 'wrong'
+                reply('error', error_type='auth_error', description='failed')
+                request('cancel_session')
+                reply('success')
+                assert request('create_session') == {'username': 'fixture'}
+                reply('auth_message', auth_message_type='info', auth_message=notice)
+                request('cancel_session')
+                reply('success')
+                quiet()
+                assert notice.strip() in shown() and 'Sign-in failed' not in shown(), shown()
+                subprocess.run(['wtype', '-s', '150', '-d', '50', 'habit', '-s', '150'], check=True)
+                assert 'habit' not in shown(), shown()
+                # Continue asks again. Still waiting, the sentence is the reason given.
+                keys('Return')
+                assert request('create_session') == {'username': 'fixture'}
+                reply('auth_message', auth_message_type='info', auth_message=notice)
+                assert request('post_auth_message_response').get('response') is None
+                reply('error', error_type='auth_error', description='failed')
+                request('cancel_session')
+                reply('success')
+                quiet()
+                assert notice.strip() in shown() and 'Sign-in failed' not in shown(), shown()
+                # The wait over, Continue brings the password back.
+                keys('Return')
+                assert request('create_session') == {'username': 'fixture'}
+                reply('auth_message', auth_message_type='secret', auth_message='Password: ')
+                time.sleep(.4)
+                assert notice.strip() not in shown(), shown()
+                submit('sample')
+                assert request('post_auth_message_response')['response'] == 'sample'
+                reply('success')
+                assert request('start_session')['cmd'] == ['/usr/bin/lumenstep-session']
+                reply('success')
+                assert app.wait(PATIENCE) == 0
+                continue
             if case == "pick":
                 # Down lists the local accounts under the username. Return picks
                 # one, and a second Return continues with it.
@@ -246,4 +315,4 @@ with socket.socket(socket.AF_UNIX) as server:
             reply('success')
             assert app.wait(PATIENCE) == 0
 (home / 'passed').touch()
-print('Verified greeter framing, Escape, rejection, retry, prompts, the single account, an account with nothing to ask, the account list, the keyboard menu, normal and preview session handoff')
+print('Verified greeter framing, Escape, rejection, retry, prompts, the single account, an account with nothing to ask, the wait after too many wrong passwords, the account list, the keyboard menu, normal and preview session handoff')

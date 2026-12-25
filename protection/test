@@ -1,0 +1,95 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Install the package on a bare Debian and give a made-up account wrong
+# passwords through the real PAM. Needs the network for Debian's packages.
+set -euo pipefail
+if [[ ${1:-} != container ]]; then
+    deb=$(realpath "${1:?usage: protection/test PATH/lumenstep-protection_*.deb}")
+    cd "$(dirname "$0")"
+    exec podman run --rm --init -v "$deb:/tmp/protection.deb:ro" -v "$PWD/test:/test:ro" \
+        "${LUMEN_TEST_IMAGE:-docker.io/library/debian:trixie}" bash /test container
+fi
+test -e /run/.containerenv
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends /tmp/protection.deb pamtester >/dev/null
+useradd -m maya
+echo 'maya:tide pool 42' | chpasswd
+notice=$(cat /usr/lib/lumenstep/protection/notice)
+conf=/etc/security/lumenstep-sign-in.conf
+setting() { sed -n "s/^$1 = //p" $conf; }
+tries=$(setting deny) wait=$(setting unlock_time)
+
+# The sentence names the wait that is set, and the wait ends.
+[[ $tries = 5 && $wait = 30 && $notice = *" $wait seconds."* ]]
+
+# Each answer is one of three: right, wrong, or turned away with the sentence.
+try() {  # service password [account that asks]
+    local said
+    said=$(printf '%s\n' "$2" | ${3:+runuser -u "$3" --} pamtester "$1" maya authenticate 2>&1 || true)
+    case $said in
+        *'successfully authenticated'*) echo right ;;
+        *"$notice"*) echo wait ;;
+        *) echo wrong ;;
+    esac
+}
+expect() {  # what, then try's arguments
+    local want=$1 got
+    shift
+    got=$(try "$@")
+    [[ $got = "$want" ]] || { echo "expected $want from ${3:-root} at $1, got $got" >&2; faillock --user maya >&2; exit 1; }
+}
+wrongs() { local n; for ((n = 0; n < $1; n++)); do expect wrong "$2" 'not it' ${3:-}; done; }
+counted() { faillock --user maya | grep -c ' V$' || true; }
+
+# One fewer than too many, then the right one: no wait, and the count is forgotten.
+for round in 1 2; do
+    wrongs $((tries - 1)) login
+    expect right login 'tide pool 42'
+    [[ $(counted) = 0 ]]
+done
+
+# Too many: even the right password waits, and waiting is not counted.
+wrongs "$tries" login
+expect wait login 'tide pool 42'
+expect wait login 'not it'
+[[ $(counted) = "$tries" ]]
+# Over the network nothing waits and nothing is counted, so guessing from
+# somewhere else cannot keep the owner out.
+printf '@include common-auth\n' >/etc/pam.d/sshd
+expect wrong sshd 'not it'
+[[ $(counted) = "$tries" ]]
+expect right sshd 'tide pool 42'
+
+# The lock screen asks as the person it locks, who cannot make the file the
+# count is kept in. Opening a session made it.
+rm -f /run/faillock/maya
+printf '@include common-auth\n' >/etc/pam.d/swaylock
+pamtester login maya open_session >/dev/null
+[[ $(stat -c '%U %a' /run/faillock/maya) = 'maya 600' ]]
+wrongs "$tries" swaylock maya
+expect wait swaylock 'tide pool 42' maya
+# After the wait there are five tries again, not one.
+sleep $((wait + 1))
+wrongs $((tries - 1)) swaylock maya
+expect right swaylock 'tide pool 42' maya
+[[ $(counted) = 0 ]]
+
+# A name that is no account makes no file.
+PAM_TYPE=open_session PAM_USER=../nobody-here /usr/lib/lumenstep/protection/count
+PAM_TYPE=open_session PAM_USER=nobody-here /usr/lib/lumenstep/protection/count
+[[ $(ls /run/faillock) = maya ]]
+
+# Debian's security updates install themselves, from Debian alone.
+settings=$(apt-config dump)
+grep -qx 'APT::Periodic::Unattended-Upgrade "1";' <<<"$settings"
+grep -qx 'APT::Periodic::Update-Package-Lists "1";' <<<"$settings"
+grep -qF 'Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";' <<<"$settings"
+! grep -i 'Origins-Pattern' <<<"$settings" | grep -qi lumenstep
+
+# Removing the package takes the wait out of the sign-in rules again.
+apt-get remove -y -qq lumenstep-protection >/dev/null
+! grep -rq 'faillock\|lumenstep' /etc/pam.d/common-*
+wrongs $((tries + 1)) login
+expect right login 'tide pool 42'
+echo 'Verified the wait after too many wrong passwords, its end, the lock screen, SSH left out, automatic security updates and removal'

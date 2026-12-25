@@ -1,0 +1,9 @@
+Name: LumenStep sign-in wait: stop another try while waiting
+Default: yes
+Priority: 1024
+Auth-Type: Primary
+Auth:
+	[success=3 default=ignore]	pam_succeed_if.so quiet service = sshd
+	[auth_err=ignore default=2]	pam_faillock.so preauth silent conf=/etc/security/lumenstep-sign-in.conf
+	optional	pam_echo.so file=/usr/lib/lumenstep/protection/notice
+	requisite	pam_deny.so

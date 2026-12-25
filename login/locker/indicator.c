@@ -51,6 +51,20 @@ static void label(cairo_t *cr, const char *text, double x, double baseline,
     cairo_show_text(cr, text);
 }
 
+// What to say when the system turned the try away without asking for the
+// password. Where LumenStep's sign-in wait is installed that is its sentence,
+// the one the sign-in screen shows. Anywhere else it is a plain one.
+static const char *refusal(void) {
+    static char said[96];
+    FILE *notice = fopen("/usr/lib/lumenstep/protection/notice", "r");
+    if (notice) {
+        if (!fgets(said, sizeof(said), notice)) said[0] = 0;
+        fclose(notice);
+        said[strcspn(said, "\n")] = 0;
+    }
+    return said[0] ? said : "Too many tries. Wait, then try again.";
+}
+
 static void draw_card(cairo_t *cr, struct swaylock_state *state) {
     bool checking = state->auth_state == AUTH_STATE_VALIDATING;
     bool typed = state->password.len != 0;
@@ -133,6 +147,7 @@ static void draw_card(cairo_t *cr, struct swaylock_state *state) {
     }
 
     const char *hint = checking ? "Please wait" :
+        rejected && state->refused ? refusal() :
         rejected ? (caps ? "Try again  ·  Caps Lock is on" : "Couldn’t unlock. Try again.") :
         caps ? "Caps Lock is on  ·  Enter to unlock" :
         cleared ? "Password cleared" :
