@@ -231,11 +231,14 @@ ctx.paint()
 large.write_to_png(png_path.replace("CoastalStudio","Large"))
 PY
 
+# The scanned, blank and password-locked PDFs come from the recognizer's own tests.
+python3 -B /desktop/test_preview_ocr.py --fixtures "$FIX/scans"
+
 echo "=== [2/4] Building Lumen Preview + Unit Tests (max 2 compile jobs) ==="
 LUMEN_JOBS=2 LUMEN_PREVIEW_BUILD_TESTS=1 bash /work/preview/build.sh
 
 echo "=== [3/4] Running Engine Unit/Integration Tests + Export Verification ==="
-/work/build/preview/lp-tests "$FIX/LumenFieldManual.pdf" "$FIX/CoastalStudio.png" "$OUT"
+/work/build/preview/lp-tests "$FIX/LumenFieldManual.pdf" "$FIX/CoastalStudio.png" "$OUT" "$FIX/scans"
 
 # Independently verify exported files with poppler-utils (or libpoppler-glib via ctypes) and ImageMagick identify
 if command -v pdfinfo >/dev/null && command -v pdftotext >/dev/null; then
@@ -370,6 +373,12 @@ if [[ -f /desktop/shell.py ]]; then
     SHELL_PID=$!
     sleep 1.4
     kill -0 "$SHELL_PID" || { head -c 1500 "$OUT/shell.log" >&2; exit 1; }
+    # The shell opens Editor at startup. Let it take focus before Preview does.
+    for _ in {1..40}; do
+        if wlrctl toplevel list state:active | grep -q '^LumenEditor'; then break; fi
+        sleep .1
+    done
+    sleep .5
 fi
 
 # Helper to verify native Wayland, Lumen.theme, and DBusMenu publication
@@ -637,6 +646,59 @@ wlrctl toplevel close app_id:LumenPreview
 timeout 10 tail --pid="$APP_PID" -f /dev/null
 wait "$APP_PID"
 
+# Test D: Scanned pages, from the notice to recognized text, in light, dark and compact windows
+sha256sum "$FIX/scans/Scanned.pdf" >/tmp/scan.sha
+XDG_STATE_HOME="$XDG_RUNTIME_DIR/state-scan" \
+    bash /work/preview/start -GSBackend libgnustep-wayland "$FIX/scans/Scanned.pdf" >"$OUT/wayland-scan.log" 2>&1 &
+APP_PID=$!
+verify_wayland_app "$OUT/wayland-scan.log"
+point 1590 990
+sleep 0.5
+grim "$OUT/native-scan-notice.png"
+wtype -k Down -k Down -k Down
+sleep .4
+grim "$OUT/native-scan-scrolled.png"
+wtype -k Home
+sleep .4
+wtype -M ctrl -M shift -k t -m shift -m ctrl
+sleep .45
+grim "$OUT/native-scan-working.png"
+wait_for_text() {
+    for _ in {1..60}; do
+        wtype -M ctrl -k c -m ctrl
+        sleep .15
+        if timeout 4 wl-paste -n </dev/null 2>/dev/null | grep -q "$1"; then return 0; fi
+    done
+    return 1
+}
+wait_for_text 'Report 4821'
+sleep .5
+point 1590 990
+grim "$OUT/native-scan-text.png"
+echo 'dark 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+sleep .8
+grim "$OUT/native-scan-text-dark.png"
+wtype -k End
+sleep .6
+grim "$OUT/native-scan-notice-dark.png"
+echo 'light 4263eb 0' > "$XDG_RUNTIME_DIR/lumen-appearance"
+wtype -k F10
+sleep .8
+grim -g '100,100 320x560' "$OUT/native-scan-compact-inspector.png"
+wtype -k Escape
+sleep .2
+wtype -k Escape
+sleep .6
+grim -g '100,100 320x560' "$OUT/native-scan-compact-notice.png"
+wtype -M ctrl -M shift -k t -m shift -m ctrl
+sleep 2.5
+grim -g '100,100 320x560' "$OUT/native-scan-compact-text.png"
+sha256sum -c /tmp/scan.sha
+wlrctl toplevel close app_id:LumenPreview
+timeout 10 tail --pid="$APP_PID" -f /dev/null
+wait "$APP_PID"
+test -z "$(ls -d "$XDG_RUNTIME_DIR"/lumen-preview-ocr-* 2>/dev/null)"
+
 if [[ -n ${reader:-} ]]; then
     kill -0 "$reader"
     grep -iE "Changing locus of focus|list item: " /tmp/orca-debug > "$OUT/focus.log"
@@ -650,7 +712,7 @@ exec 3>&- || true
 kill $SHELL_PID "$GPBS_PID" 2>/dev/null || true
 
 # Verify zero Objective-C exceptions or unrecognized selectors
-if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log" "$OUT/wayland-session-restore.log" "$OUT/wayland-expressive.log" "$OUT/wayland-pdf-restore.log" "$OUT/workflows-motion.log" "$OUT/workflows.log"; then
+if grep -Ei 'exception|unrecognized selector|segmentation fault|aborted' "$OUT/wayland-pdf.log" "$OUT/wayland-image.log" "$OUT/wayland-session-restore.log" "$OUT/wayland-expressive.log" "$OUT/wayland-pdf-restore.log" "$OUT/wayland-scan.log" "$OUT/workflows-motion.log" "$OUT/workflows.log"; then
     echo "FAIL: Runtime exception detected in Wayland logs" >&2
     exit 1
 fi

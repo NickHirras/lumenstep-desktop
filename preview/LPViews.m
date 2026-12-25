@@ -1340,6 +1340,8 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 
 - (void)drawRect:(NSRect)dirty {
+    // The notice floats above this view and is drawn after it.
+    if (![[controller textNotice] isHidden]) [[controller textNotice] setNeedsDisplay:YES];
     paint(dirty, kCanvasBg, 0);
     LPDocument *doc = [controller document];
     if (!doc) return;
@@ -1377,7 +1379,10 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
                                    dr.size.width * scale,
                                    dr.size.height * scale);
             BOOL isCur = ((NSInteger)mi == curMatch);
-            if (isCur) {
+            if (m->wholePage) {
+                // Recognized text has no position, so outline the page instead of tinting it.
+                drawRoundedStroke(NSInsetRect(mr, 2, 2), 2, isCur ? kAccent : kMuted, isCur ? 3 : 1.5);
+            } else if (isCur) {
                 [[NSColor colorWithCalibratedRed:0.15 green:0.39 blue:0.92 alpha:0.30] setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:mr xRadius:2 yRadius:2] fill];
                 drawRoundedStroke(mr, 2, kAccent, 1.8);
@@ -1713,6 +1718,88 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 
 @end
 
+// --- LPTextNoticeView ---
+
+@implementation LPTextNoticeView
+
+- (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl {
+    self = [super initWithFrame:frame];
+    if (self) {
+        actionButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [actionButton setTarget:ctrl];
+        [actionButton setOutlined:YES];
+        dismissButton = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [dismissButton setTarget:ctrl];
+        [dismissButton setAction:@selector(dismissTextNotice:)];
+        [dismissButton setIcon:LMIconClose];
+        loader = [[[LMLoadingIndicator alloc] initWithFrame:NSZeroRect] autorelease];
+        [loader setActive:NO];
+        [self addSubview:loader];
+        [self addSubview:actionButton];
+        [self addSubview:dismissButton];
+        [self setHidden:YES];
+    }
+    return self;
+}
+- (void)dealloc {
+    [status release];
+    [super dealloc];
+}
+
+- (NSString *)message { return status ?: @"Scanned page without selectable text"; }
+- (LMBarButton *)actionButton { return actionButton; }
+- (LMBarButton *)dismissButton { return dismissButton; }
+- (LMLoadingIndicator *)loader { return loader; }
+- (NSString *)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSString *)accessibilityLabel { return [self message]; }
+
++ (BOOL)stacksAtWidth:(CGFloat)width { return width < 460; }
++ (CGFloat)heightForWidth:(CGFloat)width {
+    return LMSizeControl * ([self stacksAtWidth:width] ? 2 : 1) + 2 * LMSpace2 + ([self stacksAtWidth:width] ? LMSpace1 : 0);
+}
+
+- (void)showStatus:(NSString *)text spins:(BOOL)flag width:(CGFloat)width {
+    if (text && ![text isEqual:status] && !status)
+        NSAccessibilityPostNotificationWithUserInfo(self, NSAccessibilityAnnouncementRequestedNotification,
+            [NSDictionary dictionaryWithObject:text forKey:NSAccessibilityAnnouncementKey]);
+    if (status != text) { [status release]; status = [text copy]; }
+    spins = flag;
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LPRTL([self superview]), stacked = [LPTextNoticeView stacksAtWidth:width];
+    NSRect box = NSMakeRect(0, 0, width, 1);
+    NSString *title = status ? @"Cancel" : @"Recognize Page Text";
+    [actionButton configure:status ? @"Cancel" : @"Recognize Page Text (Ctrl+Shift+T)" label:title selected:NO palette:p];
+    [actionButton setAction:status ? @selector(cancelTextAction:) : @selector(recognizePageText:)];
+    [dismissButton configure:@"Dismiss for this document" label:@"" selected:NO palette:p];
+    [dismissButton setHidden:status != nil];
+    CGFloat close = status ? 0 : LMSizeTarget + LMSpace1, action = status ? 88 : 172;
+    CGFloat second = stacked ? LMSpace2 + LMSizeControl + LMSpace1 : LMSpace2;
+    [dismissButton setFrame:LMLogicalRect(box, NSMakeRect(width - LMSpace2 - LMSizeTarget, LMSpace2, LMSizeTarget, LMSizeTarget), rtl)];
+    [actionButton setFrame:LMLogicalRect(box, NSMakeRect(stacked ? LMSpace3 : width - LMSpace2 - close - action, second,
+        stacked ? width - 2 * LMSpace3 : action, LMSizeControl), rtl)];
+    [loader setFrame:LMLogicalRect(box, NSMakeRect(LMSpace3, LMSpace2 + (LMSizeControl - LMSizeLoading) / 2,
+        LMSizeLoading, LMSizeLoading), rtl)];
+    [loader setLabel:[self message]];
+    [loader setWorkingDelayed:spins];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    CGFloat width = NSWidth([self frame]), height = [LPTextNoticeView heightForWidth:width];
+    NSRect box = NSMakeRect(0, 0, width, height);
+    paint(box, p.controlBg, LMRadiusOverlay);
+    drawRoundedStroke(NSInsetRect(box, .5, .5), LMRadiusOverlay, p.outline, LMStrokeRule);
+    BOOL stacked = [LPTextNoticeView stacksAtWidth:width];
+    CGFloat lead = spins ? LMSpace3 + LMSizeLoading + LMSpace2 : LMSpace4;
+    CGFloat trail = stacked ? (status ? LMSpace3 : LMSizeTarget + LMSpace3) : width - NSMinX([actionButton frame]) + LMSpace2;
+    if (!stacked && LPRTL([self superview])) trail = NSMaxX([actionButton frame]) + LMSpace2;
+    NSRect line = LMLogicalRect(box, NSMakeRect(lead, LMSpace2 + 7, MAX(0, width - lead - trail), 20), LPRTL([self superview]));
+    LMLabel([self message], line.origin.x, line.origin.y, line.size.width, stacked ? 12 : 13, YES, p.ink);
+}
+
+@end
+
 // --- LPInspectorView ---
 
 @interface LPAdjustmentSlider : NSSlider
@@ -1735,6 +1822,10 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 }
 @end
 
+@interface LPInspectorView (Text)
+- (LMBarButton *)addTextButton:(SEL)action;
+@end
+
 @implementation LPInspectorView
 
 - (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl {
@@ -1744,7 +1835,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
         activeTab = 0;
 
         tabSegments = [[[LMSegments alloc] initWithFrame:NSMakeRect(12, 6, 255, 32)
-            labels:[NSArray arrayWithObjects:@"Info", @"Markup", nil]
+            labels:[NSArray arrayWithObjects:@"Info", @"Markup", @"Text", nil]
             target:self action:@selector(tabSegmentChanged:)] autorelease];
         [[tabSegments buttonAtIndex:0] setToolTip:@"Document information"];
         [[tabSegments buttonAtIndex:1] setToolTip:@"Page annotations"];
@@ -1781,9 +1872,37 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
                                LPBtnSecondary, LPGlyphFlipV, controller, @selector(flipVertical:));
         resetAdjBtn = makePillBtn(self, @"Reset Adjustments", NSMakeRect(16, 304, 228, 32),
                                   LPBtnDanger, LPGlyphNone, self, @selector(resetAdjustments:));
+
+        recognizeBtn = [self addTextButton:@selector(recognizePageText:)];
+        copyTextBtn = [self addTextButton:@selector(copyRecognizedText:)];
+        editTextBtn = [self addTextButton:@selector(openRecognizedTextInEditor:)];
+        askTextBtn = [self addTextButton:@selector(askAssistantAboutText:)];
+        hideTextBtn = [self addTextButton:@selector(hideRecognizedText:)];
+        recognizedText = [[[NSTextView alloc] initWithFrame:NSZeroRect] autorelease];
+        [recognizedText setEditable:NO];
+        [recognizedText setSelectable:YES];
+        [recognizedText setRichText:NO];
+        [recognizedText setDrawsBackground:NO];
+        [recognizedText setVerticallyResizable:NO];
+        [recognizedText setTextContainerInset:NSZeroSize];
+        [[recognizedText textContainer] setWidthTracksTextView:NO];
+        [[recognizedText textContainer] setLineFragmentPadding:0];
+        [recognizedText setFont:LMFont(13.5, NO)];
+        [recognizedText setToolTip:@"Recognized text"];
+        [self addSubview:recognizedText];
     }
     return self;
 }
+
+- (LMBarButton *)addTextButton:(SEL)action {
+    LMBarButton *button = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [button setTarget:controller];
+    [button setAction:action];
+    [button setOutlined:YES];
+    [self addSubview:button];
+    return button;
+}
+- (NSTextView *)recognizedTextView { return recognizedText; }
 
 - (BOOL)isFlipped { return YES; }
 
@@ -1799,6 +1918,81 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 
 - (void)tabSegmentChanged:(LMSegments *)sender {
     [self setActiveTab:[sender selectedIndex]];
+    [controller sizeInspector];
+}
+
+// --- Recognized text ---
+
+enum { kTextPaneTop = 86, kTextPaneRow = LMSizeControl + LMSpace2 };
+
+- (NSString *)shownText {
+    return [[controller document] recognizedTextForPage:[controller currentPage]];
+}
+
+- (NSString *)textExplanation {
+    LPDocument *doc = [controller document];
+    NSUInteger page = [controller currentPage];
+    if ([controller isRecognizingText]) return [controller recognitionStatus];
+    if (![controller canRecognizeText]) return @"Unlock this PDF to recognize its text.";
+    if ([self shownText]) return @"No text was found on this page.";
+    if ([doc hasEmbeddedTextOnPage:page]) return @"This page already has selectable text. Press Ctrl+C on the page to copy it.";
+    if ([doc isScannedPage:page]) return @"This page is scanned. Recognize its text to select, copy or search it.";
+    return @"This page is blank.";
+}
+
+- (NSDictionary *)textExplanationAttributes {
+    return [NSDictionary dictionaryWithObjectsAndKeys:LMFont(13, NO), NSFontAttributeName,
+        LMRawColor(kMuted), NSForegroundColorAttributeName, nil];
+}
+
+// Wraps the text to this width and returns the height of the whole pane.
+- (CGFloat)layoutTextPaneForWidth:(CGFloat)width {
+    BOOL showing = activeTab == LPInspectorText;
+    NSString *text = showing ? [self shownText] : nil;
+    BOOL some = [text length] > 0, working = [controller isRecognizingText];
+    for (NSView *view in [NSArray arrayWithObjects:copyTextBtn, editTextBtn, askTextBtn, hideTextBtn, recognizedText, nil])
+        [view setHidden:!some];
+    [recognizeBtn setHidden:!showing || some];
+    if (!showing) return 0;
+    CGFloat w = width - 32, half = floor((w - LMSpace2) / 2);
+    BOOL rtl = LPRTL(self);
+    LMPalette p = LMPaletteCurrent();
+    NSRect bounds = NSMakeRect(0, 0, width, 1);
+    if (!some) {
+        CGFloat h = ceil(NSHeight([[self textExplanation] boundingRectWithSize:NSMakeSize(w, 1e5)
+            options:NSStringDrawingUsesLineFragmentOrigin attributes:[self textExplanationAttributes]]));
+        [recognizeBtn configure:working ? @"Cancel" : @"Recognize Page Text (Ctrl+Shift+T)"
+                          label:working ? @"Cancel" : @"Recognize Page Text" selected:NO palette:p];
+        [recognizeBtn setAction:working ? @selector(cancelTextAction:) : @selector(recognizePageText:)];
+        [recognizeBtn setEnabled:[controller canRecognizeText]];
+        [recognizeBtn setFrame:NSMakeRect(16, kTextPaneTop + h + LMSpace3, w, LMSizeControl)];
+        return NSMaxY([recognizeBtn frame]) + LMSpace4;
+    }
+    [copyTextBtn configure:@"Copy Page Text" label:@"Copy Page Text" selected:NO palette:p];
+    [editTextBtn configure:@"Open in Editor" label:@"Open in Editor" selected:NO palette:p];
+    [askTextBtn configure:@"Start an unsent Assistant draft with this text" label:@"Ask Assistant…" selected:NO palette:p];
+    [hideTextBtn configure:@"Hide Text" label:@"Hide Text" selected:NO palette:p];
+    // Two columns only where the longest label fits.
+    NSArray *buttons = [NSArray arrayWithObjects:copyTextBtn, editTextBtn, askTextBtn, hideTextBtn, nil];
+    NSUInteger columns = half < 124 ? 1 : 2, i;
+    for (i = 0; i < [buttons count]; i++)
+        [[buttons objectAtIndex:i] setFrame:LMLogicalRect(bounds, NSMakeRect(16 + (i % columns) * (half + LMSpace2),
+            kTextPaneTop + (i / columns) * kTextPaneRow, columns == 1 ? w : half, LMSizeControl), rtl)];
+    CGFloat below = kTextPaneTop + (i / columns) * kTextPaneRow + LMSpace1;
+    [askTextBtn setEnabled:!working];
+    if (![[recognizedText string] isEqual:text]) [recognizedText setString:text];
+    [recognizedText setTextColor:LMRawColor(kInk)];
+    NSTextContainer *container = [recognizedText textContainer];
+    [container setContainerSize:NSMakeSize(w, 1e7)];
+    [[recognizedText layoutManager] glyphRangeForTextContainer:container];
+    CGFloat h = ceil(NSHeight([[recognizedText layoutManager] usedRectForTextContainer:container])) + LMSpace1;
+    [recognizedText setFrame:NSMakeRect(16, below, w, h)];
+    return NSMaxY([recognizedText frame]) + LMSpace4;
+}
+
+- (CGFloat)contentHeightForWidth:(CGFloat)width {
+    if (activeTab == LPInspectorText) return [self layoutTextPaneForWidth:width];
+    return MAX(600, 100 + [[[controller document] annotationsForPage:[controller currentPage]] count] * 40);
 }
 
 - (void)syncControlsFromDocument {
@@ -1808,6 +2002,10 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     NSButton *secondBtn = [tabSegments buttonAtIndex:1];
     [secondBtn setTitle:secondLabel];
     [secondBtn setToolTip:isImg ? @"Image adjustments" : @"Page annotations"];
+    BOOL hasPages = doc && !isImg && ![doc isLocked];
+    if (doc && !hasPages && activeTab == LPInspectorText) activeTab = LPInspectorInfo;
+    [[tabSegments buttonAtIndex:2] setEnabled:hasPages];
+    [[tabSegments buttonAtIndex:2] setToolTip:hasPages ? @"Recognized text" : @"Recognized text is for unlocked PDFs"];
     [tabSegments setSelectedIndex:activeTab];
     if (isImg) {
         LPImageAdjustments adj = [doc imageAdjustments];
@@ -1839,6 +2037,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     [flipHBtn setHidden:!showAdj];
     [flipVBtn setHidden:!showAdj];
     [resetAdjBtn setHidden:!showAdj];
+    [self layoutTextPaneForWidth:NSWidth([self bounds])];
 }
 
 - (void)beginAdjustment { [controller beginAdjustment]; }
@@ -1906,6 +2105,15 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     }
 
     BOOL isImg = ([doc kind] == LPDocumentKindImage);
+
+    if (activeTab == LPInspectorText) {
+        [self drawSectionHeader:[NSString stringWithFormat:@"Recognized Text · Page %lu",
+            (unsigned long)[controller currentPage] + 1] atY:56];
+        if (![[self shownText] length])
+            [[self textExplanation] drawInRect:NSMakeRect(16, kTextPaneTop, NSWidth([self bounds]) - 32,
+                NSMinY([recognizeBtn frame]) - kTextPaneTop) withAttributes:[self textExplanationAttributes]];
+        return;
+    }
 
     if (activeTab == 1 && isImg) {
         LPImageAdjustments adj = [doc imageAdjustments];
@@ -2027,6 +2235,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
 - (void)stopDisclosureTimer;
 - (void)cancelPDFSearch;
 - (void)cancelPageWarmup;
+- (void)stopTextJobFor:(LPDocument *)doc;
 - (void)startPageWarmup;
 - (void)refreshProgressIndicator;
 - (BOOL)openDocumentAtPath:(NSString *)path allowPasswordPrompt:(BOOL)allowPrompt recordRecent:(BOOL)recordRecent;
@@ -2040,7 +2249,7 @@ static const CGFloat kPageGap   = LMLayoutPageInset;
     NSUInteger page;
     NSPoint origin;
     CGFloat zoom, floor;
-    BOOL fit, widthOnly, continuous, outline, loaded;
+    BOOL fit, widthOnly, continuous, outline, loaded, textNoticeDismissed;
     LMCheckpoint *writer;
     int lock;
     LPTabItemButton *button;
@@ -2373,8 +2582,13 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
 @implementation LPWindowController
 #import "LPWork.inc"
 #import "LPTabs.inc"
+#import "LPText.inc"
 
 - (void)dealloc {
+    [self stopTextJob];
+    [textTasks release];
+    [noticeReveal stop];
+    [noticeReveal release];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [self stopDisclosureTimer];
@@ -2400,8 +2614,11 @@ static void lpResolvePrintScale(LMPrintSettings *settings, CGFloat *outFactor, B
     [super dealloc];
 }
 
+- (void)applicationWillTerminate:(NSNotification *)note { [self stopTextJob]; }
+
 - (void)windowWillClose:(NSNotification *)note {
     windowClosed = YES;
+    [self stopTextJob];
     [self stopDisclosureTimer];
     [self cancelPDFSearch];
     [self cancelPageWarmup];
@@ -2625,6 +2842,9 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
         [item setTag:index++];
     }
     [self addMenuItem:toolsMenu title:@"Clear Page Annotations" action:@selector(clearPageAnnotationsAction:) key:@"" target:self];
+    [toolsMenu addItem:[NSMenuItem separatorItem]];
+    [self addMenuItem:toolsMenu title:@"Recognize Page Text" action:@selector(recognizePageText:) key:@"T" target:self];
+    [self addMenuItem:toolsMenu title:@"Recognize All Pages" action:@selector(recognizeAllPages:) key:@"" target:self];
 
     // Go menu
     NSMenu *goMenu = [[[NSMenu alloc] initWithTitle:@"Go"] autorelease];
@@ -2831,6 +3051,8 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [surface addSubview:canvasScroll];
     [surface addSubview:sidebarScroll];
     [surface addSubview:sideModeSegments];
+    textNotice = [[[LPTextNoticeView alloc] initWithFrame:NSZeroRect controller:self] autorelease];
+    [surface addSubview:textNotice];
 
     [[canvasScroll contentView] setPostsBoundsChangedNotifications:YES];
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -2841,6 +3063,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     [self applyAppearance];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(checkpointFinished:) name:LMCheckpointDidFinish object:nil];
+    [center addObserver:self selector:@selector(applicationWillTerminate:) name:NSApplicationWillTerminateNotification object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:LMAppearanceDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:@"GSThemeDidActivateNotification" object:nil];
     [center addObserver:self selector:@selector(appearanceChanged:) name:NSSystemColorsDidChangeNotification object:nil];
@@ -2943,6 +3166,7 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
     LMAppearanceRefresh();
     [self applyAppearance];
     [self layoutTabs];
+    [self layoutTextNotice];
     [self updateToolbarStates];
     [[window contentView] setNeedsDisplay:YES];
     for (NSView *view in [NSArray arrayWithObjects:sidebarScroll, [sidebarScroll contentView], thumbnailView,
@@ -3022,6 +3246,16 @@ static NSString *LPDecodeLocalPath(NSString *entry) {
             [progress setWorking:![operation isCancelled]];
             [progress setActive:YES];
         }
+        return;
+    }
+    if (textTask && textAllPages && (LMMotionNow() - textStartedAt) * 1000.0 >= LMTimeActivityDelay) {
+        [openLoader setWorkingDelayed:NO];
+        [progress setCompleted:textCompleted total:[textDocument pageCount] label:@"Recognizing text"];
+        [progress setWorking:YES];
+        [progress setActive:YES];
+        [prevPageBtn setHidden:YES];
+        [nextPageBtn setHidden:YES];
+        [surface setNeedsDisplay:YES];
         return;
     }
     if (searchingPDF && document && [document pageCount] > 0) {
@@ -3538,12 +3772,12 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         NSRect inspRect = properties ? NSMakeRect(0, y + 40, w, bodyH - 40)
                                      : LMLogicalRect(b, NSMakeRect(w - kInspectorW + 1, y, kInspectorW - 1, bodyH), rtl);
         [inspectorScroll setFrame:inspRect];
-        CGFloat listH = 100 + [[document annotationsForPage:currentPage] count]*40;
-        [inspectorView setFrameSize:NSMakeSize([inspectorScroll contentSize].width,MAX(bodyH,MAX(600,listH)))];
-        [inspectorView layoutControls];
+        [self sizeInspector];
     }
 
     // Document Canvas with clean viewport anchoring across sub-bar disclosures
+    if (properties && [window firstResponder] == canvasView)
+        [window makeFirstResponder:[[inspectorView tabSegments] selectedButton]];
     [canvasScroll setHidden:!hasDoc || properties];
     if (hasDoc) {
         CGFloat cx = showSide && !sidebarOverlay ? kSidebarW : 0;
@@ -3579,11 +3813,13 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     }
 
     layingOut = NO;
+    [self layoutTextNotice];
     [self updateToolbarStates];
     [surface setNeedsDisplay:YES];
 }
 
 - (void)updateToolbarStates {
+    [self visiblePageChanged];
     BOOL hasDoc = (document != nil);
     BOOL isPDF = (document && [document kind] == LPDocumentKindPDF);
     [surface setNeedsDisplay:YES];
@@ -3964,9 +4200,15 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         return;
     }
     if (!document || [document kind] != LPDocumentKindPDF) return;
+    if (![document hasEmbeddedTextOnPage:currentPage] && [[document recognizedTextForPage:currentPage] length]) {
+        [self copyRecognizedText:nil];
+        return;
+    }
     NSString *txt = [document textForPage:currentPage];
     if (![txt length]) {
-        [self setStatusBanner:@"Current page has no extractable text." isError:NO];
+        [self setStatusBanner:[document isScannedPage:currentPage] ?
+            @"This page is scanned. Press Ctrl+Shift+T to recognize its text." :
+            @"Current page has no extractable text." isError:NO];
         return;
     }
     if (!LMCopyPlainText(txt,canvasView,[canvasView visibleRect])) {
@@ -4327,6 +4569,8 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         sel_isEqual(act, @selector(exportCurrentPagePNG:))) {
         return document != nil && !operation;
     }
+    if (sel_isEqual(act, @selector(recognizePageText:)) || sel_isEqual(act, @selector(recognizeAllPages:)))
+        return [self canRecognizeText] && !textTask;
     return YES;
 }
 
@@ -4351,7 +4595,8 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         return YES;
     }
     id focus = [window firstResponder];
-    BOOL editing = [focus isKindOfClass:[NSTextView class]];
+    BOOL reading = focus == [inspectorView recognizedTextView] && focus;
+    BOOL editing = [focus isKindOfClass:[NSTextView class]] && !reading;
     if (editing && (c=='\r' || c=='\n')) { [self searchSubmitted:searchField]; return YES; }
     if (c==27) {
         if ([tabStrip cancelTabDrag]) return YES;
@@ -4375,7 +4620,8 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
             [self dismissBanner:nil];
             [canvasView setNeedsDisplay:YES];
             [self updateToolbarStates];
-        } else if (bannerText) [self dismissBanner:nil];
+        } else if (textTask) [self cancelTextAction:nil];
+        else if (bannerText) [self dismissBanner:nil];
         else if (inspectorVisible) [self toggleInspector:nil];
         else if (sidebarOverlay) [self toggleSidebar:nil];
         else return NO;
@@ -4451,6 +4697,11 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         if (document && ![canvasScroll isHidden]) {
             LP_ADD_STOP(canvasView);
             [regionHeads addObject:canvasView];
+            if (noticeShown) {
+                LP_ADD_STOP([textNotice actionButton]);
+                LP_ADD_STOP([textNotice dismissButton]);
+                [regionHeads addObject:[textNotice actionButton]];
+            }
         } else if (!document && !loadingDocument) {
             LP_ADD_STOP(welcomeOpenBtn);
             [regionHeads addObject:welcomeOpenBtn];
@@ -4494,10 +4745,10 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     }
     if (!control) return NO;
     if (c=='\t' || c==NSBackTabCharacter) { [self cycleTab:shift]; return YES; }
-    if (editing) {
-        if (c=='c') { [focus copy:nil]; return YES; }
+    if (editing || reading) {
+        if (c=='c' && (editing || [focus selectedRange].length)) { [focus copy:nil]; return YES; }
         if (c=='a' && !shift) { [focus selectAll:nil]; return YES; }
-        if (c=='z') {
+        if (c=='z' && editing) {
             if (shift) [[focus undoManager] redo]; else [[focus undoManager] undo];
             return YES;
         }
@@ -4518,6 +4769,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
             break;
         case 'a': if (!shift) return NO; [markupBtn acknowledge]; [self toggleMarkupBar:nil]; break;
         case 'z': if (!shift) [undoBtn acknowledge]; [self history:shift]; break;
+        case 't': if (!shift) return NO; if ([self canRecognizeText] && !textTask) [self recognizePageText:nil]; break;
         case 'c': [copyImageBtn acknowledge]; [self copyPageTextAction:nil]; break;
         case 'k': [cropBtn acknowledge]; [self toggleCropMode:nil]; [window makeFirstResponder:canvasView]; break;
         case 'l': [rotLeftBtn acknowledge]; [self rotateLeft:nil]; break;
@@ -4726,12 +4978,15 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
 
     // Privacy invariant: NEVER expose page text if the PDF tab is password-locked / awaiting password.
     if (!activeLocked && document && [document kind] == LPDocumentKindPDF && actPageCount > 0) {
-        NSString *rawPageText = [document textForPage:currentPage] ?: @"";
+        NSString *rawPageText = [document readableTextForPage:currentPage] ?: @"";
         BOOL truncated = NO;
         NSString *excerpt = lpBoundedUTF8String(rawPageText, 4096, &truncated);
         [ctx setObject:excerpt forKey:@"page_text_excerpt"];
         [ctx setObject:[NSNumber numberWithBool:truncated] forKey:@"page_text_truncated"];
+        [ctx setObject:[NSNumber numberWithBool:[document recognizedTextForPage:currentPage] != nil] forKey:@"current_page_has_ocr"];
     }
+    // Always NO for images and locked PDFs, which are never read.
+    [ctx setObject:[NSNumber numberWithBool:!activeLocked && [document isScannedPage:currentPage]] forKey:@"current_page_scanned"];
     return ctx;
 }
 
@@ -4849,7 +5104,7 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
         NSUInteger totalHits = 0;
         NSUInteger nPages = [document pageCount];
         for (NSUInteger p = 0; p < nPages; p++) {
-            NSString *ptxt = [document textForPage:p];
+            NSString *ptxt = [document readableTextForPage:p];
             if (![ptxt length]) continue;
             NSRange searchRange = NSMakeRange(0, [ptxt length]);
             while (searchRange.location < [ptxt length] && searchRange.length > 0) {
@@ -4879,6 +5134,9 @@ static NSString *lpZoomModeString(BOOL fit, BOOL widthOnly) {
             hits, @"matches",
             nil];
     }
+
+    if ([op isEqualToString:@"ocr_page"] || [op isEqualToString:@"recognize_text"])
+        return [self performTextRecognition:safeArgs];
 
     return [NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithBool:NO], @"ok",

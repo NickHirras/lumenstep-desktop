@@ -25,6 +25,8 @@
 @class LPToolSelectionMark;
 @class LPSubbarRevealView;
 
+typedef enum { LPInspectorInfo = 0, LPInspectorEdit = 1, LPInspectorText = 2 } LPInspectorTab;
+
 typedef enum {
     LPGlyphNone = 0,
     LPGlyphSidebar,
@@ -171,9 +173,25 @@ typedef enum {
 - (void)clearSelectedAnnotation;
 @end
 
+// Offers recognition on a scanned page, then shows its status and Cancel in the same place.
+@interface LPTextNoticeView : LMRevealView {
+    LMBarButton *actionButton, *dismissButton;
+    LMLoadingIndicator *loader;
+    NSString *status; // Nil while recognition is only offered
+    BOOL spins;
+}
+- (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl;
++ (CGFloat)heightForWidth:(CGFloat)width;
+- (void)showStatus:(NSString *)text spins:(BOOL)flag width:(CGFloat)width;
+- (NSString *)message;
+- (LMBarButton *)actionButton;
+- (LMBarButton *)dismissButton;
+- (LMLoadingIndicator *)loader;
+@end
+
 @interface LPInspectorView : NSView {
     LPWindowController *controller; // unretained
-    NSInteger activeTab; // 0 = Info, 1 = Adjust / Markup
+    NSInteger activeTab; // LPInspectorTab
     NSSlider *brightnessSlider;
     NSSlider *contrastSlider;
     NSSlider *saturationSlider;
@@ -183,6 +201,8 @@ typedef enum {
     LPPillButton *flipVBtn;
     LPPillButton *resetAdjBtn;
     LMSegments *tabSegments;
+    NSTextView *recognizedText;
+    LMBarButton *recognizeBtn, *copyTextBtn, *editTextBtn, *askTextBtn, *hideTextBtn;
 }
 - (id)initWithFrame:(NSRect)frame controller:(LPWindowController *)ctrl;
 - (void)setActiveTab:(NSInteger)tab;
@@ -190,6 +210,8 @@ typedef enum {
 - (LMSegments *)tabSegments;
 - (void)syncControlsFromDocument;
 - (void)layoutControls;
+- (CGFloat)contentHeightForWidth:(CGFloat)width;
+- (NSTextView *)recognizedTextView;
 @end
 
 @interface LPWindowController : NSObject <NSWindowDelegate, LMSplitButtonMenuProvider, LMPrintSheetDelegate> {
@@ -323,6 +345,22 @@ typedef enum {
     NSUInteger startupPage;
     BOOL awaitingPassword;
     NSString *awaitingPasswordPath;
+
+    // Text recognition (LPText.inc)
+    LPTextNoticeView *textNotice;
+    LMTransition *noticeReveal;
+    NSRect noticeFrame;
+    BOOL noticeShown;
+    NSUInteger noticePage;        // The last page and document that were checked
+    LPDocument *noticeDocument;   // unretained, compared only
+    NSTask *textTask;
+    NSMutableArray *textTasks;    // Includes canceled children until they end
+    NSFileHandle *textOutput, *textErrors;
+    LPDocument *textDocument;
+    LMActivity *textActivity;
+    NSUInteger textPage, textLastPage, textCompleted, textFoundPages;
+    NSTimeInterval textStartedAt;
+    BOOL textAllPages, textStaging, textReveals;
 }
 
 - (void)startApplication;
@@ -362,6 +400,12 @@ typedef enum {
 - (BOOL)isLoadingDocument;
 - (BOOL)isSearchingPDF;
 - (LPDocumentCanvasView *)canvasView;
+- (LPInspectorView *)inspector;
+- (LPTextNoticeView *)textNotice;
+- (BOOL)canRecognizeText;
+- (BOOL)isRecognizingText;
+- (NSString *)recognitionStatus; // Nil when idle
+- (void)sizeInspector;
 - (LMSegments *)sidebarModeSegments;
 - (LMProgress *)progressIndicator;
 - (CGFloat)revealedFindBarHeight;
@@ -426,6 +470,15 @@ typedef enum {
 - (void)cancelCropAction:(id)sender;
 - (void)undoAction:(id)sender;
 - (void)copyPageTextAction:(id)sender;
+- (void)recognizePageText:(id)sender;
+- (void)recognizeAllPages:(id)sender;
+- (void)cancelTextAction:(id)sender;
+- (void)dismissTextNotice:(id)sender;
+- (void)showRecognizedText:(id)sender;
+- (void)hideRecognizedText:(id)sender;
+- (void)copyRecognizedText:(id)sender;
+- (void)openRecognizedTextInEditor:(id)sender;
+- (void)askAssistantAboutText:(id)sender;
 - (void)clearPageAnnotationsAction:(id)sender;
 - (void)deleteSelectedAnnotationAction:(id)sender;
 - (void)previousPage:(id)sender;

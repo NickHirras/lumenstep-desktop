@@ -1115,6 +1115,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     [redoStack release];
     [sourceVersion release];
     [pdfPassword release];
+    [pagesWithText release];
+    [scannedPages release];
+    [recognizedText release];
     [imageOwner release];
     [exportOperation release];
     [super dealloc];
@@ -1663,6 +1666,14 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     }
     g_list_free_full(matches, (GDestroyNotify)poppler_rectangle_free);
     g_object_unref(page);
+    NSString *recognized = [results count] ? nil : [self recognizedTextForPage:pageIndex];
+    if (recognized && [recognized rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        LPSearchMatch *m = [[[LPSearchMatch alloc] init] autorelease];
+        m->pageIndex = pageIndex;
+        m->rect = NSMakeRect(0, 0, pw, ph);
+        m->wholePage = YES;
+        [results addObject:m];
+    }
     return results;
 }
 
@@ -1685,6 +1696,136 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
     if (txt) g_free(txt);
     g_object_unref(page);
     return res;
+}
+
+// --- Scanned Pages & Recognized Text ---
+
+- (BOOL)canReadPage:(NSUInteger)pageIndex {
+    return kind == LPDocumentKindPDF && popplerDoc && !isLocked && pageIndex < pageCount;
+}
+
+- (BOOL)hasEmbeddedTextOnPage:(NSUInteger)pageIndex {
+    if (![self canReadPage:pageIndex]) return NO;
+    NSNumber *key = [NSNumber numberWithUnsignedInteger:pageIndex];
+    NSNumber *known = [pagesWithText objectForKey:key];
+    if (!known) {
+        NSMutableCharacterSet *blank = [[[NSCharacterSet whitespaceAndNewlineCharacterSet] mutableCopy] autorelease];
+        [blank formUnionWithCharacterSet:[NSCharacterSet controlCharacterSet]];
+        known = [NSNumber numberWithBool:
+            [[[self textForPage:pageIndex] stringByTrimmingCharactersInSet:blank] length] > 0];
+        if (!pagesWithText) pagesWithText = [NSMutableDictionary new];
+        [pagesWithText setObject:known forKey:key];
+    }
+    return [known boolValue];
+}
+
+// Draws the source page small, without edits, and looks for anything besides one flat color.
+static BOOL pageShowsInk(PopplerPage *page) {
+    double w = 0, h = 0;
+    poppler_page_get_size(page, &w, &h);
+    double scale = 96.0 / MAX(1.0, MAX(w, h));
+    int pxW = MAX(1, (int)lround(w * scale)), pxH = MAX(1, (int)lround(h * scale));
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, pxW, pxH);
+    cairo_t *cr = cairo_create(surf);
+    cairo_set_source_rgb(cr, 1, 1, 1);
+    cairo_paint(cr);
+    cairo_scale(cr, scale, scale);
+    poppler_page_render(page, cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(surf);
+    const unsigned char *data = cairo_image_surface_get_data(surf);
+    int stride = cairo_image_surface_get_stride(surf), low = 255, high = 0;
+    for (int y = 0; data && y < pxH && high - low <= 12; y++) {
+        const uint32_t *row = (const uint32_t *)(data + y * stride);
+        for (int x = 0; x < pxW; x++)
+            for (int shift = 0; shift < 24; shift += 8) {
+                int value = (row[x] >> shift) & 0xff;
+                low = MIN(low, value);
+                high = MAX(high, value);
+            }
+    }
+    cairo_surface_destroy(surf);
+    return high - low > 12;
+}
+
+- (BOOL)isScannedPage:(NSUInteger)pageIndex {
+    if (![self canReadPage:pageIndex] || [self hasEmbeddedTextOnPage:pageIndex]) return NO;
+    NSNumber *key = [NSNumber numberWithUnsignedInteger:pageIndex];
+    NSNumber *known = [scannedPages objectForKey:key];
+    if (!known) {
+        PopplerPage *page = poppler_document_get_page((PopplerDocument *)popplerDoc, (int)pageIndex);
+        if (!page) return NO;
+        GList *images = poppler_page_get_image_mapping(page);
+        known = [NSNumber numberWithBool:images || pageShowsInk(page)];
+        if (images) poppler_page_free_image_mapping(images);
+        g_object_unref(page);
+        if (!scannedPages) scannedPages = [NSMutableDictionary new];
+        [scannedPages setObject:known forKey:key];
+    }
+    return [known boolValue];
+}
+
+- (NSString *)recognizedTextForPage:(NSUInteger)pageIndex {
+    return [recognizedText objectForKey:[NSNumber numberWithUnsignedInteger:pageIndex]];
+}
+
+- (void)setRecognizedText:(NSString *)text forPage:(NSUInteger)pageIndex {
+    if (![self canReadPage:pageIndex]) return;
+    NSNumber *key = [NSNumber numberWithUnsignedInteger:pageIndex];
+    if (!recognizedText) recognizedText = [NSMutableDictionary new];
+    if (text) [recognizedText setObject:[[text copy] autorelease] forKey:key];
+    else [recognizedText removeObjectForKey:key];
+}
+
+- (NSString *)readableTextForPage:(NSUInteger)pageIndex {
+    NSString *found = [self hasEmbeddedTextOnPage:pageIndex] ? nil : [self recognizedTextForPage:pageIndex];
+    return [found length] ? found : [self textForPage:pageIndex];
+}
+
+- (NSString *)password { return pdfPassword; }
+- (BOOL)sourceHasChanged { return ![LPFileVersion(filePath) isEqual:sourceVersion]; }
+
+NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSString *text, NSString **reason) {
+    if (reason) *reason = @"Could not save the draft. Check free space in your home folder.";
+    const char *configured = getenv("XDG_STATE_HOME");
+    NSString *state = configured && configured[0] == '/' ? [NSString stringWithUTF8String:configured]
+        : [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
+    NSString *folder = [state stringByAppendingPathComponent:@"lumenstep/preview-ocr"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES
+        attributes:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions]
+             error:NULL];
+    int dir = open([folder fileSystemRepresentation], O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (dir < 0) return nil;
+    fchmod(dir, 0700);
+
+    // Leave room in a 255-byte name for the page and a copy number.
+    NSString *stem = [document stringByDeletingPathExtension];
+    while ([stem lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 200)
+        stem = [stem substringToIndex:[stem rangeOfComposedCharacterSequenceAtIndex:[stem length] - 1].location];
+    NSString *base = [NSString stringWithFormat:@"%@ - Page %lu", stem, (unsigned long)page], *file = nil;
+    int fd = -1;
+    for (int copy = 1; copy < 1000; copy++) {
+        file = [base stringByAppendingString:copy > 1 ? [NSString stringWithFormat:@" %d.md", copy] : @".md"];
+        fd = openat(dir, [file fileSystemRepresentation], O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    if (fd < 0) { close(dir); return nil; }
+    NSData *body = [[NSString stringWithFormat:@"# %@ — Page %lu\n\n%@", document, (unsigned long)page, text]
+        dataUsingEncoding:NSUTF8StringEncoding];
+    const char *bytes = [body bytes];
+    size_t left = [body length];
+    while (left) {
+        ssize_t wrote = write(fd, bytes, left);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) break;
+        bytes += wrote;
+        left -= wrote;
+    }
+    BOOL saved = !left && !fsync(fd);
+    if (close(fd)) saved = NO;
+    if (!saved) unlinkat(dir, [file fileSystemRepresentation], 0);
+    close(dir);
+    return saved ? [folder stringByAppendingPathComponent:file] : nil;
 }
 
 // --- Safe Atomic Save As / Export ---

@@ -19,7 +19,11 @@
     { "package": "libglib2.0-0t64", "license": "LGPL-2.1-or-later", "purpose": "GLib/GObject runtime for Poppler GLib" },
     { "package": "libgnustep-gui0.32", "license": "LGPL-2.1-or-later", "purpose": "GNUstep GUI/AppKit runtime" },
     { "package": "libgnustep-base1.31", "license": "LGPL-2.1-or-later", "purpose": "GNUstep Foundation runtime" },
-    { "package": "gnustep-back0.32-cairo", "license": "LGPL-2.1-or-later", "purpose": "GNUstep Cairo backend" }
+    { "package": "gnustep-back0.32-cairo", "license": "LGPL-2.1-or-later", "purpose": "GNUstep Cairo backend" },
+    { "package": "tesseract-ocr", "license": "Apache-2.0", "purpose": "Offline text recognition for scanned pages, run by desktop/preview_ocr.py" },
+    { "package": "tesseract-ocr-eng", "license": "Apache-2.0", "purpose": "English recognition data" },
+    { "package": "gir1.2-poppler-0.18", "license": "GPL-2.0-or-later", "purpose": "Page text and rasterization in desktop/preview_ocr.py" },
+    { "package": "python3-gi-cairo", "license": "LGPL-2.1-or-later", "purpose": "Cairo surfaces for the page pictures" }
   ],
   "test_dependencies": [
     { "package": "poppler-utils", "purpose": "pdfinfo/pdftotext verification of exported PDFs" },

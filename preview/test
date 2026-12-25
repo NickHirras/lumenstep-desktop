@@ -14,4 +14,4 @@ exec podman run --rm --network=none --init --userns=keep-id --security-opt mask=
     -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro" \
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
     -v "$PWD/build/preview:/work/build/preview" -v "$PWD/build/preview:/out" \
-    "$image" bash -ec 'mkdir -p "$HOME"; timeout 120 bash /work/preview/test.sh'
+    "$image" bash -ec 'mkdir -p "$HOME"; timeout 240 bash /work/preview/test.sh'

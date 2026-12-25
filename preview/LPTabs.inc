@@ -281,6 +281,7 @@
     if (!victim) return;
 
     if (victim != activeTab && ![victim->doc isDirty]) {
+        [self stopTextJobFor:victim->doc];
         if (victim->writer && ![victim->writer flush:[NSDictionary dictionary]]) {
             [self setStatusBanner:@"Could not update recovery. Try again before closing." isError:YES];
             return;
@@ -297,6 +298,7 @@
 
     if (victim != activeTab) [self activateTab:victim];
     if (![self requestCloseAll:NO]) return;
+    [self stopTextJobFor:document];
     NSUInteger index = [tabs indexOfObjectIdenticalTo:activeTab];
     [self detachDraft];
     [activeTab->button removeFromSuperview];

@@ -47,6 +47,145 @@ static BOOL isRecent(NSString *path) {
     return NO;
 }
 
+static void waitForText(LPWindowController *owner) {
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:20];
+    while ([owner isRecognizingText] && [limit timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    assert(![owner isRecognizingText]);
+}
+static void settle(double seconds) {
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+static NSUInteger pageBitmaps(void) {
+    NSUInteger count = 0;
+    NSString *runtime = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_RUNTIME_DIR"];
+    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:runtime error:NULL])
+        if ([name hasPrefix:@"lumen-preview-ocr-"]) count++;
+    return count;
+}
+static void press(NSWindow *win, NSString *key, NSUInteger flags) {
+    [win sendEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:flags timestamp:1
+        windowNumber:[win windowNumber] context:nil characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0]];
+}
+
+// Pages: scan, selectable text, blank, vector ink, scan.
+static void checkRecognition(LPWindowController *owner, NSString *fixtures) {
+    NSWindow *win = [[owner canvasView] window];
+    NSString *path = [fixtures stringByAppendingPathComponent:@"scans/Scanned.pdf"];
+    assert([owner openDocumentAtPath:path]);
+    LPDocument *doc = [owner document];
+    LPTextNoticeView *notice = [owner textNotice];
+    LPInspectorView *pane = [owner inspector];
+    NSRect canvas = [[[owner canvasView] enclosingScrollView] frame];
+    NSRect visible = [[owner canvasView] visibleRect];
+
+    // The offer appears over the page and moves nothing.
+    settle(.6);
+    assert(![notice isHidden] && [[notice message] isEqual:@"Scanned page without selectable text"]);
+    assert([[[notice actionButton] title] isEqual:@"Recognize Page Text"] && ![[notice dismissButton] isHidden]);
+    assert(NSEqualRects(canvas, [[[owner canvasView] enclosingScrollView] frame]));
+    assert(NSEqualRects(visible, [[owner canvasView] visibleRect]));
+    assert(NSContainsRect(canvas, [notice frame]));
+    [owner scrollToPage:1];
+    settle(.8);
+    assert([owner currentPage] == 1 && [notice isHidden]);
+    [owner scrollToPage:0];
+    settle(.6);
+    assert(![notice isHidden]);
+
+    // Cancel stops the child, keeps nothing and offers the page again.
+    [[notice actionButton] performClick:nil];
+    assert([owner isRecognizingText] && [[notice message] isEqual:@"Recognizing text on page 1…"]);
+    assert([[[notice actionButton] title] isEqual:@"Cancel"] && [[notice dismissButton] isHidden]);
+    settle(.15);
+    [[notice actionButton] performClick:nil];
+    assert(![owner isRecognizingText] && [doc recognizedTextForPage:0] == nil);
+    settle(1);
+    assert(pageBitmaps() == 0 && ![notice isHidden]);
+
+    // Ctrl+Shift+T reads the page and opens its text.
+    press(win, @"T", NSControlKeyMask|NSShiftKeyMask);
+    assert([owner isRecognizingText]);
+    waitForText(owner);
+    assert([[doc recognizedTextForPage:0] rangeOfString:@"Report 4821"].length);
+    assert([owner inspectorVisible] && [pane activeTab] == LPInspectorText);
+    NSTextView *text = [pane recognizedTextView];
+    assert(![text isHidden] && ![text isEditable] && [text isSelectable]);
+    assert([[text string] isEqual:[doc recognizedTextForPage:0]]);
+    assert(![doc isDirty] && pageBitmaps() == 0);
+    settle(.6);
+    assert([notice isHidden]);
+
+    // Copy, from the pane, a selection and the page
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    [findButtonNamed(pane, @"Copy Page Text") performClick:nil];
+    assert([[board stringForType:NSStringPboardType] isEqual:[text string]]);
+    assert([[owner bannerText] isEqual:@"Copied recognized text"]);
+    [win makeFirstResponder:text];
+    [text setSelectedRange:NSMakeRange(0, 6)];
+    press(win, @"c", NSControlKeyMask);
+    assert([[board stringForType:NSStringPboardType] isEqual:@"Harbor"]);
+    press(win, @"\t", 0);
+    assert([win firstResponder] != text);
+
+    // Find outlines the page. Return never leaves the text pane for the search field.
+    [owner applySearchQuery:@"harbor survey" preferringPage:-1];
+    assert([[owner searchMatches] count] == 1 && ((LPSearchMatch *)[[owner searchMatches] lastObject])->wholePage);
+
+    // The Editor draft is private and keeps an earlier one.
+    NSString *drafts = [[[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_STATE_HOME"]
+        stringByAppendingPathComponent:@"lumenstep/preview-ocr"];
+    [findButtonNamed(pane, @"Open in Editor") performClick:nil];
+    [findButtonNamed(pane, @"Open in Editor") performClick:nil];
+    NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:drafts error:NULL];
+    assert([names count] == 2);
+    struct stat info;
+    for (NSString *name in names)
+        assert(!stat([[drafts stringByAppendingPathComponent:name] fileSystemRepresentation], &info) && (info.st_mode & 0777) == 0600);
+
+    // The test session runs the real Assistant broker, which keeps the text as an unsent draft.
+    [findButtonNamed(pane, @"Ask Assistant…") performClick:nil];
+    assert([owner isRecognizingText]);
+    waitForText(owner);
+    assert(![owner bannerIsError] && [[owner bannerText] isEqual:@"Draft ready in Assistant. Nothing was sent."]);
+    assert([[doc recognizedTextForPage:0] length]);
+
+    // The whole document: only pages without text, with measured progress.
+    [owner recognizeAllPages:nil];
+    assert([owner isRecognizingText] && [[[LMLifetime shared] activities] count] == 1);
+    assert([[owner recognitionStatus] hasSuffix:@"of 5 pages"]);
+    waitForText(owner);
+    waitForIdle();
+    assert([[doc recognizedTextForPage:4] rangeOfString:@"Pier seven"].length);
+    assert([doc recognizedTextForPage:1] == nil && [doc recognizedTextForPage:2] == nil && [doc recognizedTextForPage:3]);
+    assert([[owner bannerText] isEqual:@"Recognized text on 1 page"] && [[owner progressIndicator] isHidden]);
+
+    // Hide Text, then dismiss the offer for this document only.
+    [findButtonNamed(pane, @"Hide Text") performClick:nil];
+    assert(![owner inspectorVisible]);
+    [doc setRecognizedText:nil forPage:0];
+    [owner scrollToPage:1];
+    settle(.3);
+    [owner scrollToPage:0];
+    settle(.8);
+    assert(![notice isHidden]);
+    [[notice dismissButton] performClick:nil];
+    settle(.6);
+    assert([notice isHidden]);
+    [owner scrollToPage:4];
+    [owner scrollToPage:0];
+    settle(.6);
+    assert([notice isHidden]);
+
+    // Closing the tab cancels its work.
+    [owner recognizePageText:nil];
+    assert([owner isRecognizingText]);
+    [owner closeTab:nil];
+    assert(![owner isRecognizingText]);
+    settle(1);
+    assert(pageBitmaps() == 0);
+}
+
 int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -226,7 +365,10 @@ int main(void) {
     if (reduced) {
         assert([owner revealedMarkupBarHeight] == 0 && [owner revealedCropBarHeight] == 48);
     } else {
-        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+        // One slow frame can use up a fixed wait, so poll for the first movement.
+        NSDate *revealLimit = [NSDate dateWithTimeIntervalSinceNow:0.25];
+        do [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+        while ([owner revealedCropBarHeight] <= 0 && [revealLimit timeIntervalSinceNow] > 0);
         assert([owner revealedCropBarHeight] > 0);
         NSDate *cropLimit = [NSDate dateWithTimeIntervalSinceNow:1.0];
         while (([owner revealedCropBarHeight] != 48 || [owner revealedMarkupBarHeight] != 0) &&
@@ -313,6 +455,8 @@ int main(void) {
     [[NSNotificationCenter defaultCenter] postNotificationName:LMAppearanceDidChangeNotification object:nil];
 
     [owner closeTab:nil];
+    assert([owner document]==doc);
+    checkRecognition(owner, fixtures);
     assert([owner document]==doc);
 
     // 7. Frictionless window close, explicit Ctrl+W tab close review, session exit & checkpoint failure

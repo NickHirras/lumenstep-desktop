@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <math.h>
+#include <sys/stat.h>
 
 static int gPassed = 0;
 static int gFailed = 0;
@@ -20,11 +21,124 @@ static int gFailed = 0;
     } \
 } while (0)
 
+static NSMenuItem *menuItem(SEL action) {
+    return [[[NSMenuItem alloc] initWithTitle:@"" action:action keyEquivalent:@""] autorelease];
+}
+
+// `scans` is written by desktop/test_preview_ocr.py: scan, text, blank, vector ink, scan.
+static void testRecognition(NSString *scans, NSString *textPath, NSString *imagePath, NSString *outDir) {
+    NSString *path = [scans stringByAppendingPathComponent:@"Scanned.pdf"];
+    NSString *lockedPath = [scans stringByAppendingPathComponent:@"Locked.pdf"];
+    NSError *err = nil;
+    LPDocument *doc = [[[LPDocument alloc] initWithFilePath:path password:nil error:&err] autorelease];
+    CHECK([doc pageCount] == 5, "Load scanned PDF fixture");
+    BOOL scanned[] = {YES, NO, NO, YES, YES}, text[] = {NO, YES, NO, NO, NO};
+    for (NSUInteger pass = 0; pass < 2; pass++)
+        for (NSUInteger i = 0; i < 5; i++) {
+            CHECK([doc isScannedPage:i] == scanned[i], "isScannedPage tells scans and ink from text and blank pages");
+            CHECK([doc hasEmbeddedTextOnPage:i] == text[i], "hasEmbeddedTextOnPage finds only the text page");
+        }
+    CHECK(![doc isScannedPage:5] && ![doc hasEmbeddedTextOnPage:5], "A page outside the PDF is neither");
+    LPDocument *typed = [[[LPDocument alloc] initWithFilePath:textPath password:nil error:&err] autorelease];
+    CHECK(![typed isScannedPage:0] && [typed hasEmbeddedTextOnPage:0], "A page with text is not scanned");
+    LPDocument *image = [[[LPDocument alloc] initWithFilePath:imagePath password:nil error:&err] autorelease];
+    CHECK(![image isScannedPage:0] && ![image hasEmbeddedTextOnPage:0], "An image is never a scanned page");
+
+    CHECK([[doc searchText:@"harbor"] count] == 0 && [doc recognizedTextForPage:0] == nil, "Nothing is recognized yet");
+    [doc setRecognizedText:@"Harbor survey" forPage:0];
+    CHECK([[doc recognizedTextForPage:0] isEqual:@"Harbor survey"], "Recognized text is cached for its page");
+    NSArray *found = [doc searchText:@"HARBOR"];
+    LPSearchMatch *match = [found lastObject];
+    CHECK([found count] == 1 && match->pageIndex == 0 && match->wholePage && match->rect.size.height > 700,
+          "Search finds recognized text once per page");
+    CHECK([[doc readableTextForPage:0] isEqual:@"Harbor survey"] &&
+          [[doc readableTextForPage:1] rangeOfString:@"Typed appendix"].length, "Selectable text comes first");
+    CHECK(![doc isDirty] && ![doc canUndo] && ![doc sourceHasChanged], "Recognized text is not an edit");
+    [doc setRecognizedText:nil forPage:0];
+    CHECK([[doc searchText:@"harbor"] count] == 0, "Forgetting a page also removes it from search");
+
+    LPDocument *locked = [LPDocument lockedPDFDocumentWithFilePath:lockedPath];
+    [locked setRecognizedText:@"secret" forPage:0];
+    CHECK(![locked isScannedPage:0] && ![locked hasEmbeddedTextOnPage:0] && ![locked recognizedTextForPage:0],
+          "A locked PDF is never read");
+    LPDocument *unlocked = [[[LPDocument alloc] initWithFilePath:lockedPath password:@"open sesame" error:&err] autorelease];
+    CHECK([unlocked isScannedPage:0], "A PDF unlocked with its password is read");
+
+    // Drafts for Editor
+    setenv("XDG_STATE_HOME", [[outDir stringByAppendingPathComponent:@"ocr-state"] fileSystemRepresentation], 1);
+    [[NSFileManager defaultManager] removeItemAtPath:[outDir stringByAppendingPathComponent:@"ocr-state"] error:NULL];
+    NSString *first = LPWriteRecognizedTextDraft(@"Scanned.pdf", 5, @"Pier seven", NULL);
+    NSString *second = LPWriteRecognizedTextDraft(@"Scanned.pdf", 5, @"Again", NULL);
+    struct stat file = {0}, folder = {0};
+    CHECK([first length] && !stat([first fileSystemRepresentation], &file) && (file.st_mode & 07777) == 0600 &&
+          !stat([[first stringByDeletingLastPathComponent] fileSystemRepresentation], &folder) &&
+          (folder.st_mode & 07777) == 0700, "Editor drafts are private");
+    CHECK([[NSString stringWithContentsOfFile:first encoding:NSUTF8StringEncoding error:NULL]
+           isEqual:@"# Scanned.pdf — Page 5\n\nPier seven"], "The draft names its document and page");
+    CHECK([second length] && ![second isEqual:first], "A second draft never replaces the first");
+    unlink([second fileSystemRepresentation]);
+    symlink("/tmp/lp-draft-victim", [second fileSystemRepresentation]);
+    NSString *third = LPWriteRecognizedTextDraft(@"Scanned.pdf", 5, @"Again", NULL);
+    CHECK([third length] && ![third isEqual:second] && access("/tmp/lp-draft-victim", F_OK), "A link is never followed");
+    CHECK([LPWriteRecognizedTextDraft([[@"" stringByPaddingToLength:240 withString:@"é" startingAtIndex:0]
+        stringByAppendingPathExtension:@"pdf"], 1, @"x", NULL) length], "A very long name still gets a draft");
+    [[NSFileManager defaultManager] removeItemAtPath:[outDir stringByAppendingPathComponent:@"ocr-state"] error:NULL];
+
+    // Menu commands and the MCP bridge, without a window
+    LPWindowController *owner = [[[LPWindowController alloc] init] autorelease];
+    NSMenuItem *page = menuItem(@selector(recognizePageText:)), *all = menuItem(@selector(recognizeAllPages:));
+    CHECK(![owner validateMenuItem:page] && ![owner validateMenuItem:all], "Recognition is off without a document");
+    [owner openDocumentAtPath:imagePath allowPasswordPrompt:NO];
+    CHECK(![owner validateMenuItem:page] && ![owner validateMenuItem:all], "Recognition is off for an image");
+    [owner openDocumentAtPath:lockedPath allowPasswordPrompt:NO];
+    CHECK([[owner document] isLocked] && ![owner validateMenuItem:page] && ![owner validateMenuItem:all],
+          "Recognition is off for a locked PDF");
+    for (NSString *op in [NSArray arrayWithObjects:@"ocr_page", @"recognize_text", nil]) {
+        NSDictionary *refused = [owner lumenMCPPerform:op arguments:nil];
+        CHECK(![[refused objectForKey:@"ok"] boolValue] && [[refused objectForKey:@"locked"] boolValue] &&
+              [[refused objectForKey:@"error"] isEqual:@"PDF is password-locked."] && ![owner isRecognizingText],
+              "MCP refuses to recognize a locked PDF");
+    }
+    NSDictionary *context = [owner lumenMCPContext];
+    CHECK([[context objectForKey:@"locked"] boolValue] && [context objectForKey:@"current_page_scanned"] &&
+          ![[context objectForKey:@"current_page_scanned"] boolValue] && ![context objectForKey:@"page_text_excerpt"],
+          "A locked PDF reports nothing about its pages");
+
+    [owner openDocumentAtPath:path allowPasswordPrompt:NO];
+    CHECK([owner validateMenuItem:page] && [owner validateMenuItem:all], "Recognition is on for an unlocked PDF");
+    context = [owner lumenMCPContext];
+    CHECK([[context objectForKey:@"current_page_scanned"] boolValue] &&
+          ![[context objectForKey:@"current_page_has_ocr"] boolValue], "Context offers recognition for a scanned page");
+    NSDictionary *result = nil;
+    for (int tries = 0; tries < 10; tries++) { // A busy computer can need more than one three-second call.
+        result = [owner lumenMCPPerform:@"ocr_page" arguments:nil];
+        if (![[result objectForKey:@"pending"] boolValue]) break;
+    }
+    CHECK([[result objectForKey:@"ok"] boolValue] && [[result objectForKey:@"scanned"] boolValue] &&
+          [[result objectForKey:@"page"] intValue] == 1 && [[result objectForKey:@"path"] isEqual:path] &&
+          [[result objectForKey:@"text"] hasPrefix:@"Harbor survey"], "MCP ocr_page reads the current page");
+    CHECK(![owner isRecognizingText] && [[[owner document] recognizedTextForPage:0] hasPrefix:@"Harbor survey"],
+          "MCP keeps the recognized text");
+    [[owner document] setRecognizedText:@"Harbor survey, kept" forPage:0];
+    result = [owner lumenMCPPerform:@"recognize_text" arguments:
+        [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:1] forKey:@"page"]];
+    CHECK([[result objectForKey:@"text"] isEqual:@"Harbor survey, kept"], "A recognized page is not read twice");
+    context = [owner lumenMCPContext];
+    CHECK([[context objectForKey:@"current_page_has_ocr"] boolValue] &&
+          [[context objectForKey:@"page_text_excerpt"] isEqual:@"Harbor survey, kept"], "Context includes recognized text");
+    result = [owner lumenMCPPerform:@"search_pdf" arguments:[NSDictionary dictionaryWithObject:@"survey" forKey:@"query"]];
+    CHECK([[result objectForKey:@"total_matches"] intValue] == 1, "MCP search finds recognized text");
+    result = [owner lumenMCPPerform:@"ocr_page" arguments:
+        [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:9] forKey:@"page"]];
+    CHECK(![[result objectForKey:@"ok"] boolValue] && [[result objectForKey:@"error"] isEqual:@"This PDF has 5 pages."],
+          "MCP names the page range");
+}
+
 int main(int argc, const char *argv[]) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 
-    if (argc < 4) {
-        fprintf(stderr, "Usage: lp-tests <fixture.pdf> <fixture.png> <out-dir>\n");
+    if (argc < 5) {
+        fprintf(stderr, "Usage: lp-tests <fixture.pdf> <fixture.png> <out-dir> <scans-dir>\n");
         [pool drain];
         return 2;
     }
@@ -32,6 +146,7 @@ int main(int argc, const char *argv[]) {
     NSString *pdfPath = [NSString stringWithUTF8String:argv[1]];
     NSString *pngPath = [NSString stringWithUTF8String:argv[2]];
     NSString *outDir  = [NSString stringWithUTF8String:argv[3]];
+    NSString *scans   = [NSString stringWithUTF8String:argv[4]];
 
     fprintf(stderr, "=== Lumen Preview Engine Tests ===\n");
 
@@ -300,6 +415,8 @@ int main(int argc, const char *argv[]) {
               [[lockedSearch objectForKey:@"locked"] boolValue] == YES,
               "MCP search_pdf refuses searching a password-locked PDF tab");
     }
+
+    testRecognition(scans, pdfPath, pngPath, outDir);
 
     fprintf(stderr, "Engine test summary: %d passed, %d failed\n", gPassed, gFailed);
     [pool drain];

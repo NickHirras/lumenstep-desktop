@@ -13,6 +13,10 @@ Preview uses the unified 48-unit header, `LPPillButton` squircle press morphing 
   - Collapsible sidebar with live page thumbnails and PDF Table of Contents (Outline)
   - Full-text PDF search with on-page match highlights (`Ctrl+F`, `Ctrl+G`, `Ctrl+Shift+G`) and page text copy (`Ctrl+C`)
   - Password-protected PDF prompt handling and structured error banners
+- **Scanned Pages** (Tesseract, on this device):
+  - Spots pages that hold a picture of text but no selectable text and offers **Recognize Page Text** in a notice over the lower edge of the page
+  - **Tools → Recognize Page Text** (`Ctrl+Shift+T`) and **Recognize All Pages**, with progress and Cancel
+  - A **Text** pane in the inspector with **Copy Page Text**, **Open in Editor**, **Ask Assistant…** and **Hide Text**. Recognized text also takes part in Find
 - **Real Image Viewing & PRICE-Inspired Adjustments** (`NSBitmapImageRep` + Cairo):
   - Opens PNG, JPEG, TIFF, GIF, BMP, ICO, and PNM images
   - Non-destructive Brightness, Contrast, Saturation, Grayscale, Invert, Flip Horizontal, and Flip Vertical controls
@@ -43,6 +47,16 @@ Use **F6** to move between regions and **Tab** to reach individual controls. **C
 
 Fit follows window size and rotation. **Ctrl+scroll** keeps the point under the pointer in place where the scroll limits allow it. Keyboard zoom uses the viewport center. Drag with Select or use the arrow keys to pan. In Crop mode, drag a selection or start with **Shift+Left** or **Shift+Up** to trim the right or bottom edge. Shift+arrows resize the selection, arrows move it, Return applies and Escape cancels. In the Adjust inspector, arrows change a slider by one percent. One drag is one undo step. **Ctrl+Shift+Z** redoes an edit.
 
+## Recognizing text in scans
+
+A page counts as scanned when it has marks on it but no text of its own. Preview shows **Scanned page without selectable text** over the bottom of such a page. The notice covers part of the canvas and moves nothing. Its × hides it for that document. Press **Ctrl+Shift+T** or choose **Recognize Page Text** to read the page. **Recognize All Pages** reads every scanned page that has not been read yet, 15 at a time. **Escape** or **Cancel** stops the work and keeps the pages that are already done.
+
+The result opens in the inspector's **Text** pane. Find outlines the whole page for a match in recognized text, because recognition does not record where each word is. Recognized text can contain mistakes, so check names and numbers against the page.
+
+Recognition runs offline through `desktop/preview_ocr.py`, which calls Tesseract at low priority. Page pictures go to a private folder in `$XDG_RUNTIME_DIR` and are deleted when the work ends or is cancelled. Preview keeps the text in memory until the tab closes and never writes it into the PDF. Password-locked PDFs are refused until you unlock them. PDFs over 64 MiB are refused as well.
+
+**Open in Editor** is the only action that saves recognized text. It writes a private, **unencrypted** Markdown draft to `$XDG_STATE_HOME/lumenstep/preview-ocr` (default `~/.local/state/lumenstep/preview-ocr`) and leaves it there for you to move or delete. This applies to a password-protected PDF you have unlocked too. **Ask Assistant…** prepares a draft that is not sent until you send it.
+
 ## Files and recovery
 
 Files shows successfully opened documents and saved copies in **Recents**. Use **System Settings → Privacy → Recent Files** to manage this local history. Preview records explicit opens and file exports after they succeed.
@@ -62,11 +76,24 @@ Preview stores per-document drafts and the open tab session (`session.plist`) as
   - `price.app` (`1.3.0-6+b2`, GPL-2-only + LGPLv3 exception): GPL-2-only exception licensing and modal Gorm filter architecture are misaligned with a unified GPL-2.0-or-later LumenKit viewer; tone/color/flip/crop workflows are implemented natively on `NSBitmapImageRep`/Cairo.
 - **Supported libraries**: Dynamically links Debian Trixie `libpoppler-glib8t64` (`libpoppler-glib-dev`, GPL-2.0-or-later), `libcairo2` (`libcairo2-dev`, LGPL-2.1-or-later / MPL-1.1), `libglib2.0-0t64`, and GNUstep GUI/Base (`LumenKit.h`, LGPL-2.1-or-later). See `preview/dependencies.json`.
 
+## Recognition for Assistant and `lumen-mcp`
+
+The `org.lumenstep.MCP` context of a PDF window adds `current_page_scanned` and `current_page_has_ocr`. For a locked PDF the first is false and the second is absent. The `ocr_page` operation (also `recognize_text`) reads the current page or a 1-based `page` and returns its text. It waits up to two seconds, then answers with `"pending": true` while recognition continues. Call it again for the text.
+
+`desktop/preview_ocr.py` also holds the MCP tool definitions and the reader for files that are not open. It has its own commands:
+
+```bash
+python3 desktop/preview_ocr.py --ocr-json /path/to/scan.pdf --start-page 1 --end-page 3
+python3 desktop/preview_ocr.py --ask-assistant /path/to/scan.pdf --page 1
+```
+
 ## Build, Run & Test
 
 From the checkout root with the desktop development image available, run `preview/test`. The wrapper builds the theme and isolated test image as needed, compiles Preview with up to two jobs and runs without network access. Set `LUMEN_PREVIEW_TEST_IMAGE` to reuse a prepared image.
 
-The suite checks the engine, exported formats, clipboard contents, draft recovery, tab switching, anchored zoom, cancellation and revision tracking. Native Wayland captures and logs are under `build/preview/`. Orca tracks focus with speech and braille disabled. Only its keyboard helper uses Xvfb. The workflow probe runs with reduced motion.
+The suite checks the engine, exported formats, clipboard contents, draft recovery, tab switching, anchored zoom, cancellation and revision tracking. Native Wayland captures and logs are under `build/preview/`. Orca tracks focus with speech and braille disabled. Only its keyboard helper uses Xvfb. The workflow probe runs with reduced motion and again with motion.
+
+Recognition tests use made-up scans from `desktop/test_preview_ocr.py --fixtures FOLDER` and the real Tesseract. `lp-tests` takes that folder as its fourth argument. Run `python3 desktop/test_preview_ocr.py` for the helper alone.
 
 ### Launching
 

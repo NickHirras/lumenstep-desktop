@@ -90,6 +90,7 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 @public
     NSUInteger pageIndex;
     NSRect rect; // Unrotated source page coords (top-left origin)
+    BOOL wholePage; // Found in recognized text, which has no position on the page
 }
 @end
 
@@ -153,6 +154,10 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
     NSUInteger revision, nextRevision, savedRevision;
     NSString *sourceVersion;
     NSString *pdfPassword;
+
+    // Text recognized on scanned pages, kept only while the document is open
+    NSMutableDictionary *pagesWithText, *scannedPages, *recognizedText;
+
     LPDocument *imageOwner;
     NSOperation *exportOperation;
     LPExportProgressFn exportProgressFn;
@@ -254,6 +259,16 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 - (NSArray *)searchText:(NSString *)query onPage:(NSUInteger)pageIndex;
 - (NSString *)textForPage:(NSUInteger)pageIndex;
 
+// Scanned pages. The answers are cached and always NO for images and locked PDFs.
+- (BOOL)hasEmbeddedTextOnPage:(NSUInteger)pageIndex;
+- (BOOL)isScannedPage:(NSUInteger)pageIndex; // Shows something but has no selectable text
+// Nil until the page is recognized, empty when no text was found. Never an edit to the file.
+- (NSString *)recognizedTextForPage:(NSUInteger)pageIndex;
+- (void)setRecognizedText:(NSString *)text forPage:(NSUInteger)pageIndex;
+- (NSString *)readableTextForPage:(NSUInteger)pageIndex; // Selectable text, or else recognized text
+- (NSString *)password;       // For the recognizer's standard input only
+- (BOOL)sourceHasChanged;
+
 // Safe atomic Save As / Export
 - (BOOL)saveAsPDFToPath:(NSString *)destPath error:(NSError **)outError;
 - (BOOL)exportPage:(NSUInteger)pageIndex
@@ -288,3 +303,6 @@ static inline BOOL LPAdjustmentsAreIdentity(LPImageAdjustments adj) {
 BOOL LPValidateSafeOutputPath(NSString *destPath, NSError **outError);
 
 NSString *LPFileVersion(NSString *path);
+
+// Saves a private Markdown draft for Editor under a new name and returns its path.
+NSString *LPWriteRecognizedTextDraft(NSString *document, NSUInteger page, NSString *text, NSString **reason);
