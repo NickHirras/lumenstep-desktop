@@ -17,17 +17,17 @@ def _target(args):
         return None
     if len(args) == 2 and args[0] == 'show':
         return args[1]
-    raise ValueError('Use /vm or /vm show ID. Choose an action with → inside Lumen.')
+    raise ValueError('Use /vm, /vm show ID or /vm catalog. Choose an action with → inside Lumen.')
 
 
-def image_args(args):
+def _named_args(args):
     match args:
-        case ['create', path, '--name', name]:
-            return path, name
-        case ['create', path, name] if name.startswith('--name='):
-            return path, name.removeprefix('--name=')
+        case ['create' | 'download', source, '--name', name]:
+            return source, name
+        case ['create' | 'download', source, name] if name.startswith('--name='):
+            return source, name.removeprefix('--name=')
         case _:
-            raise ValueError('Use vm create IMAGE --name NAME.')
+            raise ValueError('Use vm create IMAGE --name NAME or vm download INSTALLER-ID --name NAME.')
 
 
 def _access():
@@ -43,9 +43,12 @@ def _check_local_image(path):
         raise PermissionError('Credential files cannot be used as virtual machine images.')
 
 
-def image_review(args):
+def create_review(args):
     _access()
-    return vm.image_operation(*image_args(args), check_source=_check_local_image)
+    source, name = _named_args(args)
+    if args[0] == 'download':
+        return vm.download_review(source, name)
+    return vm.image_operation(source, name, check_source=_check_local_image)
 
 
 def _state(row):
@@ -62,17 +65,10 @@ def _summary(row, duplicate):
     return f'{label} · {vm.memory(row)} · {network}'
 
 
-def _size(size):
-    for unit, factor in (('TiB', 1024**4), ('GiB', 1024**3), ('MiB', 1024**2), ('KiB', 1024)):
-        if size >= factor:
-            return f'{size/factor:.1f}'.removesuffix('.0') + f' {unit}'
-    return f'{size} B'
-
-
 def _point_details(row, point):
     created = time.strftime('%Y-%m-%d %H:%M', time.localtime(point['created']))
     label = 'Automatic restore point' if point['automatic'] else 'Restore point'
-    return [point['name'], f"{label} for {row['name']}", f"{created} · {_size(point['storage_bytes'])} used",
+    return [point['name'], f"{label} for {row['name']}", f"{created} · {vm.size(point['storage_bytes'])} used",
             'ID ' + point['id']]
 
 
@@ -84,23 +80,36 @@ def _details(row):
     capacity = row.get('disk_bytes', row['disk'] * 1024**3)
     acceleration = {'kvm': 'KVM', 'tcg': 'Software emulation'}.get(row.get('acceleration'))
     platform = ' · '.join(part for part in (network, row['firmware'].upper(), acceleration) if part)
-    lines = [row['name'], _state(row), f"{vm.memory(row)} memory · {processors} · {_size(capacity)} disk capacity",
+    lines = [row['name'], _state(row), f"{vm.memory(row)} memory · {processors} · {vm.size(capacity)} disk capacity",
              platform]
+    if row.get('installer_attached'):
+        lines.append('Installer attached')
     if 'storage_bytes' in row:
-        disk = f" · {_size(row['disk_allocated_bytes'])} for the active disk" if 'disk_allocated_bytes' in row else ''
-        lines.append(f"{_size(row['storage_bytes'])} used on this computer{disk}")
+        disk = f" · {vm.size(row['disk_allocated_bytes'])} for the active disk" if 'disk_allocated_bytes' in row else ''
+        lines.append(f"{vm.size(row['storage_bytes'])} used on this computer{disk}")
     if 'points' in row and 'points_bytes' in row:
         count = len(row['points'])
         label = 'restore point' if count == 1 else 'restore points'
-        lines.append(f"{count} {label} · {_size(row['points_bytes'])} used")
+        lines.append(f"{count} {label} · {vm.size(row['points_bytes'])} used")
     if 'free_bytes' in row:
         prefix = 'Low space · ' if row.get('low_space') else ''
-        lines.append(f"{prefix}{_size(row['free_bytes'])} free on this computer")
+        lines.append(f"{prefix}{vm.size(row['free_bytes'])} free on this computer")
+    if row.get('boot_tips'):
+        lines.extend(['Boot help', *row['boot_tips']])
     return lines + ['ID ' + row['id']]
+
+
+def _catalog_details(entry):
+    return [entry['name'], entry['description'], f"{entry['arch']} · {vm.size(entry['size'])} download",
+            vm.hardware(entry), entry['url'], 'ID ' + entry['id']]
 
 
 def handle(args):
     _access()
+    if args == ['catalog']:
+        rows = vm.catalog()
+        lines = [f"{r['id']}   {r['name']} · {vm.size(r['size'])}   {r['description']}" for r in rows]
+        return dict(installers=rows, lines=lines or ['No catalog installers are available for this computer.'])
     ident = _target(args)
     if ident is not None:
         row = vm.show(ident)
@@ -118,19 +127,13 @@ def _open(row):
     return 'Opened Virtual Machines.'
 
 
-def apply(operation):
+def apply(operation, *, check_access=None):
     _access()
-    updated = operation.apply(_check_local_image)
-    caption = {'create': 'Created', 'duplicate': 'Duplicated', 'save-point': 'Restore point saved',
-               'restore-point': 'Restored'}.get(operation.action, _state(updated))
+    updated = operation.apply(_check_local_image, check_access=check_access)
+    caption = {'create': 'Created', 'download': 'Created with verified installer', 'duplicate': 'Duplicated',
+               'save-point': 'Restore point saved', 'restore-point': 'Restored',
+               'finish-install': 'Installer ejected · Started from disk'}.get(operation.action, _state(updated))
     return dict(machine=updated, lines=[f"{updated['name']} · {caption}"])
-
-
-def _perform(operation):
-    result = apply(operation)
-    if operation.action == 'shutdown' and result['machine']['state'] == 'running':
-        return 'Shutdown requested. The guest may need your help to finish.'
-    return result['lines'][0]
 
 
 class Machines:
@@ -138,10 +141,13 @@ class Machines:
 
     def __init__(self, view, args):
         _access()
-        creating = args[:1] == ['create']
-        self.detail = None if creating else _target(args)
+        creating = bool(args and args[0] in ('create', 'download'))
+        self.catalog_mode = args == ['catalog'] or args[:1] == ['download']
+        self.detail = None if creating or self.catalog_mode else _target(args)
         if creating:
-            image_args(args)
+            _named_args(args)
+        if self.catalog_mode:
+            self.tab_title = 'Operating Systems'
         self.view = view
         self.browser = self.review = self.job = self.point = self.naming = None
         self.name = ''
@@ -153,7 +159,8 @@ class Machines:
         self.confirmable = self.working = False
         self.worker = ThreadPoolExecutor(max_workers=1)
         if creating:
-            self._start(image_review, args, progress='Checking image…')
+            progress = 'Reading installer catalog…' if self.catalog_mode else 'Checking image…'
+            self._start(create_review, args, progress=progress)
         self.refresh()
 
     def close(self):
@@ -169,8 +176,12 @@ class Machines:
             return self.view.private_desktop()
         return True
 
-    def _update(self, rows):
-        self.rows = {row['id']: row for row in rows}
+    def _catalog_collection(self, rows):
+        items = [lists.Item(r['id'], r['name'], f"{r['arch']} · {vm.size(r['size'])}",
+                            f"{r['id']} {r['description']}") for r in rows]
+        return lists.Collection(self.tab_title, items, 0, lambda _: [('Details', 'details'), ('Download…', 'download')])
+
+    def _machine_collection(self, rows):
         counts = Counter(r['name'].casefold() for r in rows)
         items = [lists.Item(r['id'], r['name'], _summary(r, counts[r['name'].casefold()] > 1),
                             f"{r['id']} {r['state']}") for r in rows]
@@ -192,7 +203,11 @@ class Machines:
             options.append(('Show in app', 'open'))
             return options
 
-        spec = lists.Collection(self.tab_title, items, 0, actions)
+        return lists.Collection(self.tab_title, items, 0, actions)
+
+    def _update(self, rows):
+        self.rows = {row['id']: row for row in rows}
+        spec = self._catalog_collection(rows) if self.catalog_mode else self._machine_collection(rows)
         if self.browser is None:
             self.browser = lists.Browser(spec, root=True)
             if self.detail in self.rows:
@@ -201,15 +216,26 @@ class Machines:
             self.browser.update(spec)
         if self.detail is not None and self.detail not in self.rows:
             self.detail = self.point = None
-            self.notice = 'That virtual machine is no longer in the library.'
+            self.notice = vm.CATALOG_CHANGED if self.catalog_mode else 'That virtual machine is no longer in the library.'
         if self.point and not any(p['id'] == self.point for p in self.rows[self.detail].get('points', ())):
             self.point = None
             self.notice = 'That restore point is no longer available.'
         if self.review and self.review.ident:
             self._keep_revision(self.review.ident, self.review.revision)
+        if self.review and self.review.installer:
+            self._keep_installer(self.review.installer)
         if self.naming:
-            _, row, _ = self.naming
-            self._keep_revision(row['id'], row['revision'])
+            action, row, _ = self.naming
+            if action == 'download':
+                self._keep_installer(row)
+            else:
+                self._keep_revision(row['id'], row['revision'])
+
+    def _keep_installer(self, entry):
+        if self.rows.get(entry['id']) != entry:
+            self.review = self.naming = None
+            self.name = ''
+            self.notice = vm.CATALOG_CHANGED
 
     def _keep_revision(self, ident, revision):
         if self.rows.get(ident, {}).get('revision') != revision:
@@ -220,7 +246,7 @@ class Machines:
     def refresh(self):
         self.next_tick = time.monotonic() + .08
         if self.job is None:
-            self.job = self.worker.submit(vm.machines)
+            self.job = self.worker.submit(vm.catalog if self.catalog_mode else vm.machines)
             return
         if not self.job.done():
             return
@@ -257,9 +283,18 @@ class Machines:
         self.next_tick = time.monotonic() + .08
 
     def _run_private(self, operation, arg):
+        self._require_private()
+        return operation(arg)
+
+    def _require_private(self):
         if not self._private():
             raise PermissionError('Check screen sharing and desktop access.')
-        return operation(arg)
+
+    def _perform(self, operation):
+        result = apply(operation, check_access=self._require_private)
+        if operation.action == 'shutdown' and result['machine']['state'] == 'running':
+            return 'Shutdown requested. The guest may need your help to finish.'
+        return result['lines'][0]
 
     def paste(self, text):
         if self.naming:
@@ -273,16 +308,26 @@ class Machines:
         self.name = self.name[:self.name_pos] + text + self.name[self.name_pos:]
         self.name_pos += len(text)
 
+    def _begin_name(self, action, row, point=None):
+        self.naming = (action, row, point)
+        self.name = row['name'] if action == 'download' else ''
+        self.name_pos = len(self.name)
+
     def _name_key(self, key):
         if key in ('\x1b', '\x03', '\x04'):
             self.naming = None
             self.name = ''
         elif key in lists.ENTER and vm.valid_name(self.name):
             action, row, point = self.naming
-            self.review = vm.change(action, row, name=self.name, point=point)
+            if action == 'download':
+                self.review = vm.download_operation(row, self.name)
+            else:
+                self.review = vm.change(action, row, name=self.name, point=point)
             self.confirmable = False
             self.naming = None
             self.name = ''
+        elif key == '\x15':
+            self.name, self.name_pos = '', 0
         elif key == curses.KEY_LEFT:
             self.name_pos = max(0, self.name_pos-1)
         elif key == curses.KEY_RIGHT:
@@ -317,8 +362,9 @@ class Machines:
                 progress = {
                     'create': 'Copying image…', 'duplicate': 'Duplicating machine…',
                     'save-point': 'Saving restore point…', 'restore-point': 'Restoring machine…',
+                    'download': 'Downloading and verifying installer…', 'finish-install': 'Starting from virtual disk…',
                 }.get(self.review.action, 'Sending request…')
-                self._start(_perform, self.review, progress=progress)
+                self._start(self._perform, self.review, progress=progress)
             return
         if not self.browser:
             return 'back' if key in lists.BACK else None
@@ -334,9 +380,12 @@ class Machines:
             elif key in (curses.KEY_UP, curses.KEY_DOWN):
                 self.detail_offset = max(0, self.detail_offset + (1 if key == curses.KEY_DOWN else -1))
             elif key in lists.ENTER and not self.point:
-                self._start(_open, self.rows[self.detail])
+                if self.catalog_mode:
+                    self._begin_name('download', self.rows[self.detail])
+                else:
+                    self._start(_open, self.rows[self.detail])
             return
-        if not self.rows and key in lists.ENTER:
+        if not self.rows and key in lists.ENTER and not self.catalog_mode:
             self._start(_open, None)
             return
         result = self.browser.key(key)
@@ -350,6 +399,8 @@ class Machines:
         if result == 'details':
             self.detail = row['id']
             self.detail_offset = 0
+        elif result == 'download':
+            self._begin_name('download', row)
         elif result == 'open':
             self._start(_open, row)
         else:
@@ -360,8 +411,7 @@ class Machines:
                 self.detail, self.point = row['id'], point
                 self.detail_offset = 0
             elif action in ('save-point', 'duplicate'):
-                self.naming = (action, row, point)
-                self.name, self.name_pos = '', 0
+                self._begin_name(action, row, point)
             else:
                 self.confirmable = False
                 self.review = vm.change(action, row, point=point)
@@ -392,16 +442,22 @@ class Machines:
             if self.point:
                 point = next(point for point in row['points'] if point['id'] == self.point)
                 lines = _point_details(row, point)
+            elif self.catalog_mode:
+                lines = _catalog_details(row)
+                hint = 'Enter Download   Esc Back'
             else:
                 lines = _details(row)
                 hint = 'Enter Open  → Actions' if w < 36 else 'Enter Open  → Actions  Esc Back'
         elif self.rows:
             return self.browser.draw(view, put, h, w, age)
         elif self.browser:
-            lines = ['No virtual machines yet.', 'Open the app to choose an ISO or disk image.']
-            hint = 'Enter Open   Esc Back'
+            if self.catalog_mode:
+                lines = ['No catalog installers are available for this computer.']
+            else:
+                lines = ['No virtual machines yet.', 'Browse /vm catalog or open the app to choose a local image.']
+                hint = 'Enter Open   Esc Back'
         else:
-            lines = ['Reading library…']
+            lines = ['Reading installer catalog…' if self.catalog_mode else 'Reading library…']
         put(0, 2, self.tab_title, 'title')
         view.palette.rail(put, 1, w, age)
         parts = [text for line in lines for text in wrap(line, w-4, preserve=bool(self.review))]

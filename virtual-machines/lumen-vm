@@ -24,6 +24,13 @@ import time
 import uuid
 from urllib.parse import quote_from_bytes, unquote_to_bytes
 
+# -I excludes the caller’s working directory and PYTHONPATH. Load only
+# this package’s private helpers (or the sibling files in a source checkout).
+_here = Path(__file__).resolve().parent
+sys.path.insert(0, str(Path("/usr/lib/lumenstep/work/virtual-machines") if _here == Path("/usr/bin") else _here))
+import vm_catalog
+from vm_identify import identify
+
 MiB, GiB = 1 << 20, 1 << 30
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
 ID = re.compile("[a-f0-9]{32}")
@@ -65,9 +72,15 @@ def resources():
     return ram, available
 
 
-def defaults():
+def recommended_limit():
+    # Keep the ordinary default at 4 GiB, but allow larger OS-specific
+    # suggestions on a roomy computer. Remain within a quarter of host RAM.
     ram, _ = resources()
-    return dict(arch=ARCH, memory=max(512, min(4096, ram // 1024 * 256)),
+    return max(512, ram // 1024 * 256)
+
+
+def defaults(limit=None):
+    return dict(arch=ARCH, memory=min(4096, limit or recommended_limit()),
                 cpus=min(2, os.cpu_count() or 1), disk=64, network="off", firmware="uefi")
 
 
@@ -262,7 +275,8 @@ def copy_image(source, destination, expected, progress, offset=0, batch_size=Non
             print(json.dumps(dict(done=offset + total, total=batch_size)), file=sys.stderr, flush=True)
 
 
-def create(args):
+def inspect_image(args):
+    """Identify the exact file reviewed by a client. Never mount guest media."""
     source = args.path
     info = source.lstat()
     if args.if_source is None:
@@ -270,19 +284,64 @@ def create(args):
     kind = {".iso": "iso", ".raw": "raw", ".img": "raw", ".qcow2": "qcow2"}.get(source.suffix.lower())
     require(kind and source.name.isprintable() and stat.S_ISREG(info.st_mode),
             "Choose an ISO, IMG, RAW or QCOW2 file. Links and devices cannot be used.")
-    config = defaults()
-    config.update(name=source.stem.strip()[:80], trashed=0, iso=source.name if kind == "iso" else "",
-                  media=source.name if kind == "iso" else "", format="raw" if kind == "iso" else kind)
+    size = disk_info(source, kind, args.if_source)
+    limit = recommended_limit()
+    host = defaults(limit)
+    with open_image(source, args.if_source) as stream:
+        profile = identify(stream, source.name, kind, dict(host, memory_limit=limit))
+        require(source_id(os.fstat(stream.fileno())) == args.if_source,
+                "The image changed while checking it. Choose it again.")
+    if kind != "iso":
+        profile.update(disk=(size + GiB - 1) // GiB, disk_bytes=size)
+    return dict(host, **profile, kind=kind, source_id=args.if_source)
+
+
+def catalog():
+    limit = recommended_limit()
+    host = defaults(limit)
+    return [dict(entry, memory=min(limit, entry["memory"]),
+                 cpus=min(host["cpus"], entry["cpus"]), firmware=host["firmware"], network="off")
+            for entry in vm_catalog.catalog(ARCH)]
+
+
+def create(args):
+    entry = None
+    if args.command == "download":
+        entry = next((e for e in catalog() if e["id"] == args.slug), None)
+        require(entry, "Choose an available system from the catalog for this computer.")
+        digest = entry.get("sha256") or entry["sha512"]
+        require(args.if_digest is None or args.if_digest == digest,
+                "This download has changed. Review the operating system again.")
+        profile, kind = entry, "iso"
+        disc = entry["id"] + ".iso"
+    else:
+        profile = inspect_image(args)
+        require(profile["compatible"], profile["warning"])
+        kind = profile["kind"]
+        disc = args.path.name if kind == "iso" else ""
+    config = dict(arch=ARCH, os=profile["os"], trashed=0, iso=disc, media=disc,
+                  format="raw" if kind == "iso" else kind)
     for key in (*EDITABLE, "disk"):
-        if getattr(args, key) is not None:
-            config[key] = getattr(args, key)
+        override = getattr(args, key)
+        config[key] = profile[key] if override is None else override
     validate(config)
-    disk_info(source, kind, args.if_source)
     folder = LIBRARY / uuid.uuid4().hex
     with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".import-") as temp:
         stage = Path(temp)
         dest = stage / ("disc.iso" if kind == "iso" else "disk")
-        copy_image(source, dest, args.if_source, args.progress)
+        if entry:
+            check_space(stage, entry["size"])
+            last_report = 0
+
+            def report(done, total):
+                nonlocal last_report
+                if args.progress and (done == total or time.monotonic() - last_report >= .1):
+                    print(json.dumps(dict(done=done, total=total)), file=sys.stderr, flush=True)
+                    last_report = time.monotonic()
+
+            vm_catalog.download(entry, dest, report)
+        else:
+            copy_image(args.path, dest, args.if_source, args.progress)
         size = disk_info(dest, kind)
         if kind == "iso":
             dest.chmod(0o400)
@@ -339,6 +398,18 @@ class Monitor:
                 require("return" in response, "The guest did not accept this action. Check its screen.")
                 return response["return"]
 
+    def eject(self):
+        # Live systems can mount and lock the installer. Never force the
+        # tray open, even if the guest changes the lock during this check.
+        devices = self.call("query-block")
+        disc = next((d for d in devices if d.get("device") == "optical"), None)
+        require(disc is not None, "Couldn’t find the installer drive. Shut down inside the machine and try again.")
+        if not disc.get("inserted"):
+            return  # The installer already ejected itself.
+        require(not disc.get("locked"), "This machine is still using the installer. Wait until it asks for the disc "
+                "to be removed, or shut down inside the machine and choose Installation Finished in the library.")
+        self.call("eject", device="optical")
+
     def state(self):
         status = self.call("query-status")["status"]
         if status == "io-error":
@@ -353,6 +424,7 @@ def command(folder, config, lease, kvm):
     binary = "/usr/bin/qemu-system-" + ("aarch64" if arm else "x86_64")
     runtime = controls(folder, config)
     disk_name, variables_name = slot_files(config.get("active", "base"))
+    require((folder / disk_name).exists(), "The virtual disk is missing. Check whether its files were moved in Files.")
     regular(folder / disk_name)
     disk_info(folder / disk_name, config["format"])
     bind = sandbox() + ["--sync-fd", str(lease), "--bind", str(runtime), "/control",
@@ -391,6 +463,8 @@ def command(folder, config, lease, kvm):
     qemu += ["-blockdev", json.dumps(disk), "-device",
              ("virtio-blk-pci" if arm else "ide-hd,bus=ide.0") + ",drive=system,bootindex=1"]
     if config["media"]:
+        require((folder / "disc.iso").exists(), "The installer disc is missing. If the system is installed, "
+                "choose Installation Finished to start from the virtual disk.")
         regular(folder / "disc.iso")
         bind += ["--ro-bind", str(folder / "disc.iso"), "/disc"]
         if arm:
@@ -455,7 +529,7 @@ def start(folder, config):
 MAX_POINTS = 64
 MAX_CONFIG = 256 * 1024
 POINT_SETTINGS = ("memory", "cpus", "firmware", "media")
-COPY_COMMANDS = ("create", "duplicate", "save-point", "restore-point")
+COPY_COMMANDS = ("create", "download", "duplicate", "save-point", "restore-point")
 
 
 def slot_files(slot):
@@ -588,8 +662,9 @@ def point_action(folder, config, args):
     if verb == "duplicate":
         # Never copy a running session, network permission, controls or history.
         updated = {key: config[key] for key in ("arch", "disk", "format", "iso", "trashed")}
-        if "disk_bytes" in config:
-            updated["disk_bytes"] = config["disk_bytes"]
+        for key in ("os", "disk_bytes"):
+            if key in config:
+                updated[key] = config[key]
         updated.update(name=args.name, network="off", **{k: (point or config)[k] for k in POINT_SETTINGS})
         validate(updated)
         target = LIBRARY / uuid.uuid4().hex
@@ -673,6 +748,41 @@ def commit_slot(folder, updated, slot, files, stage=None):
         finish_slot(folder, read_config(folder))
 
 
+def boot_tips(item):
+    # These are observations about the VM, never a guess about what a guest
+    # has installed. There is no need to read the screen or mount a disk.
+    tips = []
+    live = item["state"] in ("running", "paused")
+    if item["state"] == "paused":
+        tips.append("This machine is paused. Choose Resume to continue.")
+    if item["low_space"]:
+        tips.append("Space is low on this computer. Free some space before installing or starting the machine.")
+    if not item["media"] and item["iso"] and not item["disk_allocated_bytes"]:
+        tips.append("The virtual disk appears empty. Choose Insert Disc while shut down, start the machine "
+                    "and follow the installer inside its window.")
+    elif item["media"]:
+        tips.append("If you see the installer again, shut down inside the guest. Choose Installation Finished to "
+                    "eject the disc and start from the virtual disk.")
+        if item["network"] == "off" and item.get("os") == "debian":
+            tips.append("A Debian network installer needs internet access for a desktop. After shutting down, "
+                        "you can enable sharing in Settings if you trust this machine.")
+    elif item["iso"]:
+        tips.append("The installer is out. If installation didn’t finish, shut down and choose Insert Disc to try again.")
+    else:
+        tips.append("Check that the image contains a bootable system for this computer’s processor. "
+                    "A data disk alone can’t start a machine.")
+    if item["os"] == "ubuntu" and item["memory"] < 4096:
+        tips.append("Ubuntu may need more memory for the desktop. If this computer has enough free memory, "
+                    "try 4096 MiB or more in Settings while shut down.")
+    if live and item.get("acceleration") == "tcg":
+        tips.append("Software emulation can take several minutes to start. Give it time if the screen is blank.")
+    if ARCH == "amd64":
+        other = "Legacy BIOS" if item["firmware"] == "uefi" else "UEFI"
+        tips.append(f"If no boot device is found, check Startup firmware in Settings while shut down. "
+                    f"Some images need {other}. You can switch back.")
+    return tips
+
+
 def record(folder, config, state, trash_stamp=None):
     identity = config["id"] if trash_stamp else folder.name
     item = dict(config, id=identity, state=state, vnc="")
@@ -682,6 +792,10 @@ def record(folder, config, state, trash_stamp=None):
     # A guest may be writing while running. Live measurements and unrelated
     # changes in host free space must never invalidate a reviewed power action.
     stamps = storage(folder, config, item)
+    if not isinstance(item.get("os"), str) or not re.fullmatch(r"[a-z0-9-]{1,40}", item["os"]):
+        item["os"] = "unknown"
+    item["installer_attached"] = bool(config["media"])
+    item["boot_tips"] = boot_tips(item)
     review = (identity, config, state, stamps if state == "stopped" else None, trash_stamp)
     item["revision"] = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()[:32]
     item.pop("version")
@@ -924,10 +1038,21 @@ def action(folder, config, args, lease, monitor):
     if verb == "eject":
         require(config["media"], "There is no disc in this machine.")
         if monitor:
-            monitor.call("eject", device="optical")
+            monitor.eject()
         config["media"] = ""
     else:
         require(state == "stopped", "Shut down this virtual machine before making that change.")
+        if verb == "finish-install":
+            require(args.yes and args.if_revision, "Review the machine first. Confirm with --yes and --if-revision.")
+            require(config["media"], "The installer disc is already out. Choose Start.")
+            # Omit the optical drive entirely on this boot. Never force a
+            # reset or discard the installer. Undo a failed launch if idle.
+            try:
+                return start(folder, dict(config, media=""))
+            except Exception:
+                if not running(lease):
+                    save(folder, config)
+                raise
         if verb == "start":
             return start(folder, config)
         if verb in ("save-point", "duplicate", "restore-point", "delete-point"):
@@ -984,7 +1109,7 @@ def library(args):
                 continue  # A partial or unrecognized bundle remains accessible in Files.
     machines.sort(key=lambda row: (row["name"].casefold(), row["id"]))
     trash.sort(key=lambda row: -row["trashed"])
-    return dict(machines=machines, trash=trash, defaults=defaults())
+    return dict(machines=machines, trash=trash, defaults=defaults(), catalog=catalog())
 
 
 class Parser(argparse.ArgumentParser):
@@ -996,10 +1121,16 @@ def parse():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--json", action="store_true", help="print one machine-readable JSON result")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("catalog", help="list verified installer downloads for this processor")
+    inspect = commands.add_parser("inspect", help="identify a local image and suggest settings", allow_abbrev=False)
+    inspect.add_argument("path", type=Path)
+    inspect.add_argument("--if-source", help="require the exact reviewed file")
     commands.add_parser("defaults", help="show recommended settings")
     commands.add_parser("library", help="show all machines, Trash and default settings")
     commands.add_parser("list", help="list machines").add_argument("--trash", action="store_true")
     for verb, help_text in (
+        ("download", "verify a catalog download and create a shut-down machine"),
+        ("finish-install", "remove the installer from a shut-down machine and start from disk"),
         ("create", "make a private machine from an ISO, RAW, IMG or QCOW2 image"),
         ("show", "inspect a machine"), ("start", "turn on"), ("pause", "suspend execution"),
         ("resume", "continue a paused machine"), ("shutdown", "ask the guest to shut down"),
@@ -1014,7 +1145,11 @@ def parse():
         ("delete-point", "permanently delete one restore point"),
     ):
         cmd = commands.add_parser(verb, help=help_text, allow_abbrev=False)
-        if verb == "create":
+        if verb == "download":
+            cmd.add_argument("slug", help="ID from catalog")
+            cmd.add_argument("--if-digest", help="require this exact catalog checksum")
+            cmd.add_argument("--disk", type=int, help="blank disk size in GiB")
+        elif verb == "create":
             cmd.add_argument("path", type=Path)
             cmd.add_argument("--if-source", help="require DEV:INO:SIZE:MTIME_NS:CTIME_NS from lstat")
             cmd.add_argument("--disk", type=int, help="blank disk size in GiB for an ISO")
@@ -1028,9 +1163,9 @@ def parse():
             cmd.add_argument("--name", required=True)
         if verb in ("restore-point", "delete-point", "duplicate"):
             cmd.add_argument("--point", required=verb != "duplicate", help="full restore point ID from points")
-        if verb in ("force-off", "purge", "delete-point", "restore-point"):
-            cmd.add_argument("--yes", action="store_true", help="confirm loss of work")
-        if verb in ("create", "configure"):
+        if verb in ("force-off", "purge", "delete-point", "restore-point", "finish-install"):
+            cmd.add_argument("--yes", action="store_true", help="confirm the reviewed action")
+        if verb in ("create", "download", "configure"):
             cmd.add_argument("--name")
             cmd.add_argument("--memory", type=int, help="memory in MiB")
             cmd.add_argument("--cpus", type=int)
@@ -1051,16 +1186,20 @@ def main():
     args = parse()
     require(ARCH, "Virtual Machines requires an amd64 or arm64 computer.")
     if args.command in COPY_COMMANDS:
-        signal.signal(signal.SIGTERM, cancel_copy)
+        signal.signal(signal.SIGTERM, cancel_download if args.command == "download" else cancel_copy)
     if args.command == "defaults":
         result = defaults()
+    elif args.command == "catalog":
+        result = catalog()
+    elif args.command == "inspect":
+        result = inspect_image(args)
     else:
         private(LIBRARY)
         if args.command in ("list", "library"):
             result = library(args)
             if args.command == "list":
                 result = result["trash" if args.trash else "machines"]
-        elif args.command == "create":
+        elif args.command in ("create", "download"):
             result = create(args)
         else:
             require(ID.fullmatch(args.id), "Use the full virtual machine ID from lumen-vm list.")
@@ -1075,6 +1214,14 @@ def main():
         result = result["points"]
     if args.json:
         print(json.dumps(result))
+    elif args.command == "catalog":
+        for entry in result:
+            print(entry["id"], entry["name"], byte_size(entry["size"]), entry["description"], sep="   ")
+    elif args.command == "inspect":
+        print(result["name"], result["image_arch"], result["evidence"], sep="   ")
+        print(f'{result["cpus"]} CPUs   {result["memory"]} MiB   {result["disk"]} GiB   {result["firmware"]}')
+        if result["warning"]:
+            print(result["warning"])
     elif args.command == "points":
         if not result:
             print("No restore points.")
@@ -1102,8 +1249,14 @@ def main():
                 if row["low_space"]:
                     print("Low space on this computer. Free some space before using this machine.")
                 print("Revision", row["revision"])
+                for tip in row["boot_tips"]:
+                    print("•", tip)
         if args.command == "shutdown":
             print("Shutdown requested. Check the guest for prompts.")
+
+
+def cancel_download(*_):
+    raise ValueError("Download canceled. No machine was added.")
 
 
 def cancel_copy(*_):

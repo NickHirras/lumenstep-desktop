@@ -28,7 +28,7 @@ To try the new [Lumen console](#lumen-console) in the demo, open **Terminal** an
 
 ## Start from a USB drive
 
-`./lumen iso` builds a live ISO for amd64 PCs with UEFI. It starts LumenStep from a USB drive without changing the computer, with Secure Boot left on. **Install LumenStep** in the dock then puts it on a whole drive, or beside the Windows or Linux already there when that is safe: one question per page, nothing written before a confirmation that names the drive, and a system that keeps saved copies of itself before every update. **Restore LumenStep** goes back to one, from the desktop or from the startup menu when the desktop won't start. At the first sign-in on the installed system, **Welcome** offers a picture, online accounts and the assistant, each of which can be skipped and done later in System Settings, and asks before sending a report of what the computer is made of. [The installer notes](docs/installer.md) cover the build, the drive layout and the tests, and [the Welcome notes](docs/welcome.md) the first sign-in. Encryption is not built yet. The ISO is not part of a release yet.
+`./lumen iso` builds a live ISO for amd64 PCs with UEFI. It starts LumenStep from a USB drive without changing the computer, with Secure Boot left on. **Install LumenStep** in the dock then puts it on a whole drive, or beside the Windows or Linux already there when that is safe: one question per page, nothing written before a confirmation that names the drive, and a system that keeps saved copies of itself before every update. **Restore LumenStep** goes back to one, from the desktop or from the startup menu when the desktop won't start. At the first sign-in on the installed system, **Welcome** offers a picture, online accounts and the assistant, each of which can be skipped and done later in System Settings, and asks before sending a report of what the computer is made of. [The installer notes](docs/installer.md) cover the build, the drive layout and the tests, and [the Welcome notes](docs/welcome.md) the first sign-in. Encryption is not built yet. The [amd64 ISO](https://github.com/NickHirras/lumenstep-desktop/releases/tag/v0.11.0-1) is available to try in Virtual Machines.
 
 ## Install the Debian packages
 
@@ -220,7 +220,7 @@ Try [`/find type:note`](docs/console-find.md) to find a note and press **Ctrl+O*
 
 ### Virtual Machines
 
-[Virtual Machines](virtual-machines/README.md) runs a local ISO or disk image in a window. The app works from a private copy and starts offline. On a matching local desktop build, run `sudo apt install ./lumenstep-virtual-machines_*.deb` from the package directory to add it. The desktop and Lumen console leave it optional. Once installed, try `/vm` in Lumen or [use the JSON command API](virtual-machines/cli.md).
+[Virtual Machines](virtual-machines/README.md) runs a local ISO or disk image in a window, or downloads and verifies a compatible installer. The app works from a private copy and starts offline. On a matching local desktop build, run `sudo apt install ./lumenstep-virtual-machines_*.deb` from the package directory to add it. The desktop and Lumen console leave it optional. Once installed, try `/vm` in Lumen or [use the JSON command API](virtual-machines/cli.md).
 
 ### Developer tools
 

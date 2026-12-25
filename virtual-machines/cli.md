@@ -5,7 +5,7 @@ Install `lumenstep-virtual-machines` to get `lumen-vm`. Run it as the account th
 ## Try a disc
 
 ```sh
-lumen-vm defaults
+lumen-vm --json inspect "$HOME/Downloads/installer.iso"
 lumen-vm create "$HOME/Downloads/installer.iso" --name "My test computer"
 lumen-vm list
 ```
@@ -17,13 +17,26 @@ lumen-vm start "$id"
 lumen-virtual-machines --show "$id"
 ```
 
-Shut the guest down before logging out. Closing its screen leaves it running. The guest can ask you to save work or ignore a shutdown request. Check `show` for its current state.
+Shut the guest down before logging out. Closing its screen leaves it running. The guest can ask you to save work or ignore a shutdown request. Check `show` for its current state. After reviewing the stopped machine, copy its Revision into `revision`.
 
 ```sh
 lumen-vm shutdown "$id"
 lumen-vm show "$id"
-lumen-vm eject "$id"
+# Once installation has finished and show reports stopped
+lumen-vm finish-install "$id" --yes --if-revision "$revision"
 ```
+
+## Download an installer
+
+`lumen-vm --json catalog` lists the installers for this processor without accessing the network. Each entry includes an `id`, versioned name, HTTPS URL, expected byte `size`, `sha256` or `sha512`, and suggested hardware. Use the reviewed ID and checksum to create an offline machine. For example, on amd64 you can download LumenStep.
+
+```sh
+lumen-vm --json catalog
+# Set digest to the reviewed sha256 value for lumenstep-amd64
+lumen-vm --json download lumenstep-amd64 --if-digest "$digest" --progress
+```
+
+This computer downloads from the built-in catalog only. The engine verifies the byte count and checksum before adding the machine. As with `create`, it leaves the guest shut down. You can use the same hardware, name and network overrides as for a local ISO.
 
 ## Script a change
 
@@ -47,12 +60,13 @@ def start_reviewed(machine):
     return vm("start", machine["id"], "--if-revision", machine["revision"])
 ```
 
-Read-only commands include `defaults`, `list`, `list --trash`, `show ID` and `library`. Each list is an array. `library` returns an object with `machines`, `trash` and `defaults`. Use one snapshot for selection and review.
+Read-only commands include `defaults`, `catalog`, `inspect PATH`, `list`, `list --trash`, `show ID` and `library`. Each list is an array. `library` returns an object with `machines`, `trash`, `catalog` and `defaults`. Use one snapshot for selection and review.
 
 * Each machine has a stable 32-digit hexadecimal `id`, a `name`, a `state` of `stopped`, `running`, `paused` or `unavailable`, and an opaque `revision`. Treat unavailable rows as read-only. Settings for an unreadable row may be placeholders.
 * `arch` is `amd64` or `arm64`. `memory` is MiB, `cpus` is the number of virtual CPUs, and `disk` is virtual capacity rounded up to GiB. `disk_bytes` reports exact capacity. `firmware` and `network` use the option values below.
 * `disk_allocated_bytes` measures the working disk on this computer. `storage_bytes` totals allocated file blocks for the whole machine, including `points_bytes` for saved disks and firmware. Filesystem compression, sharing and metadata can change the space reclaimed. `free_bytes` is available space on the library drive. `low_space` warns below 2 GiB. Free-space samples do not invalidate a revision.
 * `points` is a newest-first array. Each point has a stable `id`, a `name`, a `created` time in Unix seconds, an `automatic` flag and `storage_bytes`. Use IDs even when names repeat.
+* `os` is the identified system family when known. `installer_attached` indicates whether the private installer is in the drive. `boot_tips` lists startup advice based on the current machine state.
 * `iso` is the original disc name. `media` is the currently attached disc name. An empty string means none. `trashed` is the deletion time in Unix seconds or zero in the library.
 * A live row also reports `acceleration` (`kvm` or `tcg`) and a private `vnc` Unix socket. Treat this path as sensitive. Access lets a local client see and control the guest. The app's MCP tools omit it.
 * Mutations return the updated row. Permanent deletion returns `{"id": "...", "deleted": true}`. A successful `shutdown` confirms delivery of a power request. Poll `show` to learn whether the guest stopped.
@@ -61,11 +75,13 @@ Every action on an existing machine accepts `--if-revision REV`. Supply it from 
 
 ## Create and configure
 
+`inspect PATH` returns the suggested settings, `name`, `os`, image `kind`, `image_arch`, `evidence`, `warning`, `compatible` and `source_id`. Pass the last value to `create PATH --if-source STAMP` after review. Recognition is a bounded, read-only check. An unknown image may still work. A confirmed incompatible bootloader blocks creation.
+
 `create PATH` accepts a local regular file ending in `.iso`, `.img`, `.raw` or `.qcow2`. Choose an operating system for the host's processor architecture. Use an unencrypted, standalone QCOW2 image without a backing file or external data. Symlinks and physical devices are rejected. Only the selected file is copied.
 
 | Option | Effect |
 | --- | --- |
-| `--name NAME` | 1–80 printable characters. Defaults to the filename without its extension |
+| `--name NAME` | 1–80 printable characters. Defaults to a recognized system name or the filename without its extension |
 | `--memory MiB` | 256–65536. Start checks available memory |
 | `--cpus N` | 1–32 |
 | `--disk GiB` | 1–2048. Creates a sparse blank disk for an ISO. Imported disks keep their original capacity |
@@ -92,7 +108,7 @@ Use the full machine ID and the reviewed revision. The machine must be shut down
 
 Each copy preserves sparse regions. The working disk and each saved disk are independent. The installer copy stays with its machine and is copied into a duplicate. A restore switches the disk and firmware together by publishing a new configuration. The previous disk becomes **Before restore**. QEMU receives only the working disk, its firmware and any attached installer.
 
-The desktop MCP tools `vm_save_point`, `vm_duplicate`, `vm_restore_point` and `vm_create_from_image` use the same commands. Use `vm_show` for IDs and revisions. The agent interface cannot permanently delete points or inspect guest files.
+The desktop MCP tools `vm_catalog`, `vm_download_os`, `vm_finish_install`, `vm_save_point`, `vm_duplicate`, `vm_restore_point` and `vm_create_from_image` use the same commands. Use `vm_show` for IDs and revisions. The agent interface cannot permanently delete points or inspect guest files.
 
 ## Power and recovery
 
@@ -102,6 +118,7 @@ The desktop MCP tools `vm_save_point`, `vm_duplicate`, `vm_restore_point` and `v
 | `pause ID` / `resume ID` | Pause execution while retaining memory, or continue |
 | `shutdown ID` | Press the guest's virtual power button. Never escalates automatically |
 | `force-off ID --yes` | Immediately turn off the guest. Unsaved work may be lost |
+| `finish-install ID --yes --if-revision REV` | Eject the installer and start a stopped guest from its virtual disk. Use `--if-revision REV` from the reviewed row |
 | `eject ID` / `insert ID` | Remove the installer disc or, while stopped, reattach the same private copy |
 | `trash ID` / `restore ID` | Move a stopped machine to Trash or return it to the library |
 | `purge ID --yes --if-revision REV` | Permanently delete the reviewed machine in Trash, including its private disk and restore points |

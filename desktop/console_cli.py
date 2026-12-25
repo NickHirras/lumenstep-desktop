@@ -80,7 +80,8 @@ HELP = {
 def _optional_commands():
     # A terminal may be open while the user installs or removes the app.
     if vm_mcp.installed():
-        HELP['vm'] = ('[list|show ID|create IMAGE --name NAME]', 'Inspect and create local Virtual Machines')
+        HELP['vm'] = ('[list|show ID|catalog|create IMAGE --name NAME|download INSTALLER-ID --name NAME]',
+                      'Inspect and create Virtual Machines')
     else:
         HELP.pop('vm', None)
 
@@ -259,8 +260,8 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
     if cmd == 'vm':
         if vm_mcp.installed():
             if not args:
-                return ('list', 'show', 'create')
-            if len(args) == 2 and args[0] == 'create':
+                return ('list', 'show', 'catalog', 'create', 'download')
+            if len(args) == 2 and args[0] in ('create', 'download'):
                 return ('--name',)
         return ()
     if cmd == 'remote':
@@ -429,7 +430,8 @@ def usage(args):
         if cmd == 'health':
             lines.append('Use /health inside Lumen to review changes. Shell previews leave files untouched.')
         if cmd == 'vm':
-            lines.extend(['Open /vm and press → to review power and restore point actions.',
+            lines.extend(['Open /vm and press → for power, installer and restore point actions.',
+                          'Browse verified operating system installers with /vm catalog.',
                           'Create from a local ISO, IMG, RAW or QCOW2 image with a terminal review.',
                           'Use lumen-vm --help for the full management CLI.'])
         if cmd == 'remote':
@@ -685,8 +687,8 @@ def main(args):
         if args[0] == 'chat' and not as_json and len(args) <= 2 and sys.stdin.isatty() and sys.stdout.isatty():
             from console_tui import run
             return run(args[1] if len(args) == 2 else '')
-        if args[:2] == ['vm', 'create']:
-            from console_vm import apply, image_review
+        if len(args) > 1 and args[0] == 'vm' and args[1] in ('create', 'download'):
+            from console_vm import apply, create_review
             if as_json or not sys.stdin.isatty() or not sys.stdout.isatty():
                 raise ValueError('Creating a virtual machine requires an interactive terminal review.')
 
@@ -698,12 +700,12 @@ def main(args):
                         raise PermissionError('Check screen sharing and desktop access.')
 
             check_desktop()
-            operation = image_review(args[1:])
+            operation = create_review(args[1:])
             emit({'lines': operation.review_lines()}, False)
-            if input('Create virtual machine? [y/N] ').lower() not in ('y', 'yes'):
+            if input('Continue? [y/N] ').lower() not in ('y', 'yes'):
                 return 1
             check_desktop()
-            emit(apply(operation), False)
+            emit(apply(operation, check_access=check_desktop), False)
             return 0
         topic = stream_topic(args)
         if topic in console_events.TOPICS or args[0] == 'trigger':

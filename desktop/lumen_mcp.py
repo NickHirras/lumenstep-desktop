@@ -1985,7 +1985,8 @@ def public_mcp_tools(*, full_access: bool = False, include_internal: bool = Fals
                     'readOnlyHint': tier == TIER_READ,
                     'destructiveHint': spec['name'] in ('files_trash', 'windows_close', 'mail_send_message',
                                                         'vm_restore_point'),
-                    'openWorldHint': spec['name'] in ('mail_send_message', 'vm_control'),
+                    'openWorldHint': spec['name'] in ('mail_send_message', 'vm_control', 'vm_download_os',
+                                                     'vm_finish_install'),
                 },
             }
         )
@@ -4702,14 +4703,21 @@ class MCPController:
 
                 if vm_operation is None:
                     vm_operation = vm_mcp.prepare(name, args, check_source, home=self.home_dir)
-                if self._stopped or self.is_locked():
-                    raise PermissionError('LumenStep session is locked.')
-                if sess is not None and self._resolve_session(session_token) != sess:
-                    raise PermissionError('Virtual machine access changed while awaiting approval.')
-                if full_access and ((sess is not None and sess['mode_getter']() != 'full_access')
-                                    or (is_external and not self._global_full_access())):
-                    raise PermissionError('Full Access ended before the virtual machine changed.')
-                result = vm_operation.apply(check_source)
+
+                def check_access():
+                    if self._stopped or self.is_locked():
+                        raise PermissionError('LumenStep session is locked.')
+                    if sess is not None and self._resolve_session(session_token) != sess:
+                        raise PermissionError('Virtual machine access changed while awaiting approval.')
+                    if full_access:
+                        if ((sess is not None and sess['mode_getter']() != 'full_access')
+                                or (is_external and not self._global_full_access())):
+                            raise PermissionError('Full Access ended before the virtual machine changed.')
+                    elif not self.config.enabled or self.config.tier_write == 'off' or not self.config.tier_read:
+                        raise PermissionError('Virtual machine access changed while awaiting approval.')
+
+                check_access()
+                result = vm_operation.apply(check_source, check_access=check_access)
             else:
                 result = self._dispatch_tool_impl(
                     name,
@@ -7092,7 +7100,7 @@ def handle_mcp_jsonrpc_message(
             try:
                 reply = _broker_exchange(request, socket_path=socket_path, timeout=7200.0)
             except OSError:
-                reply = {'ok': False, 'error': 'Could not confirm the copy. Check Virtual Machines before trying again.'}
+                reply = {'ok': False, 'error': 'Could not confirm the change. Check Virtual Machines before trying again.'}
         else:
             reply = _broker_exchange(request, socket_path=socket_path)
         if reply.get('ok'):

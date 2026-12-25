@@ -60,7 +60,7 @@ class Machines(unittest.TestCase):
                          {k: v for k, v in expected.items() if k not in transient})
 
     def test_library_guards_and_recovery(self):
-        self.assertEqual(self.vm("library"), dict(defaults=self.vm("defaults"), machines=[], trash=[]))
+        self.assertEqual(self.vm("library"), dict(defaults=self.vm("defaults"), machines=[], trash=[], catalog=self.vm("catalog")))
         self.vm("show", "../../elsewhere", rejected=True)
         self.vm("create", self.img, "--name", "two\nlines", rejected=True)
         self.vm("create", self.img, "--memory", "8", rejected=True)
@@ -445,6 +445,115 @@ class Machines(unittest.TestCase):
         self.vm("insert", ident, rejected=True)
         self.vm("force-off", ident, "--yes")
         self.assertEqual(self.vm("insert", ident)["media"], image.name)
+
+    def test_inspection_and_reviewed_import(self):
+        from test_identify import iso
+        source = self.home / "renamed.iso"
+        host = self.vm("defaults")["arch"]
+        source.write_bytes(iso(b"LUMENSTEP", f"LumenStep 0.11.0 {host}".encode(), (host,)))
+        report = self.vm("inspect", source)
+        self.assertTrue(report["compatible"])
+        self.assertEqual(report["os"], "lumenstep")
+        self.assertEqual(report["name"], "LumenStep 0.11.0")
+        self.assertEqual(report["image_arch"], host)
+        self.assertFalse(self.library.exists())
+        other = "amd64" if host == "arm64" else "arm64"
+        source.write_bytes(iso(boots=(other,)))
+        self.vm("inspect", source, "--if-source", report["source_id"], rejected=True)
+        self.vm("create", source, "--if-source", report["source_id"], rejected=True)
+        report = self.vm("inspect", source)
+        self.assertFalse(report["compatible"])
+        self.assertIn("Choose", report["warning"])
+        error = self.vm("create", source, rejected=True)
+        self.assertEqual(error["error"], report["warning"])
+        self.assertEqual(self.vm("list"), [])
+        source.write_bytes(iso(b"Debian 13.8", boots=(host,)))
+        report = self.vm("inspect", source)
+        row = self.vm("create", source, "--if-source", report["source_id"], "--cpus", "1")
+        self.assertEqual((row["name"], row["os"], row["cpus"]), ("Debian 13.8", "debian", 1))
+        self.assertEqual(row["memory"], report["memory"])
+        self.assertTrue(row["installer_attached"])
+        self.assertTrue(any("internet" in tip for tip in row["boot_tips"]))
+        self.assertEqual(self.vm("duplicate", row["id"], "--name", "Copy")["os"], "debian")
+
+    def test_live_installer_respects_guest_lock(self):
+        from unittest.mock import Mock
+        monitor = Mock()
+        disc = {"device": "optical", "locked": True, "inserted": {"ro": True}}
+        monitor.call.return_value = [disc]
+        with self.assertRaisesRegex(ValueError, "still using"):
+            Monitor.eject(monitor)
+        monitor.call.assert_called_once_with("query-block")
+        monitor.reset_mock()
+        disc.pop("inserted")
+        Monitor.eject(monitor)
+        monitor.call.assert_called_once_with("query-block")
+
+    def test_finish_install(self):
+        from test_identify import iso
+        source = self.home / "Installer.iso"
+        source.write_bytes(iso())
+        row = self.vm("create", source, "--memory", "512")
+        ident = row["id"]
+        folder = self.library / ident
+        self.vm("finish-install", ident, "--yes", rejected=True)
+        self.vm("finish-install", ident, "--if-revision", row["revision"], rejected=True)
+        # A disk change during a review invalidates its consent.
+        with (folder / "disk").open("r+b") as stream:
+            stream.write(guest())
+        self.vm("finish-install", ident, "--if-revision", row["revision"], "--yes", rejected=True)
+        self.assertTrue(self.vm("show", ident)["installer_attached"])
+        row = self.vm("show", ident)
+        live = self.vm("finish-install", ident, "--if-revision", row["revision"], "--yes")
+        self.assertEqual((live["state"], live["media"], live["network"]), ("running", "", "off"))
+        self.assertFalse(live["installer_attached"])
+        self.assertEqual(source.read_bytes(), (folder / "disc.iso").read_bytes())
+        self.vm("finish-install", ident, "--if-revision", live["revision"], "--yes", rejected=True)
+        self.vm("force-off", ident, "--yes")
+        inserted = self.vm("insert", ident)
+        self.assertTrue(inserted["installer_attached"])
+        # If a launch fails, leave the installer attached for a retry.
+        disk = folder / "disk"
+        disk.rename(folder / "moved")
+        revised = self.vm("show", ident)
+        self.vm("finish-install", ident, "--if-revision", revised["revision"], "--yes", rejected=True)
+        self.assertTrue(self.vm("show", ident)["installer_attached"])
+        (folder / "moved").rename(disk)
+
+    def test_catalog_download_to_private_disk(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import hashlib
+        from test_catalog import Response
+        from test_identify import iso
+        catalog = self.vm("catalog")
+        self.assertFalse(self.library.exists())
+        self.assertTrue(all(entry["arch"] == self.vm("defaults")["arch"] for entry in catalog))
+        self.vm("download", "https://publisher.invalid/injected.iso", rejected=True)
+        self.vm("download", catalog[0]["id"], "--if-digest", "0" * 64, rejected=True)
+        self.assertEqual(self.vm("list"), [])
+        data = iso(b"Installer")
+        entry = dict(catalog[0], size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        entry.pop("sha512", None)
+        with patch.dict(os.environ, self.env):
+            engine = runpy.run_path(str(CLI))
+        settings = dict(name="Trial", network=None, memory=None, cpus=None, firmware=None, disk=None)
+        args = SimpleNamespace(command="download", slug=entry["id"], if_digest=entry["sha256"],
+                               progress=False, **settings)
+        with patch.object(engine["vm_catalog"], "catalog", return_value=[entry]), \
+                patch.object(engine["vm_catalog"], "_open_image", side_effect=[Response(bytes(len(data))), Response(data)]), \
+                patch("signal.signal"):
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                engine["create"](args)
+            self.assertFalse(list(self.library.iterdir()))
+            row = engine["create"](args)
+        folder = self.library / row["id"]
+        self.assertEqual({"disc.iso", "disk", "machine.json"}, {p.name for p in folder.iterdir()})
+        self.assertEqual((folder / "disc.iso").read_bytes(), data)
+        self.assertEqual((folder / "disc.iso").stat().st_mode & 0o777, 0o400)
+        self.assertEqual((row["state"], row["network"], row["name"]), ("stopped", "off", "Trial"))
+        self.assertEqual(row["disk"], entry["disk"])
+        self.assertTrue(row["installer_attached"])
 
     def test_qcow2(self):
         image = self.home / "Test.qcow2"

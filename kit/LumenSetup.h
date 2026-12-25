@@ -27,7 +27,7 @@ typedef enum { LMSetupActionPrimary, LMSetupActionLeading, LMSetupActionSecondar
     NSString *key, *title, *detail, *note, *terms;
     NSInteger icon;   // LMIcon, or -1 for none
     BOOL disabled;
-    NSImage *image;   // The picture on a grid tile, or nil.
+    NSImage *image;   // Optional picture on a grid tile or in place of a list icon.
 }
 + (instancetype)optionWithKey:(NSString *)key title:(NSString *)title detail:(NSString *)detail;
 @end

@@ -1,6 +1,6 @@
 # Virtual Machines
 
-Try another operating system in a window. Virtual Machines makes a private copy of your image. An installer can format the guest’s virtual disk without being given your computer’s drives.
+Try another operating system in a window. Virtual Machines can download a verified installer or make a private copy of your image. An installer can format the guest’s virtual disk without being given your computer’s drives.
 
 ## Install
 
@@ -10,17 +10,19 @@ On a LumenStep desktop, install `lumenstep-virtual-machines` from the matching b
 sudo apt install ./lumenstep-virtual-machines_*.deb
 ```
 
-APT pulls in QEMU, firmware for this computer’s processor, Bubblewrap and the app runtime. Both the desktop and the Lumen console work without this package. The app runs as you. It uses KVM where your account can access it and falls back to slower software emulation. No system virtualization service needs setting up.
+APT pulls in QEMU, firmware for this computer’s processor, Bubblewrap, trusted certificates for HTTPS and the app runtime. Both the desktop and the Lumen console work without this package. The app runs as you. It uses KVM where your account can access it and falls back to slower software emulation. No system virtualization service needs setting up.
 
 ## Try a system
 
-1. Download an image from a source you trust. Pick the version for your processor, usually amd64 (x86-64) on a PC or arm64 on an Arm computer. Extract compressed downloads first.
-2. Open **Virtual Machines** and choose **Choose Image…**, or drop the file into the library. An **ISO** is a disc for trying or installing a system. An **IMG**, **RAW** or standalone **QCOW2** is an existing virtual disk. Pick a bootable image that works on standard virtual hardware.
-3. Give it a name. Leave **Network** set to **Offline** for a local trial. Some installers download most of the system during setup. For those, use **Share this computer’s connection** if you trust the guest. It can then reach services on your computer and local network as well as the internet.
-4. Choose **Create and Start**. Copying a large image can take a while. You can cancel from the window or Activities. If you see an installer, follow its steps inside the guest. An ISO gets a new, empty virtual disk. It uses space on your computer as you fill it, up to the limit in **Customize hardware**.
-5. After installing, use **Machine → Eject or Insert Disc** or **Eject Disc** in the library. You can put the same disc back when the machine is off. The original download can be moved or removed after the copy completes.
+1. Open **Virtual Machines**. Choose **Download an OS…** (Ctrl+D) to see installers for this computer. The catalog includes LumenStep on amd64 and Ubuntu, Debian and Alpine on both amd64 and arm64. Browsing works offline. Select a system and choose **Continue** to review the source, size and suggested settings.
+2. Already have a file? Choose **Choose Image…** (Ctrl+O) or drop it into the library. An **ISO** is a disc for trying or installing a system. An **IMG**, **RAW** or standalone **QCOW2** is an existing virtual disk. Extract compressed files first. The app looks for a system name and processor type without mounting the image. A filename is only a hint. If the boot files clearly require a different processor, choose another image.
+3. Review the name. **Customize hardware** lets you change the suggested memory, processors, startup firmware on PCs and disk limit for an installer. A new virtual disk uses space as you fill it.
+4. Leave **Network** set to **Offline** for a local trial. This computer can download an installer while the guest stays offline. Debian’s network installer needs internet access to install a desktop. Choose **Share this computer’s connection** only if you trust the guest. It can then reach services on your computer and local network as well as the internet.
+5. Choose **Download and Start** or **Create and Start**. The app checks the size and checksum of a catalog download before using it. You can cancel from the window or Activities. Once a local copy finishes, you can move or remove your original file.
 
-If the image won’t start, first check its processor type. For older PC images, shut down, open **Settings…** and choose **Legacy BIOS**. Memory, processors and network can also be changed while the machine is off. Keep free space for guest writes. Back up important work before deleting a machine.
+Follow the installer inside the guest. If it asks you to remove the disc, choose **Installation Finished… → Eject Disc** and follow its restart instructions. If you already shut down the guest, choose **Installation Finished… → Eject and Start** in the library to boot from its virtual disk. **Insert Disc** puts the installer back while the guest is off.
+
+If a machine won’t start, open **Startup Help** in its details or the screen’s **…** menu. It checks the attached disc, free space and settings. For an older PC image, shut down, open **Settings…** and try **Legacy BIOS**. Memory, processors and network can also be changed while the machine is off.
 
 ## Return to the desktop
 
@@ -50,6 +52,6 @@ A machine in Trash still uses disk space. **Delete Permanently…** removes that
 
 ## Scripts, agents and testing
 
-Use [lumen-vm and its JSON API](cli.md) for the full lifecycle, including creating and configuring machines. Open the library with `lumen-virtual-machines`, review a file with `lumen-virtual-machines /path/to/image.iso` or return to a guest with `lumen-virtual-machines --show ID`. The [Lumen console](../docs/console.md#virtual-machines) offers `/vm` and `lumen vm list`. Desktop MCP can inspect resources, create an offline machine from a reviewed image, duplicate a machine, save or restore a point and control power. It cannot type in the guest, view its screen, read guest files or permanently delete machines or points.
+Use [lumen-vm and its JSON API](cli.md) for the full lifecycle, including creating and configuring machines. Open the library with `lumen-virtual-machines`, review a file with `lumen-virtual-machines /path/to/image.iso` or return to a guest with `lumen-virtual-machines --show ID`. The [Lumen console](../docs/console.md#virtual-machines) offers `/vm` and `lumen vm list`. Desktop MCP can inspect resources, list the catalog, download a reviewed installer, create an offline machine from a reviewed image, finish installation on a stopped guest, duplicate a machine, save or restore a point and control power. It cannot type in the guest, view its screen, read guest files or permanently delete machines or points.
 
 From a checkout, run `./lumen packages` then `./lumen virtual-machines-test`. The test uses local packages, disposable images and an isolated Wayland session. No ISO download or host guest library is needed.

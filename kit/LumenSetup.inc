@@ -135,7 +135,7 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
 - (BOOL)lmShowsIconsAt:(CGFloat)width { return !compact && width >= LMLayoutDetailMin; }
 - (BOOL)showsIcons { return [self lmShowsIconsAt:measuredWidth]; }
 - (CGFloat)lmTextStart:(LMOption *)option width:(CGFloat)width {
-    return LMSpace4 + (option->icon >= 0 && [self lmShowsIconsAt:width] ? LMSpace8 + LMSpace3 : 0);
+    return LMSpace4 + ((option->image || option->icon >= 0) && [self lmShowsIconsAt:width] ? LMSpace8 + LMSpace3 : 0);
 }
 - (CGFloat)lmTextRoom:(LMOption *)option width:(CGFloat)width {
     return width - [self lmTextStart:option width:width] - LMSpace4 - LMSizeChoiceMark - LMSpace3;
@@ -307,13 +307,21 @@ static NSView *LMSetupKeyViewBefore(NSView *list, NSView *found) {
             LMDrawLabel(option->title, titleRect, LMFont(LMTypeBodySize, NO), LMRawColor(ink));
             continue;
         }
-        if (option->icon >= 0 && [self lmShowsIconsAt:NSWidth(row)]) {
+        if ((option->image || option->icon >= 0) && [self lmShowsIconsAt:NSWidth(row)]) {
             NSRect tile = LMLogicalRect(row, NSMakeRect(LMSpace4, NSMinY(row) + LMSpace3, LMSpace8, LMSpace8), rtl);
-            unsigned plate = selected ? LMMixHex(p.accentSoft, p.accentFill, 0.14) : p.surfaceAltBg;
-            [LMRawColor(plate) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:tile xRadius:LMRadiusControlSelected yRadius:LMRadiusControlSelected] fill];
-            LMDrawIcon(option->icon, NSInsetRect(tile, LMSpace8 / 2.0 - LMSizeIcon / 2.0, LMSpace8 / 2.0 - LMSizeIcon / 2.0),
-                LMRawColor(option->disabled ? p.disabledText : selected ? p.accentText : p.mutedStrong), rtl);
+            if (option->image) {
+                NSSize size = [option->image size];
+                CGFloat scale = LMSpace8 / MAX(1, MAX(size.width, size.height));
+                NSRect fit = NSInsetRect(tile,(LMSpace8 - size.width*scale)/2,(LMSpace8 - size.height*scale)/2);
+                [option->image drawInRect:fit fromRect:NSZeroRect operation:NSCompositeSourceOver
+                    fraction:option->disabled ? LMOpacityDisabledInk : 1.0 respectFlipped:YES hints:nil];
+            } else {
+                unsigned plate = selected ? LMMixHex(p.accentSoft, p.accentFill, 0.14) : p.surfaceAltBg;
+                [LMRawColor(plate) setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:tile xRadius:LMRadiusControlSelected yRadius:LMRadiusControlSelected] fill];
+                LMDrawIcon(option->icon, NSInsetRect(tile, LMSpace8 / 2.0 - LMSizeIcon / 2.0, LMSpace8 / 2.0 - LMSizeIcon / 2.0),
+                    LMRawColor(option->disabled ? p.disabledText : selected ? p.accentText : p.mutedStrong), rtl);
+            }
         }
         if (!option->disabled) {
             // Checked and unchecked differ in shape, not only in color.

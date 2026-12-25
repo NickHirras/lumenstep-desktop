@@ -5,6 +5,65 @@
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
 
+// Small, local system illustrations. Never fetch artwork named by an image.
+static NSImage *VMSystemImage(NSString *system) {
+    static NSMutableDictionary *images;
+    if (!images) images = [NSMutableDictionary new];
+    if (![system length]) return nil;
+    NSImage *cached = [images objectForKey:system];
+    if (cached) return cached;
+    BOOL lumen = [system isEqual:@"lumenstep"], ubuntu = [system isEqual:@"ubuntu"];
+    BOOL alpine = [system isEqual:@"alpine"], debian = [system isEqual:@"debian"];
+    if (!lumen && !ubuntu && !debian && !alpine && ![system isEqual:@"windows"]) return nil;
+    NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(64,64)] autorelease];
+    [image lockFocus];
+    NSColor *base = LMRawColor(ubuntu ? 0xE95420 : debian ? 0xA80030 : alpine ? 0x0D597F : 0x1249BB);
+    NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0,0,64,64) xRadius:15 yRadius:15];
+    NSGradient *gradient = [[[NSGradient alloc] initWithStartingColor:base
+        endingColor:lumen ? LMRawColor(0x458EFF) : [base blendedColorWithFraction:.18 ofColor:[NSColor whiteColor]]] autorelease];
+    [gradient drawInBezierPath:tile angle:90];
+    [[NSColor whiteColor] set];
+    NSBezierPath *mark = [NSBezierPath bezierPath];
+    if (lumen) {
+        // The four-point star from the desktop's own site icon.
+        [mark moveToPoint:NSMakePoint(32,6)];
+        [mark curveToPoint:NSMakePoint(58,32) controlPoint1:NSMakePoint(36,24) controlPoint2:NSMakePoint(40,28)];
+        [mark curveToPoint:NSMakePoint(32,58) controlPoint1:NSMakePoint(40,36) controlPoint2:NSMakePoint(36,40)];
+        [mark curveToPoint:NSMakePoint(6,32) controlPoint1:NSMakePoint(28,40) controlPoint2:NSMakePoint(24,36)];
+        [mark curveToPoint:NSMakePoint(32,6) controlPoint1:NSMakePoint(24,28) controlPoint2:NSMakePoint(28,24)];
+        [mark fill];
+    } else if (ubuntu) {
+        [mark setLineWidth:6];
+        for (int i=0; i<3; i++) {
+            CGFloat a = 60 + 120*i, radians = a*M_PI/180;
+            NSPoint center = NSMakePoint(32+20*cos(radians),32+20*sin(radians));
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(center.x-5,center.y-5,10,10)] fill];
+            [mark moveToPoint:NSMakePoint(32+16*cos(radians+M_PI/6),32+16*sin(radians+M_PI/6))];
+            [mark appendBezierPathWithArcWithCenter:NSMakePoint(32,32) radius:16 startAngle:a+30 endAngle:a+90];
+        }
+        [mark stroke];
+    } else if (debian) {
+        [mark moveToPoint:NSMakePoint(35,8)];
+        [mark curveToPoint:NSMakePoint(34,54) controlPoint1:NSMakePoint(3,22) controlPoint2:NSMakePoint(9,55)];
+        [mark curveToPoint:NSMakePoint(35,23) controlPoint1:NSMakePoint(60,54) controlPoint2:NSMakePoint(55,22)];
+        [mark curveToPoint:NSMakePoint(37,40) controlPoint1:NSMakePoint(20,24) controlPoint2:NSMakePoint(24,43)];
+        [mark curveToPoint:NSMakePoint(36,28) controlPoint1:NSMakePoint(29,39) controlPoint2:NSMakePoint(28,29)];
+        [mark curveToPoint:NSMakePoint(33,48) controlPoint1:NSMakePoint(49,28) controlPoint2:NSMakePoint(51,48)];
+        [mark curveToPoint:NSMakePoint(35,8) controlPoint1:NSMakePoint(14,48) controlPoint2:NSMakePoint(14,21)];
+        [mark fill];
+    } else if (alpine) {
+        NSPoint ridge[] = {{5,20},{24,46},{31,36},{38,46},{59,18},{41,32},{38,28},{34,32},
+                           {43,18},{24,35},{20,29},{17,31}};
+        [mark appendBezierPathWithPoints:ridge count:sizeof(ridge)/sizeof(*ridge)];
+        [mark fill];
+    } else {
+        for (int i=0; i<4; i++) NSRectFill(NSMakeRect(12+22*(i%2),12+22*(i/2),18,18));
+    }
+    [image unlockFocus];
+    [images setObject:image forKey:system];
+    return image;
+}
+
 static NSString *VMState(NSDictionary *machine) {
     NSString *state = [machine objectForKey:@"state"];
     if ([state isEqual:@"running"]) return @"Running";
@@ -170,7 +229,10 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
         [self drawSelectionForRow:i inRect:r];
         BOOL live = [[m objectForKey:@"state"] isEqual:@"running"];
         NSRect icon = NSMakeRect(NSMinX(r)+LMSpace4, NSMidY(r)-LMSizeIcon/2, LMSizeIcon, LMSizeIcon);
-        LMDrawIcon(live ? LMIconPlay : LMIconComputer, LMLogicalRect(r,icon,rtl),
+        NSImage *image = live ? nil : VMSystemImage([m objectForKey:@"os"]);
+        if (image) [image drawInRect:LMLogicalRect(r,icon,rtl) fromRect:NSZeroRect operation:NSCompositeSourceOver
+            fraction:1.0 respectFlipped:YES hints:nil];
+        else LMDrawIcon(live ? LMIconPlay : LMIconComputer, LMLogicalRect(r,icon,rtl),
             live ? LMColorAccentText() : LMColorMuted(), rtl);
         CGFloat x = NSMaxX(icon)+LMSpace3;
         NSRect title = NSMakeRect(x, NSMidY(r)-LMTypeLabelHeight, NSMaxX(r)-x-LMSpace3, LMTypeLabelHeight);

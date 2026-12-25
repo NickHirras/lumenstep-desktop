@@ -7,6 +7,7 @@
 #import "../kit/LumenHelper.inc"
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenChoice.h"
+#import "../kit/LumenSetup.inc"
 #import "Library.inc"
 #import "VMDisplay.h"
 
@@ -24,6 +25,7 @@ static BOOL Live(NSDictionary *m) {
 }
 
 static NSString *VMCopyTitle(NSString *verb) {
+    if ([verb isEqual:@"download"]) return @"Downloading and verifying the installer";
     if ([verb isEqual:@"create"]) return @"Preparing your machine";
     if ([verb isEqual:@"save-point"]) return @"Saving a restore point";
     if ([verb isEqual:@"duplicate"]) return @"Making a new virtual machine";
@@ -40,7 +42,7 @@ static NSArray *ImageTypes(void) {
     return [NSArray arrayWithObjects:@"iso",@"img",@"raw",@"qcow2",nil];
 }
 
-@interface VMController : NSObject <VMSelection, VMPointSelection, LMHelperDelegate, LMFormSheetValidator, VMDisplayDelegate> {
+@interface VMController : NSObject <LMSetupFlowDelegate, VMSelection, VMPointSelection, LMHelperDelegate, LMFormSheetValidator, VMDisplayDelegate> {
     LMUtilityWindow *window;
     NSView *surface, *header, *sidebar;
     LMScrollView *listScroll, *detailsScroll;
@@ -52,6 +54,10 @@ static NSArray *ImageTypes(void) {
     LMProgress *progress;
     LMBarButton *add, *trash, *back, *primary, *settings, *more, *disc, *restorePoints;
     LMBarButton *library, *full, *keyboard, *pause, *tools, *retry;
+    LMBarButton *downloadButton, *bootHelp, *guestFinish;
+    LMSetupFlow *catalogFlow;
+    LMSetupChooser *catalogChoices;
+    NSDictionary *profile;
     NSView *pointsPage;
     VMPointList *pointList;
     LMScrollView *pointScroll;
@@ -77,6 +83,10 @@ static NSArray *ImageTypes(void) {
 - (void)showWindow:(id)sender;
 - (void)activate:(id)sender;
 - (void)choose:(id)sender;
+- (void)openCatalog:(id)sender;
+- (void)closeCatalog;
+- (void)bootHelp:(id)sender;
+- (void)finishInstall:(id)sender;
 - (void)power:(id)sender;
 - (void)changeMedia:(id)sender;
 - (void)edit:(id)sender;
@@ -167,7 +177,9 @@ static NSArray *ImageTypes(void) {
 }
 - (void)installMenu {
     NSMenu *machines = LMUtilityMenu(AppTitle, @"Machine", YES);
-    [self menu:machines title:@"New Virtual Machine…" action:@selector(choose:) key:@"n"];
+    [self menu:machines title:@"New Virtual Machine…" action:@selector(openCatalog:) key:@"n"];
+    [self menu:machines title:@"Choose Image…" action:@selector(choose:) key:@"o"];
+    [self menu:machines title:@"Download an Operating System…" action:@selector(openCatalog:) key:@"d"];
     [self menu:machines title:@"Settings…" action:@selector(edit:) key:@","];
     [machines addItem:[NSMenuItem separatorItem]];
     [self menu:machines title:@"Start or Show Screen" action:@selector(activate:) key:@"r"];
@@ -179,6 +191,7 @@ static NSArray *ImageTypes(void) {
     [self menu:machines title:@"Restore Points" action:@selector(showRestorePoints:) key:@""];
     [self menu:machines title:@"Duplicate…" action:@selector(duplicateMachine:) key:@""];
     [machines addItem:[NSMenuItem separatorItem]];
+    [self menu:machines title:@"Installation Finished…" action:@selector(finishInstall:) key:@""];
     [self menu:machines title:@"Eject or Insert Disc" action:@selector(changeMedia:) key:@"e"];
     [self menu:machines title:@"Move to Trash" action:@selector(moveToTrash:) key:@""];
     [self menu:machines title:@"Restore" action:@selector(restore:) key:@""];
@@ -193,6 +206,7 @@ static NSArray *ImageTypes(void) {
         NSCommandKeyMask | NSAlternateKeyMask;
     [self menu:view title:@"Send Ctrl+Alt+Delete" action:@selector(sendCAD:) key:@""];
     [self menu:[NSApp windowsMenu] title:@"Activity" action:@selector(showWindow:) key:@""];
+    [self menu:LMSubmenu([NSApp mainMenu],@"Help") title:@"Startup Help" action:@selector(bootHelp:) key:@""];
     [self menu:LMSubmenu([NSApp mainMenu],@"Help") title:@"Using Virtual Machines" action:@selector(help:) key:@""];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -223,7 +237,7 @@ static NSArray *ImageTypes(void) {
     list = [[[VMList alloc] initWithFrame:NSZeroRect] autorelease];
     [list setTracksHoveredRow:YES];
     listScroll = VMScroller(sidebar,list);
-    add = VMButton(sidebar,self,@selector(choose:));
+    add = VMButton(sidebar,self,@selector(openCatalog:));
     trash = VMButton(sidebar,self,@selector(toggleTrash:));
     details = [[[LMFormPage alloc] initWithFrame:NSZeroRect] autorelease];
     detailsScroll = VMScroller(surface,details);
@@ -238,6 +252,9 @@ static NSArray *ImageTypes(void) {
     [details addSubview:progress];
     back = VMButton(surface,self,@selector(showLibrary:));
     primary = VMButton(details,self,@selector(primary:));
+    downloadButton = VMButton(details,self,@selector(openCatalog:));
+    bootHelp = VMButton(details,self,@selector(bootHelp:));
+    [bootHelp setOutlined:NO];
     settings = VMButton(details,self,@selector(edit:));
     more = VMButton(details,self,@selector(options:));
     disc = VMButton(details,self,@selector(changeMedia:));
@@ -262,6 +279,7 @@ static NSArray *ImageTypes(void) {
     [surface addSubview:display];
     guestLabel = VMLabel(surface,LMTypeLabelSize,YES);
     connection = VMLabel(surface,LMTypeBodySize,NO);
+    guestFinish = VMButton(surface,self,@selector(finishInstall:));
     library = VMButton(surface,self,@selector(showLibrary:));
     full = VMButton(surface,self,@selector(toggleFullScreen:));
     keyboard = VMButton(surface,self,@selector(keyboard:));
@@ -343,7 +361,7 @@ static NSArray *ImageTypes(void) {
 - (void)help:(id)sender {
     [display releaseInput];
     [LMReview presentIn:window header:[self inset] title:@"Using Virtual Machines"
-        explanation:@"Choose an ISO to try or install a system. An installer sees only the virtual disk. After installing, eject the disc to start from that disk. For an existing IMG, RAW or QCOW2 disk, choose the image itself.\n\nClick the screen to type. The pointer is always free. Click Release Keyboard or press Ctrl+Alt+G to return here. F11 switches full screen.\n\nClosing the screen leaves the machine running. Shut it down from inside the guest before logging out."
+        explanation:@"Choose an image or download a verified installer. An installer sees only the virtual disk. After installing, shut down inside the guest and choose Installation Finished. For an existing IMG, RAW or QCOW2 disk, choose the image itself.\n\nClick the screen to type. The pointer is always free. Click Release Keyboard or press Ctrl+Alt+G to return here. F11 switches full screen.\n\nClosing the screen leaves the machine running. Shut it down from inside the guest before logging out."
         confirm:nil target:nil action:NULL];
 }
 - (void)showProblem:(NSString *)message {
@@ -355,6 +373,7 @@ static NSArray *ImageTypes(void) {
 }
 - (void)showLibrary:(id)sender {
     if ([LMReview activeIn:window] || VMCopyTitle([job name])) return;
+    if (catalogFlow) { [self closeCatalog]; return; }
     [self closeGuest];
     showingPoints = NO;
     if (sender != back && inTrash) { [self toggleTrash:nil]; return; }
@@ -427,12 +446,13 @@ static NSArray *ImageTypes(void) {
     BOOL lowSpace = available && [[selected objectForKey:@"low_space"] boolValue];
     BOOL hasDisc = available && !inTrash && [[selected objectForKey:@"iso"] length];
     BOOL inserted = [[selected objectForKey:@"media"] length] > 0;
+    BOOL downloading = [[job name] isEqual:@"download"];
     BOOL firstRun = empty && !inTrash && !loadingFailed && snapshot;
     NSString *heading, *sub, *action, *note;
     NSInteger icon = -1;
     if (copying) {
         heading = canceling ? @"Canceling…" : copyTitle;
-        sub = [[job name] isEqual:@"create"] ? [source lastPathComponent] : VMName([self items],selected);
+        sub = downloading ? [profile objectForKey:@"name"] : [[job name] isEqual:@"create"] ? [source lastPathComponent] : VMName([self items],selected);
         note = @"You can close this window and follow progress in Activities.";
         action = @"Cancel";
     } else if (!snapshot || loadingFailed) {
@@ -443,7 +463,7 @@ static NSArray *ImageTypes(void) {
     } else if (empty) {
         heading = inTrash ? @"No virtual machines in Trash" : @"Try another operating system";
         sub = inTrash ? @"Machines you move to Trash also appear in Files." :
-            @"Choose an installer or disk image. Your virtual machine gets its own disk, separate from this computer’s files.";
+            @"Use an image you have or download a system. Your virtual machine gets its own disk, separate from this computer’s files.";
         action = inTrash ? @"All Machines" : @"Choose Image…";
         icon = inTrash ? LMIconBack : LMIconFolder;
         note = inTrash ? @"" : @"You can also drop an ISO, IMG, RAW or QCOW2 file here.";
@@ -462,11 +482,12 @@ static NSArray *ImageTypes(void) {
         note = !available ? @"Check that your virtual machine files are available, then refresh." :
             inTrash ? @"Restore here or in Files. Emptying Trash permanently deletes this machine, its virtual disk and restore points." :
             live ? @"Closing the screen leaves this machine on. Shut it down before logging out." :
-            inserted ? @"The installer can only see the virtual disk. Eject the disc when you’re done installing." :
+            inserted ? @"The installer can only see this machine’s virtual disk." :
             @"Changes stay on this machine’s private disk.";
     }
     if (job && !copying) {
-        sub = [[job name] isEqual:@"start"] ? @"Starting…" : @"Updating…";
+        sub = [[job name] isEqual:@"inspect"] ? @"Checking the image…" :
+            ([[job name] isEqual:@"start"] || [[job name] isEqual:@"finish-install"]) ? @"Starting…" : @"Updating…";
     } else if ([shutdownID isEqual:[selected objectForKey:@"id"]] && live) {
         note = @"Shutdown requested. Check the machine’s screen for a question.";
     } else if (lowSpace && !inTrash) {
@@ -486,6 +507,10 @@ static NSArray *ImageTypes(void) {
     [primary setHidden:!snapshot && !loadingFailed];
     [primary setPrimary:!copying];
     [primary setEnabled:copying ? !canceling : !job];
+    [downloadButton setHidden:!firstRun];
+    [downloadButton setEnabled:!job];
+    [bootHelp setHidden:!available || inTrash];
+    [bootHelp setEnabled:!job];
     [settings setHidden:!available || inTrash || live];
     [disc setHidden:!hasDisc || (live && !inserted)];
     [more setHidden:!available];
@@ -497,7 +522,10 @@ static NSArray *ImageTypes(void) {
     CGFloat pw = VMStyle(primary,action,icon,NO);
     CGFloat sw = VMStyle(settings,@"Settings…",LMIconSliders,NO);
     CGFloat mw = VMStyle(more,@"More Actions",LMIconEllipsis,YES);
-    CGFloat dw = VMStyle(disc,inserted ? @"Eject Disc" : @"Insert Disc",inserted ? LMIconEject : LMIconDrive,NO);
+    [disc setAction:inserted ? @selector(finishInstall:) : @selector(changeMedia:)];
+    CGFloat dw = VMStyle(disc,inserted ? @"Installation Finished…" : @"Insert Disc",inserted ? LMIconEject : LMIconDrive,NO);
+    CGFloat downloadWidth = VMStyle(downloadButton,@"Download an OS…",LMIconDown,NO);
+    CGFloat helpWidth = VMStyle(bootHelp,@"Startup Help",LMIconInfo,NSWidth(frame) < LMSizeSheet+LMSpace8);
     NSString *pointsLabel = [NSString stringWithFormat:@"Restore Points (%lu)",(unsigned long)[[self points] count]];
     CGFloat rw = VMStyle(restorePoints,pointsLabel,LMIconHistory,NO);
     [detailsScroll setFrame:frame];
@@ -525,6 +553,8 @@ static NSArray *ImageTypes(void) {
             if (groupWidth+sw+LMSpace2 > col) sw = VMStyle(settings,@"Settings…",LMIconSliders,YES);
             groupWidth += sw+LMSpace2;
         }
+        BOOL paired = firstRun && groupWidth+downloadWidth+LMSpace2 <= col;
+        if (paired) groupWidth += downloadWidth+LMSpace2;
         NSRect buttons = NSMakeRect(center-floor(groupWidth/2),y,groupWidth,LMSizeTarget);
         CGFloat bx = NSMinX(buttons);
         if (![more isHidden]) {
@@ -535,7 +565,15 @@ static NSArray *ImageTypes(void) {
             [settings setFrame:LMLogicalRect(buttons,NSMakeRect(bx,y,sw,LMSizeTarget),rtl)];
             bx += sw+LMSpace2;
         }
+        if (paired) {
+            [downloadButton setFrame:LMLogicalRect(buttons,NSMakeRect(bx,y,downloadWidth,LMSizeTarget),rtl)];
+            bx += downloadWidth+LMSpace2;
+        }
         [primary setFrame:LMLogicalRect(buttons,NSMakeRect(bx,y,pw,LMSizeTarget),rtl)];
+        if (firstRun && !paired) {
+            y += LMSizeTarget + LMSpace2;
+            [downloadButton setFrame:NSMakeRect(center-downloadWidth/2,y,downloadWidth,LMSizeTarget)];
+        }
         y += LMSizeTarget + LMSpace5;
         if (![disc isHidden]) {
             BOOL shareRow = ![restorePoints isHidden] && dw+rw+LMSpace2 <= col;
@@ -563,6 +601,9 @@ static NSArray *ImageTypes(void) {
         for (NSView *v in [details subviews]) if (![v isHidden])
             [v setFrameOrigin:NSMakePoint(NSMinX([v frame]),NSMinY([v frame])+top)];
         [details setFrameSize:NSMakeSize(viewport.width,MAX(viewport.height,top+y+LMSpace4))];
+        // Scroll help with the artwork so it never covers actions or facts.
+        [bootHelp setFrame:LMLogicalRect([details bounds],NSMakeRect(viewport.width-helpWidth-LMSpace4,
+            LMSpace2,helpWidth,LMSizeTarget),rtl)];
         BOOL scroll = y+2*LMSpace4 > viewport.height;
         if (scroll == [detailsScroll hasVerticalScroller]) break;
         [detailsScroll setHasVerticalScroller:scroll];
@@ -703,6 +744,14 @@ static NSArray *ImageTypes(void) {
     [keyboard setToolTip:focused ? @"Release Keyboard (Ctrl+Alt+G)" : @"Use Keyboard"];
     [library setFrame:LMLogicalRect(area,NSMakeRect(gap,y,lw,LMSizeTarget),rtl)];
     [library setEnabled:!job];
+    CGFloat installWidth = VMStyle(guestFinish,@"Installation Finished…",LMIconEject,NO);
+    [guestFinish setHidden:focused || ![[selected objectForKey:@"media"] length] ||
+        trailing < lw+installWidth+4*gap];
+    if (![guestFinish isHidden]) {
+        trailing -= installWidth+gap;
+        [guestFinish setFrame:LMLogicalRect(area,NSMakeRect(trailing,y,installWidth,LMSizeTarget),rtl)];
+        [guestFinish setEnabled:!job];
+    }
     CGFloat labelWidth = trailing-lw-4*gap;
     NSString *status = paused ? @"Paused" : focused ? @"Ctrl+Alt+G releases the keyboard" :
         [shutdownID isEqual:[selected objectForKey:@"id"]] ? @"Shutdown requested" : @"Click the screen to type";
@@ -744,21 +793,27 @@ static NSArray *ImageTypes(void) {
         focused ? @"Ctrl+Alt+G releases keyboard" : AppTitle, VMName([self items],selected)];
     if (![[window title] isEqual:caption]) [window setTitle:caption];
     [fullItem setTitle:fs ? @"Leave Full Screen" : @"Enter Full Screen"];
-    for (NSView *v in [NSArray arrayWithObjects:display,library,keyboard,full,tools,pause,guestLabel,connection,retry,nil])
+    for (NSView *v in [NSArray arrayWithObjects:display,library,guestFinish,keyboard,full,tools,pause,guestLabel,connection,retry,nil])
         [v setHidden:!viewing];
     [back setAction:@selector(showLibrary:)];
     [back setHidden:YES];
+    [bootHelp setHidden:YES];
     BOOL copying = VMCopyTitle([job name]) != nil;
-    BOOL timeline = showingPoints && !viewing && !copying;
+    BOOL timeline = showingPoints && !viewing && !copying && !catalogFlow;
     [pointsPage setHidden:!timeline];
-    if (viewing || timeline) {
+    if (viewing || timeline || catalogFlow) {
         [sidebar setHidden:YES];
         [detailsScroll setHidden:YES];
     }
     NSMutableArray *order = [NSMutableArray array];
-    if (viewing) {
+    if (catalogFlow) {
+        [catalogFlow setFrame:area];
+        [order addObjectsFromArray:[NSArray arrayWithObjects:[[catalogChoices picker] list],
+            [catalogFlow buttonFor:LMSetupActionLeading],[catalogFlow buttonFor:LMSetupActionSecondary],
+            [catalogFlow buttonFor:LMSetupActionPrimary],nil]];
+    } else if (viewing) {
         [self arrangeGuest:area];
-        [order addObjectsFromArray:[NSArray arrayWithObjects:library,keyboard,pause,tools,full,retry,nil]];
+        [order addObjectsFromArray:[NSArray arrayWithObjects:library,guestFinish,keyboard,pause,tools,full,retry,nil]];
     } else if (timeline) {
         [self arrangePoints:area keyOrder:order];
     } else {
@@ -783,7 +838,7 @@ static NSArray *ImageTypes(void) {
                 panes.detail.size.height -= LMSizeHeader;
             }
             [self arrangeDetails:panes.detail];
-            [order addObjectsFromArray:[NSArray arrayWithObjects:back,more,settings,primary,disc,restorePoints,nil]];
+            [order addObjectsFromArray:[NSArray arrayWithObjects:back,more,settings,downloadButton,primary,disc,restorePoints,bootHelp,nil]];
         }
         if (!split && !inTrash && [[snapshot objectForKey:@"trash"] count] && !job && !loadingFailed) {
             [back setHidden:NO];
@@ -837,10 +892,10 @@ static NSArray *ImageTypes(void) {
     activity = [LMActivity begin:copyTitle ?: @"Updating a virtual machine"
         owner:self show:@selector(showWindow:) stop:copyTitle ? @selector(cancelCopy:) : NULL];
     [activity setAppIdentifier:@"org.lumenstep.virtual-machines"];
-    [activity setStatusText:machine ? [machine objectForKey:@"name"] : [source lastPathComponent]];
+    [activity setStatusText:[verb isEqual:@"download"] ? [profile objectForKey:@"name"] : machine ? [machine objectForKey:@"name"] : [source lastPathComponent]];
     if (copyTitle) {
         canceling = NO;
-        [progress setCompleted:0 total:0 label:@"Copying files"];
+        [progress setCompleted:0 total:0 label:[verb isEqual:@"download"] ? @"Downloading installer" : @"Copying files"];
         [progress setWorkingDelayed:YES];
         [detailsScroll resetScroll];
     }
@@ -862,7 +917,7 @@ static NSArray *ImageTypes(void) {
     if ([report objectForKey:@"done"]) {
         NSUInteger n = [[report objectForKey:@"done"] unsignedLongLongValue];
         NSUInteger total = [[report objectForKey:@"total"] unsignedLongLongValue];
-        [progress setCompleted:n total:total label:@"Copying files"];
+        [progress setCompleted:n total:total label:[[task name] isEqual:@"download"] ? @"Downloading installer" : @"Copying files"];
         [activity setProgressCompleted:n total:total];
     } else Replace(&reply,report);
 }
@@ -976,7 +1031,8 @@ static NSArray *ImageTypes(void) {
     reply = nil;
     Replace(&job,nil);
     [activity finish]; activity = nil;
-    if ([verb isEqual:@"create"]) Replace(&source,nil);
+    BOOL imported = [verb isEqual:@"create"] || [verb isEqual:@"download"];
+    if (imported) { Replace(&source,nil); Replace(&profile,nil); }
     BOOL copying = VMCopyTitle(verb) != nil;
     if (copying) {
         [progress setWorkingDelayed:NO];
@@ -985,10 +1041,37 @@ static NSArray *ImageTypes(void) {
     if (quitting) { [NSApp replyToApplicationShouldTerminate:YES]; return; }
     BOOL cancellationRequested = canceling;
     canceling = NO;
+    if ([verb isEqual:@"inspect"]) {
+        if (status || ![[result objectForKey:@"compatible"] boolValue]) {
+            NSString *reason = [result objectForKey:@"error"] ?: [result objectForKey:@"warning"] ?: fallback;
+            Replace(&source,nil);
+            Replace(&fingerprint,nil);
+            [self layout];
+            [LMReview presentIn:window header:[self inset] title:@"Choose another image"
+                explanation:reason confirm:nil target:nil action:NULL];
+        } else {
+            Replace(&profile,result);
+            [self layout];
+            [self edit:nil];
+        }
+        return;
+    }
     if (status || ![result objectForKey:@"id"]) {
         NSString *error = [result objectForKey:@"error"] ?: (cancellationRequested ?
             @"The copy stopped. Check the library before trying again." : fallback);
-        [self showProblem:error];
+        if ([verb isEqual:@"download"] && cancellationRequested) {
+            [self layout];
+            LMAnnounce(surface,@"Download canceled.");
+        } else if ([verb isEqual:@"download"] && [window isVisible]) {
+            [self layout];
+            LMReview *sheet = [LMReview presentIn:window header:[self inset] title:@"Couldn’t download the installer"
+                explanation:error confirm:@"Choose a System…" target:self action:@selector(chooseAgain:)];
+            [sheet setConstructive:YES];
+        } else if ([verb isEqual:@"eject"] && [window isVisible]) {
+            [self layout];
+            [LMReview presentIn:window header:[self inset] title:@"The installer is still attached"
+                explanation:error confirm:nil target:nil action:NULL];
+        } else [self showProblem:error];
         if (showingPoints && [window isKeyWindow]) [self focusPoints];
         [self refresh];
         return;
@@ -1002,8 +1085,8 @@ static NSArray *ImageTypes(void) {
         [self publishPointJobResult:result verb:verb];
         Replace(&pointStatus,showingPoints ? notice : nil);
     }
-    if ([verb isEqual:@"create"] || [verb isEqual:@"restore"]) inTrash = NO;
-    if ([verb isEqual:@"create"]) showingPoints = NO;
+    if (imported || [verb isEqual:@"restore"]) inTrash = NO;
+    if (imported) showingPoints = NO;
     if ([verb isEqual:@"trash"] || [verb isEqual:@"purge"]) {
         detailPage = NO;
         Replace(&selected,nil);
@@ -1011,12 +1094,12 @@ static NSArray *ImageTypes(void) {
         Replace(&selected,result);
         detailPage = YES;
     }
-    if ([verb isEqual:@"create"] && !cancellationRequested) {
+    if (imported && !cancellationRequested) {
         [self run:@"start" machine:result extra:nil];
         return;
     }
     if ([verb isEqual:@"shutdown"]) Replace(&shutdownID,[result objectForKey:@"id"]);
-    if ([verb isEqual:@"start"] && Live(result)) {
+    if (([verb isEqual:@"start"] || [verb isEqual:@"finish-install"]) && Live(result)) {
         // A closed window still needs an activity before the last job ends.
         [self trackGuest:result];
         if ([window isVisible]) [self showGuest];
@@ -1032,6 +1115,105 @@ static NSArray *ImageTypes(void) {
         }
     }
     [self refresh];
+}
+
+// A download begins only after reviewing the chosen installer and hardware.
+// The catalog is part of the offline library snapshot.
+- (void)chooseAgain:(LMReview *)sheet {
+    if ([sheet confirmed]) [self openCatalog:nil];
+}
+- (void)catalogChanged:(LMOptionPicker *)picker {
+    NSDictionary *item = Find([snapshot objectForKey:@"catalog"],[picker selectedKey]);
+    NSString *host = [[NSURL URLWithString:[item objectForKey:@"url"]] host];
+    [catalogChoices setCaption:item ? [NSString stringWithFormat:
+        @"%@ from %@ · Verified before starting",VMSize([item objectForKey:@"size"]),host] :
+        @"Choose a system to continue." attention:NO];
+}
+- (void)openCatalog:(id)sender {
+    if (![self canOpen] || catalogFlow) return;
+    NSArray *catalog = [snapshot objectForKey:@"catalog"];
+    if (![catalog count]) {
+        [self showProblem:@"No downloads are available for this processor. Choose a local image instead."];
+        return;
+    }
+    Replace(&problem,nil);
+    NSMutableArray *choices = [NSMutableArray array];
+    for (NSDictionary *item in catalog) {
+        LMOption *option = [LMOption optionWithKey:[item objectForKey:@"id"] title:[item objectForKey:@"name"]
+            detail:[item objectForKey:@"description"]];
+        option->icon = LMIconComputer;
+        option->image = [VMSystemImage([item objectForKey:@"os"]) retain];
+        [choices addObject:option];
+    }
+    catalogFlow = [[[LMSetupFlow alloc] initWithFrame:[surface bounds] delegate:self] autorelease];
+    [surface addSubview:catalogFlow];
+    catalogChoices = [[[LMSetupChooser alloc] initWithName:@"Operating systems" searchable:NO compact:NO] autorelease];
+    [catalogChoices setOptions:choices selected:[[catalog firstObject] objectForKey:@"id"]];
+    [[catalogChoices picker] setTarget:self changed:@selector(catalogChanged:)];
+    [self catalogChanged:[catalogChoices picker]];
+    LMSetupPage *page = [LMSetupPage pageWithIdentifier:@"catalog" title:@"Choose an operating system"
+        message:@"Download an installer for this computer’s processor. Each machine gets its own virtual disk."];
+    page->icon = LMIconDown;
+    page->shape = 3;
+    page->body = [catalogChoices retain];
+    page->focus = [[[catalogChoices picker] list] retain];
+    page->leading = @"Back";
+    page->secondary = @"Choose Image…";
+    page->primary = @"Continue";
+    [catalogFlow present:page forward:YES animated:NO];
+    [self layout];
+}
+- (void)closeCatalog {
+    if (!catalogFlow) return;
+    [window makeFirstResponder:nil];
+    [[catalogChoices picker] setTarget:nil changed:NULL];
+    [catalogFlow removeFromSuperview];
+    catalogFlow = nil;
+    catalogChoices = nil;
+    [self layout];
+    if (showingPoints) [self focusPoints];
+    else [window makeFirstResponder:![sidebar isHidden] ? add : [downloadButton isHidden] ? primary : downloadButton];
+}
+- (void)setupFlow:(LMSetupFlow *)flow perform:(LMSetupAction)action {
+    if (job || flow != catalogFlow || [LMReview activeIn:window]) return;
+    if (action == LMSetupActionLeading) { [self closeCatalog]; return; }
+    if (action == LMSetupActionSecondary) { [self choose:nil]; return; }
+    NSDictionary *entry = Find([snapshot objectForKey:@"catalog"],[[catalogChoices picker] selectedKey]);
+    if (!entry) { [catalogChoices setCaption:@"Choose an available system." attention:YES]; return; }
+    Replace(&profile,entry);
+    [self edit:nil];
+}
+
+- (void)bootHelp:(id)sender {
+    if (![self allows:_cmd]) return;
+    [display releaseInput];
+    NSString *tips = [[selected objectForKey:@"boot_tips"] componentsJoinedByString:@"\n\n"];
+    if (![tips length]) tips = @"Check that the virtual disk and installer are available, then refresh the library.";
+    NSString *question = [NSString stringWithFormat:@"Starting “%@”",VMName([self items],selected)];
+    [LMReview presentIn:window header:[self inset] title:question explanation:tips confirm:nil target:nil action:NULL];
+}
+- (void)finishInstall:(id)sender {
+    if (![self allows:_cmd]) return;
+    [display releaseInput];
+    Replace(&reviewed,selected);
+    BOOL live = Live(reviewed);
+    NSString *message = live ?
+        @"If the installer asks you to remove the disc, eject it here. Then follow its restart instructions inside the machine. If it hasn’t finished, choose Cancel." :
+        @"This removes the installer disc and starts the installed system from its virtual disk. You can insert the disc again while the machine is shut down.";
+    if (!live && [[reviewed objectForKey:@"network"] isEqual:@"nat"])
+        message = [message stringByAppendingString:@" This machine shares your network connection."];
+    LMReview *sheet = [LMReview presentIn:window header:[self inset]
+        title:[NSString stringWithFormat:@"Finished installing “%@”?",VMName([self items],reviewed)]
+        explanation:message confirm:live ? @"Eject Disc" : @"Eject and Start" target:self action:@selector(confirmInstallation:)];
+    [sheet setConstructive:YES];
+}
+- (void)confirmInstallation:(LMReview *)sheet {
+    if ([sheet confirmed]) {
+        BOOL live = Live(reviewed);
+        [self run:live ? @"eject" : @"finish-install" machine:reviewed
+            extra:live ? nil : [NSArray arrayWithObject:@"--yes"]];
+    }
+    Replace(&reviewed,nil);
 }
 
 // Create and edit
@@ -1054,6 +1236,7 @@ static NSArray *ImageTypes(void) {
         return;
     }
     [self closeGuest];
+    [self closeCatalog];
     Replace(&problem,nil);
     if ([path hasPrefix:@"lumen-vm:"]) {
         NSDictionary *machine = Find([snapshot objectForKey:@"machines"],[path substringFromIndex:9]);
@@ -1076,25 +1259,40 @@ static NSArray *ImageTypes(void) {
         (unsigned long long)st.st_dev,(unsigned long long)st.st_ino,(long long)st.st_size,
         st.st_mtim.tv_sec*1000000000LL+st.st_mtim.tv_nsec,st.st_ctim.tv_sec*1000000000LL+st.st_ctim.tv_nsec]);
     Replace(&source,path);
-    [self edit:nil];
+    [self run:@"inspect" machine:nil extra:[NSArray arrayWithObjects:path,@"--if-source",fingerprint,nil]];
 }
 - (void)edit:(id)sender {
     if (![self canOpen]) return;
-    BOOL creating = source != nil;
-    BOOL installer = [[[source pathExtension] lowercaseString] isEqual:@"iso"];
+    BOOL downloading = [profile objectForKey:@"url"] != nil;
+    BOOL creating = source != nil || downloading;
+    BOOL installer = downloading || [[[source pathExtension] lowercaseString] isEqual:@"iso"];
     if (!creating && (inTrash || ![[selected objectForKey:@"state"] isEqual:@"stopped"])) return;
-    Replace(&reviewed,creating ? [snapshot objectForKey:@"defaults"] : selected);
-    NSString *name = creating ? [[source lastPathComponent] stringByDeletingPathExtension] : [reviewed objectForKey:@"name"];
-    NSString *message = creating ? [NSString stringWithFormat:installer ?
+    Replace(&reviewed,creating ? profile : selected);
+    NSString *name = [reviewed objectForKey:@"name"];
+    NSString *message = downloading ? [NSString stringWithFormat:
+        @"This computer will download %@ from %@ and verify it. The installer gets its own virtual disk.",
+        VMSize([profile objectForKey:@"size"]),[[NSURL URLWithString:[profile objectForKey:@"url"]] host]] :
+        creating ? [NSString stringWithFormat:installer ?
         @"Start from a copy of “%@”. The installer gets a new virtual disk. Your original file and drives stay separate." :
         @"Start from a private copy of “%@”. Changes stay in the copy. Your original image and drives stay separate.",
         [source lastPathComponent]] :
         @"These settings apply to this machine the next time it starts.";
+    if ([[profile objectForKey:@"warning"] length])
+        message = [message stringByAppendingFormat:@"\n\n%@",[profile objectForKey:@"warning"]];
     LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self inset]
         title:creating ? @"New Virtual Machine" : @"Machine Settings" explanation:message
-        confirm:creating ? @"Create and Start" : @"Save" target:self action:@selector(save:)];
+        confirm:downloading ? @"Download and Start" : creating ? @"Create and Start" : @"Save" target:self action:@selector(save:)];
     [sheet setValidator:self];
-    [sheet addField:@"name" label:@"Name" required:YES value:name help:@"Choose a name you’ll recognize in the library." remedy:@"Use 1 to 80 characters on one line."];
+    NSString *suggestion = @"Choose a name you’ll recognize in the library.";
+    if (creating) {
+        NSNumber *cpus = [profile objectForKey:@"cpus"];
+        NSString *disk = [profile objectForKey:@"disk_bytes"] ? VMSize([profile objectForKey:@"disk_bytes"]) :
+            [NSString stringWithFormat:@"%@ GiB",[profile objectForKey:@"disk"]];
+        suggestion = [NSString stringWithFormat:@"Suggested hardware · %@ memory · %@ %@ · %@ disk",
+            VMMemory(profile),cpus,[cpus integerValue] == 1 ? @"processor" : @"processors",disk];
+    }
+    [sheet addField:@"name" label:@"Name" required:YES value:name help:suggestion
+        remedy:@"Use 1 to 80 characters on one line."];
     LMChoice *net = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     [net addItemsWithTitles:[NSArray arrayWithObjects:@"Offline",@"Share this computer’s connection",nil]];
     [net selectItemAtIndex:[[reviewed objectForKey:@"network"] isEqual:@"nat"]];
@@ -1131,6 +1329,12 @@ static NSArray *ImageTypes(void) {
 - (void)save:(LMFormSheet *)sheet {
     if ([sheet confirmed]) {
         NSMutableArray *args = [NSMutableArray array];
+        BOOL downloading = [profile objectForKey:@"url"] != nil;
+        if (downloading) {
+            [args addObjectsFromArray:[NSArray arrayWithObjects:[profile objectForKey:@"id"],@"--if-digest",
+                [profile objectForKey:@"sha256"] ?: [profile objectForKey:@"sha512"],@"--progress",nil]];
+            [self closeCatalog];
+        }
         if (source) [args addObjectsFromArray:[NSArray arrayWithObjects:source,@"--if-source",fingerprint,@"--progress",nil]];
         for (NSString *key in [NSArray arrayWithObjects:@"name",@"cpus",@"memory",@"disk",nil]) {
             if (![sheet fieldForKey:key]) continue;
@@ -1138,11 +1342,13 @@ static NSArray *ImageTypes(void) {
         }
         [args addObject:[(LMChoice *)[sheet controlForKey:@"network"] indexOfSelectedItem] ? @"--network=nat" : @"--network=off"];
         [args addObject:[(LMChoice *)[sheet controlForKey:@"firmware"] indexOfSelectedItem] ? @"--firmware=bios" : @"--firmware=uefi"];
-        [self run:source ? @"create" : @"configure" machine:source ? nil : reviewed extra:args];
+        if (source || downloading) showingPoints = NO;
+        [self run:downloading ? @"download" : source ? @"create" : @"configure"
+            machine:source || downloading ? nil : reviewed extra:args];
     }
     Replace(&reviewed,nil);
     Replace(&fingerprint,nil);
-    if (![sheet confirmed]) Replace(&source,nil);
+    if (![sheet confirmed]) { Replace(&source,nil); Replace(&profile,nil); }
 }
 
 // Restore points
@@ -1270,6 +1476,8 @@ static NSArray *ImageTypes(void) {
     BOOL running = [[selected objectForKey:@"state"] isEqual:@"running"];
     BOOL stopped = [[selected objectForKey:@"state"] isEqual:@"stopped"];
     if (sel_isEqual(action,@selector(help:)) || sel_isEqual(action,@selector(showLibrary:))) return YES;
+    if (catalogFlow) return sel_isEqual(action,@selector(choose:));
+    if (sel_isEqual(action,@selector(openCatalog:))) return [self canOpen];
     if (sel_isEqual(action,@selector(toggleFullScreen:))) return viewing && LMWindowSupportsFullScreen();
     if (sel_isEqual(action,@selector(releaseKeyboard:))) return [window firstResponder] == display;
     if (sel_isEqual(action,@selector(sendCAD:)) || sel_isEqual(action,@selector(sendF11:)) ||
@@ -1287,6 +1495,8 @@ static NSArray *ImageTypes(void) {
     if (sel_isEqual(action,@selector(deletePoint:)) || sel_isEqual(action,@selector(duplicatePoint:)))
         return [self canUseSelectedPoint];
     if (showingPoints) return NO;
+    if (sel_isEqual(action,@selector(bootHelp:))) return YES;
+    if (sel_isEqual(action,@selector(finishInstall:))) return [[selected objectForKey:@"media"] length] && (stopped || Live(selected));
     if (sel_isEqual(action,@selector(edit:)) || sel_isEqual(action,@selector(moveToTrash:))) return stopped;
     if (sel_isEqual(action,@selector(activate:))) return !viewing && (stopped || Live(selected));
     if (sel_isEqual(action,@selector(shutdown:))) return running;
@@ -1365,14 +1575,17 @@ static NSArray *ImageTypes(void) {
 - (void)options:(LMBarButton *)sender {
     [display releaseInput];
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Machine"] autorelease];
+    if (!inTrash && [[selected objectForKey:@"media"] length]) {
+        [self menu:menu title:@"Installation Finished…" action:@selector(finishInstall:) key:@""];
+        [self menu:menu title:@"Eject Disc" action:@selector(changeMedia:) key:@""];
+        [menu addItem:[NSMenuItem separatorItem]];
+    }
     if (inTrash) [self menu:menu title:@"Delete Permanently…" action:@selector(destructiveTrash:) key:@""];
     else if (Live(selected)) {
         if (viewing) {
             [self menu:menu title:@"Send Ctrl+Alt+Delete" action:@selector(sendCAD:) key:@""];
             [self menu:menu title:@"Send F11" action:@selector(sendF11:) key:@""];
             [self menu:menu title:@"Send Escape" action:@selector(sendEscape:) key:@""];
-            if ([[selected objectForKey:@"media"] length])
-                [self menu:menu title:@"Eject Disc" action:@selector(changeMedia:) key:@""];
             [menu addItem:[NSMenuItem separatorItem]];
         }
         [self menu:menu title:[[selected objectForKey:@"state"] isEqual:@"paused"] ? @"Resume" : @"Pause"
@@ -1387,6 +1600,7 @@ static NSArray *ImageTypes(void) {
         [self menu:menu title:@"Move to Trash" action:@selector(moveToTrash:) key:@""];
     }
     [menu addItem:[NSMenuItem separatorItem]];
+    if (!inTrash) [self menu:menu title:@"Startup Help" action:@selector(bootHelp:) key:@""];
     [self menu:menu title:@"Using Virtual Machines" action:@selector(help:) key:@""];
     // A popup can outlive a library refresh or a restart by another client.
     // Bind each command to the exact row the user opened it on.
@@ -1440,7 +1654,11 @@ static NSArray *ImageTypes(void) {
 - (void)retry:(id)sender { [self showGuest]; }
 - (BOOL)key:(NSEvent *)event {
     if (!window || [NSApp keyWindow] != window || [event windowNumber] != [window windowNumber] ||
-        [LMReview activeIn:window] || [NSApp modalWindow]) return NO;
+        [NSApp modalWindow]) return NO;
+    // A form covering the chooser owns Return, Tab and Escape before the
+    // setup flow below it can handle a page shortcut.
+    LMReview *sheet = [LMReview activeIn:window];
+    if (sheet) return [event type] == NSKeyDown && [sheet performKeyEquivalent:event];
     if ([event type] == NSFlagsChanged) return viewing && [display handleKeyEvent:event];
     NSString *chars = [event charactersIgnoringModifiers];
     unichar key = [chars length] == 1 ? [chars characterAtIndex:0] : 0;
@@ -1461,6 +1679,7 @@ static NSArray *ImageTypes(void) {
     if (!down) return NO;
     if (key == 27) {
         if (VMCopyTitle([job name])) [self cancelCopy:nil];
+        else if (catalogFlow) [self closeCatalog];
         else if (LMWindowIsFullScreen(window)) [self toggleFullScreen:nil];
         else if (showingPoints) [self closePoints:nil];
         else if (viewing || detailPage) [self showLibrary:nil];
@@ -1468,7 +1687,8 @@ static NSArray *ImageTypes(void) {
         return YES;
     }
     if (key == NSF6FunctionKey) {
-        if (viewing) [window makeFirstResponder:keyboard];
+        if (catalogFlow) [window makeFirstResponder:[[catalogChoices picker] list]];
+        else if (viewing) [window makeFirstResponder:keyboard];
         else if (showingPoints && ![pointsPage isHidden]) {
             if ([window firstResponder] == pointList || ![[self points] count]) [window makeFirstResponder:pointBack];
             else [window makeFirstResponder:pointList];
@@ -1487,7 +1707,8 @@ static NSArray *ImageTypes(void) {
             return YES;
         }
     }
-    if (control && (key == 'o' || key == 'n')) { [self choose:nil]; return YES; }
+    if (control && key == 'o') { [self choose:nil]; return YES; }
+    if (control && (key == 'n' || key == 'd')) { [self openCatalog:nil]; return YES; }
     if (key == NSTabCharacter || key == NSBackTabCharacter) {
         NSUInteger n = [keyOrder count];
         if (!n) return YES;

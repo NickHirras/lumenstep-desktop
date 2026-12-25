@@ -50,6 +50,23 @@ cmp /tmp/before.ppm /tmp/after.ppm
 # The overlapping point belongs to Cancel. The next open must be accepted.
 click 635 586
 test "$(lumen-vm --json list)" = '[]'
+# Escape closes the review before leaving the chooser. No network is
+# available here. Even a confirmed download must leave the library empty.
+wtype -M ctrl -k d -m ctrl
+sleep .6
+grim /out/catalog.png
+wtype -k Down -s 240 -k Return
+sleep .5
+grim /out/download-review.png
+wtype -k Escape -s 350 -k Escape
+sleep .4
+test "$(lumen-vm --json list)" = '[]'
+wtype -M ctrl -k n -m ctrl -s 400 -k Return -s 500 -k Return
+sleep 1.5
+grim /out/download-failure.png
+wtype -k Escape
+sleep .5
+test "$(lumen-vm --json list)" = '[]'
 timeout 5 lumen-virtual-machines "$PWD/Trial.iso"
 sleep .5
 wtype -s 250 -k Return
@@ -107,6 +124,24 @@ app=$!
 wait_for title_contains 'Virtual Machines'
 sleep .9
 grim /out/storage.png
+# Compare a motionless part of the library to ensure that each sheet
+# actually opens and dismisses before sending Return to the window.
+detail_region() { grim -g '480,178 330x118' -t ppm "$1"; }
+library_visible() { detail_region /tmp/detail.ppm && cmp -s /tmp/library.ppm /tmp/detail.ppm; }
+detail_region /tmp/library.ppm
+click 1030 183
+grim /out/startup-help.png
+if library_visible; then exit 1; fi
+wtype -s 250 -k Escape
+wait_for library_visible
+click 680 439
+grim /out/finish-install.png
+if library_visible; then exit 1; fi
+wtype -s 250 -k Return
+wait_for library_visible
+lumen-vm --json show "$id" | python3 -c 'import json,sys
+m = json.load(sys.stdin)
+assert m["installer_attached"] and m["state"] == "stopped"'
 click 840 439
 click 820 186
 wtype -s 350 -d 70 'Fresh install'
@@ -220,4 +255,4 @@ wtype -M ctrl -k w -m ctrl
 wait "$app"
 sha256sum -c original
 touch /out/passed
-echo 'Virtual Machines package, import, keyboard release, full screen, shutdown, restore points, duplication and Files Trash passed'
+echo 'Virtual Machines package, installer review, download failure, import, keyboard release, full screen, shutdown, restore points, duplication and Files Trash passed'

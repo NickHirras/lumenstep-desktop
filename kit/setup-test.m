@@ -99,7 +99,14 @@ int main(void) {
     CGFloat tiled = [list heightForWidth:300];
     [list fitWidth:LMLayoutDetailMin - 1];
     NSCAssert(![list showsIcons], @"no tiles when narrow");
+    CGFloat iconHeight = [list heightForWidth:LMLayoutDetailMin];
     named->icon = big->icon = -1;
+    named->image = [[NSImage alloc] initWithSize:NSMakeSize(40,20)];
+    big->image = [[NSImage alloc] initWithSize:NSMakeSize(20,40)];
+    NSCAssert([list heightForWidth:LMLayoutDetailMin] == iconHeight, @"pictures have the same place as icons");
+    NSCAssert([list heightForWidth:300] == tiled, @"narrow rows give picture space to text");
+    [named->image release]; named->image = nil;
+    [big->image release]; big->image = nil;
     NSCAssert([list heightForWidth:300] == tiled, @"a narrow row measures the same with or without an icon");
 
     // A short list rests at its own height, and its scroller follows the room

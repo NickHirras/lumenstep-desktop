@@ -306,8 +306,9 @@ mkdir -p "$root/opt"
 cp -r /opt/LumenVirtualMachines.app "$root/opt/"
 install -Dm755 virtual-machines/start "$root/work/virtual-machines/start"
 install -Dm755 virtual-machines/lumen-vm "$dest/usr/bin/lumen-vm"
+install -m644 virtual-machines/{vm_catalog,vm_identify}.py "$root/work/virtual-machines/"
 install -m644 virtual-machines/{README,cli}.md "$doc/"
-finish 'Virtual Machines for local operating system images' runtime
+finish 'Virtual Machines for local images and verified installers' runtime
 
 begin accounts
 mkdir -p "$root/google"

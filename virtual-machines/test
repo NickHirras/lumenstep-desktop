@@ -30,11 +30,14 @@ podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=100
         mkdir -pm700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library"
         cd /tmp
         cmp /usr/bin/lumen-vm /tests/lumen-vm
+        for helper in vm_catalog vm_identify; do cmp "/usr/lib/lumenstep/work/virtual-machines/$helper.py" "/tests/$helper.py"; done
+        python3 -B -m unittest discover -s /tests -p "test_identify.py"
+        python3 -B -m unittest discover -s /tests -p "test_catalog.py"
         python3 -B /tests/test_engine.py -v
         gcc $(gnustep-config --objc-flags) -std=gnu11 -UNDEBUG -o test-display /tests/{test-display,VMDisplay}.m $(gnustep-config --gui-libs)
         LUMEN_REDUCED_MOTION=YES dbus-run-session -- xvfb-run -a ./test-display
         cp -r /desktop/config /tmp/config
-        LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen timeout 80 dbus-run-session -- \
+        LUMEN_SESSION=1 LD_LIBRARY_PATH=/opt/lumen timeout 115 dbus-run-session -- \
             /opt/lumen/labwc-native -C /tmp/config -S "bash /tests/test-session" 2>/out/desktop.log
         test -f /out/passed
     ' || { tail -40 "$out/desktop.log" "$out/app.log" 2>/dev/null || true; exit 1; }

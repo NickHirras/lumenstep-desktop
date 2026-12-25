@@ -22,6 +22,8 @@ import vm_mcp as vm
 
 
 POINT = 'f' * 32
+DIGEST = '2' * 128
+INSTALLER = 'debian-netinst-amd64'
 
 
 def restore_point(ident=POINT, name='Before update', **kwargs):
@@ -56,6 +58,13 @@ class VMFixture(unittest.TestCase):
         self.image = self.images / 'private.iso'
         self.image.write_bytes(b'disposable image source')
         self.changes = []
+        self.legacy = False
+        self.inspection = dict(os='debian', name='Debian', image_arch='amd64', evidence='Image label', compatible=True,
+                               warning='', memory=2048, cpus=2, disk=32, firmware='uefi')
+        self.installers = [dict(id=INSTALLER, os='debian', name='Debian', description='Network installer',
+                                arch='amd64', size=1024**3, url='https://images.example.test/debian.iso',
+                                sha512=DIGEST, memory=2048, cpus=2, disk=32, firmware='uefi',
+                                cache='/private/download')]
         self.run = self.enterContext(patch.object(subprocess, 'run', side_effect=self.request))
         self.assertIn('vm', cli.candidates([]))
 
@@ -63,18 +72,32 @@ class VMFixture(unittest.TestCase):
         self.assertEqual(argv[:2], [str(self.client), '--json'])
         self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
         action = argv[2]
-        if action in ('save-point', 'duplicate', 'restore-point', 'create'):
+        if action in ('save-point', 'duplicate', 'restore-point', 'create', 'download'):
             self.assertIsNone(kwargs['timeout'])
         else:
             self.assertGreater(kwargs['timeout'], 0)
         if action == 'list':
             return Mock(returncode=0, stdout=json.dumps(self.rows))
-        if action == 'create':
+        if action in ('catalog', 'inspect') and self.legacy:
+            return Mock(returncode=1, stdout=json.dumps(
+                {'error': f"argument command: invalid choice: '{action}' (choose from 'list', 'create')"}))
+        if action == 'catalog':
+            return Mock(returncode=0, stdout=json.dumps(self.installers))
+        if action in ('create', 'inspect'):
             path = Path(argv[3])
-            self.assertEqual(argv[5], '--if-source')
             info = path.stat()
-            self.assertEqual(argv[6], f'{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}')
+            stamp = f'{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}'
+            self.assertEqual(argv[-2:], ['--if-source', stamp])
+            if action == 'inspect':
+                return Mock(returncode=0, stdout=json.dumps(dict(self.inspection, source_id=stamp)))
             row = machine('d', name=argv[4].removeprefix('--name='), points=[])
+            self.changes.append(argv[2:])
+            self.rows.append(row)
+            return Mock(returncode=0, stdout=json.dumps(row))
+        if action == 'download':
+            entry = next(r for r in self.installers if r['id'] == argv[3])
+            self.assertEqual(argv[4:6], ['--if-digest', entry.get('sha256') or entry['sha512']])
+            row = machine('e', name=argv[6].removeprefix('--name='), os=entry['os'], installer_attached=True, points=[])
             self.changes.append(argv[2:])
             self.rows.append(row)
             return Mock(returncode=0, stdout=json.dumps(row))
@@ -94,6 +117,10 @@ class VMFixture(unittest.TestCase):
             elif action == 'duplicate':
                 row = machine('d', id=f'{len(self.rows) + 10:032x}', name=argv[-1].removeprefix('--name='), points=[])
                 self.rows.append(row)
+            elif action == 'finish-install':
+                self.assertEqual(argv[-1], '--yes')
+                self.assertEqual((row['state'], row['installer_attached']), ('stopped', True))
+                row.update(state='running', installer_attached=False)
             else:
                 row['state'] = {'start': 'running', 'pause': 'paused', 'resume': 'running',
                                 'shutdown': 'running'}[action]
@@ -144,7 +171,10 @@ class Commands(VMFixture):
               patch.object(cli.sys.stdout, 'isatty', return_value=True), patch.object(cli, 'emit') as emit):
             with patch('builtins.input', return_value=''):
                 self.assertEqual(cli.main(command), 1)
-            self.assertIn(str(self.image), repr(emit.call_args.args[0]))
+            review = '\n'.join(emit.call_args.args[0]['lines'])
+            self.assertIn(str(self.image), review)
+            self.assertIn('Debian · amd64 · Image label', review)
+            self.assertIn('2 GiB memory · 2 CPUs · 32 GiB disk · UEFI', review)
             self.assertFalse(self.changes)
             with patch('builtins.input', return_value='y'):
                 self.assertEqual(cli.main(command), 0)
@@ -152,6 +182,45 @@ class Commands(VMFixture):
             self.assertEqual((result['name'], result['network'], result['state']), ('Demo VM', 'off', 'stopped'))
             self.assertNotIn('private', repr(result))
         self.assertEqual(len(self.changes), 1)
+
+    def test_catalog_and_shell_download(self):
+        catalog = cli.execute(['vm', 'catalog'])
+        self.assertIn('catalog', cli.candidates(['vm']))
+        self.assertIn(INSTALLER, catalog['lines'][0])
+        self.assertNotIn('/private', repr(catalog))
+        self.assertEqual(catalog['installers'][0]['sha512'], DIGEST)
+        command = ['vm', 'download', INSTALLER, '--name', 'Demo VM']
+        with patch.object(cli, 'emit'):
+            self.assertEqual(cli.main([*command, '--json']), 2)
+        self.assertFalse(self.changes)
+        with (patch.object(cli.sys.stdin, 'isatty', return_value=True),
+              patch.object(cli.sys.stdout, 'isatty', return_value=True), patch.object(cli, 'emit') as emit):
+            with patch('builtins.input', return_value=''):
+                self.assertEqual(cli.main(command), 1)
+            review = '\n'.join(emit.call_args.args[0]['lines'])
+            self.assertIn('over HTTPS', review)
+            self.assertIn('https://images.example.test/debian.iso', review)
+            self.assertIn('this computer’s network', review)
+            self.assertIn('shut down and offline', review)
+            self.assertIn(DIGEST, review)
+            self.assertFalse(self.changes)
+            with patch('builtins.input', return_value='y'):
+                self.assertEqual(cli.main(command), 0)
+            result = emit.call_args.args[0]['machine']
+            self.assertEqual((result['state'], result['network'], result['installer_attached']), ('stopped', 'off', True))
+        self.assertEqual(self.changes, [['download', INSTALLER, '--if-digest', DIGEST, '--name=Demo VM']])
+
+    def test_older_engine_can_still_create_from_local_image(self):
+        self.legacy = True
+        with self.assertRaisesRegex(ValueError, 'Update'):
+            cli.execute(['vm', 'catalog'])
+        command = ['vm', 'create', str(self.image), '--name', 'Old Package']
+        with (patch.object(cli.sys.stdin, 'isatty', return_value=True),
+              patch.object(cli.sys.stdout, 'isatty', return_value=True), patch.object(cli, 'emit') as emit,
+              patch('builtins.input', return_value='y')):
+            self.assertEqual(cli.main(command), 0)
+            self.assertEqual(emit.call_args.args[0]['machine']['name'], 'Old Package')
+        self.assertNotIn('finish-install', vm.actions(vm.show(self.rows[0]['id'])))
 
 
 class MCP(VMFixture):
@@ -317,6 +386,67 @@ class MCP(VMFixture):
         self.assertNotEqual(self.approve.call_args.kwargs['tool_name'], stale_grant)
         self.assertEqual(len(self.changes), 1)
 
+    def test_image_inspection_rejects_mismatch_or_changed_recommendations(self):
+        args = dict(path=str(self.image), name='From installer')
+        self.inspection.update(compatible=False, image_arch='arm64', warning='This image needs an Arm computer.')
+        with self.assertRaisesRegex(ValueError, 'needs an Arm computer'):
+            self.call('vm_create_from_image', **args)
+        self.approve.assert_not_called()
+        self.inspection.update(compatible=True, image_arch='i386', warning='Check the installer’s processor support.')
+        self.approve.side_effect = lambda **kw: self.inspection.update(memory=4096) or True
+        with self.assertRaisesRegex(ValueError, 'image changed'):
+            self.call('vm_create_from_image', **args)
+        self.assertIn('processor support', self.approve.call_args.kwargs['detail'])
+        self.assertIn('Debian · i386', self.approve.call_args.kwargs['detail'])
+        self.assertFalse(self.changes)
+
+    def test_catalog_download_scope_and_digest(self):
+        rows = self.ctrl.execute_tool('vm_catalog', {}, session_token=self.token)['installers']
+        self.assertEqual(rows[0]['id'], INSTALLER)
+        self.assertNotIn('/private', repr(rows))
+        args = dict(id=INSTALLER, digest=DIGEST, name='Debian VM')
+        for unexpected in (dict(id='https://another.example.test/image.iso'), dict(url=rows[0]['url']),
+                           dict(digest='a' * 128), dict(digest='--yes')):
+            with self.assertRaises(ValueError):
+                self.call('vm_download_os', **(args | unexpected))
+        self.approve.assert_not_called()
+        self.approve.side_effect = lambda **kw: self.installers[0].update(sha512='a' * 128) or True
+        with self.assertRaisesRegex(ValueError, 'listing changed'):
+            self.call('vm_download_os', **args)
+        old_grant = self.approve.call_args.kwargs['tool_name']
+        self.assertFalse(self.changes)
+        self.approve.side_effect = None
+        result = self.call('vm_download_os', **(args | {'digest': 'a' * 128}))
+        self.assertEqual((result['os'], result['state'], result['network']), ('debian', 'stopped', 'off'))
+        request = self.approve.call_args.kwargs
+        self.assertIn('Debian VM', request['title'])
+        self.assertIn('this computer’s network', request['detail'])
+        self.assertIn(INSTALLER, request['detail'])
+        self.assertIn('a' * 128, request['detail'])
+        self.assertNotEqual(request['tool_name'], old_grant)
+
+    def test_finish_install_only_for_stopped_guest_with_installer(self):
+        source = self.rows[0]
+        args = dict(id=source['id'], revision=source['revision'])
+        source['installer_attached'] = False
+        self.rows[1]['installer_attached'] = True
+        for row in self.rows:
+            with self.assertRaisesRegex(ValueError, 'shut-down machine with the installer attached'):
+                self.call('vm_finish_install', id=row['id'], revision=row['revision'])
+        self.approve.assert_not_called()
+        source.update(installer_attached=True, network='nat', boot_tips=['Shut down from inside the guest.'])
+        self.assertEqual(self.call('vm_show', id=source['id'])['boot_tips'], source['boot_tips'])
+        self.approve.side_effect = lambda **kw: source.update(revision='9' * 32) or True
+        with self.assertRaisesRegex(ValueError, 'Could not confirm'):
+            self.call('vm_finish_install', **args)
+        self.assertFalse(self.changes)
+        self.approve.side_effect = None
+        result = self.call('vm_finish_install', **(args | {'revision': source['revision']}))
+        self.assertIn('Eject the installer', self.approve.call_args.kwargs['detail'])
+        self.assertIn('reach this computer and the network', self.approve.call_args.kwargs['detail'])
+        self.assertEqual((result['state'], result['network'], result['installer_attached']), ('running', 'nat', False))
+        self.assertEqual(self.changes, [['finish-install', source['id'], '--if-revision', '9' * 32, '--yes']])
+
 
 class Console(VMFixture):
     def setUp(self):
@@ -476,3 +606,77 @@ class Console(VMFixture):
         self.refresh()
         self.assertIn('image changed', self.draw())
         self.assertFalse(self.changes)
+
+    def test_catalog_keyboard_review_and_background_download(self):
+        self.view.stop()
+        self.view.set_line('/vm catalog')
+        self.view.submit()
+        self.panel = self.view.panel
+        self.refresh()
+        self.assertIn('Debian', self.draw(12, 24))
+        self.keys('\n')
+        self.assertIn('Network installer', self.draw())
+        self.keys('\n', '\x15', *'New Debian', '\n')
+        review = self.draw()
+        self.assertIn('New Debian', review)
+        self.assertIn('this computer’s network', review)
+        self.assertIn('offline', review)
+        self.assertIn('Enlarge', self.draw(12, 24))
+        self.view.key('y')
+        self.assertFalse(self.panel.working)
+        self.draw()
+        self.screen.get_wch.side_effect = list('[200~y\n\x1b[201~')
+        self.assertTrue(self.view.read_paste())
+        self.assertFalse(self.changes)
+
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def wait_for_download(argv, **kwargs):
+            if argv[2] == 'download':
+                started.set()
+                self.assertTrue(release.wait(3))
+            return self.request(argv, **kwargs)
+
+        self.run.side_effect = wait_for_download
+        self.keys('y')
+        self.assertTrue(started.wait(3))
+        self.assertIn('Downloading and verifying', self.draw())
+        self.assertFalse(self.panel.job.done())
+        release.set()
+        self.refresh()
+        self.assertIn('Created with verified installer', self.draw())
+        self.assertEqual(self.changes, [['download', INSTALLER, '--if-digest', DIGEST, '--name=New Debian']])
+
+    def test_catalog_change_during_review_and_cancel(self):
+        self.view.stop()
+        self.view.set_line(f'/vm download {INSTALLER} --name Debian')
+        self.view.submit()
+        self.panel = self.view.panel
+        self.refresh()
+        self.assertIn('Download Debian', self.draw())
+        self.keys('\x1b')
+        self.refresh()
+        self.keys(curses.KEY_RIGHT, curses.KEY_DOWN, '\n', '\n')
+        self.assertIn('Download Debian', self.draw())
+        self.installers[0]['sha512'] = 'a' * 128
+        self.refresh()
+        self.keys('y')
+        self.assertIn('listing changed', self.draw())
+        self.assertFalse(self.changes)
+
+    def test_boot_help_and_finish_install(self):
+        self.rows[0].update(installer_attached=True, boot_tips=['Shut down from inside the guest.'])
+        self.refresh()
+        self.keys('\n')
+        detail = self.draw()
+        self.assertIn('Installer attached', detail)
+        self.assertIn('Shut down from inside the guest', detail)
+        self.keys(curses.KEY_RIGHT, curses.KEY_DOWN, curses.KEY_DOWN)
+        self.assertIn('Installation Finished', self.draw())
+        self.keys('\n')
+        self.assertIn('Eject the installer', self.draw())
+        self.keys('y')
+        self.refresh()
+        self.assertIn('Started from disk', self.draw())
+        self.assertEqual(self.changes, [['finish-install', 'a' * 32, '--if-revision', '1' * 32, '--yes']])
