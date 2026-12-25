@@ -2,11 +2,13 @@
 """When a new ISO is due. No network: releases and dates are made up."""
 import datetime
 import os
+import re
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import due  # noqa: E402
+import test as machines  # noqa: E402
 
 SNAPSHOT = '20270110T000000Z'
 
@@ -56,6 +58,14 @@ class Due(unittest.TestCase):
         ]
         self.assertEqual(due.newest_with_iso(releases), 'v0.12.0-1')
         self.assertIsNone(due.newest_with_iso(releases[:2]))
+
+
+class Workflow(unittest.TestCase):
+    def test_every_scenario_runs(self):
+        """The Live ISO workflow leaves out only what shares a drive."""
+        with open(os.path.join(due.ROOT, '.github/workflows/iso.yml')) as file:
+            named = ' '.join(re.findall(r'^ +scenarios: (.+)$', file.read(), re.M)).split()
+        self.assertEqual(sorted(named), sorted([*machines.SCENARIOS, 'updates']))
 
 
 if __name__ == '__main__':

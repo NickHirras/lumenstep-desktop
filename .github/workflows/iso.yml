@@ -108,6 +108,8 @@ jobs:
             scenarios: virtual live small
           - group: updates
             scenarios: updates failure
+          - group: someone-else
+            scenarios: someone-else
     name: test (${{ matrix.group }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
