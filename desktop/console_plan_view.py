@@ -6,6 +6,7 @@ from console_lists import Collection, Item
 import time
 
 import console_plans as plans
+import console_activity
 import console_recipes as recipes
 from console_art import glow
 
@@ -26,6 +27,7 @@ class Planner:
         self.editing = None
         self.note = ''
         self.outcomes = {}
+        self.activity = {}
         self.future = None
         self.verify = None
         self.cancel = False
@@ -180,7 +182,6 @@ class Planner:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='lumen-plan')
         if self.phase == 'undo':
             self.phase = 'reversing'
-            view.plan_undo = []
             self._dispatch()
         else:
             self.phase = 'checking'
@@ -215,15 +216,22 @@ class Planner:
                     self._dispatch()
                     return
             else:
+                if not self.reversing:
+                    self.activity[self.index] = console_activity.change(self.plan.steps[self.index].argv, data)
                 token = data.get('undo')
                 if token and not self.reversing:
                     label = data.get('undo_label') or self.plan.steps[self.index].label
                     self.receipts.append(plans.Receipt(label, token))
                     view.plan_undo = self.receipts.copy()
                 status = 'Requested' if data.get('requested') else 'Undone' if self.reversing else 'Done'
+                if data.get('changed') is False:
+                    status = 'No change'
                 if data.get('skipped'):
                     status = 'Partial'
-                self.outcomes[self.index] = (status, data['lines'])
+                lines = data['lines']
+                if self.reversing and self.source == 'Activity':
+                    lines = ['Some changes were kept.'] if status == 'Partial' else []
+                self.outcomes[self.index] = (status, lines)
                 if status == 'Partial' and not self.reversing:
                     self.cancel = True
         except plans.ERRORS as exc:
@@ -233,7 +241,11 @@ class Planner:
                 self.note = str(exc)
                 return
             uncertain = isinstance(exc, (TimeoutError, ConnectionResetError)) or str(exc).startswith('Connection lost.')
-            self.outcomes[self.index] = ('Unknown' if uncertain else 'Failed', [str(exc)])
+            message = str(exc)
+            if self.reversing and self.source == 'Activity':
+                message = ('Check the desktop before retrying.' if uncertain else
+                           'Undo unavailable. The target may have changed or the action expired.')
+            self.outcomes[self.index] = ('Unknown' if uncertain else 'Failed', [message])
             if not self.reversing:
                 self.cancel = True
         if not self.cancel and self.index + 1 < self.size:
@@ -247,8 +259,7 @@ class Planner:
         self.pool.shutdown()
         self.phase = 'undone' if self.reversing else 'done'
         self.follow = True
-        if self.phase == 'undone' and len(self.outcomes) < self.size:
-            view.plan_undo = self.receipts[:self.size-len(self.outcomes)]
+        console_activity.finish(view, self)
 
     def _controls(self):
         if self.editing == 'name':

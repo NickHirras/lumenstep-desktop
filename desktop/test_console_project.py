@@ -97,6 +97,10 @@ class ProjectTests(unittest.TestCase):
         self.wait_job()
         self.assertIn('exit 2', self.draw())
         self.assertIn('test failed', self.draw())
+        event, = self.view.activity
+        self.assertEqual((event.status, event.draft), ('Failed', '/test kit-test'))
+        self.assertNotIn('test failed', repr(event))
+        self.assertNotIn(self.root.name, repr(event))
         self.assertEqual((self.root/'ran').read_text(), 'kit-test\n')
         self.key('n')
         self.assertEqual(panel.scroll, 1)
@@ -117,6 +121,8 @@ class ProjectTests(unittest.TestCase):
         self.assertIsNone(panel.next_tick)
         self.assertIn('Stopped', self.draw())
         self.assertEqual(self.key('\x1b'), 'back')
+        event, = self.view.activity
+        self.assertEqual(event.status, 'Stopped')
 
     def git(self, *args):
         subprocess.run(['/usr/bin/git', *args], cwd=self.root, check=True, capture_output=True)

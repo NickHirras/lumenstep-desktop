@@ -11,6 +11,7 @@ import subprocess
 import time
 
 import console_local
+import console_activity
 from console_cli import CHOICES, clean
 from console_rich import clip, code_rows, width, wrap
 
@@ -211,6 +212,7 @@ def _identity(root, task):
 
 class Project:
     def __init__(self, view, verb, args):
+        self.view = view
         self.root, report = _resolve(view.project_root, verb, args)
         self.proc = self.next_tick = None
         self.index = self.scroll = self.last = 0
@@ -294,6 +296,9 @@ class Project:
                     pass
             self.proc.wait()
             self.proc.stdout.close()
+            if not self.ci:
+                code = self.proc.returncode if self.mode == 'log' else None
+                console_activity.build(self.view, self.command[-1], code)
             self.end = time.monotonic()
             self.proc = self.next_tick = self.width = None
 

@@ -25,6 +25,7 @@ class Step:
     undo: Callable | None = None
     undo_label: str = ''
     requested: bool = False  # Handed to a service without a synchronous result.
+    before: str = ''  # A setting value only. Never a device, window or workspace name.
 
 
 def _unchanged(condition):
@@ -42,7 +43,7 @@ def _theme(desktop, mode):
         services.handle(desktop, ['theme', old])
 
     return Step(f'Appearance · {old} → {mode}', old,
-                lambda: services.handle(desktop, ['theme', mode]), restore, f'Restore appearance · {old}')
+                lambda: services.handle(desktop, ['theme', mode]), restore, f'Restore appearance · {old}', before=old)
 
 
 def _deadline(value):
@@ -79,11 +80,13 @@ def _quiet(desktop, value, *, until=False):
 
     def apply():
         nonlocal expected
+        result = None
         if until:
             store.quiet_for(math.ceil(stamp - time.time()))
         else:
-            services.handle(desktop, ['quiet', value])
+            result = services.handle(desktop, ['quiet', value])
         expected = store.dnd, store.dnd_until
+        return result
 
     def restore():
         _unchanged((store.dnd, store.dnd_until) == expected)
@@ -96,7 +99,8 @@ def _quiet(desktop, value, *, until=False):
 
     detail = ' · replaces the existing timer' if old[1] else ''
     prior = 'remaining timer' if old[1] else 'on' if old[0] else 'off'
-    return Step(f'Do Not Disturb → {value}{detail}', (old, stamp), apply, restore, f'Restore Do Not Disturb · {prior}')
+    return Step(f'Do Not Disturb → {value}{detail}', (old, stamp), apply, restore,
+                f'Restore Do Not Disturb · {prior}', before=prior)
 
 
 def _workspace(desktop, name):
@@ -156,8 +160,9 @@ def _audio(desktop, argv):
         services.handle(desktop, inverse)
 
     prior = {'target': 'Output', 'volume': f'Volume {old}%', 'mute': 'Mute' if old else 'Unmute'}[field]
+    before = {'target': '', 'volume': f'{old}%', 'mute': 'muted' if old else 'unmuted'}[field]
     return Step(label, state, lambda: services.handle(desktop, argv), restore,
-                f'{prior} · {current["label"]}', requested=True)
+                f'{prior} · {current["label"]}', requested=True, before=before)
 
 
 def _power(desktop, argv):
@@ -186,7 +191,8 @@ def _power(desktop, argv):
 
         old = services.AWAKE_MODES.get(prior[0])
         return Step(label, prior, lambda: send(target), restore,
-                    f'Restore {old} · {prior[1]}' if old else 'Turn off Keep Awake', requested=True)
+                    f'Restore {old} · {prior[1]}' if old else 'Turn off Keep Awake',
+                    requested=True, before='Keep Unlocked' if prior[0] == 'unlocked' else prior[1] if old else 'off')
 
     field, label = {'profile': ('profile', 'Power mode'), 'brightness': ('brightness', 'Display brightness'),
                     'saver': ('saverActive', 'Battery Saver')}[action]
@@ -211,7 +217,7 @@ def _power(desktop, argv):
     known = old not in (None, '')
     return Step(f'{label} → {show(value)}', bound, lambda: send(target), restore if known else None,
                 f'Restore {label.lower() if action != "saver" else label} · {show(old)}' if known else '',
-                requested=True)
+                requested=True, before=show(old) if known else '')
 
 
 def _widgets(desktop, action):
@@ -242,7 +248,8 @@ def _widgets(desktop, action):
         _unchanged(broker.snapshot_for_ui()[field] == value)
         change(old)
 
-    return Step(f'{label} → {show(value)}', old, lambda: change(value), restore, f'Restore {label} · {show(old)}')
+    return Step(f'{label} → {show(value)}', old, lambda: change(value), restore,
+                f'Restore {label} · {show(old)}', before=show(old))
 
 
 def _review(desktop, programs, argv):
@@ -292,6 +299,65 @@ def _review(desktop, programs, argv):
     raise ValueError('Unsupported plan action. Choose an available desktop target.')
 
 
+def _receipt(receipts, epoch, step):
+    if step.undo:
+        token = secrets.token_hex(16)
+        receipts[token] = (epoch, step.undo, step.requested)
+        if len(receipts) > 128:
+            del receipts[next(iter(receipts))]
+        return token
+
+
+def _command(desktop, argv, receipts, epoch):
+    """Attach an inverse to a direct console command in the same main-loop turn.
+
+    Preserve the normal command's validation, reply and no-op behavior. A
+    supported command can have no safe inverse (e.g. no current audio output).
+    """
+    match argv:
+        case ['theme' | 'quiet', _] | ['power', 'profile' | 'brightness' | 'saver' | 'awake', _]:
+            review = argv
+        case ['audio', 'mute' | 'unmute', *guard] if len(guard) <= 1:
+            review = argv[:2]
+        case ['audio', 'volume', _, *guard] if len(guard) <= 1:
+            review = argv[:3]
+        case ['audio', 'use', _, *_]:
+            value = ' '.join(argv[2:])
+            if not value.startswith(('@sink-', '@source-')):
+                name = value.removeprefix('@').casefold()
+                matches = [d['target'] for d in services.handle(desktop, ['audio'])['outputs']
+                           if name and name in (d['id'].casefold(), d['label'].casefold())]
+                if len(matches) != 1:
+                    return services.handle(desktop, argv)
+                value = matches[0]
+            review = ['audio', 'use', value]
+        case ['workspace', 'switch', key]:
+            # Direct commands accept numbers. Resolve the exact same workspace
+            # as the ordinary command, then bind its ID and switch sequence.
+            review = ['workspace', 'switch', scenes._desk(desktop, key)['name']]
+        case _:
+            raise ValueError('Unsupported direct command.')
+    try:
+        step = _review(desktop, {}, review)
+    except ValueError:
+        step = None
+    # The quiet inverse binds the deadline the store actually assigned.
+    if argv[0] == 'workspace':
+        result = scenes._workspace(desktop, argv[1:])
+    elif step and argv[0] == 'quiet' and step.apply:
+        result = step.apply()
+    else:
+        result = services.handle(desktop, argv)
+    if not step:
+        return result
+    if not step.apply:
+        return dict(result, changed=False)
+    # A direct command must never offer to re-enable Keep Unlocked.
+    if argv[:2] == ['power', 'awake'] and step.state[0] == 'unlocked':
+        return result
+    return dict(result, undo=_receipt(receipts, epoch, step), before=step.before)
+
+
 def handle(desktop, programs, args):
     if desktop.capture.locked() or desktop.file_manager._session_modal_blocking():
         raise ValueError('Unlock the desktop or finish the session dialog first.')
@@ -300,6 +366,8 @@ def handle(desktop, programs, args):
         desktop.console_plan_undo = {}
     receipts = desktop.console_plan_undo
     match args:
+        case ['command', *argv]:
+            return _command(desktop, argv, receipts, epoch)
         case ['undo', token]:
             entry = receipts.pop(token, None)
             if not entry or entry[0] != epoch:
@@ -324,9 +392,6 @@ def handle(desktop, programs, args):
     token = None
     if step.apply:
         step.apply()
-        if step.undo:
-            token = secrets.token_hex(16)
-            receipts[token] = (epoch, step.undo, step.requested)
-            if len(receipts) > 128:
-                del receipts[next(iter(receipts))]
-    return dict(lines=[step.line], undo=token, undo_label=step.undo_label, requested=step.requested)
+        token = _receipt(receipts, epoch, step)
+    return dict(lines=[step.line], undo=token, undo_label=step.undo_label, requested=step.requested,
+                before=step.before, changed=step.apply is not None)
