@@ -83,7 +83,7 @@ def _identity(info):
         return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
-def _files(project, identities, download_day=None):
+def _files(project, identities, download_day=None, excluding=None):
     home = Path.home()
     roots = [home/'Downloads'] if download_day else [
         Path(project) if project else Path.cwd(), home, home/'Documents', home/'Downloads']
@@ -117,7 +117,11 @@ def _files(project, identities, download_day=None):
                         info = entry.stat(follow_symlinks=False)
                         if download_day:
                             modified = datetime.fromtimestamp(info.st_mtime_ns // 1_000_000_000)
-                            if path.suffix.casefold() != '.pdf' or modified.date() != download_day:
+                            if modified.date() != download_day:
+                                continue
+                            if excluding is None and path.suffix.casefold() != '.pdf':
+                                continue
+                            if excluding == ('files', str(path)):
                                 continue
                         identity = _identity(info)
                     except (OSError, RuntimeError, ValueError, OverflowError):
@@ -247,11 +251,12 @@ def _collection(rows):
 
 
 class Find:
-    def __init__(self, view, args, *, download_day=None):
+    def __init__(self, view, args, *, download_day=None, excluding=None):
         self.project = view.project_root
         # A request for downloaded PDFs stays scoped even when the search is
         # cleared, edited, refreshed after midnight or resumed after sharing.
         self.download_day = download_day
+        self.excluding = excluding
         self.recent = view.find_recent = getattr(view, 'find_recent', deque(maxlen=32))
         self.details = True
         self.hidden = self.note = ''
@@ -291,7 +296,7 @@ class Find:
                 continue
             try:
                 if verb == 'files':
-                    rows.extend(_files(self.project, identities, self.download_day))
+                    rows.extend(_files(self.project, identities, self.download_day, self.excluding))
                 elif verb == 'run':
                     rows.extend(_workflows())
                 else:
@@ -422,10 +427,12 @@ class Find:
         query = b.query
         while width(query) > w-6:
             query = query[1:]
-        placeholder = 'Filter PDF names' if self.download_day else 'Search the desktop'
+        placeholder = 'Search the desktop'
+        if self.download_day:
+            placeholder = 'Filter other downloads' if self.excluding else 'Filter PDF names'
         put(2, 2, '❯ ' + (query or clip(placeholder, w-6)), 'accent' if query else 'muted')
         if self.download_day and not self.hidden:
-            label = 'PDFs modified' if w >= 29 else 'Modified'
+            label = 'PDFs modified' if w >= 29 and not self.excluding else 'Modified'
             put(3, 2, f'{label} {self.download_day}', 'muted')
         b.cells.clear()
         if self.hidden or not b.visible:
@@ -453,6 +460,8 @@ class Find:
             if w >= 92:
                 hint += '   Ctrl+P Details'
             hint += '   Esc Back'
+            if b.selected[0] in ('open', 'files', 'windows') and width(hint)+14 <= w-3:
+                hint += ' & follow up'
             detail = (row.search or row.detail) if record else lists.Command(b.selected).line
             if width(hint) > w-3:
                 hint = f'Enter {verb}  →  Esc'

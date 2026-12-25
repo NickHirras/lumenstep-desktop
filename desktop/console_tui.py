@@ -21,6 +21,8 @@ from console_composer import matches
 from console_dashboard import Dashboard
 import console_diagnose
 import console_requests
+import console_followup
+from console_find import Find
 import console_troubleshoot
 import console_edit
 import console_events
@@ -277,6 +279,7 @@ class Console:
         self.sessions = Sessions()
         self.last = self.last_result = None
         self.panel = self.picker = self.project_root = self.browser = None
+        self.matches = None
         self.remotes = None
         self.dashboard = self.search = self.diagnosis = None
         self.hide_suggestions = self.check_sharing = False
@@ -352,6 +355,8 @@ class Console:
             if self.recall:
                 self.restore_draft()
         self.hide_suggestions = bool(hidden)
+        if hidden:
+            self.matches = None
 
     def refresh_completion_privacy(self):
         if self.check_sharing and time.monotonic() >= self.check_at:
@@ -747,6 +752,9 @@ class Console:
         else:
             cursor += cx
             placeholder = 'Message Assistant · @ to reference' if self.chat else 'Describe a task · / commands · @ targets'
+            if self.matches and not self.chat:
+                index = self.matches.index + 1
+                placeholder = f'Find · {index}/{len(self.matches.rows)} · Try “open it” or “open the first one”'
             if self.chat and self.chat.path_draft is not None:
                 placeholder = 'Path to a document or screenshot'
             if self.browsing:
@@ -1057,6 +1065,9 @@ class Console:
         raw = self.line.strip()
         self.output.begin()
         self.diagnosis = None
+        if console_followup.route(self, raw):
+            return
+        self.matches = None
         if raw.removeprefix('/').startswith('recipe save ') and '\n' in raw:
             first, *rest = raw.removeprefix('/').splitlines()
             fields = shlex.split(first)
@@ -1134,7 +1145,6 @@ class Console:
                 from console_examples import Examples
                 self.panel = Examples(self, args)
             elif verb == 'find':
-                from console_find import Find
                 self.panel = Find(self, args)
             elif verb == 'transcript':
                 self.panel = console_transcript.Transcript(self, args, execute)
@@ -1369,6 +1379,7 @@ class Console:
         self.refresh()
 
     def stop(self):
+        self.matches = None
         self.quicklook = None
         self.browser = self.picker = None
         if self.panel:
@@ -1438,7 +1449,7 @@ class Console:
 
     def sensitive(self):
         return (getattr(self.chat, 'handoff', False)
-                or isinstance(self.panel, (console_tabs.Check, console_requests.Request))
+                or isinstance(self.panel, (console_tabs.Check, console_requests.Request, console_followup.Review))
                 or getattr(self.planner, 'private', False)
                 or getattr(self.chat, 'planning', False) is True)
 
@@ -1509,6 +1520,8 @@ class Console:
             self.sweep.trigger()
         if not result:
             return
+        if isinstance(panel, Find) and result == 'back':
+            console_followup.remember(self, panel)
         if result == 'actions':
             return self.key(curses.KEY_RIGHT)
         run = False
@@ -1523,10 +1536,17 @@ class Console:
                         panel.note = str(exc)
                 return
             if action == 'run':
+                saved = None
+                if isinstance(panel, Find):
+                    console_followup.remember(self, panel)
+                    saved = self.matches
                 if panel is self.panel:
                     panel.close()
                     self.panel = None
-                return self.choose_command(value)
+                result = self.choose_command(value)
+                if saved and not self.hide_suggestions:
+                    self.matches = saved
+                return result
             if action == 'open_chat':
                 self.open_chat(value)
                 return
@@ -1648,7 +1668,7 @@ class Console:
 
     def key(self, key):
         if self.masked and self.sensitive():
-            if isinstance(self.panel, (console_tabs.Check, console_requests.Request)) and key in ('\x1b', '\x03'):
+            if isinstance(self.panel, (console_tabs.Check, console_requests.Request, console_followup.Review)) and key in ('\x1b', '\x03'):
                 self.stop()
             elif key in ('\x1b', '\x03') and getattr(self.planner, 'private', False):
                 self.planner.key(self, key)
@@ -2028,22 +2048,25 @@ class Console:
         if visible and (self.sweep.start is not None or self.focus.start is not None):
             delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
         if self.prompt_active and self.check_sharing and not self.hide_suggestions and (
-                self.history_ghost or self.options or self.recall):
+                self.history_ghost or self.options or self.recall or self.matches):
             check = max(1, round(1000 * (self.check_at-time.monotonic())))
             delay = check if delay < 0 else min(delay, check)
         return delay
 
     def advance(self):
+        if self.matches and time.monotonic() >= self.matches.expires:
+            self.matches = None
         if self.sensitive() and time.monotonic() >= self.private_check:
             self.masked = not self.private_desktop()
             self.private_check = time.monotonic() + .75
-            if self.masked and isinstance(self.panel, console_requests.Request):
+            if self.masked and isinstance(self.panel, (console_requests.Request, console_followup.Review)):
+                self.matches = None
                 self.panel.close()
                 self.panel = None
                 self.append(['Request cleared. Check screen sharing and desktop access.'], 'muted')
             if self.masked and self.chat:
                 self.chat.review = None
-        if self.prompt_active and (self.history_ghost or self.options or self.recall):
+        if self.prompt_active and (self.history_ghost or self.options or self.recall or self.matches):
             self.refresh_completion_privacy()
         if self.planner:
             phase = self.planner.phase, self.planner.index
