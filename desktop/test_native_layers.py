@@ -91,6 +91,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
             clock_popover=MagicMock(native_output=None),
             settings=types.SimpleNamespace(
                 power_controls=types.SimpleNamespace(output=None),
+                casting_controls=MagicMock(),
                 bluetooth_controls=MagicMock(),
                 network_controls=MagicMock(),
                 stop_microphone=MagicMock(),
@@ -392,6 +393,7 @@ class NativeLayersSleepResumeUnitTests(unittest.TestCase):
         timer, = [t for t in self.timeouts if t[4]]
         self.assertEqual(timer[1], self.nl.RESTART_DELAY_MS)
         self.assertFalse(timer[2](*timer[3]))
+        self.desktop.settings.casting_controls.hide.assert_called_once_with()
         self.desktop.settings.network_controls.hide.assert_called_once_with()
         self.desktop.switcher.resume_dialogs.assert_called_once_with()
         self.desktop.unresponsive.resume_dialog.assert_called_once_with()
