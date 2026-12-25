@@ -4,7 +4,8 @@ Tap either **Super** key to toggle All Apps on the active screen.
 The shortcut fires on release, so you can still use Super with another key.
 The grid at the left of the dock opens the same view.
 
-- Type a name, keyword or description. Use the arrow keys to select an app in the grid, Enter to open it and Esc to close the launcher. With no matches, press Enter or choose **Show all apps** to clear the search and category.
+- Type a name, keyword or description. Use the arrow keys to select an app in the grid, Enter to open it and Esc to close the launcher. With no matching app, choose **Show all apps** to clear the search and category.
+- A search can also bring [answers, your own content and Ask Assistant](#answers-and-recall) as full-width rows. Press Down from the last line of apps to reach them and Up to return. Enter opens the selected row.
 - Click the category control or cycle through categories with Ctrl+← and Ctrl+→.
 - Click **Pin to Dock** or press Ctrl+P to toggle the selected app. Right-click a pinned icon to select a window, start another when the app supports it, close windows or remove the pin. Removing a pin leaves the application installed.
 - With **Dodge windows** enabled, move the pointer to the bottom edge to reveal the dock. It stays visible while you use a dock menu. Choose an item, press Esc or click outside to close the menu and resume normal hiding.
@@ -20,6 +21,27 @@ The first layout uses installed favorites. Changes are saved as an ordered list 
 `$XDG_CONFIG_HOME/lumenstep/dock.json` (normally `~/.config/lumenstep/dock.json`).
 An empty list is valid. Missing apps stay out of view and regain their positions when reinstalled. The running shell watches `dock.json` live so pins toggled in **Files** appear immediately.
 To restore defaults, move that file aside while logged out. Nested and disposable previews use a sample catalog. Their app pin changes last only for the session unless `LUMEN_PERSONAL=1` is set.
+
+## Answers and Recall
+
+Everything here is worked out on this computer. Nothing you type leaves it unless you send it from Assistant yourself.
+
+| Type | Row | Enter |
+| --- | --- | --- |
+| `128 * 1.0825`, `sqrt(144) + 2^5`, `15% of 240` | The result | Copies the result |
+| `255 to hex`, `42 in bin`, `0b101010 to dec`, `0xFF` | The number in the other base | Copies the result |
+| `72 f to c`, `-40 °C in F`, `5.5 km in mi`, `1536 MiB to GiB` | The converted quantity | Copies the result with its unit |
+| `define harbor` | Part of speech and first meaning | Opens the word in **Dictionary** |
+| Three or more characters from your own content | Up to three matches | Opens the exact item |
+| Anything | **Ask Assistant** | Leaves the text in **Assistant** as an unsent draft |
+
+- **Math.** Use `+ - * / // %`, `^` or `**` for powers, parentheses, `pi`, `e`, `tau` and `phi`. The functions are `sqrt`, `cbrt`, `abs`, `exp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sind`, `cosd`, `tand`, `ln`, `log` (base 10), `log2`, `round`, `floor`, `ceil`, `pow`, `min` and `max`. Angles are in radians except in `sind`, `cosd` and `tand`. `200 + 10%` is 220. A plain number or an app name is never treated as a calculation. Quick Insert (`Super+.`) reads `^` and `log` the same way.
+- **Units.** Write `to`, `in` or `as` between units of temperature, length, mass, data, volume, time, speed or angle. `KB` is 1000 bytes and `KiB` is 1024. `Mb` with a lowercase b is megabits.
+- **Definitions.** Words come from the installed WordNet and GCIDE dictionaries. Plurals and verb forms find their base word. An unknown word adds no row.
+- **Recall.** Personal sessions search the same private index as **Super+/**: notes, PDF pages, recordings, articles, events, contacts and mail. A PDF opens at the matching page and a recording at the matching moment. Previews never search it. The first searches can be incomplete while the index is built. See [Local Recall](hig/actions.md#local-recall) for what is indexed and how it is protected.
+- **Ask Assistant.** Press **Shift+Enter** with anything selected to hand over the search text. Only you can send it.
+
+A result or definition appears above the apps and is selected first. Otherwise the best matching app stays selected and the other rows follow. Pinning, tiling and pin reordering apply only to apps. While the session is locked, only calculations work.
 
 ## Integration
 
@@ -55,6 +77,7 @@ a preferred application. Use **System Settings → Default Apps** for the types 
 
 To add a packaged application, update `login/app-entries.py` and `login/app_icons.py` alongside its
 package definition. Run `/usr/bin/python3 -B desktop/test_launcher.py` with Python GI, GMenu 3 and
-desktop-file-utils installed, `bash desktop/dock-stacks-test` to verify pinned folder stacks,
+desktop-file-utils installed, `/usr/bin/python3 -B desktop/test_native_launcher.py` for answers, Recall
+and Ask Assistant, `bash desktop/dock-stacks-test` to verify pinned folder stacks,
 Desktop Actions and recent files, and `bash desktop/tile-pairs-test` to verify drag-to-tile and
 saved tile pairs. The tests use temporary XDG locations and package roots.

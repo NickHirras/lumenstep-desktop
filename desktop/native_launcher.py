@@ -1,7 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""AppKit renders the shared catalog, dock layout and live window choices."""
+"""AppKit renders the shared catalog, dock layout, live window choices and instant answers."""
+import ast
+import hashlib
+import math
 import os
+from pathlib import Path
+import re
+import sqlite3
+import threading
+
 from gi.repository import GLib
+
+import lumen_mcp
+import recall
+import reference_mcp
 from launcher import GRID, MORE, SETTINGS, animations, dock_layout
 from dock_stacks import (
     MAX_STACK_ITEMS,
@@ -28,6 +40,388 @@ def _continuity_service(desktop):
     return svc if getattr(svc, '_is_continuity_service', False) is True else None
 
 
+# ============================================================================
+# Instant math, bases and units
+# ============================================================================
+# Keep names, precedence and unit spellings in step with LMEvaluateQuickInsert
+# in LumenQuickInsert.m: `^` is a power and `log` is base 10.
+
+MAX_CALC_CHARS = 160
+MAX_CALC_BITS = 1000  # Every such integer also fits a float.
+
+_CALC_TOKEN = re.compile(
+    r'\s*(?:(?P<number>0x[0-9a-f]+|0b[01]+|0o[0-7]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?![\w.])'
+    r'|(?P<name>[a-z]\w*)|(?P<op>\*\*|//|[-+*/%^(),]))', re.I)
+_CALC_REPLACEMENTS = str.maketrans({
+    '×': '*', '·': '*', '÷': '/', '−': '-', 'π': ' pi ', '℃': '°C', '℉': '°F',
+    '\u00a0': ' ', '\u2009': ' ', '\u202f': ' '})
+_CONVERSION = re.compile(r'(.+)(?:\s(?:to|in|as)\s|->|→)\s*(\S.*)', re.I)
+_CONSTANTS = {'pi': math.pi, 'e': math.e, 'tau': math.tau, 'phi': (1 + math.sqrt(5)) / 2}
+
+
+def _round(value, digits=0):
+    """Round halves away from zero, as people and Quick Insert do. Python rounds them to even."""
+    if digits != int(digits) or abs(digits) > 15:
+        raise ValueError('digits')
+    scale = 10.0 ** int(digits)
+    return math.copysign(math.floor(abs(value) * scale + 0.5) / scale, value)
+
+
+def _tan(value):
+    result = math.tan(value)
+    if abs(result) > 1e15:  # A quarter turn has no tangent. Floats only come close to it.
+        raise ValueError('tan')
+    return result
+
+
+_FUNCTIONS = {  # name: function, allowed argument counts
+    'sqrt': (math.sqrt, (1,)), 'cbrt': (math.cbrt, (1,)), 'abs': (abs, (1,)), 'exp': (math.exp, (1,)),
+    'sin': (math.sin, (1,)), 'cos': (math.cos, (1,)), 'tan': (_tan, (1,)),
+    'asin': (math.asin, (1,)), 'acos': (math.acos, (1,)), 'atan': (math.atan, (1,)),
+    'sind': (lambda v: math.sin(math.radians(v)), (1,)), 'cosd': (lambda v: math.cos(math.radians(v)), (1,)),
+    'tand': (lambda v: _tan(math.radians(v)), (1,)),
+    'ln': (math.log, (1,)), 'log': (math.log10, (1,)), 'log10': (math.log10, (1,)), 'log2': (math.log2, (1,)),
+    'round': (_round, (1, 2)), 'floor': (math.floor, (1,)), 'ceil': (math.ceil, (1,)),
+    'pow': (lambda a, b: _power(a, b), (2,)), 'min': (min, (2, 3, 4)), 'max': (max, (2, 3, 4)),
+}
+_TRIG = frozenset({'sin', 'cos', 'tan', 'sind', 'cosd', 'tand'})
+
+
+def _power(base, exponent):
+    if isinstance(base, int) and isinstance(exponent, int) and exponent > 0 and abs(base) > 1:
+        if exponent * abs(base).bit_length() > MAX_CALC_BITS:
+            raise OverflowError('power')
+    return base ** exponent
+
+
+_OPERATORS = {
+    ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b, ast.FloorDiv: lambda a, b: a // b, ast.Mod: lambda a, b: a % b,
+    ast.Pow: _power,
+}
+
+
+def _bounded(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):  # Also rejects complex roots.
+        raise ValueError('type')
+    if isinstance(value, float) and not math.isfinite(value):
+        raise OverflowError('range')
+    if isinstance(value, int) and value.bit_length() > MAX_CALC_BITS:
+        raise OverflowError('range')
+    return value
+
+
+def _calc_node(node):
+    """Evaluate the few node types arithmetic needs. Anything else is not a calculation."""
+    kind = type(node)
+    if kind is ast.Constant:
+        return _bounded(node.value)
+    if kind is ast.Name:
+        return _CONSTANTS[node.id]
+    if kind is ast.UnaryOp and type(node.op) in (ast.UAdd, ast.USub):
+        value = _calc_node(node.operand)
+        return -value if type(node.op) is ast.USub else value
+    if kind is ast.BinOp and type(node.op) in _OPERATORS:
+        left, right = _calc_node(node.left), _calc_node(node.right)
+        if type(node.op) in (ast.Add, ast.Sub) and _is_percent(node.right):
+            right *= left  # 200 + 10% adds a tenth of 200.
+        return _bounded(_OPERATORS[type(node.op)](left, right))
+    if _is_percent(node):
+        return _bounded(_calc_node(node.args[0]) / 100)
+    if kind is ast.Call and type(node.func) is ast.Name and not node.keywords:
+        function, counts = _FUNCTIONS[node.func.id]
+        if len(node.args) not in counts:
+            raise ValueError('arguments')
+        value = _bounded(function(*map(_calc_node, node.args)))
+        return 0 if node.func.id in _TRIG and abs(value) < 1e-12 else value
+    raise ValueError('syntax')
+
+
+def _is_percent(node):
+    return type(node) is ast.Call and type(node.func) is ast.Name and node.func.id == '_percent'
+
+
+def _calc_tokens(text):
+    """Split `text` and turn postfix `%` into a call that no query can spell."""
+    found, position = [], 0
+    while position < len(text):
+        match = _CALC_TOKEN.match(text, position)
+        if not match:
+            return []
+        found.append((match.lastgroup, match[match.lastgroup].lower()))
+        position = match.end()
+    out, opened, start, after_percent = [], [], 0, False
+    for index, (group, token) in enumerate(found):
+        if group == 'name':
+            if token == 'of' and after_percent:
+                out.append('*')
+                after_percent = False
+                continue
+            if token not in _FUNCTIONS and token not in _CONSTANTS:
+                return []
+        after_percent = False
+        if token == '%':
+            following = found[index + 1] if index + 1 < len(found) else ('op', ')')
+            if following[1] == 'of' or following[0] == 'op' and following[1] != '(':
+                out[start:] = ['_percent', '(', *out[start:], ')']
+                after_percent = True
+                continue
+        # Remember where the operand before a later `%` begins.
+        if token == '(':
+            called = bool(out) and out[-1] in _FUNCTIONS
+            opened.append(len(out) - called)
+        elif token == ')':
+            if not opened:
+                return []
+            start = opened.pop()
+        elif group != 'op':
+            start = len(out)
+        if group == 'number' and token[:2] not in ('0x', '0b', '0o'):
+            token = token.lstrip('0') or '0'  # Python rejects 007.
+            token = '0' + token if token[0] in '.e' else token
+        out.append('**' if token == '^' else token)
+    return out
+
+
+def _calculate(text):
+    """Return the value of an expression and whether it holds an operation, or None."""
+    tokens = _calc_tokens(text)
+    if not tokens:
+        return None
+    try:
+        body = ast.parse(' '.join(tokens), mode='eval').body
+        value = _calc_node(body)
+    except (ArithmeticError, KeyError, MemoryError, RecursionError, SyntaxError, TypeError, ValueError):
+        return None
+    inner = body
+    while type(inner) is ast.UnaryOp:
+        inner = inner.operand
+    return value, type(inner) in (ast.BinOp, ast.Call)
+
+
+def _show_number(value, decimals=None):
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
+        value = int(value)
+    if isinstance(value, int) and abs(value) < 10 ** 21:
+        return str(value)
+    if decimals is not None and 1 <= abs(value) < 1e15:
+        return f'{value:.{decimals}f}'.rstrip('0').rstrip('.')
+    text = f'{value:.{12 if decimals is None else 4}g}'
+    return re.sub(r'e([+-])0*', lambda sign: 'e' + sign[1].strip('+'), text)
+
+
+_BASES = {'hex': 16, 'hexadecimal': 16, 'dec': 10, 'decimal': 10, 'bin': 2, 'binary': 2, 'oct': 8, 'octal': 8}
+_BASE_NAMES = {16: 'hexadecimal', 10: 'decimal', 2: 'binary', 8: 'octal'}
+_BASE_FORMATS = {16: '0x{:X}', 10: '{}', 2: '0b{:b}', 8: '0o{:o}'}
+
+
+def _show_base(value, base):
+    if isinstance(value, float):
+        if not value.is_integer() or abs(value) > 2 ** 53:
+            return ''
+        value = int(value)
+    return ('-' if value < 0 else '') + _BASE_FORMATS[base].format(abs(value))
+
+
+def _unit_table():
+    """Map each spelling to (family, scale to the family's base unit, name to show)."""
+    families = {
+        'Temperature': (('°C', 0, 'c °c celsius'), ('°F', 0, 'f °f fahrenheit'), ('K', 0, 'k kelvin')),
+        'Length': (('mm', .001, 'mm millimeter millimeters'), ('cm', .01, 'cm centimeter centimeters'),
+                   ('m', 1, 'm meter meters'), ('km', 1000, 'km kilometer kilometers'),
+                   ('in', .0254, 'in inch inches'), ('ft', .3048, 'ft foot feet'), ('yd', .9144, 'yd yard yards'),
+                   ('mi', 1609.344, 'mi mile miles'), ('nmi', 1852, 'nmi')),
+        'Mass': (('mg', 1e-6, 'mg milligram milligrams'), ('g', .001, 'g gram grams'),
+                 ('kg', 1, 'kg kilogram kilograms'), ('t', 1000, 't tonne tonnes'),
+                 ('oz', .028349523125, 'oz ounce ounces'), ('lb', .45359237, 'lb lbs pound pounds')),
+        'Data': (('B', 1, 'byte bytes'), ('KB', 1e3, 'kb'), ('MB', 1e6, 'mb'), ('GB', 1e9, 'gb'), ('TB', 1e12, 'tb'),
+                 ('KiB', 2**10, 'kib'), ('MiB', 2**20, 'mib'), ('GiB', 2**30, 'gib'), ('TiB', 2**40, 'tib'),
+                 ('b', .125, 'bit bits')),
+        'Volume': (('mL', .001, 'ml milliliter milliliters'), ('L', 1, 'l liter liters'),
+                   ('tsp', .00492892159375, 'tsp teaspoon teaspoons'),
+                   ('tbsp', .01478676478125, 'tbsp tablespoon tablespoons'),
+                   ('fl oz', .0295735295625, 'floz'), ('cup', .2365882365, 'cup cups'),
+                   ('pt', .473176473, 'pt pint pints'), ('qt', .946352946, 'qt quart quarts'),
+                   ('gal', 3.785411784, 'gal gallon gallons')),
+        'Time': (('ms', .001, 'ms millisecond milliseconds'), ('s', 1, 's sec secs second seconds'),
+                 ('min', 60, 'min mins minute minutes'), ('h', 3600, 'h hr hrs hour hours'),
+                 ('d', 86400, 'd day days'), ('wk', 604800, 'wk week weeks')),
+        'Speed': (('m/s', 1, 'm/s'), ('km/h', 1 / 3.6, 'km/h kph'), ('mph', .44704, 'mph'),
+                  ('kn', 1852 / 3600, 'kn knot knots')),
+        'Angle': (('°', math.pi / 180, 'deg ° degree degrees'), ('rad', 1, 'rad radian radians')),
+    }
+    units = {spelling: (family, scale, shown) for family, rows in families.items()
+             for shown, scale, spellings in rows for spelling in spellings.split()}
+    units['fl oz'] = units['floz']
+    # Bits and bytes differ only in case.
+    exact = {'B': units['byte'], 'b': units['bit'], 'Kb': ('Data', 125.0, 'Kb'), 'Mb': ('Data', 125e3, 'Mb'),
+             'Gb': ('Data', 125e6, 'Gb')}
+    return units, exact
+
+
+_UNITS, _EXACT_UNITS = _unit_table()
+_QUANTITY = re.compile(r'(.*?(?:[\d).]|\S(?=\s)))\s*({})'.format(
+    '|'.join(map(re.escape, sorted([*_UNITS, 'b'], key=len, reverse=True)))), re.I)
+
+
+def _unit(text):
+    text = ' '.join(text.split())
+    return _EXACT_UNITS.get(text) or _UNITS.get(text.casefold())
+
+
+def _convert(value, source, target):
+    family, scale, name = source
+    if family != 'Temperature':
+        return value * scale / target[1]
+    celsius = {'°C': value, '°F': (value - 32) * 5 / 9, 'K': value - 273.15}[name]
+    return {'°C': celsius, '°F': celsius * 9 / 5 + 32, 'K': celsius + 273.15}[target[2]]
+
+
+def instant_answer(query):
+    """Answer arithmetic, a number base or a unit conversion, or return None.
+
+    The result holds the `value` to copy and a `detail` that repeats the question.
+    Nothing is executed: the text is tokenized against fixed names and a small set
+    of syntax nodes is walked with bounded integers.
+    """
+    if len(query) > MAX_CALC_CHARS:
+        return None
+    text = ' '.join(query.translate(_CALC_REPLACEMENTS).split()).strip('= ')
+    if not re.search(r'\d|\b(?:pi|e|tau|phi)\b', text, re.I):
+        return None
+    if '(' not in text:
+        text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', text)
+    conversion = _CONVERSION.fullmatch(text)
+    if conversion:
+        asked, wanted = conversion[1].strip(), conversion[2].strip()
+        base = _BASES.get(wanted.casefold())
+        if base:
+            found = _calculate(asked)
+            value = _show_base(found[0], base) if found else ''
+            return dict(value=value, detail=f'{asked} in {_BASE_NAMES[base]}') if value else None
+        target, quantity = _unit(re.sub(r'°\s+', '°', wanted)), _QUANTITY.fullmatch(re.sub(r'°\s+', '°', asked))
+        if not target or not quantity or re.fullmatch(r'0x[0-9a-f]+', asked, re.I):
+            return None
+        source, found = _unit(quantity[2]), _calculate(quantity[1])
+        if not source or not found or source[0] != target[0]:
+            return None
+        try:
+            converted = _bounded(_convert(float(found[0]), source, target))
+        except ArithmeticError:
+            return None
+        shown = _show_number(converted, 2 if source[0] == 'Temperature' else 4)
+        gap = '' if target[2] == '°' else ' '
+        return dict(value=f'{shown}{gap}{target[2]}',
+                    detail=f'{quantity[1].strip()} {source[2]} to {target[2]} · {source[0]}')
+    found = _calculate(text)
+    if not found:
+        return None
+    value, operation = found
+    literal = re.fullmatch(r'[-+]?0([xbo])[0-9a-f]+', text, re.I)
+    if literal:
+        bases = {'x': (16, 2), 'b': (2, 16), 'o': (8, 16)}[literal[1].lower()]
+        return dict(value=str(value), detail=' · '.join(_show_base(value, base) for base in bases))
+    return dict(value=_show_number(value), detail=f'{text} =') if operation else None
+
+
+# ============================================================================
+# Recall
+# ============================================================================
+
+MIN_RECALL_CHARS = 3  # As in Super+/.
+MAX_RECALL_ROWS = 3
+RECALL_WAIT = .005
+_RECALL_ICONS = {'note': 'document', 'pdf': 'document', 'recording': 'audio', 'article': 'list',
+                 'event': 'clock', 'contact': 'person', 'mail': 'document'}
+
+
+def _locked():
+    return (lumen_mcp.default_runtime_dir() / 'locked').exists()
+
+
+class RecallSearch:
+    """Search Recall beside the main loop, so a slow disk or a large PDF never delays a key.
+
+    A warm search finishes inside `RECALL_WAIT` and its rows arrive with the apps. A later
+    answer is announced through `deliver(query)`. Reading and refreshing use separate
+    connections because a refresh can spend seconds on one file.
+    """
+
+    def __init__(self, deliver):
+        self.deliver = deliver
+        self.changed = threading.Condition()
+        self.reader = self.writer = None
+        self.forget()
+        self.searching = self.refreshing = False
+
+    def forget(self):
+        with self.changed:
+            self.wanted = self.late = self.answer = None
+            self.hits = []
+
+    def find(self, query):
+        """Return the hits for `query`, or nothing yet."""
+        with self.changed:
+            if self.answer != query:
+                self.wanted, self.late = query, None
+                if not self.searching:
+                    self.searching = True
+                    threading.Thread(target=self._search, name='lumen-launcher-recall', daemon=True).start()
+                if not self.changed.wait_for(lambda: self.answer == query, RECALL_WAIT):
+                    self.late = query
+                    return []
+            return self.hits
+
+    def _index(self):
+        return recall.RecallIndex(runtime_dir=lumen_mcp.default_runtime_dir(), personal=True)
+
+    def _search(self):
+        while True:
+            with self.changed:
+                query, self.wanted = self.wanted, None
+                if query is None:
+                    self.searching = False
+                    return
+            try:
+                if self.reader is None:
+                    self.reader = self._index()
+                hits = self.reader.search(query, limit=MAX_RECALL_ROWS, cached_only=True)
+            except (OSError, sqlite3.Error):
+                hits = []  # No Recall rows is better than a failed search.
+            with self.changed:
+                if self.wanted is not None:
+                    continue
+                late = self.late == query and hits != (self.hits if self.answer == query else [])
+                self.answer, self.hits = query, hits
+                self.changed.notify_all()
+                refresh = not self.refreshing
+                self.refreshing = True
+            if late:
+                GLib.idle_add(self.deliver, query)
+            if refresh:
+                threading.Thread(target=self._refresh, name='lumen-launcher-index', daemon=True).start()
+
+    def _refresh(self):
+        """Read changed files after a search, then repeat the search.
+
+        Super+/ shares this index and may have read the files first, so repeat it even when
+        this pass read nothing. Passes are seconds apart, so this does not loop.
+        """
+        try:
+            if self.writer is None:
+                self.writer = self._index()
+            done = self.writer.refresh_if_stale()
+        except (OSError, sqlite3.Error):
+            done = None  # Another index is writing, or the session was locked.
+        with self.changed:
+            self.refreshing = False
+            if done and self.answer is not None and self.wanted is None:
+                self.wanted = self.late = self.answer
+                if not self.searching:
+                    self.searching = True
+                    threading.Thread(target=self._search, name='lumen-launcher-recall', daemon=True).start()
+
+
 class NativeLauncher:
     def __init__(self, layers):
         self.layers = layers
@@ -40,6 +434,8 @@ class NativeLauncher:
         self.overflow = {}
         self.images = {}
         self.menu_rows = None
+        self.targets = {}
+        self.recall = RecallSearch(self._recall_ready)
 
     @property
     def apps(self):
@@ -288,7 +684,11 @@ class NativeLauncher:
             return
         self.search = dict(output=output or next(iter(self.layers.sizes), None),
                            query='', group=0, start=0, sequence=0)
+        self.recall.forget()
         self.results(show=True)
+        if not _locked():
+            # The first `define` would otherwise wait while the word index is read.
+            threading.Thread(target=reference_mcp.warm_offline_dictionary, name='lumen-dictionary', daemon=True).start()
 
     def refresh(self):
         self.signature = None
@@ -309,7 +709,130 @@ class NativeLauncher:
         pins = set(self.keys())
         rows = [dict(self.tile(k), pinned=k in pins, fixed=k == SETTINGS)
                 for k in keys[start:start+20]]
-        self.layers.send('launcherResults', **state, groups=groups, rows=rows, total=len(keys), show=show)
+        self.layers.send('launcherResults', **state, groups=groups, rows=rows, total=len(keys),
+                         extras=self.extras(state['query'].strip()), show=show)
+
+    # Rows beside the apps
+
+    def _personal(self):
+        """Preview never reads the user's own content.
+
+        `Desktop` keeps the session kind in its services, so ask the one that owns local data.
+        """
+        own = getattr(self.desktop, 'personal', None)
+        if not isinstance(own, bool):
+            own = getattr(getattr(self.desktop, 'mcp', None), 'personal', None)
+        return own is True
+
+    def extras(self, query):
+        """Return the direct answer, then Recall, then Ask Assistant. Remember what each opens."""
+        self.targets = {}
+        if not query:
+            return []
+        rows = []
+
+        def add(kind, key, title, detail, icon, hint, action, **more):
+            self.targets[key] = action
+            rows.append(dict(kind=kind, key=key, title=title, detail=detail, icon=icon, hint=hint, **more))
+
+        answer = instant_answer(query)
+        if answer:
+            value = answer['value']
+            add('calc', 'extra:calc', value, answer['detail'], 'copy', 'Enter  Copy',
+                lambda: self._copy(value), value=value)
+        if _locked():
+            return rows
+        asked = re.fullmatch(r'define\s+(.+)', query, re.I)
+        word = reference_mcp.lexical_term(asked[1]) if asked else ''
+        found = reference_mcp.lookup_offline_dictionary(word, max_definitions=1) if word else None
+        if found and found['found'] and found['summary_one_line']:
+            head = found['headword']
+            add('define', f'extra:define:{head}', f"{head} — {found['summary_one_line']}",
+                f"{found['entries'][0]['database']} · Open in Dictionary", 'document', 'Enter  Open',
+                lambda: self._open_word(head))
+        if (self._personal() and not answer and len(''.join(query.split())) >= MIN_RECALL_CHARS
+                and any(c.isalnum() for c in query)):
+            for hit in self.recall.find(query):
+                identity = '\0'.join(str(hit[key]) for key in ('kind', 'path', 'item_id', 'title', 'page'))
+                key = 'extra:recall:' + hashlib.sha256(identity.encode('utf-8', 'replace')).hexdigest()[:16]
+                detail = f"{hit['subtitle']} — {hit['snippet']}" if hit['snippet'] else hit['subtitle']
+                add('recall', key, hit['title'], detail, _RECALL_ICONS[hit['kind']], 'Enter  Open',
+                    lambda hit=hit: self._open_recall(hit))
+        shown = query if len(query) <= 80 else query[:79].rstrip() + '…'
+        add('assistant', 'extra:assistant', f'Ask Assistant: “{shown}”', '', 'star', 'Shift+Enter',
+            lambda: self._ask(query))
+        return rows
+
+    def _recall_ready(self, query):
+        if self.search is not None and self.search['query'].strip() == query:
+            self.results()
+        return False
+
+    def _copy(self, text):
+        """LumenShell already set the GNUstep pasteboard. Also publish to other Wayland clients."""
+        def publish():
+            from capture import copy_text_to_clipboard
+            copy_text_to_clipboard(text)
+
+        threading.Thread(target=publish, name='lumen-launcher-copy', daemon=True).start()
+
+    def _launch(self, name, args):
+        try:
+            self.desktop.open(name, args=args)
+        except (KeyError, OSError):
+            self.desktop.settings.error(f'Could not open {name}. Check that it is installed.')
+            return False
+        return True
+
+    def _perform(self, *args):
+        perform = getattr(getattr(self.desktop, 'mcp', None), '_dbus_app_mcp_perform', None)
+        return perform(*args) if callable(perform) else None
+
+    def _open_word(self, word):
+        reference_mcp.activate_reference_outcome(
+            reference_mcp.dictionary_outcome(word), perform=self._perform, launch=self._launch, is_locked=_locked)
+
+    def _open_recall(self, hit):
+        """Open the exact record, as Super+/ does."""
+        if hit['path'] and not Path(hit['path']).is_file():
+            self.desktop.settings.error(f"“{hit['title']}” is no longer there.")
+            return
+        outcome = recall.outcome_for_hit(hit)
+        if outcome['action'] in recall.DEEP_LINKS:
+            recall.activate_deep_link_outcome(outcome, desktop=self.desktop,
+                                              lock_path=lumen_mcp.default_runtime_dir() / 'locked')
+            return
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is not None:
+            # Shares running-app navigation with the Assistant chips.
+            assistant.activate_outcome('', outcome)
+            return
+        kind = hit['kind']
+        if kind == 'note':
+            args = [hit['path']]
+        elif kind == 'pdf':
+            args = ['-Document', hit['path'], '-Page', str(hit['page'])]
+        else:
+            args = ['-SelectRecording' if kind == 'recording' else '-SelectArticle', hit['item_id'] or hit['title']]
+            if hit['seek_seconds'] is not None:
+                args += ['-SeekSeconds', f"{hit['seek_seconds']:.2f}"]
+        self._launch(hit['app'], args)
+
+    def _ask(self, query):
+        """Leave the query in Assistant as a draft. Only the person can send it."""
+        assistant = getattr(self.desktop, 'assistant', None)
+        if assistant is not None:
+            assistant.show(prompt=query, auto_send=False)
+            return
+
+        def deliver():
+            from notification_ui import assistant_socket, stage_prompt
+            try:
+                stage_prompt(assistant_socket(lumen_mcp.default_runtime_dir()), query)
+            except OSError:
+                GLib.idle_add(lambda: (self.desktop.settings.error('Could not open Assistant. Try again.'), False)[1])
+
+        threading.Thread(target=deliver, name='lumen-launcher-ask', daemon=True).start()
 
     def change(self, key, target=None):
         if self.apps.change(key, target) is not False and self.search:
@@ -401,7 +924,14 @@ class NativeLauncher:
             self.close_menu()
             self.search = None
         elif self.search is not None:
-            if kind == 'launcherQuery':
+            if kind in ('launcherExtra', 'launcherAsk'):
+                query = str(message.get('query') or '')[:256].strip()
+                action = self.targets.get(key) if kind == 'launcherExtra' else query and (lambda: self._ask(query))
+                self.search = None
+                # A result is already on screen when the session locks. Copying it reads nothing.
+                if action and (key == 'extra:calc' or not _locked()):
+                    action()
+            elif kind == 'launcherQuery':
                 self.search.update(query=message['query'][:256], group=message['group'],
                                    start=message['start'], sequence=message['sequence'])
                 if not self.pending:

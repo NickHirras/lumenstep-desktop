@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Search pages come from the same ranked catalogue and Pins store as GTK.
 // Render only the visible results, even for very large installed catalogues.
+//
+// A query can also bring full-width rows: a direct answer above the tiles, then
+// Recall and Ask Assistant below them. Visible items share one index in that order.
 @interface NativeLauncher : NSObject {
     LayerWindow *window;
 }
@@ -16,7 +19,7 @@
     NSString *preedit;
     NSMutableArray *icons;
     int selected, start, group, sequence;
-    int hoverRow, pressedRow, tilePressIndex;
+    int hoverRow, pressedRow, tilePressIndex, gridColumn;
     BOOL context, hoverPin, pressedPin, hoverCategory, pressedCategory, tileDragging;
     NSPoint dragStart, dragCurrent;
     int pendingAction;
@@ -27,7 +30,25 @@
 - (id)initForLauncher:(NativeLauncher *)launcher menu:(BOOL)menu;
 - (void)update:(NSDictionary *)message;
 - (void)request;
+- (void)selectApp:(int)index;
 @end
+
+enum { ExtraRowPitch = 44, TilePitch = 100 };
+enum { FooterNone, FooterPin, FooterShowAll };
+
+static BOOL launcherIsAnswer(NSDictionary *extra) {
+    NSString *kind = [extra objectForKey:@"kind"];
+    return [kind isEqual:@"calc"] || [kind isEqual:@"define"];
+}
+static LMIcon launcherIcon(NSString *name) {
+    if ([name isEqual:@"copy"]) return LMIconCopy;
+    if ([name isEqual:@"audio"]) return LMIconAudio;
+    if ([name isEqual:@"list"]) return LMIconList;
+    if ([name isEqual:@"clock"]) return LMIconClock;
+    if ([name isEqual:@"person"]) return LMIconPerson;
+    if ([name isEqual:@"star"]) return LMIconStar;
+    return LMIconDocument;
+}
 
 @implementation LauncherView
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -46,21 +67,62 @@
 - (int)columns {
     return context ? 1 : MAX(2, MIN(5, ((int)NSWidth([self bounds])-64)/124));
 }
+- (NSArray *)extras { return context ? nil : [state objectForKey:@"extras"]; }
+- (int)tileLines { return MAX(1, MIN(4, ((int)NSHeight([self bounds])-180)/TilePitch)); }
+// Keep one height for every query so the card never moves while typing. Only an
+// output too short for one line of tiles and the rows makes it grow.
+- (int)contentHeight {
+    int height = TilePitch*[self tileLines], count = [[self extras] count];
+    if (!count) return height;
+    int needed = ExtraRowPitch*count + ([[state objectForKey:@"rows"] count] ? TilePitch : 0);
+    return MAX(height, MIN(needed, (int)NSHeight([self bounds])-152));
+}
+- (int)extraCount {
+    int room = [self contentHeight] - ([[state objectForKey:@"rows"] count] ? TilePitch : 0);
+    return MIN((int)[[self extras] count], MAX(0, room/ExtraRowPitch));
+}
+- (int)answerCount {
+    int count = 0;
+    for (NSDictionary *extra in [self extras]) count += launcherIsAnswer(extra);
+    return MIN(count, [self extraCount]);
+}
+- (NSDictionary *)extra:(int)i {
+    NSArray *extras = [self extras];
+    // Without room for every row, leave out Recall before Ask Assistant.
+    if (i == [self extraCount]-1 && i >= [self answerCount]) return [extras lastObject];
+    return [extras objectAtIndex:i];
+}
 - (int)capacity {
     if (context) return MAX(1, MIN((int)[[state objectForKey:@"rows"] count],
         ((int)NSHeight([self bounds])-number(state, @"bottom")-32)/36));
-    return [self columns]*MAX(1, MIN(4, ((int)NSHeight([self bounds])-180)/100));
+    return [self columns]*MAX(1, ([self contentHeight]-ExtraRowPitch*[self extraCount])/TilePitch);
 }
-- (int)visibleCount {
+- (int)tileCount {
     return MIN([self capacity], (int)[[state objectForKey:@"rows"] count]-(context ? start : 0));
 }
+- (int)visibleCount { return [self tileCount]+[self extraCount]; }
+- (BOOL)isApp:(int)i {
+    int tile = i-[self answerCount];
+    return !context && tile >= 0 && tile < [self tileCount];
+}
 - (NSDictionary *)item:(int)i {
-    return [[state objectForKey:@"rows"] objectAtIndex:i+(context ? start : 0)];
+    if (context) return [[state objectForKey:@"rows"] objectAtIndex:i+start];
+    if ([self isApp:i]) return [[state objectForKey:@"rows"] objectAtIndex:i-[self answerCount]];
+    return [self extra:i < [self answerCount] ? i : i-[self tileCount]];
+}
+- (int)indexOfKey:(NSString *)key {
+    if (key) for (int i = 0; i < [self visibleCount]; i++)
+        if ([[[self item:i] objectForKey:@"key"] isEqual:key]) return i;
+    return -1;
+}
+- (NSString *)keyAt:(int)i {
+    return state && i >= 0 && i < [self visibleCount]
+        ? [[[[self item:i] objectForKey:@"key"] retain] autorelease] : nil;
 }
 - (NSRect)card {
     NSRect bounds = [self bounds];
     CGFloat w = MIN(context ? 360 : 32+[self columns]*128, NSWidth(bounds)-32);
-    CGFloat h = context ? 12+36*[self capacity] : 120+100*([self capacity]/[self columns]);
+    CGFloat h = context ? 12+36*[self capacity] : 120+[self contentHeight];
     CGFloat x = round(NSMidX(bounds)-w/2);
     CGFloat y = round(NSMidY(bounds)-h/2);
     if (context) {
@@ -72,12 +134,25 @@
 - (NSRect)row:(int)i {
     NSRect r = [self card];
     if (context) return NSMakeRect(r.origin.x+6, r.origin.y+6+i*36, r.size.width-12, 36);
-    int n = [self columns];
-    CGFloat width = (NSWidth(r)-28)/n;
-    return NSMakeRect(round(NSMinX(r)+16+(i%n)*width),NSMinY(r)+68+(i/n)*100,floor(width)-4,96);
+    int n = [self columns], answers = [self answerCount], tiles = [self tileCount];
+    CGFloat top = NSMinY(r)+68, grid = top+answers*ExtraRowPitch;
+    if ([self isApp:i]) {
+        int tile = i-answers;
+        CGFloat width = (NSWidth(r)-28)/n;
+        return NSMakeRect(round(NSMinX(r)+16+(tile%n)*width),grid+(tile/n)*TilePitch,floor(width)-4,TilePitch-4);
+    }
+    CGFloat y = i < answers ? top+i*ExtraRowPitch
+        : grid+(tiles+n-1)/n*TilePitch+(i-answers-tiles)*ExtraRowPitch;
+    return NSMakeRect(NSMinX(r)+16, y, NSWidth(r)-32, ExtraRowPitch-3);
+}
+- (int)footer {
+    if (context) return FooterNone;
+    if ([self isApp:selected]) return FooterPin;
+    return [[state objectForKey:@"rows"] count] ? FooterNone : FooterShowAll;
 }
 - (NSRect)pinRect {
     NSRect card = [self card];
+    if ([self footer] == FooterNone) return NSZeroRect;
     if (![self visibleCount]) return NSMakeRect(NSMidX(card)-80,NSMidY(card)+6,160,36);
     return NSMakeRect(NSMaxX(card)-166,NSMaxY(card)-46,150,32);
 }
@@ -124,6 +199,14 @@
 - (BOOL)waitingForRows {
     return !context && number(state, @"sequence") != sequence;
 }
+// Hand the query to Assistant as a draft, whatever is selected.
+- (BOOL)ask {
+    if (![[query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) return NO;
+    sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherAsk", @"kind",
+        [NSString stringWithString:query], @"query", nil]);
+    [owner close];
+    return YES;
+}
 - (void)activate:(BOOL)pin {
     if ([self waitingForRows]) {
         pendingAction = pin ? 2 : 1;
@@ -131,38 +214,55 @@
     }
     if (!context && ![self visibleCount] && !pin) { [self resetSearch]; return; }
     if (selected < 0 || selected >= [self visibleCount]) return;
+    NSDictionary *row = [self item:selected];
     if (context) {
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherAction", @"kind",
             [state objectForKey:@"generation"], @"generation", [NSNumber numberWithInt:start+selected], @"index", nil]);
-    } else {
-        NSDictionary *row = [[state objectForKey:@"rows"] objectAtIndex:selected];
+    } else if ([self isApp:selected]) {
         if (pin && number(row, @"fixed")) return;
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:pin ? @"launcherPin" : @"launcherOpen", @"kind",
             [row objectForKey:@"key"], @"key", nil]);
+    } else {
+        if (pin) return;
+        sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherExtra", @"kind",
+            [row objectForKey:@"key"], @"key", nil]);
+        NSString *value = [[[row objectForKey:@"value"] retain] autorelease];
+        [owner close];
+        if (value) {
+            NSPasteboard *board = [NSPasteboard generalPasteboard];
+            [board declareTypes:[NSArray arrayWithObject:NSStringPboardType] owner:nil];
+            [board setString:value forType:NSStringPboardType];
+        }
+        return;
     }
     if (!pin) [owner close];
 }
 - (void)update:(NSDictionary *)message {
     if (context != [[message objectForKey:@"kind"] isEqual:@"launcherMenu"]) return;
     if (!context && number(message, @"sequence") != sequence) return;
-    NSString *identity = nil;
-    if (context && state && selected < [self visibleCount])
-        identity = [[[[self item:selected] objectForKey:@"key"] retain] autorelease];
+    // Late Recall rows and pin changes answer the query already on screen. They
+    // never take the highlight, or a press that is under way.
+    BOOL sameQuery = context || (state && number(state, @"sequence") == sequence);
+    NSString *identity = sameQuery ? [self keyAt:selected] : nil;
+    NSString *hovered = [self keyAt:hoverRow], *pressed = [self keyAt:pressedRow];
     [state release];
     state = [message retain];
     start = number(state, @"start");
     group = number(state, @"group");
+    int moved = -1;
     if (identity) {
         NSUInteger index = [[[state objectForKey:@"rows"] valueForKey:@"key"] indexOfObject:identity];
-        if (index != NSNotFound) {
+        int shown = context ? -1 : [self indexOfKey:identity];
+        if (shown >= 0) selected = shown;
+        else if (index != NSNotFound && context) {
             start = MAX(0, (int)index-selected);
             selected = index-start;
-        }
+        } else if (index != NSNotFound) moved = start+(int)index;
     }
     int vis = [self visibleCount];
     selected = MAX(0, MIN(vis-1, selected));
-    if (hoverRow >= vis) hoverRow = -1;
-    if (pressedRow >= vis) pressedRow = -1;
+    if (![[self keyAt:hoverRow] isEqual:hovered]) hoverRow = -1;
+    pressedRow = [self indexOfKey:pressed];
     [icons removeAllObjects];
     if (!context) {
         for (NSDictionary *row in [state objectForKey:@"rows"]) {
@@ -173,6 +273,8 @@
             [data release];
         }
     }
+    // The new rows can leave fewer lines for tiles. Scroll the selected one back in.
+    if (moved >= 0) [self selectApp:moved];
     [self setNeedsDisplay:YES];
     LMAccessibilityCollectionDidChange(self);
     if (pendingAction) {
@@ -181,19 +283,49 @@
         [self activate:pin];
     }
 }
-- (void)move:(int)direction {
-    int total = context ? [[state objectForKey:@"rows"] count] : number(state, @"total");
-    if (!total) return;
-    int index = start+selected+direction;
-    index = context ? (index+total)%total : MAX(0, MIN(total-1, index));
+- (void)selectApp:(int)index {
     int next = start, n = [self columns];
     if (index < start) next = index/n*n;
     if (index >= start+[self capacity]) next = index/n*n-[self capacity]+n;
-    selected = index-next;
+    selected = [self answerCount]+index-next;
     if (next != start) {
         start = next;
-        if (!context) [self request];
+        [self request];
     }
+}
+- (void)moveInMenu:(int)direction {
+    int total = [[state objectForKey:@"rows"] count];
+    if (!total) return;
+    int index = (start+selected+direction+total)%total;
+    if (index < start) start = index;
+    if (index >= start+[self capacity]) start = index-[self capacity]+1;
+    selected = index-start;
+}
+// Tiles keep their grid movement. Past their first or last line, and inside the
+// full-width rows, every direction is a step through the list.
+- (void)moveInSearch:(int)direction {
+    int total = number(state, @"total"), n = [self columns];
+    int answers = [self answerCount], tiles = [self tileCount], count = [self visibleCount];
+    int step = direction > 0 ? 1 : -1;
+    if (!count) return;
+    if ([self isApp:selected]) {
+        int index = start+selected-answers, target = index+direction;
+        if (target < 0 && index < n && answers) {
+            selected = answers-1;
+        } else if (target >= total && index/n == (total-1)/n && answers+tiles < count) {
+            gridColumn = index%n;
+            selected = answers+tiles;
+        } else [self selectApp:MAX(0, MIN(total-1, target))];
+    } else if (step > 0 && selected == answers-1 && tiles) {
+        [self selectApp:start];
+    } else if (step < 0 && selected == answers+tiles && tiles) {
+        int line = (total-1)/n*n;
+        [self selectApp:direction == -1 ? total-1 : MIN(total-1, line+MIN(gridColumn, n-1))];
+    } else selected = MAX(0, MIN(count-1, selected+step));
+}
+- (void)move:(int)direction {
+    if (context) [self moveInMenu:direction];
+    else [self moveInSearch:direction];
     LMAccessibilityCollectionDidChange(self);
     [self setNeedsDisplay:YES];
 }
@@ -222,13 +354,16 @@
         }
         [self dismiss];
     }
-    else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) [self activate:NO];
+    else if (key == NSCarriageReturnCharacter || key == NSEnterCharacter) {
+        if (context || !([event modifierFlags] & NSShiftKeyMask) || ![self ask]) [self activate:NO];
+    }
     else if (key == NSTabCharacter) [self move:([event modifierFlags]&NSShiftKeyMask) ? -1 : 1];
     else if (key == NSDownArrowFunctionKey) [self move:[self columns]];
     else if (key == NSUpArrowFunctionKey) [self move:-[self columns]];
     else if (context) return;
-    else if (key == NSF10FunctionKey && ([event modifierFlags]&NSShiftKeyMask) && ![self waitingForRows] && selected < [self visibleCount]) {
-        NSDictionary *item = [[state objectForKey:@"rows"] objectAtIndex:selected];
+    else if (key == NSF10FunctionKey && ([event modifierFlags]&NSShiftKeyMask)) {
+        if ([self waitingForRows] || ![self isApp:selected]) return;
+        NSDictionary *item = [self item:selected];
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
             @"launcherContext", @"kind",
             [item objectForKey:@"key"], @"key",
@@ -236,8 +371,9 @@
             [NSNumber numberWithDouble:0], @"offset",
             [NSNumber numberWithDouble:80], @"bottom", nil]);
     }
-    else if (([event modifierFlags]&NSAlternateKeyMask) && (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey) && ![self waitingForRows] && selected < [self visibleCount]) {
-        NSDictionary *item = [[state objectForKey:@"rows"] objectAtIndex:selected];
+    else if (([event modifierFlags]&NSAlternateKeyMask) && (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
+        if ([self waitingForRows] || ![self isApp:selected]) return;
+        NSDictionary *item = [self item:selected];
         if (!number(item, @"fixed")) {
             sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
                 @"launcherTileOpen", @"kind",
@@ -253,8 +389,8 @@
     else if (ctrl && (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)) {
         int direction = key == NSRightArrowFunctionKey ? 1 : -1;
         if ([event modifierFlags] & NSShiftKeyMask) {
-            if (![self waitingForRows] && selected < [self visibleCount]) {
-                NSDictionary *item = [[state objectForKey:@"rows"] objectAtIndex:selected];
+            if (![self waitingForRows] && [self isApp:selected]) {
+                NSDictionary *item = [self item:selected];
                 sendEvent([NSDictionary dictionaryWithObjectsAndKeys:@"launcherMove", @"kind",
                     [item objectForKey:@"key"], @"key", [NSNumber numberWithInt:direction], @"direction", nil]);
             }
@@ -266,6 +402,7 @@
     else if (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey)
         [self move:key == NSLeftArrowFunctionKey ? -1 : 1];
     else if (ctrl && [[s lowercaseString] isEqual:@"p"]) {
+        if (![self waitingForRows] && ![self isApp:selected]) return;
         LMControlActivate(&pinMotion, self);
         [self activate:YES];
     } else {
@@ -321,6 +458,9 @@
         for (int i = 0; i < [self visibleCount]; i++) {
             if (NSPointInRect(p, [self row:i])) {
                 selected = i;
+                LMAccessibilityCollectionDidChange(self);
+                [self setNeedsDisplay:YES];
+                if (![self isApp:i]) return;
                 NSDictionary *item = [self item:i];
                 sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
                     @"launcherContext", @"kind",
@@ -365,7 +505,7 @@
 }
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
-    if (!context && pressedRow >= 0 && pressedRow < [self visibleCount]) {
+    if (pressedRow >= 0 && [self isApp:pressedRow]) {
         NSDictionary *item = [self item:pressedRow];
         if (!number(item, @"fixed")) {
             if (!tileDragging && hypot(p.x - dragStart.x, p.y - dragStart.y) >= 8.0 && !NSPointInRect(p, [self card])) {
@@ -391,8 +531,7 @@
 - (void)mouseUp:(NSEvent *)event {
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     if (tileDragging) {
-        NSString *dragKey = (pressedRow >= 0 && pressedRow < [self visibleCount])
-            ? [[self item:pressedRow] objectForKey:@"key"] : @"";
+        NSString *dragKey = [self keyAt:pressedRow] ?: @"";
         tileDragging = NO;
         pressedRow = -1;
         sendEvent([NSDictionary dictionaryWithObjectsAndKeys:
@@ -413,7 +552,7 @@
     [self setPressedTile:-1];
     [self updateHoverAtPoint:p];
     if (wasPin && !context && NSPointInRect(p, [self pinRect])) {
-        if ([self visibleCount]) [self activate:YES];
+        if ([self footer] == FooterPin) [self activate:YES];
         else [self resetSearch];
         return;
     }
@@ -427,12 +566,42 @@
         [self activate:NO];
     }
 }
+- (void)drawExtra:(NSDictionary *)extra in:(NSRect)r prominent:(BOOL)prominent {
+    NSColor *ink = LMColorInk(), *muted = LMColorMuted(), *accent = LMColorAccentText();
+    BOOL calc = [[extra objectForKey:@"kind"] isEqual:@"calc"];
+    BOOL quiet = [[extra objectForKey:@"kind"] isEqual:@"assistant"];
+    LMDrawIcon(launcherIcon([extra objectForKey:@"icon"]), NSMakeRect(NSMinX(r)+13, round(NSMidY(r)-9), 18, 18),
+               prominent || launcherIsAnswer(extra) ? accent : muted, LMViewIsRTL(self));
+    CGFloat right = NSMaxX(r)-12;
+    if (prominent || calc || quiet) {
+        NSString *hint = [extra objectForKey:@"hint"];
+        NSDictionary *font = shellFont(LMTypeCaptionSize, NO, muted);
+        CGFloat width = ceil([hint sizeWithAttributes:font].width);
+        NSRect pill = NSMakeRect(right-width-16, round(NSMidY(r)-11), width+16, 22);
+        [[ink colorWithAlphaComponent:LMOpacityHover] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:LMRadiusControl yRadius:LMRadiusControl] fill];
+        shellText(hint, NSMakeRect(NSMinX(pill)+8, NSMinY(pill), width+1, NSHeight(pill)), font);
+        right = NSMinX(pill)-12;
+    }
+    NSString *title = [extra objectForKey:@"title"], *detail = [extra objectForKey:@"detail"];
+    NSRect line = NSMakeRect(NSMinX(r)+44, NSMinY(r), MAX(0, right-NSMinX(r)-44), NSHeight(r));
+    if ([detail length]) {
+        shellText(detail, NSMakeRect(NSMinX(line), NSMinY(r)+22, NSWidth(line), 16),
+                  shellFont(LMTypeCaptionSize, NO, muted));
+        line.origin.y += 3;
+        line.size.height = 20;
+    }
+    NSDictionary *font = shellFont(calc ? LMTypeBodySize : LMTypeLabelSize, calc, quiet && !prominent ? muted : ink);
+    if (!calc) { shellText(title, line, font); return; }
+    LMDrawTabularString(LMFitTabular(title, NSWidth(line), font), NSMakePoint(round(NSMinX(line)),
+        round(NSMidY(line)-[title sizeWithAttributes:font].height/2)), font);
+}
 - (void)drawRect:(NSRect)dirty {
     NSRectFillUsingOperation(dirty, NSCompositeClear);
     if (!state) return;
-    if (tileDragging && pressedRow >= 0 && pressedRow < (int)[icons count]) {
+    if (tileDragging && [self isApp:pressedRow]) {
         NSRect iconBox = NSMakeRect(round(dragCurrent.x - 24.0), round(dragCurrent.y - 24.0), 48.0, 48.0);
-        [(NSImage *)[icons objectAtIndex:pressedRow] drawInRect:iconBox
+        [(NSImage *)[icons objectAtIndex:pressedRow-[self answerCount]] drawInRect:iconBox
             fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:0.92 respectFlipped:YES hints:nil];
         return;
     }
@@ -496,37 +665,49 @@
                              NSMinY(catBox), NSWidth(catBox)-12, NSHeight(catBox)),
                   catFont);
 
-        NSRect button = [self pinRect];
-        NSString *label = @"Show all apps";
-        BOOL pinFixed = NO;
-        if ([self visibleCount]) {
-            NSDictionary *row = [self item:selected];
-            pinFixed = number(row, @"fixed") != 0;
-            label = pinFixed ? @"On Dock" :
-                number(row, @"pinned") ? @"Remove from Dock" : @"Pin to Dock";
-        } else {
-            shellText(@"No matching apps", NSMakeRect(NSMidX(card)-70,NSMidY(card)-35,160,32),shellFont(16,NO,muted));
+        int footer = [self footer], vis = [self visibleCount];
+        NSDictionary *current = selected >= 0 && selected < vis ? [self item:selected] : nil;
+        if (![[state objectForKey:@"rows"] count]) {
+            // An answer needs no apology. Otherwise say why only the other rows are here.
+            CGFloat top = vis ? NSMaxY([self row:vis-1]) : NSMidY(card)-51;
+            CGFloat space = vis ? NSMaxY(card)-52-top : 64;
+            if (![self answerCount] && space >= 32) {
+                NSDictionary *font = shellFont(16, NO, muted);
+                NSString *none = @"No matching apps";
+                shellText(none, NSMakeRect(round(NSMidX(card)-[none sizeWithAttributes:font].width/2),
+                    top+round(space/2)-16, 160, 32), font);
+            }
         }
-        LMControlUpdate(&pinMotion, self, !pinFixed, hoverPin, pressedPin && !pinFixed, NO);
-        CGFloat pinPress = (!pinFixed && pressedPin && LMReducedMotion())
-            ? 1.0 : MIN(1.25, MAX(0.0, pinMotion.press.value));
-        CGFloat pinR = LMInterpolateRadius(NSHeight(button) * 0.5, LMRadiusControl, pinPress);
-        NSBezierPath *pinPath = [NSBezierPath bezierPathWithRoundedRect:button xRadius:pinR yRadius:pinR];
-        [(pinFixed ? LMRawColor(pal.disabledButtonBg) : LMColorAccentSoft()) setFill];
-        [pinPath fill];
-        CGFloat pinWash = (!pinFixed && pressedPin && LMReducedMotion()) ? LMOpacityPressed : pinMotion.wash.value;
-        if (pinWash > 0.0) {
-            [[ink colorWithAlphaComponent:pinWash] setFill];
+        BOOL pinFixed = footer == FooterPin && number(current, @"fixed");
+        LMControlUpdate(&pinMotion, self, footer && !pinFixed, hoverPin, pressedPin && !pinFixed, NO);
+        if (footer) {
+            NSRect button = [self pinRect];
+            NSString *label = footer == FooterShowAll ? @"Show all apps" : pinFixed ? @"On Dock" :
+                number(current, @"pinned") ? @"Remove from Dock" : @"Pin to Dock";
+            CGFloat pinPress = (!pinFixed && pressedPin && LMReducedMotion())
+                ? 1.0 : MIN(1.25, MAX(0.0, pinMotion.press.value));
+            CGFloat pinR = LMInterpolateRadius(NSHeight(button) * 0.5, LMRadiusControl, pinPress);
+            NSBezierPath *pinPath = [NSBezierPath bezierPathWithRoundedRect:button xRadius:pinR yRadius:pinR];
+            [(pinFixed ? LMRawColor(pal.disabledButtonBg) : LMColorAccentSoft()) setFill];
             [pinPath fill];
+            CGFloat pinWash = (!pinFixed && pressedPin && LMReducedMotion()) ? LMOpacityPressed : pinMotion.wash.value;
+            if (pinWash > 0.0) {
+                [[ink colorWithAlphaComponent:pinWash] setFill];
+                [pinPath fill];
+            }
+            [LMRawColor(pinFixed ? pal.disabledButtonBorder : pal.accentBorder) setStroke];
+            [pinPath setLineWidth:LMStrokeRule];
+            [pinPath stroke];
+            NSDictionary *font = shellFont(13, YES, pinFixed ? LMRawColor(pal.disabledText) : accent);
+            NSRect pinText = button;
+            pinText.origin.x += round((NSWidth(button)-[label sizeWithAttributes:font].width)/2);
+            shellText(label, pinText, font);
         }
-        [LMRawColor(pinFixed ? pal.disabledButtonBorder : pal.accentBorder) setStroke];
-        [pinPath setLineWidth:LMStrokeRule];
-        [pinPath stroke];
-        NSDictionary *font = shellFont(13, YES, pinFixed ? LMRawColor(pal.disabledText) : accent);
-        NSRect pinText = button;
-        pinText.origin.x += round((NSWidth(button)-[label sizeWithAttributes:font].width)/2);
-        shellText(label, pinText, font);
-        NSString *hint = NSWidth(card) > 520 ? @"Arrows  Select     Enter  Open     Ctrl+P  Pin     Esc  Close" : @"Enter  Open";
+        NSString *enter = !current || [self isApp:selected] ? @"Enter  Open" :
+            [[current objectForKey:@"kind"] isEqual:@"assistant"] ? @"Enter  Ask" : [current objectForKey:@"hint"];
+        NSString *hint = NSWidth(card) <= 520 ? enter : footer == FooterPin
+            ? @"Arrows  Select     Enter  Open     Ctrl+P  Pin     Esc  Close"
+            : [NSString stringWithFormat:@"Arrows  Select     %@     Esc  Close", enter];
         shellText(hint,NSMakeRect(NSMinX(card)+16,NSMaxY(card)-46,NSWidth(card)-190,32),shellFont(12,NO,muted));
     }
     if (LMSpringAdvance(&tilePress, LMMotionNow())) LMRequestFrame(self, &frameRequest);
@@ -560,7 +741,9 @@
             [ring stroke];
         }
         NSString *title = [[self item:i] objectForKey:@"title"];
-        if (context) {
+        if (!context && ![self isApp:i]) {
+            [self drawExtra:[self item:i] in:r prominent:isSelected || isHovered];
+        } else if (context) {
             shellText(title,NSInsetRect(r,10,0),shellFont(14,isSelected,isSelected ? accent : ink));
         } else {
             CGFloat iconScale = 1.0 - (LMReducedMotion() ? 0.0 : LMSpringCompression * rowPress);
@@ -568,7 +751,7 @@
             NSRect iconBox = NSMakeRect(round(NSMidX(r) - side * 0.5),
                                         NSMinY(r) + 14.0 + (44.0 - side) * 0.5,
                                         side, side);
-            [(NSImage *)[icons objectAtIndex:i] drawInRect:iconBox
+            [(NSImage *)[icons objectAtIndex:i-[self answerCount]] drawInRect:iconBox
                 fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
             NSDictionary *font = shellFont(14,NO,ink);
             NSString *name = LMFit(title,NSWidth(r)-8,font);
@@ -582,6 +765,7 @@
     if (context) return nil;
     if ([self waitingForRows]) return @"Searching…";
     int count = number(state, @"total");
+    for (NSDictionary *extra in [self extras]) count += ![[extra objectForKey:@"kind"] isEqual:@"assistant"];
     NSString *results = count == 1 ? @"1 result" : [NSString stringWithFormat:@"%d results", count];
     return [NSString stringWithFormat:@"%@, %@", [query length] ? (NSString *)query : @"Search apps", results];
 }
@@ -593,7 +777,11 @@
     for (int i=0; i<[self visibleCount]; ++i) [ids addObject:[[self item:i] objectForKey:@"key"]];
     return ids;
 }
-- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i { return [[self item:i] objectForKey:@"title"]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    NSDictionary *item = [self item:i];
+    NSString *title = [item objectForKey:@"title"], *detail = [item objectForKey:@"detail"];
+    return [detail length] ? [NSString stringWithFormat:@"%@, %@", title, detail] : title;
+}
 - (NSRect)lumenAccessibilityFrameAtIndex:(NSUInteger)i { return [self row:i]; }
 - (NSIndexSet *)lumenAccessibilitySelection {
     return ![self waitingForRows] && [self visibleCount] ? [NSIndexSet indexSetWithIndex:selected] : [NSIndexSet indexSet];
