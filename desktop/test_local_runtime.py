@@ -82,11 +82,11 @@ class Worker(unittest.TestCase):
         binary.chmod(0o755)
         return directory
 
-    def accelerator(self, server, label='Fixture accelerator'):
+    def accelerator(self, server, label='Fixture accelerator', **kwargs):
         directory = self.package('accelerator', server)
         device = backends.Device(id='fixture:0', label=label, runtime=directory,
                                  options=('--device', 'Fixture0'),
-                                 env=(('GGML_FIXTURE_DEVICE', 'Fixture0'),))
+                                 env=(('GGML_FIXTURE_DEVICE', 'Fixture0'),), **kwargs)
 
         def discover(runtime_path, model_path):
             self.assertEqual(runtime_path, runtime._RUNTIME)
@@ -170,6 +170,36 @@ class Worker(unittest.TestCase):
         self.accelerator(server)
         self.assertEqual(self.ask(), 'accelerated')
         self.assertEqual(runtime.status()['device'], 'Fixture accelerator')
+
+    def test_npu_requires_a_successful_optimization_and_falls_back_after_failure(self):
+        plugin = self.root/'plugin'
+        plugin.mkdir()
+        (plugin/'libggml-openvino.so').touch()
+        server = SERVER.replace("assert os.environ['HOME'] == '/tmp'", """
+assert Path(os.environ['GGML_BACKEND_PATH']).is_file()
+assert not Path('/plugin/fail').exists()
+assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
+""").replace('1 2 3', 'NPU 1 2 3')
+        self.accelerator(server, plugin=plugin/'libggml-openvino.so', requires_optimization=True)
+        self.assertEqual(self.ask(), '1 2 3')
+        self.assertTrue(runtime.unload())
+        # Only the fixture accelerator completes the calibration correctly.
+        binary = runtime._RUNTIME/backends.SERVER
+        binary.write_text(SERVER.replace('1 2 3', 'wrong'))
+        runtime.optimize(self.path, lambda _: None, lambda: False)
+        self.assertEqual(self.ask(), 'NPU 1 2 3')
+        self.assertTrue(runtime.unload())
+        # The runtime is unchanged, but the driver fails on the next launch.
+        (plugin/'fail').touch()
+        with patch.object(runtime, '_start', wraps=runtime._start) as start:
+            self.assertEqual(self.ask(), 'wrong')
+        self.assertEqual([call.args[1].id for call in start.call_args_list], ['fixture:0', 'cpu'])
+        self.assertEqual(runtime.status()['device_id'], 'cpu')
+
+    def test_slow_accelerator_does_not_prevent_cpu_calibration(self):
+        self.accelerator('#!/runtime/python -I\nimport time\ntime.sleep(30)\n', startup_seconds=.1)
+        self.assertEqual(runtime.optimize(self.path, lambda _: None, lambda: False), 'Optimized for CPU.')
+        self.assertFalse(runtime.status()['loaded'])
 
     def test_unrecognized_profile_data_cannot_create_a_candidate(self):
         devices = runtime._devices(self.path)

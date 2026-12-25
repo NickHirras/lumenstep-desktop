@@ -43,6 +43,83 @@ class Backends(unittest.TestCase):
         self.assertEqual(renamed.id, devices[0].id)
         self.assertEqual(renamed.label, 'GPU 1 · Vulkan')
 
+    def intel_fixture(self):
+        runtime_dir = self.root/'inference'
+        runtime_dir.mkdir()
+        self.server.rename(runtime_dir/backends.SERVER)
+        plugin = self.root/'inference-openvino'
+        plugin.mkdir()
+        for lib in ('libopenvino.so.2651', 'libopenvino_intel_npu_plugin.so', 'libggml-openvino.so'):
+            (plugin/lib).touch()
+        for lib in ('libze_loader.so.1', 'libze_intel_npu.so.1', 'libnpu_driver_compiler.so'):
+            (self.root/lib).touch()
+        sys = self.root/'accel3/device'
+        sys.mkdir(parents=True)
+        (sys/'vendor').write_text('0x8086\n')
+        (sys/'device').write_text('0x643e\n')
+        (sys/'driver').symlink_to(self.root/'intel_vpu')
+        (self.root/'intel_vpu').mkdir()
+        self.enterContext(patch.object(backends, '_ACCEL', self.root))
+        self.enterContext(patch.object(backends, '_INTEL_LIB', self.root))
+        self.enterContext(patch.object(backends.os, 'uname')).return_value.machine = 'x86_64'
+        self.model = self.root/'qwen3-4b.gguf'
+        return runtime_dir, plugin, sys
+
+    def test_npu_sandbox_and_profile(self):
+        base, plugin, _ = self.intel_fixture()
+        device, = backends.intel_npu(base, self.model)
+        self.assertEqual(device.node, Path('/dev/accel/accel3'))
+        self.assertTrue(device.requires_optimization)
+        args = runtime._command(self.model, '/ipc', device)
+        self.assertEqual(args.count('--dev-bind'), 1)
+        self.assertNotIn('/dev/dri', args)
+        i = args.index(str(plugin))
+        self.assertEqual(args[i-1:i+2], ['--ro-bind', str(plugin), '/plugin'])
+        self.assertEqual(args[args.index('GGML_BACKEND_PATH')+1], '/plugin/libggml-openvino.so')
+        self.assertEqual(args[args.index('GGML_OPENVINO_DEVICE')+1], 'NPU')
+        self.assertEqual(args[args.index('--device')+1], 'OPENVINO0')
+        self.assertNotIn('/plugin', runtime._command(self.model, '/ipc', backends.cpu(base)))
+
+        def profile():
+            return runtime._profile(self.model, list(backends.intel_npu(base, self.model)))
+
+        before = profile()
+        (plugin/'libggml-openvino.so').write_bytes(b'updated')
+        after = profile()
+        self.assertNotEqual(before, after)
+        (self.root/'libze_intel_npu.so.1').write_bytes(b'updated')
+        self.assertNotEqual(after, profile())
+
+    def test_npu_requires_compatible_arch_model_driver_and_package(self):
+        base, plugin, sys = self.intel_fixture()
+
+        def candidates():
+            return list(backends.intel_npu(base, self.model))
+
+        self.assertEqual(len(candidates()), 1)
+        for model in ('gemma3-1b.gguf', 'unknown.gguf'):
+            self.assertFalse(list(backends.intel_npu(base, self.root/model)))
+        with patch.object(backends.os, 'uname') as uname:
+            uname.return_value.machine = 'aarch64'
+            self.assertFalse(candidates())
+        (sys/'vendor').write_text('0x1002')
+        self.assertFalse(candidates())
+        (sys/'vendor').write_text('0x8086')
+        for path in (sys/'driver', self.root/'libze_intel_npu.so.1',
+                     self.root/'libnpu_driver_compiler.so', plugin/'libopenvino_intel_npu_plugin.so'):
+            hidden = path.rename(self.root/'absent')
+            self.assertFalse(candidates())
+            hidden.rename(path)
+        self.assertEqual(len(candidates()), 1)
+
+    def test_intel_split_compiler_needs_both_libraries(self):
+        base, _, _ = self.intel_fixture()
+        (self.root/'libnpu_driver_compiler.so').unlink()
+        (self.root/'libopenvino_intel_npu_compiler.so').touch()
+        self.assertFalse(list(backends.intel_npu(base, self.model)))
+        (self.root/'libopenvino_intel_npu_compiler_loader.so').touch()
+        self.assertEqual(len(list(backends.intel_npu(base, self.model))), 1)
+
     def test_failed_probes_and_missing_packages_keep_cpu(self):
         def unavailable(runtime_path, model_path):
             yield replace(self.cpu, id='missing', runtime=self.root/'missing')

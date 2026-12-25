@@ -206,7 +206,7 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
-    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma ai inference llama gguf unload gpu"},
+    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma ai inference llama gguf unload gpu npu openvino"},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
     {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect"},
     {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok acp subscription model effort"},
@@ -5214,7 +5214,7 @@ enum { PrinterRowCompact = 440 };
         }
     }
     if ([models count] && available)
-        [self help:@"Models unload automatically when idle. Optimize compares processors for up to two minutes while Assistant waits."];
+        [self help:@"Models unload automatically when idle. Optimize compares processors and can take several minutes. Local requests wait until it finishes."];
     if (hasTerms)
         [self buttons:[NSArray arrayWithObject:[self button:@"Read Gemma Terms of Use…" key:@"model.terms"]]];
 

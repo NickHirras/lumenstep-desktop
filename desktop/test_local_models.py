@@ -77,6 +77,7 @@ class CatalogTest(unittest.TestCase):
             models.action('default', 'second')
             self.assertEqual(models.snapshot()['defaultModel'], KEY)
             models._file('second').write_bytes(BODY)
+            models._file('second').chmod(0o600)
             models.action('default', 'second')
             self.assertEqual(models.providers()[0]['defaultModel'], 'second')
             models.action('remove', 'second')
@@ -88,6 +89,7 @@ class CatalogTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertFalse(self.part.exists())
         self.path.write_bytes(BODY)
+        self.path.chmod(0o600)
         with patch.object(local_runtime, 'generate') as generate:
             models.generate('local', KEY, MESSAGES, print, lambda: False)
             self.path.write_bytes(bytes(len(BODY)))
@@ -99,6 +101,7 @@ class CatalogTest(unittest.TestCase):
         models._ensure_root()
         for offset in (10, 0):
             self.part.write_bytes(BODY[:10])
+            self.part.chmod(0o600)
             self.fetch.side_effect = lambda *_a, **_kw: Response(offset=offset)
             self.assertTrue(self.run_job()['models'][0]['installed'])
             self.assertEqual(self.fetch.call_args.args[0].get_header('Range'), 'bytes=10-')

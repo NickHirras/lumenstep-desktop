@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run inside the inference build stage, from the verified llama.cpp source tree.
+set -euo pipefail
+mkdir /inference-openvino
+[[ $(dpkg --print-architecture) == amd64 ]] || exit 0
+apt-get update
+apt-get install -y --no-install-recommends ocl-icd-opencl-dev unzip
+# The Apache-2.0 OpenVINO wheel supplies CMake headers and native libraries.
+# Extract it as data. The installed worker needs neither pip nor Python bindings.
+curl -fsSL --retry 3 https://files.pythonhosted.org/packages/96/64/af9e527e236ab98e420230743bded3dcb059e6d11f244e928982a4b1689a/openvino-2026.5.1-23908-cp313-cp313-manylinux_2_28_x86_64.whl -o openvino.whl
+echo '8a237a208e312063189f97240c7f706382c6e5044ea5d30a0fc1c0ffe7df2d06  openvino.whl' | sha256sum -c -
+unzip -q openvino.whl -d toolkit
+cmake -B build-npu -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+    -DGGML_BACKEND_DL=ON -DGGML_OPENVINO=ON -DOpenVINO_DIR="$PWD/toolkit/openvino/cmake" \
+    -DCMAKE_SKIP_RPATH=ON -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
+jobs=$(awk '/MemAvailable/ {j=int($2/1800000); print (j<1?1:(j>5?5:j))}' /proc/meminfo)
+nice -n 15 cmake --build build-npu -j "$jobs" --target ggml-openvino
+strip --strip-unneeded build-npu/bin/libggml-openvino.so
+cp build-npu/bin/libggml-openvino.so toolkit/openvino/libs/{libopenvino.so.2651,libopenvino_intel_npu_plugin.so} /inference-openvino/
+cp -r toolkit/*.dist-info/licenses /inference-openvino/

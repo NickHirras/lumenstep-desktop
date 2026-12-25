@@ -8,6 +8,9 @@ import re
 SERVER = 'llama-server'
 _DRI = Path('/dev/dri')
 _DRM = Path('/sys/class/drm')
+_ACCEL = Path('/sys/class/accel')
+_INTEL_LIB = Path('/usr/lib/x86_64-linux-gnu')
+_NPU_MODELS = {'qwen3-0.6b.gguf', 'qwen3-1.7b.gguf', 'qwen3-4b.gguf', 'gemma3-4b.gguf'}
 _DRIVER_FILES = (Path('/sys'), Path('/usr/share/vulkan'), Path('/usr/share/libdrm'))
 
 
@@ -22,6 +25,9 @@ class Device:
     resources: tuple[Path, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
     fingerprint: tuple[str, ...] = ()
+    plugin: Path | None = None
+    startup_seconds: int = 120
+    requires_optimization: bool = False
 
     def available(self):
         server = self.runtime / SERVER
@@ -39,8 +45,11 @@ class Device:
 
     def signature(self):
         """Fingerprint the backend and its packaged libraries independently of UI wording."""
-        return (self.id, self.node, self.options, self.resources, self.env, self.fingerprint,
-                stamp(self.runtime / SERVER), tuple(stamp(lib) for lib in sorted(self.runtime.glob('*.so*'))))
+        signature = (self.id, self.node, self.options, self.resources, self.env, self.fingerprint,
+                     stamp(self.runtime / SERVER), tuple(stamp(lib) for lib in sorted(self.runtime.glob('*.so*'))))
+        if self.plugin:
+            signature += tuple(stamp(lib) for lib in sorted(self.plugin.parent.glob('*.so*')))
+        return signature
 
 
 def stamp(path):
@@ -84,9 +93,42 @@ def vulkan(runtime, model_path):
                      fingerprint=(_read(sys / 'vendor'), _read(sys / 'device'), str(memory), *drivers))
 
 
+def intel_npu(runtime, model_path):
+    """Only offer the optional OpenVINO package to matching, driver-bound devices."""
+    if os.uname().machine != 'x86_64' or model_path.name not in _NPU_MODELS:
+        return
+    plugin = runtime.with_name('inference-openvino')
+    if not all((plugin / name).is_file() for name in (
+            'libggml-openvino.so', 'libopenvino.so.2651', 'libopenvino_intel_npu_plugin.so')):
+        return
+    drivers = [_INTEL_LIB / 'libze_loader.so.1', _INTEL_LIB / 'libze_intel_npu.so.1']
+    if not all(lib.is_file() for lib in drivers):
+        return
+    # Intel ships either a compiler and loader pair or a single older library.
+    compiler = [_INTEL_LIB / 'libopenvino_intel_npu_compiler.so',
+                _INTEL_LIB / 'libopenvino_intel_npu_compiler_loader.so']
+    if not all(lib.is_file() for lib in compiler):
+        compiler = [_INTEL_LIB / 'libnpu_driver_compiler.so']
+        if not compiler[0].is_file():
+            return
+    libraries = tuple(str(stamp(lib)) for lib in drivers + compiler)
+    for accel in sorted(_ACCEL.glob('accel[0-9]*')):
+        sys = accel / 'device'
+        if _read(sys / 'vendor') != '0x8086' or (sys / 'driver').resolve().name != 'intel_vpu':
+            continue
+        # Only the NPU plugin ships in this directory. Require the corresponding
+        # ggml device too, so a failed dlopen cannot turn this into a CPU trial.
+        yield Device(f'openvino:{sys.resolve()}', 'Intel NPU · OpenVINO', runtime,
+                     ('--device', 'OPENVINO0', '--gpu-layers', 'all', '--fit', 'off'),
+                     node=Path('/dev/accel') / accel.name, resources=(Path('/sys'),),
+                     env=(('GGML_OPENVINO_DEVICE', 'NPU'), ('GGML_OPENVINO_COMPILATION_NUM_THREADS', '4')),
+                     plugin=plugin / 'libggml-openvino.so', fingerprint=(_read(sys / 'device'), *libraries),
+                     startup_seconds=300, requires_optimization=True)
+
+
 # A probe may filter by model, skip missing hardware, or choose a separate package.
 # Never load code, launch arguments or device paths from settings or cached profiles.
-ACCELERATORS = (vulkan,)
+ACCELERATORS = (intel_npu, vulkan)
 
 
 def discover(runtime, model_path):

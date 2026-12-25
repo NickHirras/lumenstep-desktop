@@ -171,6 +171,15 @@ cp -a /opt/inference/{llama-server,*.so*} "$root/inference/"
 cp -r /opt/inference/{llama.cpp-LICENSE,licenses} "$doc/"
 finish 'Private CPU and Vulkan runtime for on-device models'
 
+if [[ $native_arch == amd64 ]]; then
+    begin inference-openvino
+    mkdir -p "$root/inference-openvino"
+    cp /opt/inference-openvino/*.so* "$root/inference-openvino/"
+    cp -r /opt/inference-openvino/licenses "$doc/openvino"
+    cp /opt/inference/llama.cpp-LICENSE "$doc/"
+    finish 'Optional Intel NPU backend for on-device models' inference
+fi
+
 begin shell
 mkdir -p "$root/opt/lumen"
 cp -r /opt/LumenSettings.app /opt/LumenCapture.app /opt/LumenClip.app /opt/LumenClipboard.app /opt/LumenShell.app /opt/LumenNowPlaying.app /opt/LumenQuickInsert.app /opt/LumenActions.app /opt/LumenAssistant.app /opt/LumenWidgets.app "$root/opt/"

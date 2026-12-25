@@ -12,6 +12,8 @@ The [Terminal](terminal/README.md) session engine and terminal view use LGPL-2.1
 
 The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1.8.6 with a LumenStep indicator. Both use the MIT license. The package includes the upstream notice in `swaylock.copyright`.
 
+The inference packages build [llama.cpp v1.2.0](https://github.com/ggml-org/llama.cpp/tree/v1.2.0) under its MIT license. The optional amd64 OpenVINO package also contains the runtime and Intel NPU plug-in from the [Apache-2.0 OpenVINO 2026.5.1 wheel](https://pypi.org/project/openvino/2026.5.1/). Its license and third-party notices are installed under `/usr/share/doc/lumenstep-inference-openvino/openvino/`. The package uses Debian's TBB and OpenCL loader. Intel's drivers, firmware and compiler are separate.
+
 The shell package includes a privately built Vulkan-enabled `whisper-cli` binary from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 under the MIT license, with its upstream notice installed in `/usr/share/doc/lumenstep-shell/whisper.cpp.copyright`.
 
 The [screenshot shutter](desktop/shutter.wav) is adapted from horsthorstensen’s recording in the freedesktop sound theme under CC BY-SA 3.0. See the [attribution and edits](desktop/shutter.copyright). The [speaker channel voiceover prompts](desktop/speaker-voices.oga) are synthesized with the open-weights Kokoro-82M v1.0 model under Apache-2.0. See the [attribution notice](desktop/speaker-voices.copyright).

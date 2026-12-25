@@ -68,9 +68,12 @@ def _command(path, directory, device):
             '--ro-bind', '/usr/lib', '/usr/lib', '--symlink', 'usr/lib', '/lib',
             '--ro-bind-try', '/usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev',
             '--tmpfs', '/tmp', '--chdir', '/tmp', '--setenv', 'HOME', '/tmp',
-            '--setenv', 'LD_LIBRARY_PATH', '/runtime',
+            '--setenv', 'LD_LIBRARY_PATH', '/runtime:/plugin' if device.plugin else '/runtime',
             '--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf',
             '--bind', directory, '/ipc']
+    if device.plugin:
+        args.extend(['--ro-bind', str(device.plugin.parent), '/plugin',
+                     '--setenv', 'GGML_BACKEND_PATH', '/plugin/' + device.plugin.name])
     if device.node is not None:
         args.extend(['--dev-bind', str(device.node), str(device.node)])
     for resource in device.resources:
@@ -148,7 +151,7 @@ class _Worker:
         self.stop = Event()
         self.dead = Event()
         self.cancelled = cancelled
-        self.deadline = self.last + 120
+        self.deadline = self.last + device.startup_seconds
         # Keep the spawning thread alive. Bubblewrap's parent-death signal is
         # tied to the thread that started it, even after a turn finishes.
         self.owner = Thread(target=self._watch, daemon=True)
@@ -318,6 +321,9 @@ def generate(model_path, messages, on_text, cancelled, *, grammar=None):
                 and not _worker.stop.is_set()):
             devices = _devices(model_path)
             saved = _read(_profile(model_path, devices))
+            # An untested NPU can take minutes to compile. Only use it after
+            # Optimize has completed a real trial and chosen it for this model.
+            devices = [d for d in devices if not d.requires_optimization or d.id == saved]
             devices.sort(key=lambda device: device.id != saved)
             if not any(_start(model_path, device, cancelled) for device in devices):
                 raise RuntimeError('Could not start the isolated model. Check Bubblewrap and graphics drivers.')
@@ -341,20 +347,18 @@ def generate(model_path, messages, on_text, cancelled, *, grammar=None):
 
 def optimize(path, progress, cancelled):
     """Compare the same short, synthetic completion sequentially, never a user's draft."""
-    deadline = time.monotonic() + 120
-
-    def expired():
-        return cancelled() or time.monotonic() >= deadline
-
-    with _turn(path, expired):
+    # The worker enforces a separate startup budget for each processor.
+    # A slow compiler must not consume the time reserved for Vulkan or CPU.
+    with _turn(path, cancelled):
         devices = _devices(path)
         scores = []
         for index, device in enumerate(devices):
             progress(index / len(devices))
-            if not _start(path, device, expired):
+            if not _start(path, device, cancelled):
                 continue
             try:
                 start = time.monotonic()
+                _worker.deadline = start + 120
                 answer = _worker.complete([dict(role='user', content='Count from 1 to 20 in digits, separated by spaces.')],
                                            lambda _: None, limit=24)
                 elapsed = time.monotonic() - start
@@ -364,7 +368,7 @@ def optimize(path, progress, cancelled):
                 _check(cancelled)
             finally:
                 _drop()
-        _check(expired)
+        _check(cancelled)
         if not scores:
             raise RuntimeError('No processor completed the test. Try again with a smaller model.')
         choice = min(scores, key=lambda entry: entry[0])[1]
