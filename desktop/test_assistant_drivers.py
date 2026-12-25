@@ -160,15 +160,20 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertEqual(st_cp1['authState'], 'needs_login')
         self.assertIn('1.0.129', st_cp1['version'])
 
-        # Logged-in account in ~/.copilot/config.json + user default model/effort in settings.json
+        # Logged-in account in JSONC ~/.copilot/config.json (camelCase keys + // comments) and JSONC settings.json
         cp_dir = self.home / '.copilot'
         cp_dir.mkdir(parents=True, exist_ok=True)
         (cp_dir / 'config.json').write_text(
-            json.dumps({'logged_in_users': [{'host': 'https://github.com', 'login': 'octocat'}]}),
+            '// User settings belong in settings.json.\n'
+            '// This file is managed automatically.\n'
+            '{\n'
+            '  "loggedInUsers": [{"host": "https://github.com", "login": "octocat", "kind": "user"}],\n'
+            '  "lastLoggedInUser": {"host": "https://github.com", "login": "octocat"},\n'
+            '}\n',
             encoding='utf-8',
         )
         (cp_dir / 'settings.json').write_text(
-            json.dumps({'model': 'gpt-6.3-astra', 'effortLevel': 'high'}),
+            '// User preferences\n{\n  "model": "gpt-6.3-astra",\n  "effortLevel": "high",\n}\n',
             encoding='utf-8',
         )
         assistant_drivers._COPILOT_MODELS_CACHE.clear()
@@ -178,9 +183,15 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertEqual(st_cp2['defaultModel'], 'gpt-6.3-astra')
         self.assertEqual(st_cp2['defaultEffort'], 'high')
         self.assertIn('auto', [m['id'] for m in st_cp2['models']])
+        self.assertEqual(next(m for m in st_cp2['models'] if m['id'] == 'claude-sonnet-5.5')['label'], 'Claude Sonnet 5.5')
         self.assertEqual(next(m for m in st_cp2['models'] if m['id'] == 'auto')['efforts'], [])
 
-        # Also recognizes COPILOT_GITHUB_TOKEN without config.json
+        # Also supports legacy snake_case config.json and COPILOT_GITHUB_TOKEN without config.json
+        (cp_dir / 'config.json').write_text(
+            json.dumps({'logged_in_users': [{'host': 'https://github.com', 'login': 'octocat'}]}),
+            encoding='utf-8',
+        )
+        self.assertEqual(probe_provider_status(cp_spec, home=self.home, env=env)['authState'], 'signed_in')
         (cp_dir / 'config.json').unlink()
         st_cp3 = probe_provider_status(cp_spec, home=self.home, env={**env, 'COPILOT_GITHUB_TOKEN': 'github_pat_test'})
         self.assertEqual(st_cp3['authState'], 'signed_in')
@@ -1108,8 +1119,25 @@ for line in sys.stdin:
                 break
             time.sleep(0.05)
         self.assertEqual((cp_row['installed'], cp_row['authState']), (True, 'needs_login'))
+        real_wait_login = broker._wait_for_login
+        broker._wait_for_login = lambda spec, **kw: real_wait_login(spec, **{**kw, 'timeout': 5.0, 'interval': 0.02})
         self.assertTrue(broker.launch_provider_login('copilot'))
         self.assertEqual(opened[3], f"{self.bin_dir / 'copilot'} login")
+        # Even when the terminal launcher returns immediately (detached), completing sign-in updates the row automatically.
+        cp_cfg = self.home / '.copilot/config.json'
+        cp_cfg.parent.mkdir(parents=True, exist_ok=True)
+        cp_cfg.write_text(
+            '// Managed automatically\n{"loggedInUsers":[{"host":"https://github.com","login":"octocat"}]}\n',
+            encoding='utf-8',
+        )
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            cp_row = next(p for p in broker.providers_snapshot() if p['id'] == 'copilot')
+            if cp_row['authState'] == 'signed_in':
+                break
+            time.sleep(0.05)
+        self.assertEqual((cp_row['authState'], cp_row['statusLabel']), ('signed_in', 'Connected'))
+        self.assertEqual(broker.snapshot()['note'], 'GitHub Copilot is connected.')
 
     def _wait_idle(self, broker: AssistantBroker, tid: str) -> dict:
         deadline = time.monotonic() + 8

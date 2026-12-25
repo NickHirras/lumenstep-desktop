@@ -259,8 +259,8 @@ def _pretty_claude_model_label(model_id: str) -> str:
     if not parts:
         return s
     family = parts[0].capitalize()
-    nums = [p for p in parts[1:] if p.isdigit()]
-    tail = [p for p in parts[1:] if not p.isdigit()]
+    nums = [p for p in parts[1:] if p.replace('.', '', 1).isdigit()]
+    tail = [p for p in parts[1:] if not p.replace('.', '', 1).isdigit()]
     ver = '.'.join(nums) if nums else ''
     label = f'{family} {ver}'.strip()
     if tail:
@@ -316,6 +316,28 @@ def _parse_simple_toml_kv(path: Path) -> dict[str, str]:
 _GROK_MODELS_CACHE: dict[str, tuple[float, list[str], str]] = {}
 _AGY_MODELS_CACHE: dict[str, tuple[float, list[tuple[str, str]]]] = {}
 _COPILOT_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_JSONC_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/')
+_JSONC_COMMA_RE = re.compile(r'("(?:\\.|[^"\\])*")|,(\s*[}\]])')
+
+
+def _load_jsonc_dict(path: Path) -> dict | None:
+    """Parse a JSON or JSONC object file (`//` / `/* */` comments and trailing commas)."""
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_text(encoding='utf-8')
+        cleaned = _JSONC_COMMENT_RE.sub(
+            lambda m: m.group(0) if m.group(0).startswith('"') else '',
+            raw,
+        )
+        cleaned = _JSONC_COMMA_RE.sub(
+            lambda m: m.group(1) if m.group(1) is not None else m.group(2),
+            cleaned,
+        )
+        data = json.loads(cleaned)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
 
 
 def _copilot_home_dir(home_dir: Path, env: dict | None = None) -> Path:
@@ -700,19 +722,14 @@ def discover_provider_models(
         cfg_model = ''
         cfg_effort = ''
         for fname in ('settings.json', 'config.json'):
-            p = copilot_home / fname
-            if p.is_file():
-                try:
-                    data = json.loads(p.read_text(encoding='utf-8'))
-                    if isinstance(data, dict):
-                        if not cfg_model and isinstance(data.get('model'), str) and data['model'].strip():
-                            cfg_model = data['model'].strip()
-                        if not cfg_effort:
-                            raw_eff = data.get('effortLevel') or data.get('reasoning_effort') or ''
-                            if isinstance(raw_eff, str) and raw_eff.strip().lower() in ('low', 'medium', 'high', 'xhigh', 'max'):
-                                cfg_effort = raw_eff.strip().lower()
-                except (OSError, ValueError):
-                    pass
+            data = _load_jsonc_dict(copilot_home / fname)
+            if data is not None:
+                if not cfg_model and isinstance(data.get('model'), str) and data['model'].strip():
+                    cfg_model = data['model'].strip()
+                if not cfg_effort:
+                    raw_eff = data.get('effortLevel') or data.get('reasoning_effort') or ''
+                    if isinstance(raw_eff, str) and raw_eff.strip().lower() in ('low', 'medium', 'high', 'xhigh', 'max'):
+                        cfg_effort = raw_eff.strip().lower()
 
         raw_ids: list[str] = []
         if bin_path:
@@ -988,20 +1005,17 @@ def probe_provider_status(
         base_env = os.environ if env is None else env
         copilot_home = _copilot_home_dir(home_dir, env)
         has_cp_auth = bool((base_env.get('COPILOT_GITHUB_TOKEN') or '').strip())
-        if not has_cp_auth and (copilot_home / 'config.json').is_file():
-            try:
-                cfg = json.loads((copilot_home / 'config.json').read_text(encoding='utf-8'))
-                if isinstance(cfg, dict):
-                    users = cfg.get('logged_in_users')
-                    last_u = cfg.get('last_logged_in_user')
-                    tokens = cfg.get('copilot_tokens')
-                    has_cp_auth = (
-                        (isinstance(users, list) and len(users) > 0)
-                        or (isinstance(last_u, dict) and bool(last_u.get('login')))
-                        or (isinstance(tokens, dict) and len(tokens) > 0)
-                    )
-            except (OSError, ValueError):
-                has_cp_auth = False
+        if not has_cp_auth:
+            cfg = _load_jsonc_dict(copilot_home / 'config.json')
+            if cfg is not None:
+                users = cfg.get('loggedInUsers') or cfg.get('logged_in_users')
+                last_u = cfg.get('lastLoggedInUser') or cfg.get('last_logged_in_user')
+                tokens = cfg.get('copilotTokens') or cfg.get('copilot_tokens')
+                has_cp_auth = (
+                    (isinstance(users, list) and len(users) > 0)
+                    or (isinstance(last_u, dict) and bool(last_u.get('login')))
+                    or (isinstance(tokens, dict) and len(tokens) > 0)
+                )
         auth_state = 'signed_in' if has_cp_auth else 'needs_login'
     else:
         auth_state = 'signed_in'

@@ -879,6 +879,7 @@ class AssistantBroker(CheckpointActions):
         self._server_watch = 0
         self._trigger_monitor = None
         self._auth_monitors: list = []
+        self._watched_auth_dirs: set[Path] = set()
         self._auth_refresh_timer = 0
         self._poll_timer = 0
         self._stopped = False
@@ -939,6 +940,8 @@ class AssistantBroker(CheckpointActions):
         with self._lock:
             self._provider_cache = rows
             self._ensure_thread_models_locked()
+        if GLib is not None and not self._stopped:
+            GLib.idle_add(lambda: (self._start_auth_watchers(), False)[1])
         return rows
 
     def providers_snapshot(self) -> list[dict]:
@@ -1318,6 +1321,7 @@ class AssistantBroker(CheckpointActions):
             self._last_error = f"{spec.get('name', 'CLI')} is not installed yet."
             self._emit_change()
             return False
+        was_signed_in = self._provider_status_locked(provider_id).get('authState') == 'signed_in'
         login_argv = [bin_path, *list(spec.get('login_cmd') or [bin_path, 'login'])[1:]]
         try:
             proc = self._open_terminal(shlex.join(login_argv))
@@ -1325,11 +1329,51 @@ class AssistantBroker(CheckpointActions):
             self._last_error = str(exc) or 'Could not open Terminal for sign-in.'
             self._emit_change()
             return False
-        self._last_note = f"Opened {spec['name']} sign-in in Terminal."
+        opened_note = f"Opened {spec['name']} sign-in in Terminal."
+        self._last_note = opened_note
         self._last_error = ''
-        self._refresh_after((lambda: proc.wait(timeout=300.0)) if proc is not None else (lambda: time.sleep(5.0)))
+        self._refresh_after(
+            lambda: self._wait_for_login(
+                spec,
+                was_signed_in=was_signed_in,
+                proc=proc,
+                opened_note=opened_note,
+            )
+        )
         self._emit_change()
         return True
+
+    def _wait_for_login(
+        self,
+        spec: dict,
+        *,
+        was_signed_in: bool = False,
+        proc=None,
+        opened_note: str = '',
+        timeout: float = 300.0,
+        interval: float = 2.0,
+    ) -> None:
+        """Wait for CLI sign-in to complete even when the terminal launcher detaches immediately."""
+        deadline = time.monotonic() + timeout
+        if was_signed_in:
+            if proc is not None:
+                try:
+                    proc.wait(timeout=timeout)
+                except Exception:
+                    pass
+            else:
+                time.sleep(min(5.0, timeout))
+            return
+        while not self._stopped and time.monotonic() < deadline:
+            try:
+                st = probe_provider_status(spec, home=self.home_dir)
+                if st.get('authState') == 'signed_in':
+                    if self._last_note == opened_note:
+                        self._last_note = f"{spec['name']} is connected."
+                    return
+            except Exception:
+                pass
+            time.sleep(interval)
 
     def launch_provider_install(self, provider_id: str) -> bool:
         """Open `LumenTerminal` running the vendor's official per-user installer for a built-in CLI."""
@@ -3941,6 +3985,8 @@ class AssistantBroker(CheckpointActions):
         if Gio is None or GLib is None:
             return
         watch_dirs = [
+            self.home_dir,
+            self.home_dir / '.config',
             self.home_dir / '.local/bin',
             self.home_dir / '.claude',
             self.home_dir / '.codex',
@@ -3953,21 +3999,34 @@ class AssistantBroker(CheckpointActions):
             Path('/usr/local/bin'),
         ]
         for d in watch_dirs:
+            if d in self._watched_auth_dirs or not d.is_dir():
+                continue
             try:
                 mon = Gio.File.new_for_path(str(d)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
                 mon.connect('changed', self._on_auth_fs_changed)
                 self._auth_monitors.append(mon)
+                self._watched_auth_dirs.add(d)
             except Exception:
                 pass
 
-    def _on_auth_fs_changed(self, _mon, file_obj, _other, _event) -> None:
+    def _on_auth_fs_changed(self, _mon, file_obj, other_obj, _event) -> None:
         if GLib is None or self._stopped:
             return
-        name = file_obj.get_basename() if file_obj is not None else ''
-        if name and (
-            name in ('claude', 'codex', 'agy', 'grok', 'copilot', 'auth.json', '.credentials.json', 'antigravity-oauth-token', 'credential-user-scope', 'models_cache.json', 'settings.json', 'config.json', 'config.toml')
-            or name.startswith('.claude')
-        ):
+        names = [
+            obj.get_basename()
+            for obj in (file_obj, other_obj)
+            if obj is not None and obj.get_basename()
+        ]
+        auth_dirs = ('.claude', '.codex', '.grok', '.copilot', '.gemini', 'antigravity', 'antigravity-cli')
+        auth_files = (
+            'claude', 'codex', 'agy', 'grok', 'copilot',
+            'auth.json', '.credentials.json', 'antigravity-oauth-token',
+            'credential-user-scope', 'models_cache.json', 'settings.json',
+            'config.json', 'config.toml',
+        )
+        if any(n in auth_dirs for n in names):
+            self._start_auth_watchers()
+        if any(n in auth_files or n in auth_dirs or n.startswith('.claude') for n in names):
             if self._auth_refresh_timer:
                 return
             self._auth_refresh_timer = GLib.timeout_add(450, self._run_debounced_auth_refresh)
