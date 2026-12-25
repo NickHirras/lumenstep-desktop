@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run the shell in a headless session with a pending restart planted in the
+# test's own folder: one notice, Restart… as far as the confirmation, then a
+# second sign-in that must not say it again. No system's files are read and
+# nothing restarts. Screenshots go to build/update-notice/.
+set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+    export LUMEN_RUN="$XDG_RUNTIME_DIR" PATH="/opt/lumen:$PATH"
+    mkdir -p "$HOME/.local/share/applications" "$HOME/GNUstep/Library"
+    /opt/lumen/gpbs --no-fork >"/out/pasteboard-$2.log" 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    python3 -Bu /desktop/test_update_notice_session.py /out "$2" | tee "/out/session-$2.log"
+    touch "/out/passed-$2"
+    exit 0
+fi
+
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/update-notice
+rm -rf "$out" && mkdir -p "$out"
+
+./lumen build
+
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$out:/out" \
+    "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        # Two sign-ins of one account before any restart: the home folder stays, the session does not.
+        for sign_in in first second; do
+            LD_LIBRARY_PATH=/opt/lumen timeout 120 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+                -S "bash /desktop/update-notice-test session $sign_in" 2>"/out/labwc-$sign_in.log"
+            test -f "/out/passed-$sign_in" || { tail -40 "/out/labwc-$sign_in.log"; exit 1; }
+        done
+    '
+
+ls -la "$out"/*.png

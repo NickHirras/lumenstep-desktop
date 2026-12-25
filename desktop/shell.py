@@ -34,6 +34,7 @@ from privacy import PrivacyController, SystemProbeBackend
 from activities import ActivitiesController
 from focus_session import FocusSessionController
 import printers
+from update_notice import UpdateNotice
 from continuity import ContinuityService
 from dictation import DictationController
 from captions import CaptionsController
@@ -298,6 +299,9 @@ class Desktop:
         self.print_feedback = printers.PrintFeedback(
             self.settings.printer_service, activities=self.activities, notices=self.notifications,
             show=lambda: self.settings.show('printers'))
+        self.update_notice = None
+        if self.leaving.installed and not TEST:
+            self.watch_updates()
         self._was_locked = False
         self._was_private = False
         self.mcp = MCPController(
@@ -551,6 +555,15 @@ class Desktop:
     def logout(self):
         self.leaving.request(self.leaving.logout_action)
 
+    def watch_updates(self, **files):
+        """Say once when updates need a restart or a new login to finish.
+        The notice's action is the star menu's own Restart… or Log Out…."""
+        state = Path(os.getenv('XDG_STATE_HOME') or Path.home() / '.local/state')
+        self.update_notice = UpdateNotice(
+            self.notifications, lambda action: self.logout() if action == 'logout' else self.leaving.request(action),
+            state=state / 'lumenstep/update-notice.json', started=os.getenv('LUMEN_SESSION_VERSION', ''),
+            session=os.getenv('LUMEN_RUN', ''), **files)
+
     def _on_continuity_changed(self):
         self.settings.on_continuity_changed()
         if hasattr(self, 'launcher'):
@@ -576,6 +589,8 @@ class Desktop:
     def end_session(self):
         self.ambient.shutdown()
         self.capture.restore_privacy()
+        if self.update_notice:
+            self.update_notice.shutdown()
         if self.console:
             self.console.shutdown()
         if getattr(self, 'clock_popover', None):

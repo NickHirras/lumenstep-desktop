@@ -31,8 +31,9 @@ POWER = 'org.lumenstep.power'
 PRINTERS = 'org.lumenstep.printers'
 FOCUS = 'org.lumenstep.focus'
 CONTINUITY = 'org.lumenstep.continuity'
+UPDATES = 'org.lumenstep.updates'
 # Sources the shell speaks for. Only Mail is also an app that sends its own.
-INTERNAL = {MAIL: 'Mail', PRINTERS: 'Printers', FOCUS: 'Focus', CONTINUITY: 'Continuity'}
+INTERNAL = {MAIL: 'Mail', PRINTERS: 'Printers', FOCUS: 'Focus', CONTINUITY: 'Continuity', UPDATES: 'Updates'}
 MODES = ('panel', 'history', 'off')
 TOPICS = ('promotions', 'news', 'social', 'suggested')
 MAX_SENDER = 256
@@ -108,6 +109,8 @@ class Entry:
     hazard_level: str = ''
     notice_key: str = ''
     opens: object = None
+    standing: bool = False
+    dismissed: object = None
     quiet: bool = False
     topic: str = ''
     snoozed_until: datetime | None = None
@@ -397,7 +400,7 @@ class Store:
         # A desktop entry is a presentation hint, never authority to replace,
         # withdraw, obtain priority or run commands. Ignore sender-supplied paths.
         key = hints.get('desktop-entry', '').removesuffix('.desktop')
-        if (key and key not in (UNKNOWN, POWER, PRINTERS, 'chime', 'dnd')
+        if (key and key not in (UNKNOWN, POWER, PRINTERS, UPDATES, 'chime', 'dnd')
                 and (key in self.names or len(self.names) < MAX_SOURCES)):
             if key not in self.names and (info := desktop_info(key)):
                 self.names[key] = clean(info.get_display_name(), 64)
@@ -503,12 +506,18 @@ class Store:
             self.offer_hazard(entry)
         return entry
 
-    def shell_notice(self, key, *, source, summary, body='', action='Open', opens=None, level='new'):
+    def shell_notice(self, key, *, source, summary, body='', action='Open', opens=None, level='new',
+                     announce=True, dismissed=None):
         """Record what a shell service says about its own work, such as a print job.
 
         `level` is 'attention' for blocked work, kept until clear_notice, 'new'
-        for a result worth a cue, or 'quiet' for history only. Delivery is
-        ordinary: the source's mode, the cooldown and Do Not Disturb all apply.
+        for a result worth a cue, or 'quiet' for history only. 'standing' is
+        for something that stays true and can wait, such as a restart that is
+        due: an ordinary entry that its action does not close and the history
+        limit never evicts, kept until clear_notice or until the person
+        dismisses it, which `dismissed` is told. With `announce` off it is put
+        back as already seen, with no cue and no dot. Delivery is ordinary:
+        the source's mode, the cooldown and Do Not Disturb all apply.
         `opens` runs in the shell. No bus name, hint or desktop ID selects it.
         """
         previous = next((e for e in self.entries.values() if e.notice_key == key), None)
@@ -520,12 +529,13 @@ class Store:
                 self.changed()
             return None
         name = self.names[source] = INTERNAL[source]
-        attention, quiet = level == 'attention', level == 'quiet'
+        attention, quiet, standing = level == 'attention', level == 'quiet', level == 'standing'
         entry = Entry(previous.id if previous else self.next_id(), None, source, name, clean(summary, 240),
                       body[:2048], {'default': clean(action, 80)}, datetime.now(), ('', 'job', key, ''),
-                      attention, quiet, attention, False, False, quiet=quiet, notice_key=key, opens=opens)
+                      attention, quiet or not announce, attention or standing, False, False, quiet=quiet,
+                      notice_key=key, opens=opens, standing=standing, dismissed=dismissed)
         self.insert(entry, {'urgency': 2 if attention else 0 if quiet else 1}, -1, mode,
-                    not previous and not quiet)
+                    not previous and not quiet and announce)
         return entry
 
     def clear_notice(self, key):
@@ -669,7 +679,7 @@ class Store:
             if callable(entry.opens):
                 entry.opens()
             entry.seen = True
-            if entry.attention:
+            if entry.attention or entry.standing:
                 self.changed()  # stays until its condition clears
             else:
                 self.close(entry, 2)
@@ -701,6 +711,8 @@ class Store:
         if self.live(entry):
             self._remove(entry)
             self.signal(entry.owner, 'NotificationClosed', '(uu)', entry.id, reason)
+            if callable(entry.dismissed):
+                entry.dismissed()
             self.changed()
 
     def changed(self):

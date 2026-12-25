@@ -1,18 +1,22 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Install the package on a bare Debian and give a made-up account wrong
-# passwords through the real PAM. Needs the network for Debian's packages.
+# passwords through the real PAM. Then let the real unattended-upgrades loose
+# on archives made here, signed with keys made here. Needs the network for
+# Debian's packages. LumenStep's own archive and its key are never asked.
 set -euo pipefail
 if [[ ${1:-} != container ]]; then
     deb=$(realpath "${1:?usage: protection/test PATH/lumenstep-protection_*.deb}")
     cd "$(dirname "$0")"
     exec podman run --rm --init -v "$deb:/tmp/protection.deb:ro" -v "$PWD/test:/test:ro" \
+        -v "$PWD/../login/archive:/archive:ro" \
         "${LUMEN_TEST_IMAGE:-docker.io/library/debian:trixie}" bash /test container
 fi
 test -e /run/.containerenv
+trap 'echo "protection/test: the check at line $LINENO failed" >&2' ERR
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends /tmp/protection.deb pamtester >/dev/null
+apt-get install -y -qq --no-install-recommends /tmp/protection.deb pamtester gnupg >/dev/null
 useradd -m maya
 echo 'maya:tide pool 42' | chpasswd
 notice=$(cat /usr/lib/lumenstep/protection/notice)
@@ -80,16 +84,128 @@ PAM_TYPE=open_session PAM_USER=../nobody-here /usr/lib/lumenstep/protection/coun
 PAM_TYPE=open_session PAM_USER=nobody-here /usr/lib/lumenstep/protection/count
 [[ $(ls /run/faillock) = maya ]]
 
-# Debian's security updates install themselves, from Debian alone.
+# Debian's security updates install themselves, and so do LumenStep's own
+# packages: from Debian, from LumenStep's archive, and from nowhere else. What
+# names that archive is read from the script that writes the real one.
 settings=$(apt-config dump)
 grep -qx 'APT::Periodic::Unattended-Upgrade "1";' <<<"$settings"
 grep -qx 'APT::Periodic::Update-Package-Lists "1";' <<<"$settings"
-grep -qF 'Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";' <<<"$settings"
-! grep -i 'Origins-Pattern' <<<"$settings" | grep -qi lumenstep
+field() { sed -n "s/^ *echo '$1: \(.*\)'\$/\1/p" /archive; }
+origin=$(field Origin) label=$(field Label) site=$(sed -n 's|^uri=https://\([^/]*\)/.*|\1|p' /archive)
+[[ -n $origin && -n $label && -n $site ]]
+ours="origin=$origin,label=$label,site=$site"
+patterns=$(sed -n 's/^Unattended-Upgrade::Origins-Pattern:: "\(.*\)";$/\1/p' <<<"$settings")
+[[ $(grep -cxF "$ours" <<<"$patterns") = 1 ]]
+grep -qxF 'origin=Debian,codename=${distro_codename}-security,label=Debian-Security' <<<"$patterns"
+grep -qxF 'origin=Debian,codename=${distro_codename},label=Debian' <<<"$patterns"
+! grep -vxF "$ours" <<<"$patterns" | grep -qv '^origin=Debian,codename=${distro_codename}'
+# Debian's own settings file is as Debian ships it.
+cmp /usr/share/unattended-upgrades/50unattended-upgrades /etc/apt/apt.conf.d/50unattended-upgrades
+# A new kernel says that a restart is needed, in the file the desktop watches.
+DPKG_MAINTSCRIPT_PACKAGE=linux-image-made-up DPKG_MAINTSCRIPT_NAME=postinst /etc/kernel/postinst.d/unattended-upgrades
+[[ -e /run/reboot-required ]] && grep -qx linux-image-made-up /run/reboot-required.pkgs
+
+# An unattended run, with made-up packages at version 1 and each archive
+# offering version 2 of one of them. Only LumenStep's is installed, and of
+# LumenStep's only what takes nothing away.
+work=$(mktemp -d) web=$(mktemp -d)
+key() {  # name: a signing key that exists only here
+    mkdir -m700 "$work/gpg-$1"
+    GNUPGHOME=$work/gpg-$1 gpg --batch --quiet --pinentry-mode loopback --passphrase '' \
+        --quick-generate-key "LumenStep disposable $1" ed25519 sign never
+    GNUPGHOME=$work/gpg-$1 gpg --batch --export >"$work/$1.gpg"
+}
+made() {  # package version [another control field]
+    local root=$work/$1-$2
+    mkdir -p "$root/DEBIAN"
+    printf 'Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: Nobody <nobody@example.invalid>\n%sDescription: Made up for a test\n' \
+        "$1" "$2" "${3:+$3$'\n'}" >"$root/DEBIAN/control"
+    dpkg-deb --root-owner-group --build "$root" "$work/$1_$2_all.deb" >/dev/null
+}
+archive() {  # directory origin label signer package...: laid out and signed as login/archive does
+    local directory=$web/$1 origin=$2 label=$3 signer=$4 deb file
+    shift 4
+    mkdir -p "$directory"
+    (
+        cd "$directory"
+        for deb in "${@/%/_2_all.deb}"; do
+            cp "$work/$deb" .
+            dpkg-deb -f "$deb"
+            printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "$deb" "$(stat -c %s "$deb")" "$(sha256sum "$deb" | cut -d' ' -f1)"
+        done >Packages
+        gzip -n -9 <Packages >Packages.gz
+        {
+            printf 'Origin: %s\nLabel: %s\nArchitectures: amd64 arm64 all\nDate: %s\nSHA256:\n' "$origin" "$label" "$(LC_ALL=C date -Ru)"
+            for file in Packages Packages.gz; do
+                printf ' %s %s %s\n' "$(sha256sum "$file" | cut -d' ' -f1)" "$(stat -c %s "$file")" "$file"
+            done
+        } >Release
+        GNUPGHOME=$work/gpg-$signer gpg --batch --quiet --pinentry-mode loopback --passphrase '' \
+            --digest-algo SHA256 --clearsign -o InRelease Release
+    )
+}
+follow() {  # name address: a source that trusts the archive key alone, as lumenstep-archive's does
+    printf 'Types: deb\nURIs: %s\nSuites: ./\nSigned-By: %s\n' "$2" /usr/share/keyrings/lumenstep-archive.gpg \
+        >"/etc/apt/sources.list.d/$1.sources"
+}
+key archive
+key stranger
+install -m644 "$work/archive.gpg" /usr/share/keyrings/lumenstep-archive.gpg
+packages=(lumenstep-made-up lumenstep-takes-away near-origin near-label elsewhere stranger)
+for package in "${packages[@]}" lumenstep-in-the-way; do
+    made "$package" 1
+    extra=
+    if [[ $package = lumenstep-takes-away ]]; then extra='Conflicts: lumenstep-in-the-way'; fi
+    made "$package" 2 "$extra"
+    dpkg -i "$work/${package}_1_all.deb" >/dev/null
+done
+# The site's name leads to this container and nowhere else.
+echo "127.0.0.1 $site elsewhere.example" >>/etc/hosts
+[[ $(getent hosts "$site") = 127.0.0.1* ]]
+archive apt/trixie "$origin" "$label" archive lumenstep-made-up lumenstep-takes-away
+archive near-origin "$origin Extras" "$label" archive near-origin
+archive near-label "$origin" "$label Extras" archive near-label
+archive elsewhere "$origin" "$label" archive elsewhere
+archive stranger "$origin" "$label" stranger stranger
+python3 -m http.server 80 --bind 127.0.0.1 --directory "$web" >"$work/served" 2>&1 &
+server=$!
+follow lumenstep "http://$site/apt/trixie/"
+follow near-origin "http://$site/near-origin/"
+follow near-label "http://$site/near-label/"
+follow elsewhere http://elsewhere.example/elsewhere/
+follow stranger "http://$site/stranger/"
+# Debian's archive is left out of the run, so it does the same thing every day.
+mv /etc/apt/sources.list.d/debian.sources "$work/"
+for _ in $(seq 50); do
+    if (exec 3<>/dev/tcp/127.0.0.1/80) 2>/dev/null; then break; fi
+    sleep 0.1
+done
+apt-get update >"$work/update" 2>&1 || true
+grep -Eq 'GET /apt/trixie/(\./)?InRelease' "$work/served" || { cat "$work/update" "$work/served" >&2; exit 1; }
+# APT turns the stranger's signature away, so its package is not even on
+# offer. The others are, and it is the pattern that has to tell them apart.
+grep -E '^(W|E|Err):' "$work/update" | grep -q "http://$site/stranger" || { cat "$work/update" >&2; exit 1; }
+offered() { apt-cache policy "$1" | sed -n 's/^  Candidate: //p'; }
+for package in "${packages[@]}"; do
+    want=2
+    if [[ $package = stranger ]]; then want=1; fi
+    [[ $(offered "$package") = "$want" ]] || { echo "version $(offered "$package") of $package is on offer, expected $want" >&2; exit 1; }
+done
+unattended-upgrade -v >"$work/run" 2>&1 || { cat "$work/run" >&2; exit 1; }
+kill "$server"
+# For the person reading the result. What counts is checked below.
+grep -E '^(Allowed origins|Packages that will be upgraded|Package .* is kept back)' "$work/run" | cut -c1-240 || true
+for package in "${packages[@]}" lumenstep-in-the-way; do
+    want=1
+    if [[ $package = lumenstep-made-up ]]; then want=2; fi
+    got=$(dpkg-query -W -f='${Version}' "$package")
+    [[ $got = "$want" ]] || { echo "$package is at version $got, expected $want" >&2; cat "$work/run" >&2; exit 1; }
+done
+mv "$work/debian.sources" /etc/apt/sources.list.d/
 
 # Removing the package takes the wait out of the sign-in rules again.
 apt-get remove -y -qq lumenstep-protection >/dev/null
 ! grep -rq 'faillock\|lumenstep' /etc/pam.d/common-*
 wrongs $((tries + 1)) login
 expect right login 'tide pool 42'
-echo 'Verified the wait after too many wrong passwords, its end, the lock screen, SSH left out, automatic security updates and removal'
+echo 'Verified the wait after too many wrong passwords, its end, the lock screen, SSH left out, automatic updates from Debian and from LumenStep alone, and removal'

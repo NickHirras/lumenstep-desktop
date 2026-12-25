@@ -11,7 +11,7 @@ fi
 previous_theme=
 previous_icon_theme=
 previous_button_layout=
-unset LUMEN_POWER_FD LUMEN_INSTALLED LUMEN_PERSONAL LUMEN_PROFILE LUMEN_LOGS
+unset LUMEN_POWER_FD LUMEN_INSTALLED LUMEN_PERSONAL LUMEN_PROFILE LUMEN_LOGS LUMEN_SESSION_VERSION
 case ${1:-} in
     '') export LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 ;;
     --preview) ;;
@@ -53,6 +53,10 @@ if [[ -n ${LUMEN_INSTALLED:-} ]]; then
     export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
     export DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SYSTEM_BUS_ADDRESS:-unix:path=/run/dbus/system_bus_socket}"
     /usr/bin/python3 -IB "$root/migrate.py" || echo 'Profile migration incomplete. Original files retained.' >&2
+    # What this session started as. When an update replaces the desktop under
+    # it, the shell says that logging out finishes it (desktop/update_notice.py).
+    LUMEN_SESSION_VERSION=$(cat "$root/version" 2>/dev/null || :)
+    export LUMEN_SESSION_VERSION
 else
     export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data" HOME="$runtime/home"
     mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"

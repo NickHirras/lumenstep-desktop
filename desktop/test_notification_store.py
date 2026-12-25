@@ -265,6 +265,36 @@ class NotificationStore(unittest.TestCase):
             self.assertIsNone(store.shell_notice('printer:A', source=PRINTERS, level='attention', summary='x'))
             self.assertFalse(store.entries)
 
+    def test_a_standing_notice_is_ordinary_news_that_its_action_and_the_history_limit_leave_alone(self):
+        from notifications import UPDATES
+
+        opened, gone = [], []
+        notice = self.store.shell_notice('updates:restart', source=UPDATES, level='standing',
+                                         summary='Restart to finish updating', action='Restart…',
+                                         opens=lambda: opened.append('ask'), dismissed=lambda: gone.append('restart'))
+        self.assertEqual((notice.section, notice.name, notice.can_snooze, self.store.counts()),
+                         ('New', 'Updates', True, (0, 1)))
+        self.store.present.assert_called_once()
+        self.assertTrue(self.store.activate(notice, 'default'))
+        self.assertEqual((opened, self.store.live(notice), notice.section), (['ask'], True, 'Earlier'))
+        for number in range(250):
+            self.store.notify(':1.2', 'Sample', 0, '', f'News {number}', '', [], {}, -1)
+        self.assertTrue(self.store.live(notice))
+        # No app can speak as Updates.
+        self.assertEqual(self.send(source=UPDATES).source, UNKNOWN)
+        # Withdrawn by the shell, nobody dismissed it. Dismissed by the person, the shell is told.
+        self.assertTrue(self.store.clear_notice('updates:restart'))
+        self.assertEqual(gone, [])
+        # Put back after a new sign-in: already seen, no cue and no dot.
+        self.store.present.reset_mock()
+        self.store.next_cue = 0
+        back = self.store.shell_notice('updates:restart', source=UPDATES, level='standing', announce=False,
+                                       summary='Restart to finish updating', dismissed=lambda: gone.append('restart'))
+        self.assertEqual(back.section, 'Earlier')
+        self.store.present.assert_not_called()
+        self.store.close(back)
+        self.assertEqual(gone, ['restart'])
+
     def test_system_hazard_priority_escalation_resolution_and_sender_isolation(self):
         from notifications import POWER
 

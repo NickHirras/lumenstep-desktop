@@ -246,7 +246,7 @@ mkdir -p "$dest/usr/share/icons/hicolor/scalable/apps"
 PYTHONPATH=login python3 -B -c "from app_icons import svg; open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.assistant.svg', 'w').write(svg('assistant')); open('$dest/usr/share/icons/hicolor/scalable/apps/org.lumenstep.widgets.svg', 'w').write(svg('widgets'))"
 install -Dm644 desktop/lumenstep-applications.menu "$dest/etc/xdg/menus/lumenstep-applications.menu"
 cp desktop/native_*.py desktop/{launcher,catalog,dock_stacks,recent_history,tile_pairs,clipboard,actions_broker,clock_calendar,clock_format,file_manager,notifications,mail_alerts,notification_ui,online_accounts,continuity,dictation,captions,focus_session,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,vm_mcp,recall,ambient,recall_concepts,assistant_checkpoints,assistant_playbooks,assistant_mentions,assistant_drivers,assistant_broker,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,local_agent,local_context,local_summarize,widgets,widget_producers,widget_weather,widget_author,widget_secrets,my_place,lumen_widget}.py "$root/desktop/"
-cp -r desktop/{config,applications,input_devices.py,user_profile.py,system_info.py,hardware_report.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,first_sign_in.py,app_logs.py,backgrounds.py,power.py,status_controls.py,wifi.py,bluetooth.py,printers.py,time_zone.py,displays.py,display_default.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,privacy.py,activities.py,unresponsive.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,places.tsv,sample-package} "$root/desktop/"
+cp -r desktop/{config,applications,input_devices.py,user_profile.py,system_info.py,hardware_report.py,settings.py,media.py,drives.py,appearance.py,toolkit.py,toolkit-env,preferences.py,session_restore.py,session_exit.py,first_sign_in.py,app_logs.py,backgrounds.py,power.py,status_controls.py,wifi.py,bluetooth.py,printers.py,time_zone.py,displays.py,display_default.py,tray.py,art.py,menus.py,registrar.py,shell.py,switcher.py,arrangements.py,workspaces.py,privacy.py,activities.py,unresponsive.py,update_notice.py,session,Welcome.md,FieldNotes.md,Fieldwork.txt,places.tsv,sample-package} "$root/desktop/"
 # The formats of a place. The installer's last step runs it, and so can whoever sets the computer up again.
 install -m644 desktop/formats.tsv "$root/desktop/"
 install -m755 desktop/region_formats.py "$root/desktop/"
@@ -266,6 +266,10 @@ finish 'LumenStep panel, dock and desktop artwork' runtime
 begin session all
 install -Dm644 login/lumenstep.desktop "$dest/usr/share/wayland-sessions/lumenstep.desktop"
 install -Dm755 login/lumenstep-session "$dest/usr/bin/lumenstep-session"
+# A session remembers the version it started as, and the shell watches this
+# file to learn that an update has replaced the desktop under it.
+mkdir -p "$root"
+echo "$version" >"$root/version"
 install -Dm644 login/lumenstep-preview.desktop "$dest/usr/share/wayland-sessions/lumenstep-preview.desktop"
 install -Dm644 login/lumenstep-mimeapps.list "$dest/usr/share/applications/lumenstep-mimeapps.list"
 install -Dm644 login/lumenstep-xdg-terminals.list "$dest/usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list"
@@ -393,7 +397,8 @@ install -m755 restore/{postinst,prerm,postrm} "$dest/DEBIAN/"
 finish 'Saved copies of LumenStep and the way back to one' runtime compositor
 
 # What looks after a computer that LumenStep is the system of: a short wait
-# after too many wrong passwords, and Debian's security updates on their own.
+# after too many wrong passwords, and Debian's security updates and LumenStep's
+# own on their own.
 # Like Restore it changes the whole computer, so the desktop does not pull it
 # in on a Debian that somebody else set up. The USB drive carries it.
 begin protection all
@@ -402,9 +407,11 @@ install -Dm644 protection/sign-in.conf "$dest/etc/security/lumenstep-sign-in.con
 install -Dm644 protection/notice "$root/protection/notice"
 install -m755 protection/count "$root/protection/count"
 install -m644 protection/README.md "$doc/README.md"
-echo /etc/security/lumenstep-sign-in.conf >"$dest/DEBIAN/conffiles"
+# Beside Debian's own 50unattended-upgrades, which stays as Debian ships it.
+install -Dm644 protection/updates.conf "$dest/etc/apt/apt.conf.d/52lumenstep-updates"
+printf '%s\n' /etc/security/lumenstep-sign-in.conf /etc/apt/apt.conf.d/52lumenstep-updates >"$dest/DEBIAN/conffiles"
 install -m755 protection/{postinst,prerm} "$dest/DEBIAN/"
-finish 'A wait after too many wrong passwords, and automatic security updates'
+finish 'A wait after too many wrong passwords, and automatic updates'
 
 # What an account is offered at its first sign-in. Its helper uses the shell's
 # own modules for the picture and the accounts, so it needs this version of it.
