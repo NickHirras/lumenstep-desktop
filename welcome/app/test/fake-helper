@@ -16,6 +16,7 @@ $LW_FAKE_STATE, written by the test:
     add-delay  seconds the sign-in window stays open
     report     ok | none
     send       ok | fail
+    sent       the report this account sent, written by `send`. While it is there the report is not offered
     settings   ok | fail
 """
 import base64
@@ -82,8 +83,11 @@ if action == 'state':
     if setting('photo'):
         with open(setting('photo'), 'rb') as file:
             photo = base64.b64encode(file.read()).decode()
+    pages = setting('pages', 'picture accounts assistant report').split()
+    if os.path.exists(f'{STATE}/sent') and 'report' in pages:
+        pages.remove('report')
     say(event='state', name=name, initial=(name or 'guest')[:1].upper(), picture=bool(photo), photo=photo,
-        pages=setting('pages', 'picture accounts assistant report').split(), settings=True)
+        pages=pages, settings=True)
 elif action == 'seen':
     say(event='seen')
 elif action == 'picture':

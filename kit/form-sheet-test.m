@@ -9,15 +9,37 @@
 @public
     BOOL callbackFired;
     BOOL wasConfirmed;
-    NSString *submittedName;
+    NSString *submittedName, *reviewed;
     NSInteger submittedFormatIdx;
 }
 @end
 
+static NSEvent *press(NSWindow *window, NSString *key, NSUInteger flags) {
+    return [NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:flags timestamp:0
+        windowNumber:[window windowNumber] context:nil characters:key charactersIgnoringModifiers:key
+        isARepeat:NO keyCode:0];
+}
+
+static NSTextView *textIn(NSView *view) {
+    if ([view isKindOfClass:[NSTextView class]]) return (NSTextView *)view;
+    for (NSView *child in [view subviews]) {
+        NSTextView *found = textIn(child);
+        if (found) return found;
+    }
+    return nil;
+}
+
 @implementation SheetHarness
 - (void)dealloc {
     [submittedName release];
+    [reviewed release];
     [super dealloc];
+}
+- (void)reviewDone:(LMReview *)review {
+    callbackFired = YES;
+    wasConfirmed = [review confirmed];
+    [reviewed release];
+    reviewed = [[review document] copy];
 }
 - (BOOL)formSheet:(LMFormSheet *)sheet acceptsValue:(NSString *)value forKey:(NSString *)key {
     (void)sheet;
@@ -150,7 +172,54 @@ int main(int argc, const char **argv) {
         }
         assert([LMReview activeIn:win] == nil && harness->wasConfirmed == tab);
     }
-    printf("LumenKit LMFormSheet validation, stem selection, compact layout and cancel passed\n");
+    // Something to read in full before answering. The text is whole and can be
+    // selected, the safe answer says what it does and keeps the keyboard, and
+    // what is acted on is the text that was shown.
+    NSMutableString *report = [NSMutableString stringWithString:@"Hardware report 2\n\n"];
+    for (int i = 0; i < 40; i++) [report appendFormat:@"Part %d: found, with a driver\n", i];
+    for (int send = 0; send <= 1; send++) {
+        harness->callbackFired = NO;
+        LMReview *asking = [LMReview presentIn:win header:0 title:@"Send this report?"
+            explanation:@"It goes to the project." confirm:@"Send" target:harness action:@selector(reviewDone:)];
+        [asking setConstructive:YES];
+        [asking setDismissTitle:@"Don’t Send"];
+        [asking setDocument:report];
+        NSButton *safe = (NSButton *)[win firstResponder];
+        assert([[safe title] isEqual:@"Don’t Send"] && [[[win defaultButtonCell] title] isEqual:@"Don’t Send"]);
+        assert([(LMReviewButton *)safe lmButtonRole] == LMButtonRoleSecondary);
+        NSTextView *text = textIn(asking);
+        assert(text && [text isSelectable] && ![text isEditable] && [[asking document] isEqual:report]);
+        // Every line is laid out. The sheet scrolls, not the text.
+        NSView *paper = [text superview], *scrolled = [paper superview];
+        CGFloat line = [[text layoutManager] defaultLineHeightForFont:[text font]];
+        assert(NSHeight([text frame]) >= 42 * line && NSHeight([paper frame]) > NSHeight([text frame]));
+        assert(NSMaxY([paper frame]) <= NSHeight([scrolled frame]) && NSHeight([scrolled frame]) > NSHeight([scrolled visibleRect]));
+        assert(NSMaxX([paper frame]) <= NSWidth([scrolled visibleRect]) + 1);
+        // Tab goes to the verb, then to the text, then back to the safe answer.
+        assert([asking performKeyEquivalent:press(win, @"\t", 0)]);
+        NSButton *verb = (NSButton *)[win firstResponder];
+        assert([[verb title] isEqual:@"Send"] && [(LMReviewButton *)verb lmButtonRole] == LMButtonRolePrimary);
+        if (send) {
+            [verb performClick:nil];
+            assert(harness->callbackFired && harness->wasConfirmed && [harness->reviewed isEqual:report]);
+            continue;
+        }
+        assert([asking performKeyEquivalent:press(win, @"\t", 0)] && [win firstResponder] == text);
+        assert(![asking performKeyEquivalent:press(win, @"a", 0)] && ![text selectedRange].length);
+        assert([asking performKeyEquivalent:press(win, @"a", NSControlKeyMask)]);
+        assert(NSEqualRanges([text selectedRange], NSMakeRange(0, [report length])));
+        assert([asking performKeyEquivalent:press(win, @"c", NSControlKeyMask)] && [LMReview activeIn:win] == asking);
+        // With the keyboard in the text the arrows still scroll the sheet.
+        CGFloat before = NSMinY([scrolled visibleRect]);
+        [text keyDown:press(win, [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], 0)];
+        assert(NSMinY([scrolled visibleRect]) > before);
+        assert([asking performKeyEquivalent:press(win, @"\t", 0)] && [win firstResponder] == safe);
+        // Return is the safe answer wherever the keyboard is.
+        [win makeFirstResponder:text];
+        [text keyDown:press(win, @"\r", 0)];
+        assert(harness->callbackFired && !harness->wasConfirmed && [LMReview activeIn:win] == nil);
+    }
+    printf("LumenKit LMFormSheet validation, stem selection, compact layout and cancel, and a review of a text to read passed\n");
     [pool drain];
     return 0;
 }

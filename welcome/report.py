@@ -365,6 +365,20 @@ def render(lines, private=()):
     return scrub(f'LumenStep hardware report {FORMAT}\n\n{body}\n', private)
 
 
+def listed(text):
+    """The two lines of a report the form lists reports by: which computer, and which LumenStep.
+
+    A report that was sent is remembered by these two, so it is offered again
+    when either has changed.
+    """
+    lines = {}
+    for line in text.splitlines():
+        label, found, value = line.partition(': ')
+        if found:
+            lines.setdefault(label, value)
+    return dict(computer=lines.get('Computer', ''), lumenstep=lines.get('LumenStep', ''))
+
+
 def private_words():
     """What this account goes by, for `scrub`.
 

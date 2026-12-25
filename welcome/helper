@@ -9,8 +9,8 @@
     helper online             say whether the computer is online, and again when that changes
     helper accounts           list the online accounts already added, and whether Google Drive is on for each
     helper add-account        open the sign-in window, then list the accounts
-    helper report             the hardware report, as it would be sent
-    helper send               send the report given on standard input
+    helper report             the hardware report, as it would be sent, and the day it was sent
+    helper send               send the report given on standard input, and remember that it was
     helper settings PAGE      open a page of System Settings
 
 Every answer is a JSON object on a line of its own. A problem is named by a
@@ -20,12 +20,21 @@ the system's account service as it does from System Settings.
 
 Sending is one program, send-report, named below. It alone knows where reports
 go. Where it is not installed, no step offers to send anything.
+
+A report that was sent is remembered for the account, in a file of its own: the
+day, and the report's Computer and LumenStep lines, which are what the form
+lists reports by. While those two match the report this computer would send
+now, Welcome leaves the report out and System Settings shows the day. When
+either changes, the report is offered again. System Settings asks this helper
+for the report and to send it, so the two cannot disagree.
 """
+import datetime
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +49,8 @@ SETTINGS = '/usr/lib/lumenstep/show-apps'
 ASSISTANT = '/usr/bin/lumen-assistant'
 PAGES = ('users', 'accounts', 'ai', 'about')
 SEND_TIMEOUT = 30
+# Not ~/.config/lumenstep-welcome.json, which is rewritten whole at every sign-in.
+SENT = '.config/lumenstep-hardware-report.json'
 
 
 def emit(**answer):
@@ -76,6 +87,35 @@ def profile(action='read', value=''):
     return user_profile.change(action, value)
 
 
+def sent_on(text):
+    """The day a report like this one was sent from this account, as 2026-12-25, or ''."""
+    import report
+    try:
+        record = json.loads((Path.home() / SENT).read_text(encoding='utf-8'))
+        day = record['sent']
+        datetime.date.fromisoformat(day)
+    except (OSError, ValueError, KeyError, TypeError):
+        return ''
+    now = report.listed(text)
+    return day if all(now[line] and record.get(line) == now[line] for line in now) else ''
+
+
+def remember(text):
+    """Note the day and the two lines the report is listed by. Nothing else of it is kept."""
+    import report
+    path = Path.home() / SENT
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False, encoding='utf-8') as temp:
+        json.dump(dict(sent=datetime.date.today().isoformat(), **report.listed(text)), temp)
+        temp.write('\n')
+    os.replace(temp.name, path)
+
+
+def report_now():
+    import report
+    return report.report(setting('LUMEN_WELCOME_ROOT', '/'))
+
+
 def state():
     import pwd
     account = pwd.getpwuid(os.getuid())
@@ -92,7 +132,8 @@ def state():
     # Setting up the assistant happens in System Settings, which needs the session.
     if os.environ.get('LUMEN_RUN') and os.path.exists(setting('LUMEN_WELCOME_ASSISTANT', ASSISTANT)):
         pages.append('assistant')
-    if sender():
+    # A report already sent from this account is not asked for again while it would say the same.
+    if sender() and not ((Path.home() / SENT).exists() and sent_on(report_now())):
         pages.append('report')
     shown = name or account.pw_name
     emit(event='state', name=name.split()[0] if name else '', initial=shown[:1].upper(),
@@ -164,8 +205,8 @@ def add_account():
 
 
 def hardware_report():
-    import report
-    emit(event='report', text=report.report(setting('LUMEN_WELCOME_ROOT', '/')))
+    text = report_now()
+    emit(event='report', text=text, sent=sent_on(text), sender=bool(sender()))
 
 
 def send():
@@ -179,6 +220,10 @@ def send():
         return problem('send')
     if done.returncode:
         return problem('send')
+    try:
+        remember(text)
+    except Exception:  # noqa: BLE001 - the report went. A note that cannot be kept only means it is offered again
+        pass
     emit(event='sent')
 
 

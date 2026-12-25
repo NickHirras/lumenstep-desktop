@@ -243,7 +243,8 @@ static const Destination destinations[]={
     {11,@"user.password",@"Change password",@"local login"},
     {14,@"about.copy",@"Copy System Info",@"about specs hardware cpu gpu ram memory storage bios uefi efi firmware model motherboard kernel os"},
     {14,@"about.refresh",@"Refresh System Info",@"about uptime storage hardware"},
-    {14,@"about.serial",@"Serial Number",@"serial dmi hardware identifier"}
+    {14,@"about.serial",@"Serial Number",@"serial dmi hardware identifier"},
+    {14,@"about.report",@"Hardware Report",@"send share report compatibility recognized parts help improve lumenstep project"}
 };
 
 enum { PageCount=sizeof(settingsPages)/sizeof(*settingsPages), MatchCount=sizeof(destinations)/sizeof(*destinations) };
@@ -1850,6 +1851,7 @@ enum { PrinterRowCompact = 440 };
     LMPlaces *places;               // The table of towns, read when a time zone is first asked for
     LMPlaceOptions *zoneOptions;    // What the time zone sheet lists
     LMPreferenceLabel *zoneValue;   // The time zone row's value, while the page shows it
+    LMPreferenceLabel *reportValue; // The hardware report row's value, while the page shows one
     NSTimer *minute;                // Turns that row's clock, and the sheet's
     DisplaySheet *sheet;
     BluetoothPairingSheet *pairingSheet;
@@ -1883,6 +1885,8 @@ enum { PrinterRowCompact = 440 };
 - (void)timeZoneRow;
 - (void)turnMinute;
 - (void)changeTimeZone;
+- (void)hardwareReportRows;
+- (void)reviewHardwareReport;
 - (void)zoneChosen:(LMOptionSheet *)asked;
 @end
 
@@ -2904,6 +2908,8 @@ enum { PrinterRowCompact = 440 };
 - (NSView *)destinationControl {
     const Destination *d=visibleCount ? visible[selected].destination : NULL;
     NSView *v=d ? [controls objectForKey:d->key] : nil;
+    // A report that was sent has no button. Its row is still what was looked for.
+    if (!v && d && [d->key isEqual:@"about.report"]) return reportValue;
     if (!v && d && [d->key isEqual:@"delivery"]) {
         NSDictionary *first=[field(field(state,@"notifications"),@"apps") firstObject];
         if (first) return [controls objectForKey:[@"delivery." stringByAppendingString:text(first,@"id")]];
@@ -2972,12 +2978,16 @@ enum { PrinterRowCompact = 440 };
     [self render]; [self revealSelection];
     NSView *v=[self destinationControl];
     if (open) {
-        if (!v || ![v acceptsFirstResponder]) {
+        // A row that only says something, such as a report already sent, has nothing to focus.
+        // It is shown, and the keyboard stays where it was looked for.
+        BOOL says=v && v==reportValue;
+        if (!says && (!v || ![v acceptsFirstResponder])) {
             v=nil;
             for (NSView *control in order) if ([control acceptsFirstResponder]) { v=control; break; }
         }
-        if (v) [self focusControl:v];
+        if (v && !says) [self focusControl:v];
         else [[self window] makeFirstResponder:compact ? (NSView *)back : list];
+        if (says) [form scrollRectToVisible:NSInsetRect([self rowRect:v],0,-LMSpace2)];
     } else if (v) [form scrollRectToVisible:[self rowRect:v]];
     return YES;
 }
@@ -3006,6 +3016,7 @@ enum { PrinterRowCompact = 440 };
                 const Destination *d=destinations+j;
                 if (item->page!=d->page) continue;
                 if (item->page==10 && ![field(state,@"inputs") count] && d->tab!=4) continue;
+                if ([d->key isEqual:@"about.report"] && ![field(state,@"hardwareReport") count]) continue;
                 NSString *name=[NSString stringWithFormat:@"%@ %@",d->name,item->title];
                 if (!matchesSearch(terms,name,d->aliases)) continue;
                 if (!changed && prior==d) selected=visibleCount;
@@ -3461,6 +3472,7 @@ enum { PrinterRowCompact = 440 };
         aboutNote=copied ? @"System information copied to the clipboard." : @"Could not copy system information.";
         [self render]; return;
     }
+    if ([key isEqual:@"about.report"]) { [self reviewHardwareReport]; return; }
     if ([key isEqual:@"about.refresh"] || [key isEqual:@"about.serial"]) {
         aboutNote=nil;
         [self send:key value:nil];
@@ -4552,6 +4564,7 @@ enum { PrinterRowCompact = 440 };
     if (![info count] || ![text(info,@"model") length]) {
         [self help:number(info,@"busy") ? @"Reading hardware and system information…" : @"System information is unavailable."];
         [self buttons:[NSArray arrayWithObject:[self button:@"Refresh" key:@"about.refresh"]]];
+        [self hardwareReportRows];
         return;
     }
     [aboutHero configure:info scale:scale rtl:rtl];
@@ -4635,6 +4648,60 @@ enum { PrinterRowCompact = 440 };
     if ([text(info,@"renderer") length]) [self row:@"Shell renderer" detail:text(info,@"renderer")];
     if ([text(info,@"hostname") length]) [self row:@"Hostname" detail:text(info,@"hostname")];
     if ([text(info,@"uptime") length]) [self row:@"Uptime" detail:text(info,@"uptime")];
+    [self hardwareReportRows];
+}
+// The report Welcome offers at the first sign-in, for whoever left it for later.
+// Welcome's helper collects and sends it, so the rows are here only where the
+// shell found that helper. Copy System Info is another thing: it can hold the
+// serial number and goes no further than the clipboard, and the words here keep
+// the two apart.
+- (void)hardwareReportRows {
+    NSDictionary *report=field(state,@"hardwareReport");
+    if (![text(report,@"text") length]) return;
+    NSString *sent=text(report,@"sent");
+    BOOL busy=number(report,@"busy");
+    [self heading:@"Help LumenStep"];
+    // The words come first, so they are on show when search lands on the row under them.
+    [self help:[sent length]
+        ? @"Thank you. The report can be sent again after this computer or its LumenStep version changes."
+        : @"A short list of this computer’s parts and which ones LumenStep recognized, for the LumenStep project. It has no names or serial numbers, and you read all of it before choosing whether to send it. Copy System Info is separate and sends nothing."];
+    NSMutableArray *views=[NSMutableArray array];
+    if ([sent length] || busy) {
+        NSString *words=busy ? @"Sending…" : [NSString stringWithFormat:@"Sent on %@",sent];
+        reportValue=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
+        [reportValue setStringValue:words]; [reportValue setToolTip:words];
+        [views addObject:reportValue];
+    }
+    if (![sent length]) {
+        NSButton *review=[self control:[SettingsObjectButton class] key:@"about.report"];
+        [review setTitle:@"Review…"]; [review setToolTip:@"Review hardware report"];
+        [review setEnabled:!busy];
+        [views addObject:review];
+    }
+    LMPreferenceRow *row=[form addRow:@"Hardware report" controls:views];
+    row->minimum=LMLayoutNavigationMin; row->gap=LMSpace4;
+}
+// The same question Welcome asks, with the same safe answer: the whole report
+// to read, and Don’t Send where Return and Escape land.
+- (void)reviewHardwareReport {
+    NSDictionary *report=field(state,@"hardwareReport");
+    NSString *words=text(report,@"text");
+    if (decision || sheet || pairingSheet || ![words length] || [text(report,@"sent") length] || number(report,@"busy")) return;
+    LMReview *asked=[LMReview presentIn:[self window] header:0 title:@"Send this hardware report?"
+        explanation:@"This is the whole report. It lists what this computer is made of and which parts LumenStep recognized, with no names or serial numbers. If you choose Send, it goes to the LumenStep project through a Google form."
+        confirm:@"Send" target:self action:@selector(hardwareReportAnswered:)];
+    if (!asked) return;
+    decision=[[NSArray alloc] initWithObjects:@"about.report.send",nil];
+    [asked setConstructive:YES];
+    [asked setDismissTitle:@"Don’t Send"];
+    [asked setDocument:words];
+    [asked setTextScale:scale touch:NO rightToLeft:rtl];
+}
+- (void)hardwareReportAnswered:(LMReview *)asked {
+    // What goes is what the sheet showed, whatever the page has learned since.
+    NSString *words=[asked confirmed] ? [asked document] : nil;
+    [decision release]; decision=nil;
+    if ([words length]) [self send:@"about.report.send" value:words];
 }
 - (void)bluetoothPage {
     NSDictionary *bt=field(state,@"bluetooth");
@@ -5514,7 +5581,7 @@ enum { PrinterRowCompact = 440 };
     if (page!=7 || !visibleCount) browsing=NO;
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; appearanceError=nil; }
     if (page!=14 || !visibleCount) aboutNote=nil;
-    aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil;
+    aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; reportValue=nil;
     [cardRows removeAllObjects];
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     NSPoint priorScroll=[form visibleRect].origin;

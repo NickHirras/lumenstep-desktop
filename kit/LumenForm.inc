@@ -4,6 +4,7 @@
 #import "LumenScroll.inc"
 #import "LumenField.inc"
 #import "LumenIcons.h"
+#import "LumenClipboard.h"
 
 @interface LMFormPage : NSView
 @end
@@ -427,6 +428,44 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)assignRoles;
 @end
 
+// The plate under a document, which shows where the keyboard is while the text has it.
+@interface LMReviewPlate : NSView
+@end
+@implementation LMReviewPlate
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p = LMPaletteCurrent();
+    NSView *text = [[self subviews] lastObject];
+    BOOL focused = text && [[self window] firstResponder] == text;
+    CGFloat stroke = focused ? LMStrokeFocus : LMStrokeRule;
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], stroke / 2.0, stroke / 2.0)
+        xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.controlBg) setFill]; [shape fill];
+    [LMRawColor(focused ? p.accentFocus : p.border) setStroke]; [shape setLineWidth:stroke]; [shape stroke];
+}
+@end
+
+// A document's text. Its keys are the sheet's, so the arrows scroll the sheet
+// and Return and Escape still answer it.
+@interface LMReviewText : NSTextView
+@end
+@implementation LMReviewText
+- (LMReview *)lmSheet {
+    for (NSView *view = [self superview]; view; view = [view superview])
+        if ([view isKindOfClass:[LMReview class]]) return (LMReview *)view;
+    return nil;
+}
+- (void)keyDown:(NSEvent *)event { [[self lmSheet] keyDown:event]; }
+- (BOOL)becomeFirstResponder {
+    [[self superview] setNeedsDisplay:YES];
+    return [super becomeFirstResponder];
+}
+- (BOOL)resignFirstResponder {
+    [[self superview] setNeedsDisplay:YES];
+    return [super resignFirstResponder];
+}
+@end
+
 @implementation LMReview
 + (instancetype)activeIn:(NSWindow *)owner {
     for (NSView *view in [[owner contentView] subviews])
@@ -481,6 +520,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     BOOL dark = LMIsDark();
     [heading setTextColor:LMRawColor(dark ? LMPaletteDarkInk : LMPaletteLightInk)];
     [explanation setTextColor:LMRawColor(dark ? LMPaletteDarkSecondary : LMPaletteLightSecondary)];
+    [reader setTextColor:LMRawColor(dark ? LMPaletteDarkInk : LMPaletteLightInk)];
+    [plate setNeedsDisplay:YES];
     if (optionButton) {
         NSDictionary *ink = [NSDictionary dictionaryWithObjectsAndKeys:[optionButton font], NSFontAttributeName,
             LMRawColor(dark ? LMPaletteDarkInk : LMPaletteLightInk), NSForegroundColorAttributeName, nil];
@@ -496,6 +537,17 @@ static void LMAnnounce(NSView *view, NSString *text) {
     CGFloat y = LMPlaceLabel(heading, 0, 0, width, LMTypeHeadingHeight * textScale, nil);
     if ([[explanation stringValue] length])
         y = LMPlaceLabel(explanation, 0, y + LMSpace2, width, LMTypeBodyHeight * textScale, nil);
+    if (reader) {
+        // The text is shown whole. The sheet scrolls when it is taller than the window.
+        CGFloat inner = MAX(1, width - 2 * LMSpace3);
+        [reader setMinSize:NSMakeSize(inner, 0)];
+        [reader setMaxSize:NSMakeSize(inner, CGFLOAT_MAX)];
+        [reader setFrame:NSMakeRect(LMSpace3, LMSpace3, inner, NSHeight([reader frame]))];
+        [reader sizeToFit];
+        CGFloat h = MAX(ceil(LMTypeLabelHeight * textScale), ceil(NSHeight([reader frame])));
+        [plate setFrame:NSMakeRect(0, y + LMSpace3, width, h + 2 * LMSpace3)];
+        y += LMSpace3 + h + 2 * LMSpace3;
+    }
     if (optionButton) {
         // The whole label is the target, wrapped beside the mark.
         CGFloat h = MAX(touch ? LMSizeTouchTarget : LMSizeTarget,
@@ -627,6 +679,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [saveButton setFont:[confirmButton font]];
     [alternativeButton setFont:[cancelButton font]];
     [optionButton setFont:LMFont(LMTypeBodySize * textScale, NO)];
+    [reader setFont:LMFont(LMTypeLabelSize * textScale, NO)];
     [self refreshColors:nil];
     [self resizeSubviewsWithOldSize:NSZeroSize];
 }
@@ -809,6 +862,32 @@ static void LMAnnounce(NSView *view, NSString *text) {
 }
 - (BOOL)choseAlternative { return choseAlternative; }
 - (BOOL)optionChecked { return [optionButton state] == NSOnState; }
+- (void)setDocument:(NSString *)text {
+    if (dismissed) return;
+    if (!reader) {
+        plate = [[[LMReviewPlate alloc] initWithFrame:NSZeroRect] autorelease];
+        [plate setAutoresizesSubviews:NO];
+        reader = [[[LMReviewText alloc] initWithFrame:NSZeroRect] autorelease];
+        [reader setRichText:NO];
+        [reader setEditable:NO];
+        [reader setSelectable:YES];
+        [reader setDrawsBackground:NO];
+        [reader setTextContainerInset:NSZeroSize];
+        [reader setVerticallyResizable:YES];
+        [reader setHorizontallyResizable:NO];
+        [[reader textContainer] setWidthTracksTextView:YES];
+        [plate addSubview:reader];
+        [[body documentView] addSubview:plate];
+    }
+    [reader setString:text ?: @""];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+- (NSString *)document { return reader ? [[[reader string] copy] autorelease] : nil; }
+- (void)setDismissTitle:(NSString *)title {
+    if (dismissed || ![title length]) return;
+    [cancelButton setTitle:title];
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
 - (void)setHighlightView:(NSView *)view {
     if (highlightView == view) return;
     [highlightView release];
@@ -883,13 +962,26 @@ static void LMAnnounce(NSView *view, NSString *text) {
         BOOL reverse = ([event modifierFlags] & NSShiftKeyMask) || [key isEqual:@"\031"];
         NSMutableArray *actions = [NSMutableArray arrayWithObjects:cancelButton, saveButton ?: confirmButton, saveButton ? confirmButton : nil, nil];
         if (alternativeButton) [actions addObject:alternativeButton];
+        // After the actions Tab wraps to the top of the sheet: the text, then the checkbox under it.
+        if (reader) [actions addObject:reader];
         if (optionButton) [actions addObject:optionButton];
         NSUInteger i = [actions indexOfObjectIdenticalTo:[owner firstResponder]];
         if (i == NSNotFound) i = 0;
-        NSButton *next = [actions objectAtIndex:(i + (reverse ? [actions count]-1 : 1)) % [actions count]];
+        NSView *next = [actions objectAtIndex:(i + (reverse ? [actions count]-1 : 1)) % [actions count]];
         [owner makeFirstResponder:next];
-        if ([next superview] == [body documentView]) [[body documentView] scrollRectToVisible:[next frame]];
+        if (next == reader) [[body documentView] scrollPoint:NSMakePoint(0, NSMinY([plate frame]) - LMSpace3)];
+        else if ([next superview] == [body documentView]) [[body documentView] scrollRectToVisible:[next frame]];
         return YES;
+    }
+    // A text that can be selected can be copied. The owner's menu is behind the sheet.
+    if (reader && [[self window] firstResponder] == reader
+        && ([event modifierFlags] & (NSControlKeyMask | NSCommandKeyMask))) {
+        if ([[key lowercaseString] isEqual:@"a"]) { [reader selectAll:nil]; return YES; }
+        if ([[key lowercaseString] isEqual:@"c"]) {
+            NSRange chosen = [reader selectedRange];
+            if (chosen.length) LMCopyPlainText([[reader string] substringWithRange:chosen], reader, NSZeroRect);
+            return YES;
+        }
     }
     return NO;
 }

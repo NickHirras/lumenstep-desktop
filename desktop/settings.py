@@ -27,6 +27,7 @@ import local_policy
 import local_runtime
 import user_profile
 import system_info
+import hardware_report
 from online_accounts import OnlineAccounts
 from preferences import RESTORE_MODES, SIZES, is_default_setting_key
 from session_restore import CHECKPOINT_SECONDS
@@ -101,6 +102,11 @@ def may_change_time_zone():
     """Only an installed login may change the system's time zone. A test's stand-in is not the system's."""
     return bool(time_zone.stand_in() or (PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'
                                          and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ))
+
+
+def may_send_hardware_report():
+    """Only an installed login offers the hardware report. A test's stand-in helper is not the installed one."""
+    return bool(hardware_report.stand_in() or (PERSONAL and SEAT and os.getenv('LUMEN_INSTALLED') == '1'))
 
 
 def setting_page(key):
@@ -252,6 +258,8 @@ class Settings:
         self.system_info = {}
         self.system_info_busy = False
         self.revealed_serial = ''
+        self.hardware_report = {}
+        self.report_busy = False
         self.gallery = {}
         self.networks = self.saved = []
         self.network_busy = False
@@ -1143,7 +1151,47 @@ class Settings:
                 items.append(title)
         return items
 
+    def hardware_report_state(self):
+        """The report About may offer to send: its text, the day one like it went, and whether one is going."""
+        report = getattr(self, 'hardware_report', None)
+        return {'hardwareReport': dict(report, busy=bool(getattr(self, 'report_busy', False)))} if report else {}
+
+    def read_hardware_report(self, send=None):
+        """Ask what the report says now and whether one like it was sent, after sending `send` if given.
+
+        The answer arrives later. Only the latest one counts: an earlier one may be from before a send.
+        """
+        self.report_asked = asked = getattr(self, 'report_asked', 0) + 1
+
+        def run():
+            if send is not None:
+                hardware_report.send(send)
+            GLib.idle_add(self._hardware_report_read, asked, hardware_report.read())
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _hardware_report_read(self, asked, report):
+        if asked == self.report_asked:
+            self.report_busy = False
+            self.hardware_report = report
+            if self.channel:
+                self.publish()
+        return False
+
+    def send_hardware_report(self, text):
+        """Send the report as the sheet showed it. One that does not go changes nothing and says nothing."""
+        report = getattr(self, 'hardware_report', None) or {}
+        if (getattr(self, 'report_busy', False) or not may_send_hardware_report() or not report.get('text')
+                or report.get('sent') or not isinstance(text, str) or not text.strip()):
+            return
+        self.report_busy = True
+        self.publish()
+        # The helper says afterwards whether a report like this one is now on record.
+        self.read_hardware_report(send=text)
+
     def refresh_system_info(self):
+        if may_send_hardware_report() and not getattr(self, 'report_busy', False):
+            self.read_hardware_report()
         if getattr(self, 'system_info_busy', False):
             return
         pool = getattr(getattr(self, 'desktop', None), 'wall_pool', None) or getattr(self, 'pool', None)
@@ -1528,7 +1576,8 @@ class Settings:
                     demo=sorted(self.desktop.capture.demo.selected),
                     continuity=self.continuity_service.snapshot() if getattr(self, 'continuity_service', None) is not None else {},
                     vpns=list(self.data.get('vpns') or ()),
-                    **self.widget_state(), **self.place_state(), **self.time_zone_state())
+                    **self.widget_state(), **self.place_state(), **self.time_zone_state(),
+                    **self.hardware_report_state())
         if page is not None:
             data['page'] = page
         if tab is not None:
@@ -2169,6 +2218,8 @@ class Settings:
                 return self.refresh_system_info()
             if key == 'about.serial':
                 return self.reveal_serial()
+            if key == 'about.report.send':
+                return self.send_hardware_report(value)
             if key == 'gallery.previews':
                 return self.gallery_previews(channel, value)
             if key.startswith('gallery.'):

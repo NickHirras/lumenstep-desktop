@@ -78,6 +78,10 @@ int main(void) {
     CHECK(![model offers:LWWay]);
     CHECK([model takeState:State([NSArray arrayWithObjects:@"way", @"picture", nil], @"Alex", NO)]);
     SAME(Walk(model), @"welcome picture way done");
+    // A report this account has already sent is not named by the helper, so it is neither asked for nor left for later.
+    CHECK([model takeState:State([NSArray arrayWithObjects:@"picture", @"accounts", @"assistant", nil], @"Alex", NO)]);
+    SAME(Walk(model), @"welcome picture accounts assistant way done");
+    SAME(Lines([model later]), @"done.later.picture done.later.accounts done.later.assistant");
     // With nothing to set up there is one page, and it is the last.
     CHECK([model takeState:State([NSArray array], @"Alex", NO)]);
     SAME(Walk(model), @"welcome");

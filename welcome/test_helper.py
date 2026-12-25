@@ -208,6 +208,58 @@ class Helper(unittest.TestCase):
         (self.work / 'answer').write_text('refuse')
         self.assertEqual(self.ask('send', text=text, env=env, status=1), dict(event='problem', code='send'))
 
+    def test_a_sent_report_is_remembered_until_the_computer_or_lumenstep_changes(self):
+        import datetime
+        (self.work / 'computer/sys/class/dmi/id').mkdir(parents=True)
+        (self.work / 'computer/sys/class/dmi/id/product_name').write_text('Aurora 14\n')
+        script(self.work / 'sender', '#!/bin/sh\ncat >/dev/null\n')
+        record = self.work / 'home/.config/lumenstep-hardware-report.json'
+        asked = self.ask('report')
+        self.assertEqual((asked['sent'], asked['sender']), ('', True))
+        self.assertIn('report', self.ask('state')['pages'])
+        # A send that fails leaves nothing behind.
+        script(self.work / 'sender', '#!/bin/sh\ncat >/dev/null\nexit 1\n')
+        self.ask('send', text=asked['text'], status=1)
+        self.assertFalse(record.exists())
+        script(self.work / 'sender', '#!/bin/sh\ncat >/dev/null\n')
+        self.assertEqual(self.ask('send', text=asked['text']), dict(event='sent'))
+        # The day and the two lines the form lists reports by, and nothing else of the report.
+        today = datetime.date.today().isoformat()
+        lines = dict(line.split(': ', 1) for line in asked['text'].splitlines() if ': ' in line)
+        self.assertEqual(json.loads(record.read_text()),
+                         dict(sent=today, computer='Aurora 14', lumenstep=lines['LumenStep']))
+        self.assertEqual(self.ask('report')['sent'], today)
+        self.assertNotIn('report', self.ask('state')['pages'])
+        # Seeing Welcome again does not forget it.
+        self.ask('seen')
+        self.assertEqual(self.ask('report')['sent'], today)
+        # Another computer, as when the drive moves to one, or another LumenStep: offered again.
+        (self.work / 'computer/sys/class/dmi/id/product_name').write_text('Aurora 16\n')
+        self.assertEqual(self.ask('report')['sent'], '')
+        self.assertIn('report', self.ask('state')['pages'])
+        (self.work / 'computer/sys/class/dmi/id/product_name').write_text('Aurora 14\n')
+        self.assertEqual(self.ask('report')['sent'], today)
+        record.write_text(json.dumps(dict(sent=today, computer='Aurora 14', lumenstep='0.0.1')))
+        self.assertEqual(self.ask('report')['sent'], '')
+        self.assertIn('report', self.ask('state')['pages'])
+        # A note nobody can read means only that the report is offered.
+        for damaged in ('', '[]', '"sent"', '{"sent": 7}', '{"sent": "yesterday", "computer": "Aurora 14"}'):
+            record.write_text(damaged)
+            self.assertEqual(self.ask('report')['sent'], '', damaged)
+            self.assertIn('report', self.ask('state')['pages'])
+
+    def test_a_note_that_cannot_be_kept_does_not_unsend_the_report(self):
+        script(self.work / 'sender', f'#!/bin/sh\ncat >{self.work}/sent\n')
+        # Something that is not a folder stands where the account's settings would go.
+        (self.work / 'home/.config').write_text('')
+        text = self.ask('report')['text']
+        self.assertEqual(self.ask('send', text=text), dict(event='sent'))
+        self.assertEqual((self.work / 'sent').read_text(), text)
+        self.assertEqual(self.ask('report')['sent'], '')
+
+    def test_without_a_sender_the_report_says_so(self):
+        self.assertEqual(self.ask('report')['sender'], False)
+
     def test_settings_opens_only_the_pages_welcome_names(self):
         self.assertEqual(self.ask('settings', 'ai'), dict(event='opened', page='ai'))
         self.assertEqual((self.work / 'settings.log').read_text(), '--settings ai\n')

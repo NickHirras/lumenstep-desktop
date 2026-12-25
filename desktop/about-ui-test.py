@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Drive the native System Settings -> About page across brands, themes and compact widths."""
-import json
+"""Drive the native System Settings -> About page across brands, themes and compact widths.
+
+The hardware report is driven by keyboard and pointer through AT-SPI, with a
+made-up report in place of the one Welcome's helper would collect. Nothing here
+runs that helper or sends anything: the test only reads what Settings asks for.
+"""
 import os
-import socket
-import subprocess
 import sys
 import time
 
-APP, THEME, OUT = sys.argv[1:4]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_ui_driver import Atspi, Driver, appearance, page
 
 
 def sample_about(brand_id, badge, accent, vendor, model, model_num, cpu, gpus, memory,
@@ -128,66 +131,35 @@ PROFILES = {
 }
 
 
-def state(profile_name, **extra):
-    payload = dict(accounts=0, personal=1, seat=1, manager=0, inputs={}, note='', page=14,
-                   about=PROFILES[profile_name])
-    payload.update(extra)
-    return payload
+# What the helper would hand over for the ThinkPad above. No test collects a real one.
+REPORT = """LumenStep hardware report 2
+
+Computer: Lenovo ThinkPad Z16 Gen 1
+Processor: AMD Ryzen 9 PRO 6950H (8 cores, 16 threads)
+Memory: 32 GB usable
+Graphics: AMD Radeon RX 6500M [1002:743f], driver amdgpu, render device present
+Graphics: AMD Radeon 680M [1002:1681], driver amdgpu, render device present
+Screen: 3840 × 2400, built in
+Brightness: control present
+Wi-Fi: Qualcomm QCNFA765 Wireless Network Adapter [17cb:1103], driver ath11k_pci; interface present, switched on
+Bluetooth: Qualcomm Atheros Communications [0cf3:e600], driver btusb; adapter present, switched on
+Sound: AMD Family 17h/19h HD Audio Controller [1022:15e3], driver snd_hda_intel; 2 playback devices
+Camera: Chicony Electronics Co., Ltd Integrated Camera [04f2:b76c], driver uvcvideo; capture device present
+Touchpad: [04f3:3195], recognized
+Fingerprint reader: Shenzhen Goodix Technology Co.,Ltd. Fingerprint Reader [27c6:6594], libfprint driver goodixmoc
+Battery: present, reporting its charge
+Sleep: s2idle; s2idle in use
+Secure Boot: on
+LumenStep: 0.11.0
+Kernel: 6.12.122+deb13-amd64
+"""
+REVIEW, SHEET, NO, YES = 'Review hardware report', 'Send this hardware report?', 'Don’t Send', 'Send'
+SENT = 'Sent on December 25, 2026'
 
 
-class Driver:
-    def __init__(self):
-        self.mine, theirs = socket.socketpair()
-        env = dict(os.environ, LUMEN_SESSION_TEST='1', LUMEN_OUT=OUT)
-        self.process = subprocess.Popen([APP + '/LumenSettings', '-GSTheme', THEME, '-GSSuppressAppIcon', 'YES'],
-                                        stdin=theirs, env=env)
-        theirs.close()
-        self.mine.settimeout(.2)
-        self.buffer = b''
-        self.window = None
-
-    def send(self, payload):
-        self.mine.sendall(json.dumps(payload).encode() + b'\n')
-
-    def messages(self, wait=.6):
-        found = []
-        end = time.time() + wait
-        while time.time() < end:
-            try:
-                chunk = self.mine.recv(65536)
-            except socket.timeout:
-                continue
-            if not chunk:
-                raise AssertionError('Settings closed its channel unexpectedly')
-            self.buffer += chunk
-            while b'\n' in self.buffer:
-                line, self.buffer = self.buffer.split(b'\n', 1)
-                found.append(json.loads(line))
-        return found
-
-    def xdo(self, *args):
-        return subprocess.run(['xdotool', *args], check=True, capture_output=True, text=True).stdout.strip()
-
-    def find(self):
-        self.window = self.xdo('search', '--sync', '--onlyvisible', '--name', '^System Settings$').split()[0]
-        self.xdo('windowfocus', self.window, 'sleep', '.4')
-
-    def key(self, name):
-        self.xdo('key', '--clearmodifiers', name)
-        time.sleep(.25)
-
-    def type(self, text):
-        self.xdo('type', '--delay', '35', '--clearmodifiers', text)
-        time.sleep(.2)
-
-    def shot(self, name):
-        time.sleep(.45)
-        subprocess.run(['import', '-window', self.window, f'{OUT}/{name}.png'], check=True)
-
-    def appearance(self, mode, accent='4263EB', tint='0'):
-        with open(os.environ['XDG_RUNTIME_DIR'] + '/lumen-appearance', 'w') as f:
-            f.write(f'{mode} {accent} {tint}\n')
-        time.sleep(1.0)
+def show(d, profile, wait=.6, **extra):
+    """The About page as the shell describes it."""
+    return d.push({}, wait=wait, page=14, about=PROFILES[profile], **extra)
 
 
 def expect(messages, key):
@@ -197,15 +169,167 @@ def expect(messages, key):
     raise AssertionError(f'{key} not in {messages}')
 
 
+def report(text=REPORT, sent='', busy=False):
+    return dict(hardwareReport=dict(text=text, sent=sent, busy=busy))
+
+
+def texts(d):
+    """Every text a screen reader can read in full, such as the report in its sheet."""
+    found = []
+    for node in d.nodes():
+        if node.get_role() == Atspi.Role.TEXT:
+            found.append(Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)))
+    return found
+
+
+def settled(d, name, shown):
+    """The sheet takes a moment to come and go."""
+    for _ in range(30):
+        if (name in d.names()) == shown:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def open_report(d):
+    d.goto('hardware report')
+    assert page() == 'About', page()
+    d.focused(REVIEW)
+    assert d.press('space') == [], d.last
+    assert settled(d, SHEET, True), d.names()
+    # Not sending is where the keyboard starts, and what Return and Escape mean.
+    d.focused(NO)
+    assert REPORT in texts(d), texts(d)
+
+
+def click(d, name):
+    """Aim at a control through the position it reports, as someone with a pointer would."""
+    d.messages(0.1)
+    box = d.node(name).get_extents(Atspi.CoordType.SCREEN)
+    assert box.width > 0 and box.height > 0, (name, box.x, box.y, box.width, box.height)
+    d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2), 'sleep', '.3', 'click', '1')
+    d.last = d.messages()
+    return d.last
+
+
+def check_report(d):
+    # Where Welcome's helper or its sender is not installed, the shell offers no report and About has no row.
+    show(d, 'thinkpad')
+    names = d.names()
+    assert not {'Hardware report', REVIEW, 'Help LumenStep'} & set(names), names
+    d.key('ctrl+f')
+    d.type('hardware report')
+    assert 'Hardware Report' not in ' '.join(d.names()), d.names()
+    d.key('Escape')
+
+    show(d, 'thinkpad', **report())
+    before = d.names()
+    assert {'Help LumenStep', 'Hardware report', REVIEW} <= set(before), before
+    assert d.enabled(REVIEW)
+    open_report(d)
+    d.shot('about-report-sheet-light')
+    # Return and Escape both leave without sending, and focus goes back to the row.
+    assert d.press('Return') == [], d.last
+    assert settled(d, SHEET, False)
+    d.focused(REVIEW)
+    d.shot('about-report-row-light')
+    open_report(d)
+    assert d.press('Escape') == [], d.last
+    assert settled(d, SHEET, False)
+    d.focused(REVIEW)
+
+    # Tab goes Don't Send, Send, the report, and around. The report can be selected and copied where it is read.
+    open_report(d)
+    assert d.press('Tab') == []
+    d.focused(YES)
+    assert d.press('Tab') == []
+    assert d.press('ctrl+a', 'ctrl+c') == [], d.last
+    assert SHEET in d.names()
+    d.shot('about-report-sheet-selected')
+    assert d.press('Tab') == []
+    d.focused(NO)
+    assert d.press('shift+Tab', 'shift+Tab') == []
+    d.focused(YES)
+    # What goes is the text that was read, even when the shell has learned something else since.
+    show(d, 'thinkpad', wait=.3, **report(text=REPORT.replace('32 GB', '64 GB')))
+    assert REPORT in texts(d), texts(d)
+    assert d.press('space') == [['about.report.send', REPORT]], d.last
+    assert settled(d, SHEET, False)
+
+    # While it is on its way the row says so and cannot be asked twice.
+    show(d, 'thinkpad', **report(busy=True))
+    assert 'Sending…' in d.names(), d.names()
+    assert not d.enabled(REVIEW)
+    d.shot('about-report-sending')
+    assert d.press('space') == [], d.last
+    assert SHEET not in d.names()
+
+    # A report that did not go: the row is as it was, and nothing is said about it.
+    show(d, 'thinkpad', **report())
+    assert sorted(d.names()) == sorted(before), sorted(set(d.names()) ^ set(before))
+    assert d.enabled(REVIEW)
+
+    # The pointer path, and the report that went.
+    d.goto('hardware report')
+    # With no window manager, the first clicks only activate the app and its window.
+    for _ in range(2):
+        d.xdo('mousemove', '--window', d.window, '330', '620', 'sleep', '.3', 'click', '1', 'sleep', '.3')
+    assert SHEET not in d.names()
+    assert click(d, REVIEW) == [], d.last
+    assert settled(d, SHEET, True), (d.process.poll(), d.names())
+    assert REPORT in texts(d), texts(d)
+    assert click(d, YES) == [['about.report.send', REPORT]], d.last
+    assert settled(d, SHEET, False)
+    show(d, 'thinkpad', **report(sent='December 25, 2026'))
+    names = d.names()
+    assert SENT in names and REVIEW not in names, names
+    # Searching for it still shows the row, which now only says when. There is nothing there to press,
+    # so the keyboard does not land on another command.
+    d.goto('hardware report')
+    assert page() == 'About', page()
+    box = d.node(SENT).get_extents(Atspi.CoordType.WINDOW)
+    assert box.height > 0 and 0 <= box.y and box.y + box.height <= 980, (box.x, box.y, box.width, box.height)
+    assert not {'Copy System Info', 'Refresh'} & set(d.focus()), d.focus()
+    d.shot('about-report-sent-light')
+    assert SHEET not in d.names()
+    d.key('Escape')
+
+    appearance('dark')
+    show(d, 'thinkpad', **report())
+    open_report(d)
+    d.shot('about-report-sheet-dark')
+    assert d.press('Escape') == []
+    assert settled(d, SHEET, False)
+
+    # The largest text size: the sheet grows with its words, and both answers stay in reach.
+    show(d, 'thinkpad', font_size=22, **report())
+    open_report(d)
+    d.shot('about-report-sheet-large-text')
+    assert d.press('Tab') == []
+    d.focused(YES)
+    assert d.press('Escape') == []
+    assert settled(d, SHEET, False)
+    show(d, 'thinkpad', **report())
+
+    # A narrow window keeps the whole report: the sheet scrolls and the answers stay in reach.
+    d.resize(320, 720)
+    open_report(d)
+    d.shot('about-report-sheet-compact-320')
+    assert d.press('Tab') == []
+    d.focused(YES)
+    assert d.press('space') == [['about.report.send', REPORT]], d.last
+    assert settled(d, SHEET, False)
+    d.resize(900, 980)
+    appearance('light')
+
+
 def main():
     d = Driver()
     try:
-        d.find()
-        d.xdo('windowmove', d.window, '20', '20', 'windowsize', d.window, '900', '980', 'sleep', '.5')
+        d.resize(900, 980)
 
         # 1. Lenovo ThinkPad (Light + Dark)
-        d.send(state('thinkpad'))
-        expect(d.messages(), 'about.refresh')
+        expect(show(d, 'thinkpad'), 'about.refresh')
         d.shot('about-thinkpad-light')
 
         # Test Copy System Info via search + keyboard (Ctrl+F -> "copy system" -> Return -> Space)
@@ -219,8 +343,7 @@ def main():
         d.key('ctrl+f')
         d.type('uefi')
         time.sleep(.3)
-        page_name = open(f'{OUT}/settings-page').read().strip()
-        assert page_name == 'About', f'Expected About from uefi search, got {page_name!r}'
+        assert page() == 'About', f'Expected About from uefi search, got {page()!r}'
         d.key('Escape')
 
         # Test Refresh button via search + keyboard
@@ -241,44 +364,47 @@ def main():
         d.key('Escape')
         d.key('Escape')
 
+        check_report(d)
+
         # ThinkPad Dark mode
-        d.appearance('dark')
-        d.send(state('thinkpad'))
+        appearance('dark')
+        show(d, 'thinkpad')
         d.shot('about-thinkpad-dark')
 
         # Apple Dark + Light
-        d.send(state('apple'))
+        show(d, 'apple')
         d.shot('about-apple-dark')
-        d.appearance('light')
-        d.send(state('apple'))
+        appearance('light')
+        show(d, 'apple')
         d.shot('about-apple-light')
 
         # Framework Light
-        d.send(state('framework'))
+        show(d, 'framework')
         d.shot('about-framework-light')
 
         # Dell Light (with high storage warning bar at 88%)
-        d.send(state('dell'))
+        show(d, 'dell')
         d.shot('about-dell-light')
 
         # HP Dark
-        d.appearance('dark')
-        d.send(state('hp'))
+        appearance('dark')
+        show(d, 'hp')
         d.shot('about-hp-dark')
 
         # Generic / Custom Workstation Light
-        d.appearance('light')
-        d.send(state('generic'))
+        appearance('light')
+        show(d, 'generic')
         d.shot('about-generic-light')
 
         # Compact 320px width check (ThinkPad)
-        d.send(state('thinkpad'))
-        d.xdo('windowsize', d.window, '320', '720', 'sleep', '.5')
+        show(d, 'thinkpad')
+        d.resize(320, 720)
         d.shot('about-compact-320')
 
-        print('Verified About page across Lenovo ThinkPad, Framework, Dell, HP, Apple, Generic, light/dark, search, copy, refresh, serial reveal, and compact 320px layout')
+        print('Verified About page across Lenovo ThinkPad, Framework, Dell, HP, Apple, Generic, light/dark, search, copy, '
+              'refresh, serial reveal, the hardware report by keyboard and pointer, and compact 320px layout')
     finally:
-        d.process.terminate()
+        d.close()
 
 
 main()

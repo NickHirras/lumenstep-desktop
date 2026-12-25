@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Welcome. Every word the app shows. It is for someone using a computer, not
    setting one up: say what a step gives them, never how it works. A step left
-   for later is named by the page of System Settings that has it, and the
-   report by Welcome itself, which is where it stays. */
+   for later is named by the page of System Settings that has it. The report
+   says what was seen, never that a part works. */
 
 "app.name" = "Welcome";
 "action.continue" = "Continue";
@@ -93,4 +93,4 @@
 "done.later.accounts" = "Add accounts any time in System Settings → Online Accounts.";
 "done.later.drive" = "To see Google Drive in Files, turn on Drive in System Settings → Online Accounts.";
 "done.later.assistant" = "Set up Assistant any time in System Settings → Actions & AI.";
-"done.later.report" = "Send a hardware report any time by opening Welcome from All Apps.";
+"done.later.report" = "Send a hardware report any time in System Settings → About.";

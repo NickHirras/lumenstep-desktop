@@ -1,19 +1,30 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Verify the native System Settings -> About page across recognized brands, light/dark and compact layouts.
+# Verify the native System Settings -> About page across recognized brands, light/dark and compact layouts,
+# and drive its hardware report row and sheet by keyboard and pointer with a made-up report. No helper runs
+# and nothing is sent: the test plays the shell's side of the private channel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./lumen build
-out=build/about-ui
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/about-ui
 rm -rf "$out" && mkdir -p "$out"
-podman run --rm --init --network=none --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    -v "$PWD:/source:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/out" \
-    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -v "$PWD:/source:ro" -v "$out:/out" "$image" bash -ec '
     mkdir -m700 "$XDG_RUNTIME_DIR"
     cd /tmp
-    cp -r /source/desktop /source/kit . && mkdir -p /out/LumenSettings.app
+    cp -r /source/desktop /source/kit .
     bash desktop/build-settings /out/LumenSettings.app
+    OUT=/out bash desktop/build-accessibility'
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -e NO_AT_BRIDGE=0 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenAccessibility.bundle:/opt/LumenAccessibility.bundle:ro" -v "$out:/out" "$image" bash -ec '
+    set -o pipefail
+    mkdir -m700 "$XDG_RUNTIME_DIR"
     export GNUSTEP_USER_ROOT=/tmp/gs
     defaults write NSGlobalDomain NSInterfaceStyleDefault NSWindows95InterfaceStyle
-    MAGICK_THREAD_LIMIT=2 timeout 120 xvfb-run -a -s "-screen 0 1440x1100x24" python3 -B desktop/about-ui-test.py /out/LumenSettings.app /work/build/Lumen.theme /out'
+    MAGICK_THREAD_LIMIT=2 timeout 300 xvfb-run -a -s "-screen 0 1440x1100x24" dbus-run-session -- \
+        python3 -Bu /desktop/about-ui-test.py /out/LumenSettings.app /work/build/Lumen.theme /out 2>&1 | tee /out/log'
+if grep -Eiq 'exception|unrecognized selector' "$out/log"; then echo 'System Settings reported an error' >&2; exit 1; fi
 ls -l "$out"/*.png

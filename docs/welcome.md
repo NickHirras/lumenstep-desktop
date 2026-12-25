@@ -24,11 +24,11 @@ Welcome stays in All Apps and in search for anyone who wants it again. It is not
 | Choose a picture | Twelve pictures and the account's initial, or **Choose a File…**. It arrives on the picture in use, so Return changes nothing | Users |
 | Add your accounts | **Add an Account…** opens the usual sign-in window. The primary is **Skip** until an account is connected, then **Continue** | Online Accounts |
 | Do you use an AI assistant? | **Not now**, or **Yes, set it up**, which opens System Settings on Actions & AI | Actions & AI |
-| Help LumenStep work on more computers | The whole report, then **Don't send** or **Send this report**. See below | Welcome, in All Apps |
+| Help LumenStep work on more computers | The whole report, then **Don't send** or **Send this report**. See below | About |
 | Finding your way | Nothing to decide: four things that are always in the same place, each beside the symbol it has on the screen. **Continue** | |
 | You're all set | What was set up, and where each skipped step lives | |
 
-A page whose service is missing is left out: no picture page without AccountsService, no accounts page without the accounts hub, no assistant page without Assistant, no report page without its sender. With nothing to offer, the first page says the computer is ready and has only **Done**.
+A page whose service is missing is left out: no picture page without AccountsService, no accounts page without the accounts hub, no assistant page without Assistant, no report page without its sender. The report page is also left out for an account that has already sent the report this computer would send now. With nothing to offer, the first page says the computer is ready and has only **Done**.
 
 Google Drive is not a step. Signing in to Google connects mail, calendar and contacts, and Drive in Files is a switch of its own, **Drive** in Online Accounts, with a sign-in of its own in the browser. So when a Google account is connected and that switch is off, the last page says where it is, among the things left for later. That holds for an account from before Welcome too, and the line goes once Drive is on. The account service offers the switch for every Google account, so there is no line without one.
 
@@ -50,16 +50,17 @@ The pictures in `welcome/pictures` were made for LumenStep. `welcome/pictures/RE
 ## Parts
 
 - `welcome/app` is the app, built on LumenKit's [setup flow](../kit/README.md#build-a-setup-flow). `LWModel` holds the order of the steps and what was done. `main.m` builds each page from it. Every word is in `English.lproj/Localizable.strings`.
-- `welcome/helper` does everything outside the window and reports JSON lines: what this computer can offer, the picture (through AccountsService, as the account itself), the list of online accounts with whether Google Drive is on for each, and the sign-in window (through the accounts hub), whether the computer is online, the report, and opening a System Settings page. It runs as the person and needs no password.
+- `welcome/helper` does everything outside the window and reports JSON lines: what this computer can offer, the picture (through AccountsService, as the account itself), the list of online accounts with whether Google Drive is on for each, and the sign-in window (through the accounts hub), whether the computer is online, the report and the day one like it was sent, and opening a System Settings page. It runs as the person and needs no password.
 - `welcome/report.py` writes the hardware report.
 - `welcome/send-report` sends it, and `welcome/report-form.json` says where.
+- `desktop/hardware_report.py` is how System Settings asks the helper for the report and to send it. The row is in `aboutPage` of `desktop/LumenSettings.m`.
 - `desktop/first_sign_in.py` is the rule above, and `desktop/shell.py` asks it once at startup.
 
 Welcome is registered only in an installed session. It changes the real account, so Preview and the nested desktop do not offer it.
 
 ## The hardware report
 
-The report helps LumenStep find out which computers it runs on and which parts it does not recognize yet. It says what was seen and never that a part works: nothing is played, opened, scanned or put to sleep to find out, and the person is asked nothing. Reports go to a Google form that the project reads. The person decides, on a page that shows the report whole.
+The report helps LumenStep find out which computers it runs on and which parts it does not recognize yet. It says what was seen and never that a part works: nothing is played, opened, scanned or put to sleep to find out, and the person is asked nothing. Reports go to a Google form that the project reads. The person decides, on a page or a sheet that shows the report whole.
 
 `welcome/send-report` reads the report on its standard input, sends one web form post and exits 0 when the form took it. The post has three answers: **Report** is the text, whole, and **Computer** and **LumenStep version** are that text's own two lines, repeated so the answers can be sorted. Nothing else is in it: no cookie, no identifier, and a plain name for the program in place of a browser's. It follows no redirect, gives up after ten seconds, never tries again and prints nothing. The helper offers the report step only where the sender is installed.
 
@@ -69,9 +70,9 @@ The page says who reads the report, the LumenStep project, and how it gets there
 
 Fixed wherever reports go:
 
-- It is opt-in. The page arrives on **Don't send**.
-- The page shows the exact text, whole and selectable. What is sent is that text and nothing else.
-- A send that fails says nothing and holds nothing up. The last page then reads as it does for someone who chose not to send: the report can be sent any time by opening Welcome again.
+- It is opt-in. The page arrives on **Don't send**, and the sheet in System Settings on **Don't Send**.
+- The exact text is shown first, whole and selectable. What is sent is that text and nothing else.
+- A send that fails says nothing and holds nothing up, in Welcome and in System Settings alike. Welcome's last page then reads as it does for someone who chose not to send: the report can be sent any time in System Settings → About.
 - The report carries no serial numbers, hardware addresses, computer name, account name or network names.
 
 The last rule holds by construction, not by filtering. `report.py` reads only what the kernel shows an ordinary account, and only fields that cannot hold a serial number, an address or a name someone typed:
@@ -94,6 +95,22 @@ The heading carries the report's format, now 2. Format 1 said `works` for a touc
 
 `python3 welcome/report.py` prints the report for the computer it runs on and sends nothing.
 
+### A report that was sent
+
+When a send succeeds, the helper writes `~/.config/lumenstep-hardware-report.json` for the account: the day, and the report's **Computer** and **LumenStep** lines, which are the two the form already lists reports by. Nothing else of the report is kept, and no hash of it. The record is per account, and it is a file of its own because `lumenstep-welcome.json` is rewritten whole at every sign-in.
+
+While those two lines match the report this computer would send now, Welcome leaves the report page out and System Settings shows the day. When either changes, a different computer or another LumenStep version, the report is offered again in both. A record that cannot be read counts as no record. A record that cannot be written does not turn a send that worked into one that failed: the report is offered again, and that is all.
+
+### In System Settings
+
+**System Settings → About** ends with **Help LumenStep**: a **Hardware report** row with **Review…**. It opens a sheet with the whole report, selectable, **Don't Send** and **Send**. Focus, Return and Escape are on **Don't Send**. After a send that worked the row reads **Sent on** and the day, with no button until the computer or the LumenStep version changes. A send that failed leaves the row as it was and says nothing, as in Welcome.
+
+Settings ships in `lumenstep-shell` and the helper in `lumenstep-welcome`, which depends on it, so the shell looks for the helper when About opens. The row is there only when the helper answers with a report and a sender, in an installed, personal session. Preview, the nested desktop and a session from the USB drive have no row. `LUMEN_WELCOME_HELPER` names a stand-in helper for tests, as it does for Welcome.
+
+The shell asks the helper, never the form: `helper report` for the text and the day, and `helper send` with the text the sheet showed on its standard input. So what is sent from Settings is exactly what was read, by the same one program, and Welcome and Settings cannot disagree about what was sent.
+
+**Copy System Info** on the same page is another thing. It is a longer summary for the person's own use, it can include the serial number once revealed, and it goes to the clipboard and nowhere else. The report row has its own heading, says that it has no names or serial numbers, and says that Copy System Info is separate.
+
 ## Tests
 
 ```bash
@@ -102,6 +119,7 @@ bash welcome/app/unit-test       # decisions, words, the report and the helper
 bash welcome/app/ui-test         # every page, by keyboard, with screenshots in build/welcome-ui
 bash welcome/app/ui-test compact # one scenario
 bash welcome/session-test        # after packaging: the packaged session, signed in to four times
+bash desktop/about-ui-test       # the report row and sheet in System Settings, with a made-up report
 ```
 
 Nothing here touches a real account, a real accounts service or the network. **No test posts to the real form.** Every one that sends names a stand-in, `welcome/test/fake-form`, on the same computer.
@@ -110,10 +128,12 @@ Nothing here touches a real account, a real accounts service or the network. **N
 - `kit/copy-lint.py` reads the catalog: no technical words and no key missing or unused.
 - `welcome/test_report.py` builds a made-up computer with planted serial numbers, addresses and names, and checks that the report describes the computer and carries none of them. It also lists every file the report may open and fails when another is opened, so reading a new field is a decision. A chip with a driver and nothing to show for it, a radio switched off either way, a battery that reports nothing and a reader Debian cannot run each say so.
 - `welcome/test_send_report.py` runs the sender against the stand-in form: one post with the three answers and nothing that tells computers apart, a form that refuses, redirects, is slow or is not there, text that is not a report, and an address that is not `https`. It reads the real form's address from its file and connects to nothing.
-- `welcome/test_helper.py` runs the real helper against stand-ins on a private bus: an accounts service, an accounts hub, a sender, the form and System Settings.
+- `welcome/test_helper.py` runs the real helper against stand-ins on a private bus: an accounts service, an accounts hub, a sender, the form and System Settings. A report that was sent is remembered until the computer or the LumenStep version changes, a damaged record counts as none, and a record that cannot be written leaves the send a success.
+- `desktop/test_hardware_report.py` runs System Settings' side of its private channel against the real helper and the real sender, with the stand-in form: About is offered the report, what is sent is the text the sheet showed, the day appears afterwards, a form that refuses changes nothing and says nothing, and a session that is not an installed sign-in is offered nothing.
+- `desktop/about-ui-test` drives the row and the sheet in the real System Settings through AT-SPI, by keyboard and by pointer, with a made-up report and no helper: Return and Escape send nothing, Tab reaches **Send** and the report, Select All and Copy leave the sheet open, the sending and sent rows, no row without a report, and dark and 320-pixel captures.
 - `desktop/test_first_sign_in.py` covers the once-only rule, including an upgraded account, a live session and a record that cannot be written.
-- `welcome/app/ui-test.py` drives the real app under Xvfb against `welcome/app/test/fake-helper`: skipping everything with Return, doing everything, a refused picture and an unreadable file, a sign-in window that is closed, offline then online, a failed send, missing services, leaving by Not Now, Escape and closing the window, Tab and Shift+Tab around a page, Finding your way by keyboard, and the regular, 360 × 640, dark and Reduce Motion variants, with Finding your way at the smallest window as well.
-- `welcome/session-test` installs the built packages in a throwaway container and signs a made-up person with an empty home in to the real session, headless. Welcome opens by itself, a picture chosen with the arrow keys reaches a stand-in for the account service, **Yes, set it up** opens System Settings, **Send this report** posts the report once, as shown, to a stand-in form in the container, Finding your way is captured in front of the dock, the panel and the star it describes (`4-finding-your-way.png`, to compare by eye), and **Done** closes it. The next sign-in stays quiet, and so does one with the record removed, which is what an account from before Welcome looks like. A sign-in whose Welcome never appeared is offered it again, and Return on every page of it sends nothing.
+- `welcome/app/ui-test.py` drives the real app under Xvfb against `welcome/app/test/fake-helper`: skipping everything with Return, doing everything, a refused picture and an unreadable file, a sign-in window that is closed, offline then online, a failed send, missing services, a report already sent, leaving by Not Now, Escape and closing the window, Tab and Shift+Tab around a page, Finding your way by keyboard, and the regular, 360 × 640, dark and Reduce Motion variants, with Finding your way at the smallest window as well.
+- `welcome/session-test` installs the built packages in a throwaway container and signs a made-up person with an empty home in to the real session, headless. Welcome opens by itself, a picture chosen with the arrow keys reaches a stand-in for the account service, **Yes, set it up** opens System Settings, **Send this report** posts the report once, as shown, to a stand-in form in the container, Finding your way is captured in front of the dock, the panel and the star it describes (`4-finding-your-way.png`, to compare by eye), and **Done** closes it. The next sign-in stays quiet. In it the packaged helper says the report is on record, and System Settings → About shows the day. With the record changed to another LumenStep version, About offers the report again: Return in its sheet sends nothing, and **Send** posts the same report through the packaged helper and records it. A sign-in with the first-sign-in record removed, which is what an account from before Welcome looks like, stays quiet too. A sign-in whose Welcome never appeared is offered it again, and Return on every page of it, the report's included, sends nothing.
 - `./lumen iso-test install` meets Welcome at the first sign-in of a newly installed system, chooses a picture through the real account service and checks that it is recorded. It leaves the report on **Don't send**, so nothing is posted. An ISO built before Welcome existed is noted and passed over.
 
 Not covered by any of these: a real Google sign-in, the assistant vendors' own installers, a post to the real form, and the report on hardware other than the sample and the computers it has been run on by hand. To check the real form, choose **Send this report** in a virtual machine and look for the row. Automated tests must not.
@@ -121,6 +141,5 @@ Not covered by any of these: a real Google sign-in, the assistant vendors' own i
 ## Not done yet
 
 - **Setting a computer up for someone else**, who then makes the account at first start.
-- **Sending a report from System Settings.** For now it is sent from Welcome, which stays in All Apps.
 - **A fingerprint, a PIN and taking a photo** for the picture.
 - **Translations.** The app picks up any `.lproj` it is given.

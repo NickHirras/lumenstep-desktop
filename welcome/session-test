@@ -4,7 +4,9 @@
 # Welcome opens at the first sign-in, sets a picture through a stand-in for the
 # account service, hands Assistant over to System Settings, sends the hardware
 # report to a stand-in for the form, and stays closed at every later sign-in. An account that has used LumenStep before never sees it,
-# and a Welcome that never managed to appear is offered again.
+# and a Welcome that never managed to appear is offered again. The report that
+# was sent is on record: System Settings shows the day, and sends another
+# through the same packaged helper once the LumenStep version has changed.
 # Run after packaging. Captures go to build/welcome-session.
 set -euo pipefail
 root=/usr/lib/lumenstep
@@ -33,7 +35,7 @@ if [[ $stage == container ]]; then
     install -m755 /src/welcome/test/fake-accounts-service /src/welcome/test/fake-form /opt/welcome-test/
     status=0
     runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \
-        WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 240 dbus-run-session -- \
+        WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 330 dbus-run-session -- \
         "$root/opt/lumen/labwc-native" -C "$root/desktop/config" -S 'bash /opt/welcome-test/session-test session' || status=$?
     cp "$runtime"/*.png "$runtime"/*.log /out/ 2>/dev/null || :
     cp -r /home/lumen/.local/state/lumenstep/logs /out/logs 2>/dev/null || :
@@ -45,6 +47,7 @@ unset LD_LIBRARY_PATH
 trap 'labwc -e' EXIT
 run=$XDG_RUNTIME_DIR
 record=$HOME/.config/lumenstep-welcome.json
+sent=$HOME/.config/lumenstep-hardware-report.json
 page_file=$run/lumenstep-welcome.page
 wlr-randr --output HEADLESS-1 --custom-mode 1440x900
 mkdir "$run/out" "$run/icons"
@@ -73,6 +76,23 @@ key() {
     sleep .4
     wtype -k "$1"
 }
+# keys WTYPE-ARGUMENTS…: the same for System Settings.
+keys() {
+    wlrctl toplevel focus app_id:LumenSettings
+    await 5 wlrctl toplevel find app_id:LumenSettings state:active || fail 'System Settings could not be made active'
+    sleep .4
+    wtype "$@"
+    sleep .8
+}
+# Reach the report's row in System Settings the way a keyboard user does.
+find_report() {
+    keys -M ctrl -k f -m ctrl
+    keys -M ctrl -k a -m ctrl
+    keys 'hardware report'
+    keys -k Return
+}
+posts() { wc -l <"$run/form/posts"; }
+sent_today() { "$root/welcome/helper" report | grep -q "\"sent\": \"$(date +%F)\""; }
 # go PAGE KEY: press the key and arrive on the page. A key lost while the session is busy is pressed again.
 go() {
     local try
@@ -173,6 +193,58 @@ sleep 4
 window LumenWelcome && fail 'Welcome came back at the second sign-in'
 recorded seen
 grim "$run/5-second-sign-in.png"
+
+# The report that went is on record for this account: the day and the two lines
+# the form lists reports by. Welcome would leave its page out, and System
+# Settings shows the day and offers nothing to send.
+python3 - "$sent" "$run/form/posts" <<'CHECK' || fail "the record of the report is not as expected: $(cat "$sent" 2>&1)"
+import datetime, json, sys
+record, (post,) = json.load(open(sys.argv[1])), [json.loads(line) for line in open(sys.argv[2])]
+assert record == dict(sent=datetime.date.today().isoformat(), computer=post['answers']['entry.101'][0],
+                      lumenstep=post['answers']['entry.202'][0]), record
+CHECK
+sent_today || fail 'the packaged helper does not say the report was sent'
+"$root/welcome/helper" state | grep -q '"pages"' || fail 'the packaged helper did not answer'
+"$root/welcome/helper" state | grep -q '"report"' && fail 'Welcome would ask again for a report already sent'
+"$root/show-apps" --settings about
+await 20 window LumenSettings || fail 'System Settings did not open on About'
+sleep 3
+find_report
+sleep 1
+grim "$run/5a-settings-report-sent.png"
+[[ $(posts) == 1 ]] || fail "System Settings sent a report by itself: $(cat "$run/form/posts")"
+
+# Another LumenStep version: the record no longer matches, so About offers the
+# report again. Return in its sheet is Don't Send. Tab and Space choose Send,
+# and the packaged helper posts the report once more and records it.
+python3 - "$sent" <<'AGE'
+import json, sys
+record = json.load(open(sys.argv[1]))
+json.dump(dict(record, lumenstep='0.0.1'), open(sys.argv[1], 'w'))
+AGE
+sent_today && fail 'a record of another LumenStep version still counts'
+"$root/show-apps" --settings users
+sleep 2
+"$root/show-apps" --settings about
+sleep 3
+find_report
+keys -k space
+sleep 1
+grim "$run/5b-settings-report-sheet.png"
+keys -k Return
+sleep 1
+[[ $(posts) == 1 ]] || fail "Return in the sheet sent the report: $(cat "$run/form/posts")"
+keys -k space
+keys -k Tab
+keys -k space
+await 20 sent_today || fail "System Settings did not send the report: $(cat "$run/form/posts")"
+python3 - "$run/form/posts" <<'CHECK' || fail "System Settings did not send the report as Welcome did: $(cat "$run/form/posts")"
+import json, sys
+first, second = [json.loads(line)['answers'] for line in open(sys.argv[1])]
+assert second == first, (first, second)
+CHECK
+sleep 1.5
+grim "$run/5c-settings-report-sent-again.png"
 sign_out
 
 # An account that used LumenStep before the welcome existed: its record is
@@ -185,16 +257,22 @@ await 5 recorded seen || fail 'an account already at home was not recorded'
 sign_out
 
 # A Welcome that never managed to appear was not seen. It is offered again, and then recorded.
+# The report on record is from another LumenStep version, so its page is there to be declined.
 printf '{"version": 1, "state": "pending"}\n' >"$record"
+python3 - "$sent" <<'AGE'
+import json, sys
+record = json.load(open(sys.argv[1]))
+json.dump(dict(record, lumenstep='0.0.1'), open(sys.argv[1], 'w'))
+AGE
 sign_in 4
 await 20 window LumenWelcome || fail 'a Welcome that never appeared was not offered again'
 await 10 recorded seen || fail "the record says $(state)"
-# Return on every page changes nothing, and sends nothing: the form has the one report it was sent.
+# Return on every page changes nothing, and sends nothing: the form has the two reports it was sent.
 await 10 on_page welcome || fail 'Welcome did not start on its first page'
 for page in picture accounts assistant report way done; do
     go "$page" Return || fail "Return did not reach $page"
 done
-[[ $(wc -l <"$run/form/posts") == 1 ]] || fail "Return sent a report: $(cat "$run/form/posts")"
+[[ $(posts) == 2 ]] || fail "Return sent a report: $(cat "$run/form/posts")"
 grim "$run/6-done-not-sent.png"
 sign_out
 touch "$run/passed"

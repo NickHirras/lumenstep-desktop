@@ -61,6 +61,8 @@
     LMScrollView *body;
     NSTextField *heading, *explanation;
     NSButton *cancelButton, *confirmButton, *saveButton, *alternativeButton, *optionButton;
+    NSView *plate;
+    NSTextView *reader;
     NSButtonCell *previousDefault;
     NSString *previousKey;
     NSRange selection;
@@ -102,6 +104,16 @@
 // applying it to the later items of a batch. Read it from the action.
 - (void)offerOption:(NSString *)title;
 - (BOOL)optionChecked;
+// Something to read in full before answering, such as exactly what would be
+// sent: plain text on a plate of its own under the explanation. It is shown
+// whole, scrolls with the rest of the sheet, and can be selected and copied,
+// never edited. Tab reaches it, and Select All and Copy work there. Act on
+// document in the action, so what is done is what was shown.
+- (void)setDocument:(NSString *)text;
+- (NSString *)document;
+// The safe answer in the decision's own words, such as Don't Send, where
+// Cancel would not say what it does. It keeps focus, Return and Escape.
+- (void)setDismissTitle:(NSString *)title;
 // Spotlight a target subview (such as one split pane) while dimming siblings.
 - (void)setHighlightView:(NSView *)view;
 - (NSView *)highlightView;

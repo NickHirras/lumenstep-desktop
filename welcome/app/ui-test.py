@@ -19,8 +19,9 @@ MENU = 20
 
 
 class Welcome:
-    def __init__(self, first='welcome', size=(960, 640), helper=None, motion=True, pick=None, **settings):
-        self.state = tempfile.mkdtemp(prefix='welcome-state-')
+    def __init__(self, first='welcome', size=(960, 640), helper=None, motion=True, pick=None, state=None, **settings):
+        # `state` is an earlier run's folder, for the same account opening Welcome again.
+        self.state = state or tempfile.mkdtemp(prefix='welcome-state-')
         self.set(**settings)
         env = dict(os.environ, LUMEN_WELCOME_HELPER=helper or f'{FAKES}/fake-helper', LW_FAKE_STATE=self.state)
         if pick:
@@ -193,6 +194,18 @@ def do_everything():
     app.key('Return')
     app.ended()
 
+    # Opened again from All Apps: the report that was sent is not asked for a second time.
+    again = Welcome(state=app.state)
+    again.go('picture')
+    again.go('accounts')
+    again.go('assistant')
+    again.go('way')
+    again.go('done')
+    again.shot('16-done-report-already-sent')
+    assert again.calls('send') == ['send'], again.calls('send')
+    again.key('Return')
+    again.ended()
+
 
 def pictures():
     """A file of the person's own, the way back to the initial, and a picture that cannot be saved."""
@@ -315,7 +328,8 @@ def refusals():
     app.go('way')
     assert app.calls('send') == ['send'] and app.sent() is None
     app.go('done')
-    # A report that was not sent is not thanked for. The page says where it can be sent from, as if it had been declined.
+    # A report that was not sent is not thanked for. The page says it can be sent from System Settings, as if it had
+    # been declined.
     app.shot('41-done-report-not-sent')
     app.close()
 
