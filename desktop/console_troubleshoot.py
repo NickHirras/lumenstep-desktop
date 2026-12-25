@@ -7,11 +7,15 @@ import time
 import console_diagnose as diagnose
 import console_monitor as monitor
 import console_services as services
+import console_troubleshoot_topics as topics
 from console_rich import clip, width, wrap
 
 _ERRORS = (OSError, RuntimeError, ValueError)
 _HIDDEN = 'Check the desktop connection, unlock the session and stop screen sharing. Then refresh.'
-_TITLES = {'memory': 'Memory use', 'power': 'Battery drain', 'audio': 'Audio'}
+_CHECKS = {'network': topics.network, 'bluetooth': topics.bluetooth, 'storage': topics.storage,
+           'performance': topics.performance, 'displays': topics.displays, 'updates': topics.updates}
+TOPICS = ('audio', *_CHECKS)
+_TITLES = {'memory': 'Memory use', 'power': 'Battery drain', **{k: k.capitalize() for k in TOPICS}}
 
 
 def guided(question):
@@ -97,7 +101,8 @@ def _battery(fetch, personal):
 class Troubleshoot:
     def __init__(self, view, question, fetch):
         self.fetch = fetch
-        self.topic = diagnose.topic_for(question.casefold())
+        text = question.strip().casefold()
+        self.topic = text if text in TOPICS else diagnose.topic_for(text)
         self.tab_title = _TITLES[self.topic]
         self._open()
 
@@ -109,7 +114,7 @@ class Troubleshoot:
         self.page = 1
         self.buttons = {}
         try:
-            self.personal = diagnose.personal_login(self.fetch)
+            self.personal = diagnose.personal_login(self._read)
         except _ERRORS:
             self.note = _HIDDEN
             return
@@ -122,13 +127,23 @@ class Troubleshoot:
                 self.details.extend(['Resident memory includes shared pages. Adding these sizes can count pages twice.',
                                      'The system percentage uses total memory minus available memory.'])
             elif self.topic == 'power':
-                self.report, self.facts, self.details = _battery(self.fetch, self.personal)
+                self.report, self.facts, self.details = _battery(self._read, self.personal)
+            elif self.topic == 'audio':
+                self.report, self.facts, self.details = _audio(self._read(['audio']), self._read)
             else:
-                self.report, self.facts, self.details = _audio(self.fetch(['audio']), self.fetch)
+                self.report, self.facts, self.details = _CHECKS[self.topic](self._read, self.personal)
+                self.report['topic'] = self.topic
             self.refresh()
-        except _ERRORS:
+        except (*_ERRORS, KeyError, TypeError):
             self.close()
-            self.note = 'Reading unavailable. Check System Settings and refresh.'
+            self.note = f'{self.tab_title} reading unavailable. Check the desktop connection and refresh.'
+
+    def _read(self, argv):
+        result = self.fetch(argv)
+        if not isinstance(result, dict) or any(result.get(k) for k in (
+                'locked', 'sharing', 'redacted', 'offline', 'unavailable', 'error')):
+            raise ValueError(_HIDDEN)
+        return result
 
     def close(self):
         self.next_tick = None
@@ -140,7 +155,7 @@ class Troubleshoot:
         if not self.report:
             return
         try:
-            if diagnose.personal_login(self.fetch) == self.personal:
+            if diagnose.personal_login(self._read) == self.personal:
                 self.next_tick = time.monotonic() + 1
                 return
         except _ERRORS:
@@ -154,16 +169,37 @@ class Troubleshoot:
 
     def _review(self, view):
         old, personal = self.report, self.personal
+        # Navigation drafts are fixed commands. Recheck privacy without
+        # scanning folders or reading package indexes a second time.
+        if old.get('draft') and old['draft'] != '/network wifi on':
+            self.refresh()
+            if self.report:
+                return 'draft', old['draft']
+            return
         self._open()
         if not self.report:
             return
         if personal != self.personal or any(self.report.get(k) != old.get(k)
-                                            for k in ('steps', 'target', 'default_target', 'before', 'fix')):
-            self.note = 'The device changed. Check the new reading before continuing.'
+                                            for k in ('steps', 'target', 'default_target', 'before', 'fix', 'draft')):
+            self.note = 'The reading changed. Check it before continuing.'
             return
+        if old.get('draft'):
+            return 'draft', old['draft']
         view.propose(old['steps'], source='Local diagnosis')
-        fetch = self.fetch
-        view.planner.verify = lambda: diagnose.verify(old, fetch)
+        fetch = self._read
+
+        def verify():
+            try:
+                if diagnose.personal_login(fetch) == personal:
+                    result = diagnose.verify(old, fetch)
+                    if diagnose.personal_login(fetch) == personal:
+                        return result
+            except _ERRORS:
+                pass
+            return dict(verified=False, lines=[_HIDDEN])
+
+        view.planner.private = True
+        view.planner.verify = verify
         return 'back'
 
     def key(self, view, key):
@@ -188,7 +224,7 @@ class Troubleshoot:
             if key in ('i', curses.KEY_RIGHT):
                 self.inspect = not self.inspect
                 self.scroll = 0
-            elif key in ('\n', '\r', curses.KEY_ENTER) and self.report['steps']:
+            elif key in ('\n', '\r', curses.KEY_ENTER) and (self.report['steps'] or self.report.get('draft')):
                 return self._review(view)
             elif key == 'a':
                 self.refresh()
@@ -229,6 +265,10 @@ class Troubleshoot:
             yield 'accent', 'Suggested fix'
             yield 'title', self.report['fix']
             yield 'muted', 'Review the step before confirming. Nothing has changed.'
+        elif draft := self.report.get('draft'):
+            yield 'accent', 'Next step'
+            yield 'title', draft
+            yield 'muted', 'Return puts this command in the prompt for review.'
 
     def draw(self, view, put, h, w, age=None):
         self.buttons.clear()
@@ -258,6 +298,8 @@ class Troubleshoot:
         buttons = []
         if self.report.get('steps'):
             buttons.append(('\n', 'Enter Review fix' if w >= 52 else 'Enter Plan'))
+        elif self.report.get('draft'):
+            buttons.append(('\n', 'Enter Draft'))
         if self.report:
             buttons.append(('i', 'i Summary' if self.inspect else 'i Inspect'))
         extra = [('r', 'r Refresh' if w >= 39 else 'r Read'), ('\x1b', 'Esc Back' if w >= 39 else 'Esc')]

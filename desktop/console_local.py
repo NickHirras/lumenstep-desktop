@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -13,7 +14,7 @@ import console_services as services
 
 COMMANDS = ('doctor', 'logs', 'recover', 'packages', 'dev')
 TOPICS = ('session', 'storage', 'packages', 'audio', 'network', 'bluetooth', 'displays',
-          'graphics', 'power', 'printing', 'accounts')
+          'graphics', 'power', 'printing', 'accounts', 'performance', 'updates')
 DEV_TASKS = {
     'build': 'Build the theme and example',
     'test': 'Run the theme tests',
@@ -74,6 +75,50 @@ def _packages(query=''):
         packages.append(dict(name=name, version=version, state=state))
     lines = [f"{p['name']}  {p['version']}  {p['state']}" for p in packages]
     return dict(lines=lines or ['No matching LumenStep packages.'], packages=packages)
+
+
+def _package_counts():
+    packages = _packages()['packages']
+    installed = sum(p['state'] == 'installed' for p in packages)
+    return installed, len(packages) - installed
+
+
+def _cached_upgrades():
+    # An empty cache doesn't mean the computer is up to date. Never refresh
+    # sources, write APT's binary caches or forward repository URLs.
+    try:
+        if not any(Path('/var/lib/apt/lists').glob('*_Packages*')):
+            return None
+        result = subprocess.run(
+            ['/usr/bin/apt', '-o', 'Dir::Cache::pkgcache=', '-o', 'Dir::Cache::srcpkgcache=',
+             'list', '--upgradable'], stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+            env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # apt's human-readable output may change. Reject unfamiliar formats.
+    lines = result.stdout.splitlines()
+    if not lines or lines[0] != b'Listing...' or any(
+            not re.match(rb'[a-z0-9][a-z0-9+.-]*/', row) for row in lines[1:]):
+        return None
+    return len(lines) - 1
+
+
+def _updates():
+    try:
+        installed, incomplete = _package_counts()
+    except (OSError, ValueError):
+        installed = incomplete = None
+        lines = ['LumenStep package status unavailable.']
+    else:
+        lines = [f'LumenStep packages · {installed} installed · {incomplete} incomplete']
+    upgrades = _cached_upgrades()
+    lines.append('Cached update count unavailable.' if upgrades is None else
+                 f'Cached APT indexes · {upgrades} possible updates across all packages')
+    if incomplete:
+        lines.append('Check incomplete installations with lumen packages before updating.')
+    else:
+        lines.append('Review updates in Store. Local indexes may be out of date.')
+    return dict(lines=lines, installed=installed, incomplete=incomplete, cached_upgrades=upgrades)
 
 
 def _state():
@@ -209,9 +254,7 @@ def _recovery_report():
         if loop:
             lines.append('Shell restart limit reached.')
     try:
-        packages = _packages()['packages']
-        installed = sum(p['state'] == 'installed' for p in packages)
-        incomplete = len(packages) - installed
+        installed, incomplete = _package_counts()
         report.update(installed_packages=installed, incomplete_packages=incomplete)
         lines.append(f'LumenStep packages · {installed} installed · {incomplete} incomplete')
     except (ValueError, OSError):
@@ -262,6 +305,15 @@ def _power_advice(data):
 
 
 def _probe(topic, rpc):
+    if topic == 'performance':
+        import console_health
+        try:
+            data = console_health._prepare([], rpc)
+        except (RuntimeError, ValueError, OSError):
+            return dict(lines=['Performance readings need a private, unlocked desktop.'], unavailable=True)
+        return dict(lines=data['lines'], snapshot=data['snapshot'])
+    if topic == 'updates':
+        return _updates()
     if topic == 'storage':
         free = shutil.disk_usage(Path.home())
         lines = [f'Home · {free.free / 2**30:.1f} GiB free of {free.total / 2**30:.1f} GiB']

@@ -20,7 +20,7 @@ _TOPICS = (
     ('health', rf'\b(?:hot|heating up|overheat(?:s|ing|ed)?|thermal|temperatures?|cpu|running slowly)\b|{_SLOW}'),
     ('audio', rf'{_HEADPHONES}|{_MIC}|{_SPEAKERS}|\b(?:sound|audio|volume|hear|playback)\b'),
     ('bluetooth', r'\bbluetooth\b'),
-    ('network', r'\b(?:network|internet|wi[- ‑]?fi|ethernet|offline|online|vpn)\b'),
+    ('network', r'\b(?:network|internet|wi[- ‑]?fi|ethernet|offline|online|vpn|dns)\b'),
     ('printing', r'\b(?:print|printers?|printing|cups)\b'),
     ('accounts', r'\baccounts?\b'),
     ('power', r'\b(?:battery|brightness|power|sleep(?:s|ing)?|asleep|awake|drain(?:s|ed|ing)?|charg(?:e|es|ed|er|ing))\b'),
@@ -65,7 +65,7 @@ def _report(lines, step=None, target=None, *, before=None, fix=None):
     return dict(lines=lines, steps=[])
 
 
-def _network(data, text):
+def network(data, *, include_vpn):
     lines = []
     if not data.get('manager'):
         lines.append('NetworkManager is unavailable. Another service may manage this connection.')
@@ -77,7 +77,7 @@ def _network(data, text):
         lines.append('The active connection uses Wi-Fi.')
     else:
         lines.append('A local connection is present.')
-    if re.search(r'\bvpn\b', text):
+    if include_vpn:
         profiles = data.get('vpn_profiles', [])
         active = sum(bool(d['active']) for d in profiles)
         lines.append(f'{active} of {len(profiles)} saved VPNs active. Check /network for profile status.')
@@ -89,6 +89,12 @@ def _network(data, text):
             'None': 'NetworkManager reports no internet access. Check the router or try another network.',
         }.get(data.get('internet'), 'Internet access is unknown. Check System Settings → Network.'))
     return _report(lines)
+
+
+def connect_device(lines, device):
+    name, target = device['name'], device['target']
+    return _report(lines, ['bluetooth', 'connect', target], target,
+                   before=f'{name} · Disconnected', fix=f'Connect {name}')
 
 
 def _bluetooth(fetch, lines, pattern=None):
@@ -122,8 +128,7 @@ def _bluetooth(fetch, lines, pattern=None):
                 lines.append(f'{name} · Connected. Check the output in Sound & Media.')
             elif device.get('action') == 'connect' and target:
                 lines.append(f'{name} · Paired but disconnected. Review the connection request, then check /audio.')
-                return _report(lines, ['bluetooth', 'connect', target], target,
-                               before=f'{name} · Disconnected', fix=f'Connect {name}')
+                return connect_device(lines, device)
             else:
                 lines.append(f'{name} · Connection unavailable. Check System Settings → Bluetooth.')
     return _report(lines)
@@ -205,6 +210,11 @@ _TOO_SLEEPY = (r"\b(?:won't|doesn't|didn't|isn't|can't|not)\b.*\b(?:stay|staying
                r"\b(?:goes|going|went|falls|falling|fell|keeps) (?:to sleep|asleep|sleeping)\b")
 
 
+def balance(lines):
+    return _report(lines, ['power', 'profile', 'balanced'], 'power',
+                   before='Performance power mode', fix='Switch power mode to Balanced')
+
+
 def power(text, data):
     if not data.get('available'):
         return _report(data['lines'])
@@ -232,8 +242,7 @@ def power(text, data):
         lines.append('Performance mode can increase power use.')
         if data.get('profileEditable') and 'balanced' in (data.get('profiles') or ()):
             lines.append('Review switching to Balanced.')
-            return _report(lines, ['power', 'profile', 'balanced'], 'power',
-                           before='Performance power mode', fix='Switch power mode to Balanced')
+            return balance(lines)
         lines.append('Change the power mode in System Settings → Power.')
     elif data.get('discharging'):
         if data.get('saverActive'):
@@ -332,7 +341,7 @@ def diagnose(text, fetch):
         if topic == 'bluetooth':
             return _bluetooth(fetch, [])
         if topic == 'network':
-            return _network(fetch(['network']), text)
+            return network(fetch(['network']), include_vpn=bool(re.search(r'\bvpn\b', text)))
         if topic == 'power':
             return power(text, fetch(['power']))
         return _report(fetch(['doctor', topic])['lines'])
@@ -365,7 +374,9 @@ def verify(report, fetch):
             rows = [d for d in data.get('devices', ()) if d.get('target') == target]
             if (data.get('present') and data.get('powered') and len(rows) == 1
                     and rows[0].get('connected') and not rows[0].get('busy')):
-                return comparison(f"{rows[0]['name']} · Connected", 'Check /audio for the new output.')
+                hint = ('Check the device in /bluetooth.' if report.get('topic') == 'bluetooth'
+                        else 'Check /audio for the new output.')
+                return comparison(f"{rows[0]['name']} · Connected", hint)
             observed = 'Connection pending' if rows and rows[0].get('busy') else 'Connection not reported'
             watch = 'bluetooth'
         elif step in (['audio', 'use', target], ['audio', 'unmute'], ['audio', 'volume', '30']):
@@ -382,7 +393,9 @@ def verify(report, fetch):
         elif target == 'power' and step in (['power', 'awake', 'off'], ['power', 'profile', 'balanced']):
             data = fetch(['power'])
             if step[1] == 'profile' and data.get('profile') == 'balanced':
-                return comparison('Balanced power mode', 'Check /power for the new power draw.')
+                hint = ('Compare CPU use and temperature in /health under the same load.'
+                        if report.get('topic') == 'performance' else 'Check /power for the new power draw.')
+                return comparison('Balanced power mode', hint)
             if step[1] == 'awake' and data.get('stayAwakeMode') == 'off':
                 lines = []
                 if data.get('effectiveKeepAwake') or data.get('autoAwakeReasons'):
