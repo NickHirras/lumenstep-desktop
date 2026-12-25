@@ -596,7 +596,7 @@ def stage_transcript_in_assistant(path, title: str, *, segments: list[dict] | No
             'attachment': {
                 'id': f'att-{token}', 'kind': 'file', 'file_kind': 'text', 'title': name,
                 'label': f'{name} · {lines} lines', 'lines': lines, 'size_bytes': len(data),
-                'file_path': str(staged),
+                'file_path': str(staged), 'source': 'transcript', 'sha256': hashlib.sha256(data).hexdigest(),
             },
         })
     except BaseException:

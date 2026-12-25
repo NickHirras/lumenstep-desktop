@@ -211,7 +211,10 @@ class Chat:
                         rows = console_image_view.thumbnail(item['pixels'], cells)
                     for row in rows:
                         yield row, ''
-                    yield 'warning', 'The provider receives the picture and may retain it. File metadata is removed.'
+                    if self.state.get('provider') == 'local':
+                        yield 'muted', 'On this device only. The model receives a picture up to 1,024 pixels across.'
+                    else:
+                        yield 'warning', 'The provider receives the picture and may retain it. File metadata is removed.'
                 elif item['kind'] == 'ocr':
                     yield 'muted', 'Check for recognition errors. Only the text below will be attached.'
                 else:

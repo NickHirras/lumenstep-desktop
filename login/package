@@ -168,6 +168,8 @@ finish 'LumenStep GNUstep Wayland backend, pasteboard, menus and accessibility' 
 begin inference
 mkdir -p "$root/inference"
 cp -a /opt/inference/{llama-server,*.so*} "$root/inference/"
+# Both architectures must ship the vision encoder used by llama-server --mmproj.
+test -f "$root/inference/libmtmd.so"
 cp -r /opt/inference/{llama.cpp-LICENSE,licenses} "$doc/"
 finish 'Private CPU and Vulkan runtime for on-device models'
 

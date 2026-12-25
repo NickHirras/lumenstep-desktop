@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Per-user text models and explicitly connected, externally managed services.
+"""Per-user inference models and explicitly connected, externally managed services.
 
 Discovery only reads local metadata. Downloading, probing a service and sending
 a prompt are separate actions. A local turn can never select an HTTP service.
@@ -26,16 +26,28 @@ import local_ryzen as ryzen
 
 
 @dataclass(frozen=True)
-class Model:
+class Artifact:
     name: str
     source: str
     size: int
     digest: str
+
+
+@dataclass(frozen=True)
+class Model(Artifact):
+    # A nonempty terms URL triggers the Gemma terms review in Settings.
     terms: str = ''
+    projector: Artifact | None = None
+
+    @property
+    def total_size(self):
+        return self.size + (self.projector.size if self.projector else 0)
 
 
 # Pinned Hugging Face commit, LFS object size and SHA-256. Never run code from a repository.
 _GEMMA = 'https://ai.google.dev/gemma/terms'
+_SMOLVLM = ('ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/'
+            '72e986006ef53e37cdd3f6d4241c90b0f01df376/')
 CATALOG = {
     'qwen3-0.6b': Model('Qwen 3 · 0.6B',
         'Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf',
@@ -52,6 +64,11 @@ CATALOG = {
     'gemma3-4b': Model('Gemma 3 · 4B',
         'ggml-org/gemma-3-4b-it-GGUF/resolve/d0976223747697cb51e056d85c532013931fe52e/gemma-3-4b-it-Q4_K_M.gguf',
         2489757856, '882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863', _GEMMA),
+    'smolvlm-500m': Model('SmolVLM · 500M (vision)',
+        _SMOLVLM + 'SmolVLM-500M-Instruct-Q8_0.gguf',
+        436806912, '9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4',
+        projector=Artifact('SmolVLM image projector', _SMOLVLM + 'mmproj-SmolVLM-500M-Instruct-Q8_0.gguf',
+                           108783360, 'd1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150')),
 }
 SERVICES = {
     'ollama': ('Ollama', 11434),
@@ -91,6 +108,28 @@ def _file(key):
     return _root() / (key + '.gguf')
 
 
+def supports_vision(model: str) -> bool:
+    spec = CATALOG.get(model)
+    return spec is not None and spec.projector is not None
+
+
+def _projector(key: str) -> Path:
+    if not supports_vision(key):
+        raise ValueError('Choose a model that supports images.')
+    return _file(key + '-mmproj')
+
+
+def _files(key):
+    spec = CATALOG[key]
+    yield _file(key), spec
+    if spec.projector is not None:
+        yield _projector(key), spec.projector
+
+
+def _runtime_options(key):
+    return {'projector': _projector(key)} if supports_vision(key) else {}
+
+
 def _fingerprint(path):
     try:
         info = path.lstat()
@@ -102,9 +141,19 @@ def _fingerprint(path):
     return None
 
 
+def _model_fingerprint(key):
+    # The console reviews and loads the same set of files as Settings.
+    identities = []
+    for path, spec in _files(key):
+        info = _fingerprint(path)
+        if not info or info[0] != spec.size:
+            return None
+        identities.extend(info)
+    return tuple(identities)
+
+
 def _installed(key):
-    info = _fingerprint(_file(key))
-    return bool(info and info[0] == CATALOG[key].size)
+    return _model_fingerprint(key) is not None
 
 
 def _companion(item):
@@ -149,17 +198,20 @@ def _recommendation():
 
 def _guidance(spec, preferred, ram, threads):
     # Match the launch guard: weights plus room for context and the runtime.
-    need = spec.size + (1 << 30)
+    size = spec.total_size
+    need = size + (1 << 30)
     memory = f'Allow about {need / 1e9:.1f} GB of memory.'
     if ram < need + (1 << 30):
         fit, detail = 'Demanding', 'Little room for other apps. It may fail to load.'
-    elif spec.size > 2_000_000_000 and (threads < 4 or ram < 6 << 30):
+    elif size > 2_000_000_000 and (threads < 4 or ram < 6 << 30):
         fit, detail = 'Demanding', 'A smaller model may respond faster on this computer.'
     elif preferred:
         fit = 'Recommended'
-        detail = ('Leaves room for other apps on this computer.' if spec.size > 2_000_000_000
+        detail = ('Leaves room for other apps on this computer.' if size > 2_000_000_000
                   else 'A lighter choice for this computer’s memory and processor.')
-    elif spec.size < 1_000_000_000:
+    elif spec.projector:
+        fit, detail = 'Compatible', 'Works with text and images.'
+    elif size < 1_000_000_000:
         fit, detail = 'Compatible', 'Small download. Expect quicker replies than with 4B models.'
     else:
         fit, detail = 'Compatible', 'Fits in memory. Larger models can take longer to reply.'
@@ -236,13 +288,23 @@ def snapshot():
     models = []
     for key, spec in CATALOG.items():
         installed = allowed and _installed(key)
-        path = _file(key)
-        partial = allowed and (path.with_suffix('.part').is_file() or (not installed and path.is_file()))
+        partial = False
+        if allowed:
+            paths = [p for p, _ in _files(key)]
+            candidates = [p.with_suffix('.part') for p in paths]
+            if not installed:
+                candidates.extend(paths)
+            partial = any(p.is_file() or p.is_symlink() for p in candidates)
+        benchmarks = []
+        if installed and runtime.get('available'):
+            benchmarks = local_runtime.benchmarks(_file(key), **_runtime_options(key))
+        detail = 'ggml-org · Gemma terms' if spec.terms else 'Qwen · Apache 2.0'
+        if spec.projector:
+            detail = 'ggml-org · Apache 2.0'
         models.append(dict(id=key, name=spec.name, terms=spec.terms,
                            **_guidance(spec, key == recommended, *capacity),
-                           benchmarks=local_runtime.benchmarks(path) if installed and runtime.get('available') else [],
-                           detail='ggml-org · Gemma terms' if spec.terms else 'Qwen · Apache 2.0',
-                           size=f'{spec.size / 1e9:.2f} GB', installed=installed, partial=partial))
+                           benchmarks=benchmarks, detail=detail,
+                           size=f'{spec.total_size / 1e9:.2f} GB', installed=installed, partial=partial))
     models.sort(key=lambda row: not row['recommended'])
     if allowed:
         for model in models.copy():
@@ -270,18 +332,20 @@ def providers():
         return []
     rows = []
 
-    def add(pid, name, models, subtitle):
+    def add(pid, name, models, subtitle, **capabilities):
         if models:
             rows.append(dict(id=pid, name=name, protocol='inference', installed=True,
                              authState='signed_in', statusLabel='Ready', summarySubtitle=subtitle,
                              models=models, defaultModel=models[0]['id'], defaultModelLabel=models[0]['label'],
-                             defaultEffort='', isCustom=False))
+                             defaultEffort='', isCustom=False, **capabilities))
 
     if local_runtime.status()['available']:
         preferred = _default()
         models = [dict(id=k, label=m.name, efforts=[]) for k, m in CATALOG.items() if _installed(k)]
         models.sort(key=lambda m: m['id'] != preferred)
-        add('local', 'On This Device', models, 'Offline · Safe Mode tools')
+        vision = [m['id'] for m in models if supports_vision(m['id'])]
+        add('local', 'On This Device', models, 'Offline · Text and images' if vision else 'Offline · Safe Mode tools',
+            vision_models=vision)
     for key, names in _services().items():
         add(key, SERVICES[key][0], [dict(id=n, label=n, efforts=[]) for n in names],
             'External service · May send data online')
@@ -311,6 +375,16 @@ def _verify(path, spec, cancelled):
     if path.suffix == '.gguf' and fingerprint[-1] < time.time_ns() - 1_000_000_000:
         _verified[path] = fingerprint, spec.digest
     return True
+
+
+def _verify_model(key, cancelled):
+    for path, spec in _files(key):
+        if cancelled():
+            raise _Paused
+        if not _verify(path, spec, cancelled):
+            raise ValueError('Verification failed. Remove and download this model again.')
+    if cancelled():
+        raise _Paused
 
 
 def _no_follow(path, flags):
@@ -378,23 +452,32 @@ def _download_file(path, spec, stopped, changed, prior, total):
 
 
 def _download(key, stopped, changed):
-    global _status
+    global _progress, _status
     root = _ensure_root()
     base = _companion(key)
     if base:
-        entries = [(path, Model(_title(key), source, size, digest))
+        entries = [(path, Artifact(_title(key), source, size, digest))
                    for path, _, source, size, digest in ryzen.files(root, base)]
+    else:
+        entries = list(_files(key))
+    if base or supports_vision(key):
         total = sum(spec.size for _, spec in entries)
         prior = 0
         for path, spec in entries:
+            if stopped.is_set():
+                raise _Paused
             if not _verify(path, spec, stopped.is_set):
                 with _lock:
                     _status = f'Downloading {spec.name}…'
+                    _progress = prior / total
+                changed()
                 _download_file(path, spec, stopped, changed, prior, total)
             prior += spec.size
     else:
-        _download_file(_file(key), CATALOG[key], stopped, changed, 0, CATALOG[key].size)
+        path, spec = entries[0]
+        _download_file(path, spec, stopped, changed, 0, spec.size)
     with _lock:
+        _progress = 1.0
         _status = (f'Ryzen AI files are ready. Choose Optimize for {CATALOG[base].name}.' if base
                    else f'{_title(key)} is ready in Assistant.')
 
@@ -428,9 +511,8 @@ def _optimize(key, stopped, changed):
             _progress = max(0.0, min(1.0, fraction))
         changed()
 
-    if not _verify(path, CATALOG[key], stopped.is_set):
-        raise ValueError('Verification failed. Remove and download this model again.')
-    summary = local_runtime.optimize(path, progress, stopped.is_set)
+    _verify_model(key, stopped.is_set)
+    summary = local_runtime.optimize(path, progress, stopped.is_set, **_runtime_options(key))
     if stopped.is_set():
         raise _Paused
     with _lock:
@@ -529,7 +611,7 @@ def action(command, item_id, changed=lambda: None):
                 if runtime['loaded'] == path.name and not local_runtime.unload(expected=runtime['instance']):
                     raise ValueError('Wait for the current response before removing the model.')
                 _ensure_root()
-                targets = [p for p, *_ in ryzen.files(_root(), base)] if base else [path]
+                targets = (p for p, *_ in ryzen.files(_root(), base)) if base else (p for p, _ in _files(key))
                 for target in targets:
                     target.unlink(missing_ok=True)
                     target.with_suffix('.part').unlink(missing_ok=True)
@@ -552,9 +634,9 @@ def dashboard():
         return {}
     runtime = local_runtime.status(resources=True)
     installed = {}
-    for key, spec in CATALOG.items():
-        info = _fingerprint(_file(key))
-        if info and info[0] == spec.size:
+    for key in CATALOG:
+        info = _model_fingerprint(key)
+        if info:
             installed[key] = info
     with _lock:
         trial = _trial.copy()
@@ -574,11 +656,15 @@ def _exercise(command, key, fingerprint, instance, stop, changed):
     message = 'Could not run the model. Check storage and memory.'
     try:
         path = _file(key)
-        if not _verify(path, CATALOG[key], cancelled) or _fingerprint(path) != fingerprint:
-            raise ValueError('Model changed or verification failed. Check Actions & AI.')
+        try:
+            _verify_model(key, cancelled)
+        except ValueError as exc:
+            raise ValueError('Model verification failed. Check Actions & AI.') from exc
+        if _model_fingerprint(key) != fingerprint:
+            raise ValueError('Model changed. Review again.')
         if cancelled():
             raise _Paused
-        result = local_runtime.exercise(path, instance, command == 'benchmark', cancelled)
+        result = local_runtime.exercise(path, instance, command == 'benchmark', cancelled, **_runtime_options(key))
         message = ('Loaded · ' if command == 'load' else 'Benchmark · ') + result
     except _Paused:
         pass
@@ -602,7 +688,7 @@ def start_trial(command, key, fingerprint, instance, changed):
     with _lock:
         runtime = local_runtime.status()
         if ('LUMEN_PERSONAL' not in os.environ or command not in ('load', 'benchmark')
-                or key not in CATALOG or not _installed(key) or _fingerprint(_file(key)) != fingerprint
+                or key not in CATALOG or not fingerprint or _model_fingerprint(key) != fingerprint
                 or _active or _in_use or not runtime['available'] or runtime['busy']
                 or runtime['instance'] != instance
                 or instance and (command == 'load' or runtime['loaded'] != _file(key).name)):
@@ -703,6 +789,9 @@ def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None):
         raise ValueError('Models are available in a personal session.')
     if cancelled():
         return ''
+    if (provider_id != 'local' or not supports_vision(model)) and any(
+            isinstance(message.get('content'), list) for message in messages):
+        raise ValueError('Choose an on-device model that supports images or remove the images before sending.')
     if provider_id != 'local':
         if model not in _services().get(provider_id, ()):
             raise ValueError('Connect to this service and select a model first.')
@@ -712,12 +801,9 @@ def generate(provider_id, model, messages, on_text, cancelled, *, grammar=None):
             raise ValueError('Download this model in Actions & AI before sending.')
         _in_use[model] = _in_use.get(model, 0) + 1
     try:
-        path = _file(model)
-        if not _verify(path, CATALOG[model], cancelled):
-            raise ValueError('Verification failed. Remove and download this model again.')
-        if cancelled():
-            return ''
-        return local_runtime.generate(path, messages, on_text, cancelled, grammar=grammar)
+        _verify_model(model, cancelled)
+        return local_runtime.generate(_file(model), messages, on_text, cancelled, grammar=grammar,
+                                      **_runtime_options(model))
     except _Paused:
         return ''
     except OSError:

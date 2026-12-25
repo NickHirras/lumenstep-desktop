@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -20,32 +21,43 @@ def exercise(path, model, all_devices, require_npu):
     import local_policy
     import local_models
 
-    def ask(messages, on_text=lambda _: None, handle=None):
+    projector = local_models._projector(model) if local_models.supports_vision(model) else None
+
+    def ask(messages, on_text=lambda _: None, handle=None, pixels=b''):
         req = drivers.TurnRequest(prompt=messages[-1]['content'], cwd=str(path.parent),
-                                   history=messages[:-1], model=model)
+                                   history=messages[:-1], model=model, image=pixels)
         return drivers.execute_provider_turn(
             provider, req, drivers.TurnCallbacks(on_text_delta=on_text),
             handle or drivers.BaseTurnHandle(), Path(os.environ['XDG_RUNTIME_DIR']))
+
+    def picture(color):
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+        image = Image.new('RGB', (512, 384), 'white')
+        ImageDraw.Draw(image).rectangle((50, 30, 462, 354), fill=color)
+        output = BytesIO()
+        image.save(output, 'PNG')
+        return output.getvalue()
 
     def user(text):
         return dict(role='user', content=text)
 
     provider = next(p for p in local_models.providers() if p['id'] == 'local')
     assert not local_runtime.status()['loaded']
-    assert local_models._verify(path, local_models.CATALOG[model], lambda: False)
+    local_models._verify_model(model, lambda: False)
     devices = local_runtime._devices(path)
     if require_npu and not any(d.id.startswith(require_npu + ':') for d in devices):
         name = 'AMD Ryzen AI' if require_npu == 'ryzen' else 'Intel'
         raise SystemExit(f'No compatible {name} NPU found. Check the model, drivers and device permissions.')
-    profile = local_runtime._profile(path, devices)
+    profile = local_runtime._profile(path, devices, projector)
     prompt = user('Reply with just the word Emerald.')
-    print(local_runtime.optimize(path, lambda portion: print(f'Calibration {portion:.0%}'), lambda: False))
+    print(local_runtime.optimize(path, lambda portion: print(f'Calibration {portion:.0%}'), lambda: False, projector=projector))
     assert not local_runtime.status()['loaded']
     rows = local_policy.results(profile, devices)
     assert local_policy.fastest(rows)
     selected = local_policy.candidates(devices, rows, 'performance', on_ac=True, saver=False,
                                        pressure=False, grammar=False)[0].id
-    for summary in local_runtime.benchmarks(path):
+    for summary in local_runtime.benchmarks(path, projector=projector):
         print(summary)
     local_models.action('performance', 'performance')
     if all_devices or require_npu:
@@ -56,7 +68,13 @@ def exercise(path, model, all_devices, require_npu):
                 assert rows[device.id], f'{device.id} failed calibration'
                 trial = {d.id: rows[d.id] if d == device else {} for d in devices}
                 local_policy.save(profile, json.dumps(trial))
-                assert ask([prompt])
+                if projector:
+                    for color in ('blue', 'red'):
+                        reply = ask([user('What color is this rectangle?')], pixels=picture(color))
+                        print('Picture:', color, reply[:100])
+                        assert re.search(rf'\b{color}\b', reply, re.I)
+                else:
+                    assert ask([prompt])
                 actual = local_runtime.status()['device_id']
                 assert actual == device.id, f'{device.id} fell back to {actual}'
                 print('Verified', device.label, device.id)
@@ -65,7 +83,7 @@ def exercise(path, model, all_devices, require_npu):
             local_policy.save(profile, json.dumps(rows))
 
     deltas = []
-    answer = ask([prompt], deltas.append)
+    answer = ask([prompt], deltas.append, pixels=picture('green') if projector else b'')
     assert answer == ''.join(deltas) and answer
     assert local_runtime.status()['device_id'] == selected
     sample = local_models.monitor()
@@ -96,7 +114,7 @@ def exercise(path, model, all_devices, require_npu):
         handle.cancel()
 
     try:
-        ask([user('Count to 100 in words.')], stop, handle)
+        ask([user('Count to 100 in words.')], stop, handle, picture('blue') if projector else b'')
     except RuntimeError:
         if not started.is_set():
             raise
@@ -118,6 +136,7 @@ def main():
     parser.add_argument('--all-devices', action='store_true',
                         help='Require each discovered processor to answer after calibration')
     addons = parser.add_mutually_exclusive_group()
+    addons.add_argument('--projector', type=Path, help='Matching image projector for a vision model')
     addons.add_argument('--ryzen-package', type=Path, metavar='DEB',
                         help='Require a Ryzen AI NPU and matching downloaded companion files beside the GGUF')
     addons.add_argument('--openvino-package', type=Path, metavar='DEB',
@@ -138,6 +157,12 @@ def main():
         destination = local_models._ensure_root()/(args.model_id + '.gguf')
         subprocess.run(['cp', '--reflink=auto', args.gguf.resolve(), destination], check=True)
         destination.chmod(0o600)
+        if bool(args.projector) != local_models.supports_vision(args.model_id):
+            parser.error('Use --projector only and always with a vision model.')
+        if args.projector:
+            target = local_models._projector(args.model_id)
+            subprocess.run(['cp', '--reflink=auto', args.projector.resolve(), target], check=True)
+            target.chmod(0o600)
         if args.ryzen_package:
             import local_ryzen
             if args.model_id not in local_ryzen.BUNDLES:

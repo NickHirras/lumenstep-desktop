@@ -39,9 +39,11 @@ def estimate_tokens(text: str) -> int:
     return max(math.ceil(len(text.encode('utf-8', 'replace')) / 3.2), sum(1 for _ in _PIECES.finditer(text)))
 
 
-def input_budget(tools: bool = False) -> int:
+def input_budget(tools: bool = False, vision: bool = False) -> int:
     """Tokens left for history, attachments and the prompt."""
-    return CONTEXT_TOKENS - OUTPUT_TOKENS - FRAMING_TOKENS - (TOOL_TOKENS if tools else 0)
+    # Reserve room for the global image and SmolVLM's tiles at the 1024-pixel cap.
+    room = CONTEXT_TOKENS - OUTPUT_TOKENS - FRAMING_TOKENS
+    return room - (TOOL_TOKENS if tools else 0) - (1024 if vision else 0)
 
 
 def _prefix(text: str, limit: int) -> int:
@@ -409,9 +411,9 @@ def _sections(passages: list[_Passage]) -> tuple[list[list[_Passage]], int]:
     return groups, sum(map(len, groups))
 
 
-def plan_turn(sources: list[Source], request: str, history: list[dict], tagged, *, tools: bool = False) -> Plan:
+def plan_turn(sources: list[Source], request: str, history: list[dict], tagged, *, tools: bool = False, vision: bool = False) -> Plan:
     """Decide what a text model reads. `tagged(tag, body, **attrs)` wraps untrusted text."""
-    budget = input_budget(tools)
+    budget = input_budget(tools, vision)
     whole = '\n\n'.join([tagged(s.tag, s.text, **s.attrs) for s in sources] + [request])
     asked = estimate_tokens(request)
     left = budget - estimate_tokens(whole)
@@ -467,9 +469,9 @@ def section_messages(section: str, number: int, count: int, request: str) -> lis
         f'Request: {clip(request, 200)}')}]
 
 
-def synthesis_turn(notes: list[str], plan: Plan, request: str, tagged, *, tools: bool = False) -> tuple[str, list[dict]]:
+def synthesis_turn(notes: list[str], plan: Plan, request: str, tagged, *, tools: bool = False, vision: bool = False) -> tuple[str, list[dict]]:
     """Return the final prompt over the section notes, and the history that still fits."""
-    budget = input_budget(tools)
+    budget = input_budget(tools, vision)
     guide = ('These notes cover the attachment in order. Answer the request from them. '
              'Keep their [Page N], [MM:SS] or [Lines A–B] marks on each fact.')
     if plan.selected < plan.total:
@@ -483,9 +485,11 @@ def synthesis_turn(notes: list[str], plan: Plan, request: str, tagged, *, tools:
     return prompt, trim_history(plan.history, budget - estimate_tokens(prompt))
 
 
-def provenance(plan: Plan | None = None, *, recognized: bool = False, offline: bool = True) -> str:
+def provenance(plan: Plan | None = None, *, recognized: bool = False, offline: bool = True, vision: bool = False) -> str:
     """Say what was done to the attachments. `On this device` never covers an external model."""
-    parts = ['Recognized text'] if recognized else []
+    parts = ['Vision'] if vision else []
+    if recognized:
+        parts.append('Recognized text')
     if plan is not None and plan.mode == 'passages':
         parts.append(f'Selected {plan.selected} of {plan.total} passages')
     elif plan is not None and plan.mode == 'summary':

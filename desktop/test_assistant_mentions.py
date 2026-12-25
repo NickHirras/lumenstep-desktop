@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timedelta
+import io
 import json
 import os
 from pathlib import Path
 import socket
+import shutil
 import stat
 import subprocess
 import sys
@@ -20,6 +22,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testenv
@@ -417,6 +420,15 @@ class VoicePromptTests(MentionCase):
         self.assertFalse(voice.marker.exists())
         self.assertEqual(list(voice.folder.iterdir()), [])
 
+    @staticmethod
+    def audio_wav(rate=16000, channels=1, width=2, *, silent=False):
+        data = io.BytesIO()
+        with wave.open(data, 'wb') as wav:
+            wav.setparams((channels, width, rate, 0, 'NONE', 'not compressed'))
+            sample = bytes(width) if silent else (9000).to_bytes(width, 'little', signed=True)
+            wav.writeframes(sample * (rate // 5 * channels))
+        return data.getvalue()
+
     def test_private_buffer_marker_and_lease(self):
         import privacy
         self.fixture()
@@ -490,7 +502,11 @@ class VoicePromptTests(MentionCase):
             'whisper-cli': 'import json, os, sys, wave\n'
                            'wav = sys.argv[sys.argv.index("-f") + 1]\n'
                            f'log = {str(self.home / "whisper.json")!r}\n'
-                           'json.dump({"argv": sys.argv, "nice": os.nice(0), "frames": wave.open(wav).getnframes(),'
+                           'with wave.open(wav) as reader:\n'
+                           '    channels, width, rate, frames = reader.getparams()[:4]\n'
+                           'json.dump({"argv": sys.argv, "nice": os.nice(0), "frames": frames,'
+                           ' "format": [channels, width, rate], "mode": os.stat(wav).st_mode & 0o777,'
+                           ' "offline": os.getenv("HF_HUB_OFFLINE"),'
                            ' "marker": os.path.exists(os.path.join(os.path.dirname(wav), "..", "lumen-assistant-mic.json"))},'
                            ' open(log, "w"))\n' + whisper_body,
         }
@@ -503,6 +519,88 @@ class VoicePromptTests(MentionCase):
         self.enterContext(patch('dictation.discover_backend', return_value=backend))
         self.enterContext(patch('dictation.probe_default_source', return_value=('mic', False, True)))
         return self.voice()
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg is needed to resample WAVs')
+    def test_file_transcription_normalizes_real_pcm_and_uses_offline_whisper(self):
+        voice = self.engine('print(" The ferry leaves at noon. ")\n')
+        desktop = fake_desktop([])
+        voice.desktop = desktop
+        transcripts = []
+        with patch.object(voice, '_probe', side_effect=AssertionError('microphone probe')) as probe:
+            for count, (rate, channels) in enumerate(((16000, 1), (44100, 2), (48000, 1)), start=1):
+                with self.subTest(rate=rate, channels=channels):
+                    voice.transcribe_file('t-1', 'Tide Notes.wav', self.audio_wav(rate, channels),
+                                          lambda *result: transcripts.append(result))
+                    self.wait(lambda: len(transcripts) == count or self.errors)
+                    self.assertEqual(self.errors, [])
+                    self.assertEqual(transcripts[-1], ('t-1', 'Tide Notes.wav', 'The ferry leaves at noon.'))
+                    ran = json.loads((self.home / 'whisper.json').read_text())
+                    self.assertEqual((ran['format'], ran['frames'], ran['mode']), ([1, 2, 16000], 3200, 0o600))
+                    self.assertEqual(ran['offline'], '1')
+                    self.assertFalse(ran['marker'])
+                    self.assertEqual(list(voice.folder.iterdir()), [])
+            probe.assert_not_called()
+        self.assertEqual((self.texts, desktop.leases), ([], []))
+        self.assertClean(voice)
+
+    def test_file_refusals_and_silence(self):
+        voice = self.voice()
+        transcripts = []
+        callback = lambda *result: transcripts.append(result)
+        with patch.object(assistant_mentions, 'MAX_AUDIO_FILE_BYTES', 1):
+            with self.assertRaisesRegex(ValueError, '24 MiB'):
+                voice.transcribe_file('t-1', 'Long.wav', b'xx', callback)
+        with patch.object(assistant_mentions, 'VOICE_SECONDS', 0.1), \
+                patch.object(voice, '_speech_backend') as backend:
+            for raw, error in ((b'bad RIFF', 'valid'), (self.audio_wav(rate=22050), '48 kHz'),
+                               (self.audio_wav(width=3), '16-bit'), (self.audio_wav(), '2 minutes')):
+                voice.transcribe_file('t-1', 'Invalid.wav', raw, callback)
+                self.wait(lambda: self.errors)
+                self.assertIn(error, self.errors.pop())
+            backend.assert_not_called()
+        with patch.object(voice, '_speech_backend', return_value={'backend': 'unavailable'}):
+            voice.transcribe_file('t-1', 'Missing.wav', self.audio_wav(), callback)
+            self.wait(lambda: self.errors)
+            self.assertIn('Install the selected speech model', self.errors.pop())
+        with patch.object(voice, '_speech_backend', return_value={'backend': 'whisper_vulkan'}):
+            voice.transcribe_file('t-1', 'Silent.wav', self.audio_wav(silent=True), callback)
+            self.wait(lambda: self.errors)
+            self.assertIn('No speech', self.errors.pop())
+        self.assertEqual(transcripts, [])
+        self.assertClean(voice)
+
+    def test_file_transcription_is_busy_and_ends_on_cancel_or_lock(self):
+        self.fixture()
+        voice = self.engine('import time\ntime.sleep(30)\n')
+        raw = self.audio_wav()
+        transcripts = []
+        callback = lambda *result: transcripts.append(result)
+        voice.start('recording')
+        with self.assertRaisesRegex(RuntimeError, 'already'):
+            voice.transcribe_file('import', 'Tides.wav', raw, callback)
+        voice.cancel()
+        for lock in (False, True):
+            ran = self.home / 'whisper.json'
+            ran.unlink(missing_ok=True)
+            voice.transcribe_file('import', 'Tides.wav', raw, callback)
+            self.wait(ran.exists)
+            self.assertEqual(voice.snapshot()['state'], 'transcribing')
+            self.assertEqual(voice.snapshot()['thread_id'], 'import')
+            with self.assertRaisesRegex(RuntimeError, 'already'):
+                voice.toggle('recording')
+            with self.assertRaisesRegex(RuntimeError, 'already'):
+                voice.transcribe_file('import', 'Second.wav', raw, callback)
+            worker, = [t for t in threading.enumerate() if t.name.endswith('(_run_import)')]
+            if lock:
+                voice.lock_path.touch()
+                with self.assertRaisesRegex(RuntimeError, 'locked'):
+                    voice.transcribe_file('import', 'Locked.wav', raw, callback)
+            else:
+                self.assertTrue(voice.cancel())
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertClean(voice)
+        self.assertEqual((transcripts, self.texts, self.errors), ([], [], []))
 
     def test_capture_and_transcription_processes(self):
         voice = self.engine('print(" The tide turns. ")\n')

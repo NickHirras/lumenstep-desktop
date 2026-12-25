@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 import heapq
 import io
 import json
@@ -221,7 +222,7 @@ def stage_photo_in_assistant(path: Path, *, home_dir: Path | None = None) -> dic
             'attachment': {
                 'id': f'att-{token}', 'kind': 'image', 'title': name, 'image_path': str(staged),
                 'width': image.width, 'height': image.height,
-                'size_bytes': staged.stat().st_size, 'text': text,
+                'size_bytes': staged.stat().st_size, 'text': text, 'sha256': hashlib.sha256(staged.read_bytes()).hexdigest(),
             },
         })
     except BaseException:

@@ -470,6 +470,7 @@ time.sleep(60)
                          (0o600, 0o700))
         self.assertEqual(staged.read_text(), '# Night School [redacted-url]\n\n[1:02:05] A key point.\n')
         self.assertEqual(request['attachment']['size_bytes'], staged.stat().st_size)
+        self.assertEqual(request['attachment']['source'], 'transcript')
 
     def test_summary_without_assistant_leaves_nothing(self):
         source = tone(self.music / 'Show.wav')

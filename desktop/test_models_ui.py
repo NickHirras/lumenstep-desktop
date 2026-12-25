@@ -38,6 +38,10 @@ def push(d, installed=False, paused=False, connected=False, multiple=False, ryze
         (QWEN, NAME, '2.50 GB'), ('qwen3-0.6b', 'Qwen 3 · 0.6B', '0.64 GB'),
         ('qwen3-1.7b', 'Qwen 3 · 1.7B', '1.83 GB'), (GEMMA, 'Gemma 3 · 1B', '0.81 GB'),
         ('gemma3-4b', 'Gemma 3 · 4B', '2.49 GB'))]
+    vision = local_models.CATALOG['smolvlm-500m']
+    models.append(dict(id='smolvlm-500m', name=vision.name, detail='ggml-org · Apache 2.0',
+                       size=f'{vision.total_size / 1e9:.2f} GB', installed=False, terms='',
+                       **local_models._guidance(vision, False, 16 << 30, 8)))
     if ryzen is not None:
         models.append(dict(id=RYZEN, name='Ryzen AI · ' + NAME, installed=ryzen, companion=True,
                            size='3.30 GB', detail='FastFlowLM · Apache 2.0'))
@@ -83,6 +87,7 @@ def check(d):
     for _ in range(2):
         click(d, 'On-Device Models')
     assert click(d, 'Download Qwen 3 · 0.6B') == [['assistant.model', ['install', 'qwen3-0.6b']]]
+    assert click(d, 'Download SmolVLM · 500M (vision)') == [['assistant.model', ['install', 'smolvlm-500m']]]
     d.goto('default assistant')
     d.focused('Default Assistant, On This Device')
     assert commands(d.press('space', 'Down', 'Return')) == [['assistant.defaultProvider', 'claude']], d.last
@@ -136,7 +141,7 @@ def check(d):
     action(d, 'disconnect', 'ollama')
     push(d, installed=True, ryzen=False)
     d.goto('ryzen')
-    d.key(*(['Tab'] * 7))
+    d.key(*(['Tab'] * 8))
     d.focused('Download Ryzen AI · ' + NAME)
     d.shot('ryzen-download')
     action(d, 'install', RYZEN)

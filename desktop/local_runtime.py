@@ -5,9 +5,12 @@ from functools import cache
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 import atexit
+import base64
+from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -99,10 +102,12 @@ def _cpu():
                  if line.startswith(('model name', 'Hardware'))), '')
 
 
-def _profile(path, devices):
+def _profile(path, devices, projector=None):
     signature = ('cold-warm-v1', os.uname().machine, os.uname().release, _cpu(),
                  len(os.sched_getaffinity(0)), os.sysconf('SC_PHYS_PAGES'), backends.stamp(path),
                  tuple(d.signature() for d in devices))
+    if projector:
+        signature += ('vision-v1', backends.stamp(projector))
     cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')
     return cache/'lumenstep/inference'/sha256(repr(signature).encode()).hexdigest()
 
@@ -112,13 +117,13 @@ def processors(path=None):
     return [d.label for d in _devices(path or Path())] if _available() else []
 
 
-def benchmarks(path):
+def benchmarks(path, *, projector=None):
     devices = _devices(path)
-    rows = policy.results(_profile(path, devices), devices)
+    rows = policy.results(_profile(path, devices, projector), devices)
     return [policy.describe(d, rows[d.id]) for d in devices] if rows else []
 
 
-def _command(path, directory, device):
+def _command(path, directory, device, projector=None):
     args = ['/usr/bin/nice', '-n', '15', '/usr/bin/bwrap', '--unshare-all',
             '--die-with-parent', '--cap-drop', 'ALL',
             '--ro-bind', '/usr/lib', '/usr/lib', '--symlink', 'usr/lib', '/lib',
@@ -138,11 +143,17 @@ def _command(path, directory, device):
     if device.fastflow:
         return args + ryzen.sandbox(path, device.runtime)
     args.extend(['--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf'])
+    if projector:
+        args.extend(['--ro-bind', str(projector), '/projector.gguf'])
     threads = str(max(1, min(6, len(os.sched_getaffinity(0)) // 2)))
     args.extend(['/runtime/' + backends.SERVER, '--model', '/model.gguf', '--host', '/ipc/ai.sock',
                  '--offline', '--no-ui', '--jinja', '--parallel', '1', '--ctx-size', str(CONTEXT),
                  '--cache-ram', '0', '--no-context-shift', '--reasoning', 'off',
                  '--threads', threads, '--threads-batch', threads, '--threads-http', '2'])
+    if projector:
+        args.extend(['--mmproj', '/projector.gguf'])
+        if device.id == 'cpu':
+            args.append('--no-mmproj-offload')
     args.extend(device.options)
     return args
 
@@ -263,7 +274,8 @@ def read_stream(response, on_text, cancelled, limit=1024, stats=None):
 
 
 class _Worker:
-    def __init__(self, path, device, cancelled):
+    def __init__(self, path, device, cancelled, projector=None):
+        self.projector = projector
         self.path, self.device = path, device
         self.pid = None
         self.profile = None
@@ -285,7 +297,7 @@ class _Worker:
 
     def _watch(self):
         try:
-            process = subprocess.Popen(_command(self.path, self.directory.name, self.device),
+            process = subprocess.Popen(_command(self.path, self.directory.name, self.device, self.projector),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, start_new_session=True,
                                        env={'PATH': '/usr/bin:/bin', 'OMP_NUM_THREADS': '6'})
@@ -446,7 +458,7 @@ def _check(cancelled):
 
 
 @contextmanager
-def _turn(path, cancelled, expected=None):
+def _turn(path, cancelled, expected=None, *, projector=None):
     if not _available():
         raise RuntimeError('Install lumenstep-inference to run models on this computer.')
     if expected is None:
@@ -456,13 +468,14 @@ def _turn(path, cancelled, expected=None):
         # Reject before ordinary error cleanup so a replacement survives.
         if not _gate.acquire(blocking=False):
             raise RuntimeError('Model busy. Review again when idle.')
-        if status()['instance'] != expected or (expected and _worker.path != path):
+        if status()['instance'] != expected or (expected and (_worker.path != path or _worker.projector != projector)):
             _gate.release()
             raise RuntimeError('Model changed. Review again.')
     try:
         _check(cancelled)
-        if not path.is_absolute() or path.is_symlink() or not path.is_file():
-            raise RuntimeError('Download the model again in Actions & AI.')
+        for item in (path, projector):
+            if item is not None and (not item.is_absolute() or item.is_symlink() or not item.is_file()):
+                raise RuntimeError('Download the model again in Actions & AI.')
         yield
     except ContextTooLong:
         raise  # Rejected before generation. The loaded model can take a shorter request.
@@ -480,18 +493,22 @@ def _turn(path, cancelled, expected=None):
         _gate.release()
 
 
-def _start(path, device, cancelled):
+def _weights_mib(path, projector):
+    return (path.stat().st_size + (projector.stat().st_size if projector else 0)) // _MIB
+
+
+def _start(path, device, cancelled, projector):
     global _worker
     _drop()
     _check(cancelled)
     free = _free_ram()
-    if free is not None and free < path.stat().st_size // _MIB + 1024:
+    if free is not None and free < _weights_mib(path, projector) + 1024:
         raise RuntimeError('Too little memory. Close other apps or choose a smaller model.')
     if device.fastflow and free is not None:
         size = sum(entry[1] for entry in ryzen.BUNDLES[path.stem][2])
         if free < size // _MIB + 1024:
             return False
-    _worker = _Worker(path, device, cancelled)
+    _worker = _Worker(path, device, cancelled, projector)
     if _worker.ready():
         return True
     _drop()
@@ -499,15 +516,15 @@ def _start(path, device, cancelled):
     return False
 
 
-def _prepare(model_path, cancelled, grammar=None):
+def _prepare(model_path, cancelled, grammar=None, *, projector=None):
     # Re-evaluate even a warm worker, after waiting for the preceding turn.
     devices = _devices(model_path)
-    profile = _profile(model_path, devices)
+    profile = _profile(model_path, devices, projector)
     rows = policy.results(profile, devices)
     free = _free_ram()
     choices = policy.candidates(devices, rows, policy.preference(model_path.parent),
                                 on_ac=_idle == _AC, saver=_idle == 0,
-                                pressure=free is not None and free < model_path.stat().st_size // _MIB + 1536,
+                                pressure=free is not None and free < _weights_mib(model_path, projector) + 1536,
                                 grammar=grammar)
     # Keep a warm fallback while the order is unchanged. A broken driver
     # must not make every turn wait through the same startup timeout.
@@ -519,7 +536,7 @@ def _prepare(model_path, cancelled, grammar=None):
             if warm and _worker.device == device:
                 break
             warm = False
-            if _start(model_path, device, cancelled):
+            if _start(model_path, device, cancelled, projector):
                 break
         else:
             raise RuntimeError('Could not start the isolated model. Check Bubblewrap and graphics drivers.')
@@ -527,11 +544,11 @@ def _prepare(model_path, cancelled, grammar=None):
         _worker.fallback = f'{choices[0].label} unavailable' if device != choices[0] else ''
 
 
-def exercise(path, expected, benchmark, cancelled):
+def exercise(path, expected, benchmark, cancelled, *, projector=None):
     """Warm an empty slot or measure a single synthetic request on the reviewed worker."""
-    with _turn(path, cancelled, expected):
+    with _turn(path, cancelled, expected, projector=projector):
         if not expected:
-            _prepare(path, cancelled)
+            _prepare(path, cancelled, projector=projector)
         _check(cancelled)
         if not benchmark:
             return _worker.device.label
@@ -545,10 +562,10 @@ def exercise(path, expected, benchmark, cancelled):
         return f"{_worker.device.label} · {len(answer)} characters in {_worker.stats['total']:.2f} s"
 
 
-def generate(model_path, messages, on_text, cancelled, *, grammar=None):
+def generate(model_path, messages, on_text, cancelled, *, grammar=None, projector=None):
     need_llama = bool(grammar or getattr(_tools, 'session', None))
-    with _turn(model_path, cancelled):
-        _prepare(model_path, cancelled, need_llama)
+    with _turn(model_path, cancelled, projector=projector):
+        _prepare(model_path, cancelled, need_llama, projector=projector)
         _worker.deadline = time.monotonic() + 300
         _worker.cancelled = cancelled
         while True:
@@ -568,18 +585,47 @@ def generate(model_path, messages, on_text, cancelled, *, grammar=None):
                 messages = messages[2:]
 
 
-def _trial(path, device, cancelled):
+def image_content(pixels, prompt):
+    """The private socket carries pixels inline, never a path or a remote URL."""
+    if not pixels or len(pixels) > 4 * _MIB:
+        raise ValueError('Choose a smaller picture or crop.')
+    if pixels.startswith(b'\x89PNG\r\n\x1a\n'):
+        mime = 'image/png'
+    elif pixels.startswith(b'\xff\xd8\xff'):
+        mime = 'image/jpeg'
+    else:
+        raise ValueError('Choose a PNG or JPEG image.')
+    data = base64.b64encode(pixels).decode('ascii')
+    return [dict(type='image_url', image_url=dict(url=f'data:{mime};base64,{data}')),
+            dict(type='text', text=prompt)]
+
+
+def _vision_sample(color):
+    from PIL import Image, ImageDraw
+    picture = Image.new('RGB', (384, 384), 'white')
+    ImageDraw.Draw(picture).ellipse((30, 30, 354, 354), fill=color)
+    out = BytesIO()
+    picture.save(out, 'PNG')
+    return image_content(out.getvalue(), 'What color is the circle? Give just the color.')
+
+
+def _trial(path, device, cancelled, projector):
     """Time one fresh launch and two uncached completions on the same worker."""
     before = local_metrics.energy()
     start = time.monotonic()
-    if not _start(path, device, cancelled):
+    if not _start(path, device, cancelled, projector):
         return {}
     row = dict(startup=time.monotonic() - start)
     for phase in ('cold', 'warm'):
         _check(cancelled)
         _worker.deadline = time.monotonic() + 120
-        answer = _worker.complete([dict(role='user', content=SAMPLE)], lambda _: None, limit=SAMPLE_LIMIT)
-        if not all(digit in answer for digit in '123'):
+        color = 'red' if phase == 'cold' else 'blue'
+        prompt = _vision_sample(color) if projector else SAMPLE
+        answer = _worker.complete([dict(role='user', content=prompt)], lambda _: None, limit=SAMPLE_LIMIT)
+        if projector:
+            if not re.search(rf'\b{color}\b', answer, re.I):
+                return {}
+        elif not all(token in answer for token in '123'):
             return {}
         stats = _worker.stats
         row[phase + '_first'] = stats['first']
@@ -593,17 +639,17 @@ def _trial(path, device, cancelled):
     return row
 
 
-def optimize(path, progress, cancelled):
+def optimize(path, progress, cancelled, *, projector=None):
     """Compare synthetic requests sequentially, never a user's draft."""
-    with _turn(path, cancelled):
+    with _turn(path, cancelled, projector=projector):
         _drop()
         devices = _devices(path)
-        profile = _profile(path, devices)
+        profile = _profile(path, devices, projector)
         rows = {}
         for index, device in enumerate(devices):
             progress(index / len(devices))
             try:
-                rows[device.id] = _trial(path, device, cancelled)
+                rows[device.id] = _trial(path, device, cancelled, projector)
             except (OSError, HTTPException, RuntimeError, ValueError):
                 _check(cancelled)
                 rows[device.id] = {}

@@ -1083,6 +1083,125 @@ for line in sys.stdin:
         self.assertEqual(shown, 1)
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ['four.md', 'one.md', 'three.md', 'two.md'])
 
+    def _vision_broker(self):
+        model = 'smolvlm-500m'
+        row = dict(id='local', name='On This Device', protocol='inference', installed=True,
+                   authState='signed_in', models=[dict(id=model, label='SmolVLM', efforts=[]),
+                                                  dict(id='qwen', label='Qwen', efforts=[])],
+                   defaultModel=model, defaultModelLabel='SmolVLM', vision_models=[model])
+        self.enterContext(patch('local_models.providers', return_value=[row]))
+        broker = self._broker()
+        broker.set_default_provider('local')
+        return broker, broker._find_thread_locked(broker.active_thread_id)
+
+    def test_vision_only_transfers_reviewed_pixels_and_current_document(self):
+        import base64
+        from io import BytesIO
+        from PIL import Image, PngImagePlugin
+        broker, thread = self._vision_broker()
+        tid = thread['id']
+        buf = BytesIO()
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text('Location', 'private metadata')
+        Image.new('RGB', (1440, 900), 'blue').save(buf, 'PNG', pnginfo=metadata)
+        original = self._file('private-name.png', buf.getvalue())
+        staged = broker.stage_file_attachment(original)['attachment']
+        original.unlink()
+        image = Path(staged['image_path'])
+        pdf = self._file('tides.pdf', self._make_pdf(['Low tide 12:31']))
+        doc = broker.stage_file_attachment(pdf)['attachment']
+        state = broker.ui_state_payload()['threads'][0]
+        self.assertTrue(state['local_vision'])
+        thumb, excerpt = state['attachments']
+        self.assertIn('12:31', excerpt['preview_text'])
+        self.assertEqual(Image.open(BytesIO(base64.b64decode(thumb['preview_png']))).width, 320)
+        self.assertNotIn('preview_png', broker.threads_path.read_text())
+        broker.stage_clipboard_image(buf.getvalue())
+        with self.assertRaisesRegex(ValueError, 'one picture'):
+            broker.send_prompt(tid, '')
+        broker.remove_attachment(tid, index=2)
+        ocr = self.enterContext(patch('camera_mcp.extract_photo_text_and_codes'))
+        with patch('local_models.generate') as run, patch('assistant_drivers.run_fixture_turn') as cloud:
+            run.side_effect = lambda pid, model, messages, on_text, cancelled: on_text('Blue')
+            broker.send_prompt(tid, 'What color?')
+            self._wait_idle(broker, tid)
+            provider, model, messages = run.call_args.args[:3]
+            self.assertEqual((provider, model), ('local', 'smolvlm-500m'))
+            self.assertEqual(thread['messages'][-1]['provenance'], 'Vision · On this device')
+            ocr.assert_not_called()
+            picture, prompt = messages[-1]['content']
+            self.assertIn('Low tide 12:31', prompt['text'])
+            self.assertNotIn('private-name', prompt['text'])
+            self.assertNotIn(str(self.home), prompt['text'])
+            data = base64.b64decode(picture['image_url']['url'].split(',')[1])
+            self.assertNotIn(b'private metadata', data)
+            self.assertEqual(Image.open(BytesIO(data)).size, (1024, 640))
+            self.assertFalse(image.exists() or Path(doc['file_path']).exists())
+            broker.send_prompt(tid, 'Again')
+            self._wait_idle(broker, tid)
+            self.assertEqual([m['content'] for m in run.call_args.args[2]], ['What color?', 'Blue', 'Again'])
+            cloud.assert_not_called()
+
+    def test_local_screen_ocr_is_explicit_and_changed_image_is_rejected(self):
+        broker, thread = self._vision_broker()
+        tid = thread['id']
+        att = broker.stage_inspect_attachment(png_bytes=self._make_minimal_png(10, 4),
+                                               ocr_text='Press Go', open_ui=False)['attachment']
+        path = Path(att['image_path'])
+        broker.ui_state_payload()
+        path.write_bytes(self._make_minimal_png(11, 4))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            broker.send_prompt(tid, 'Describe')
+        broker._dispatch_ui_op(dict(op='set_model', model='qwen', thread_id=tid))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            broker.send_prompt(tid, 'Read')
+        broker._dispatch_ui_op(dict(op='use_ocr', thread_id=tid, attachment_id=att['id']))
+        self.assertFalse(path.exists())
+        self.assertEqual(thread['attachments'][0]['kind'], 'ocr')
+        self.assertFalse(thread['messages'])
+        with patch('local_models.generate') as run:
+            broker.send_prompt(tid, 'Read')
+            self._wait_idle(broker, tid)
+            self.assertIn('Press Go', run.call_args.args[2][-1]['content'])
+
+    def test_local_console_picture_and_failure_recovery(self):
+        broker, thread = self._vision_broker()
+        tid = thread['id']
+        scope = broker._console_scope_locked(thread)
+        self.assertTrue(scope['vision'])
+        pic = self._make_minimal_png(10, 4)
+        with patch('local_models.generate', side_effect=RuntimeError('Not enough memory.')) as run:
+            broker.send_prompt(tid, 'Describe', console_image=pic, console_revision=scope['revision'])
+            self._wait_idle(broker, tid)
+            self.assertEqual(run.call_args.args[2][-1]['content'][0]['type'], 'image_url')
+            self.assertEqual(thread['draft_text'], '')
+            broker.stage_clipboard_image(pic)
+            broker.send_prompt(tid, 'Try again')
+            self._wait_idle(broker, tid)
+            self.assertEqual(thread['draft_text'], 'Try again')
+            self.assertEqual(len(thread['attachments']), 1)
+            self.assertIn('memory', thread['messages'][-1]['error'])
+
+    def test_wav_is_an_unsent_transcript_and_busy_send_is_blocked(self):
+        broker, thread = self._vision_broker()
+        tid = thread['id']
+        with patch.object(broker.voice, 'transcribe_file') as transcribe:
+            broker.stage_files([str(self._file('note.wav', b'PCM fixture'))], thread_id=tid)
+            dest, name, raw, deliver = transcribe.call_args.args
+            self.assertEqual((dest, name, raw), (tid, 'note.wav', b'PCM fixture'))
+            with patch.object(broker.voice, 'snapshot', return_value=dict(thread_id=tid, state='transcribing')):
+                with self.assertRaisesRegex(ValueError, 'transcript'):
+                    broker.send_prompt(tid, 'Too soon')
+            deliver(dest, name, 'Meet at noon.')
+            self.assertFalse(thread['messages'])
+            att, = broker.ui_state_payload()['threads'][0]['attachments']
+            self.assertEqual((att['file_kind'], att['preview_text']), ('transcript', 'Meet at noon.'))
+            broker.remove_attachment(tid, attachment_id=att['id'])
+            self.assertFalse(Path(att['file_path']).exists())
+            broker.lock_path.touch()
+            deliver(dest, name, 'Late')
+            self.assertFalse(thread['attachments'])
+
     def test_offline_context_rejection_preserves_work_and_console_scope(self):
         from local_runtime import ContextTooLong
         row = dict(id='local', name='On This Device', protocol='inference', installed=True,
@@ -1950,7 +2069,7 @@ def check_composer_workflows(desktop, harness, ctx, perform, selected, save_shot
     save_shot('assistant-staged-files-compact-light')
 
     # The Attach menu and Ctrl+O. Escape closes the menu.
-    click('Attach a file, folder or image')
+    click('Attach a file, folder, picture or WAV recording')
     harness.pump(0.4)
     save_shot('assistant-attach-menu-light')
     keys('-k', 'Escape')
@@ -2550,11 +2669,18 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         # 8. Exercise the real composer, broker and writing review with only
         # the model inventory and response stream replaced by sample data.
         model = dict(id='qwen', label='Qwen 3 · 4B', efforts=[])
+        vision = dict(id='smolvlm-500m', label='SmolVLM · 500M (vision)', efforts=[])
         local = dict(id='local', name='On This Device', protocol='inference', installed=True,
-                     authState='signed_in', models=[model], defaultModel='qwen', defaultModelLabel=model['label'])
+                     authState='signed_in', models=[model, vision], vision_models=[vision['id']],
+                     defaultModel='qwen', defaultModelLabel=model['label'])
         calls = []
 
         def offline(provider, chosen, messages, on_text, cancelled):
+            if chosen == vision['id']:
+                assert provider == 'local' and messages[-1]['content'][0]['type'] == 'image_url'
+                calls.append(messages)
+                on_text('The image shows a desktop window.')
+                return 'The image shows a desktop window.'
             assert (provider, chosen) == ('local', 'qwen')
             calls.append(messages)
             if len(calls) == 1:
@@ -2635,6 +2761,77 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
             harness.wait(lambda: selected('LumenAssistant'), timeout=5)
             harness.pump(.35)
             both_shots('assistant-on-device')
+
+            before_vision = len(calls)
+            # Real compositor pixels from this disposable session, with fixture OCR.
+            crop = subprocess.check_output(['grim', '-g', '340,205 760x430', '-'])
+            broker.stage_inspect_attachment(png_bytes=crop, ocr_text='Pack a rain jacket, water, and your ticket.',
+                                            new_thread=True, open_ui=True)
+            ctx, perform = assistant_ui_ctx, assistant_ui_perform
+            harness.wait(lambda: ctx().get('attachment_count') == 1 and ctx().get('send_button_enabled'))
+            assert len(calls) == before_vision
+            assert perform('preview_attachment', {'index': 0})['ok']
+            harness.wait(lambda: ctx().get('attachment_preview_has_image') and ctx().get('attachment_preview_has_text'))
+            both_shots('assistant-on-device-ocr')
+            assert perform('confirm_review')['ok']
+            harness.wait(lambda: ctx().get('send_button_enabled') and 'OCR' in str(ctx().get('attachment_labels')))
+            perform('remove_attachment', {'index': 0})
+            harness.wait(lambda: ctx().get('attachment_count') == 0)
+            perform('set_model', {'model': vision['id']})
+            harness.wait(lambda: ctx().get('local_vision'))
+            broker.stage_clipboard_image(crop)
+            broker.stage_clipboard_image(crop)
+            harness.wait(lambda: ctx().get('attachment_count') == 2 and not ctx().get('send_button_enabled'))
+            perform('remove_attachment', {'index': 1})
+            harness.wait(lambda: ctx().get('attachment_count') == 1 and ctx().get('send_button_enabled'))
+            perform('set_composer', {'text': 'What does this screenshot show?'})
+            harness.pump(.3)
+            both_shots('assistant-on-device-vision')
+            assert perform('preview_attachment', {'index': 0})['ok']
+            harness.wait(lambda: ctx().get('attachment_preview_has_image'))
+            both_shots('assistant-on-device-picture')
+            keys('-k', 'Escape')
+            harness.wait(lambda: not ctx().get('attachment_preview_has_image'))
+            keys('-M', 'ctrl', '-k', 'Return', '-m', 'ctrl')
+            harness.wait(lambda: len(calls) == before_vision + 1 and not ctx().get('running'))
+            assert not broker._mcp_tokens
+            pdf = Path.home() / 'Documents/Assistant Samples/tide-table.pdf'
+            perform('attach_files', {'paths': [str(pdf)]})
+            harness.wait(lambda: ctx().get('attachment_count') == 1)
+            assert perform('preview_attachment', {'index': 0})['ok']
+            harness.wait(lambda: ctx().get('attachment_preview_has_text'))
+            both_shots('assistant-on-device-document')
+            keys('-k', 'Escape')
+            harness.wait(lambda: not ctx().get('attachment_preview_has_text'))
+            perform('remove_attachment', {'index': 0})
+            harness.wait(lambda: ctx().get('attachment_count') == 0)
+
+            # Import never opens the microphone. Hold the first transcript until Escape.
+            import wave
+            wav = pdf.with_name('Ferry memo.wav')
+            with wave.open(str(wav), 'wb') as output:
+                output.setparams((1, 2, 16000, 0, 'NONE', ''))
+                output.writeframes(b'\0\0' * 16000)
+            def transcribe(take):
+                take.stop.wait(6)
+                return 'Leave at noon. Meet beside the ferry terminal.'
+            with patch.object(broker.voice, '_speech_backend', return_value=dict(backend='whisper_vulkan')), \
+                    patch.object(broker.voice, '_transcribe', side_effect=transcribe) as speech:
+                perform('set_composer', {'text': 'Summarize this recording.'})
+                perform('attach_files', {'paths': [str(wav)]})
+                harness.wait(lambda: ctx().get('voice_state') == 'transcribing' and not ctx().get('send_button_enabled'))
+                keys('-k', 'Escape')
+                harness.wait(lambda: ctx().get('voice_state') == 'idle')
+                assert ctx()['attachment_count'] == 0
+                speech.side_effect = None
+                speech.return_value = 'Leave at noon. Meet beside the ferry terminal.'
+                perform('attach_files', {'paths': [str(wav)]})
+                harness.wait(lambda: ctx().get('attachment_count') == 1 and ctx().get('send_button_enabled'))
+                assert perform('preview_attachment', {'index': 0})['ok']
+                harness.wait(lambda: ctx().get('attachment_preview_has_text'))
+                both_shots('assistant-on-device-transcript')
+                assert len(calls) == before_vision + 1
+                keys('-k', 'Escape')
 
     finally:
         desktop.assistant.shutdown()

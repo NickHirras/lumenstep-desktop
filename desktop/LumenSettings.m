@@ -208,7 +208,7 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
-    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm"},
+    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma smolvlm pictures vision ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm"},
     {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor"},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
     {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect"},
@@ -5218,7 +5218,7 @@ enum { PrinterRowCompact = 440 };
     }
     BOOL available=number(info,@"available"), busy=number(info,@"busy"), hasTerms=NO;
     NSString *loaded=text(info,@"loaded");
-    [self help:available ? @"Download a text model from Hugging Face, then choose On This Device in Assistant. Your conversations stay on this computer."
+    [self help:available ? @"Download from Hugging Face for this account, then choose On This Device in Assistant. SmolVLM includes the image projector for pictures."
         : @"Install lumenstep-inference through APT to run models on this computer."];
     NSArray *performanceIDs=words(@"automatic|performance|balanced|battery|gpu-free");
     NSArray *performanceNames=words(@"Automatic|Best Performance|Balanced|Best Battery Life|Keep GPU Free");
@@ -5256,7 +5256,7 @@ enum { PrinterRowCompact = 440 };
         [self localModelRow:model info:info];
     }
     if ([models count] && available)
-        [self help:@"Models unload automatically when idle. Optimize uses sample text and can take several minutes. Local requests wait until it finishes. Package energy includes other CPU work and may exclude graphics."];
+        [self help:@"Models unload automatically when idle. Optimize uses sample text or pictures and can take several minutes. Local requests wait until it finishes. Package energy includes other CPU work and may exclude graphics."];
     if (hasTerms)
         [self buttons:[NSArray arrayWithObject:[self button:@"Read Gemma Terms of Use…" key:@"model.terms"]]];
 

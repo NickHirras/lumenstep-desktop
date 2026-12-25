@@ -34,6 +34,18 @@ assert not Path('/home').exists() and not Path('/run').exists()
 assert sorted(os.listdir('/ipc')) == []
 assert not [name for name in os.environ if name.startswith(('LUMEN', 'DBUS', 'XDG'))]
 assert Path('/model.gguf').read_bytes() == b'fixture'
+if '--mmproj' in sys.argv:
+    projector = Path(sys.argv[sys.argv.index('--mmproj') + 1])
+    assert projector.read_bytes() == b'projector'
+    assert '--no-mmproj-offload' in sys.argv
+    try:
+        projector.open('ab')
+    except OSError:
+        pass
+    else:
+        sys.exit(1)
+else:
+    assert not Path('/projector.gguf').exists()
 assert len(Path('/proc/net/route').read_text().splitlines()) == 1
 try:
     open('/model.gguf', 'ab')
@@ -189,6 +201,28 @@ class Worker(unittest.TestCase):
         self.assertNotIn('tokens_per_second', final)
         self.assertNotIn('context', final)
         self.assertFalse(final['streaming'])
+
+    def test_projector_is_read_only_counted_and_part_of_worker_identity(self):
+        projector = self.root/'mmproj.gguf'
+        projector.write_bytes(b'projector')
+        def ask():
+            return runtime.generate(self.path, [dict(role='user', content=runtime._vision_sample('blue'))],
+                                    lambda _: None, lambda: False, projector=projector)
+        self.assertEqual(ask(), '1 2 3')
+        first = runtime.status()['instance']
+        self.assertEqual(ask(), '1 2 3')
+        self.assertEqual(first, runtime.status()['instance'])
+        self.ask()
+        self.assertNotEqual(first, runtime.status()['instance'])
+        runtime.unload()
+        with projector.open('wb') as f:
+            f.truncate(4 << 30)
+        with self.assertRaisesRegex(RuntimeError, 'memory'):
+            ask()
+        projector.unlink()
+        projector.symlink_to(self.path)
+        with self.assertRaisesRegex(RuntimeError, 'Download'):
+            ask()
 
     def test_pressure_saver_and_cancellation(self):
         self.ask()

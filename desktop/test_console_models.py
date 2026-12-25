@@ -191,6 +191,29 @@ class Dashboard(unittest.TestCase):
         self.assertIn('verification failed', self.request()['status'])
         self.worker.assert_not_called()
 
+    def test_vision_trial_reviews_and_verifies_the_pair(self):
+        spec = models.CATALOG['tiny']
+        models.CATALOG['tiny'] = models.Model(spec.name, spec.source, spec.size, spec.digest,
+                                              projector=models.Artifact('Projection', 'unused', 4, spec.digest))
+        self.assertFalse(self.request()['models'])
+        path = models._projector('tiny')
+        path.write_bytes(b'tiny')
+        token = self.request()['actions']['tiny']['load']
+        path.unlink()
+        path.write_bytes(b'xxxx')
+        with self.assertRaises(ValueError):
+            self.request('apply', token)
+        for data in (b'xxxx', b'tiny'):
+            path.write_bytes(data)
+            done = threading.Event()
+            fingerprint = models.dashboard()['installed']['tiny']
+            models.start_trial('load', 'tiny', fingerprint, '', lambda: not models._active and done.set())
+            self.assertTrue(done.wait(2))
+            if data == b'xxxx':
+                self.worker.assert_not_called()
+        self.worker.assert_called_once()
+        self.assertEqual(self.worker.call_args.kwargs, dict(projector=path))
+
     def test_bounded_trial_stop_and_timeout(self):
         started, finished = threading.Event(), threading.Event()
 

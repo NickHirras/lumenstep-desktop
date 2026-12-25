@@ -27,9 +27,15 @@ Label managed inference **On This Device**. External loopback services may send 
 3. **Offer few tools.** Send at most 12 schemas relevant to the request, in fewer than 650 tokens, so tools never crowd out the question.
 4. **Inference never gets Full Access.** Keep **Full Access** disabled, with the reason in its help text, and leave External MCP Servers to subscription agents. External loopback services get no Desktop MCP and no folders.
 
-### Pictures become text
+### Reviewed pictures, documents and recordings
 
-On **Send**, read an attached image with offline Tesseract and ZBar and mark the turn **`Recognized text · On this device`**. Never imply that the model saw the picture. Refuse only when the image has no recognizable text or code and the prompt is empty. Keep the draft and the chip, and say what to add.
+In **On This Device**, make each attachment chip a keyboard-accessible preview with a separate remove action. Name the model and what it receives. Show a thumbnail for an image and an excerpt for document text, OCR and transcripts. Preview and removal leave the draft unsent. Where a capture includes OCR, offer **Use Recognized Text** to discard the image.
+
+For SmolVLM, accept one still per message. Disable both Send and its shortcut for additional pictures and explain how to continue. Mark visual input **Vision · On this device** and identify any accompanying recognized text. Omit desktop tools and folders. A missing model or projector keeps the draft local.
+
+Transcribe only a recording the user chooses. Keep the microphone off during file import. **Escape** stops transcription, and the lock screen cancels it. Review the transcript before sending.
+
+For text models, on **Send**, read an attached image with offline Tesseract and ZBar and mark the turn **`Recognized text · On this device`**. Never imply that the model saw the picture. Refuse only when the image has no recognizable text or code and the prompt is empty. Keep the draft and the chip, and say what to add.
 
 ### Long material in 4,096 tokens
 
@@ -188,6 +194,8 @@ Power users can arm **Full Access** per thread in `LumenAssistant` or as the def
 | Review a guest command with quoted arguments, then change the sandbox revision or revoke the thread before approving. Try again with current access | The review displays the exact arguments and explains privilege and output exposure. A stale approval runs no command. Current approval runs in the guest and returns bounded untrusted text |
 | Browse the installer catalog, cancel a download, then change the selected entry’s checksum during a second review. Approve a fresh selection and finish installation after shutting down the guest | Browsing and cancellation make no network request. The stale review makes no download. A verified download starts shut down and offline. Installation Finished is unavailable while the guest runs. After shutdown its review identifies the guest and network access, then ejects the disc and starts from the virtual disk |
 | Trigger a Tier-3 tool (`files_move_to_trash` or `calendar_save_event`) while the Assistant window is closed | Live Update Pill shows `Needs approval`; reopening Assistant (`Super+A`) shows the inline approval card and completes or denies cleanly |
+| Attach a screenshot with OCR, review it by keyboard, then keep only the text. Repeat with SmolVLM and two pictures. | Text review discards the pixels without sending. Removing one picture enables Send and Ctrl+Enter. The visual reply identifies Vision and has no desktop tools. |
+| Open a PDF chip, remove it and import a WAV. Press Escape during transcription, then try again. | The excerpt identifies the source. Cancellation preserves the draft and adds no chip. Retry stages a removable transcript without microphone access or automatic dispatch. |
 | Open empty threads with an error selection, OCR capture, or attached project folder; invoke `ask_question` and a draft/file `lumen-mcp` tool | Empty-state starters adapt locally and pre-fill the composer without sending; `ask_question` pauses with `Needs answer` and resolves via option click, custom **Answer**, or **Skip**; verified tool-outcome chips focus or reveal the created artifact and report missing files safely |
 | Inspect an archive with a traversal name and an oversized entry. Preview a batch rename, approve it, then undo it. Repeat with a name that is taken | Nothing is extracted, the name is marked and the text is cut at 64 KiB. The preview needs no approval, the rename asks once and undo restores every name. A conflict changes no file |
 | Ask for a system snapshot while a process has a token in its arguments, then ask to stop that process and to install a package | The token never appears. Activity Monitor and Store open for the user, and no signal is sent or package changed |

@@ -531,6 +531,13 @@ class CaptureInspectUnitTests(unittest.TestCase):
             self.assertEqual((staged_call['width'], staged_call['height']), (640, 360))
             self.assertEqual(staged_call['region_label'], '640×360')
 
+            with patch.object(ctrl.desktop.assistant, 'stage_inspect_attachment',
+                              side_effect=ValueError('Remove an attachment first.')), patch.object(ctrl, 'close_dialog') as close:
+                ctrl._open_inspect_in_assistant('')
+                close.assert_not_called()
+                self.assertEqual(ctrl.status_note, 'Remove an attachment first.')
+                self.assertTrue(ctrl.error)
+
             # 2. Smart actions dispatch locally without leaking unrelated text or auto-sending
             smart = capture.classify_inspect_actions(
                 'Traceback (most recent call last):\nValueError: bad on 2026-12-28 at 14:30\nContact dev@lumenstep.org',

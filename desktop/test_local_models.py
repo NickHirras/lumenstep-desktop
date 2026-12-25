@@ -19,7 +19,13 @@ import local_runtime
 
 BODY = b'GGUF' + b'abc' * 200
 KEY = 'test-llm'
+VISION = 'smolvlm-500m'
+PROJECTOR = b'GGUF' + b'projector' * 100
 MESSAGES = [dict(role='user', content='Tell me something.')]
+IMAGE_MESSAGES = [dict(role='user', content=[
+    dict(type='text', text='Describe this.'),
+    dict(type='image_url', image_url=dict(url='data:image/png;base64,AA==')),
+])]
 
 
 class Response(io.BytesIO):
@@ -83,12 +89,106 @@ class CatalogTest(unittest.TestCase):
         with patch.object(local_runtime, 'generate', return_value='answer') as generate:
             self.assertEqual(models.generate('local', KEY, MESSAGES, print, lambda: False), 'answer')
             self.assertEqual(generate.call_args.args[:2], (self.path, MESSAGES))
+            self.assertEqual(generate.call_args.kwargs, dict(grammar=None))
         with patch.object(local_runtime, 'unload', return_value=True) as unload:
             models.action('unload', 'sample')
             unload.assert_called_once_with(expected='sample')
         models.action('remove', KEY)
         self.assertFalse(self.path.exists())
         self.assertEqual(models.providers(), [])
+
+    def add_vision(self):
+        spec = models.Model('SmolVLM · 500M (vision)', 'test/weights', len(BODY), sha256(BODY).hexdigest(),
+                            projector=models.Artifact('SmolVLM image projector', 'test/projector',
+                                                      len(PROJECTOR), sha256(PROJECTOR).hexdigest()))
+        self.enterContext(patch.dict(models.CATALOG, {VISION: spec}))
+        return models._file(VISION), models._projector(VISION)
+
+    def test_vision_download_stops_and_resumes_as_one_job(self):
+        weights, projector = self.add_vision()
+        part = projector.with_suffix('.part')
+        with patch.object(models.shutil, 'disk_usage', return_value=SimpleNamespace(free=(64 << 20) + len(BODY))):
+            self.assertIn('storage', self.run_job('install', VISION)['status'])
+        self.fetch.assert_not_called()
+
+        self.fetch.side_effect = [Response(), Response(PROJECTOR[:12])]
+        finished = threading.Event()
+
+        def changed():
+            if not models._active:
+                finished.set()
+            elif part.exists() and models._progress > len(BODY) / (len(BODY) + len(PROJECTOR)):
+                models.action('cancel', VISION)
+
+        models.action('install', VISION, changed)
+        self.assertTrue(finished.wait(3))
+        state = models.snapshot()
+        self.assertIn('Download stopped', state['status'])
+        row = next(row for row in state['models'] if row['id'] == VISION)
+        self.assertTrue(row['partial'])
+        self.assertFalse(row['installed'])
+        self.assertTrue(weights.exists())
+        self.assertFalse(projector.exists())
+        self.assertEqual(part.read_bytes(), PROJECTOR[:12])
+        self.assertEqual(models.providers(), [])
+        self.assertEqual(state['defaultModel'], '')
+        with self.assertRaisesRegex(ValueError, 'Download this model'):
+            models.generate('local', VISION, IMAGE_MESSAGES, print, lambda: False)
+        self.fetch.side_effect = [Response(PROJECTOR, offset=12)]
+        state = self.run_job('install', VISION)
+        self.assertIn('is ready', state['status'])
+        self.assertEqual(state['progress'], 1)
+        self.assertEqual(self.fetch.call_count, 3)
+        request = self.fetch.call_args.args[0]
+        self.assertEqual(request.full_url, 'https://huggingface.co/test/projector')
+        self.assertEqual(request.get_header('Range'), 'bytes=12-')
+        self.assertEqual(projector.read_bytes(), PROJECTOR)
+        self.assertEqual(projector.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(models.providers()[0]['vision_models'], [VISION])
+        self.assertEqual(models.providers()[0]['summarySubtitle'], 'Offline · Text and images')
+        weights.with_suffix('.part').touch()
+        models.action('remove', VISION)
+        self.assertFalse(any(p.exists() for p in (weights, projector, weights.with_suffix('.part'), part)))
+        self.assertEqual(models.providers(), [])
+
+    def test_vision_rejects_unverified_projector_and_passes_verified_paths(self):
+        weights, projector = self.add_vision()
+        self.fetch.side_effect = [Response(), Response(bytes(len(PROJECTOR)))]
+        self.assertIn('Verification failed', self.run_job('install', VISION)['status'])
+        self.assertFalse(projector.exists())
+        self.assertFalse(projector.with_suffix('.part').exists())
+        self.fetch.side_effect = [Response(PROJECTOR)]
+        with patch.object(local_runtime, 'benchmarks', return_value=[]) as benchmarks, \
+                patch.object(local_runtime, 'generate', return_value='answer') as generate, \
+                patch.object(local_runtime, 'optimize', return_value='Optimized for CPU.') as optimize:
+            self.run_job('install', VISION)
+            benchmarks.assert_called_once_with(weights, projector=projector)
+            self.assertEqual(models.generate('local', VISION, IMAGE_MESSAGES, print, lambda: False), 'answer')
+            self.assertEqual(generate.call_args.args[:2], (weights, IMAGE_MESSAGES))
+            self.assertEqual(generate.call_args.kwargs, dict(grammar=None, projector=projector))
+            self.assertEqual(self.run_job('optimize', VISION)['status'], 'Optimized for CPU.')
+            self.assertEqual(optimize.call_args.args[0], weights)
+            self.assertEqual(optimize.call_args.kwargs, dict(projector=projector))
+            for path in (weights, projector):
+                with self.subTest(path=path.name):
+                    good = path.read_bytes()
+                    path.write_bytes(bytes(len(good)))
+                    with self.assertRaisesRegex(ValueError, 'Verification failed'):
+                        models.generate('local', VISION, IMAGE_MESSAGES, print, lambda: False)
+                    self.assertIn('Verification failed', self.run_job('optimize', VISION)['status'])
+                    path.write_bytes(good)
+            generate.assert_called_once()
+            optimize.assert_called_once()
+
+    def test_multimodal_lists_never_reach_text_only_or_external_services(self):
+        self.run_job()
+        models._save_services({'ollama': [VISION]})
+        with patch.object(local_runtime, 'generate') as generate, patch.object(models, '_external') as external:
+            for provider, key in [('local', KEY), ('ollama', VISION)]:
+                with self.assertRaisesRegex(ValueError, 'model that supports images'):
+                    models.generate(provider, key, IMAGE_MESSAGES, print, lambda: False)
+            generate.assert_not_called()
+            external.assert_not_called()
 
     def test_ryzen_files_are_explicit_resumable_and_never_an_assistant_identity(self):
         bundle = ('Tiny', 'rev', tuple((name, len(BODY), sha256(BODY).hexdigest())
@@ -215,10 +315,13 @@ class CatalogTest(unittest.TestCase):
         self.assertTrue(self.run_job()['models'][0]['installed'])
 
     def test_optimize_has_same_cancellation_scope(self):
-        self.run_job()
+        with patch.object(local_runtime, 'benchmarks', return_value=[]) as benchmarks:
+            self.run_job()
+            benchmarks.assert_called_once_with(self.path)
         with patch.object(local_runtime, 'optimize', return_value='Optimized for CPU.') as optimize:
             self.assertEqual(self.run_job('optimize')['status'], 'Optimized for CPU.')
             self.assertEqual(optimize.call_args.args[0], self.path)
+            self.assertEqual(optimize.call_args.kwargs, {})
         self.assertTrue(self.path.exists())
 
     def test_service_is_opt_in_streams_and_can_be_disconnected(self):
@@ -369,6 +472,22 @@ class CatalogTest(unittest.TestCase):
 
 
 class Recommendations(unittest.TestCase):
+    def test_vision_catalog_reports_combined_storage_and_memory(self):
+        with patch.object(models, '_capacity', return_value=(8 << 30, 4)):
+            row = next(row for row in models.snapshot()['models'] if row['id'] == VISION)
+        self.assertEqual(row['name'], 'SmolVLM · 500M (vision)')
+        self.assertEqual(row['detail'], 'ggml-org · Apache 2.0')
+        self.assertEqual(row['terms'], '')
+        self.assertEqual(row['size'], '0.55 GB')
+        self.assertIn('Allow about 1.6 GB of memory.', row['guidance'])
+        self.assertFalse(row['recommended'])
+        self.assertTrue(models.supports_vision(VISION))
+        self.assertFalse(models.supports_vision('gemma3-4b'))
+        self.assertFalse(models.supports_vision('unknown'))
+        self.assertEqual(models._projector(VISION).name, 'smolvlm-500m-mmproj.gguf')
+        with self.assertRaises(ValueError):
+            models._projector('gemma3-4b')
+
     def test_before_download(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, LUMEN_PERSONAL='1',
                                                                 XDG_DATA_HOME=home):

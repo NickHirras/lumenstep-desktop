@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -226,6 +227,7 @@ class CameraMCPTests(unittest.TestCase):
         self.assertIn('plan.jpg', request['prompt'])
         attached = request['attachment']
         copy = Path(attached['image_path'])
+        self.assertEqual(attached['sha256'], hashlib.sha256(copy.read_bytes()).hexdigest())
         self.assertEqual((attached['text'], attached['width'], attached['height']), ('Ship on Friday', 2048, 1024))
         self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(copy.parent.stat().st_mode), 0o700)

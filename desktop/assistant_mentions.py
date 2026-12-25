@@ -6,17 +6,19 @@ Calendar events for the `@` list. Listing is a local lookup that calls no model
 and sends nothing. Content is read only when the user picks a row. Preview
 sessions list open windows only, because the other sources are personal history.
 
-`VoicePrompt` records one push-to-talk prompt into a private WAV and transcribes
-it with the Whisper engine installed on this computer. The WAV is unlinked as
-soon as the transcript is ready, on cancel, and when the screen locks.
+`VoicePrompt` transcribes a push-to-talk recording or an explicitly chosen WAV
+with the Whisper engine installed on this computer. The private WAV is unlinked
+as soon as the transcript is ready, on cancel, and when the screen locks.
 
 Neither holds anything while `$LUMEN_RUN/locked` exists.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,7 @@ import secrets
 import subprocess
 import threading
 import time
+import wave
 
 import dictation
 from demo_mode import private_window
@@ -465,6 +468,8 @@ CPU_THREADS = 6
 _STATUS_SECONDS = 30.0
 _TRANSCRIBE_SECONDS = 180.0
 _WAV_HEADER_BYTES = 44
+MAX_AUDIO_FILE_BYTES = 24 * 1024 * 1024
+_IMPORT_RATES = (16000, 44100, 48000)
 _SETTINGS = 'System Settings → Input Devices → Dictation'
 
 
@@ -499,9 +504,13 @@ class _Cancelled(Exception):
     pass
 
 
+class _InvalidAudio(ValueError):
+    pass
+
+
 @dataclass(eq=False)
 class _Take:
-    """One recording, from the first sample until its WAV is gone."""
+    """One recording or import, until its private WAV is gone."""
     thread_id: str
     path: Path
     fd: int
@@ -512,10 +521,11 @@ class _Take:
     cancelled: bool = False
     stop: threading.Event = field(default_factory=threading.Event)
     capture: subprocess.Popen | None = None
+    imported: bool = False
 
 
 class VoicePrompt:
-    """Records one prompt at a time. The transcript goes to `on_text` and is never sent."""
+    """Transcribes one recording or file at a time for an unsent draft."""
 
     def __init__(self, runtime_dir: Path, *, personal: bool = False, desktop=None,
                  on_main=lambda fn: fn(), on_change=lambda: None,
@@ -538,11 +548,14 @@ class VoicePrompt:
 
     # --- Availability ---
 
+    def _speech_backend(self) -> dict:
+        config = dictation.DictationConfig.load(dictation.default_pref_path(), personal=self.personal)
+        return dictation.discover_backend(config.model)
+
     def _probe(self) -> dict:
         if _voice_fixture(self.runtime_dir) is not None:
             return {'available': True, 'hint': '', 'muted': False, 'source': '', 'backend': {'backend': 'fixture'}}
-        config = dictation.DictationConfig.load(dictation.default_pref_path(), personal=self.personal)
-        backend = dictation.discover_backend(config.model)
+        backend = self._speech_backend()
         source, muted, found = dictation.probe_default_source()
         hint = ''
         if backend['backend'] not in ('whisper_vulkan', 'faster_whisper'):
@@ -564,12 +577,12 @@ class VoicePrompt:
             self.on_change()
         return status
 
-    def snapshot(self) -> dict:
+    def snapshot(self, *, refresh: bool = True) -> dict:
         """State for the composer. A stale availability check runs in the background."""
         with self._lock:
             take, status = self._take, self._status
             stale = status is None or time.monotonic() - self._status_at > _STATUS_SECONDS
-            check = stale and not self._checking
+            check = refresh and stale and not self._checking and not (take and take.imported)
             self._checking = self._checking or check
         if check:
             threading.Thread(target=self._refresh, daemon=True).start()
@@ -589,20 +602,21 @@ class VoicePrompt:
             take = self._take
         if take is None:
             self.start(thread_id)
+        elif take.imported:
+            raise RuntimeError('An audio file is already being transcribed.')
         else:
             take.stop.set()
 
     def start(self, thread_id: str) -> None:
-        if self.lock_path.exists():
-            raise RuntimeError(_LOCKED)
+        with self._lock:
+            self._require_idle()
         status = self._refresh()
         if not status['available']:
             raise RuntimeError(status['hint'])
         if status['muted']:
             raise RuntimeError('The microphone is muted. Unmute it, then try again.')
         with self._lock:
-            if self._take is not None:
-                raise RuntimeError('Voice input is already on.')
+            self._require_idle()
             self._wipe()
             path, fd = self._create_wav()
             take = _Take(thread_id, path, fd, status['backend'], _voice_fixture(self.runtime_dir))
@@ -621,6 +635,101 @@ class VoicePrompt:
         threading.Thread(target=self._run, args=(take,), daemon=True).start()
         self.on_change()
 
+    def _require_idle(self) -> None:
+        if self.lock_path.exists():
+            raise RuntimeError(_LOCKED)
+        if self._take is not None:
+            raise RuntimeError('Assistant is already recording or transcribing audio.')
+
+    def transcribe_file(self, thread_id: str, name: str, raw: bytes,
+                        on_transcript: Callable[[str, str, str], None]) -> None:
+        """Transcribe a picked WAV asynchronously and deliver (thread_id, name, text).
+
+        Refusals before starting raise ValueError or RuntimeError. The worker calls
+        on_error for processing failures and drops results on cancel or screen lock.
+        """
+        with self._lock:
+            self._require_idle()
+            if len(raw) > MAX_AUDIO_FILE_BYTES:
+                raise ValueError('Choose a WAV file that is 24 MiB or smaller.')
+            try:
+                path, fd = self._create_wav()
+                os.close(fd)
+            except OSError as exc:
+                raise RuntimeError('Assistant could not prepare the audio file for transcription.') from exc
+            take = _Take(thread_id, path, -1, {}, state='transcribing', imported=True)
+            self._take = take
+        self.on_change()
+        try:
+            threading.Thread(target=self._run_import, args=(take, name, raw, on_transcript), daemon=True).start()
+        except RuntimeError:
+            self._discard(take)
+            self.on_change()
+            raise
+
+    def _run_import(self, take: _Take, name: str, raw: bytes,
+                    on_transcript: Callable[[str, str, str], None]) -> None:
+        text, error = '', ''
+        try:
+            self._check(take)
+            self._prepare_import(take, raw)
+            self._check(take)
+            take.backend = self._speech_backend()
+            self._check(take)
+            if (take.backend['backend'] not in ('whisper_vulkan', 'faster_whisper')
+                    or not take.backend.get('selected_ready', True)):
+                error = f'Install the selected speech model in {_SETTINGS}, then try again.'
+            else:
+                text = self._transcribe(take)
+                if not text:
+                    error = 'No speech was heard in this audio file.'
+        except _Cancelled:
+            return
+        except _InvalidAudio as exc:
+            error = str(exc)
+        except Exception:  # backend details could contain private data
+            error = f'This audio file could not be transcribed. Check the speech model in {_SETTINGS}.'
+        finally:
+            with self._lock:
+                deliver = not take.cancelled and not self.lock_path.exists()
+                self._discard(take)
+        try:
+            if deliver:
+                if error:
+                    self.on_error(take.thread_id, error)
+                else:
+                    on_transcript(take.thread_id, name, text)
+        finally:
+            self.on_change()
+
+    def _prepare_import(self, take: _Take, raw: bytes) -> None:
+        try:
+            with wave.open(io.BytesIO(raw), 'rb') as wav:
+                channels, rate, frames = wav.getnchannels(), wav.getframerate(), wav.getnframes()
+                if (wav.getsampwidth() != 2 or channels not in (1, 2) or rate not in _IMPORT_RATES):
+                    raise _InvalidAudio('Choose a 16-bit PCM WAV with one or two channels at 16, 44.1 or 48 kHz.')
+                if frames > rate * VOICE_SECONDS:
+                    raise _InvalidAudio('Choose a WAV file that is 2 minutes or shorter.')
+                pcm = wav.readframes(frames + 1)
+                if not frames or len(pcm) != frames * channels * 2:
+                    raise _InvalidAudio('This WAV file is empty or incomplete.')
+        except (wave.Error, EOFError) as exc:
+            raise _InvalidAudio('Choose a valid 16-bit PCM WAV file.') from exc
+        if (channels, rate) != (dictation.CHANNELS, dictation.SAMPLE_RATE):
+            # Feed only validated PCM to FFmpeg. The pipe can carry at most two minutes of audio.
+            command = ['ffmpeg', '-nostdin', '-v', 'error', '-protocol_whitelist', 'pipe',
+                       '-f', 's16le', '-ar', str(rate), '-ac', str(channels), '-i', 'pipe:0',
+                       '-threads', '2', '-ac', str(dictation.CHANNELS), '-ar', str(dictation.SAMPLE_RATE),
+                       '-f', 's16le', 'pipe:1']
+            try:
+                pcm = self._run_audio_process(take, command, timeout=15, data=pcm)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise _InvalidAudio('Assistant could not convert this WAV for transcription.') from exc
+        self._check(take)
+        with take.path.open('r+b') as wav:
+            wav.write(dictation._build_wav_header(len(pcm)))
+            wav.write(pcm)
+
     def cancel(self) -> bool:
         """Stop at once and drop the audio. Nothing reaches the composer."""
         with self._lock:
@@ -636,7 +745,12 @@ class VoicePrompt:
         os.chmod(self.folder, 0o700)
         path = self.folder / f'voice-{secrets.token_hex(12)}.wav'
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        os.write(fd, dictation._build_wav_header(0))
+        try:
+            os.write(fd, dictation._build_wav_header(0))
+        except OSError:
+            os.close(fd)
+            dictation.cleanup_wav(path)
+            raise
         return path, fd
 
     @staticmethod
@@ -699,9 +813,11 @@ class VoicePrompt:
             pass
 
     def _check(self, take: _Take) -> None:
-        if self.lock_path.exists() and not take.cancelled:
-            self.cancel()
-        if take.cancelled:
+        if self.lock_path.exists() or take.cancelled:
+            if not take.cancelled:
+                with self._lock:
+                    self._discard(take)
+                self.on_change()
             raise _Cancelled
 
     def _run(self, take: _Take) -> None:
@@ -740,15 +856,25 @@ class VoicePrompt:
         if not dictation.wav_has_speech_energy(take.path):
             return ''
         command, env = whisper_command(take.backend, take.path)
-        deadline = time.monotonic() + _TRANSCRIBE_SECONDS
-        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        if take.imported:
+            env['HF_HUB_OFFLINE'] = '1'
+        out = self._run_audio_process(take, command, timeout=_TRANSCRIBE_SECONDS, env=env)
+        return _one_line(dictation.clean_whisper_raw_output(out.decode('utf-8', 'replace')), 16384)
+
+    def _run_audio_process(self, take: _Take, command: list[str], *, timeout: float,
+                           env: dict | None = None, data: bytes | None = None) -> bytes:
+        self._check(take)
+        deadline = time.monotonic() + timeout
+        with subprocess.Popen(command, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=env) as proc:
             try:
                 while True:
                     try:
-                        out, _ = proc.communicate(timeout=0.2)
+                        out, _ = proc.communicate(input=data, timeout=0.2)
                         break
                     except subprocess.TimeoutExpired:
+                        data = None  # communicate retains any input still waiting to be sent
                         self._check(take)
                         if time.monotonic() > deadline:
                             raise
@@ -757,4 +883,4 @@ class VoicePrompt:
                 raise
         if proc.returncode:
             raise subprocess.CalledProcessError(proc.returncode, command[:1])
-        return _one_line(dictation.clean_whisper_raw_output(out.decode('utf-8', 'replace')), 16384)
+        return out

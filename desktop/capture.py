@@ -5292,18 +5292,24 @@ class Capture:
         width = int(inspect_info.get('width') or 0)
         height = int(inspect_info.get('height') or 0)
         region_label = f'{width}×{height}' if (width > 0 and height > 0) else ''
+        try:
+            if hasattr(assistant, 'stage_inspect_attachment'):
+                assistant.stage_inspect_attachment(
+                    png_bytes=png_bytes,
+                    ocr_text=source,
+                    width=width,
+                    height=height,
+                    region_label=region_label,
+                )
+            else:
+                title = f'Screen Inspect ({region_label})' if region_label else 'Screen Inspect OCR'
+                assistant.show(attachment={'kind': 'image' if png_bytes else 'ocr', 'title': title, 'text': source})
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.error = True
+            self.status_note = str(exc) if isinstance(exc, ValueError) else 'Could not open this capture in Assistant.'
+            self.publish()
+            return
         self.close_dialog()
-        if hasattr(assistant, 'stage_inspect_attachment'):
-            assistant.stage_inspect_attachment(
-                png_bytes=png_bytes,
-                ocr_text=source,
-                width=width,
-                height=height,
-                region_label=region_label,
-            )
-        else:
-            title = f'Screen Inspect ({region_label})' if region_label else 'Screen Inspect OCR'
-            assistant.show(attachment={'kind': 'image' if png_bytes else 'ocr', 'title': title, 'text': source})
 
     def _launch_desktop_app(self, app_name: str, binary_rel: str, args: list[str], fail_note: str) -> bool:
         if hasattr(self.desktop, 'open'):

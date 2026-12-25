@@ -451,9 +451,14 @@ class PreviewOCRTests(unittest.TestCase):
         assistant.close()
         (request,) = assistant.requests
         self.assertIn('(p. 1–4)', request['prompt'])
-        broker = mock.Mock(home_dir=self.home, runtime_dir=self.runtime)
-        broker._staged_path = lambda att: AssistantBroker._staged_path(broker, att)
-        text = AssistantBroker._read_staged_text(broker, request['attachment'])
+        broker = AssistantBroker.__new__(AssistantBroker)
+        broker.home_dir, broker.runtime_dir = self.home, self.runtime
+        att = request['attachment']
+        self.assertEqual(att['source'], 'ocr')
+        text = broker._read_staged_text(att)
+        Path(att['file_path']).write_text('Different document')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            broker._read_staged_text(att)
         self.assertIn('## Page 1\n\nTyped page\n\n## Page 2\n\nHarbor survey', text)
 
     def test_a_failed_hand_off_leaves_no_copy(self):

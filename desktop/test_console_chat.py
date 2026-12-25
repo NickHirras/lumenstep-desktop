@@ -35,6 +35,13 @@ class ConsoleChatTests(unittest.TestCase):
         self.thread = b.threads[0]
         self.id = self.thread['id']
 
+    def test_send_does_not_probe_microphone_availability(self):
+        with patch.object(self.broker.voice, '_refresh') as probe:
+            scope = self.broker.console_chat(self.id)
+            self.broker.send_prompt(self.id, 'Hello', console_revision=scope['revision'])
+            probe.assert_not_called()
+            self.assertFalse(self.broker.voice._checking)
+
     def test_safe_new_thread_and_no_auto_enable(self):
         b = self.broker
         b.config.full_access_default = True
@@ -140,6 +147,8 @@ class ConsoleChatTests(unittest.TestCase):
         view.key('\n')
         view.key('\n')
         self.assertIn('Send image to', view.chat.review_prompt())
+        with patch.dict(view.chat.state, provider='local'):
+            self.assertIn('On this device only', str(list(view.chat._review_rows())))
         view.screen.getmaxyx.return_value = (12, 24)
         view.draw()
         view.screen.get_wch.side_effect = iter('[200~y\n\x1b[201~')

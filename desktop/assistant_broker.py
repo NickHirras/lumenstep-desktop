@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import base64
 import hashlib
 import html
 from io import BytesIO
@@ -57,7 +58,7 @@ from assistant_drivers import (
     resolve_lumen_mcp_command,
 )
 from assistant_checkpoints import CheckpointActions, TurnCheckpoints, public_message
-from assistant_mentions import MentionCatalog, VoicePrompt
+from assistant_mentions import MAX_AUDIO_FILE_BYTES, MentionCatalog, VoicePrompt
 from assistant_playbooks import PlaybookCatalog, default_playbooks_dir
 
 
@@ -303,12 +304,14 @@ def read_attachable_file(path: str | Path, *, home: Path) -> tuple[str, bytes]:
         raise PermissionError(f'{label} is in a protected credential location and cannot be attached.')
     if ext in IMAGE_EXTENSIONS:
         limit, size = MAX_IMAGE_BYTES, '16 MB'
+    elif ext == 'wav':
+        limit, size = MAX_AUDIO_FILE_BYTES, '24 MB'
     elif ext == 'pdf':
         limit, size = MAX_PDF_BYTES, '64 MB'
     elif ext in TEXT_EXTENSIONS:
         limit, size = MAX_TEXT_BYTES, '128 KB'
     else:
-        raise ValueError(f'{label} is not a supported type. Attach an image, PDF, text or code file.')
+        raise ValueError(f'{label} is not a supported type. Attach an image, PDF, WAV, text or code file.')
     try:
         fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
@@ -364,6 +367,24 @@ def normalize_image(raw: bytes) -> tuple[bytes, str, int, int]:
         return out.getvalue(), 'PNG', image.width, image.height
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
         raise ValueError('is damaged or not a supported image.') from exc
+
+
+def _local_png(raw, edge):
+    """Decode a single still and strip metadata before preview or local inference."""
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as source:
+            if source.width * source.height > MAX_IMAGE_PIXELS or getattr(source, 'is_animated', False):
+                raise ValueError
+            source.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            still = ImageOps.exif_transpose(source).convert('RGBA')
+            picture = Image.new('RGB', still.size, 'white')
+            picture.paste(still, mask=still.getchannel('A'))
+            out = BytesIO()
+            picture.save(out, 'PNG')
+            return out.getvalue()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        raise ValueError('Choose a valid still image up to 64 megapixels.') from exc
 
 
 def _run_clipboard(args: list[str], limit: int) -> bytes:
@@ -424,6 +445,8 @@ def starter_prompts_for_thread(
     folders = [str(f).strip() for f in (thread.get('attached_folders') or ()) if str(f).strip()] if isinstance(thread, dict) else []
 
     if isinstance(thread, dict) and thread.get('provider') in INFERENCE_PROVIDERS:
+        if thread.get('local_vision') and any(a.get('kind') == 'image' for a in atts or ()):
+            return ['Describe this image', 'What stands out in this picture?', 'Explain the layout']
         if atts and isinstance(atts[0], dict) and atts[0].get('kind') == 'image':
             return ['Extract and summarize text from this image', 'List key details, dates and codes',
                     'Explain what this capture says']
@@ -1406,15 +1429,55 @@ class AssistantBroker(CheckpointActions):
         ours = resolved.name.startswith(('inspect-', 'attach-')) and any(r in resolved.parents for r in allowed_roots)
         return resolved if ours else None
 
-    def _read_staged_text(self, att: dict) -> str:
+    def _read_staged(self, att: dict, limit: int) -> bytes:
         path = self._staged_path(att)
         try:
             if path is None:
                 raise FileNotFoundError
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), 'rb') as handle:
-                return handle.read(MAX_TEXT_BYTES + 1024).decode('utf-8')
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ValueError(f'“{att.get("title") or "File"}” is no longer available. Remove it and attach it again.') from exc
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+            with os.fdopen(os.open(path, flags), 'rb') as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise ValueError
+                raw = handle.read(limit + 1)
+            if len(raw) > limit or (att.get('sha256') and hashlib.sha256(raw).hexdigest() != att['sha256']):
+                raise ValueError
+            return raw
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'“{att.get("title") or "File"}” is no longer available or changed. Remove it and attach it again.') from exc
+
+    def _read_staged_text(self, att: dict) -> str:
+        return self._read_staged(att, MAX_TEXT_BYTES + 1024).decode('utf-8')
+
+    def _preview(self, att: dict) -> dict:
+        text = att.get('text', '')
+        preview = {}
+        try:
+            if att.get('kind') == 'file':
+                text = self._read_staged_text(att)
+            elif att.get('kind') == 'image':
+                png = _local_png(self._read_staged(att, MAX_IMAGE_BYTES), 320)
+                preview['preview_png'] = base64.b64encode(png).decode('ascii')
+        except ValueError:
+            pass  # Keep the chip removable. Send rechecks the private copy.
+        if text:
+            preview['preview_text'] = text[:2048] + ('…' if len(text) > 2048 else '')
+        return preview
+
+    def _use_ocr(self, tid, attachment_id):
+        with self._lock:
+            thread = self._find_thread_locked(tid)
+            if not thread or thread['provider'] != 'local' or self.lock_path.exists():
+                return
+            for att in thread.get('attachments', []):
+                if att.get('id') == attachment_id and att.get('kind') == 'image' and att.get('text'):
+                    self._unlink_staged_attachment_locked(att)
+                    text = att['text']
+                    att.clear()
+                    att.update(id=attachment_id, kind='ocr', title='Recognized text', text=text)
+                    thread.pop('_previews', None)
+                    self._save_threads_locked()
+                    break
+        self._broadcast_state()
 
     def _extract_pdf(self, raw: bytes) -> tuple[str, int, int]:
         """Return page-marked text, the pages read and the page total. Works offline."""
@@ -1457,7 +1520,7 @@ class AssistantBroker(CheckpointActions):
             raise ValueError(f'A message can carry up to {MAX_ATTACHMENTS} attachments.')
         path = self._inspect_stage_dir_locked(thread['id']) / f'attach-{uuid.uuid4().hex[:12]}.{suffix}'
         _atomic_write_private(path, payload, 0o600)
-        att = {'id': f'att-{uuid.uuid4().hex[:8]}', **att, 'size_bytes': len(payload),
+        att = {'id': f'att-{uuid.uuid4().hex[:8]}', **att, 'size_bytes': len(payload), 'sha256': hashlib.sha256(payload).hexdigest(),
                'image_path' if att['kind'] == 'image' else 'file_path': str(path)}
         attachments.append(att)
         if not thread.get('running'):
@@ -1483,6 +1546,16 @@ class AssistantBroker(CheckpointActions):
             raise RuntimeError('Session is locked.')
         ext, raw = read_attachable_file(path, home=self.home_dir)
         name = _file_label(Path(path).name)
+        if ext == 'wav':
+            with self._lock:
+                thread = self._find_thread_locked(thread_id or self.active_thread_id)
+                if not thread or thread['provider'] != 'local' or not self.personal:
+                    raise ValueError('Choose On This Device to transcribe a WAV file.')
+                if len(thread['attachments']) >= MAX_ATTACHMENTS:
+                    raise ValueError('Remove an attachment before adding a recording.')
+                tid = thread['id']
+            self.voice.transcribe_file(tid, name, raw, self._stage_transcript)
+            return {'ok': True, 'thread_id': tid, 'transcribing': True}
         try:
             if ext in IMAGE_EXTENSIONS:
                 result = self._stage_image(raw, name, thread_id, **extra)
@@ -1568,6 +1641,22 @@ class AssistantBroker(CheckpointActions):
             self._save_threads_locked()
         self._broadcast_state()
 
+    def _stage_transcript(self, thread_id, name, text):
+        """Finish only in the original local conversation. Audio never enters the draft."""
+        try:
+            with self._lock:
+                thread = self._find_thread_locked(thread_id)
+                if not thread or self.lock_path.exists():
+                    return
+                if thread['provider'] != 'local':
+                    raise ValueError('Destination changed. Choose On This Device and attach the WAV again.')
+                self._stage_locked(thread_id, dict(kind='file', file_kind='transcript', title=name,
+                                                   label=f'{name} · Transcript'), text.encode(), 'txt')
+        except (ValueError, OSError, RuntimeError) as exc:
+            self._show_status(thread_id, str(exc))
+            return
+        self._broadcast_state()
+
     def stage_files(self, paths: list[str], *, thread_id: str) -> None:
         """Stage each dropped or chosen file, then name any that could not be attached."""
         errors = []
@@ -1620,6 +1709,8 @@ class AssistantBroker(CheckpointActions):
                     if not self.threads:
                         self._create_thread_locked()
                     target_t = self._find_thread_locked(self.active_thread_id) or self.threads[0]
+            if len(target_t.get('attachments', [])) >= MAX_ATTACHMENTS:
+                raise ValueError('Remove an attachment before adding a screenshot.')
             tid = target_t['id']
             self.active_thread_id = tid
             att_id = f'att-{uuid.uuid4().hex[:8]}'
@@ -1640,6 +1731,7 @@ class AssistantBroker(CheckpointActions):
                     'width': w,
                     'height': h,
                     'size_bytes': len(png_bytes),
+                    'sha256': hashlib.sha256(png_bytes).hexdigest(),
                     'text': clean_ocr,
                 }
             else:
@@ -1692,6 +1784,7 @@ class AssistantBroker(CheckpointActions):
             for item in to_remove:
                 self._unlink_staged_attachment_locked(item)
             t['attachments'] = atts
+            t.pop('_previews', None)
             removed_any = True
             self._save_threads_locked()
         if removed_any:
@@ -1992,6 +2085,9 @@ class AssistantBroker(CheckpointActions):
             raise ValueError('Wait for the current reply before switching providers.')
         if not self._provider_status_locked(provider):
             raise ValueError('Provider unavailable. Check System Settings → Actions & AI.')
+        if (thread['provider'] == 'local' and provider != 'local' and
+                any(a.get('file_kind') == 'transcript' for a in thread.get('attachments', []))):
+            raise ValueError('Remove the local WAV transcript before changing providers.')
         if (thread['provider'] != provider and thread.get('messages')
                 and (thread['provider'] in INFERENCE_PROVIDERS or provider in INFERENCE_PROVIDERS)):
             raise ValueError('Start a new conversation to change providers without sharing this history.')
@@ -2025,10 +2121,13 @@ class AssistantBroker(CheckpointActions):
             history.append(pair)
         return [m for pair in reversed(history) for m in pair]
 
-    @staticmethod
-    def _local_tools(thread, mcp) -> bool:
+    def _vision(self, thread):
+        return (thread['provider'] == 'local' and
+                thread.get('model') in self._provider_status_locked('local').get('vision_models', ()))
+
+    def _local_tools(self, thread, mcp) -> bool:
         """Whether On This Device can reach Desktop MCP and this thread's folders."""
-        return (thread['provider'] == 'local' and not thread.get('text_only') and _local_mcp_capable()
+        return (thread['provider'] == 'local' and not self._vision(thread) and not thread.get('text_only') and _local_mcp_capable()
                 and isinstance(getattr(mcp, 'socket_path', None), (str, Path)))
 
     def _console_scope_locked(self, thread):
@@ -2072,7 +2171,8 @@ class AssistantBroker(CheckpointActions):
         scope = dict(id=thread['id'], title=thread['title'], provider=provider,
                      name=spec['name'] if spec.get('id') == provider else provider,
                      model=model, label=label, effort=effort, mode=thread.get('mode'),
-                     vision=spec.get('protocol') in ('claude_stream', 'codex_app_server', 'acp'),
+                     vision=(spec.get('protocol') in ('claude_stream', 'codex_app_server', 'acp') or
+                             (provider == 'local' and model in status.get('vision_models', ()))),
                      folders=folders,
                      mcp=mcp_on,
                      external_mcp_count=len(ext_mcp),
@@ -2350,6 +2450,8 @@ class AssistantBroker(CheckpointActions):
             if (thread is None or thread['provider'] not in INFERENCE_PROVIDERS or thread.get('running')
                     or (target is not None and target != [thread['provider'], thread.get('model', '')])):
                 return {}  # send_prompt reports why
+            if self._vision(thread):
+                return {}  # Vision takes the selected pixels directly. Never start OCR implicitly.
             if thread.get('_recognizing'):
                 raise RuntimeError('Still reading the attached image. Send again when it is done.')
             pending = [str(a['image_path']) for a in thread.get('attachments') or ()
@@ -2379,7 +2481,7 @@ class AssistantBroker(CheckpointActions):
                 thread['status'] = ''
         return found
 
-    def _inference_sources(self, attachments: list, recognized: dict[str, str], *, asked: bool) -> tuple[list, bool]:
+    def _inference_sources(self, attachments: list, recognized: dict[str, str], *, asked: bool, vision: bool = False) -> tuple[list, bool]:
         """Return attachments as text for a text model, and whether any of it was read from an image."""
         from local_context import Source
 
@@ -2389,7 +2491,13 @@ class AssistantBroker(CheckpointActions):
                 continue
             kind, text = str(att.get('kind') or '').strip().lower(), str(att.get('text') or '')
             title = str(att.get('title') or '')
-            if kind == 'image':
+            if kind == 'image' and vision:
+                if text.strip():
+                    sources.append(Source('recognized_ocr_text', title or 'Image', text, 'image', {}))
+                    from_image = True
+            elif kind == 'image':
+                if att.get('sha256'):
+                    self._read_staged(att, MAX_IMAGE_BYTES)
                 path = str(att.get('image_path') or '').strip()
                 if not text.strip() and not path:
                     raise ValueError('This model accepts text only. Remove the image and attach text instead.')
@@ -2403,10 +2511,12 @@ class AssistantBroker(CheckpointActions):
                     text or '[No recognizable text or barcodes were found in this image on this device.]',
                     'image', {'name': title or 'Image', 'recognized': 'on-device'}))
             elif kind == 'file':
+                from_image |= att.get('source') == 'ocr'
                 file_kind = str(att.get('file_kind') or 'text')
                 sources.append(Source('attached_file', title or 'File', self._read_staged_text(att), file_kind,
                                       {'name': title or 'File', 'kind': file_kind}))
             elif text:
+                from_image |= kind == 'ocr'
                 label = title or kind or 'Context'
                 sources.append(Source('attached_context', label, text, kind, {'title': label}))
         if empty and not asked and not from_image and all(s.tag == 'attached_image' for s in sources):
@@ -2445,12 +2555,15 @@ class AssistantBroker(CheckpointActions):
                 raise ValueError('The destination changed. Check the provider and model before sending.')
             if thread.get('running'):
                 raise RuntimeError('This thread is already running a turn.')
+            voice = self.voice.snapshot(refresh=False)
+            if voice['thread_id'] == tid and voice['state'] == 'transcribing':
+                raise ValueError('Wait for the transcript or cancel it before sending.')
             clean_prompt = (prompt_text or '').strip()
             attachments = list(thread.get('attachments') or ())
             if console_attachment is not None and console_revision is not None:
                 import console_attachments
                 attachments = [console_attachments.unpack(console_attachment)]
-            if not clean_prompt and not attachments:
+            if not clean_prompt and not attachments and not console_image:
                 raise ValueError('Enter a prompt first.')
 
             prov_spec = self._provider_spec(thread['provider'])
@@ -2460,14 +2573,27 @@ class AssistantBroker(CheckpointActions):
             asked = bool(clean_prompt) and not _only_mentions(clean_prompt, attachments)
             full_prompt_parts = []
             messages = []
+            pixels = console_image or b''
             sources: list = []
             from_image = False
+            vision = False
             if inference:
                 self._require_model_locked(thread)
-                if console_image:
-                    raise ValueError('This model accepts text only. Remove the image and attach text instead.')
+                vision = self._vision(thread)
+                if pixels and not vision:
+                    raise ValueError('Choose SmolVLM on this device or use OCR.')
+                if vision:
+                    images = [a for a in attachments if a.get('kind') == 'image']
+                    if len(images) + bool(pixels) > 1:
+                        raise ValueError('Send one picture at a time on this device.')
+                    if images:
+                        pixels = self._read_staged(images[0], MAX_IMAGE_BYTES)
+                        if not pixels:
+                            raise ValueError('Choose a valid picture.')
+                    if pixels:
+                        pixels = _local_png(pixels, 1024)
                 messages = self._inference_history(thread['messages'])
-                sources, from_image = self._inference_sources(attachments, recognized, asked=asked)
+                sources, from_image = self._inference_sources(attachments, recognized, asked=asked, vision=vision)
                 full_prompt_parts = [_tagged(s.tag, s.text, **s.attrs) for s in sources]
                 if console_revision is None:
                     thread.pop('text_only', None)
@@ -2512,6 +2638,8 @@ class AssistantBroker(CheckpointActions):
                     full_prompt_parts.append(f'<attached_context title="{label}">\n{att["text"]}\n</attached_context>')
             if asked:
                 full_prompt_parts.append(_plain_mentions(clean_prompt, attachments))
+            elif inference and pixels:
+                full_prompt_parts.append('Describe this image.')
             elif from_image:
                 full_prompt_parts.append('Review the attached image text and help with what it says.')
             elif image_paths:
@@ -2551,6 +2679,7 @@ class AssistantBroker(CheckpointActions):
             if inference:
                 thread.pop('carry_history', None)
             thread['attachments'] = []
+            thread.pop('_previews', None)
             thread['draft_text'] = ''
             thread['messages'].append(
                 {
@@ -2558,7 +2687,7 @@ class AssistantBroker(CheckpointActions):
                     'role': 'user',
                     'text': clean_prompt or fallback_user_label,
                     'attached_count': len(attachments) + int(bool(console_image)),
-                    'attached_image': bool(console_image or image_paths or any(
+                    'attached_image': bool(pixels or image_paths or any(
                         s.tag == 'attached_image' for s in sources)),
                     'attached_titles': [str(a.get('title') or 'Context') for a in attachments if isinstance(a, dict)],
                     'tools': [],
@@ -2586,11 +2715,12 @@ class AssistantBroker(CheckpointActions):
                 'outcomes': [],
                 'error': '',
             }
-            if from_image:
+            if from_image or (inference and pixels):
                 import local_context
-                asst_msg['provenance'] = local_context.provenance(recognized=True)
+                asst_msg['provenance'] = local_context.provenance(
+                    recognized=from_image, vision=bool(pixels), offline=thread['provider'] == 'local')
             thread['messages'].append(asst_msg)
-            # Retain only the composer draft for a possible size rejection.
+            # Keep the local draft for retry until the worker completes.
             # Console attachments have a separate lifetime and review flow.
             if thread['provider'] == 'local' and console_revision is None:
                 thread['_retry_draft'] = (prompt_text, attachments)
@@ -2645,10 +2775,10 @@ class AssistantBroker(CheckpointActions):
             turn_req = TurnRequest(
                 prompt=full_prompt,
                 from_console=console_revision is not None,
-                image=console_image or b'',
+                image=pixels,
                 cwd=cwd,
                 history=messages,
-                attached_folders=attached_dirs if not inference or thread['provider'] == 'local' else [],
+                attached_folders=attached_dirs if not inference or (thread['provider'] == 'local' and not vision) else [],
                 full_access=full_acc,
                 mcp_command='' if inference and not mcp_token else resolve_lumen_mcp_command(),
                 mcp_session_token=mcp_token,
@@ -2661,7 +2791,7 @@ class AssistantBroker(CheckpointActions):
                 **extra,
             )
             # Text models get the attachments again as sources, to fit them into a small context.
-            fit = dict(sources=sources, request=full_prompt_parts[-1]) if inference else {}
+            fit = dict(sources=sources, request=full_prompt_parts[-1], recognized=from_image) if inference else {}
             self._save_threads_locked()
 
         self.activities.upsert(tid, f'{prov_name} · {thread_title}', 'Working…')
@@ -3438,7 +3568,7 @@ class AssistantBroker(CheckpointActions):
         return False
 
     def _fit_inference_turn(self, thread_id: str, prov_spec: dict, turn_req: TurnRequest, handle: BaseTurnHandle,
-                            msg_id: str, sources: list, request: str) -> None:
+                            msg_id: str, sources: list, request: str, recognized: bool) -> None:
         """Rewrite the prompt and history of `turn_req` to fit a 4K context.
 
         Summarizing a long attachment asks the model for notes on each section first.
@@ -3449,7 +3579,8 @@ class AssistantBroker(CheckpointActions):
 
         offline = prov_spec['id'] == 'local'
         tools = bool(turn_req.mcp_session_token)
-        plan = local_context.plan_turn(sources, request, turn_req.history, _tagged, tools=tools)
+        vision = bool(turn_req.image)
+        plan = local_context.plan_turn(sources, request, turn_req.history, _tagged, tools=tools, vision=vision)
 
         def show(status: str, *, stamp: bool = False) -> None:
             with self._lock:
@@ -3461,7 +3592,7 @@ class AssistantBroker(CheckpointActions):
                 message = next((m for m in t['messages'] if m['id'] == msg_id), None)
                 if stamp and message is not None:  # send_prompt already noted recognized images
                     message['provenance'] = local_context.provenance(
-                        plan, recognized=bool(message.get('provenance')), offline=offline)
+                        plan, recognized=recognized, offline=offline, vision=vision)
             self._broadcast_state()
 
         if plan.mode == 'summary':
@@ -3487,7 +3618,7 @@ class AssistantBroker(CheckpointActions):
             if handle._cancel_event.is_set():
                 return
             turn_req.prompt, turn_req.history = local_context.synthesis_turn(
-                notes, plan, request, _tagged, tools=tools)
+                notes, plan, request, _tagged, tools=tools, vision=vision)
         else:
             turn_req.prompt, turn_req.history = plan.prompt, plan.history
         if plan.mode != 'full':
@@ -3502,6 +3633,7 @@ class AssistantBroker(CheckpointActions):
         msg_id: str,
         *,
         sources: list | None = None,
+        recognized: bool = False,
         request: str = '',
     ) -> None:
         prov_name = prov_spec.get('name', 'Assistant')
@@ -3579,21 +3711,17 @@ class AssistantBroker(CheckpointActions):
         )
 
         err_msg = ''
-        too_long = False
         self._begin_checkpoint(thread_id, msg_id)
         try:
             if sources is not None:
                 # Long attachments can start inference during preprocessing.
                 assistant_drivers.check_console_route(prov_spec, turn_req)
-                self._fit_inference_turn(thread_id, prov_spec, turn_req, handle, msg_id, sources, request)
+                self._fit_inference_turn(thread_id, prov_spec, turn_req, handle, msg_id, sources, request, recognized)
             if sources is None or not handle._cancel_event.is_set():
                 execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)
         except Exception as exc:
             if not handle._cancel_event.is_set():
-                if prov_spec['id'] == 'local':
-                    from local_runtime import ContextTooLong
-                    too_long = isinstance(exc, ContextTooLong)
-                if turn_req.image:
+                if turn_req.image and prov_spec['id'] != 'local':
                     # A provider error can echo the request body.
                     err_msg = f'{prov_name} could not process this image. Check image support or use local OCR.'
                 else:
@@ -3611,8 +3739,12 @@ class AssistantBroker(CheckpointActions):
                     t['pending_question'] = None
                     t['status'] = ''
                     draft = t.pop('_retry_draft', None)
-                    if too_long and draft and not t.get('draft_text') and not t.get('attachments'):
-                        t['draft_text'], t['attachments'] = draft
+                    if draft:
+                        if (err_msg or handle._cancel_event.is_set()) and not t.get('draft_text') and not t.get('attachments'):
+                            t['draft_text'], t['attachments'] = draft
+                        else:
+                            for att in draft[1]:
+                                self._unlink_staged_attachment_locked(att)
                     for m in reversed(t['messages']):
                         if m['id'] == msg_id:
                             if err_msg:
@@ -3889,6 +4021,17 @@ class AssistantBroker(CheckpointActions):
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
                 if t.get('_recognizing'):
                     pub_t['draft_text'] = ''  # already sent, so the emptied composer must not refill
+                if t.get('provider') == 'local':
+                    pub_t['local_vision'] = self._vision(t)
+                    if not self._presentation_hidden and not self.lock_path.exists():
+                        cache = t.setdefault('_previews', {})
+                        pub_t['attachments'] = []
+                        for att in t.get('attachments', ()):
+                            key = att.get('id')
+                            if key and key not in cache:
+                                cache[key] = self._preview(att)
+                            preview = cache[key] if key else self._preview(att)
+                            pub_t['attachments'].append({**att, **preview})
                 pub_t['starters'] = starter_prompts_for_thread(pub_t, open_apps, home_dir=self.home_dir)
                 pub_t['messages'] = [public_message(m) for m in t['messages']]
                 names = [] if t.get('provider') in INFERENCE_PROVIDERS else list(ext_names)
@@ -3908,7 +4051,7 @@ class AssistantBroker(CheckpointActions):
             'external_mcp_count': len(active_ext),
             'external_mcp_names': ext_names,
             'playbooks': self.playbooks.all(),
-            'attachment_types': list(ATTACHMENT_EXTENSIONS),
+            'attachment_types': [*ATTACHMENT_EXTENSIONS, 'wav'],
             'voice': self.voice.snapshot(),
         }
 
@@ -4080,6 +4223,9 @@ class AssistantBroker(CheckpointActions):
                     for att in ct.get('attachments') or ():
                         if isinstance(att, dict):
                             self._unlink_staged_attachment_locked(att)
+                    if ct.get('_retry_draft'):
+                        for att in ct['_retry_draft'][1]:
+                            self._unlink_staged_attachment_locked(att)
                     self.checkpoints.forget_thread(ct['id'])
                 self.threads = [t for t in self.threads if t['id'] != tid and str(t.get('numeric_id')) != tid]
                 if not self.threads:
@@ -4087,7 +4233,7 @@ class AssistantBroker(CheckpointActions):
                 elif not any(t['id'] == self.active_thread_id for t in self.threads):
                     self.active_thread_id = self.threads[0]['id']
                 self._save_threads_locked()
-            if any(ct['id'] == self.voice.snapshot()['thread_id'] for ct in closing):
+            if any(ct['id'] == self.voice.snapshot(refresh=False)['thread_id'] for ct in closing):
                 self.voice.cancel()
             self.activities.remove(tid)
             self._broadcast_state()
@@ -4147,7 +4293,8 @@ class AssistantBroker(CheckpointActions):
                 if os.path.isdir(resolved):
                     with self._lock:
                         t = self._find_thread_locked(tid)
-                        if t is not None and t['provider'] in INFERENCE_PROVIDERS and t['provider'] != 'local':
+                        if (t is not None and t['provider'] in INFERENCE_PROVIDERS
+                                and (t['provider'] != 'local' or self._vision(t))):
                             t['status'] = 'Attach a text file instead. This model cannot read folders.'
                         elif t is not None and resolved not in t['attached_folders']:
                             t['attached_folders'].append(resolved)
@@ -4185,6 +4332,8 @@ class AssistantBroker(CheckpointActions):
             raw_paths = msg.get('paths')
             paths = [p for p in raw_paths if isinstance(p, str) and p] if isinstance(raw_paths, list) else []
             self._report_failure(tid, lambda: self.stage_files(paths, thread_id=tid))
+        elif op == 'use_ocr':
+            self._use_ocr(tid, str(msg.get('attachment_id') or ''))
         elif op == 'paste_image':
             self._report_failure(tid, lambda: self.stage_clipboard_image(thread_id=tid))
         elif op == 'query_mentions':

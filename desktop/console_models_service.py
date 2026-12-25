@@ -50,7 +50,7 @@ def _snapshot(desktop):
     for key, fingerprint in state['installed'].items():
         spec = models.CATALOG[key]
         loaded = live['loaded'] == key + '.gguf'
-        reply['models'].append(dict(id=key, name=spec.name, size=f'{spec.size / 1e9:.2f} GB',
+        reply['models'].append(dict(id=key, name=spec.name, size=f'{spec.total_size / 1e9:.2f} GB',
                                     default=key == state['default'], loaded=loaded,
                                     processors=runtime.processors(models._file(key))))
         if key != state['default']:

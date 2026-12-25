@@ -11,6 +11,7 @@ In a personal LumenStep session, open **System Settings → Actions & AI → On-
 | Qwen 3 · 4B | 2.5 GB | Apache 2.0 |
 | Gemma 3 · 1B | 0.8 GB | [Gemma terms](https://ai.google.dev/gemma/terms) |
 | Gemma 3 · 4B | 2.5 GB | [Gemma terms](https://ai.google.dev/gemma/terms) |
+| [SmolVLM · 500M (vision)](https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF) | 0.55 GB including the image projector | Apache 2.0 |
 
 A smaller model downloads faster and uses less memory. A larger one usually gives better answers. Settings shows progress and can resume an interrupted transfer. Closing Settings leaves the job in Live Activities.
 
@@ -31,7 +32,7 @@ Check names, dates and amounts before using generated text.
 
 ## Desktop tools and folders
 
-A conversation with **On This Device** can read open windows, search your notes, open a cited page, stage a draft and edit files in the folders you attach. It uses the same [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) tools as a subscription agent, always in **Safe Mode**.
+A conversation with **Qwen 3** or **Gemma 3** on this device can read open windows, search your notes, open a cited page, stage a draft and edit files in the folders you attach. It uses the same [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) tools as a subscription agent, always in **Safe Mode**.
 
 The model itself never touches the desktop. It stays inside its sandbox and can only reply with text or ask for a tool by name. Assistant, running outside the sandbox, checks each request and carries it out over the conversation's authenticated `$XDG_RUNTIME_DIR/lumen-mcp.sock`. The sandbox gains no folder, socket or network access. The protections you already know apply:
 
@@ -45,9 +46,21 @@ To leave room for your question, Assistant offers the model at most 12 tools tha
 
 ## Pictures
 
-Drop a picture on the conversation, paste one with **Ctrl+V**, attach it with **Ctrl+O**, or send one from Camera or Screen Inspect. When you choose **Send**, Tesseract reads the words and ZBar reads any QR code or barcode on this computer. The turn is marked **Recognized text · On this device**, and no part of the picture is uploaded.
+Drop a picture on the conversation, paste one with **Ctrl+V**, attach it with **Ctrl+O**, or choose one in Camera or Screen Inspect. Open its chip to check the picture and any accompanying text. Use the separate **×** to remove it. Check the selected model before sending.
 
-The model receives the recognized text, not the picture. It can explain an error message or total a receipt, but it cannot describe a landscape. If a picture has no readable text or code, add a question of your own. With neither, Assistant keeps your draft and says why it cannot send.
+* **SmolVLM** sees the pixels. Try “What color is the circle?” or “Where is the toolbar?” with a picture you know. Send one still PNG, JPEG or WebP per message, up to 16 MiB and 64 megapixels. Assistant strips metadata, places transparent areas on white and fits the picture within 1,024 × 1,024 pixels. The reply says **Vision · On this device**. Attach the picture again for another look. This small model can miss details and misread labels. It has no desktop tools or folder access.
+* **Qwen 3 and Gemma 3** receive text. On **Send**, Assistant uses existing recognized text or runs Tesseract and ZBar locally to read words and codes. Look for **Recognized text · On this device**. If nothing is readable, add a question or choose a different picture.
+* **Screen Inspect** can supply both a screenshot and recognized text. Choose **Use Recognized Text** in the preview to discard the picture and keep the text for review. This leaves the message unsent. For a scanned page, use text recognition in Preview and send the result to Assistant.
+
+SmolVLM appears after Settings verifies both the model and its matching projector, which converts pixels to model input. **Resume** continues an interrupted download. **Optimize** tests disposable colored shapes on available processors. The two files share one download, memory estimate and removal action.
+
+## Documents and speech
+
+Use **Ctrl+O** to attach text or code up to 128 KiB or a PDF up to 64 MiB. Assistant extracts text from the first 15 PDF pages, up to 64 KiB. Open the chip to review an excerpt. Check the original for tables, images and any pages outside that range.
+
+For a voice memo, set up local speech recognition in **System Settings → Input Devices → Dictation**. Choose **On This Device** and attach a WAV file up to two minutes and 24 MiB. Use 16-bit PCM with one or two channels at 16, 44.1 or 48 kHz. Assistant transcribes the selected file locally without opening the microphone. **Escape** cancels transcription. Review the transcript chip, then send a question or remove the chip. Only transcript text reaches the language model.
+
+For longer recordings, use **Summarize in Assistant…** in Recorder or send an existing transcript from Listen. To dictate a new prompt, press **Ctrl+Shift+D** to start and again to stop. Review the words in the composer before sending.
 
 ## Long documents and transcripts
 
@@ -127,7 +140,7 @@ Keep choosing **On This Device** and the original model in Assistant. The worker
 
 Settings downloads pinned GGUF files from Hugging Face and verifies the byte count and SHA-256 before publishing them in `$XDG_DATA_HOME/lumenstep/models` (normally `~/.local/share/lumenstep/models`). The [catalog](../desktop/local_models.py) identifies each source and revision.
 
-The shell starts `llama-server --offline` in a Bubblewrap sandbox (`bwrap --unshare-all`) with a private network namespace, read-only weights, a temporary home and a private Unix socket. Nothing in the sandbox can reach the network, the session bus, the Desktop MCP socket or your documents. Assistant supplies the text you send and the results of the tools it ran for the model, and keeps its usual local conversation history. A failed local request stays local. Start a new conversation to use an online agent.
+The shell starts `llama-server --offline` in a Bubblewrap sandbox (`bwrap --unshare-all`) with a private network namespace, read-only weights, a temporary home and a private Unix socket. Nothing in the sandbox can reach the network, the session bus, the Desktop MCP socket or your documents. Assistant passes selected text, prepared image pixels or allowed tool results over the private socket. It keeps the usual local conversation history. It does not replay the image or original audio on later turns. A failed local request stays local. Start a new conversation to use an online agent.
 
 The model runs offline, but a tool can still act on the desktop once you approve it. Read an approval as you would for any other agent.
 
@@ -158,6 +171,14 @@ python3 -B desktop/test_runtime_isolation.py
 The runtime suite needs unprivileged user namespaces and Bubblewrap. Use `bash desktop/models-ui-test`, `bash desktop/assistant-test` and `bash activity/test.sh` for the native walkthroughs. These use disposable fixtures. For a hardware check use a disposable personal session, download a model, disconnect from the network, run Optimize, send two requests separated by an unload and check that GPU memory returns after unloading. Stop an active response and retry. Never use a real account as the test fixture.
 
 With a trusted local package and an already downloaded copy of the exact catalog weights, run `nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb qwen3-4b /path/to/Qwen3-4B-Q4_K_M.gguf`. Add `--all-devices` to exercise each discovered device individually and verify its stable device id after calibration. This unpacks the runtime and copies the model into a temporary profile. It runs calibration sequentially and exercises streaming through the Assistant driver, unloading from Activity Monitor's service, cancellation, restart and Battery Saver. The follow-up answer is printed for inspection.
+
+For vision, supply both pinned files from the same download. Each processor must identify two differently colored rectangles from the pixels. No text recognition runs during this check.
+
+```sh
+nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb \
+  smolvlm-500m /path/to/SmolVLM-500M-Instruct-Q8_0.gguf \
+  --projector /path/to/mmproj-SmolVLM-500M-Instruct-Q8_0.gguf --all-devices
+```
 
 On a Ryzen AI machine, place the four matching `ryzen-<model-id>-*` files from the disposable download directory beside the GGUF. Run, for example, `nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb qwen3-0.6b /path/to/qwen3-0.6b.gguf --ryzen-package build/packages/lumenstep-inference-ryzen_*.deb`. The test requires a response from the selected NPU and fails if another processor answered in its place. Check Activity Monitor, idle unload and cancellation on that machine as well.
 

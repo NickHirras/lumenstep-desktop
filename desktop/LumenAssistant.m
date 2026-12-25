@@ -58,6 +58,34 @@ static NSDictionary *dictSub(NSDictionary *d, NSString *key) {
     return [v isKindOfClass:[NSDictionary class]] ? (NSDictionary *)v : nil;
 }
 
+static BOOL assistantIsLocal(NSDictionary *thread) {
+    return [dictStr(thread, @"provider") isEqualToString:@"local"];
+}
+
+static NSString *assistantAttachmentType(NSDictionary *attachment) {
+    NSString *kind = dictStr(attachment, @"kind");
+    NSString *fileKind = dictStr(attachment, @"file_kind");
+    if ([kind isEqualToString:@"image"])
+        return [dictStr(attachment, @"preview_text") length] ? @"Image + OCR" : @"Image";
+    NSString *source = dictStr(attachment, @"source");
+    if ([kind isEqualToString:@"ocr"] || [source isEqualToString:@"ocr"]) return @"OCR text";
+    if ([source isEqualToString:@"transcript"]) return @"Transcript";
+    if ([kind isEqualToString:@"transcript"] || [fileKind isEqualToString:@"recording"] ||
+        [fileKind isEqualToString:@"transcript"]) return @"Transcript";
+    if ([fileKind isEqualToString:@"pdf"]) return @"PDF text";
+    return @"Text";
+}
+
+static NSString *assistantLocalImageNotice(NSDictionary *thread) {
+    if (!assistantIsLocal(thread)) return nil;
+    NSUInteger images = 0;
+    if (!dictBool(thread, @"local_vision")) return nil;
+    for (NSDictionary *item in dictArr(thread, @"attachments"))
+        if ([dictStr(item, @"kind") isEqualToString:@"image"]) images++;
+    if (images > 1) return @"Send one image per message on this device. Remove the extra images.";
+    return nil;
+}
+
 static NSString *displayFolderLabel(NSString *path) {
     if (![path length]) return @"Scratch";
     NSString *home = NSHomeDirectory();
@@ -555,6 +583,103 @@ static NSDictionary *assistantSuggestion(NSString *key, NSString *name, NSString
 @implementation AssistantPayloadButton
 - (void)dealloc {
     [payload release];
+    [super dealloc];
+}
+@end
+
+// Extend the shared review's scrollable body with an aspect-fit thumbnail and excerpt.
+@interface LMReview (AssistantAttachmentLayout)
+- (CGFloat)measureBody:(CGFloat)width;
+- (void)refreshColors:(NSNotification *)note;
+@end
+
+@interface AssistantAttachmentReview : LMReview {
+@public
+    NSString *threadID, *modelID;
+    BOOL localVision;
+    NSDictionary *attachment;
+    NSImageView *thumbnail;
+    NSTextField *excerptHeading, *excerpt;
+}
+- (void)showAttachment:(NSDictionary *)item inThread:(NSDictionary *)thread;
+- (BOOL)matchesThread:(NSDictionary *)thread;
+@end
+
+@implementation AssistantAttachmentReview
+- (void)showAttachment:(NSDictionary *)item inThread:(NSDictionary *)thread {
+    attachment = [item retain];
+    threadID = [dictStr(thread, @"id") copy];
+    modelID = [dictStr(thread, @"model") copy];
+    localVision = dictBool(thread, @"local_vision");
+    NSView *page = [body documentView];
+    NSString *encoded = dictStr(item, @"preview_png");
+    if ([encoded length] && [encoded length] <= 2 * 1024 * 1024) {
+        NSData *data = [[[NSData alloc] initWithBase64EncodedString:encoded options:0] autorelease];
+        NSImage *image = data ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+        if ([image isValid] && [image size].width > 0 && [image size].height > 0) {
+            thumbnail = [[[NSImageView alloc] initWithFrame:NSZeroRect] autorelease];
+            [thumbnail setImage:image];
+            [thumbnail setImageFrameStyle:NSImageFrameNone];
+            [thumbnail setImageScaling:NSImageScaleProportionallyUpOrDown];
+            [page addSubview:thumbnail];
+        }
+    }
+    NSString *text = dictStr(item, @"preview_text");
+    if ([text length]) {
+        NSString *type = assistantAttachmentType(item);
+        NSString *label = [type isEqualToString:@"Transcript"] ? @"Transcript excerpt"
+            : ([type isEqualToString:@"Image + OCR"] || [type isEqualToString:@"OCR text"])
+                ? @"Recognized text excerpt" : @"Text excerpt";
+        excerptHeading = LMFormLabel(page, label);
+        excerpt = LMFormLabel(page, text);
+        [excerpt setSelectable:YES];
+    } else if (!thumbnail) {
+        excerptHeading = LMFormLabel(page, @"Preview unavailable");
+    }
+    [self setTextScale:textScale touch:touch rightToLeft:rtl];
+}
+
+- (BOOL)matchesThread:(NSDictionary *)thread {
+    return assistantIsLocal(thread) &&
+        [dictStr(thread, @"id") isEqualToString:threadID] &&
+        [dictStr(thread, @"model") isEqualToString:modelID] &&
+        dictBool(thread, @"local_vision") == localVision &&
+        [dictArr(thread, @"attachments") containsObject:attachment];
+}
+
+- (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft {
+    [excerptHeading setFont:LMFont(LMTypeLabelSize * scale, YES)];
+    [excerpt setFont:LMFont(LMTypeBodySize * scale, NO)];
+    [excerptHeading setAlignment:rightToLeft ? NSRightTextAlignment : NSLeftTextAlignment];
+    [excerpt setAlignment:rightToLeft ? NSRightTextAlignment : NSLeftTextAlignment];
+    [super setTextScale:scale touch:coarse rightToLeft:rightToLeft];
+}
+
+- (void)refreshColors:(NSNotification *)note {
+    [super refreshColors:note];
+    [excerptHeading setTextColor:LMColorInk()];
+    [excerpt setTextColor:LMColorInk()];
+}
+
+- (CGFloat)measureBody:(CGFloat)width {
+    CGFloat y = [super measureBody:width];
+    if (thumbnail) {
+        NSSize size = [[thumbnail image] size];
+        CGFloat height = MIN(width * size.height / size.width, LMSizeSheet / 2.0);
+        [thumbnail setFrame:NSMakeRect(0, y + LMSpace3, width, height)];
+        y += LMSpace3 + height;
+    }
+    if (excerptHeading)
+        y = LMPlaceLabel(excerptHeading, 0, y + LMSpace3, width, LMTypeLabelHeight * textScale, nil);
+    if (excerpt)
+        y = LMPlaceLabel(excerpt, 0, y + LMSpace1, width, LMTypeBodyHeight * textScale, nil);
+    return y;
+}
+
+- (void)dealloc {
+    [threadID release];
+    [modelID release];
+    [attachment release];
     [super dealloc];
 }
 @end
@@ -1844,6 +1969,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     LMBarButton *modeBtn;
     NSMutableArray *folderButtons;
     NSMutableArray *attachmentButtons;
+    NSMutableArray *attachmentPreviewButtons;
+    NSString *attachmentChipThread;
+    NSArray *attachmentChipItems;
+    BOOL attachmentChipsAreLocal;
     NSMutableArray *feedButtons;
     NSMutableArray *starterButtons;
     NSMutableArray *questionButtons;
@@ -1911,6 +2040,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 - (void)pickPlaybook:(NSString *)slug;
 - (void)setNotice:(NSString *)text;
 - (void)sendOrStop:(id)sender;
+- (void)previewContextAttachment:(AssistantPayloadButton *)sender;
 - (void)openBeside:(id)sender;
 @end
 
@@ -2085,6 +2215,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         selectedThreadID = [tid copy];
         folderButtons = [NSMutableArray new];
         attachmentButtons = [NSMutableArray new];
+        attachmentPreviewButtons = [NSMutableArray new];
         feedButtons = [NSMutableArray new];
         starterButtons = [NSMutableArray new];
         questionButtons = [NSMutableArray new];
@@ -2291,6 +2422,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [folderButtons release];
     [attachmentButtons release];
+    [attachmentPreviewButtons release];
+    [attachmentChipThread release];
+    [attachmentChipItems release];
     [feedButtons release];
     [starterButtons release];
     [questionButtons release];
@@ -2470,7 +2604,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [[menu addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@"o"] setTarget:self];
     // On This Device reads folders with Safe Mode tools. A connected service never gets them.
     NSDictionary *prov = [self providerForID:dictStr([self currentThread], @"provider")];
-    if (![dictStr(prov, @"protocol") isEqual:@"inference"] || [dictStr(prov, @"id") isEqual:@"local"])
+    if (![dictStr(prov, @"protocol") isEqual:@"inference"] || (assistantIsLocal([self currentThread]) && !dictBool([self currentThread], @"local_vision")))
         [[menu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"O"] setTarget:self];
     [[menu addItemWithTitle:@"Paste Image" action:@selector(pasteImage:) keyEquivalent:@""] setTarget:self];
     [attachBtn showMenu:menu];
@@ -2536,21 +2670,66 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         folderPath, @"path", nil]];
 }
 
-- (void)removeContextAttachment:(LMBarButton *)sender {
+- (NSDictionary *)attachmentForButton:(AssistantPayloadButton *)button thread:(NSDictionary *)thread {
+    if (![dictStr(button->payload, @"thread_id") isEqualToString:dictStr(thread, @"id")]) return nil;
+    NSArray *attachments = dictArr(thread, @"attachments");
+    NSString *aid = dictStr(button->payload, @"attachment_id");
+    if ([aid length]) {
+        for (NSDictionary *item in attachments)
+            if ([aid isEqualToString:dictStr(item, @"id")]) return item;
+        return nil;
+    }
+    NSInteger index = [button tag];
+    return index >= 0 && (NSUInteger)index < [attachments count] ? [attachments objectAtIndex:(NSUInteger)index] : nil;
+}
+
+- (void)removeContextAttachment:(AssistantPayloadButton *)sender {
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden]) return;
     NSDictionary *t = [self currentThread];
-    if (!t) return;
-    NSArray *atts = dictArr(t, @"attachments");
-    if ([sender tag] >= 0 && (NSUInteger)[sender tag] < [atts count])
-        [self removeReference:dictStr([atts objectAtIndex:(NSUInteger)[sender tag]], @"mention_ref")];
+    NSDictionary *attachment = [self attachmentForButton:sender thread:t];
+    if (!attachment) return;
+    [self removeReference:dictStr(attachment, @"mention_ref")];
+    if (assistantIsLocal(t) && [window firstResponder] == sender) [window makeFirstResponder:composerText];
     NSMutableDictionary *op = [NSMutableDictionary dictionaryWithObjectsAndKeys:
         @"removeAttachment", @"op",
         dictStr(t, @"id"), @"thread_id",
         [NSNumber numberWithInteger:[sender tag]], @"index", nil];
-    if ([sender isKindOfClass:[AssistantPayloadButton class]]) {
-        NSString *aid = dictStr(((AssistantPayloadButton *)sender)->payload, @"attachment_id");
-        if ([aid length]) [op setObject:aid forKey:@"attachment_id"];
-    }
+    NSString *aid = dictStr(attachment, @"id");
+    if ([aid length]) [op setObject:aid forKey:@"attachment_id"];
     [[AssistantBrokerClient shared] sendOp:op];
+}
+
+- (void)previewContextAttachment:(AssistantPayloadButton *)sender {
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden]) return;
+    NSDictionary *thread = [self currentThread];
+    NSDictionary *item = [self attachmentForButton:sender thread:thread];
+    if (!assistantIsLocal(thread) || !item) return;
+
+    BOOL image = [dictStr(item, @"kind") isEqualToString:@"image"];
+    BOOL vision = dictBool(thread, @"local_vision");
+    BOOL canUseOCR = image && [dictStr(item, @"id") length] && [dictStr(item, @"preview_text") length];
+    NSString *model = dictStr(thread, @"model_label");
+    if (![model length]) model = dictStr(thread, @"model");
+    NSString *destination = [model length] ? [NSString stringWithFormat:@"On This Device · %@", model] : @"On This Device";
+    NSString *scope = image ? (vision ? @"Vision input. You can send one image per message."
+        : @"Only recognized text and codes go to this model. Choose SmolVLM for the picture.") : @"Text input.";
+    if (canUseOCR)
+        scope = [scope stringByAppendingString:@" Use Recognized Text keeps only the OCR text."];
+    NSString *title = dictStr(item, @"title");
+    AssistantAttachmentReview *review = [AssistantAttachmentReview presentIn:window
+        header:[self headerInset] title:[title length] ? title : @"Attachment preview"
+        explanation:[NSString stringWithFormat:@"%@\n%@", destination, scope]
+        confirm:canUseOCR ? @"Use Recognized Text" : nil target:self action:@selector(attachmentReviewFinished:)];
+    if (canUseOCR) [review setConstructive:YES];
+    [review showAttachment:item inThread:thread];
+}
+
+- (void)attachmentReviewFinished:(AssistantAttachmentReview *)review {
+    NSDictionary *thread = [self currentThread];
+    if (![review confirmed] || ![privacyLabel isHidden] || ![review matchesThread:thread]) return;
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"use_ocr", @"op", dictStr(thread, @"id"), @"thread_id",
+        dictStr(review->attachment, @"id"), @"attachment_id", nil]];
 }
 
 // --- Full Access ("YOLO") Safety Review & Mode Toggle ---
@@ -2598,6 +2777,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
 // Connected services, and On This Device before it has a model, only need the Models page.
 - (BOOL)chipManagesModels:(NSDictionary *)prov {
+    if (dictBool([self currentThread], @"local_vision")) return YES;
     return [dictStr(prov, @"protocol") isEqual:@"inference"] &&
         !([dictStr(prov, @"id") isEqual:@"local"] && [dictStr(prov, @"authState") isEqual:@"signed_in"]);
 }
@@ -2675,8 +2855,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         dictStr(t, @"id"), @"thread_id",
         text ?: @"", @"text", nil]];
     [self updateSendButtonForThread:t];
-    if (![([self voiceNotice] ?: @"") isEqualToString:noticeText ?: @""]) {
-        [self setNotice:[self voiceNotice]];
+    NSString *notice = [self voiceNotice] ?: assistantLocalImageNotice(t);
+    if (![(notice ?: @"") isEqualToString:noticeText ?: @""]) {
+        [self setNotice:notice];
         [self layoutInterface];
     }
     [self updateSuggestions];
@@ -2965,6 +3146,12 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     return [phase isEqualToString:@"recording"] || [phase isEqualToString:@"transcribing"];
 }
 
+- (BOOL)transcribingForThread:(NSDictionary *)thread {
+    NSDictionary *voice = [self voiceState];
+    return [dictStr(voice, @"state") isEqualToString:@"transcribing"] &&
+        [dictStr(voice, @"thread_id") isEqualToString:dictStr(thread, @"id")];
+}
+
 // Starts a recording, or finishes the one in progress. Only the broker opens the microphone.
 - (void)dictatePrompt:(id)sender {
     if ([LMReview activeIn:window]) return;
@@ -2983,7 +3170,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     if (![self voiceIsActive] || ![dictStr(voice, @"thread_id") isEqualToString:dictStr([self currentThread], @"id")]) return nil;
     return [dictStr(voice, @"state") isEqualToString:@"recording"]
         ? @"Listening. Your speech stays on this computer. Press Stop to add it to the prompt, or Esc to cancel."
-        : @"Turning your speech into text on this computer…";
+        : @"Turning audio into text on this computer… Press Esc to cancel.";
 }
 
 // The microphone is shared, so every window shows a recording and can stop it.
@@ -3083,7 +3270,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 }
 
 - (void)sendOrStop:(id)sender {
-    if ([LMReview activeIn:window]) return;
+    if ([LMReview activeIn:window] || ![privacyLabel isHidden]) return;
     NSDictionary *t = [self currentThread];
     if (!t) return;
     NSString *tid = dictStr(t, @"id");
@@ -3096,6 +3283,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             @"stop", @"op", tid, @"thread_id", nil]];
         return;
     }
+    if ([self transcribingForThread:t] || assistantLocalImageNotice(t)) return;
     NSString *prompt = [[composerText string] stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSArray *atts = dictArr(t, @"attachments");
@@ -3265,17 +3453,27 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     CGFloat lane = MAX(120.0, width - 24.0);
     CGFloat half = floor((lane - 6.0) / 2.0);
     CGFloat widest = [attachmentButtons count] > 4 ? half : lane;  // at most four rows
-    CGFloat x = 0.0, y = 8.0;
-    for (LMBarButton *ab in attachmentButtons) {
-        CGFloat w = MIN([ab fittingSize].width, widest);
+    BOOL local = [attachmentPreviewButtons count] > 0;
+    CGFloat height = local ? LMSizeTarget : 28.0;
+    CGFloat removeWidth = LMSizeTarget + LMSpace1;
+    CGFloat x = 0.0, y = LMSpace2;
+    for (NSUInteger i = 0; i < [attachmentButtons count]; i++) {
+        LMBarButton *ab = [attachmentButtons objectAtIndex:i];
+        LMBarButton *preview = local ? [attachmentPreviewButtons objectAtIndex:i] : nil;
+        CGFloat w = MIN(preview ? [preview fittingSize].width + removeWidth : [ab fittingSize].width, widest);
         if (x > 0.0 && x + w > lane) {
             x = 0.0;
-            y += 34.0;
+            y += height + 6.0;
         }
-        [ab setFrame:NSMakeRect(12.0 + x, y, w, 28.0)];
+        if (preview) {
+            [preview setFrame:NSMakeRect(LMSpace3 + x, y, w - removeWidth, height)];
+            [ab setFrame:NSMakeRect(LMSpace3 + x + w - LMSizeTarget, y, LMSizeTarget, height)];
+        } else {
+            [ab setFrame:NSMakeRect(LMSpace3 + x, y, w, height)];
+        }
         x += w + 6.0;
     }
-    return y + 26.0;
+    return y + height - 2.0;
 }
 
 - (void)layoutInterface {
@@ -3382,13 +3580,13 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             [providerChoice setFrame:NSMakeRect(12.0, barY + 1.0, MIN(240.0, avail), 30.0)];
         }
         CGFloat barY2 = barY + 36.0;
-        [attachBtn configure:@"Attach a file, folder or image" label:@"Attach" selected:NO palette:p];
+        [attachBtn configure:@"Attach a file, folder, picture or WAV recording" label:@"Attach" selected:NO palette:p];
         CGFloat addW = MAX(88.0, [attachBtn fittingSize].width);
         [attachBtn setFrame:NSMakeRect(12.0, barY2, addW, 32.0)];
         [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY2, sendW, 32.0)];
     } else {
         [sendStopBtn setFrame:NSMakeRect(pw - 12.0 - sendW, barY, sendW, 32.0)];
-        [attachBtn configure:@"Attach a file, folder or image" label:@"Attach" selected:NO palette:p];
+        [attachBtn configure:@"Attach a file, folder, picture or WAV recording" label:@"Attach" selected:NO palette:p];
         CGFloat addW = MAX(86.0, [attachBtn fittingSize].width);
         // Leaves room for the widest voice label.
         CGFloat leftAvail = MAX(220.0, pw - 24.0 - sendW - addW - 16.0 - 120.0);
@@ -3418,6 +3616,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     NSDictionary *pendingQ = dictSub(t, @"pending_question");
     NSString *wantPlaceholder = (running && pendingQ && dictBool(pendingQ, @"allow_custom"))
         ? @"Select an option above, or type a custom answer… (Ctrl+Enter to answer)"
+        : assistantIsLocal(t) ? @"Ask on this device… (Ctrl+Enter to send)"
         : @"Ask your agent… / for playbooks, @ for context (Ctrl+Enter to send)";
     if (![wantPlaceholder isEqualToString:(composerText->placeholder ?: @"")]) {
         [composerText->placeholder release];
@@ -3445,8 +3644,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [sendStopBtn setOutlined:NO];
         [sendStopBtn setPrimary:YES];
         [sendStopBtn setIcon:-1];
-        [sendStopBtn configure:@"Send message" label:@"Send" selected:NO palette:p];
-        [sendStopBtn setEnabled:hasPrompt];
+        [sendStopBtn configure:assistantIsLocal(t) ? @"Send on this device" : @"Send message"
+                         label:@"Send" selected:NO palette:p];
+        [sendStopBtn setEnabled:hasPrompt && ![self transcribingForThread:t] && !assistantLocalImageNotice(t)];
     }
 }
 
@@ -3507,7 +3707,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             feedDoc->emptyHeading = [(available ? (offline ? @"Ask a question on this device" : @"Ask an external service")
                 : (offline ? @"Set up a model on this device" : @"Reconnect this service")) copy];
             feedDoc->emptySubtitle = [(!available ? @"Choose Models to open System Settings → Actions & AI."
-                : offline ? @"Messages, recognized image text, long documents and Safe Mode desktop tools run privately on this computer."
+                : offline ? (dictBool(t, @"local_vision")
+                    ? @"Send text and one picture per message on this computer. SmolVLM cannot use folders or desktop tools."
+                    : @"Pictures supply recognized text and codes only. Choose SmolVLM to ask about visual details. Safe Mode tools run locally.")
                 : @"This service may send messages, attached text and recognized image text online. Desktop tools and folders are unavailable.") copy];
         } else if ([atts count] > 0) {
             NSDictionary *firstAtt = [atts objectAtIndex:0];
@@ -3931,6 +4133,82 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
 }
 
+- (void)updateAttachmentChips:(NSDictionary *)thread palette:(LMPalette)palette {
+    NSArray *items = dictArr(thread, @"attachments");
+    NSString *tid = dictStr(thread, @"id");
+    BOOL local = assistantIsLocal(thread);
+    BOOL rebuild = ![tid isEqualToString:attachmentChipThread] || local != attachmentChipsAreLocal ||
+        ![items isEqualToArray:attachmentChipItems];
+    if (rebuild) {
+        NSResponder *focus = [window firstResponder];
+        if (attachmentChipsAreLocal && ([attachmentButtons containsObject:focus] ||
+            [attachmentPreviewButtons containsObject:focus]))
+            [window makeFirstResponder:[privacyLabel isHidden] ? composerText : nil];
+        [attachmentChipThread release];
+        attachmentChipThread = [tid copy];
+        [attachmentChipItems release];
+        attachmentChipItems = [items copy];
+        attachmentChipsAreLocal = local;
+        for (NSView *button in attachmentButtons) [button removeFromSuperview];
+        for (NSView *button in attachmentPreviewButtons) [button removeFromSuperview];
+        [attachmentButtons removeAllObjects];
+        [attachmentPreviewButtons removeAllObjects];
+    }
+    for (NSUInteger i = 0; i < [items count]; i++) {
+        NSDictionary *item = [items objectAtIndex:i];
+        BOOL image = [dictStr(item, @"kind") isEqualToString:@"image"];
+        NSString *title = dictStr(item, @"title");
+        if (![title length]) title = image ? @"Screen Inspect" : @"Attached Context";
+        NSString *label = dictStr(item, @"label");
+        if (local) {
+            NSString *source = [label length] && [dictStr(item, @"kind") isEqualToString:@"file"] &&
+                ![dictStr(item, @"file_kind") isEqualToString:@"transcript"] ? label : title;
+            NSString *type = image && !dictBool(thread, @"local_vision") ? @"OCR only" : assistantAttachmentType(item);
+            label = [NSString stringWithFormat:@"%@ · %@", type, source];
+        }
+        else if (![label length]) label = image && ![title hasSuffix:@"PNG"]
+            ? [NSString stringWithFormat:@"%@ · PNG", title] : title;
+
+        AssistantPayloadButton *remove, *preview = nil;
+        if (rebuild) {
+            NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
+                tid, @"thread_id", dictStr(item, @"id"), @"attachment_id", nil];
+            remove = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+            remove->payload = [payload retain];
+            [remove setTag:(NSInteger)i];
+            [remove setIcon:LMIconClose];
+            [remove setTonal:!local];
+            [remove setOutlined:YES];
+            [remove setTarget:self];
+            [remove setAction:@selector(removeContextAttachment:)];
+            if (local) {
+                preview = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
+                preview->payload = [payload retain];
+                [preview setTag:(NSInteger)i];
+                [preview setIcon:LMIconSearch];
+                [preview setTonal:YES];
+                [preview setOutlined:YES];
+                [preview setTarget:self];
+                [preview setAction:@selector(previewContextAttachment:)];
+                [composerArea addSubview:preview];
+                [attachmentPreviewButtons addObject:preview];
+            }
+            [composerArea addSubview:remove];
+            [attachmentButtons addObject:remove];
+        } else {
+            remove = [attachmentButtons objectAtIndex:i];
+            if (local) preview = [attachmentPreviewButtons objectAtIndex:i];
+        }
+        NSString *removeName = [@"Remove " stringByAppendingString:(local ? title : label)];
+        [remove configure:removeName label:local ? @"" : label selected:NO palette:palette];
+        [preview configure:[@"Preview " stringByAppendingString:label] label:label selected:NO palette:palette];
+        if (local) {
+            [remove setToolTip:removeName];
+            [preview setToolTip:[preview command]];
+        }
+    }
+}
+
 - (void)applyBrokerState:(NSDictionary *)state {
     if (!state) return;
     syncingUI = YES;
@@ -3964,6 +4242,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     // Hide the presentation, keeping the thread, draft and Safe Mode lock intact.
     BOOL hidden = dictBool(state, @"hide_conversations");
     if (hidden && [privacyLabel isHidden]) {
+        LMReview *review = [LMReview activeIn:window];
+        if ([review isKindOfClass:[AssistantAttachmentReview class]]) [review setHidden:YES];
         [LMReview cancelActiveIn:window];
         [self dismissSuggestions];
         if ([sidebar isSearching]) [sidebar endSearch];
@@ -3975,6 +4255,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     [sidebar setHidden:hidden];
     [feedScroll setHidden:hidden];
     [composerArea setHidden:hidden];
+    LMReview *activeReview = [LMReview activeIn:window];
+    if ([activeReview isKindOfClass:[AssistantAttachmentReview class]] &&
+        ![(AssistantAttachmentReview *)activeReview matchesThread:cur])
+        [activeReview cancel:self];
     if (!hidden && restoreComposerFocus) {
         restoreComposerFocus = NO;
         [window makeFirstResponder:composerText];
@@ -4128,7 +4412,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     for (NSButton *b in folderButtons) [b removeFromSuperview];
     [folderButtons removeAllObjects];
     NSArray *folders = dictArr(cur, @"attached_folders");
-    if (![folders count] && !fullAcc && (!inference || offline)) {
+    if (![folders count] && !fullAcc && (!inference || (offline && !dictBool(cur, @"local_vision")))) {
         LMBarButton *scratchChip = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [scratchChip setIcon:LMIconFolder];
         [scratchChip setOutlined:YES];
@@ -4155,35 +4439,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         }
     }
 
-    // Update Context Attachment Chips (from Super+/ or Screen Inspect)
-    for (NSButton *b in attachmentButtons) [b removeFromSuperview];
-    [attachmentButtons removeAllObjects];
-    NSArray *atts = dictArr(cur, @"attachments");
-    for (NSUInteger i = 0; i < [atts count]; i++) {
-        NSDictionary *att = [atts objectAtIndex:i];
-        NSString *aKind = dictStr(att, @"kind");
-        NSString *aTitle = dictStr(att, @"title");
-        if (![aTitle length]) {
-            aTitle = [aKind isEqualToString:@"image"] ? @"Screen Inspect" : @"Attached Context";
-        }
-        NSString *chipLabel = [dictStr(att, @"label") length] ? dictStr(att, @"label") : aTitle;
-        if (![dictStr(att, @"label") length] && [aKind isEqualToString:@"image"] && ![aTitle hasSuffix:@"PNG"]) {
-            chipLabel = [NSString stringWithFormat:@"%@ · PNG", aTitle];
-        }
-        AssistantPayloadButton *ab = [[[AssistantPayloadButton alloc] initWithFrame:NSZeroRect] autorelease];
-        ab->payload = [[NSDictionary dictionaryWithObjectsAndKeys:
-            dictStr(att, @"id"), @"attachment_id",
-            [NSNumber numberWithUnsignedInteger:i], @"index", nil] retain];
-        [ab setTag:(NSInteger)i];
-        [ab setIcon:LMIconClose];
-        [ab setTonal:YES];
-        [ab setOutlined:YES];
-        [ab setTarget:self];
-        [ab setAction:@selector(removeContextAttachment:)];
-        [ab configure:[@"Remove " stringByAppendingString:chipLabel] label:chipLabel selected:NO palette:p];
-        [composerArea addSubview:ab];
-        [attachmentButtons addObject:ab];
-    }
+    [self updateAttachmentChips:cur palette:p];
 
     // Sync Draft Text when switching threads or when broker injects a Super+/ prompt
     NSString *brokerDraft = dictStr(cur, @"draft_text");
@@ -4203,7 +4459,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [self updateSuggestions];
     }
     // While a turn runs, its status appears in the conversation instead.
-    [self setNotice:[self voiceNotice] ?: (dictBool(cur, @"running") ? nil : dictStr(cur, @"status"))];
+    [self setNotice:[self voiceNotice] ?: (dictBool(cur, @"running") ? nil
+        : (assistantLocalImageNotice(cur) ?: dictStr(cur, @"status")))];
     [self updateVoiceButton];
 
     [self updateSendButtonForThread:cur];
@@ -4620,11 +4877,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     BOOL mentions = listing && c->mentionStart != NSNotFound;
     NSMutableArray *attachmentLabels = [NSMutableArray array];
     if (c) {
-        for (NSButton *ab in c->attachmentButtons) {
+        NSArray *labels = [c->attachmentPreviewButtons count] ? c->attachmentPreviewButtons : c->attachmentButtons;
+        for (NSButton *ab in labels) {
             NSString *al = [ab title];
             if ([al length]) [attachmentLabels addObject:al];
         }
     }
+    AssistantAttachmentReview *attachmentReview = [rev isKindOfClass:[AssistantAttachmentReview class]]
+        ? (AssistantAttachmentReview *)rev : nil;
     return [NSDictionary dictionaryWithObjectsAndKeys:
         @"LumenAssistant", @"app",
         [NSNumber numberWithUnsignedInteger:[controllers count]], @"window_count",
@@ -4641,6 +4901,10 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         [NSNumber numberWithUnsignedInteger:[msgs count]], @"message_count",
         [NSNumber numberWithUnsignedInteger:[dictArr(t, @"attachments") count]], @"attachment_count",
         attachmentLabels, @"attachment_labels",
+        [NSNumber numberWithBool:dictBool(t, @"local_vision")], @"local_vision",
+        [NSNumber numberWithBool:(c && [c->sendStopBtn isEnabled])], @"send_button_enabled",
+        [NSNumber numberWithBool:(attachmentReview && attachmentReview->thumbnail)], @"attachment_preview_has_image",
+        [NSNumber numberWithBool:(attachmentReview && attachmentReview->excerpt)], @"attachment_preview_has_text",
         (listing && !mentions ? [c->suggestionList->items valueForKey:@"key"] : [NSArray array]), @"playbook_suggestions",
         (listing && !mentions ? c->suggestionList->selectedKey : @""), @"playbook_selected",
         (mentions ? [c->suggestionList->items valueForKey:@"spoken"] : [NSArray array]), @"mention_suggestions",
@@ -4757,6 +5021,15 @@ static NSButton *findConfirmButtonInView(NSView *v) {
         NSInteger idx = dictInt(args, @"index");
         BOOL ok = idx >= 0 && (NSUInteger)idx < [c->branchButtons count];
         if (ok) [[c->branchButtons objectAtIndex:(NSUInteger)idx] performClick:nil];
+        return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"];
+    }
+    if ([action isEqualToString:@"preview_attachment"]) {
+        NSInteger idx = dictInt(args, @"index");
+        BOOL ok = ![LMReview activeIn:c->window] && idx >= 0 && (NSUInteger)idx < [c->attachmentPreviewButtons count];
+        if (ok) {
+            [[c->attachmentPreviewButtons objectAtIndex:(NSUInteger)idx] performClick:nil];
+            ok = [[LMReview activeIn:c->window] isKindOfClass:[AssistantAttachmentReview class]];
+        }
         return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:ok] forKey:@"ok"];
     }
     if ([action isEqualToString:@"remove_attachment"]) {

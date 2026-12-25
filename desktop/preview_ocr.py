@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -444,15 +445,17 @@ def stage_text_in_assistant(path, *, page: int | None = None, text: str | None =
     staged = folder / f'attach-{token}.md'
     lines = len(body.splitlines())
     try:
+        data = body.encode('utf-8', 'replace')
         with _private_file(staged) as handle:
-            handle.write(body.encode('utf-8', 'replace'))
+            handle.write(data)
         _send_to_assistant({
             'op': 'stage_attachment', 'new_thread': True, 'auto_send': False,
             'prompt': f'Summarize or answer questions about the recognized text from {target.name} (p. {where}):',
             'attachment': {
                 'id': f'att-{token}', 'kind': 'file', 'file_kind': 'text', 'title': f'{target.stem} p. {where}.md',
                 'label': f'{target.stem} p. {where} · {lines} lines', 'lines': lines,
-                'file_path': str(staged), 'size_bytes': staged.stat().st_size,
+                'file_path': str(staged), 'size_bytes': len(data), 'source': 'ocr',
+                'sha256': hashlib.sha256(data).hexdigest(),
             },
         })
     except BaseException:

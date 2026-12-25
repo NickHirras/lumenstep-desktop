@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""LumenStep Assistant drivers for subscription agents and text inference.
+"""LumenStep Assistant drivers for subscription agents and local inference.
 
 Supported protocols:
 1. Agent Client Protocol (ACP) JSON-RPC 2.0 over stdio:
@@ -2067,12 +2067,22 @@ def execute_provider_turn(
     protocol = provider_spec.get('protocol')
     check_console_route(provider_spec, req)
     if protocol == 'inference':
-        if req.image or req.image_paths:
+        if req.image_paths:
             raise ValueError('This model accepts text only. Attach text or use OCR.')
         if req.full_access:
             raise ValueError('This model cannot use Full Access.')
         if req.external_mcp_servers:
             raise ValueError('This model cannot use external MCP servers.')
+        if req.image:
+            import local_models
+            from local_runtime import image_content
+            if provider_spec['id'] != 'local' or not local_models.supports_vision(req.model):
+                raise ValueError('This model accepts text only. Attach text or use OCR.')
+            if req.mcp_session_token or req.attached_folders:
+                raise ValueError('Vision requests cannot use desktop tools or folders.')
+            messages = [*req.history, dict(role='user', content=image_content(req.image, req.prompt))]
+            return local_models.generate('local', req.model, messages, cb.on_text_delta or (lambda _: None),
+                                         handle._cancel_event.is_set)
         import local_agent
         return local_agent.run_local_agent_turn(provider_spec['id'], req, cb, handle, runtime_dir)
     if test_mode_enabled():
