@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import curses
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import testenv
 testenv.isolate()
 
 import console_ambient as ambient
+import console_ambient_art as scenes
 import console_tui as tui
 
 
@@ -23,8 +25,9 @@ class AfterHours(unittest.TestCase):
         self.state = dict(lines=['Desk'], dnd=False, personal=False, personal_login=False, sharing=False)
         self.enterContext(patch('console_tui.execute', return_value=self.state))
         self.enterContext(patch('console_home.cache_summary'))
+        self.agents = dict(counts={'Running': 2, 'Permission': 1})
         self.fetch = self.enterContext(patch('console_home._fetch', side_effect=lambda k:
-            self.state if k == 'status' else dict(counts={'Running': 2, 'Permission': 1})))
+            self.state if k == 'status' else self.agents))
         self.screen = Mock()
         self.view = tui.Console(self.screen)
         self.addCleanup(self.view.stop)
@@ -112,7 +115,118 @@ class AfterHours(unittest.TestCase):
         pos, cars = track.train(3, 80, 1024**2)
         self.assertGreater(cars, 1)
         self.assertEqual(track.train(4, 80, 0), (pos+10, cars))
-        self.assertIsNone(track.train(23, 80, 0))
+        self.assertIsNotNone(track.train(21, 80, 0))
+        self.assertIsNone(track.train(25, 80, 0))
+
+    def roster(self, *rows):
+        self.agents['roster'] = [dict(id=i, name=n, working=w, waiting=q) for i, n, w, q in rows]
+
+    def test_a_camper_for_each_connected_agent(self):
+        self.roster(('claude', 'Claude Code', 2, 0), ('codex', 'OpenAI Codex', 0, 1), ('antigravity', 'Google Antigravity', 0, 0),
+                    ('grok', 'Grok Build', 0, 0), ('copilot', 'GitHub Copilot', 1, 0), ('custom:1a', 'Aider\x1b[2J and friends', 0, 0),
+                    ('local', 'On This Device', 0, 0))
+        panel = self.open('campfire')
+        self.assertEqual([(who.tag, who.state, who.count) for who in panel.campers], [
+            ('Claude', 'work', 2), ('Codex', 'wait', 1), ('Antigravity', 'idle', 0), ('Grok', 'idle', 0),
+            ('Copilot', 'work', 1), ('Aider[2J and', 'idle', 0), ('Local', 'idle', 0)])
+        self.assertEqual(len({who.ink for who in panel.campers}), 7)
+        wide = self.frame(36, 121)
+        for tag in ('[Claude x2]', '[Codex]', '[Antigravity]', '[Grok]', '[Copilot]', '[Aider[2J and]', '[Local]'):
+            self.assertIn(tag, wide)
+        self.assertNotIn('[+', wide)
+        self.assertIn('(?)', wide)
+        # A small terminal seats who it can and sends the rest to the tent.
+        small = self.frame(24, 61)
+        self.assertIn('[Claude x2]', small)
+        self.assertIn('[+2]', small)
+        self.assertNotIn('[Local]', small)
+        self.view.key('i')
+        self.view.key('i')
+        panel.t = 13
+        self.assertIn('Codex > Has anyone seen my context window?   Antigravity > You left it', self.frame(36, 121))
+        # Leaving the fire: a seat goes when its agent is disconnected.
+        self.roster(('copilot', 'GitHub Copilot', 0, 0))
+        panel.sample()
+        self.assertEqual([who.tag for who in panel.campers], ['Copilot'])
+        self.assertNotIn('[Claude', self.frame(36, 121))
+
+    def test_campers_without_a_roster(self):
+        # An older shell lists tasks but not who is connected.
+        self.agents['threads'] = [dict(provider='codex', state='Running'), dict(provider='codex', state='Permission'),
+                                  dict(provider='custom:9', state='Completed'), 'junk', dict(provider=7)]
+        panel = self.open('christmas')
+        self.assertEqual([(who.tag, who.state, who.count) for who in panel.campers],
+                         [('Codex', 'wait', 1), ('Agent', 'idle', 0)])
+        self.assertIn('[Codex]', self.frame())
+        del self.agents['threads']
+        self.agents['roster'] = 'junk'
+        panel.sample()
+        self.assertEqual([(who.tag, who.state) for who in panel.campers],
+                         [('', 'wait'), ('', 'work'), ('', 'work'), ('', 'idle')])
+        self.assertIsNone(re.search(r'\[\w\w', self.frame()))
+        self.agents['counts'] = {'Running': 6}
+        panel.sample()
+        self.assertEqual(len(panel.campers), 6)
+
+    def test_names_stay_private(self):
+        self.roster(('claude', 'Claude Code', 1, 0), ('codex', 'OpenAI Codex', 0, 0))
+        panel = self.open('campfire')
+        self.assertIn('[Claude]', self.frame())
+        self.state.update(sharing=True)
+        panel.sample()
+        self.assertEqual([who.tag for who in panel.campers], ['']*4)
+        self.assertNotIn('Claude', self.frame())
+        self.state.update(sharing=False)
+        self.agents['redacted'] = True
+        panel.sample()
+        self.assertNotIn('Claude', self.frame())
+
+    def test_every_size(self):
+        self.roster(*((f'custom:{i}', f'Agent {i}', i % 2, i % 3 == 0) for i in range(9)))
+        panel = self.open('hearth')
+        for index in range(4):
+            for h, w in ((12, 33), (13, 200), (24, 80), (60, 40), (41, 131)):
+                panel.t += 7.3
+                text = self.frame(h, w)
+                self.assertEqual(len(text.split('\n')), h)
+                for row in text.split('\n'):
+                    self.assertEqual(len(row), w-1, (index, h, w))
+            self.view.key(curses.KEY_RIGHT)
+
+    def test_palettes(self):
+        panel = self.open('railway')
+        self.view.palette = Mock(rich=True, pair=lambda ink, paper: (ink, paper))
+        used = []
+        for name in scenes.GRADE_NAMES:
+            self.view.key('?')
+            self.assertIn('Palette: '+name, self.frame())
+            self.view.key('?')
+            self.screen.addstr.side_effect = lambda y, x, text, attr: used.append(attr)
+            self.view.draw()
+            self.view.key('t')
+        self.assertEqual(panel.theme, 0)
+        self.assertLess(len(set(used)), 255)
+        # Amber, Frost and Phosphor each keep to their own ramp.
+        for grade, allowed in zip(scenes.GRADES[1:], ((16, 232, 52, 94, 130, 166, 172, 208, 214, 220, 221, 222, 229),
+                                                      (16, 232, 17, 18, 24, 25, 31, 32, 38, 39, 45, 81, 117, 159, 195, 231),
+                                                      (16, 232, 22, 28, 34, 40, 46, 83, 120, 157, 194))):
+            self.assertLessEqual(set(grade), set(allowed))
+        # A terminal that runs out of color pairs keeps drawing.
+        self.view.palette = Mock(rich=True, pair=Mock(side_effect=curses.error))
+        self.view.draw()
+
+    def test_fire_follows_load(self):
+        low, high = scenes.Hearth(60, 24), scenes.Hearth(60, 24)
+        for i in range(400):
+            low.draw(scenes.Canvas(60, 24), i/11, 0)
+            high.draw(scenes.Canvas(60, 24), i/11, 1)
+        heat = lambda scene: sum(map(sum, scene.fire.heat))
+        self.assertGreater(heat(high), 1.25*heat(low))
+        self.assertGreater(heat(low), 0)
+        # Economy lets the fire climb a row a frame.
+        calm = scenes.Fire(9, 5, 4)
+        calm.advance(10, lambda t: bytearray(9), calm=True)
+        self.assertEqual(calm.tick, 40)
 
     def test_economy(self):
         with patch.dict(os.environ, SSH_CONNECTION='example'):

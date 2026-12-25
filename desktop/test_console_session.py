@@ -1047,7 +1047,10 @@ def main():
     type_in('', 'Escape')
     type_in('', 'Tab')
     expect('2 running')
-    assert call('agents')['counts']['Running'] == 2
+    live = call('agents')
+    assert live['counts']['Running'] == 2
+    # After Hours seats a camper for each of these.
+    assert sum(agent['working'] for agent in live['roster']) == 2 and all(agent['name'] for agent in live['roster'])
     shot('agents-live')
     expect('1 running')
     expect('0 running')

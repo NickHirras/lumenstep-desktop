@@ -40,14 +40,16 @@ Enter `/ambient` or run `lumen ambient` from a terminal. From a checkout use `./
 
 | Command | What to watch |
 | --- | --- |
-| `/ambient hearth` | Flames grow with CPU use. Check memory, home disk and battery along the bottom. |
-| `/ambient campfire` | Night Shift campers type, sleep or raise a lantern for a question or permission request. Up to four campers represent the counts below. |
-| `/ambient railway` | In Midnight Freight, downloads travel right and uploads left. Faster transfers send longer trains. A lone engine sometimes checks a quiet track. |
-| `/ambient christmas` | Snow, presents, festive hats and an occasional sleigh visit Night Shift. |
+| `/ambient hearth` | A firebox seen from close up. Flames climb with CPU use over split logs and a bed of coals. Check memory, home disk and battery along the bottom. |
+| `/ambient campfire` | In Night Shift every connected AI agent has a camper at the fire, with its name on a tag underneath. A camper opens a laptop while its agent works and raises a lantern when the agent has a question or needs permission. The others toast marshmallows, sip or doze. |
+| `/ambient railway` | In Midnight Freight, downloads cross the near line to the right and uploads cross the viaduct to the left. Faster transfers send longer trains: coaches for a small one, freight and a caboose for a large one. A lone engine sometimes checks a quiet track. |
+| `/ambient christmas` | Snow, lights in the pines, presents, festive hats and an occasional sleigh visit Night Shift. |
 
-The cursor hides while a scene has focus and returns when you switch to a prompt. **← →** change scenes. **i** cycles readings, a scrolling ticker and fictional stories. **t** changes the palette, **f** hides the controls and **?** shows help. **Space** pauses motion while readings continue. **e** toggles economy mode (four frames per second, the default over SSH). Reduce Motion keeps the picture still. **Return** leaves the scene for Agents or Status. **Esc** or **q** goes back, or exits when launched directly.
+Night Shift seats the agents shown under **System Settings → Actions & AI → AI Accounts** as connected, including ones you added yourself, and any other agent with a task under way. A tag such as `[Claude x2]` counts that agent's tasks. The camp makes room as agents come and go: figures shrink when the terminal is narrow, and when there are more agents than seats the rest wait in a tent marked `[+3]`, which lights up if one of them needs you.
 
-A personal desktop login supplies readings. Preview uses labeled samples. Offline artwork still works. Sharing or locking clears readings. No chat text is displayed or sent to a model. A 256-color terminal at 80×24 or larger works best. Lumen Terminal adds a Nerd Font title icon.
+The cursor hides while a scene has focus and returns when you switch to a prompt. **← →** change scenes. **i** cycles readings, a scrolling ticker and fictional stories. **t** changes the palette: Night, Amber, Frost and Phosphor. **f** hides the controls and **?** shows help. **Space** pauses motion while readings continue. **e** toggles economy mode (four frames per second, the default over SSH). Reduce Motion keeps the picture still. **Return** leaves the scene for Agents or Status. **Esc** or **q** goes back, or exits when launched directly.
+
+A personal desktop login supplies readings. Preview uses labeled samples. Offline artwork still works. Sharing or locking clears readings and name tags. Tags show agent names only. No chat text or conversation title is displayed or sent to a model. A 256-color terminal at 80×24 or larger works best, and the scenes add detail as the window grows. Without color the pictures are drawn in plain and bold text. Lumen Terminal adds a Nerd Font title icon.
 
 ## What comes with LumenStep
 

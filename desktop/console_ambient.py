@@ -1,205 +1,64 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""After Hours. Only sample() touches the desktop. Pictures use aggregate readings."""
+"""After Hours. Only sample() touches the desktop. Pictures use aggregate readings and agent names."""
 import curses
 import datetime
-import math
 import os
-import random
 import time
 
 import console_art
 from console_lists import Command
 import console_home as home
+import console_ambient_art as scenes
+from console_ambient_art import Track
 from console_dashboard import Samples
 from console_monitor import METRICS, reading
 
 NAMES = ('hearth', 'campfire', 'railway', 'christmas')
 TITLES = ('Hearth', 'Night Shift', 'Midnight Freight', 'Night Shift  /  Christmas')
-# Indexed terminal colors on a solid night sky. Keep every sprite one cell per glyph.
-NIGHT = (233, 237, 240, 245, 250, 255, 24, 37, 115, 52, 88, 160, 202, 208, 220, 229)
-AMBER = (232, 234, 236, 94, 173, 223, 52, 130, 215, 52, 88, 166, 202, 214, 220, 230)
-FROST = (233, 235, 238, 245, 252, 255, 25, 38, 87, 17, 19, 26, 33, 45, 123, 195)
-COALS = ' .:;+xX%#@'
-STORIES = ('Someone has been roasting the same marshmallow for 47 minutes.',
-           'A raccoon has requested access to the pantry.',
+# What goes on a name tag. An agent the owner added keeps the start of its own name.
+TAGS = {'claude': 'Claude', 'codex': 'Codex', 'antigravity': 'Antigravity', 'grok': 'Grok', 'copilot': 'Copilot',
+        'local': 'Local', 'ollama': 'Ollama'}
+WAITING = ('Permission', 'Needs answer')
+WORKING = ('Running', 'Stopping')
+# {a} and {b} are two agents at the fire. Lines without them serve an empty camp.
+STORIES = ('{a} has been roasting the same marshmallow for 47 minutes.',
+           '{a} > Has anyone seen my context window?   {b} > You left it in the other branch.',
+           'A raccoon has requested access to the pantry. {a} is reviewing the request.',
            'The kettle is thinking.',
-           'An owl hoots twice. Nobody remembers the password.')
+           '{b} says the stars are just very distant status lights.',
+           'An owl hoots twice. Nobody remembers the password.',
+           '{a} and {b} agree the fire needs one more log. Neither gets up.')
 NORTH = ('Workshop  *  Checking the list again.', 'Sleigh Ops  *  Clearing the runway.',
-         'Kitchen  *  Verifying the cookie-to-milk ratio.', 'Rudolph  *  Beacon online.')
+         'Kitchen  *  Verifying the cookie-to-milk ratio.', 'Rudolph  *  Beacon online.',
+         '{a}  *  Wrapping the last present. {b} is holding the ribbon.',
+         'Frosty  *  Asks that the fire stay over there.')
 
 
-class Canvas:
-    def __init__(self, w, h):
-        self.w, self.h = w, h
-        self.rows = [[' '] * w for _ in range(h)]
-        self.colors = [bytearray(w) for _ in range(h)]
-
-    def put(self, x, y, text, ink):
-        if y < 0 or y >= self.h or x >= self.w:
-            return
-        text = text[max(0, -x):self.w-x]
-        x = max(x, 0)
-        self.rows[y][x:x+len(text)] = text
-        self.colors[y][x:x+len(text)] = bytes([ink]) * len(text)
-
-    def paint(self, screen, palette, colors):
-        attrs = [palette.pair(c, colors[0]) for c in colors] if palette.rich else [
-            curses.A_BOLD if i >= 12 or i in (5, 8) else 0 for i in range(16)]
-        for y, (row, inks) in enumerate(zip(self.rows, self.colors)):
-            line = ''.join(row)
-            start = 0
-            for x in range(1, self.w+1):
-                if x == self.w or inks[x] != inks[start]:
-                    screen.addstr(y, start, line[start:x], attrs[inks[start]])
-                    start = x
-        screen.refresh()
+def _tag(ident, name):
+    name = ''.join(ch for ch in name if ch.isprintable()).strip()
+    return TAGS.get(ident) or name[:12].rstrip() or 'Agent'
 
 
-def fire(c, center, base, width, height, t, load):
-    # Advect the ridges sideways more strongly near the tips.
-    left = center - width//2
-    sin = math.sin
-    peaks = [.54 + .25*load + .16*sin(i*.34+t*2) + .13*sin(i*.75-t*3)
-             + .1*sin(i*1.65+t*4) for i in range(width)]
-    ripple = [.08*sin(i-t*6) for i in range(width+2*height)]
-    for j in range(height):
-        k = j/height
-        drift = round(k*(2*sin(t*3-k*5) + 1.5*sin(k*11-t*4)))
-        for i in range(width):
-            edge = 1 - abs(2*i/width-1)**3 if width < c.w else 1
-            heat = (peaks[(i+drift) % width]*edge-k)*1.36 + ripple[j*2+i]
-            if heat <= 0:
-                continue
-            level = min(9, 1+int(heat*9))
-            x = left+i
-            if 0 <= x < c.w:
-                c.rows[base-j][x] = COALS[level]
-                c.colors[base-j][x] = 9 + level*6//9
-    for i in range(width//2):
-        age = (t*(.22+i%5*.04)+i*.618) % 1
-        x = center + int(width*.42*sin(i*77)+age*3*sin(i+t*2))
-        c.put(x, base-int(age*(base+1)), '.*+'[i%3], 14-int(age*5))
-
-
-def sky(c, t, snow=False):
-    rng = random.Random(73)
-    for i in range(c.w*c.h//16):
-        x, y = rng.randrange(c.w), rng.randrange(c.h)
-        if snow and i%2:
-            c.put((x+int(t+2*math.sin(t+y))) % c.w, int(y+t*(1+i%3)) % c.h, '.*'[i%3 == 0], 4)
-        elif y < c.h*.55:
-            c.put(x, y, '+.'[i%7 != 0], 4 if math.sin(t+i) > .88 else 2)
-    for i, row in enumerate((" ,--.", "(:   ", " ‘---")):
-        c.put(c.w*4//5, i+1, row, 15)
-    if t%73 < 2 and t > 2:
-        c.put(int(t%73*c.w/2), 1+int(t%73), '---*', 5)
-
-
-def camp(c, t, active, waiting, snow):
-    sky(c, t, snow)
-    mid, ground = c.w//2, c.h-4
-    for x in range(0, c.w, 2):
-        y = ground - int(c.h*(.22+.13*math.sin(x*.116)+.09*math.sin(x*.32)))
-        c.put(x, y, '/\\', 2)
-        c.put(x, ground+1, '._' if x%6 else '  ', 3 if snow else 1)
-    for side in (-1, 1):
-        for i in range(max(1, c.w//32)):
-            x = mid + side*(c.w//3+i*7)
-            size = min(14, c.h//3+i%3)
-            c.put(x, ground, '|', 3)
-            for j in range(size):
-                r = min(5, (j+1)//2)
-                c.put(x-r, ground-size+j, '/' + ('_' if snow else '^')*max(0, 2*r-1)+'\\', 6+j%2)
-                if snow and j%2:
-                    c.put(x+r//2, ground-size+j, 'o', 11 if j%4 == 1 else 14)
-            if snow:
-                c.put(x, ground-size-1, '*', 14)
-    for i in range(4 if c.w >= 76 else 2):
-        x = mid + (-1 if i%2 == 0 else 1)*(min(14, c.w//3)+i//2*13)
-        y = ground - (2 if i >= 2 else 0)
-        asleep = i >= active+waiting
-        eyes = '-.-' if asleep or (t+i)%5 < .2 else 'o.o'
-        if snow:
-            c.put(x-1, y-5, r' /\_', 11)
-        hat = '/___\\o' if snow else ' .-. '
-        c.put(x-2, y-4, hat, 11 if snow else 4)
-        c.put(x-2, y-3, '('+eyes+')', 15 if math.sin(t*5+i) > 0 else 13)
-        c.put(x-3, y-2, ' /===\\ ' if snow else ' /|_|\\ ', 11 if snow else 8)
-        c.put(x-3, y-1, ' /   \\ ' if asleep else '[_____]', 4)
-        c.put(x-3, y, ' /   \\ ', 3)
-        if i < waiting:
-            c.put(x+4, y-4, '?', 15)
-            c.put(x+3, y-3, '[#]', 14)
-        elif asleep:
-            c.put(x+3, y-4-int(t%3), 'z', 3)
-        else:
-            c.put(x-1, y-1, ('---', '-_-', '_--')[int(t*4+i)%3], 8)
-    c.put(mid-6, ground, r'===\\\///===', 12)
-    fire(c, mid, ground-1, min(15, c.w//3), max(3, c.h//3), t, min(1, active/4))
-    for dx in range(-10, 11):
-        c.put(mid+dx, ground+1, '._'[dx%2], 9+int(4*(1-abs(dx)/11)))
-    if snow and 24 < t%60 < 36:
-        c.put(int((t%60-24)*(c.w+24)/12)-24, 3, r'\___/~~>o<~~>o<~~>o<', 14)
-    if snow:
-        c.put(mid-5, ground+1, '[=|=] [|]', 11)
-    if 44 < t%89 < 55:
-        c.put(int((t%89-44)*c.w/11)-6, ground+1, r'=(o.o)~', 4)
-
-
-class Track:
-    """Latch a consist at departure so a short transfer can finish crossing."""
-    def __init__(self, index):
-        self.index = index
-        self.departure = self.cars = None
-
-    def train(self, t, width, rate):
-        speed = 10+self.index*3
-        if self.departure is not None and (self.cars or not rate):
-            head = int((t-self.departure)*speed)-8
-            if head < width+8*self.cars:
-                return head, self.cars
-            self.departure = None
-        # A lone inspection engine occasionally visits an idle line.
-        if not rate and (t+self.index*19) % 48 > 2:
-            return None
-        self.cars = min(22, 1+int(math.log2(1+rate/16384))) if rate else 0
-        start = width*(.35+.18*self.index) if t < 2 else 0
-        self.departure = t-start/speed
-        return int(start)-8, self.cars
-
-
-def railway(c, t, rates, tracks):
-    sky(c, t)
-    for x in range(c.w):
-        y = int(c.h*(.32+.085*math.sin(x*.13)+.045*math.sin(x*.37)))
-        for j in range(y, c.h//2):
-            c.put(x, j, '/\\'[x%2] if j == y else ':', 2 if j == y else 1)
-    x = c.w*2//3-7
-    for j, row in enumerate(('  __________  ', ' / LUMEN    \\ ', '/____________\\', '| []  ||  [] |')):
-        c.put(x, c.h//2-4+j, row, 14 if j == 3 else 4)
-    # The signal lamps remain visible between trains.
-    for index, speed in enumerate(rates):
-        y = c.h//2+index*max(4, c.h//4)+3
-        c.put(0, y, '=='*(c.w//2+1), 3)
-        c.put(0, y+1, ' |  '*(c.w//4+1), 2)
-        c.put(c.w-4 if not index else 2, y-2, 'o', 8 if speed else 11)
-        c.put(c.w-4 if not index else 2, y-1, '|', 3)
-        train = tracks[index].train(t, c.w, speed)
-        if not train:
-            continue
-        head, cars = train
-        direction = 1 if not index else -1
-        if index:
-            head = c.w-head-8
-        for j in range(cars):
-            pos = head-direction*8*(j+1)
-            c.put(pos, y-2, '-[####]-', 6+j%3 if not index else 12+j%3)
-            c.put(pos, y-1, ' o    o ', 4)
-        c.put(head, y-3, '  _||__ ' if not index else ' __||_  ', 4)
-        c.put(head, y-2, '|_____/>' if not index else '<\\_____|', 15)
-        c.put(head, y-1, ' O-O-oo ', 5)
-        for j in range(3):
-            c.put(head+3-direction*(j*3+int(t*4)%3), y-4-j, 'oO.'[j], 3-j)
+def campers(data, active, waiting):
+    """One camper per connected agent. An older shell lists tasks only, so seat the agents seen there;
+    with neither, seat unnamed campers for the totals."""
+    seats = {}
+    roster = data.get('roster')
+    if isinstance(roster, list):
+        for row in roster[:24]:
+            if isinstance(row, dict) and isinstance(row.get('id'), str) and isinstance(row.get('name'), str):
+                seats[row['id']] = [row['name'], home._count(row, 'working'), home._count(row, 'waiting')]
+    elif isinstance(data.get('threads'), list):
+        for row in data['threads']:
+            if isinstance(row, dict) and isinstance(row.get('provider'), str):
+                seat = seats.setdefault(row['provider'], ['', 0, 0])
+                seat[1] += row.get('state') in WORKING
+                seat[2] += row.get('state') in WAITING
+    if not seats:
+        states = ['wait']*waiting + ['work']*active
+        return [scenes.Camper('', scenes.SPARE[i % 4], state) for i, state in enumerate((states + ['idle']*4)[:max(4, len(states))])]
+    return [scenes.Camper(_tag(ident, name), scenes.accent(ident, i), 'wait' if wait else 'work' if work else 'idle', wait or work)
+            for i, (ident, (name, work, wait)) in enumerate(seats.items())]
 
 
 class Ambient:
@@ -218,6 +77,7 @@ class Ambient:
         self.t = self.due = 0
         self.personal = None
         self.tracks = [Track(0), Track(1)]
+        self.stage = self.staged = None
         self.last = time.monotonic()
         self.samples = Samples()
         self.refresh()
@@ -227,6 +87,7 @@ class Ambient:
         self.still = not self.motion or console_art.reduced_motion() or state.get('reduced_motion')
         self.active = self.waiting = 0
         self.tasks = 'Agents unavailable'
+        self.campers = campers({}, 0, 0)
         self.label = ''
         if home._hidden(state):
             if self.personal is not None:
@@ -250,9 +111,10 @@ class Ambient:
             data = home._fetch('agents')
             counts = data.get('counts')
             if isinstance(counts, dict) and not home._private(data):
-                self.waiting = sum(home._count(counts, k) for k in ('Permission', 'Needs answer'))
-                self.active = sum(home._count(counts, k) for k in ('Running', 'Stopping'))
+                self.waiting = sum(home._count(counts, k) for k in WAITING)
+                self.active = sum(home._count(counts, k) for k in WORKING)
                 self.tasks = f'{self.active} working   Waiting for input {self.waiting}'
+                self.campers = campers(data, self.active, self.waiting)
 
     def refresh(self):
         now = time.monotonic()
@@ -285,7 +147,7 @@ class Ambient:
         elif key == 'e':
             self.economy = not self.economy
         elif key == 't':
-            self.theme = (self.theme+1) % 3
+            self.theme = (self.theme+1) % len(scenes.GRADES)
         elif key in ('\r', '\n', curses.KEY_ENTER):
             return 'run', Command(('agents' if self.index in (1, 3) else 'status',))
         self.refresh()
@@ -298,18 +160,25 @@ class Ambient:
             put(0, 0, 'Enlarge · Esc Back')
             view.screen.refresh()
             return
-        c = Canvas(w, h)
+        key = self.index, w, h
+        if self.staged != key:
+            # A picture keeps its fire and its landscape until the scene or the size changes.
+            self.staged = key
+            self.stage = (scenes.Hearth(w, h) if self.index == 0 else scenes.Railway(w, h) if self.index == 2
+                          else scenes.Camp(w, h, self.index == 3))
+        self.stage.calm = self.economy
+        c = scenes.Canvas(w, h)
         t = self.t
         values = [s[-1] if s else None for s in self.samples.series.values()]
         cpu, memory, disk, battery, down, up = [reading(k, v) for k, v in zip(METRICS, values)]
         if self.index == 0:
-            fire(c, w//2, h-1, w, h-1, t, (values[0] or 0)/100)
+            self.stage.draw(c, t, (values[0] or 0)/100)
             info = f'CPU {cpu}   RAM {memory}   Disk {disk}   Battery {battery}'
         elif self.index == 2:
-            railway(c, t, values[-2:], self.tracks)
+            self.stage.draw(c, t, [v or 0 for v in values[-2:]], self.tracks)
             info = f'IN > {down}     OUT < {up}'
         else:
-            camp(c, t, self.active, self.waiting, self.index == 3)
+            self.stage.draw(c, t, self.campers)
             info = self.tasks
         if self.label and self.label != 'Sample':
             info = self.label
@@ -320,9 +189,9 @@ class Ambient:
                 title += '  Eco'
             if self.paused:
                 title += '  [motion paused]'
-            c.put(0, 0, ('  '+title).ljust(w), 15)
+            c.put(0, 0, ('  '+title).ljust(w), 229, scenes.BLACK)
             if w >= len(title)+23:
-                c.put(w-19, 0, '← →   ?   Esc Back', 4)
+                c.put(w-19, 0, '← →   ?   Esc Back', 245)
             if self.mode == 1 and self.label in ('', 'Sample'):
                 info = (
                     f'CPU {cpu}   RAM {memory}   Disk {disk}   Battery {battery}   IN {down}   OUT {up}')
@@ -330,14 +199,24 @@ class Ambient:
                 start = int(t*5) % (len(info)+7)
                 info = tape[start:start+w-4]
             elif self.mode == 2:
-                stories = NORTH if self.index == 3 else STORIES
-                info = 'Story  /  '+stories[int(t/13)%len(stories)]
+                info = 'Story  /  '+self.story(t)
             if self.label == 'Sample' and self.mode != 2:
                 info = 'Sample   '+info
-            c.put(0, h-1, ('  '+info).ljust(w), 5)
+            c.put(0, h-1, ('  '+info).ljust(w), 252, scenes.BLACK)
         if self.help:
             lines = ['After Hours', '< >    Change scene', 'Space  Pause motion', 'i      Stats / ticker / story',
-                     't      Palette', 'e      Economy', 'f      Hide controls', 'Enter  Agents or status', 'Esc    Back']
+                     't      Palette: '+scenes.GRADE_NAMES[self.theme], 'e      Economy', 'f      Hide controls',
+                     'Enter  Agents or status', 'Esc    Back']
             for i, line in enumerate(lines):
-                c.put((w-31)//2, (h-len(lines))//2+i, (' '+line).ljust(31), 15 if not i else 5)
-        c.paint(view.screen, view.palette, (NIGHT, AMBER, FROST)[self.theme])
+                c.put((w-31)//2, (h-len(lines))//2+i, (' '+line).ljust(31), 229 if not i else 252, 236)
+        c.paint(view.screen, view.palette, scenes.GRADES[self.theme])
+
+    def story(self, t):
+        lines = NORTH if self.index == 3 else STORIES
+        names = [who.tag for who in self.campers if who.tag]
+        if len(names) < 2:
+            lines = [line for line in lines if '{' not in line]
+        turn = int(t/13)
+        a = names[turn % len(names)] if names else ''
+        b = names[(turn+1+turn//len(names) % max(1, len(names)-1)) % len(names)] if names else ''
+        return lines[turn % len(lines)].format(a=a, b=b)

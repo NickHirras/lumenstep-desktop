@@ -55,6 +55,22 @@ def _matches(thread, query):
                    if m.get('role') in ('user', 'assistant')))
 
 
+def _roster(broker, rows):
+    """Who is connected and how many tasks each has under way. Names only, for a glance."""
+    seats = {}
+    for status in broker.providers_snapshot():
+        if status.get('authState') == 'signed_in':
+            seats[status['id']] = dict(id=status['id'], name=str(status.get('name') or '')[:40], working=0, waiting=0)
+    for row in rows:
+        if row['running']:
+            pid = row['provider']
+            spec = broker._provider_spec(pid)
+            seat = seats.setdefault(pid, dict(id=pid, name=spec['name'][:40] if spec.get('id') == pid else pid,
+                                              working=0, waiting=0))
+            seat['waiting' if row['state'] in ('Needs answer', 'Permission') else 'working'] += 1
+    return list(seats.values())[:24]
+
+
 def _snapshot(broker, topic, query):
     if len(query) > _QUERY or not query.isprintable():
         raise ValueError(f'Search with up to {_QUERY} characters on one line.')
@@ -86,6 +102,7 @@ def _snapshot(broker, topic, query):
         rows.sort(key=lambda row: not row['favorite'])
     total = len(rows)
     counts = dict(Counter(r['state'] for r in rows))
+    roster = _roster(broker, rows) if topic == 'agents' and not query else None
     rows = rows[:40]
     lines = [f"{r['id']}   {r['state']:<12}   {'[Favorite] ' if r['favorite'] else ''}{r['title']} · {r['provider']}"
              for r in rows]
@@ -94,6 +111,8 @@ def _snapshot(broker, topic, query):
     if total > len(rows):
         lines.append(f'Showing {len(rows)} of {total}. Narrow your search.')
     data = dict(threads=rows, counts=counts, total=total, lines=lines)
+    if roster is not None:
+        data['roster'] = roster
     # JSON escapes non-BMP characters to twelve bytes each. Prefer complete
     # structured metadata over repeating long titles in the plain rendering.
     if len(json.dumps({'result': data})) > REPLY_LIMIT:

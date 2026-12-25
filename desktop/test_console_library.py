@@ -163,6 +163,29 @@ class LibraryTests(unittest.TestCase):
         p.key(curses.KEY_DOWN)
         self.assertEqual(p.key('\n'), self.second['id'])
 
+    def test_roster_seats_each_connected_agent(self):
+        b = self.broker
+        self.first.update(running=True, pending_question=dict(id='q1', question='private'), provider='codex')
+        self.second.update(running=True, provider='custom:gone')
+        b._create_thread_locked(title='More', scratch=True).update(running=True, provider='codex')
+        data = self.rpc(['_chat', 'library', 'agents', ''])
+        roster = {seat['id']: seat for seat in data['roster']}
+        self.assertEqual(list(roster), ['claude', 'codex', 'antigravity', 'grok', 'copilot', 'custom:gone'])
+        self.assertEqual(roster['codex'], dict(id='codex', name='OpenAI Codex', working=1, waiting=1))
+        self.assertEqual(roster['copilot'], dict(id='copilot', name='GitHub Copilot', working=0, waiting=0))
+        # A running task keeps its seat even after its agent was removed.
+        self.assertEqual(roster['custom:gone'], dict(id='custom:gone', name='custom:gone', working=1, waiting=0))
+        self.assertNotIn('private', json.dumps(data))
+        signed_out = [dict(status, authState='signed_out') if status['id'] == 'grok' else status
+                      for status in b.providers_snapshot()]
+        with patch.object(b, 'providers_snapshot', return_value=signed_out):
+            self.assertNotIn('grok', [seat['id'] for seat in self.rpc(['_chat', 'library', 'agents', ''])['roster']])
+        # Only the unfiltered agent view carries it.
+        self.assertNotIn('roster', self.rpc(['_chat', 'library', 'agents', 'More']))
+        self.assertNotIn('roster', self.rpc(['_chat', 'library', 'chats', '']))
+        b.desktop.notifications.private.return_value = True
+        self.assertNotIn('roster', self.rpc(['_chat', 'library', 'agents', '']))
+
     def test_parallel_turns_and_stop_only_the_reviewed_one(self):
         b = self.broker
         self.second.update(attachments=[], draft_text='')
