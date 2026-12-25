@@ -27,7 +27,8 @@ search_settings 'clamshell' 'Power'
 # Clearing the query restores the page from before the first search.
 wtype -k Escape -s 250
 grep -Fx 'Network' /out/settings-page
-wtype -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down
+# Ten pages down, past the rest of Hardware and into Personalization.
+wtype -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down -s 100 -k Down
 sleep .5
 grep -Fx 'Desktop & Dock' /out/settings-page
 wtype -k Up
