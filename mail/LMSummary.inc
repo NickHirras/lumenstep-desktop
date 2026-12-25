@@ -205,7 +205,7 @@ static CGFloat LMSummaryIndent(NSString *line, NSFont *font) {
 // The lock is a file. It is only watched while there is something to protect,
 // or until a lock that disabled Summarize has ended.
 - (void)updateWatch {
-    BOOL wanted = state != LMSummaryIdle || wasLocked || lockUnreported;
+    BOOL wanted = state != LMSummaryIdle || [tasks count] > 0 || wasLocked || lockUnreported;
     if (wanted == (watch != nil)) return;
     if (!wanted) { [watch invalidate]; watch = nil; return; }
     watch = [NSTimer timerWithTimeInterval:.25 target:self selector:@selector(checkLock:) userInfo:nil repeats:YES];
@@ -240,6 +240,8 @@ static CGFloat LMSummaryIndent(NSString *line, NSFont *font) {
 }
 
 - (void)checkLock:(NSTimer *)timer {
+    for (LMHelper *stale in [[tasks copy] autorelease])
+        if (stale != current) [stale requestCancellation];
     BOOL locked = [LMSummaryCard sessionLocked], changed = locked != wasLocked || lockUnreported;
     wasLocked = locked;
     lockUnreported = NO;
@@ -339,6 +341,7 @@ static CGFloat LMSummaryIndent(NSString *line, NSFont *font) {
     BOOL silent = task == current;  // It ended without an answer.
     if (silent) current = nil;
     [tasks removeObject:task];
+    [self updateWatch];
     if (!silent) return;
     if (state == LMSummaryWorking) [self fail:nil];
     else [self show:state];

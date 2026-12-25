@@ -44,7 +44,7 @@ import sys
 
 desktop = Path('desktop')
 modules = Path('/usr/lib/lumenstep/desktop')
-shared = 'capture_cli capture demo_mode lumen_mcp project_studio system_mcp terminal_mcp camera_mcp preview_ocr listen_mcp reference_mcp vm_mcp assistant_checkpoints assistant_playbooks assistant_mentions local_models local_backends local_ryzen local_metrics local_policy local_runtime recall focus_session captions clock_calendar clock_format media appearance session_restore tile_pairs preferences catalog dock_stacks'
+shared = 'capture_cli capture demo_mode lumen_mcp project_studio system_mcp terminal_mcp camera_mcp preview_ocr listen_mcp reference_mcp vm_mcp assistant_checkpoints assistant_playbooks assistant_mentions local_models local_backends local_ryzen local_metrics local_policy local_runtime local_agent local_context local_summarize recall focus_session captions clock_calendar clock_format media appearance session_restore tile_pairs preferences catalog dock_stacks'
 expected = {modules / path.name: path for path in desktop.glob('console_*.py')}
 expected.update({modules / f'{name}.py': desktop / f'{name}.py' for name in shared.split()})
 expected.update({
@@ -70,7 +70,7 @@ IMAGE
 fi
 
 # Compare against this checkout before exposing anything from the package.
-for file in login/local_install.py desktop/console_*.py desktop/{clock_calendar,clock_format,capture_cli,capture,demo_mode,media,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,vm_mcp,assistant_checkpoints,assistant_playbooks,assistant_mentions,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,recall,focus_session,captions,assistant_drivers,assistant_broker}.py \
+for file in login/local_install.py desktop/console_*.py desktop/{clock_calendar,clock_format,capture_cli,capture,demo_mode,media,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,preview_ocr,listen_mcp,reference_mcp,vm_mcp,assistant_checkpoints,assistant_playbooks,assistant_mentions,local_models,local_backends,local_ryzen,local_metrics,local_policy,local_runtime,local_agent,local_context,local_summarize,recall,focus_session,captions,assistant_drivers,assistant_broker}.py \
             desktop/{settings,privacy,status_controls,bluetooth}.py; do
     cmp "$file" "$dest$modules/${file##*/}"
 done

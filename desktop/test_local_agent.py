@@ -472,7 +472,15 @@ socketserver.UnixStreamServer('/ipc/ai.sock', Handler).serve_forever()
 '''
 
 
-@unittest.skipUnless(os.access('/usr/bin/bwrap', os.X_OK), 'Requires Bubblewrap')
+def _bwrap_ready() -> bool:
+    import subprocess
+    if not os.access('/usr/bin/bwrap', os.X_OK):
+        return False
+    return subprocess.run(['/usr/bin/bwrap', '--unshare-all', '/usr/bin/true'],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+@unittest.skipUnless(_bwrap_ready(), 'Requires unprivileged user namespaces and Bubblewrap')
 class Sandboxed(TurnCase):
     def test_isolated_worker_reads_a_file_only_through_the_host(self):
         binary, model = self.base / 'runtime', self.base / 'model.gguf'

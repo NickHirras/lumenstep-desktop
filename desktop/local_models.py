@@ -279,7 +279,7 @@ def providers():
         preferred = _default()
         models = [dict(id=k, label=m.name, efforts=[]) for k, m in CATALOG.items() if _installed(k)]
         models.sort(key=lambda m: m['id'] != preferred)
-        add('local', 'On This Device', models, 'Offline · Text only')
+        add('local', 'On This Device', models, 'Offline · Safe Mode tools')
     for key, names in _services().items():
         add(key, SERVICES[key][0], [dict(id=n, label=n, efforts=[]) for n in names],
             'External service · May send data online')

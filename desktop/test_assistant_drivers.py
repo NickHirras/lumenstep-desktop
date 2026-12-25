@@ -2557,12 +2557,35 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
         def offline(provider, chosen, messages, on_text, cancelled):
             assert (provider, chosen) == ('local', 'qwen')
             calls.append(messages)
-            reply = ('The ferry departs at noon after the fog clears.' if len(calls) == 1 else
-                     'Pack a **rain jacket**, water, and your ticket. Arrive at the dock by **11:45** for the noon ferry.')
+            if len(calls) == 1:
+                reply = 'The ferry departs at noon after the fog clears.'
+            elif len(calls) == 2:
+                reply = (
+                    '<tool_call>{"name": "editor_new_note_draft", "arguments": {'
+                    '"title": "Noon Ferry Checklist", '
+                    '"content": "# Noon Ferry Checklist\\n\\n- Rain jacket and dry bag\\n'
+                    '- Ticket and Harbor ID\\n- Arrive at Pier 4 by 11:45 (noon departure)"}}</tool_call>'
+                )
+            else:
+                reply = (
+                    'Pack a **rain jacket**, dry bag, and your ticket. Arrive at **Pier 4 by 11:45** '
+                    'for the noon ferry—I opened **Noon Ferry Checklist** in Editor.'
+                )
             on_text(reply)
             return reply
 
         broker = desktop.assistant
+        harbor_guide = Path('/tmp/Harbor-Schedule.md')
+        harbor_sections = [
+            f'## Pier {n} Operations\n' + ('Harbor tide table, mooring rules, and buoy maintenance log. ' * 24)
+            for n in range(1, 14)
+        ]
+        harbor_sections[3] = (
+            '## Pier 4 Noon Ferry & Weather Advisory\n'
+            'Passengers boarding the 12:00 ferry in rainy weather should pack a rain jacket, dry bag, '
+            'and ticket, and arrive at Pier 4 by 11:45.\n'
+        )
+        harbor_guide.write_text('# North Shore Harbor Guide\n\n' + '\n\n'.join(harbor_sections), encoding='utf-8')
         with patch.object(broker, 'personal', True), patch('local_models.providers', return_value=[local]), \
                 patch('local_models.generate', offline):
             broker.refresh_inference()
@@ -2591,11 +2614,26 @@ def run_wayland_suite(shell_ui: str, shots_dir: Path, only_composer: bool = Fals
             harness.wait(lambda: selected('LumenAssistant') and assistant_ui_ctx().get('model') == 'qwen', timeout=8)
             assert assistant_ui_ctx().get('mode') == 'safe'
             both_shots('assistant-on-device-start')
-            assistant_ui_perform('set_composer', {'text': 'What should I bring for a rainy day on the noon ferry?'})
+            broker.stage_file_attachment(harbor_guide, thread_id=broker.active_thread_id)
+            harness.pump(.25)
+            assistant_ui_perform('set_composer', {
+                'text': 'What should I bring for a rainy day on the noon ferry, and draft a checklist in Editor?'
+            })
             harness.pump(.2)
             keys('-M', 'ctrl', '-k', 'Return', '-m', 'ctrl')
-            harness.wait(lambda: 'rain jacket' in assistant_ui_ctx().get('transcript_text', ''), timeout=8)
-            assert len(calls) == 2 and not broker._mcp_tokens
+            harness.wait(lambda: 'Noon Ferry Checklist' in assistant_ui_ctx().get('transcript_text', ''), timeout=10)
+            harness.wait(lambda: not broker._mcp_tokens, timeout=5)
+            cur_t = broker._find_thread_locked(broker.active_thread_id)
+            last_msg = cur_t['messages'][-1]
+            assert len(calls) == 3, f'Expected 1 Actions + 2 tool-assisted Assistant calls, got {len(calls)}'
+            assert '<tool_call>' not in last_msg['text'], last_msg['text']
+            assert any('editor_new_note_draft' in str(tl.get('label')) and tl.get('state') == 'done'
+                       for tl in last_msg.get('tools', ())), last_msg
+            assert last_msg.get('outcomes'), f'Expected Editor outcome chip on local model turn: {last_msg}'
+            assert 'passages · On this device' in str(last_msg.get('provenance') or ''), last_msg
+            subprocess.run(['wlrctl', 'toplevel', 'focus', 'app_id:LumenAssistant'], check=False)
+            harness.wait(lambda: selected('LumenAssistant'), timeout=5)
+            harness.pump(.35)
             both_shots('assistant-on-device')
 
     finally:
