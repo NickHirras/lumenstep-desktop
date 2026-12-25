@@ -10,6 +10,7 @@ import subprocess
 import time
 
 import console_activity
+from console_art import ACTIVITY_DELAY, outcome
 from console_cli import CHOICES, clean
 import console_lists as lists
 import console_local
@@ -243,6 +244,32 @@ def summary(view):
     return [job.name + ' · ' + job.progress for job in runner.pending + runner.finished[:3]]
 
 
+def _progress(view, put, job, y, right, cells, selected=None):
+    """Only elapsed time and bytes are known. Never infer completion from a log."""
+    mark, tone = outcome(job.state)
+    label = job.progress
+    if width(label)+2 > cells:
+        label = job.state
+    rail = 0
+    if job.state in ('Running', 'Canceling'):
+        elapsed = time.monotonic()-job.start
+        if elapsed < ACTIVITY_DELAY:
+            mark = ' '
+        elif elapsed >= 5 and cells-width(label) >= 10:
+            rail = min(16, cells-width(label)-2)
+        else:
+            mark = view.palette.activity(elapsed, view.sweep.enabled)
+    x = right-width(label)
+    put(y, x, label, selected if selected is not None else tone)
+    if rail:
+        x -= rail+2
+        view.palette.progress(put, y, x, rail, None, tick=elapsed, moving=view.sweep.enabled)
+    else:
+        x -= 2
+        put(y, x, mark, selected if selected is not None else tone)
+    return x
+
+
 class Queue:
     """A pane owns only its selection, review and log viewport."""
     tab_title = 'Build queue'
@@ -394,8 +421,7 @@ class Queue:
             title = f'{count} pending  ·  {len(self.runner.finished)} done'
             if count and w >= 50:
                 lead = self.runner.pending[0]
-                mark = view.palette.activity(time.monotonic(), view.sweep.enabled)
-                title = f'{mark} {lead.state}   ·   {count-1} waiting   ·   {len(self.runner.finished)} finished'
+                title = f'{lead.state}   ·   {count-1} waiting   ·   {len(self.runner.finished)} finished'
             job = self.selected
             hint = 'Select a job'
             extra = ''
@@ -421,19 +447,20 @@ class Queue:
             self.points[y] = row.id
             selected = pos == i
             style = view.palette.selection(0) if selected else 'text'
-            detail = clip(row.detail, w//2) if w >= 40 else ''
-            if self.mode == 'jobs' and w >= 64:
-                detail = row.id.progress
-            name = row.id.target.task if w < 32 and self.mode == 'jobs' else row.label
-            label = clip(name, w-4-width(detail)-(2 if detail else 0))
             if selected:
                 put(y, 1, ' '*(w-2), style)
                 put(y, 1, '›', style)
-            put(y, 2 if w < 32 else 3, label, style)
-            if detail:
-                color = {'Failed': 'error', 'Blocked': 'warning', 'Completed': 'good',
-                         'Running': 'accent'}.get(row.detail, 'muted')
-                put(y, w-2-width(detail), detail, style if selected else color)
+            left, right = (2 if w < 32 else 3), w-2
+            if self.mode == 'jobs':
+                right = _progress(view, put, row.id, y, right, max(11, w//2),
+                                  style if selected else None)-1
+            elif w >= 40:
+                detail = clip(row.detail, w//2)
+                right -= width(detail)
+                put(y, right, detail, style if selected else 'muted')
+                right -= 2
+            name = row.id.target.task if w < 32 and self.mode == 'jobs' else row.label
+            put(y, left, clip(name, right-left), style)
         # Use spare space for a live tail. The list keeps its full viewport and
         # keeps selection as jobs arrive, finish or move to the front.
         room = self.page-len(spec.rows)-2
@@ -468,7 +495,7 @@ class Queue:
             if job.dropped:
                 header.append('Older lines omitted')
             rows = header + (self.rows or ['Waiting for output…' if job in self.runner.pending else 'No output'])
-            title = job.progress
+            title = None
             hint = job.reason or ('Following output' if self.follow else 'End to follow output')
             cancel = 'x Stop   ' if job.state in ('Running', 'Queued') else ''
             controls = cancel + '↑↓ Scroll   End Follow   Esc Back'
@@ -518,7 +545,10 @@ class Queue:
             title, hint, controls = self._rows(view, put, w)
         else:
             title, hint, controls = self._details(put, w)
-        put(2, 2, clip(title, w-4), 'accent')
+        if self.mode == 'log':
+            _progress(view, put, self.selected, 2, w-2, w-4)
+        else:
+            put(2, 2, clip(title, w-4), 'accent')
         put(h-3, 2, clip(self.note or hint, w-4), 'warning' if self.note else 'muted')
         view.palette.rail(put, h-2, w, age, reviewing)
         put(h-1, 1, clip(controls, w-2), 'accent')

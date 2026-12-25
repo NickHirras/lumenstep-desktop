@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv
 testenv.isolate()
 
+from console_rich import width
 from console_tui import Console
 
 
@@ -39,6 +40,123 @@ class TranscriptTests(unittest.TestCase):
         for key in keys:
             self.view.key(key)
             self.view.draw()
+
+    def prompt(self, w=80, page=16, age=None):
+        view = self.view
+        view.picks = {}
+        view.footer_keys = {}
+        rows = [' '*w for _ in range(page)]
+
+        def put(y, x, value, style):
+            self.assertTrue(2 <= y < page+2 and x+width(value) < w, (y, x, value))
+            rows[y-2] = rows[y-2][:x] + value + rows[y-2][x+len(value):]
+
+        view.output.draw(view, put, page+2, w, age)
+        return '\n'.join(rows)
+
+    def test_fold_only_the_selected_result_preserving_handoffs(self):
+        self.submit('/help apps')
+        self.submit('/help windows')
+        view = self.view
+        blocks = list(view.output.blocks(view.history))
+        self.assertIn('Ctrl+E Collapse', self.prompt())
+        self.assertEqual(view.footer_keys[77, 7], '\x14')
+        self.assertEqual(len(view.picks), 2)
+        action, start = view.picks[2]
+        self.assertEqual(action, 'result')
+        self.assertTrue(view.output.toggle(view, start))
+        folded = self.prompt()
+        self.assertNotIn('Editor', folded)
+        self.assertIn('Tile left', folded)
+        self.assertIn('▸ /help apps', folded)
+        self.assertTrue(view.output.toggle(view))
+        self.assertIn('Ctrl+E Expand', self.prompt())
+        self.assertNotIn('Tile left', self.prompt())
+        self.assertIsNone(view.sweep.start)
+        self.assertIs(list(view.output.blocks(view.history))[1].outcome, blocks[1].outcome)
+        self.submit('/transcript editor')
+        self.keys('\n')
+        self.assertTrue(view.panel.expanded)
+        self.assertEqual(view.panel.blocks, blocks)
+        self.assertEqual(view.panel.browser.selected, 1)
+        with patch('curses.getmouse', return_value=(0, 3, 0, 0, curses.BUTTON1_CLICKED)):
+            self.keys(curses.KEY_MOUSE)
+        self.assertFalse(view.panel.expanded)
+        self.keys(' ', 'a')
+        self.assertEqual(view.panel.browser.query, 'editor a')
+        self.keys('\x05', curses.KEY_RIGHT)
+        self.assertTrue(view.panel.browser.stack)
+        self.assertEqual(view.panel.browser.selected, 1)
+
+    def test_fold_is_inert_while_editing_reviewing_or_after_clear(self):
+        self.submit('/help apps')
+        view = self.view
+        self.prompt()
+        for attribute, value in (('line', 'draft'), ('search', ('', 0)), ('pending', ('Review', Mock())),
+                                 ('chat', Mock()), ('browsing', True), ('live', 'logs'), ('record', 'recording')):
+            with self.subTest(attribute=attribute), patch.object(view, attribute, value):
+                self.assertFalse(view.output.toggle(view))
+                self.assertNotIn('Ctrl+E', self.prompt())
+            self.prompt()
+        self.assertTrue(view.output.toggle(view))
+        view.output.clear()
+        self.assertFalse(view.output.toggle(view, 0))
+        self.submit('/help windows')
+        self.assertIn('Tile left', self.prompt(24))
+
+    def test_sticky_header_paging_trim_and_reversal(self):
+        self.submit('/help apps')
+        view = self.view
+        view.append(['row ' + str(i) for i in range(60)])
+        self.assertIn('row 59', self.prompt(24, 4))
+        self.assertEqual(view.picks, {2: ('result', 0)})
+        view.sweep.enabled = True
+        with patch.dict(os.environ, LUMEN_REDUCED_MOTION='0'):
+            view.output.toggle(view)
+            midway = self.prompt(page=80, age=.04)
+            self.assertIn('row 1', midway)
+            self.assertNotIn('row 59', midway)
+            view.output.toggle(view)
+            self.assertEqual(midway.count('row '), self.prompt(page=80, age=0).count('row '))
+            self.assertIn('row 59', self.prompt(page=80))
+        with patch.dict(os.environ, LUMEN_REDUCED_MOTION='1'):
+            view.output.toggle(view)
+            self.assertIsNone(view.sweep.start)
+            self.assertNotIn('row 59', self.prompt())
+        self.submit('/help windows')
+        self.prompt()
+        view.output.toggle(view)
+        view.append(['more']*540)
+        self.assertFalse(view.output.toggle(view, 0))
+        self.assertNotIn('more', self.prompt())
+        view.append(['visible']*70)
+        self.assertIn('visible', self.prompt(24, 1))
+        self.assertFalse(view.output.folded)
+
+    def test_open_at_bottom_makes_room_for_output(self):
+        self.submit('/help apps')
+        self.submit('/help windows')
+        view = self.view
+        self.prompt(page=4)
+        view.output.toggle(view)
+        self.assertNotIn('Tile left', self.prompt(page=4))
+        view.output.toggle(view)
+        self.assertIn('Tile left', self.prompt(page=4))
+        self.keys('\x14', ' ')
+        self.assertTrue(view.panel.expanded)
+        self.keys(' ')
+        self.assertFalse(view.panel.expanded)
+
+    def test_folded_failure_stays_identifiable_in_monochrome(self):
+        view = self.view
+        view.output.begin('/theme')
+        view.output.fail(['theme'])
+        view.append(['Unknown theme'], 'error')
+        self.prompt()
+        view.output.toggle(view)
+        self.assertIn('▸ Failed · /theme', self.prompt())
+        self.assertIn('▸ ! /theme', self.prompt(24))
+        self.assertNotIn('Unknown theme', self.prompt())
 
     def test_search_expand_and_edit_only_the_actual_command(self):
         self.submit('/help apps')

@@ -66,6 +66,46 @@ class QueueTests(unittest.TestCase):
             time.sleep(.01)
         self.fail(queue.summary(self.other))
 
+    def test_indicator_uses_job_clock_and_stops_on_outcome(self):
+        panel = queue.Queue(self.view, [])
+        job = queue.Job(1, queue._target('build', self.root), state='Running', start=10)
+        job.feed(b'50% complete\n')
+        waiting = queue.Job(2, queue._target('test', self.root))
+        panel.runner.pending.extend([job, waiting])
+        self.addCleanup(panel.runner.pending.clear)
+        panel.selected = job
+        with patch('console_queue.time.monotonic', return_value=10.1) as now, \
+                patch.object(self.view.palette, 'progress', wraps=self.view.palette.progress) as progress, \
+                patch.object(self.view.palette, 'activity', wraps=self.view.palette.activity) as activity:
+            compact = self.draw(panel, 12, 24)
+            self.assertIn('Running', compact)
+            self.assertIn('Queued', compact)
+            activity.assert_not_called()
+            progress.assert_not_called()
+            now.return_value = 10.4
+            self.assertIn('13 B', self.draw(panel))
+            activity.assert_called_once()
+            progress.assert_not_called()
+            now.return_value = 16
+            text = self.draw(panel)
+            self.assertIn('┄', text)
+            self.assertIn('0:06', text)
+            self.assertEqual(progress.call_count, 1)
+            self.assertIsNone(progress.call_args.args[4])
+            self.assertFalse(progress.call_args.kwargs['moving'])
+            panel.key(self.view, '\n')
+            self.assertIn('┄', self.draw(panel))
+            self.assertEqual(progress.call_count, 2)
+            job.state, job.elapsed = 'Failed', 6
+            panel.runner.pending.remove(job)
+            panel.runner.finished.append(job)
+            text = self.draw(panel)
+            self.assertIn('Failed', text)
+            self.assertIn('f Investigate', text)
+            self.assertNotIn('x Stop', text)
+            self.assertNotIn('┄', text)
+            self.assertEqual(progress.call_count, 2)
+
     def test_only_explicit_review_of_known_tasks(self):
         with patch('subprocess.Popen') as spawn:
             for args in (['build', '--clean'], ['upgrade-local'], ['local-install'], ['desktop'],

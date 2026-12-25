@@ -20,6 +20,7 @@ else:
 SWEEP = _tokens['motion']['copyPulse'][0] / 1000
 OMEGA = _tokens['springs']['effectsDefault'][0]
 TRAVEL = _tokens['time']['progressTravel'] / 1000
+ACTIVITY_DELAY = _tokens['time']['activityDelay'] / 1000
 FRAME_MS = 33
 
 # Indexed inks leave the terminal's default background and ANSI palette intact.
@@ -136,6 +137,28 @@ def glow(age, fraction):
         return 0
     t = max(0, age - fraction * SWEEP) * OMEGA
     return round(3 * t * math.exp(1 - t))
+
+
+class Disclosure:
+    """Clip a section on the view's existing frame clock. Reverse from the last painted size."""
+    target = None
+    position = 0
+
+    def turn(self, view, target, opening):
+        self.position = self.origin = self.position if self.target == target else float(not opening)
+        self.target = target
+        view.sweep.trigger()
+        self.start = view.sweep.start
+
+    def fraction(self, view, target, opened, age):
+        if self.target != target:
+            return float(opened)
+        if age is None or self.start != view.sweep.start:
+            self.target = None
+            return float(opened)
+        t = age * OMEGA
+        self.position = opened + (self.origin - opened) * (1 + t) * math.exp(-t)
+        return self.position
 
 
 class SelectionTrail:

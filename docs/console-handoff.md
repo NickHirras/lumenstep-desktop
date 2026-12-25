@@ -1,6 +1,12 @@
 # Use a result from the Lumen transcript
 
-Press **Ctrl+T** at an empty [Lumen prompt](console.md) or type `/transcript`. Find a result with **↑↓** or type a filter. **Enter** expands the output. Press **Esc** to collapse it, then **→** to see the actions for that result.
+At an empty [Lumen prompt](console.md), click a result heading to collapse or expand it. **Ctrl+E** toggles the last visible result. Folding a result keeps its output available for search, copying and pinned context. It never reruns the command.
+
+Press **Ctrl+T** at an empty prompt or type `/transcript`. Select a result with **↑↓** or type a filter. Press **Enter** or double-click to expand it. **Space** also toggles the result unless you’re typing a filter. Use **Ctrl+E** with a filter in place.
+
+Scroll with **↑↓**, **Page Up**, **Page Down** or the wheel. **c** copies the whole result. **Tab** puts a command back in the prompt for editing when it’s still in history. **Ctrl+G** [pins](console-pins.md) a supported result. Click the expanded heading or press **Esc** to collapse it. Press **→** in either view for more actions.
+
+For builds and tests, open `/dev queue` and press **Enter** on a job to follow its log. The indicator shows when a job is active. Elapsed time and output bytes appear when space allows. They don’t predict how much work remains. With Reduce Motion the indicators stay still and results open and close immediately.
 
 ## Ask Assistant
 
