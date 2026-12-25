@@ -11,6 +11,8 @@ from console_rich import clip
 TOOLS = {
     'git': ('Git', 'Changes, history, branches and worktrees. Review a patch before staging it.'),
     'queue': ('Builds and tests', 'Review a build or test before starting it. Follow its progress from another tab.'),
+    'failures': ('Build failures', 'Trace a failed build to its source and review a rerun.'),
+    'release': ('Release readiness', 'Check the build, package versions, dependencies and CI before a release.'),
     'debs': ('Debian packages', 'Inspect local builds and review an upgrade before installing it.'),
     'ci': ('GitHub Actions', 'Check the repository and access request before fetching workflow runs.'),
 }

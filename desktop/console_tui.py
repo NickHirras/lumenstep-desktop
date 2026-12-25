@@ -24,6 +24,12 @@ import console_requests
 import console_activity
 import console_desk
 import console_navigation
+import console_sidebar
+import console_today
+import console_inbox
+import console_failures
+import console_readiness
+import console_pins
 import console_developer
 import console_center
 import console_archives
@@ -58,8 +64,10 @@ from console_chat import Chat
 from console_art import FRAME_MS, WIDE_COLUMNS, PICTURE_WIDTH, Light, Palette, glow
 
 ERRORS = (OSError, RuntimeError, ValueError)
-DEV_PANELS = (console_developer.Developer, console_git.Git, console_delivery.Delivery, console_queue.Queue)
-PRIVATE_PANELS = (console_archives.Archives, console_tabs.Check, console_requests.Request, console_followup.Review,
+DEV_PANELS = (console_developer.Developer, console_git.Git, console_delivery.Delivery, console_queue.Queue,
+              console_failures.Failures, console_readiness.Readiness)
+PERSONAL_PANELS = (console_today.Today, console_inbox.Inbox, console_pins.Pins)
+PRIVATE_PANELS = PERSONAL_PANELS + (console_archives.Archives, console_tabs.Check, console_requests.Request, console_followup.Review,
                   console_desk.Desk, console_activity.Activity, console_explorer.Explorer,
                   console_troubleshoot.Troubleshoot)
 PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
@@ -92,7 +100,7 @@ def local_recall(argv):
     if any('/' in word for word in argv[1:]):
         return False
     match argv:
-        case ['center' | 'dev'] | ['center', 'compact' | 'customize']:
+        case ['center' | 'dev' | 'themes' | 'sidebar'] | ['center', 'compact' | 'customize']:
             return True
         case ['dev', tool] if tool in console_developer.TOOLS:
             return True
@@ -223,6 +231,13 @@ class Shortcuts:
             yield 'Ctrl+Space', 'Mark an app or window · Ctrl+A marks all'
             yield '← / Esc', 'Go back'
             yield 'Type', 'Filter · / or Ctrl+F before a shortcut letter'
+            yield '', 'Navigation and context'
+            yield 'F11', 'Navigate · Esc returns · /sidebar hide collapses'
+            yield 'Ctrl+G', 'Pin selected files, apps, windows or results'
+            yield '/context', 'Manage pins, compare or summarize'
+            yield '/today', 'Calendar, tasks, mail and focus'
+            yield '/inbox', 'Read notifications · /inbox missed for quiet time'
+            yield '/themes', 'Preview and choose a theme'
             yield '', 'Workspaces and files'
             yield '/desk', 'Save or restore a workspace'
             yield '/activity', 'Review recent changes and undo'
@@ -310,6 +325,8 @@ class Console:
         self.sessions = Sessions()
         self.last = self.last_result = None
         self.panel = self.picker = self.project_root = self.browser = None
+        self.sidebar = console_sidebar.Sidebar()
+        self.summoned = os.getenv('LUMEN_SUMMON') == '1'
         self.navigation = console_navigation.Trail()
         self.matches = self.file_context = None
         self.remotes = None
@@ -374,6 +391,13 @@ class Console:
     def completion_privacy(self, state):
         # Standalone local tools work offline. Once attached to a desktop,
         # losing its privacy signal must never unhide personal suggestions.
+        self.sidebar.update(state)
+        if (self.summoned and state.get('sharing') is False
+                and not (state.get('locked') or state.get('redacted'))):
+            try:
+                self.sidebar.origin = clean(rpc(['_summon_target']).get('app', ''))[:48]
+            except ERRORS:
+                self.sidebar.origin = ''
         self.check_sharing |= 'sharing' in state
         self.check_at = time.monotonic() + 1
         hidden = (self.check_sharing and state.get('sharing') is not False
@@ -392,6 +416,7 @@ class Console:
             self.forget_context()
 
     def forget_context(self):
+        console_pins.clear(self)
         self.navigation.clear()
         self.matches = self.file_context = None
 
@@ -596,6 +621,12 @@ class Console:
             put(3, 1, 'F7 New tab', 'accent')
             screen.refresh()
             return
+        w = self.sidebar.draw(self, put, h, w, age)
+        if not w:
+            self.compact = False
+            screen.move(0, 1)
+            screen.refresh()
+            return
         overlay = self.quicklook or self.picker or (self.panel if not self.chat else None) or self.remotes or self.image_view or self.results or (self.compare if not self.chat else None)
         panel = self.browser or overlay or self.planner or self.dashboard or self.preferences or (self.library and not self.chat)
         self.compact = h < (12 if panel else 7) or w < 24
@@ -643,6 +674,8 @@ class Console:
         context = 'Chat   /   ' + self.chat.state['title'] if self.chat else self.context
         if os.getenv('SSH_CONNECTION'):
             context = f'SSH · {socket.gethostname()}   /   {context}'
+        if self.sidebar.origin and not self.chat:
+            context = self.sidebar.origin + '   /   ' + context
         label = f'lumen   /   {context}'
         state = f'REC  {self.record} · {len(self.steps)}' if self.record else self.session
         if self.sessions.name and not self.record:
@@ -661,6 +694,11 @@ class Console:
             put(0, w-width(state)-2, state, 'warning' if self.record else 'muted')
         if not (self.line or reviewing or self.chat or self.live or self.browsing):
             x = width(label) + 4
+            if self.sidebar.left is None and self.sidebar.available(self) and x+14 < w-width(state)-5:
+                put(0, x, 'F11 Navigate', 'accent')
+                for col in range(x, x+12):
+                    self.footer_keys[col, 0] = curses.KEY_F11
+                x += 14
             for stack, arrow, key in ((self.navigation.past, '‹', console_edit.BACK),
                                       (self.navigation.future, '›', console_edit.FORWARD)):
                 if stack:
@@ -774,6 +812,12 @@ class Console:
                     put(i+2, 4, line, style)
 
         palette.rail(put, top, w, age, reviewing)
+        if self.prompt_active and (pins := console_pins.hint(self)):
+            label = clip(' ' + pins + ' ', w-4)
+            put(top, 2, label, 'accent')
+            if self.sidebar.available(self):
+                for col in range(2, 2+width(label)):
+                    self.footer_keys[col, top] = '/context'
         hint = ' / commands   Ctrl+P palette   Ctrl+O files   Ctrl+R Search   Shift+Return new line   Ctrl+D exit'
         if not self.line and self.actions:
             hint = f' Tab actions   {self.actions[0][0]}   ·   Ctrl+R Search   Ctrl+D exit'
@@ -1137,6 +1181,11 @@ class Console:
         raw = self.line.strip()
         self.output.begin()
         self.diagnosis = None
+        if console_pins.route(self, raw):
+            return
+        if console_today.route(self, raw) or console_inbox.route(self, raw) or console_failures.route(self, raw):
+            self.file_context = self.matches = None
+            return
         if console_file_requests.route(self, raw):
             return
         self.file_context = None
@@ -1182,6 +1231,9 @@ class Console:
         if not argv:
             self.set_line('/')
             return
+        if argv[0] in ('inbox', 'today', 'context'):
+            self.set_line('')
+            return self._submit_command(raw, argv)
         if argv[0] in HELP or argv[0] in INTERACTIVE:
             self.output.begin('/' + argv[0])
         line = self.line
@@ -1204,11 +1256,24 @@ class Console:
             self.set_line('')
             return self.navigation.travel(self, verb == 'forward', execute)
         self.navigation.future.clear()
-        if verb == 'center' or verb == 'dev' and (not args or args[0] in console_developer.TOOLS):
+        if verb == 'sidebar':
+            if self.record:
+                raise ValueError('Finish recording before opening navigation.')
+            self.set_line('')
+            self.sidebar.configure(args)
+            self.sweep.trigger()
+            return
+        panels = {'center': console_center.Center, 'today': console_today.Today,
+                  'inbox': console_inbox.Inbox, 'context': console_pins.Pins}
+        if verb in panels or verb == 'dev' and (not args or args[0] in console_developer.TOOLS):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')
-            if verb == 'center':
-                self.panel = console_center.Center(self, args)
+            if verb in panels:
+                self.panel = panels[verb](self, args)
+            elif args[:1] == ['failures']:
+                self.panel = console_failures.Failures(self, args[1:])
+            elif args[:1] == ['release']:
+                self.panel = console_readiness.Readiness(self, args[1:])
             elif not args:
                 self.panel = console_developer.Developer(self)
             elif args[0] == 'git':
@@ -1367,13 +1432,13 @@ class Console:
             return
         self.actions = []
         self.set_line('')
-        if verb in ('chats', 'agents', 'preferences'):
+        if verb in ('chats', 'agents', 'preferences', 'themes'):
             if self.record:
                 raise ValueError('Finish recording before opening this view.')
-            if verb == 'preferences':
+            if verb in ('preferences', 'themes'):
                 if args:
-                    raise ValueError('Use /preferences to edit console settings.')
-                self.preferences = prefs.Preferences(rpc)
+                    raise ValueError(f'Use /{verb} without arguments.')
+                self.preferences = prefs.Preferences(rpc, gallery=True) if verb == 'themes' else prefs.Preferences(rpc)
             else:
                 self.library = Library(verb, rpc, ' '.join(args))
             self.offset = 0
@@ -1526,9 +1591,11 @@ class Console:
         self.append(data['lines'])
         self.anchor = max(0, len(self.rows) - len(data['lines']))
 
-    def mouse(self):
-        _, x, y, _, event = curses.getmouse()
+    def mouse(self, click=None):
+        _, x, y, _, event = click or curses.getmouse()
         if event & curses.BUTTON1_CLICKED and (x, y) in self.footer_keys:
+            if self.footer_keys[x, y] == '/context' and self.sidebar.available(self):
+                return self.open_destination('context')
             return self.key(self.footer_keys[x, y])
         if event & (curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED) and (self.options or self.list_owner()):
             return self.key(curses.KEY_UP if event & curses.BUTTON4_PRESSED else curses.KEY_DOWN)
@@ -1675,7 +1742,10 @@ class Console:
                 return
             if action == 'chat':
                 self.open_chat('new')
-                self.chat.handoff = isinstance(panel, (console_transcript.Transcript, console_troubleshoot.Troubleshoot, console_git.Git))
+                self.chat.handoff = isinstance(panel, (console_transcript.Transcript, console_troubleshoot.Troubleshoot,
+                                                       console_git.Git, console_failures.Failures, console_pins.Pins))
+                if isinstance(panel, console_pins.Pins):
+                    panel.bind(self.chat)
                 self.set_line(value)
             elif action == 'draft':
                 self.set_line(value)
@@ -1729,6 +1799,15 @@ class Console:
         if not panel and self.browsing:
             return self
         return panel
+
+    def open_destination(self, verb):
+        # The sidebar only supplies fixed view names, never an editable command.
+        self.navigation.remember(self)
+        if self.panel:
+            self.panel.close()
+        self.panel = self.dashboard = self.browser = None
+        self.set_line('/' + verb)
+        self.submit()
 
     def choose_command(self, command):
         self.browser = self.picker = None
@@ -1830,6 +1909,10 @@ class Console:
             return
         if self.quicklook:
             return self.preview_key(key)
+        if self.sidebar.key(self, key):
+            return
+        if key == '\x07' and not self.chat and console_pins.pin_selected(self):
+            return
         owner = self.list_owner()
         key = console_edit.normalize(key)
         if key in (console_edit.BACK, console_edit.FORWARD):
@@ -1893,7 +1976,7 @@ class Console:
             panel = self.preferences
             before = (panel.menu, panel.row, panel.index)
             saved = panel.key(key)
-            if panel.values['motion'] == 'reduced':
+            if panel.still:
                 self.sweep.start = None
             elif saved is None and before != (panel.menu, panel.row, panel.index):
                 self.sweep.trigger()
@@ -2146,6 +2229,8 @@ class Console:
                         and not self.private_desktop()):
                     chat.review = None
                     raise ValueError('Check screen sharing and your desktop session before sending.')
+                if chat.review[1][1] == 'send':
+                    console_pins.validate_send(self)
                 if chat.confirm():
                     chat.handoff = False
                     self.set_line('')
@@ -2196,7 +2281,7 @@ class Console:
 
     def delay(self, *, visible=True):
         due = self.deadline()
-        if self.sensitive() and visible:
+        if self.sensitive() and (visible or self.background_privacy()):
             due = self.private_check if due is None else min(due, self.private_check)
         delay = max(1, round(1000 * (due-time.monotonic()))) if due is not None else -1
         if self.planner and self.planner.running:
@@ -2208,9 +2293,13 @@ class Console:
             delay = check if delay < 0 else min(delay, check)
         return delay
 
+    def background_privacy(self):
+        return bool(console_pins.hint(self) or isinstance(self.panel, PERSONAL_PANELS))
+
     def needs_privacy_check(self):
-        return self.prompt_active and (self.history_ghost or self.options or self.recall or self.matches
-                                       or self.file_context or self.navigation.past or self.navigation.future)
+        return (bool(console_pins.hint(self) or self.summoned)
+                or self.prompt_active and (self.history_ghost or self.options or self.recall or self.matches
+                                           or self.file_context or self.navigation.past or self.navigation.future))
 
     def advance(self):
         if self.file_context and time.monotonic() >= self.file_context.expires:
@@ -2229,8 +2318,9 @@ class Console:
             self.masked = not self.private_desktop()
             self.private_check = time.monotonic() + .75
             if self.masked:
+                self.sidebar.update({})
                 self.forget_context()
-            if self.masked and isinstance(self.panel, (console_requests.Request, console_followup.Review,
+            if self.masked and isinstance(self.panel, PERSONAL_PANELS + (console_requests.Request, console_followup.Review,
                                                        console_file_requests.FileRequest)):
                 self.panel.close()
                 self.panel = None
@@ -2320,7 +2410,7 @@ class Console:
                 tail = tail[1:]
         raw = ''.join(chars) + tail[:-6]
         text = clean(raw)
-        if self.quicklook or (self.masked and self.sensitive()):
+        if self.sidebar.focus or self.quicklook or (self.masked and self.sensitive()):
             return True
         if self.browser:
             if not self.browser.stack:

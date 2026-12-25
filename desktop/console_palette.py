@@ -16,7 +16,8 @@ from terminal_mcp import redact_terminal_scrollback
 
 
 _EXAMPLES = {
-    'dev': '/dev git log',
+    'dev': '/dev git log', 'today': '/today tomorrow', 'inbox': '/inbox missed',
+    'context': '/context compare', 'sidebar': '/sidebar auto',
     'examples': '/examples audio', 'theme': '/theme dark', 'doctor': '/doctor audio', 'explain': '/explain storage',
     'settings': '/settings set appearance.mode dark', 'audio': '/audio volume 40',
     'workspace': '/workspace create Studio', 'watch': '/watch jobs', 'help': '/help windows',
@@ -108,6 +109,9 @@ class CommandPalette:
                     active = next((find._text(win.get('app')) or find._text(win.get('app_id'))
                                    for win in records[:512] if isinstance(win, dict)
                                    and win.get('focused') is True), '')
+            if os.getenv('LUMEN_SUMMON') == '1':
+                target = cli.rpc(['_summon_target'])
+                active = find._text(target.get('app')) or active
             if reset or self._file_changed():
                 self.browser.selected = None
                 self.browser.cells.clear()

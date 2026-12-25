@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Navigation and privacy boundaries shared by the console panels."""
+import curses
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate()
+
+import console_cli
+import console_pins
+import console_tabs
+import console_tui as tui
+
+
+class SidebarTests(unittest.TestCase):
+    def setUp(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, XDG_STATE_HOME=home,
+                                     XDG_RUNTIME_DIR=home, NO_COLOR='1', clear=True))
+        self.state = dict(lines=['Desk'], dnd=False, personal=False, personal_login=False,
+                          window_count=3, new=2, sharing=False)
+        self.enterContext(patch('console_tui.execute', return_value=self.state))
+        self.enterContext(patch('console_home.cache_summary'))
+        self.screen = Mock()
+        self.screen.getmaxyx.return_value = 28, 128
+        self.view = tui.Console(self.screen)
+        self.bar = self.view.sidebar
+        self.addCleanup(self.view.stop)
+
+    def submit(self, line):
+        self.view.set_line(line)
+        self.view.submit()
+
+    def click(self, y, x):
+        with patch('curses.getmouse', return_value=(0, x, y, 0, curses.BUTTON1_CLICKED)):
+            self.view.key(curses.KEY_MOUSE)
+
+    def test_navigation_with_keyboard_and_pointer(self):
+        v = self.view
+        v.draw()
+        self.assertEqual(self.bar.left, 103)
+        self.assertEqual(self.bar.counts, {'windows': '3', 'inbox': '2'})
+        v.key(curses.KEY_F11)
+        v.key(curses.KEY_END)
+        v.key('\n')
+        self.assertTrue(v.preferences.gallery)
+        v.key('\x1b')
+        v.draw()
+        self.click(next(y for y, i in self.bar.hits.items() if i == 9), 108)
+        self.assertIsInstance(v.panel, tui.console_developer.Developer)
+        v.key('\x1b')
+        v.draw()
+        self.click(0, 124)
+        v.draw()
+        self.assertIsNone(self.bar.left)
+
+    def test_narrow_and_hidden(self):
+        v = self.view
+        for size in ((7, 24), (9, 24), (28, 88), (30, 115)):
+            self.screen.getmaxyx.return_value = size
+            v.draw()
+            self.assertIsNone(self.bar.left)
+            v.key(curses.KEY_F11)
+            v.draw()
+            self.assertEqual(self.bar.left, 0 if size[1] < 89 else size[1]-25)
+            v.key(curses.KEY_END)
+            v.draw()
+            self.assertIn(self.bar.index, self.bar.hits.values())
+            v.key('\x1b')
+            self.assertFalse(self.bar.focus)
+        self.submit('/sidebar show')
+        v.draw()
+        self.assertIsNotNone(self.bar.left)
+        self.submit('/sidebar hide')
+        v.draw()
+        self.assertIsNone(self.bar.left)
+        self.submit('/sidebar')
+        v.draw()
+        self.assertTrue(self.bar.focus)
+
+    def test_draft_and_review_take_priority(self):
+        v = self.view
+        v.set_line('keep my draft')
+        v.draw()
+        self.assertEqual(self.bar.left, 103)
+        self.click(3, 108)
+        v.key(curses.KEY_F11)
+        self.assertEqual(v.line, 'keep my draft')
+        self.assertFalse(self.bar.focus)
+        v.set_line('')
+        v.pending = ('Confirm', Mock())
+        v.draw()
+        self.assertIsNone(self.bar.left)
+        v.key(curses.KEY_F11)
+        self.assertFalse(self.bar.focus)
+        v.pending[1].assert_not_called()
+
+    def test_personal_commands_bypass_history_and_clear_on_sharing(self):
+        v = self.view
+        with patch('console_cli.rpc', return_value=dict(order=[], missed=[], dnd=False)):
+            for line in ('/inbox missed Picnic', 'show notifications about Picnic'):
+                self.submit(line)
+                self.assertIsInstance(v.panel, tui.console_inbox.Inbox)
+                self.assertFalse(v.line)
+                self.assertNotIn('Picnic', str(v.history))
+                self.assertNotIn('Picnic', str(v.rows))
+                v.key('\x1b')
+        self.submit('/context')
+        self.assertTrue(v.sensitive())
+        self.state['sharing'] = True
+        v.private_check = v.check_at = 0
+        v.advance()
+        self.assertIsNone(v.panel)
+        self.assertIsNone(v.pins)
+        self.assertFalse(self.bar.counts)
+
+    def test_inactive_tab_loses_pins(self):
+        v = self.view
+        workspace = console_tabs.Workspace(v)
+        v.pins = console_pins.Context(items=(object(),))
+        v.draw()
+        self.assertIn('/context', v.footer_keys.values())
+        workspace.command(v, 'tabs', ['new'])
+        self.assertIsNot(workspace.tab.current, v)
+        self.assertIn(v, workspace.participants())
+        self.state['sharing'] = True
+        v.check_at = 0
+        v.advance()
+        self.assertIsNone(v.pins)
+        workspace.stop()
+
+    def test_summon_label_uses_only_safe_app_name(self):
+        self.view.summoned = True
+        with patch('console_tui.rpc', return_value={
+                'app': 'Editor', 'title': 'Private file'}) as rpc:
+            self.view.status()
+            rpc.assert_called_once_with(['_summon_target'])
+            self.assertEqual(self.bar.origin, 'Editor')
+            self.view.completion_privacy(dict(sharing=True))
+            self.assertEqual(self.bar.origin, '')
+            self.assertEqual(rpc.call_count, 1)
+
+    def test_remapped_shortcut_and_draft(self):
+        v = self.view
+        v.prefs['shortcuts'][0] = '/themes'
+        v.set_line('working')
+        v.key(curses.KEY_F2)
+        self.assertEqual(v.line, 'working')
+        self.assertIsNone(v.preferences)
+        v.set_line('')
+        v.key(curses.KEY_F2)
+        self.assertTrue(v.preferences.gallery)
+        v.key('\x1b')
+        self.assertIsNone(v.preferences)
+
+    def test_private_endpoints_are_not_cli_verbs(self):
+        with patch('console_cli.rpc') as rpc:
+            for verb in ('_today', '_inbox', '_summon_target'):
+                with self.assertRaises(ValueError):
+                    console_cli.execute([verb])
+            rpc.assert_not_called()

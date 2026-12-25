@@ -6,6 +6,8 @@ Lumen lets you check what’s running, troubleshoot a problem and plan desktop c
 
 **On LumenStep**, choose **All Apps → Lumen** to open the console in your default terminal. You can also type `lumen` in Terminal and press **Return**. Press **F1** for help or [tour the console](https://lumenstep.org/apps/lumen/).
 
+**Press Super+F12** to [summon Lumen](console-summon.md) over the app you’re using. Press it again to hide Lumen and return to that app. Your draft and running jobs stay open. Change the shortcut and window height in **System Settings → Input Devices → Keyboard**.
+
 **From a checkout**, run `./lumen console` in the project root. This starts the client in your current terminal without building or installing the desktop. Type `/doctor storage` and press **Return** to see how much space is free on the disk holding your home folder. Local checks also work on a text console. To quit, type `/exit` or `/quit`, or press **Ctrl+D** at an empty prompt.
 
 **To try a sample session**, start the [disposable desktop](../README.md#try-it-in-a-window) with `./lumen desktop`. Inside that window, choose **All Apps → Lumen**. Live commands need the LumenStep shell on the same Wayland display.
@@ -14,6 +16,14 @@ Lumen lets you check what’s running, troubleshoot a problem and plan desktop c
 2. Type `/wndws` and press **Tab**. Lumen fills in `/windows`. Press **Return** to see the windows on each workspace. Type part of a title, use **↑↓** to select a window and press **Return** to focus it. Try **→** for tiling or moving a window.
 3. Type `Switch to dark mode and silence notifications for 30 minutes` and press **Return**. Lumen turns the request into two editable steps locally. Press **Return** again to review them.
 4. Press **Esc** to return to the steps and **Esc** again to discard the plan. Only **y** at the plan review applies it. Direct commands such as `/theme dark` take effect on **Return**.
+
+## Get around
+
+From an empty prompt, press **F11** or enter `/sidebar`. Use **↑↓** and **Return** to open a view, or click a destination. **Esc** returns to the prompt. Navigation stays beside the prompt in wide terminals and fills a narrow pane while you choose. Use `/sidebar hide`, `/sidebar show` or `/sidebar auto` to change the layout in this pane.
+
+* Open [Today](console-today.md) with `/today` to check your calendar, prepare for a meeting, find local mail or start a Focus timer. Try “Remind me to call the printer in 30 minutes” and review the time before saving.
+* Use [Inbox](console-inbox.md) to search notifications with `/inbox`. After Do Not Disturb, `/inbox missed` shows what you missed. Reading a message here leaves its status unchanged.
+* Press **Ctrl+G** on a file, window, app or supported result. Open [pinned context](console-pins.md) with `/context` to inspect the selection. Try “Find the three largest PDFs in Downloads”, press **Esc**, then type “Compare their contents”. You can save a local summary or review a draft for Assistant.
 
 ## What comes with LumenStep
 
@@ -193,7 +203,7 @@ Press **Esc** at an empty chat prompt to leave a request running. Use **F3** at 
 
 Use `/preferences` or **F6** at an empty command prompt. Select a row with the arrows or a click. Press Return, choose a value, then press Return again. **s** saves your changes. Escape backs out. **r** restores the defaults for review.
 
-* **Theme** offers System, Ocean, Violet, Amber, Aurora, Ember, Lagoon, Solstice, Orchid and Mono. See [theme previews and reply formatting](console-appearance.md) for syntax highlighting and inline diffs. System follows the desktop accent. Mono and `NO_COLOR` keep the console readable without color. The streaming indicator uses the active conversation’s refresh cycle and stops on review. Select Reduced under Motion to disable animation in Lumen. System Reduce Motion always takes precedence.
+* **Theme** opens directly with `/themes`. Preview a theme with the arrow keys, then press **Return** to apply it or **Esc** to cancel. Choices include System, Ocean, Violet, Amber, Aurora, Ember, Lagoon, Solstice, Orchid, Meadow, Glacier and Mono. See [theme previews and reply formatting](console-appearance.md) for syntax highlighting and inline diffs. System follows the desktop accent. Mono and `NO_COLOR` keep the console readable without color. The streaming indicator uses the active conversation’s refresh cycle and stops on review. Select Reduced under Motion to disable animation in Lumen. System Reduce Motion always takes precedence.
 * **New chats** lets you pick a signed-in agent, model and available effort. This affects new terminal conversations only. If the model becomes unavailable, choose another or return to Assistant default. Ctrl+G still changes the current conversation separately.
 * **Shortcuts** open views from an empty command prompt. The defaults are **F2** Conversations, **F3** Background agents, **F4** New chat, **F5** Status and **F6** Preferences. Remap or disable individual keys here. A shortcut cannot send a prompt or run an arbitrary command.
 
@@ -608,6 +618,8 @@ Lumen keeps `/files` commands with their original paths and quoting in memory on
 Recall excludes prompts, Assistant searches, notification text, log queries, connection commands, workflow insertions and paths outside `/files` and widget validation. `/clear` clears the transcript. Your ordinary shell and terminal may keep their own history.
 
 ## Developer tools
+
+Use [**/dev failures**](console-failures.md) to jump from a failed queue job to the source, compare it with a successful run or review a test rerun. [**/dev release**](console-readiness.md) checks the project, local packages and dependencies. Run `lumen dev release --json` for the offline report. Fetching GitHub Actions runs requires a separate review.
 
 Use [**/project PATH**](console-project.md) to choose a checkout. Browse local branches and patches with `/git`, prepare a code review with `/review` or check for uncommitted changes and CI results with `/release`. In a trusted LumenStep checkout, `/build` and `/test` show the exact command before starting and keep a scrollable log. The selected project lasts until you quit.
 

@@ -192,7 +192,8 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_handoff_rechecks_privacy_on_confirm_and_while_idle(self):
         view = self.first
-        chat = view.chat = Mock(handoff=True, next_tick=None, state={'running': False}, path_draft=None)
+        chat = view.chat = Mock(handoff=True, pinned_context=None, next_tick=None,
+                                       state={'running': False}, path_draft=None)
         chat.menu.control.return_value = chat.control.return_value = False
         chat.review = ('Review', ['chat', 'send'])
         self.fetch.return_value['sharing'] = True

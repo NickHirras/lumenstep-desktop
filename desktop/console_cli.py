@@ -66,7 +66,7 @@ HELP = {
     'packages': ('[FILTER]', 'Inspect installed LumenStep packages'),
     'logs': ('[list|NAME] [--lines N] [--find TEXT]', 'Inspect the latest session logs'),
     'recover': ('[report]', 'Inspect the session or prepare a shareable report'),
-    'dev': ('[list|debs|ci|TASK]', 'Inspect packages and CI or run trusted checkout tools'),
+    'dev': ('[list|debs|ci|release|TASK]', 'Inspect packages and CI or run trusted checkout tools'),
     'workflow': ('[list|show NAME|rename NAME NEW|insert NAME INDEX ACTION…|delete NAME INDEX|move NAME FROM TO|remove NAME] [--dry-run]', 'Manage recorded workflows'),
     'trigger': ('TOPIC NAME [--dry-run]', 'Review and arm a workflow until Esc or Ctrl+C'),
     'run': ('[NAME [--dry-run]]', 'Run a saved workflow'),
@@ -88,6 +88,11 @@ def _optional_commands():
 
 _optional_commands()
 INTERACTIVE = {
+    'sidebar': ('[show|hide|auto]', 'Navigate views or change the sidebar for this pane'),
+    'themes': ('', 'Preview and choose a terminal theme'),
+    'today': ('[tomorrow|prep|tasks|reminders|mail|focus]', 'Check your day, mail and reminders'),
+    'inbox': ('[missed] [SEARCH]', 'Read notifications or catch up after quiet time'),
+    'context': ('[pin|compare|summarize|save|ask|clear]', 'Manage pinned items and document summaries'),
     'center': ('', 'Open the live command center'),
     'back': ('', 'Return to the previous view'),
     'forward': ('', 'Return to the next view'),
@@ -328,12 +333,19 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
             if args[2] == 'document' and reference:
                 return console_refs.paths(documents=True)
             return SCENE_FIELDS.get(args[2], ())
+    if interactive and not args and cmd in ('sidebar', 'today', 'inbox', 'context'):
+        return {'sidebar': ('show', 'hide', 'auto'),
+                'today': ('tomorrow', 'prep', 'tasks', 'task', 'reminders', 'remind', 'mail', 'unread', 'focus'),
+                'inbox': ('missed',),
+                'context': ('pin', 'compare', 'summarize', 'save', 'ask', 'clear')}[cmd]
     if cmd == 'center' and interactive and not args:
         return ('compact', 'customize')
     if cmd == 'dev' and not args:
-        tools = dict(console_local.DEV_TASKS, debs='Inspect Debian packages', ci='Review CI access')
+        tools = dict(console_local.DEV_TASKS, debs='Inspect Debian packages', ci='Review CI access',
+                     release='Check release readiness')
         if interactive:
-            tools.update(git='Browse changes and history', queue='Manage background builds and tests')
+            tools.update(git='Browse changes and history', queue='Manage background builds and tests',
+                         failures='Investigate failed builds and tests')
         return {key: ('', label) for key, label in tools.items()}
     if cmd == 'dev' and interactive:
         if args == ['git']:
@@ -420,7 +432,7 @@ def usage(args):
         if cmd in ('doctor', 'explain', 'watch', 'events', 'dev'):
             lines.append(' · '.join(CHOICES[cmd]))
         if cmd == 'dev':
-            lines.append('In Lumen, /dev opens developer tools. Try /dev git, /dev queue, /dev debs or /dev ci.')
+            lines.append('In Lumen, /dev opens developer tools. Try /dev git, /dev queue, /dev failures or /dev release.')
         if cmd == 'files':
             lines.append('In Lumen, /files opens the explorer. Use /files browse PATH to start in a folder.')
         if cmd in PROJECT_COMMANDS:
@@ -529,6 +541,9 @@ def piped_text():
 
 def execute(argv, *, interactive=False):
     verb, *args = argv
+    if verb == 'dev' and args[:1] == ['release']:
+        import console_readiness
+        return console_readiness.handle(args[1:])
     if verb == 'dev' and args and args[0] in ('debs', 'ci'):
         import console_delivery
         return console_delivery.handle(['packages' if args[0] == 'debs' else 'ci', *args[1:]])

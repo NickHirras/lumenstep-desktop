@@ -87,6 +87,8 @@ def main():
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
     wait_for(lambda: list(runtime.glob('lumen-console-*.sock')))
     wait_for(lambda: call('windows')['windows'])
+    from test_console_summon import check_session
+    check_session()
     assert call('status')['reduced_motion'] == (os.environ['LUMEN_REDUCED_MOTION'] == 'YES')
     for arg in ('apps', 'workspace', 'doctor', 'privacy', 'audio', 'network',
                 'bluetooth', 'power', 'displays', 'jobs', 'settings', 'notifications'):
@@ -395,6 +397,10 @@ def main():
     expect('Sample build finished')
     shot('build-log')
     type_in('', 'Escape')
+    type_in('/dev release', 'Return')
+    expect('Release readiness')
+    shot('release-readiness')
+    type_in('', 'Escape')
     if have_git:
         type_in('/git', 'Return')
         expect('desktop/battery.py')
@@ -650,6 +656,19 @@ def main():
     expect('Center')
     shot('center')
     type_in('', 'Escape')
+    type_in('', 'F11')
+    expect('Navigate')
+    shot('sidebar')
+    type_in('', 'Down', 'Return')
+    expect('Outstanding tasks')
+    shot('today')
+    type_in('', 'Escape')
+    for command, label in (('/inbox missed', 'Inbox · Missed'), ('/themes', 'Choose theme'),
+                           ('/context', 'Pinned context'), ('/dev failures', 'Failures')):
+        type_in(command, 'Return')
+        expect(label)
+        shot(command[1:].replace(' ', '-'))
+        type_in('', 'Escape')
     type_in('/dev', 'Return')
     expect('Developer tools')
     type_in('', 'Down')

@@ -363,7 +363,8 @@ class Workspace:
     def participants(self):
         for tab in self.tabs:
             for pane in tab.panes:
-                if tab is self.tab or busy(pane) or pane.live or pane.quicklook:
+                if (tab is self.tab or busy(pane) or pane.live or pane.quicklook
+                        or pane.background_privacy()):
                     yield pane
 
     def draw_frame(self):
@@ -430,6 +431,7 @@ class Workspace:
                 # the foreground prompt on focus, without polling idle tabs.
                 if self.tab.current is not view:
                     view.file_context = None
+                    self.tab.current.private_check = self.tab.current.check_at = 0
                     if topic(self.tab.current) == 'prompt':
                         self.tab.current.status()
                 for pane in list(self.participants()):

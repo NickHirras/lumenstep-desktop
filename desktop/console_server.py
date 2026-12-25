@@ -150,6 +150,14 @@ class ConsoleServer(SeatServer):
     def handle(self, argv):
         import console_services
         d = self.desktop
+        if argv == ['_summon_target']:
+            return d.summon.target() if getattr(d, 'summon', None) and not d.notifications.private() else {}
+        if argv[0] == '_inbox':
+            import console_inbox_service
+            return console_inbox_service.handle(d, argv[1:])
+        if argv[0] == '_today':
+            import console_today_service
+            return console_today_service.handle(d, argv[1:])
         if argv == ['_model_status'] or (len(argv) == 2 and argv[0] == '_model_unload'):
             import local_models
             return local_models.monitor(argv[1] if len(argv) == 2 else None)

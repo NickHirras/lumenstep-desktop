@@ -356,7 +356,9 @@ Only shell-verified system hazards and scheduled reminders explicitly requested 
 
 #### Notification history
 
-**Click the indicator beside the clock or press Super+N.** Open one content-hugging 400-unit list below the panel on the invoking output, capped to the work area with 8-unit margins. Escape, outside click or the same shortcut closes it and restores focus. The notification center is the only surface for reading incoming messages. Arrival, replacement, snooze return and leaving Do Not Disturb must never open it.
+**Click the indicator beside the clock or press Super+N.** Open one content-hugging 400-unit list below the panel on the invoking output, capped to the work area with 8-unit margins. Escape, outside click or the same shortcut closes it and restores focus. Keep incoming messages in the notification center. A user may also explicitly open a private notification list in Lumen with `/inbox`. Arrival, replacement, snooze return and leaving Do Not Disturb must never open either surface.
+
+**Acceptance.** Open `/inbox` on a private desktop. Search and inspect an entry without marking it read. Replace it during a dismissal review and verify the replacement survives confirmation. Start sharing or lock the session and verify that the list and its search text disappear, including in inactive tabs.
 
 **One stack per app in each section.** Start grouping with the second notification: show an accent unread dot on a single unseen item and a retained-item count pill plus layered stack silhouette from two items up, alongside the installed app icon and name, local time, turning disclosure chevron (`spatialFast`) and a trailing one-click stack **Dismiss** (`×`) on non-critical groups. The bell counts affected apps, so thirteen new messages from Mail earn one dot and one new group in the accessible name. Separate unidentified connections and keep internal actions isolated from apps claiming the same desktop ID. Only the originating sender may replace, withdraw or receive a notification’s actions.
 
@@ -667,10 +669,11 @@ The compositor reserves shell accelerators. In AppKit use the backend's Control-
 | Shell | Super+F10, Super+F9 | Focus panel, focus dock. Arrows move, Return opens, Escape returns |
 | Shell | Super+/ | Find [Actions](actions.md) for this selection, app and desktop |
 | Shell | Super+N | Toggle Notifications and [Activities](#activities) |
+| Shell | Super+F12 by default | [Summon or hide Lumen](../console-summon.md). Keep Super+Space for input layouts. |
 | Shell | Super+V | Open Clipboard History |
 | Shell | Alt+D / Super+D | Toggle opt-in [On-Device Voice Dictation](#on-device-voice-dictation) when enabled in Settings |
 | Shell | Print, Ctrl+Shift+Esc | Capture controls, Activity Monitor |
-| Window | Alt+Space, Alt+F4, F11 | Window menu, request whole-window close, toggle full screen |
+| Window | Alt+Space, Alt+F4, F11 | Window menu, request whole-window close, toggle full screen. Terminal passes function keys through to the active program. |
 | Window | Super+Z | Toggle [Arrange Windows…](tiling.md) for the focused window |
 | Window | Super+Arrow | Tile the focused window against the corresponding edge. Leave Alt+Arrow available to applications |
 | App | F10, Shift+F10 | Focus app menu, open selection context menu |

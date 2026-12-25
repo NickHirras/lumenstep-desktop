@@ -261,6 +261,14 @@ Find, Replace and Go to Line share one disclosure below the document bars. Use `
 
 Allow remapping of navigation shortcuts from an empty command prompt. An active draft, picker or review owns its keys. Keep focus and status legible without color. Theme previews and streamed highlights must respect the terminal palette and Reduce Motion. File drops into a local Terminal pane follow the same input path as paste. Accept one local path without control characters, quote it and omit Return.
 
+A global shortcut that summons a terminal must identify its own window and leave ordinary terminals alone. Hide and restore the same process, preserve drafts and restore focus only to an eligible window on the same workspace. Honor Reduce Motion and provide a menu action when the shortcut is disabled.
+
+**Acceptance.** Summon from Editor, type half a command, hide and check Editor has focus. Restore and finish the command without opening another terminal. Lock the sample session and check the shortcut cannot raise the window.
+
+A wide terminal can dock navigation beside the prompt. In compact panes offer the same destinations on demand. Keep navigation out of reviews. Show a count for pinned context and keep the contents local until the user reviews and confirms a send.
+
+**Acceptance.** From an empty prompt, open navigation with F11, move with the arrow keys and open with Return. Repeat in a narrow pane. Escape restores the prompt. Click a destination while editing and verify the draft remains intact. Pin a result, switch tabs and start sharing. Returning must reveal no pinned data.
+
 Offer keyboard help from the command and chat prompts. Show the current shortcut assignments. Closing help must restore the draft, caret and selected suggestion. Always show the selected suggestion when Return or Tab can pick it.
 
 **Acceptance.** In a 24-column, seven-row terminal, move to the second suggestion, open keyboard help, paste a line and dismiss help. Tab must complete the same second suggestion without running it. Remap a shortcut, save, then reopen the console. Use it on an empty prompt and verify that it leaves an active draft untouched. Drop a path containing spaces into a local chat. Check that no file is read until Return and that no message is sent until confirmation.
