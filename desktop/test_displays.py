@@ -23,6 +23,7 @@ if str(DESKTOP_DIR) not in sys.path:
 import testenv
 testenv.isolate()
 
+import display_default
 import displays as D
 
 
@@ -215,6 +216,115 @@ def _pump_gtk(duration: float = 0.05) -> None:
 # ---------------------------------------------------------------------------
 # Pure Unit Tests
 # ---------------------------------------------------------------------------
+
+
+def _sample_output(name, width, height, physical_width, *, scale=1, x=0, make='Sample', enabled=True):
+    """One `wlr-randr --json` output with a single current mode."""
+    item = {
+        'name': name, 'description': f'{make} {width}x{height} ({name})', 'make': make,
+        'model': f'{width}x{height}', 'serial': None,
+        'physical_size': {'width': physical_width, 'height': round(physical_width * height / width)},
+        'enabled': enabled,
+        'modes': [{'width': width, 'height': height, 'refresh': 60.0, 'preferred': True, 'current': enabled}],
+    }
+    if enabled:
+        item.update(position={'x': x, 'y': 0}, transform='normal', scale=scale, adaptive_sync=False)
+    return item
+
+
+def _outputs(*items):
+    return D.parse_wlr_randr_json(json.dumps(list(items)))
+
+
+# A 14-inch 2880 × 1800 laptop panel, a 27-inch 4K monitor and a 27-inch 5K monitor.
+DENSE_LAPTOP = dict(name='eDP-1', width=2880, height=1800, physical_width=302)
+ORDINARY_MONITOR = dict(name='DP-1', width=3840, height=2160, physical_width=597)
+DENSE_MONITOR = dict(name='DP-2', width=5120, height=2880, physical_width=597)
+
+
+class TestDefaultSize(unittest.TestCase):
+    """A screen nobody chose a size for starts at the size the sign-in screen gave it."""
+
+    def test_rule_on_sample_panels(self):
+        for width, height, physical_width, expected, what in (
+            (2880, 1800, 302, 2, '14-inch 2.8K laptop, 242 dpi'),
+            (2560, 1600, 344, 2, '16-inch laptop, 189 dpi'),
+            (2256, 1504, 285, 2, '13.5-inch 3:2 laptop, 201 dpi'),
+            (3840, 2160, 344, 2, '15.6-inch 4K laptop, 283 dpi'),
+            (5120, 2880, 597, 2, '27-inch 5K monitor, 218 dpi'),
+            (3840, 2160, 597, 1, '27-inch 4K monitor, 163 dpi'),
+            (1920, 1200, 302, 1, '14-inch laptop, 161 dpi'),
+            (1920, 1080, 294, 1, '13.3-inch laptop, 166 dpi'),
+            (2439, 1372, 344, 2, 'just above 180 dpi'),
+            (2437, 1372, 344, 1, 'just below 180 dpi'),
+            (1920, 1080, 155, 1, 'dense, but too few pixels to double'),
+            (2560, 1199, 302, 1, 'short side one pixel under the limit'),
+            (2880, 1800, 0, 1, 'no size reported, as on a projector or a virtual screen'),
+        ):
+            self.assertEqual(display_default.default_scale(width, height, physical_width), expected, what)
+
+    def test_sign_in_screen_scales_dense_panels_still_at_1x(self):
+        outputs = [
+            _sample_output(**DENSE_LAPTOP),
+            _sample_output(**ORDINARY_MONITOR),
+            _sample_output(**DENSE_MONITOR, scale=1.5),
+            _sample_output('DP-3', 5120, 2880, 597, enabled=False),
+            {'name': 'HEADLESS-1', 'enabled': True, 'scale': 1,
+             'modes': [{'width': 2880, 'height': 1800, 'refresh': 60.0, 'current': True}]},
+        ]
+        self.assertEqual(list(display_default.scales(outputs)), [('eDP-1', 2)])
+
+    def test_sign_in_screen_applies_the_rule_through_wlr_randr(self):
+        # A stand-in wlr-randr describes the screens and records what it is asked to change.
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / 'wlr-randr'
+            tool.write_text(
+                '#!/bin/sh\nif [ "$1" = --json ]; then cat "$0.json"; else echo "$@" >>"$0.asked"; fi\n')
+            tool.chmod(0o755)
+            asked = Path(f'{tool}.asked')
+            for screens, expected in (
+                ([_sample_output(**DENSE_LAPTOP), _sample_output(**ORDINARY_MONITOR, x=2880)],
+                 '--output=eDP-1 --scale=2\n'),
+                ([_sample_output(**ORDINARY_MONITOR)], None),
+            ):
+                Path(f'{tool}.json').write_text(json.dumps(screens))
+                asked.unlink(missing_ok=True)
+                subprocess.run([sys.executable, '-IB', str(DESKTOP_DIR / 'display_default.py')], check=True,
+                               env={'PATH': f'{tmp}:{os.environ.get("PATH", "")}'})
+                self.assertEqual(asked.read_text() if asked.exists() else None, expected)
+
+    def test_session_default_for_a_dense_laptop(self):
+        desired = D.default_layout(_outputs(_sample_output(**DENSE_LAPTOP)))
+        self.assertEqual([(o.name, o.scale_num, o.logical_size(), (o.x, o.y)) for o in desired],
+                         [('eDP-1', 240, (1440, 900), (0, 0))])
+
+    def test_session_default_changes_nothing_for_ordinary_or_already_scaled_screens(self):
+        for live in (
+            _outputs(_sample_output(**ORDINARY_MONITOR)),
+            _outputs(_sample_output(**DENSE_LAPTOP, scale=2)),
+            _outputs(_sample_output(**DENSE_LAPTOP, scale=1.25)),
+            _outputs(_sample_output('HEADLESS-1', 2880, 1800, 0)),
+            _outputs(_sample_output(**ORDINARY_MONITOR), _sample_output('eDP-1', 2880, 1800, 302, enabled=False)),
+        ):
+            self.assertIsNone(D.default_layout(live))
+
+    def test_session_default_keeps_screens_side_by_side(self):
+        # The compositor placed the monitor after a laptop panel 2880 units wide.
+        live = _outputs(_sample_output(**DENSE_LAPTOP), _sample_output(**ORDINARY_MONITOR, x=2880))
+        desired = {o.name: o for o in D.default_layout(live)}
+        self.assertEqual((desired['eDP-1'].scale_num, desired['eDP-1'].x), (240, 0))
+        self.assertEqual((desired['DP-1'].scale_num, desired['DP-1'].x), (120, 1440))
+        # The laptop on the right keeps its side.
+        live = _outputs(_sample_output(**ORDINARY_MONITOR), _sample_output(**DENSE_LAPTOP, x=3840))
+        desired = {o.name: o for o in D.default_layout(live)}
+        self.assertEqual((desired['DP-1'].x, desired['eDP-1'].x, desired['eDP-1'].scale_num), (0, 3840, 240))
+
+    def test_session_default_follows_the_native_width_of_a_rotated_panel(self):
+        item = _sample_output(**DENSE_LAPTOP)
+        item['transform'] = '90'
+        (desired,) = D.default_layout(_outputs(item))
+        self.assertEqual((desired.scale_num, desired.transform, desired.logical_size()), (240, '90', (900, 1440)))
+
 
 class TestWlrRandrParsing(unittest.TestCase):
     def test_native_display_labels(self):
@@ -1389,6 +1499,74 @@ class TestDisplaysPaneGTK(unittest.TestCase):
         bridge.edit('select', 1)
         self.assertEqual(bridge.snapshot()['scale_nums'], [120, 150, 160, 180, 200])
 
+    def _bridge(self, outputs, *, personal=True):
+        import settings as S
+        backend = FakeBackend(outputs)
+        bridge = S.Outputs(None, None, personal, backend=backend, config_path=self.cfg,
+                           confirm_seconds=2, poll_interval_ms=0, use_watchdog=False)
+        bridge.changed = lambda: None
+        return bridge, backend
+
+    def test_first_sign_in_on_a_dense_laptop_starts_at_2x_without_saving(self):
+        bridge, backend = self._bridge(_outputs(_sample_output(**DENSE_LAPTOP)))
+        self.assertTrue(bridge.restore())
+        self.assertEqual(backend.outputs[0].scale_num, 240)
+        self.assertEqual([[o.scale_num for o in call] for call in backend.dryrun_calls], [[240]])
+        self.assertEqual(bridge.snapshot()['scale_nums'][bridge.snapshot()['scale']], 240)
+        self.assertFalse(self.cfg.exists(), 'a default is not a saved choice')
+        # Nothing more to do when the shell asks again in the same compositor.
+        self.assertFalse(bridge.restore())
+        self.assertEqual(len(backend.apply_calls), 1)
+        # The next session starts at 1× again and gets the same default.
+        backend.outputs = _outputs(_sample_output(**DENSE_LAPTOP))
+        self.assertTrue(bridge.restore())
+        self.assertEqual(backend.outputs[0].scale_num, 240)
+
+    def test_a_saved_choice_wins_over_the_default_size(self):
+        bridge, backend = self._bridge(_outputs(_sample_output(**DENSE_LAPTOP)))
+        self.assertTrue(bridge.restore())
+        # The person picks 100% in Displays and keeps it.
+        bridge.edit('scale', bridge.snapshot()['scale_nums'].index(120))
+        self.assertTrue(bridge.apply_changes())
+        self.assertTrue(bridge.confirm_changes())
+        self.assertTrue(self.cfg.exists())
+        self.assertEqual(backend.outputs[0].scale_num, 120)
+        # Their next sign-in starts at 1× and stays there.
+        backend.outputs = _outputs(_sample_output(**DENSE_LAPTOP))
+        bridge.restore()
+        self.assertEqual(backend.outputs[0].scale_num, 120)
+        self.assertEqual(len(backend.apply_calls), 2, 'only the default and the choice were applied')
+
+    def test_an_account_with_a_saved_layout_is_untouched_by_the_default_size(self):
+        saved = _outputs(_sample_output(**DENSE_LAPTOP, scale=1.5))
+        D.DisplayConfigStore(self.cfg).save_confirmed(saved, saved)
+        bridge, backend = self._bridge(_outputs(_sample_output(**DENSE_LAPTOP)))
+        self.assertTrue(bridge.restore())
+        self.assertEqual(backend.outputs[0].scale_num, 180)
+
+    def test_default_size_is_for_personal_sessions_and_survives_a_refusal(self):
+        bridge, backend = self._bridge(_outputs(_sample_output(**DENSE_LAPTOP)), personal=False)
+        self.assertFalse(bridge.restore())
+        self.assertEqual(backend.outputs[0].scale_num, 120)
+
+        bridge, backend = self._bridge(_outputs(_sample_output(**DENSE_LAPTOP)))
+        backend.fail_next_apply = 'compositor rejected configuration'
+        self.assertFalse(bridge.restore(quiet=True))
+        self.assertEqual(backend.outputs[0].scale_num, 120)
+        self.assertFalse(self.cfg.exists())
+
+    def test_a_dense_monitor_plugged_in_later_starts_at_2x(self):
+        laptop = _sample_output(**DENSE_LAPTOP)
+        bridge, backend = self._bridge(_outputs(laptop))
+        self.assertTrue(bridge.restore())
+        backend.outputs = _outputs(dict(laptop, scale=2), _sample_output(**DENSE_MONITOR, x=1440))
+        bridge.connection_changed(hotplug=True)
+        _pump_gtk(0.22)
+        by_name = {o.name: o for o in backend.outputs}
+        self.assertEqual((by_name['eDP-1'].scale_num, by_name['eDP-1'].x), (240, 0))
+        self.assertEqual((by_name['DP-2'].scale_num, by_name['DP-2'].x), (240, 1440))
+        self.assertFalse(self.cfg.exists())
+
     def test_hotplug_connection_changed_auto_restores_arrangement_and_scale(self):
         import settings as S
 
@@ -1555,6 +1733,31 @@ class TestLiveLabwcWlrRandrIntegration(unittest.TestCase):
             self.assertTrue(bridge._confirming, bridge.message)
             self.assertTrue(bridge.confirm_changes(), bridge.message)
             self.assertEqual(bridge.get_draft_output('HEADLESS-2').enabled, enabled)
+
+    def test_real_first_sign_in_default_size_in_labwc(self):
+        import settings
+
+        class DenseLaptop(D.WlrRandrBackend):
+            """A virtual screen reports no size. Give the first one a 14-inch panel's."""
+            def query(self):
+                outputs = super().query()
+                for out in outputs:
+                    if out.name == 'HEADLESS-1':
+                        out.physical_width, out.physical_height = 302, 189
+                return outputs
+
+        self._reset_labwc_outputs(mode1='2880x1800', mode2='1920x1080')
+        bridge = settings.Outputs(None, None, True, backend=DenseLaptop(), config_path=self.cfg,
+                                  confirm_seconds=2, poll_interval_ms=0)
+        bridge.changed = lambda: None
+        self.assertTrue(bridge.restore(), bridge.message)
+        live = {o.name: o for o in self.backend.query()}
+        self.assertEqual((live['HEADLESS-1'].scale_num, live['HEADLESS-1'].logical_size()), (240, (1440, 900)))
+        # The second screen moved up against the narrower first one.
+        self.assertEqual((live['HEADLESS-2'].scale_num, live['HEADLESS-2'].x), (120, 1440))
+        self.assertFalse(self.cfg.exists())
+        self.assertFalse(bridge._watchdog.active)
+        self.assertFalse(bridge.restore())
 
     def test_real_hotplug_topology_change_restores_layout_and_scale_in_labwc(self):
         import settings

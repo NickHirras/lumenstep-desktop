@@ -13,7 +13,7 @@ if [[ ${1:-} == --app ]]; then
     if [[ -n ${LUMEN_GREETER_BACKGROUND:-} ]]; then
         swaybg -i "$LUMEN_GREETER_BACKGROUND" -m fill &
     fi
-    /usr/bin/python3 -IB "$root/greeter/outputs.py" || :
+    /usr/bin/python3 -IB "$root/greeter/display_default.py" || :
     # Nobody is signed in yet, so the clock follows the system locale.
     LUMEN_CLOCK_FORMAT=$(/usr/bin/python3 -IB - "$root/greeter" <<'PYTHON' || :
 import sys

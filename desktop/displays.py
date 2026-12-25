@@ -29,6 +29,8 @@ try:
 except ImportError:  # pragma: no cover
     cairo = None
 
+import display_default
+
 __all__ = [
     'SCALE_DENOMINATOR',
     'ScaleOption',
@@ -1070,6 +1072,34 @@ def move_monitor_direction(target_name: str, direction: str, outputs: list[Displ
         raise ValueError(f'Unknown direction: {direction!r}')
 
     place_monitor_adjacent(target_name, target.x, target.y, outputs)
+
+
+def default_layout(live: list[DisplayOutput]) -> list[DisplayOutput] | None:
+    """Return `live` with each dense screen at its default size, or None when none changes.
+
+    For screens nobody has chosen a size for. A screen already away from 1× is
+    left alone, as at the sign-in screen.
+    """
+    desired = [o.clone() for o in live]
+    changed = False
+    for out in desired:
+        mode = out.current_mode
+        if not out.enabled or mode is None or out.scale_num != SCALE_DENOMINATOR:
+            continue
+        scale = display_default.default_scale(mode.width, mode.height, out.physical_width)
+        if scale != 1:
+            out.scale_num = scale * SCALE_DENOMINATOR
+            changed = True
+    if not changed:
+        return None
+    # A larger scale makes a screen narrower in the layout. Close the gap it leaves.
+    anchor = min((o for o in desired if o.enabled),
+                 key=lambda o: (o.x, o.y, _natural_connector_key(o.name)))
+    repack_monitors(desired, anchor_name=anchor.name)
+    try:
+        return validate_configuration(desired, live, require_supported_modes=True)
+    except DisplayError:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -2571,7 +2601,8 @@ class DisplaysPane:
         """Restore confirmed saved layout or per-device preferences matching connected monitors.
 
         Called on personal login and automatically on monitor/dock hotplug.
-        No-op when `personal` is False or when connected hardware has no saved settings.
+        Connected hardware with no saved settings starts at its default size, which
+        is applied and never saved. No-op when `personal` is False.
         """
         if not self.personal or self._applying or self._confirming:
             return False
@@ -2587,6 +2618,8 @@ class DisplaysPane:
 
         topo = topology_signature(live)
         desired = self.store.match_for_live(live)
+        if desired is None:
+            desired = default_layout(live)
         if desired is None:
             self._last_topology = topo
             if not self._destroyed and not self.live_outputs:
