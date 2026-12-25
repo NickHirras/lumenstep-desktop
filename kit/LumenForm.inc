@@ -375,11 +375,19 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 // The overlay clips the sheet at the header. Keep the text scrollable
 // independently of the buttons, and leave the owner's layout untouched.
-@interface LMReviewPanel : LMFormPage
+@interface LMReviewPanel : LMFormPage {
+@public
+    BOOL flat; // All of a window of the question's own, edge to edge.
+}
 @end
 @implementation LMReviewPanel
 - (void)drawRect:(NSRect)dirty {
     BOOL dark = LMIsDark();
+    if (flat) {
+        [LMRawColor(dark ? LMPaletteDarkRaised : LMPaletteLightRaised) set];
+        NSRectFill([self bounds]);
+        return;
+    }
     NSRect box = NSInsetRect([self bounds], LMStrokeRule / 2., LMStrokeRule / 2.);
     // Extend the upper corners past the clip for a square header join.
     box.origin.y -= LMRadiusOverlay;
@@ -428,6 +436,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 @interface LMReview ()
 - (void)assignRoles;
++ (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
+    explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector
+    detached:(BOOL)alone;
 @end
 
 // The plate under a document, which shows where the keyboard is while the text has it.
@@ -626,8 +637,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     if (!body || dismissed) return;
     NSRect bounds = [self bounds];
-    CGFloat width = MAX(1, MIN(LMSizeSheet, NSWidth(bounds) - 2 * LMSpace4));
-    CGFloat height = MAX(1, NSHeight(bounds) - LMSpace4);
+    // Detached, the question is all there is: nothing of the window shows around it.
+    CGFloat width = detached ? MAX(1, NSWidth(bounds)) : MAX(1, MIN(LMSizeSheet, NSWidth(bounds) - 2 * LMSpace4));
+    CGFloat height = MAX(1, NSHeight(bounds) - (detached ? 0 : LMSpace4));
     CGFloat inset = LMPageInset(NSWidth(bounds));
     CGFloat inner = MAX(1, width - 2 * inset);
     CGFloat actions = [self arrangeActionsAt:NSZeroPoint width:inner];
@@ -656,15 +668,39 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if (compact) {
         content += LMSpace6;
         content += [self arrangeActionsAt:NSMakePoint(0, content) width:column];
+    } else if (detached) {
+        // The answers keep to the lower edge of a window that was made taller.
+        [self arrangeActionsAt:NSMakePoint(inset, height - inset - actions) width:inner];
     } else {
         [self arrangeActionsAt:NSMakePoint(inset, inset + visible + LMSpace6) width:inner];
         height = 2 * inset + visible + LMSpace6 + actions;
     }
     [page setFrameSize:NSMakeSize(column, MAX(content, visible))];
-    [panel setFrame:NSMakeRect(floor((NSWidth(bounds) - width) / 2),
+    [panel setFrame:detached ? NSMakeRect(0, 0, width, height) : NSMakeRect(floor((NSWidth(bounds) - width) / 2),
         MIN(0, round((travel.value - 1.0) * LMSpace5)), width, height)];
     if (compact && [self ownsAction:focus]) [page scrollRectToVisible:[(NSView *)focus frame]];
     [self setNeedsDisplay:YES];
+}
+
+// Detached, the window is the question: exactly as tall, up to the height of
+// the screen, where the text scrolls above the answers as in any sheet.
+- (void)fitOwner {
+    NSWindow *owner = [self window];
+    if (!detached || fitting || dismissed || !owner) return;
+    CGFloat width = MAX(1, NSWidth([self bounds])), inset = LMPageInset(width), inner = MAX(1, width - 2 * inset);
+    CGFloat wanted = headerInset + 2 * inset + [self measureBody:inner] + LMSpace6
+        + [self arrangeActionsAt:NSZeroPoint width:inner];
+    NSRect content = [owner contentRectForFrameRect:[owner frame]];
+    NSScreen *screen = [owner screen] ?: [NSScreen mainScreen];
+    CGFloat room = screen ? NSHeight([owner contentRectForFrameRect:[screen visibleFrame]]) : 0;
+    wanted = ceil(room > 0 ? MIN(wanted, room) : wanted);
+    if (fabs(NSHeight(content) - wanted) < 0.5) return;
+    // The header stays where it is.
+    content.origin.y = NSMaxY(content) - wanted;
+    content.size.height = wanted;
+    fitting = YES;
+    [owner setFrame:[owner frameRectForContentRect:content] display:[owner isVisible]];
+    fitting = NO;
 }
 
 - (void)setTextScale:(CGFloat)scale touch:(BOOL)coarse rightToLeft:(BOOL)rightToLeft {
@@ -683,6 +719,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [optionButton setFont:LMFont(LMTypeBodySize * textScale, NO)];
     [reader setFont:LMFont(LMTypeLabelSize * textScale, NO)];
     [self refreshColors:nil];
+    [self fitOwner];
     [self resizeSubviewsWithOldSize:NSZeroSize];
 }
 
@@ -710,7 +747,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (void)animate:(BOOL)show {
     [self stopMotion];
     NSTimeInterval now = LMMotionNow();
-    BOOL instant = LMReducedMotion() || ![[self window] isVisible];
+    BOOL instant = detached || LMReducedMotion() || ![[self window] isVisible];
     if (show) {
         LMSpringTargetSpec(&travel, 1.0, now, LMSpringSpatialDefault, instant);
         LMSpringTargetSpec(&scrim, 1.0, now, LMSpringEffectsDefault, instant);
@@ -739,6 +776,19 @@ static void LMAnnounce(NSView *view, NSString *text) {
 
 + (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector {
+    return [self presentIn:owner header:inset title:title explanation:message confirm:verb
+        target:receiver action:selector detached:NO];
+}
+
++ (instancetype)presentAsContentOf:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
+    explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector {
+    return [self presentIn:owner header:inset title:title explanation:message confirm:verb
+        target:receiver action:selector detached:YES];
+}
+
++ (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
+    explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector
+    detached:(BOOL)alone {
     NSView *root = [owner contentView];
     if (!root || [self activeIn:owner]) return nil;
     Class printCls = NSClassFromString(@"LMPrintSheet");
@@ -749,6 +799,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([root isFlipped]) frame.origin.y += inset;
     frame.size.height -= inset;
     LMReview *sheet = [[[self alloc] initWithFrame:frame] autorelease];
+    sheet->detached = alone;
+    sheet->headerInset = inset;
     // A new decision can arrive synchronously from the completion action.
     for (NSView *view in [[[root subviews] copy] autorelease]) {
         if (![view isKindOfClass:self]) continue;
@@ -771,6 +823,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [sheet setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     LMReviewPanel *surface = [[[LMReviewPanel alloc] initWithFrame:NSZeroRect] autorelease];
     sheet->panel = surface;
+    surface->flat = alone;
     [surface setAutoresizesSubviews:NO];
     [sheet addSubview:surface];
     LMScrollView *scroll = [[[LMScrollView alloc] initWithFrame:frame] autorelease];
@@ -903,6 +956,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
 - (NSString *)accessibilityLabel { return [heading stringValue]; }
 - (NSString *)accessibilityHelp { return [explanation stringValue]; }
 - (void)drawRect:(NSRect)dirty {
+    if (detached) return;
     BOOL dark = LMIsDark();
     CGFloat alpha = dark ? LMOpacityScrimDark : LMOpacityScrimLight;
     CGFloat fade = MIN(1.0, MAX(0.0, scrim.value));
@@ -1011,7 +1065,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     dismissed = YES;
     confirmed = accepted && confirmButton != nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
-    NSWindow *owner = [self window];
+    NSWindow *owner = [[[self window] retain] autorelease];
     [owner setDefaultButtonCell:previousDefault];
     [previousDefault setKeyEquivalent:previousKey];
     [cancelButton setNextKeyView:nil];
@@ -1026,13 +1080,16 @@ static void LMAnnounce(NSView *view, NSString *text) {
             if (NSMaxRange(selection) <= [[editor string] length]) [editor setSelectedRange:selection];
         }
     } else [owner makeFirstResponder:nil];
+    // Detached, the answered question stays as it is until the window goes
+    // or the next question takes its place. An empty window is never shown.
     if (closing) {
         [self stopMotion];
         [self removeFromSuperview];
-    } else [self animate:NO];
+    } else if (!detached) [self animate:NO];
     [NSApp sendAction:action to:target from:self];
     [target release];
     target = nil;
+    if (detached && !closing && [owner isVisible] && ![[self class] activeIn:owner]) [owner close];
 }
 - (void)selectSave:(id)sender {
     if (dismissed) return;

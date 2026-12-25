@@ -21,6 +21,7 @@
 #import <gio/gdesktopappinfo.h>
 #import "../kit/LumenUtility.inc"
 #import "../kit/LumenForm.inc"
+#import "../kit/LumenQuestion.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenOpen.h"
 
@@ -247,28 +248,13 @@ static GAppInfo *LOTextApp(const char *type) {
 }
 @end
 
-// ---- The small window, when no app's window is there to ask in ---------------
-
-@interface LORoot : NSView
-@end
-@implementation LORoot
-- (BOOL)isFlipped { return YES; }
-- (BOOL)isOpaque { return YES; }
-- (void)drawRect:(NSRect)dirty {
-    [LMRawColor(LMPaletteCurrent().windowBg) set];
-    NSRectFill([self bounds]);
-}
-- (BOOL)performKeyEquivalent:(NSEvent *)event {
-    LMReview *review = [LMReview activeIn:[self window]];
-    return review ? [review performKeyEquivalent:event] : [super performKeyEquivalent:event];
-}
-@end
+// ---- The question in a window of its own, when no app's window is there to ask in ----
 
 @interface LOController : NSObject {
     LOFile *file;
     NSDictionary *question;
     GSTheme *theme;
-    LMUtilityWindow *window;
+    LMQuestionWindow *window;
     BOOL failed;
 }
 - (id)initWithFile:(LOFile *)opened question:(NSDictionary *)words;
@@ -302,9 +288,8 @@ static GAppInfo *LOTextApp(const char *type) {
 }
 
 - (void)ask:(NSDictionary *)words {
-    LMReview *review = [LMReview presentIn:window header:0 title:[words objectForKey:@"title"]
-        explanation:[words objectForKey:@"message"] confirm:[words objectForKey:@"find"]
-        target:self action:@selector(answered:)];
+    LMReview *review = [window ask:[words objectForKey:@"title"] explanation:[words objectForKey:@"message"]
+        confirm:[words objectForKey:@"find"] target:self action:@selector(answered:)];
     [review setConstructive:YES];
     if ([words objectForKey:@"alternative"]) [review offerAlternative:[words objectForKey:@"alternative"]];
 }
@@ -313,23 +298,12 @@ static GAppInfo *LOTextApp(const char *type) {
     [self loadTheme];
     NSMenu *own = LMUtilityMenu(LOText(@"app.name"), @"", NO);
     [[NSApp mainMenu] removeItemAtIndex:[[NSApp mainMenu] indexOfItemWithSubmenu:own]];
-    CGFloat header = LMHeaderClass() ? LMSizeHeader : 0;
-    NSRect content = NSMakeRect(0, 0, LMSizeSheet + 2 * LMSpace4, 216 + header);
-    window = [[LMUtilityWindow alloc] initWithContentRect:content
-        styleMask:NSTitledWindowMask | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO];
-    [window setTitle:LOText(@"app.name")];
-    [window setReleasedWhenClosed:NO];
-    LORoot *root = [[[LORoot alloc] initWithFrame:content] autorelease];
-    [root setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    [window setContentView:root];
-    if (header > 0) [LMHeaderClass() attachTo:root title:LOText(@"app.name")];
-    [window center];
+    window = [[LMQuestionWindow windowWithTitle:LOText(@"app.name")] retain];
     [[LMLifetime shared] handleTerminationOnMainThread];
-    [NSApp activateIgnoringOtherApps:YES];
-    [window makeKeyAndOrderFront:nil];
-    [self ask:question];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(closed:)
         name:NSWindowWillCloseNotification object:window];
+    [self ask:question];
+    [window present];
 }
 
 - (void)closed:(NSNotification *)notification { [NSApp terminate:nil]; }
@@ -346,9 +320,9 @@ static GAppInfo *LOTextApp(const char *type) {
     // Say what went wrong where the question was, then leave.
     failed = YES;
     NSString *message = app ? [NSString stringWithFormat:LOText(@"failed.message"), app] : LOText(@"store.message");
-    [self performSelector:@selector(ask:) withObject:[NSDictionary dictionaryWithObjectsAndKeys:
+    [self ask:[NSDictionary dictionaryWithObjectsAndKeys:
         [NSString stringWithFormat:LOText(app ? @"failed.title" : @"store.title"), file->name], @"title",
-        message, @"message", nil] afterDelay:0];
+        message, @"message", nil]];
 }
 @end
 

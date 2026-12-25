@@ -76,10 +76,18 @@
     LMSpring travel, scrim;
     CGFloat departFrom;
     NSTimer *timer;
+    CGFloat headerInset;
+    BOOL detached, fitting;
 }
 // Pass nil for the confirmation verb to show a read-only preview. Done,
 // Return and Escape dismiss it with confirmed and choseSave both false.
 + (instancetype)presentIn:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
+    explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
+// The same question as all of a window's content under its header, with no
+// card and no scrim. It keeps a window that cannot be resized exactly as tall
+// as it needs, up to the height of the screen, and closes it with an answer
+// that asks nothing more. Use LMQuestionWindow, which owns such a window.
++ (instancetype)presentAsContentOf:(NSWindow *)owner header:(CGFloat)inset title:(NSString *)title
     explanation:(NSString *)message confirm:(NSString *)verb target:(id)receiver action:(SEL)selector;
 // Close gate when flushing a local recovery checkpoint fails. Never present a
 // close prompt when workspace or draft state persisted durably.

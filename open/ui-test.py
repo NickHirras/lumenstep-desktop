@@ -156,6 +156,28 @@ class App:
             assert word not in text, f'{self.name} logged a problem: see {self.name}.log'
 
 
+def one_finished_thing(name):
+    """The window is the question: as wide as a sheet, one surface to every edge, and nothing under the
+    answers but the margin they have beside them."""
+    def told(*arguments):
+        return subprocess.run(['convert', f'{OUT}/{name}.png', *arguments, 'info:'],
+                              capture_output=True, text=True, check=True).stdout
+    width, height = map(int, told('-format', '%w %h').split())
+    assert width == 440, f'{name}: the window is {width} wide, not the 440 of a sheet'
+    # What is drawn in the lower half, away from the menu the test session puts in the window.
+    half = height // 2
+    box = re.fullmatch(r'(\d+)x(\d+)\+(\d+)\+(\d+)', told('-gravity', 'South', '-crop', f'{width}x{half}+0+0', '+repage',
+                                                         '-fuzz', '3%', '-format', '%@').strip())
+    assert box, f'{name}: nothing is drawn in the lower half'
+    drawn_width, drawn_height, left, top = map(int, box.groups())
+    beside, under = width - (left + drawn_width), half - (top + drawn_height)
+    assert 12 <= under <= 28 and abs(under - beside) <= 2, \
+        f'{name}: {under} under the answers and {beside} beside them'
+    edges = [float(told('-crop', crop, '+repage', '-format', '%[fx:mean]'))
+             for crop in (f'6x{half}+0+{half}', f'6x{half}+{width - 6}+{half}', f'{width}x6+0+{height - 6}')]
+    assert max(edges) - min(edges) < .01, f'{name}: the window shows around the question: {edges}'
+
+
 def opener(name, file, **extra):
     """The way a browser download or a dock item arrives: xdg-open with a path."""
     return App(name, ['bash', f'{WORK}/login/xdg-open', f'{DOCS}/{file}'], '^Open$', **extra)
@@ -253,6 +275,7 @@ def window():
         forget()
         app = opener(f'window-{mode}', 'Budget.docx')
         app.shot(f'window-word-{mode}')
+        one_finished_thing(f'window-word-{mode}')
         # Cancel holds Return and Escape, as in every sheet that leads out of the
         # app: nothing opens, the Store is not asked, the file is as it was.
         key('Escape' if mode == 'light' else 'Return')
@@ -276,6 +299,7 @@ def window():
         forget()
         app = opener(f'window-drawing-{mode}', 'logo.svg')
         app.shot(f'window-drawing-{mode}')
+        one_finished_thing(f'window-drawing-{mode}')
         key('Escape')
         app.gone()
     appearance('light')
@@ -294,6 +318,7 @@ def window():
             forget()
             app = opener(f'window-{name}-{mode}', file)
             app.shot(f'window-{name}-{mode}')
+            one_finished_thing(f'window-{name}-{mode}')
             key('Return')
             app.gone()
             assert not lines(f'{FIX}/opened') and not lines(f'{FIX}/store-asked')
@@ -303,6 +328,7 @@ def window():
     app = opener('window-no-store', 'Budget.docx', LUMEN_OPEN_STORE='/nonexistent/store')
     key('Tab', 'space')
     app.shot('window-no-store', settle=1.0)
+    one_finished_thing('window-no-store')
     assert app.process.poll() is None, 'The window left without saying the Store could not be opened'
     key('Return')
     app.gone()

@@ -8,9 +8,11 @@ attachment, the download in the downloads list, and the buttons of its
 from this computer. The files are a few sample bytes, except the Word document,
 which is a real one of one sentence so that Writer has something to show.
 """
+import glob
 import http.server
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -27,6 +29,7 @@ HOME = os.environ['HOME']
 DOWNLOADS = f'{HOME}/Downloads'
 ENTRY = 'org.lumenstep.open.desktop'
 WRITER = 'libreoffice-writer.desktop'
+OPENER_APP = f'{ROOT}/opt/LumenOpen.app/LumenOpen'
 WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 SHEET = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 OLD_WORD = 'application/msword'
@@ -407,17 +410,34 @@ def question(file, app='LumenOpen'):
     return until(lambda: window(app), f'the question about {file}', 20)
 
 
+def trace():
+    """What the compositor has sent the question that is on screen: see the opener the test starts."""
+    written = sorted(glob.glob(f'{RUN}/opener-*.trace'), key=os.path.getmtime)
+    if not written:
+        return ''
+    with open(written[-1], encoding='utf-8', errors='replace') as file:
+        return file.read()
+
+
 def answer(key, *more):
-    """Answer the question by keyboard. A key lost while the session is busy is pressed again, as in
-    welcome/session-test. Pressed twice, Tab and Space would cancel, and the check on the Store would say so."""
-    for attempt in (1, 2, 3):
-        keys('LumenOpen', '-k', key, *[part for other in more for part in ('-k', other)])
-        try:
-            until(lambda: not window('LumenOpen'), 'the question to close', 6)
-            return
-        except AssertionError:
-            say(f'the question did not take {key} at attempt {attempt}')
-    raise AssertionError(f'The question never took {key}. Windows: {toplevels()}')
+    """Answer the question by keyboard, once: the first key has to be the answer, as for a person who
+    presses Return the moment the window is there. A key that is not taken is written down with what
+    reached the program, which tells a key the session never delivered from one the question ignored."""
+    before = len(trace())
+    keys('LumenOpen', '-k', key, *[part for other in more for part in ('-k', other)])
+    try:
+        until(lambda: not window('LumenOpen'), 'the question to close', 6)
+    except AssertionError:
+        since = trace()[before:]
+        seen = {event: len(re.findall(rf'wl_keyboard#\d+\.{event}\(', since))
+                for event in ('enter', 'leave', 'keymap', 'key')}
+        presses = len(re.findall(r'wl_keyboard#\d+\.key\(\d+, \d+, \d+, 1\)', since))
+        active = subprocess.run(['wlrctl', 'toplevel', 'find', 'app_id:LumenOpen', 'state:active']).returncode == 0
+        subprocess.run(['grim', f'{RUN}/lost-key-{key}.png'])
+        raise AssertionError(
+            f'The question did not take {key}. It was {"" if active else "not "}the active window, and the session '
+            f'sent it {seen["key"]} key events ({presses} of them a key going down), {seen["keymap"]} keymaps, '
+            f'{seen["enter"]} keyboard arrivals and {seen["leave"]} departures. Windows: {toplevels()}')
 
 
 def asked_store():
@@ -509,9 +529,18 @@ print(len(catalog.apps))''', env=shell).split()[-1]
         script.write(f'#!/bin/sh\nprintf "%s\\n" "$@" >{RUN}/store-asked\n')
     os.chmod(f'{RUN}/store', 0o755)
     # A container cannot give Firefox the sandboxes it makes for its page processes.
-    apps = dict(shell, LUMEN_OPEN_STORE=f'{RUN}/store', MOZ_DISABLE_CONTENT_SANDBOX='1', MOZ_DISABLE_GMP_SANDBOX='1',
+    # The packaged opener, with what the compositor sends it written down for a key that goes missing.
+    with open(f'{RUN}/opener', 'w') as script:
+        script.write(f'#!/bin/sh\nWAYLAND_DEBUG=1 exec {OPENER_APP} "$@" 2>>{RUN}/opener-$$.trace\n')
+    os.chmod(f'{RUN}/opener', 0o755)
+    apps = dict(shell, LUMEN_OPEN_APP=f'{RUN}/opener',
+                LUMEN_OPEN_STORE=f'{RUN}/store', MOZ_DISABLE_CONTENT_SANDBOX='1', MOZ_DISABLE_GMP_SANDBOX='1',
                 MOZ_DISABLE_RDD_SANDBOX='1', MOZ_DISABLE_SOCKET_PROCESS_SANDBOX='1', MOZ_DISABLE_UTILITY_SANDBOX='1')
     mail = serve_webmail()
+    # A computer has a keyboard from before anyone signs in. This session has none until a key is typed,
+    # and a window that opened before then hears only the key coming up. So one keyboard stays for the
+    # whole test, as on a real seat, and types nothing.
+    keyboard = subprocess.Popen(['wtype', '-s', '86400000', '-k', 'Escape'])
     firefox = Firefox(apps)
     say(f'{firefox.version} is running', True)
     try:
@@ -633,6 +662,7 @@ print(len(catalog.apps))''', env=shell).split()[-1]
         subprocess.run(['grim', f'{RUN}/failed.png'])
         raise
     finally:
+        keyboard.kill()
         firefox.quit()
         subprocess.run(['pkill', '-x', 'soffice.bin'])
         try:

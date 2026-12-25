@@ -62,7 +62,7 @@ status=0
 runuser -u lumen -- env HOME=/home/lumen XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$root:/usr/local/share:/usr/share" \
     WLR_BACKENDS=headless WLR_RENDERER=pixman LD_LIBRARY_PATH="$root/opt/lumen" timeout 840 dbus-run-session -- \
     "$root/opt/lumen/labwc-native" -C "$root/desktop/config" -S 'python3 -B /opt/open-test/firefox-test.py' || status=$?
-cp "$runtime"/*.png "$runtime"/*.log /out/ 2>/dev/null || :
+cp "$runtime"/*.png "$runtime"/*.log "$runtime"/*.trace /out/ 2>/dev/null || :
 cp -r /home/lumen/.local/state/lumenstep/logs /out/logs 2>/dev/null || :
 test -f "$runtime/passed" || { echo "The Firefox test failed ($status). See build/open-firefox."; tail -30 /out/steps.log 2>/dev/null; exit 1; }
 cat "$runtime/summary.log"
