@@ -33,6 +33,14 @@ jobs:
         run: |
           test "$GITHUB_REF_NAME" = "v$(cat login/version)"
           git merge-base --is-ancestor HEAD origin/main
+      - name: Say whether this release needs a new ISO
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          { echo '### ISO'; python3 -B iso/due.py; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Reuse verified main build artifacts when available
         id: reuse
         env:
@@ -141,7 +149,9 @@ jobs:
           LUMEN_INSTALLER: ${{ matrix.arch == 'amd64' && '1' || '' }}
       - name: Check the installer's decisions and its update helper
         if: matrix.arch == 'amd64'
-        run: bash installer/app/unit-test
+        run: |
+          bash installer/app/unit-test
+          python3 -B -m unittest iso/test_due.py
       - name: Check installed Lumen console and upgrade from Debian packages
         run: |
           bash desktop/console-release-check build/packages/lumenstep-shell_*.deb

@@ -8,6 +8,7 @@ This page is for people working on it. It covers the build, the design, the driv
 
 ```bash
 ./lumen iso                 # build/iso/lumenstep-<version>-amd64.iso, with .sha256 and .buildinfo
+./lumen iso-due             # does the next release need a new ISO?
 ./lumen iso-test            # every scenario below, in QEMU with Secure Boot on
 ./lumen iso-test restore    # one scenario
 ./lumen iso-test beside     # the scenarios that share a drive with Windows or Ubuntu
@@ -32,7 +33,7 @@ The same checkout, packages and snapshot give the same ISO, byte for byte, also 
 LUMEN_ISO_PACKAGES=keep BUILDAH_LAYERS=false ./lumen iso && cmp build/iso/*.sha256 build/first.sha256
 ```
 
-The ISO is amd64 and UEFI only. It is not built in CI and is not part of a release yet. Its installer package is: the amd64 package build makes `lumenstep-installer`, and each release's archive carries it, so that a USB drive can [update its installer](#updating-the-installer).
+The ISO is amd64 and UEFI only. Not every release has one. The [Live ISO workflow](../.github/workflows/iso.yml) makes one from a published release when it is [started by hand](recovery.md#publish-an-iso), and https://lumenstep.org/iso/ leads to the newest. Every release has the installer package: the amd64 package build makes `lumenstep-installer`, and each release's archive carries it, so that a USB drive can [update its installer](#updating-the-installer).
 
 ## What is on the ISO
 
@@ -289,4 +290,4 @@ Only image files below `build/` are ever attached to a machine. `iso/vm.py` refu
 - **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one. The [formats](#formats) table is for English: with another language, dates and numbers follow that language and only paper, units, money, telephone and address follow the country.
 - **Formats in System Settings.** Nothing there shows or changes the place whose formats are in use. A row beside **Time zone** would name the country with one example line and open the same kind of choice sheet, through systemd's `org.freedesktop.locale1`, which asks for an administrator and makes missing locales on Debian.
 - **Installer releases between desktop releases.** Left out for now by choice: a newer installer reaches USB drives with each published release, and there is no separate, faster channel.
-- **arm64**, legacy BIOS, and building the ISO in CI.
+- **arm64** and legacy BIOS.

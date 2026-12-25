@@ -22,6 +22,10 @@ fi
 if [[ ${1:-} == iso ]]; then
     exec bash iso/build
 fi
+if [[ ${1:-} == iso-due ]]; then
+    shift
+    exec python3 -B iso/due.py "$@"
+fi
 if [[ ${1:-} == iso-test ]]; then
     shift
     exec bash iso/test "$@"
@@ -193,6 +197,6 @@ case $mode in
   test|kit-test) python3 kit/tokens.py --check; set -- make "$1" ;;
   build|clean) set -- make "$1" ;;
   shell) shift ;;
-  *) echo "Usage: ./lumen [iso|iso-test|installer-test|welcome-test|first-start-test|console|console-test|build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|interface-builder|interface-builder-test|gorm|gorm-test|projectcenter|preview|reader|recorder|recorder-test|listen|listen-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|mcp-test|virtual-machines-test|assistant-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test|store-auth-test]"; exit 1 ;;
+  *) echo "Usage: ./lumen [iso|iso-due|iso-test|installer-test|welcome-test|first-start-test|console|console-test|build|test|kit-test|run|clean|compare|edenmath|agenda|editor-test|piko|piko-demo|piko-test|mail|mail-test|contacts|calendar|files|contacts-test|calendar-test|files-test|suite-test|wayland-test|screenshots|video|desktop|personal|accounts|desktop-test|desktop-native|desktop-native-test|packages|local-packages|local-install|session-package|session-test|drag-test|apps-test|interface-builder|interface-builder-test|gorm|gorm-test|projectcenter|preview|reader|recorder|recorder-test|listen|listen-test|music|watch|watch-test|tv|tv-test|camera|fonts|activity|calculator|dictionary|chess|editor|terminal|terminal-test|mcp-test|virtual-machines-test|assistant-test|capture-test|switcher-test|unresponsive-test|media-keys-test|store|store-sandbox|store-test|store-auth-test]"; exit 1 ;;
 esac
 exec podman run "${opts[@]}" "$image" "$@"

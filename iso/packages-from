@@ -1,0 +1,54 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Puts already built packages in build/packages for the ISO, in place of ones
+# from the checkout. Follow it with LUMEN_ISO_PACKAGES=keep ./lumen iso.
+#
+#     iso/packages-from v0.12.0-1   What that release published, checked against
+#                                   the archive key. Check the tag out first.
+#     iso/packages-from main        What CI built from this very commit on main,
+#                                   to rehearse. Never publish an ISO of these.
+set -euo pipefail
+from=${1:?Name a release tag, or main}
+cd "$(dirname "$0")/.."
+source login/suite
+export GH_REPO=${GH_REPO:-NickHirras/lumenstep-desktop}
+commit=$(git rev-parse HEAD)
+# The ISO's own files come from the checkout, so it must match the packages.
+git diff --quiet HEAD || { echo 'The checkout has changes. Use a clean one.' >&2; exit 1; }
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+
+if [[ $from == main ]]; then
+    run=$(gh api "repos/$GH_REPO/actions/workflows/packages.yml/runs?event=push&branch=main&head_sha=$commit&status=success&per_page=1" \
+        --jq '.workflow_runs[0].id // empty')
+    [[ -n $run ]] || { echo "The Debian packages run for $commit on main has not succeeded (yet)." >&2; exit 1; }
+    gh run download "$run" -n debian-amd64 -D "$stage/download"
+    bash .github/check-bundles "$stage/download" amd64
+    tar -xzf "$stage/download/lumenstep-$suite-$version-amd64.tar.gz" -C "$stage"
+    found=$stage/lumenstep-$suite-$version-amd64
+else
+    [[ $from == "v$version" && $(git rev-parse --verify --quiet "refs/tags/$from^{commit}") == "$commit" ]] ||
+        { echo "Check out $from first. This is $version at $commit." >&2; exit 1; }
+    gh release download "$from" -p lumenstep-apt.tar.gz -D "$stage"
+    tar -xzf "$stage/lumenstep-apt.tar.gz" -C "$stage"
+    found=$stage/apt/$suite
+    gpgv --keyring "$PWD/docs/lumenstep-archive.gpg" "$found/SHA256SUMS.asc" "$found/SHA256SUMS"
+fi
+
+# Only what the checksums name is used. iso/build makes lumenstep-archive.
+(cd "$found" && sha256sum --quiet --strict -c SHA256SUMS)
+mkdir -p "$packages"
+rm -f "$packages"/lumenstep-*_"$version"_*.deb
+while read -r _ name; do
+    name=${name#\*}
+    name=${name#./}
+    case $name in
+        */* | lumenstep-archive_*) ;;
+        lumenstep-*_"$version"_amd64.deb | lumenstep-*_"$version"_all.deb) cp "$found/$name" "$packages/" ;;
+    esac
+done <"$found/SHA256SUMS"
+if [[ ! -f $packages/lumenstep-installer_${version}_amd64.deb ]]; then
+    echo "$from has no lumenstep-installer, so no ISO can be made from it." >&2
+    exit 1
+fi
+echo "build/packages holds $(ls "$packages"/lumenstep-*_"$version"_*.deb | wc -l) packages from $from"

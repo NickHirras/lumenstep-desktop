@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""When a new ISO is due. No network: releases and dates are made up."""
+import datetime
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import due  # noqa: E402
+
+SNAPSHOT = '20270110T000000Z'
+
+
+def on(year, month, day):
+    return datetime.datetime(year, month, day, tzinfo=datetime.timezone.utc)
+
+
+def release(tag, published, *assets, draft=False):
+    return {'tag_name': tag, 'published_at': published, 'draft': draft, 'assets': [{'name': name} for name in assets]}
+
+
+class Due(unittest.TestCase):
+    def reasons(self, iso='0.12.0-1', updater=True, base='0.11.0-1', now=on(2027, 1, 20),
+                debian=('13.8', on(2026, 11, 21))):
+        return due.reasons(iso, updater, SNAPSHOT, base, now, debian)
+
+    def test_ordinary_release_needs_none(self):
+        self.assertEqual(self.reasons(), [])
+        self.assertEqual(self.reasons(base='0.12.0-1'), [])
+
+    def test_iso_without_the_updater(self):
+        found = due.reasons('0.11.0-1', False, None, '0.11.0-1', on(2027, 1, 20), None)
+        self.assertEqual(len(found), 1)
+        self.assertIn('cannot update itself', found[0])
+
+    def test_raised_base(self):
+        self.assertIn('installer/base', self.reasons(base='0.12.0-2')[0])
+        # Versions are compared as Debian does, not as text.
+        self.assertEqual(self.reasons(iso='0.12.0-1', base='0.9.0-1'), [])
+
+    def test_age(self):
+        self.assertEqual(self.reasons(now=on(2027, 3, 11)), [])
+        self.assertIn('61 days old', self.reasons(now=on(2027, 3, 12))[0])
+
+    def test_debian_point_release(self):
+        self.assertIn('Debian 13.9', self.reasons(debian=('13.9', on(2027, 1, 16)))[0])
+        self.assertEqual(self.reasons(debian=None), [])
+
+    def test_newest_release_with_an_iso(self):
+        iso = 'lumenstep-{}-amd64.iso'
+        releases = [
+            release('v0.14.0-1', None, iso.format('0.14.0-1'), draft=True),
+            release('v0.13.0-1', '2027-02-01T00:00:00Z', 'lumenstep-apt.tar.gz'),
+            release('v0.11.0-1', '2026-12-23T00:00:00Z', iso.format('0.11.0-1')),
+            release('v0.12.0-1', '2027-01-11T00:00:00Z', iso.format('0.12.0-1'), iso.format('0.12.0-1') + '.sha256'),
+        ]
+        self.assertEqual(due.newest_with_iso(releases), 'v0.12.0-1')
+        self.assertIsNone(due.newest_with_iso(releases[:2]))
+
+
+if __name__ == '__main__':
+    unittest.main()

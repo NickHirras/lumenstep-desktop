@@ -62,6 +62,34 @@ The publish job reuses the verified `debian-amd64` and `debian-arm64` build arti
 
 The [Virtual Machines page](apps/virtual-machines/index.html) shows local build instructions until the signed repository includes the optional package. The same script switches to the APT command and names the available architectures. After editing the `vm-availability` paragraph or install command, run `bash .github/test-stamp-homepage build/packages/lumenstep-desktop_*_all.deb` to check both versions of the page.
 
+## Publish an ISO
+
+Most releases need no ISO of their own: an installer on a USB drive updates itself and installed systems update daily. Ask before tagging, and move `iso/snapshot` forward first if it says so:
+
+```bash
+./lumen iso-due
+```
+
+It names the rules that call for one: the last ISO's installer cannot update itself or is older than `installer/base`, its Debian packages are more than 60 days old, or Debian has had a point release since. It also lists changes to the live system, Welcome and first start, which reach new installations only with an ISO. Weigh those yourself, and any serious fix to a fresh or offline installation. The release's own workflow run repeats the answer in its summary.
+
+1. **Rehearse** when the ISO or its tests changed. Once the main build of the commit is green, run `gh workflow run iso.yml`. It builds and tests an ISO from main's packages and publishes nothing.
+2. **Build** after the release is out: `gh workflow run iso.yml -f release=v0.12.0-1`. It takes the packages from that release's signed archive and everything else from its tag, and runs the [virtual machine tests](installer.md#build-and-test) except those beside another system. Run `./lumen iso-test beside` locally when that part changed.
+3. **Try it.** Download the `iso` artifact from the run, write it to a USB drive and install on a real computer.
+4. **Approve** the waiting `publish` job, within 30 days. It attaches the ISO, its checksum and its build record to that same release and deploys the website, whose [/iso/](https://lumenstep.org/iso/) page leads to the newest one.
+
+Never replace a published ISO. A fix or a newer Debian snapshot goes into the next version. Never make a separate release for an ISO either: the website takes the APT archive from the latest release.
+
+The wait for approval is a rule of the repository's `iso-release` environment, not of the workflow file. It must name the maintainer as required reviewer and allow only `main`. Without the environment GitHub makes an open one, and the ISO is published as soon as the tests pass.
+
+If GitHub cannot do it, the same steps work here, from a clean checkout of the tag:
+
+```bash
+bash iso/packages-from v0.12.0-1
+LUMEN_ISO_PACKAGES=keep ./lumen iso && ./lumen iso-test
+```
+
+Try that ISO on a real computer, then attach the three `build/iso/lumenstep-0.12.0-1-amd64.iso*` files with `gh release upload`, the ISO last, and run the Website workflow.
+
 ## Recover the archive identity
 
 The primary key fingerprint is `A4D07B46EB6B3BF759ED07DCA01465808DB39D93`. The first signing subkey expires **2028-12-14**. Rotate well ahead of expiry. Keep the encrypted backup and passphrase separately off-device. GitHub cannot export a stored secret. Do not put the backup in Git or in a build context.
