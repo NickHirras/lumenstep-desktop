@@ -895,6 +895,7 @@ class TurnRequest:
     external_mcp_servers: list[dict] = field(default_factory=list)
     history: list[dict] = field(default_factory=list, repr=False)
     open_app_ids: list[str] = field(default_factory=list)
+    from_console: bool = False
 
 
 _EXT_MCP_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
@@ -2046,6 +2047,16 @@ def connected_provider(assistant) -> dict | None:
     }
 
 
+def check_console_route(provider_spec, req):
+    """Recheck queued console turns before preprocessing or provider dispatch."""
+    if req.from_console:
+        import console_policy
+        if console_policy.local_only() and (
+                not console_policy.managed(provider_spec.get('id'), provider_spec.get('protocol'))
+                or req.mcp_session_token or req.external_mcp_servers):
+            raise ValueError(console_policy.BLOCKED)
+
+
 def execute_provider_turn(
     provider_spec: dict,
     req: TurnRequest,
@@ -2053,7 +2064,9 @@ def execute_provider_turn(
     handle: BaseTurnHandle,
     runtime_dir: Path,
 ) -> str:
-    if provider_spec.get('protocol') == 'inference':
+    protocol = provider_spec.get('protocol')
+    check_console_route(provider_spec, req)
+    if protocol == 'inference':
         if req.image or req.image_paths:
             raise ValueError('This model accepts text only. Attach text or use OCR.')
         if req.full_access:
@@ -2064,7 +2077,7 @@ def execute_provider_turn(
         return local_agent.run_local_agent_turn(provider_spec['id'], req, cb, handle, runtime_dir)
     if test_mode_enabled():
         return run_fixture_turn(req, cb, handle, runtime_dir)
-    protocol = str(provider_spec.get('protocol') or 'acp')
+    protocol = str(protocol or 'acp')
     bin_spec = str(provider_spec.get('binary') or provider_spec.get('command') or '')
     binary = find_cli_binary(bin_spec)
     if not binary:

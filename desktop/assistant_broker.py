@@ -2033,15 +2033,20 @@ class AssistantBroker(CheckpointActions):
 
     def _console_scope_locked(self, thread):
         """Bind a terminal review to this exact thread, provider, context and grants."""
+        import console_policy
         provider = thread['provider']
         spec = self._provider_spec(provider)
+        local_only = console_policy.local_only()
+        managed = console_policy.managed(spec.get('id'), spec.get('protocol'))
         status = self._provider_status_locked(provider)
         model, label, effort = self._resolve_model_and_effort_locked(
             provider, thread.get('model'), thread.get('effort'))
         mcp = getattr(self.desktop, 'mcp', None)
         messages = thread['messages']
         problem = ''
-        if thread.get('mode') != 'safe':
+        if local_only and not managed:
+            problem = console_policy.BLOCKED
+        elif thread.get('mode') != 'safe':
             problem = 'Full Access thread. Switch to Safe Mode in Assistant before sending here.'
         elif thread.get('draft_text') or thread.get('attachments'):
             problem = 'Finish the existing draft or attachments in Assistant first.'
@@ -2050,11 +2055,12 @@ class AssistantBroker(CheckpointActions):
             problem = 'Send the first message of this branch in Assistant.'
         elif (spec.get('id') != provider or status.get('id') != provider
               or status.get('authState') != 'signed_in'):
-            problem = 'Connect this provider in System Settings → Actions & AI.'
+            problem = (console_policy.UNAVAILABLE if local_only else
+                       'Connect this provider in System Settings → Actions & AI.')
         inference = provider in INFERENCE_PROVIDERS
         if inference and not problem and not any(m['id'] == model for m in status.get('models', [])):
             problem = 'Choose an installed model.'
-        tools = not inference or self._local_tools(thread, mcp)
+        tools = not local_only and (not inference or self._local_tools(thread, mcp))
         mcp_on = bool(tools and mcp and mcp.config.enabled)
         if not inference or mcp_on:
             folders = self._get_thread_allowed_folders(thread['id'])
@@ -2073,7 +2079,7 @@ class AssistantBroker(CheckpointActions):
                      external_mcp_names=ext_names,
                      external_mcp_ids=ext_ids,
                      problem=problem,
-                     location=('On this device' if provider == 'local' else
+                     location=('On this device' if managed else
                                'External service' if inference else
                                'On this device · test agent' if assistant_drivers.test_mode_enabled() else 'Online'),
                      last=messages[-1]['id'] if messages else '')
@@ -2085,6 +2091,7 @@ class AssistantBroker(CheckpointActions):
 
     def console_chat(self, target, *, details=False, preferred=None):
         """Expose bounded tool summaries. Never export raw tool payloads, thinking or drafts."""
+        import console_policy
         import console_tools
         with self._lock:
             if target == 'new':
@@ -2092,12 +2099,17 @@ class AssistantBroker(CheckpointActions):
                     pid, model, effort = preferred
                     catalog = self._console_choices_locked()
                     if not self._console_has_model(catalog, pid, model, effort):
+                        if catalog['localOnly']:
+                            raise ValueError('Local Only is on. Choose an installed model in /preferences → New chats.')
                         raise ValueError('Preferred model unavailable. Update /preferences before starting a chat.')
                     _, label, _ = self._resolve_model_and_effort_locked(pid, model, effort)
                     thread = self._create_thread_locked(scratch=True, tools=True, provider=pid, initial=dict(
                         model=model, model_label=label, effort=effort))
                 else:
-                    thread = self._create_thread_locked(scratch=True, tools=True)
+                    # Only unpinned new chats adopt the console default. Existing
+                    # conversations and explicit preferences never change targets.
+                    provider = 'local' if console_policy.local_only() else None
+                    thread = self._create_thread_locked(scratch=True, tools=True, provider=provider)
             else:
                 thread = self._find_thread_locked(target or self.active_thread_id)
             if thread is None:
@@ -2155,16 +2167,20 @@ class AssistantBroker(CheckpointActions):
                    for a in catalog['agents'] for m in a['models'])
 
     def _console_choices_locked(self, thread=None):
+        import console_policy
         if thread and (thread['running'] or thread['mode'] != 'safe'):
             raise ValueError('Choose an agent in an idle Safe Mode conversation.')
         if thread and (thread.get('draft_text') or thread.get('attachments')):
             raise ValueError('Finish the existing draft or attachments in Assistant first.')
         choices = []
-        context = [self._console_scope_locked(thread)['revision'] if thread else '']
+        local_only = console_policy.local_only()
+        context = [self._console_scope_locked(thread)['revision'] if thread else '', local_only]
         for status in self.providers_snapshot():
             pid = status['id']
             spec = self._provider_spec(pid)
             if status.get('authState') != 'signed_in' or spec.get('id') != pid:
+                continue
+            if local_only and not console_policy.managed(pid, spec.get('protocol')):
                 continue
             models = [dict(id=m['id'], label=m.get('label') or m['id'],
                            efforts=m.get('efforts') or [], default=m.get('defaultEffort') or '')
@@ -2173,9 +2189,11 @@ class AssistantBroker(CheckpointActions):
                 choices.append(dict(id=pid, name=spec['name'], models=models, default=status.get('defaultModel')))
                 context.append([spec, status.get('binaryPath')])
         if not choices:
+            if local_only:
+                raise ValueError(console_policy.UNAVAILABLE)
             raise ValueError('Connect an agent in System Settings → Actions & AI.')
         revision = hashlib.sha256(json.dumps([context, choices], sort_keys=True).encode()).hexdigest()
-        return dict(agents=choices, revision=revision, threadRevision=context[0])
+        return dict(agents=choices, revision=revision, threadRevision=context[0], localOnly=local_only)
 
     def _console_permission_locked(self, thread, approval_id):
         pending = thread.get('pending_approval') or {}
@@ -2262,7 +2280,7 @@ class AssistantBroker(CheckpointActions):
             if action == 'branch' and len(values) == 3:
                 return console_branch.create(self, tid, *values)
             raise ValueError('Invalid branch request.')
-        if action == 'send' and len(values) in (2, 3):
+        if action == 'send' and len(values) in (2, 3) and isinstance(values[0], str):
             return self.send_prompt(tid, values[1], console_revision=values[0],
                                     console_attachment=values[2] if len(values) == 3 else None)
         if action == 'stop' and len(values) == 1:
@@ -2626,6 +2644,7 @@ class AssistantBroker(CheckpointActions):
                 extra['open_app_ids'] = self._open_desktop_app_ids()
             turn_req = TurnRequest(
                 prompt=full_prompt,
+                from_console=console_revision is not None,
                 image=console_image or b'',
                 cwd=cwd,
                 history=messages,
@@ -3564,6 +3583,8 @@ class AssistantBroker(CheckpointActions):
         self._begin_checkpoint(thread_id, msg_id)
         try:
             if sources is not None:
+                # Long attachments can start inference during preprocessing.
+                assistant_drivers.check_console_route(prov_spec, turn_req)
                 self._fit_inference_turn(thread_id, prov_spec, turn_req, handle, msg_id, sources, request)
             if sources is None or not handle._cancel_event.is_set():
                 execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)

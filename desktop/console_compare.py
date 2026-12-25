@@ -45,11 +45,16 @@ def _catalog(broker):
                                     'External service' if pid in INFERENCE_PROVIDERS else
                                     'On this device · test agents' if test_mode_enabled() else 'Online')))
     if len(options) < 2:
+        if catalog['localOnly']:
+            raise ValueError('Local Only is on. Install at least two models in System Settings → Actions & AI.')
         raise ValueError('Connect at least two models in System Settings → Actions & AI.')
     options.sort(key=lambda o: not o['default'])
-    external = broker.active_external_mcp_servers()
-    data = dict(options=options, external=[server['name'] for server in external], mcp=bool(mcp and mcp.config.enabled),
-                location='On this device · test agents' if test_mode_enabled() else 'Online')
+    local_only = catalog['localOnly']
+    external = [] if local_only else broker.active_external_mcp_servers()
+    data = dict(options=options, external=[server['name'] for server in external], localOnly=local_only,
+                mcp=bool(not local_only and mcp and mcp.config.enabled),
+                location='On this device' if local_only else
+                'On this device · test agents' if test_mode_enabled() else 'Online')
     return dict(data, revision=_digest([catalog['revision'], data, external]))
 
 
@@ -536,7 +541,10 @@ class Compare:
                 yield 'warning', 'New Safe Mode chat and scratch folder   ·   Desktop MCP ' + ('on' if data['mcp'] else 'off')
             if not o.get('inference') and data.get('external'):
                 yield 'warning', 'External MCP · ' + ', '.join(data['external'])
-            yield 'text', 'This extra request may use your quota. Review the complete message below.'
+            if data.get('localOnly'):
+                yield 'text', 'Review the complete message below.'
+            else:
+                yield 'text', 'This extra request may use your quota. Review the complete message below.'
             yield 'text', ''
             for line in data['prompt'].split('\n'):
                 yield 'text', line
@@ -565,7 +573,10 @@ class Compare:
             yield 'warning', 'Agents in Safe Mode   ·   Desktop MCP ' + ('on' if catalog['mcp'] else 'off')
             if catalog.get('external'):
                 yield 'warning', 'External MCP · ' + ', '.join(catalog['external'])
-        yield 'text', 'Each model gets a new chat. Online requests may use your quota.'
+        if catalog.get('localOnly'):
+            yield 'text', 'Each model gets a new chat on this device.'
+        else:
+            yield 'text', 'Each model gets a new chat. Online requests may use your quota.'
         if prompts:
             return
         yield 'text', ''

@@ -87,14 +87,16 @@ def _source(broker, catalog, thread):
     if thread.get('running') or thread.get('pending_approval') or thread.get('pending_question'):
         raise ValueError(_INCOMPLETE)
     scope = broker._console_scope_locked(thread)
-    if (scope['problem'] or not destination(broker, thread) or thread.get('attached_folders')
-            or scope['folders'] != [str(broker._scratch_root()/thread['id'])]):
+    if scope['problem'] or not destination(broker, thread) or thread.get('attached_folders'):
         raise ValueError(_CHANGED)
     reply = thread['messages'][1]
     keys = ('provider', 'model', 'effort')
     option = next((opt for opt in catalog['options']
                    if all(opt[k] == thread.get(k) == reply.get(k) for k in keys)), None)
-    if not option:
+    # Managed text models have the same scratch cwd but no folder grants.
+    scratch = str(broker._scratch_root()/thread['id'])
+    if (not option or thread.get('cwd') != scratch
+            or scope['folders'] != ([] if option['inference'] else [scratch])):
         raise ValueError(_CHANGED)
     text = reply.get('text')
     if (reply.get('error') or reply.get('stopped') or reply.get('copied')
@@ -129,7 +131,8 @@ def _followup(broker, catalog, token, question, flat_refs):
     fingerprint = compare._digest(['followup', catalog['revision'], refs, sources, prompts])
     if token is None:
         return _review(broker, fingerprint, prompts=prompts, roles=roles, options=selected,
-                       mcp=catalog['mcp'], location=catalog['location'], external=catalog['external'])
+                       mcp=catalog['mcp'], location=catalog['location'], external=catalog['external'],
+                       localOnly=catalog['localOnly'])
     compare._approve(broker, token, fingerprint, review=False)
     return compare._start(broker, selected, question, catalog['mcp'], prompts=prompts, roles=roles)
 
@@ -154,7 +157,8 @@ def _synthesis(broker, catalog, token, flat_refs):
     fingerprint = compare._digest(['synthesis', catalog['revision'], refs, sources, prompt])
     if token is None:
         return _review(broker, fingerprint, prompt=prompt, destination=destination,
-                       mcp=catalog['mcp'], location=catalog['location'], external=catalog['external'])
+                       mcp=catalog['mcp'], location=catalog['location'], external=catalog['external'],
+                       localOnly=catalog['localOnly'])
     compare._approve(broker, token, fingerprint, review=False)
     return compare._start(broker, [destination], prompt, catalog['mcp'])
 
