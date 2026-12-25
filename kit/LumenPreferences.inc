@@ -38,26 +38,66 @@
 
 @interface LMPreferenceRow : NSObject {
 @public
-    LMPreferenceLabel *label;
+    LMPreferenceLabel *label, *detail;
     NSArray *controls;
-    CGFloat size, minimum, height, gap;
-    BOOL bold, muted, stacked, separated, sample;
-    NSRect frame;
+    CGFloat size, minimum, height, gap, topGap;
+    BOOL bold, muted, stacked, separated, sample, hugControls, ungrouped;
+    NSRect frame, plateRect;
 }
+- (void)setDetail:(NSString *)text;
 @end
 @implementation LMPreferenceRow
-- (void)dealloc { [label release]; [controls release]; [super dealloc]; }
+- (void)setDetail:(NSString *)text {
+    if (![text length]) {
+        [detail removeFromSuperview];
+        [detail release]; detail=nil;
+        return;
+    }
+    if (!detail) detail=[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect];
+    [detail setStringValue:text];
+    id first=[controls firstObject];
+    if ([first isKindOfClass:[NSSwitch class]]) [detail activateSwitch:first];
+    if ([label superview] && [detail superview]!=[label superview])
+        [[label superview] addSubview:detail];
+}
+- (void)dealloc { [label release]; [detail release]; [controls release]; [super dealloc]; }
 @end
+
+static CGFloat lmPrefButtonWidth(NSButton *button, NSFont *font, CGFloat scale) {
+    NSString *title=[button title] ?: @"";
+    CGFloat pt=[font pointSize]>0 ? [font pointSize] : LMTypeLabelSize*scale;
+    CGFloat textW=[title length] ? LMStableTextWidth(title,pt,LMTypeMediumWeight) : 0;
+    CGFloat imgW=[button image] && [button imagePosition]!=NSNoImage ? [[button image] size].width+LMSpace2 : 0;
+    return MAX(round(88*scale),ceil(textW+imgW+2*LMSpace4));
+}
+
+static CGFloat lmPrefChoiceWidth(NSPopUpButton *popup, NSFont *font, CGFloat scale, CGFloat available) {
+    CGFloat pt=[font pointSize]>0 ? [font pointSize] : LMTypeLabelSize*scale;
+    CGFloat widest=0;
+    for (NSString *item in [popup itemTitles]) {
+        CGFloat iw=LMStableTextWidth(item,pt,LMTypeMediumWeight);
+        if (iw>widest) widest=iw;
+    }
+    CGFloat natural=MAX(round(204*scale),ceil(widest+52*scale));
+    return MIN(available,natural);
+}
 
 @interface LMPreferences : NSView {
     NSMutableArray *entries;
+    BOOL grouped;
 }
+- (void)setGrouped:(BOOL)flag;
+- (BOOL)isGrouped;
 - (void)beginUpdates;
 - (void)endUpdates;
 - (LMPreferenceRow *)addRow:(NSString *)title controls:(NSArray *)views;
 - (void)fitWidth:(CGFloat)width minimumHeight:(CGFloat)height scale:(CGFloat)scale rtl:(BOOL)rtl;
 - (NSRect)rowForView:(NSView *)view;
 @end
+
+static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
+    return grouped && row && [row->controls count]>0 && !row->ungrouped && !row->sample;
+}
 
 @implementation LMPreferences
 - (id)initWithFrame:(NSRect)frame {
@@ -66,6 +106,12 @@
     }
     return self;
 }
+- (void)setGrouped:(BOOL)flag {
+    if (grouped==flag) return;
+    grouped=flag;
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isGrouped { return grouped; }
 - (void)dealloc { [entries release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
 - (void)beginUpdates { [entries removeAllObjects]; }
@@ -73,6 +119,10 @@
     NSMutableSet *live=[NSMutableSet set];
     for (LMPreferenceRow *row in entries) {
         if (row->label) [live addObject:row->label];
+        if (row->detail) {
+            if ([row->detail superview]!=self) [self addSubview:row->detail];
+            [live addObject:row->detail];
+        }
         [live addObjectsFromArray:row->controls];
     }
     NSWindow *win=[self window];
@@ -119,87 +169,270 @@
     CGFloat y=LMLayoutPageInset;
     LMPalette p=LMPaletteCurrent();
     NSFont *font=LMFont(LMTypeLabelSize*scale,NO);
-    for (LMPreferenceRow *row in entries) {
+    NSFont *detailFont=LMFont(LMTypeCaptionSize*scale,NO);
+    NSUInteger totalEntries=[entries count];
+    for (NSUInteger rowIdx=0; rowIdx<totalEntries; rowIdx++) {
+        LMPreferenceRow *row=[entries objectAtIndex:rowIdx];
+        BOOL plated=lmRowIsPlated(row,grouped);
+        BOOL prevPlated=rowIdx>0 && lmRowIsPlated([entries objectAtIndex:rowIdx-1],grouped);
+        BOOL nextPlated=(rowIdx+1<totalEntries) && lmRowIsPlated([entries objectAtIndex:rowIdx+1],grouped);
+        if (row->topGap>0 && y>LMLayoutPageInset && !prevPlated) y+=row->topGap;
         CGFloat top=y;
+        CGFloat padX=plated ? MIN(LMSpace4,floor(w*0.05)) : 0;
+        CGFloat rx=x+padX, rw=MAX(80,w-2*padX);
+        if (plated) y+=round((prevPlated ? 10 : 12)*scale);
         NSUInteger count=[row->controls count];
-        NSFont *labelFont=LMFont(row->size*scale,row->bold);
+        NSFont *labelFont=LMFontWeight(row->size*scale, row->bold ? LMTypeSemiBoldWeight :
+            (count && !row->muted ? LMTypeMediumWeight : LMTypeRegularWeight));
         CGFloat target=row->height ?: MAX(LMSizeControl,ceil([font defaultLineHeightForFont])+LMSpace3);
         CGFloat minWidth=row->minimum;
-        BOOL toggle=NO;
+        BOOL toggle=NO, allPlainButtons=(count>0);
         for (id v in row->controls) {
             if ([v isKindOfClass:[NSSwitch class]]) toggle=YES;
-            else if ([v isKindOfClass:[NSButton class]] && ![v isKindOfClass:[NSPopUpButton class]])
+            if (!([v isKindOfClass:[NSButton class]] && ![v isKindOfClass:[NSPopUpButton class]] &&
+                  ![v isKindOfClass:[NSSwitch class]])) allPlainButtons=NO;
+            else if (!row->hugControls)
                 minWidth=MAX(minWidth,ceil([font widthOfString:[v title]])+LMSpace7);
             if ([v isKindOfClass:[NSControl class]] && ![v isKindOfClass:[NSSwitch class]] && !row->sample) [v setFont:font];
             // GNUstep clips a multi-line button title even when the cell wraps.
             // After moving it to its own line, fit only the oversized command.
             if ([v isMemberOfClass:[NSButton class]]) {
                 CGFloat size=[font pointSize];
-                while (size>LMTypeLabelSize && [[v font] widthOfString:[v title]]+LMSpace7>w)
+                while (size>LMTypeLabelSize && [[v font] widthOfString:[v title]]+LMSpace7>rw)
                     [v setFont:LMFont(--size,NO)];
             }
             if ([v isKindOfClass:[NSTextField class]]) {
-                [v setTextColor:LMColorInk()];
-                if ([v isEditable]) [v setBackgroundColor:LMRawColor(p.controlBg)];
+                if (![(NSTextField *)v currentEditor]) {
+                    [v setTextColor:LMColorInk()];
+                    if ([v isEditable]) {
+                        NSColor *bg=LMRawColor(plated ? p.windowBg : p.controlBg);
+                        if (![[v backgroundColor] isEqual:bg]) [v setBackgroundColor:bg];
+                    }
+                }
             }
         }
-        CGFloat available=w;
+        CGFloat hugRowWidth=0;
+        if (row->hugControls && allPlainButtons) {
+            for (NSButton *b in row->controls) hugRowWidth+=lmPrefButtonWidth(b,font,scale);
+            if (count>1) hugRowWidth+=(count-1)*LMSpace2;
+        }
+        CGFloat available=rw;
         if (row->label) {
             CGFloat labelWidth=ceil([labelFont widthOfString:[row->label stringValue]])+LMSpace2;
-            CGFloat column=toggle ? w-LMSizeSwitchWidth : floor(w*.36);
-            BOOL stack=row->stacked || (!toggle && (labelWidth>column-LMSpace2 ||
-                column+count*(minWidth+LMSpace2)-LMSpace2>w));
-            CGFloat lw=count && !stack ? column-LMSpace2 : w;
+            CGFloat column=toggle ? rw-LMSizeSwitchWidth-LMSpace3 :
+                (row->hugControls && allPlainButtons && hugRowWidth>0 && hugRowWidth<=rw*0.52) ? (rw-hugRowWidth-LMSpace3) :
+                (row->detail ? floor(rw*0.46) : floor(rw*0.38));
+            CGFloat neededRight=(row->hugControls && allPlainButtons) ? hugRowWidth : count*(minWidth+LMSpace2)-LMSpace2;
+            BOOL stack=row->stacked || (!toggle && (labelWidth>column-LMSpace2 || column+neededRight>rw));
+            CGFloat lw=count && !stack ? column-LMSpace2 : rw;
             [row->label setFont:labelFont];
             [row->label setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
             [row->label setTextColor:LMRawColor(row->muted ? p.muted : p.ink)];
             CGFloat lh=ceil([[row->label stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw-LMSpace2),CGFLOAT_MAX)
                 options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:labelFont
                 forKey:NSFontAttributeName]].size.height)+LMSpace1;
-            if (count && !stack) {
-                available=w-column;
-                target=MAX(target,lh);
+            CGFloat dh=0;
+            if (row->detail) {
+                [row->detail setFont:detailFont];
+                [row->detail setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+                [row->detail setTextColor:LMRawColor(p.muted)];
+                dh=ceil([[row->detail stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw-LMSpace2),CGFLOAT_MAX)
+                    options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:detailFont
+                    forKey:NSFontAttributeName]].size.height)+2;
             }
-
-            [row->label setFrame:NSMakeRect(rtl ? x+w-lw : x,y+(count && !stack ? floor((target-lh)/2) : 0),lw,lh)];
-            if (!count || stack) y+=lh+(count ? LMSpace1 : 0);
+            CGFloat totalLabelH=lh+(dh>0 ? 2+dh : 0);
+            if (count && !stack) {
+                available=rw-column;
+                target=MAX(target,totalLabelH);
+            }
+            CGFloat ly=y+(count && !stack ? floor((target-totalLabelH)/2) : 0);
+            CGFloat lx=rtl ? rx+rw-lw : rx;
+            [row->label setFrame:NSMakeRect(lx,ly,lw,lh)];
+            if (row->detail) [row->detail setFrame:NSMakeRect(lx,ly+lh+2,lw,dh)];
+            if (!count || stack) y+=totalLabelH+(count ? LMSpace1 : 0);
         }
         if (count) {
-            NSUInteger cols=MIN(count,MAX(1,(NSInteger)floor((available+LMSpace2)/(minWidth+LMSpace2))));
-            NSUInteger lines=(count+cols-1)/cols;
-            NSRect area=NSMakeRect(x+(rtl ? 0 : w-available),y,available,lines*(target+LMSpace2)-LMSpace2);
-            BOOL numeric=count==2 && [[row->controls firstObject] isKindOfClass:[NSSlider class]];
-            CGFloat numberWidth=MIN(available*.4,ceil([font widthOfString:@"00000"])+LMSpace6);
-            NSUInteger i=0;
-            for (NSView *v in row->controls) {
-                NSRect cell=LMGridCell(area,cols,lines,i++,LMSpace2);
-                if (numeric && cols==2) {
-                    if (i==1) cell.size.width=available-numberWidth-LMSpace2;
-                    else { cell.origin.x=NSMaxX(area)-numberWidth; cell.size.width=numberWidth; }
+            CGFloat areaX=rx+(rtl ? 0 : rw-available);
+            CGFloat controlH=row->height ?: MAX(LMSizeControl,ceil([font defaultLineHeightForFont])+LMSpace3);
+            CGFloat centerOffset=floor((target-controlH)/2);
+            id firstCtrl=[row->controls firstObject];
+            BOOL singleInlineChoice=(count==1 && row->label && !row->stacked && available<rw &&
+                [firstCtrl isKindOfClass:[NSPopUpButton class]]);
+            BOOL labelAndTrailingBtn=(count==2 && [firstCtrl isKindOfClass:[LMPreferenceLabel class]] &&
+                [[row->controls objectAtIndex:1] isKindOfClass:[NSButton class]] &&
+                ![[row->controls objectAtIndex:1] isKindOfClass:[NSPopUpButton class]]);
+            BOOL fieldAndButtons=(count>=2 && [firstCtrl isKindOfClass:[NSTextField class]] &&
+                ![firstCtrl isKindOfClass:[LMPreferenceLabel class]]);
+            if (fieldAndButtons) {
+                for (NSUInteger k=1;k<count;k++) {
+                    id c=[row->controls objectAtIndex:k];
+                    if (!([c isKindOfClass:[NSButton class]] && ![c isKindOfClass:[NSPopUpButton class]] &&
+                          ![c isKindOfClass:[NSSwitch class]])) { fieldAndButtons=NO; break; }
                 }
-                if ([v isKindOfClass:[LMPreferenceLabel class]]) {
-                    CGFloat lh=ceil([[(NSTextField *)v stringValue] boundingRectWithSize:NSMakeSize(MAX(1,cell.size.width-LMSpace2),CGFLOAT_MAX)
-                        options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:[(NSTextField *)v font]
-                        forKey:NSFontAttributeName]].size.height)+LMSpace1;
-                    cell.origin.y+=MAX(0,floor((cell.size.height-lh)/2));
-                    cell.size.height=lh;
-                    area.size.height=MAX(area.size.height,lh);
-                }
-                if (rtl) cell.origin.x=NSMaxX(area)-NSMaxX(cell)+NSMinX(area);
-                [v setFrame:cell];
             }
-            y=NSMaxY(area);
+            if (row->hugControls && allPlainButtons) {
+                BOOL trailingAlign=(row->label && !row->stacked && available<rw && hugRowWidth<=available);
+                CGFloat cx=trailingAlign ? (areaX+available-hugRowWidth) : areaX;
+                CGFloat cy=y+(trailingAlign ? MAX(0,centerOffset) : 0);
+                CGFloat lineMaxY=cy+controlH;
+                for (NSButton *b in row->controls) {
+                    CGFloat bw=MIN(available,lmPrefButtonWidth(b,font,scale));
+                    if (!trailingAlign && cx>areaX && cx+bw>areaX+available) {
+                        cx=areaX;
+                        cy=lineMaxY+LMSpace2;
+                    }
+                    NSRect cell=NSMakeRect(cx,cy,bw,controlH);
+                    if (rtl) cell.origin.x=(areaX+available)-NSMaxX(cell)+areaX;
+                    [b setFrame:cell];
+                    cx+=bw+LMSpace2;
+                    lineMaxY=MAX(lineMaxY,cy+controlH);
+                }
+                y=MAX(y+target,lineMaxY);
+            } else if (singleInlineChoice) {
+                NSPopUpButton *pop=(NSPopUpButton *)firstCtrl;
+                CGFloat cw=lmPrefChoiceWidth(pop,font,scale,available);
+                NSRect cell=NSMakeRect(areaX+available-cw,y+MAX(0,centerOffset),cw,controlH);
+                if (rtl) cell.origin.x=(areaX+available)-NSMaxX(cell)+areaX;
+                [pop setFrame:cell];
+                y+=target;
+            } else if (labelAndTrailingBtn) {
+                LMPreferenceLabel *valLbl=(LMPreferenceLabel *)firstCtrl;
+                NSButton *actBtn=(NSButton *)[row->controls objectAtIndex:1];
+                CGFloat bw=MIN(available*0.5,lmPrefButtonWidth(actBtn,font,scale));
+                CGFloat lw2=MAX(40,available-bw-LMSpace2);
+                CGFloat lh2=ceil([[valLbl stringValue] boundingRectWithSize:NSMakeSize(MAX(1,lw2-LMSpace2),CGFLOAT_MAX)
+                    options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:[valLbl font]
+                    forKey:NSFontAttributeName]].size.height)+LMSpace1;
+                CGFloat rowH=MAX(target,MAX(controlH,lh2));
+                NSRect c0=NSMakeRect(areaX,y+floor((rowH-lh2)/2),lw2,lh2);
+                NSRect c1=NSMakeRect(areaX+available-bw,y+floor((rowH-controlH)/2),bw,controlH);
+                if (rtl) {
+                    c0.origin.x=(areaX+available)-NSMaxX(c0)+areaX;
+                    c1.origin.x=(areaX+available)-NSMaxX(c1)+areaX;
+                }
+                [valLbl setFrame:c0];
+                [actBtn setFrame:c1];
+                y+=rowH;
+            } else if (fieldAndButtons) {
+                CGFloat btnsW=0;
+                for (NSUInteger k=1;k<count;k++)
+                    btnsW+=lmPrefButtonWidth((NSButton *)[row->controls objectAtIndex:k],font,scale)+LMSpace2;
+                if (available>=round(140*scale)+btnsW) {
+                    CGFloat fw2=available-btnsW;
+                    NSRect fCell=NSMakeRect(areaX,y+MAX(0,centerOffset),fw2,controlH);
+                    if (rtl) fCell.origin.x=(areaX+available)-NSMaxX(fCell)+areaX;
+                    [firstCtrl setFrame:fCell];
+                    CGFloat bx=areaX+fw2+LMSpace2;
+                    for (NSUInteger k=1;k<count;k++) {
+                        NSButton *b=(NSButton *)[row->controls objectAtIndex:k];
+                        CGFloat bw=lmPrefButtonWidth(b,font,scale);
+                        NSRect bCell=NSMakeRect(bx,y+MAX(0,centerOffset),bw,controlH);
+                        if (rtl) bCell.origin.x=(areaX+available)-NSMaxX(bCell)+areaX;
+                        [b setFrame:bCell];
+                        bx+=bw+LMSpace2;
+                    }
+                    y+=target;
+                } else {
+                    NSRect fCell=NSMakeRect(areaX,y,available,controlH);
+                    [firstCtrl setFrame:fCell];
+                    CGFloat cy=y+controlH+LMSpace2, cx=areaX, lineMaxY=cy+controlH;
+                    for (NSUInteger k=1;k<count;k++) {
+                        NSButton *b=(NSButton *)[row->controls objectAtIndex:k];
+                        CGFloat bw=MIN(available,lmPrefButtonWidth(b,font,scale));
+                        if (cx>areaX && cx+bw>areaX+available) { cx=areaX; cy=lineMaxY+LMSpace2; }
+                        NSRect bCell=NSMakeRect(cx,cy,bw,controlH);
+                        if (rtl) bCell.origin.x=(areaX+available)-NSMaxX(bCell)+areaX;
+                        [b setFrame:bCell];
+                        cx+=bw+LMSpace2;
+                        lineMaxY=MAX(lineMaxY,cy+controlH);
+                    }
+                    y=lineMaxY;
+                }
+            } else if (row->sample && count==1) {
+                NSView *sampleView=[row->controls firstObject];
+                NSRect plate=NSMakeRect(areaX,y,available,target);
+                [sampleView setFrame:NSInsetRect(plate,LMSpace3,LMSpace2)];
+                y=NSMaxY(plate);
+            } else {
+                NSUInteger cols=MIN(count,MAX(1,(NSInteger)floor((available+LMSpace2)/(minWidth+LMSpace2))));
+                NSUInteger lines=(count+cols-1)/cols;
+                NSRect area=NSMakeRect(areaX,y,available,lines*(target+LMSpace2)-LMSpace2);
+                BOOL numeric=count==2 && [firstCtrl isKindOfClass:[NSSlider class]];
+                CGFloat numberWidth=MIN(available*.4,ceil([font widthOfString:@"00000"])+LMSpace6);
+                NSUInteger i=0;
+                for (NSView *v in row->controls) {
+                    NSRect cell=LMGridCell(area,cols,lines,i++,LMSpace2);
+                    if (numeric && cols==2) {
+                        if (i==1) cell.size.width=available-numberWidth-LMSpace2;
+                        else { cell.origin.x=NSMaxX(area)-numberWidth; cell.size.width=numberWidth; }
+                    } else if (toggle && count==1) {
+                        cell=NSMakeRect(NSMaxX(area)-LMSizeSwitchWidth,y+floor((target-LMSizeSwitchHeight)/2),
+                            LMSizeSwitchWidth,LMSizeSwitchHeight);
+                    }
+                    if ([v isKindOfClass:[LMPreferenceLabel class]]) {
+                        CGFloat lh=ceil([[(NSTextField *)v stringValue] boundingRectWithSize:NSMakeSize(MAX(1,cell.size.width-LMSpace2),CGFLOAT_MAX)
+                            options:NSStringDrawingUsesLineFragmentOrigin attributes:[NSDictionary dictionaryWithObject:[(NSTextField *)v font]
+                            forKey:NSFontAttributeName]].size.height)+LMSpace1;
+                        cell.origin.y+=MAX(0,floor((cell.size.height-lh)/2));
+                        cell.size.height=lh;
+                        area.size.height=MAX(area.size.height,lh);
+                    }
+                    if (rtl) cell.origin.x=NSMaxX(area)-NSMaxX(cell)+NSMinX(area);
+                    [v setFrame:cell];
+                }
+                y=NSMaxY(area);
+            }
         }
-        row->frame=NSMakeRect(x,top,w,y-top);
-        y+=row->gap;
+        if (plated) {
+            y+=round((nextPlated ? 10 : 12)*scale);
+            row->plateRect=NSMakeRect(x,top,w,y-top);
+            row->frame=row->plateRect;
+            if (!nextPlated) y+=MAX(LMSpace4,row->gap);
+        } else {
+            row->plateRect=NSZeroRect;
+            row->frame=NSMakeRect(x,top,w,y-top);
+            y+=row->gap;
+        }
     }
     [self setFrameSize:NSMakeSize(width,MAX(height,y+LMLayoutPageInset))];
     [self setNeedsDisplay:YES];
 }
 - (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
     [LMColorWindowBg() setFill]; NSRectFill(dirty);
-    [LMColorBorder() setFill];
-    for (LMPreferenceRow *row in entries) if (row->separated && row->gap>=LMSpace4)
-        NSRectFill(NSMakeRect(NSMinX(row->frame),NSMaxY(row->frame)+LMSpace2,NSWidth(row->frame),LMStrokeRule));
+    NSUInteger count=[entries count], idx=0;
+    while (idx<count) {
+        LMPreferenceRow *row=[entries objectAtIndex:idx];
+        if (!lmRowIsPlated(row,grouped)) { idx++; continue; }
+        NSUInteger end=idx;
+        while (end+1<count && lmRowIsPlated([entries objectAtIndex:end+1],grouped)) end++;
+        NSRect plate=NSUnionRect(row->plateRect,((LMPreferenceRow *)[entries objectAtIndex:end])->plateRect);
+        if (NSIntersectsRect(plate,dirty)) {
+            NSRect box=NSInsetRect(plate,0.5,0.5);
+            NSBezierPath *card=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+            [LMRawColor(p.controlBg) setFill]; [card fill];
+            CGFloat inset=MIN(LMSpace4,floor(NSWidth(plate)*0.05));
+            [[LMRawColor(p.border) colorWithAlphaComponent:0.65] setFill];
+            for (NSUInteger k=idx; k<end; k++) {
+                NSRect band=((LMPreferenceRow *)[entries objectAtIndex:k])->plateRect;
+                NSRectFillUsingOperation(NSMakeRect(NSMinX(plate)+inset,floor(NSMaxY(band)),
+                    MAX(0,NSWidth(plate)-2*inset),LMStrokeRule),NSCompositeSourceOver);
+            }
+            [LMRawColor(p.border) setStroke]; [card setLineWidth:LMStrokeRule]; [card stroke];
+        }
+        idx=end+1;
+    }
+    for (LMPreferenceRow *row in entries) {
+        if (row->sample && [row->controls count]==1) {
+            NSRect box=NSInsetRect(row->frame,0.5,0.5);
+            NSBezierPath *plate=[NSBezierPath bezierPathWithRoundedRect:box xRadius:LMRadiusControl yRadius:LMRadiusControl];
+            [LMRawColor(p.controlBg) setFill]; [plate fill];
+            [LMRawColor(p.border) setStroke]; [plate setLineWidth:LMStrokeRule]; [plate stroke];
+        }
+        if (!lmRowIsPlated(row,grouped) && row->separated && row->gap>=LMSpace4) {
+            [LMColorBorder() setFill];
+            NSRectFill(NSMakeRect(NSMinX(row->frame),NSMaxY(row->frame)+floor(row->gap/2),NSWidth(row->frame),LMStrokeRule));
+        }
+    }
 }
 @end

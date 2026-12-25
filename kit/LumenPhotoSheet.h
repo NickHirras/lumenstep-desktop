@@ -22,7 +22,7 @@ enum { LMPhotoSheetSideMin = 160 };
     LMCameraView *camera;
     NSButton *retakeButton;
     NSTextField *caption;
-    NSString *device, *takeVerb, *useVerb, *problem, *path;
+    NSString *device, *takeVerb, *useVerb, *problem, *path, *liveExplanation;
     CGFloat side;
 }
 // The verb is `take` while the picture is live and `use` once there is a
@@ -32,6 +32,11 @@ enum { LMPhotoSheetSideMin = 160 };
 + (instancetype)presentPhotoIn:(NSWindow *)owner header:(CGFloat)inset device:(NSString *)camera
     title:(NSString *)title explanation:(NSString *)message take:(NSString *)take use:(NSString *)use
     retake:(NSString *)retake unsaved:(NSString *)unsaved target:(id)receiver action:(SEL)selector;
+// Present an already chosen image directly in crop-and-adjust mode, smart-
+// centered on any detected portrait, writing the cropped PNG to -photoPath.
++ (instancetype)presentCropIn:(NSWindow *)owner header:(CGFloat)inset image:(NSImage *)image
+    title:(NSString *)title explanation:(NSString *)message use:(NSString *)use
+    target:(id)receiver action:(SEL)selector;
 - (LMCameraView *)cameraView;
 - (void)start;
 // The photo as a PNG, once -confirmed. See LMCameraSavePhoto.

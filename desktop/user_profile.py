@@ -49,7 +49,7 @@ def change(action, value):
     if info.get('IconFile'):
         try:
             data = io.BytesIO()
-            render(info['IconFile'], 160, 160).write_to_png(data)
+            render(info['IconFile'], 256, 256).write_to_png(data)
             picture = base64.b64encode(data.getvalue()).decode('ascii')
         except ERRORS:
             pass

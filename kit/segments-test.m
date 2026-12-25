@@ -29,6 +29,26 @@ int main(void) {
     assert(target->commits==2 && [item accessibilitySelected] && [window firstResponder]==item);
     [group setFrameSize:NSMakeSize(319,40)];
     assert(NSMaxX([[group buttonAtIndex:2] frame])==319);
+    assert([group equalWidths]);
+
+    // Proportional widths allocate intrinsic label + icon slots without starving long titles.
+    LMSegments *devices = [[LMSegments alloc] initWithFrame:NSMakeRect(0,0,620,38)
+        labels:[NSArray arrayWithObjects:@"Keyboard",@"Mouse",@"Touchpad",@"Pointing Stick",@"Dictation",nil]
+        target:target action:@selector(select:)];
+    [devices setSymbolSize:LMSizeIcon aboveTitle:NO];
+    CGFloat equalMin = [devices minimumSingleLineWidth];
+    [devices setEqualWidths:NO];
+    assert(![devices equalWidths]);
+    CGFloat propMin = [devices minimumSingleLineWidth];
+    assert(propMin > 0 && propMin < equalMin);
+    assert(NSWidth([[devices buttonAtIndex:3] frame]) > NSWidth([[devices buttonAtIndex:1] frame]));
+    assert(NSMaxX([[devices buttonAtIndex:4] frame]) == 620);
+    CGFloat wBefore = NSWidth([[devices buttonAtIndex:3] frame]);
+    [devices setSelectedIndex:3];
+    assert(NSWidth([[devices buttonAtIndex:3] frame]) == wBefore);
+    [devices setSymbolSize:LMSizeIcon aboveTitle:YES];
+    assert([devices minimumSingleLineWidth] < propMin);
+    [devices release];
 
     // Animated LMBarButton symbols: stateful popup-open springs, momentary pulses, and LMReducedMotion 0 ms settle.
     LMPalette pal = LMPaletteCurrent();

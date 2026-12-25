@@ -8,11 +8,11 @@ mode=${LUMEN_TEST_APPEARANCE:-light}
 case $mode in light) out=build/accounts-ui ;; dark) out=build/accounts-ui-dark ;; *) exit 2 ;; esac
 mkdir -p "$out"
 podman run -e LUMEN_TEST_APPEARANCE="$mode" --pull=never --rm --init --network=none -v "$PWD:/source:ro" \
-    -v "$PWD/build/Lumen.theme:/theme/Lumen.theme:ro" -v "$PWD/$out:/out" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/out" \
     "${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}" bash -ec '
-    rm -rf /work/build-ui && mkdir /work/build-ui && cd /work/build-ui
+    rm -rf /tmp/build-ui && mkdir /tmp/build-ui && cd /tmp/build-ui
     cp -r /source/desktop /source/kit . && mkdir -p /out/LumenSettings.app
     bash desktop/build-settings /out/LumenSettings.app
     export HOME=$PWD/home XDG_RUNTIME_DIR=$PWD/run && mkdir -m700 "$HOME" "$XDG_RUNTIME_DIR"
     echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
-    MAGICK_THREAD_LIMIT=2 timeout 150 xvfb-run -a -s "-screen 0 1440x1100x24" python3 -B desktop/accounts-ui-test.py /out/LumenSettings.app /theme/Lumen.theme /out'
+    MAGICK_THREAD_LIMIT=2 timeout 150 xvfb-run -a -s "-screen 0 1440x1100x24" python3 -B desktop/accounts-ui-test.py /out/LumenSettings.app /work/build/Lumen.theme /out'

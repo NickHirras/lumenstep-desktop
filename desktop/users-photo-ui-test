@@ -20,7 +20,7 @@ podman run --rm --init --network=none --cpus=4 \
     "$image" bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         cd /tmp
-        cp -r /source/desktop /source/kit .
+        cp -r /source/desktop /source/kit /source/welcome .
         bash desktop/build-settings /out/LumenSettings.app
         OUT=/out bash desktop/build-accessibility
     '

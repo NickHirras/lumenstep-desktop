@@ -26,9 +26,11 @@ def render(name, width, height):
     info, w, h = GdkPixbuf.Pixbuf.get_file_info(name)
     if not info or not w or not h or w * h > 100_000_000:
         raise ValueError()
-    # Decode at a bounded size, then center-crop without stretching.
-    limit = max(width, height)
-    image = GdkPixbuf.Pixbuf.new_from_file_at_scale(name, limit, limit, True)
+    # Decode so the shorter axis still covers the target crop without upscaling blur.
+    need = max(width / w, height / h)
+    dw = min(w, min(4096, max(width, int(round(w * need)))))
+    dh = min(h, min(4096, max(height, int(round(h * need)))))
+    image = GdkPixbuf.Pixbuf.new_from_file_at_scale(name, dw, dh, True)
     image = image.apply_embedded_orientation()
     surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
     ctx = cairo.Context(surface)

@@ -73,6 +73,14 @@ class Driver:
         self.xdo('mousemove', '--window', self.window, str(x), str(y), 'sleep', '.1',
                  'mousedown', '1', 'sleep', '.1', 'mouseup', '1', 'sleep', '.3')
 
+    def frame(self, key):
+        with open(f'{OUT}/settings-frames.json', encoding='utf-8') as f:
+            return json.load(f)[key]
+
+    def click_key(self, key, dx=0):
+        cx, cy, _, _ = self.frame(key)
+        self.click(cx + dx, cy)
+
     def type(self, text):
         self.xdo('type', '--delay', '40', '--clearmodifiers', text)
         time.sleep(.2)
@@ -157,44 +165,44 @@ def main():
         d.shot('accounts-light')
         # Switch by its label, then select another account and test a disabled service.
         d.messages(.1)
-        d.click(244, 250)
+        d.click_key(f'accounts.toggle.calendar.{GOOGLE}', dx=-180)
         expect(d.messages(), 'accounts.toggle', [GOOGLE, 'calendar', False])
         print('Verified a switch sends the account id, service and new state')
-        d.click(600, 118)
+        d.click_key('accountPicker')
         d.key('Down')
         d.key('Return')
         d.send(state(accounts=list(reversed(ACCOUNTS))))
         time.sleep(.5)
-        d.click(790, 250)
+        d.click_key(f'accounts.toggle.calendar.{IMAP}')
         assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'unavailable service must stay inert'
         d.send(state())
         time.sleep(.3)
-        d.click(600, 118)
+        d.click_key('accountPicker')
         d.key('Home')
         d.key('Return')
         print('Verified an unavailable service cannot be switched')
-        d.click(720, 396)
+        d.click_key(f'accounts.remove.{GOOGLE}')
         time.sleep(.6)
         subprocess.run(['import', '-window', 'root', f'{OUT}/accounts-disconnect-confirm.png'], check=True)
         assert not [m for m in d.messages(.3) if m[0] == 'accounts.remove'], 'removal needs confirmation'
         d.key('Return')  # Cancel is the default action in the owner-bound sheet.
         assert not [m for m in d.messages(.4) if m[0] == 'accounts.remove'], 'Cancel must not remove'
-        d.click(720, 396)
+        d.click_key(f'accounts.remove.{GOOGLE}')
         d.key('Tab')
         d.key('space')
         expect(d.messages(), 'accounts.remove', GOOGLE)
         print('Verified Disconnect asks first, Cancel keeps the account and confirming sends its id')
-        add_y = 524
-        d.click(650, add_y)
+        d.click_key('accounts.mail')
+        time.sleep(.3)
         d.shot('accounts-mail-form')
-        d.click(600, 305)
+        d.click_key('accounts.protocol')
         d.key('Down')
         d.key('Return')
         d.shot('accounts-mail-form-pop')
-        d.click(600, 305)
+        d.click_key('accounts.protocol')
         d.key('Up')
         d.key('Return')
-        d.click(600, 210)
+        d.click_key('draft.email')
         d.type('robin@example.invalid')
         # A background refresh redraws the page and must keep text and focus.
         d.send(state(accounts=ACCOUNTS[:3]))
@@ -215,10 +223,10 @@ def main():
         d.key('Tab')
         d.type('smtp.example.invalid')
         d.messages(.1)
-        d.click(720, 600)  # Add Account before entering a password
+        d.click_key('accounts.submit')  # Add Account before entering a password
         assert not [m for m in d.messages(.4) if m[0] == 'accounts.add'], 'an incomplete form must not be sent'
         d.shot('accounts-mail-form-incomplete')
-        d.click(600, 548)
+        d.click_key('draft.password')
         d.type('correct-horse')
         d.shot('accounts-mail-form-filled')
         d.messages(.1)
@@ -241,7 +249,8 @@ def main():
         d.send(state(consent=True))
         d.shot('accounts-consent-waiting')
         d.send(state())
-        d.click(400, add_y)
+        time.sleep(.3)
+        d.click_key('accounts.consent')
         expect(d.messages(), 'accounts.consent')
         print('Verified Google/CalDAV setup request')
         d.appearance('dark')

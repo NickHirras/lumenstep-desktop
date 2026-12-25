@@ -3,6 +3,12 @@
 #import <AppKit/AppKit.h>
 #import <GNUstepGUI/GSTheme.h>
 
+@interface NSObject (LMOpenPanelProbe)
+- (NSView *)lmPreviewView;
+- (void)setPreviewPath:(NSString *)path;
+- (NSString *)accessibilityValue;
+@end
+
 int main(void) {
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -14,9 +20,30 @@ int main(void) {
         NSView *content=[panel contentView];
         NSBrowser *browser=(NSBrowser *)[content viewWithTag:NSFileHandlingPanelBrowser];
         NSSize original=[content frame].size;
+        BOOL isOpen=[panel isKindOfClass:[NSOpenPanel class]];
         if (!browser || [[browser cellPrototype] cellSize].height < 28 ||
             ![[content viewWithTag:NSFileHandlingPanelTitleField] isHidden] ||
-            ![panel defaultButtonCell] || original.width < 600) return 2;
+            ![panel defaultButtonCell] || original.width < (isOpen ? 850 : 600)) return 2;
+        if (isOpen) {
+            if (![panel respondsToSelector:@selector(lmPreviewView)]) return 2;
+            NSView *preview=[(id)panel lmPreviewView];
+            if (!preview || [preview isHidden] || fabs(NSWidth([preview frame])-224.0)>1.0) return 2;
+            [(id)preview setPreviewPath:@"/tmp"];
+            NSString *val=[(id)preview accessibilityValue];
+            if ([val rangeOfString:@"items"].location == NSNotFound &&
+                [val rangeOfString:@"item"].location == NSNotFound &&
+                [val rangeOfString:@"Folder"].location == NSNotFound) return 2;
+            [(id)preview setPreviewPath:nil];
+            [panel setContentSize:NSMakeSize(520,360)];
+            if (![preview isHidden]) return 2;
+            [panel setContentSize:original];
+            if ([preview isHidden]) return 2;
+            [(NSOpenPanel *)panel setCanChooseDirectories:YES];
+            [(NSOpenPanel *)panel setCanChooseFiles:NO];
+            if (![preview isHidden]) return 2;
+            [(NSOpenPanel *)panel setCanChooseFiles:YES];
+            if ([preview isHidden]) return 2;
+        }
         NSView *accessory=[[[NSView alloc] initWithFrame:NSMakeRect(0,0,260,40)] autorelease];
         [panel setAccessoryView:accessory];
         [panel setAccessoryView:nil];

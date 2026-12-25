@@ -75,6 +75,70 @@ static void writePicture(NSString *path, int width, int height, unsigned char bl
     BOOL wrote = [[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
     NSCAssert(wrote, @"the sample picture is written");
 }
+static NSBitmapImageRep *makeFlatBlobRep(int width, int height) {
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height
+        bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
+        bytesPerRow:width * 3 bitsPerPixel:24] autorelease];
+    unsigned char *data = [rep bitmapData];
+    for (int y = 0; y < height; y++) {
+        unsigned char *to = data + y * [rep bytesPerRow];
+        for (int x = 0; x < width; x++, to += 3) {
+            int dx = x - 350, dy = y - 200;
+            if (dx * dx + dy * dy <= 90 * 90) { to[0] = 0xf2; to[1] = 0xc9; to[2] = 0xa0; }
+            else { to[0] = 0xc0; to[1] = 0xd4; to[2] = 0xec; }
+        }
+    }
+    return rep;
+}
+static NSBitmapImageRep *makePortraitRep(int width, int height, int cx, int cy, int rx, int ry,
+                                         int sr, int sg, int sb) {
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height
+        bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
+        bytesPerRow:width * 3 bitsPerPixel:24] autorelease];
+    unsigned char *data = [rep bitmapData];
+    for (int y = 0; y < height; y++) {
+        unsigned char *p = data + y * [rep bytesPerRow];
+        for (int x = 0; x < width; x++, p += 3) {
+            p[0] = (unsigned char)(195 - y * 20 / height);
+            p[1] = (unsigned char)(204 - y * 20 / height);
+            p[2] = (unsigned char)(216 - y * 15 / height);
+            double sdx = (x - cx) / (rx * 2.1), sdy = (y - (cy + ry * 1.95)) / (ry * 1.3);
+            if (sdx * sdx + sdy * sdy <= 1.0) { p[0] = 48; p[1] = 60; p[2] = 82; }
+            if (abs(x - cx) < rx * 0.42 && y >= cy + ry * 0.7 && y <= cy + ry * 1.35) {
+                p[0] = (unsigned char)(sr * 0.85); p[1] = (unsigned char)(sg * 0.85); p[2] = (unsigned char)(sb * 0.85);
+            }
+            double dx = (x - cx) / (double)rx, dy = (y - cy) / (double)ry;
+            double r2 = dx * dx + dy * dy;
+            if (r2 <= 1.0) {
+                double shade = 1.04 - 0.18 * r2 - 0.05 * dx;
+                int pr = (int)(sr * shade), pg = (int)(sg * shade), pb = (int)(sb * shade);
+                if (dy < -0.62) { pr = 32; pg = 26; pb = 24; }
+                for (int s = -1; s <= 1; s += 2) {
+                    double bx = (dx - s * 0.36) / 0.22, by = (dy + 0.23) / 0.055;
+                    if (bx * bx + by * by <= 1.0) { pr = (int)(pr * 0.38); pg = (int)(pg * 0.36); pb = (int)(pb * 0.36); }
+                    double ex = (dx - s * 0.36) / 0.18, ey = (dy + 0.10) / 0.085;
+                    if (ex * ex + ey * ey <= 1.0) {
+                        double ix = (dx - s * 0.35) / 0.095, iy = (dy + 0.10) / 0.08;
+                        if (ix * ix + iy * iy <= 1.0) { pr = 24; pg = 20; pb = 18; }
+                        else { pr = (int)(pr * 0.55 + 95); pg = (int)(pg * 0.55 + 95); pb = (int)(pb * 0.55 + 95); }
+                    }
+                }
+                if (fabs(dx) < 0.13 && fabs(dy - 0.17) < 0.05) {
+                    pr = (int)(pr * 0.72); pg = (int)(pg * 0.70); pb = (int)(pb * 0.70);
+                }
+                double mx = dx / 0.28, my = (dy - 0.42) / 0.085;
+                if (mx * mx + my * my <= 1.0) {
+                    double line = fabs(dy - 0.42) < 0.022 ? 0.45 : 0.74;
+                    pr = (int)MIN(255, pr * line + 18); pg = (int)(pg * line * 0.86); pb = (int)(pb * line * 0.86);
+                }
+                p[0] = (unsigned char)MAX(0, MIN(255, pr));
+                p[1] = (unsigned char)MAX(0, MIN(255, pg));
+                p[2] = (unsigned char)MAX(0, MIN(255, pb));
+            }
+        }
+    }
+    return rep;
+}
 static const unsigned char *pixel(NSBitmapImageRep *rep, int x, int y) {
     return [rep bitmapData] + y * [rep bytesPerRow] + x * ([rep bitsPerPixel] / 8);
 }
@@ -222,6 +286,22 @@ int main(int argc, const char *argv[]) {
         }
     free(large); free(thinned);
 
+    // Smart portrait detector: flat skin-colored circles and smooth gradients are rejected;
+    // portraits with genuine facial structure are framed across light and deep skin tones.
+    NSBitmapImageRep *flatBlob = makeFlatBlobRep(640, 480);
+    CGFloat detCX = 0, detCY = 0, detZ = 0;
+    NSCAssert(!LMDetectPortraitFocus(flatBlob, &detCX, &detCY, &detZ)
+        && detCX == 0.5 && detCY == 0.5 && detZ == 1.0,
+        @"a flat skin-colored circle without facial features is not mistaken for a face");
+    NSBitmapImageRep *portraitLeft = makePortraitRep(1280, 720, 420, 310, 66, 84, 236, 194, 168);
+    NSCAssert(LMDetectPortraitFocus(portraitLeft, &detCX, &detCY, &detZ)
+        && fabs(detCX - 420.0 / 1280.0) < 0.04 && detZ > 1.25 && detZ <= 2.5,
+        @"an off-center widescreen portrait is centered and zoomed to head-and-shoulders");
+    NSBitmapImageRep *portraitDeep = makePortraitRep(1280, 720, 860, 310, 66, 84, 94, 62, 45);
+    NSCAssert(LMDetectPortraitFocus(portraitDeep, &detCX, &detCY, &detZ)
+        && fabs(detCX - 860.0 / 1280.0) < 0.04 && detZ > 1.25 && detZ <= 2.5,
+        @"deep brown skin tones are detected and centered accurately");
+
     // A stand-in camera: two pictures in turn, 640 × 480.
     NSFileManager *files = [NSFileManager defaultManager];
     char made[] = "/tmp/lumen-camera-test-XXXXXX";
@@ -237,6 +317,8 @@ int main(int argc, const char *argv[]) {
     [camera open];
     NSBitmapImageRep *rep = nil;
     UNTIL((rep = [camera nextPicture]), 3);
+    NSCAssert([LMDetectPortraitFocus(rep, &detCX, &detCY, &detZ) ? @"face" : @"plain" isEqual:@"plain"]
+        && detZ == 1.0, @"a linear gradient is not mistaken for a face");
     NSCAssert([camera isOpen] && rep && [rep pixelsWide] == 480 && [rep pixelsHigh] == 480, @"a square as tall as the picture");
     NSCAssert(pixel(rep, 0, 0)[0] == redAt(559, 640) && pixel(rep, 479, 0)[0] == redAt(80, 640)
         && pixel(rep, 0, 0)[1] == 0 && pixel(rep, 0, 479)[1] == 255, @"the middle of the picture, mirrored");
@@ -396,6 +478,16 @@ int main(int argc, const char *argv[]) {
     UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
     [[sheet verb] performClick:nil];
     NSCAssert([[sheet cameraView] state] == LMCameraStill && asker->answers == 1, @"a click takes the photo too");
+    // Interactive zoom and reset by keyboard keep Tab stops unchanged and restore 1.0x when reset.
+    NSCAssert(fabs([[sheet cameraView] cropZoom] - 1.0) < 0.001, @"starts at 1.0x on non-face stand-in");
+    NSCAssert(press(sheet, @"+", 0) && [[sheet cameraView] cropZoom] > 1.15, @"+ zooms in");
+    unichar leftArrow = NSLeftArrowFunctionKey;
+    NSString *leftKey = [NSString stringWithCharacters:&leftArrow length:1];
+    CGFloat beforePanX = [[sheet cameraView] cropCenter].x;
+    NSCAssert(press(sheet, leftKey, NSFunctionKeyMask) && [[sheet cameraView] cropCenter].x < beforePanX,
+        @"Left arrow pans the zoomed crop");
+    NSCAssert(press(sheet, @"0", 0) && fabs([[sheet cameraView] cropZoom] - 1.0) < 0.001
+        && fabs([[sheet cameraView] cropCenter].x - 0.5) < 0.001, @"0 resets to 1.0x center");
     // A photo that cannot be written says so and stays.
     setenv("XDG_RUNTIME_DIR", "/nonexistent/runtime", 1);
     NSString *elsewhere = NSTemporaryDirectory();
@@ -408,6 +500,99 @@ int main(int argc, const char *argv[]) {
         && mode(asker->path) == 0600, @"Return uses the photo: the owner is told once, with the file");
     read = (NSBitmapImageRep *)[NSBitmapImageRep imageRepWithContentsOfFile:asker->path];
     NSCAssert([read pixelsWide] == 480 && pixel(read, 0, 0)[0] == redAt(559, 640), @"the file is the photo");
+
+    // Chosen file crop sheet (+presentCropIn:...): smart auto-frames detected portrait, allows pan/zoom/reset, and saves 512x512 PNG.
+    NSImage *chosenPortrait = [[[NSImage alloc] initWithSize:NSMakeSize(1280, 720)] autorelease];
+    [chosenPortrait addRepresentation:portraitLeft];
+    LMPhotoSheet *cropSheet = [LMPhotoSheet presentCropIn:window header:0 image:chosenPortrait
+        title:@"Adjust Picture" explanation:@"Drag to reposition or zoom to frame your picture."
+        use:@"Use Picture" target:asker action:@selector(answered:)];
+    NSCAssert(cropSheet && [LMReview activeIn:window] == cropSheet, @"crop sheet is presented");
+    LMCameraView *cropView = [cropSheet cameraView];
+    NSCAssert([cropView state] == LMCameraStill && [cropView hasSmartCrop]
+        && [cropView cropZoom] > 1.25
+        && fabs([cropView cropCenter].x - 420.0 / 1280.0) < 0.04,
+        @"chosen portrait automatically centers and zooms on the face");
+    NSCAssert(![cropSheet retake], @"a chosen file has no Retake button");
+    press(cropSheet, @"\t", 0);
+    NSCAssert([window firstResponder] == [cropSheet cancelling], @"Tab reaches Cancel");
+    press(cropSheet, @"\t", 0);
+    NSCAssert([window firstResponder] == [cropSheet verb], @"and returns directly to Use Picture");
+    // Reset to 1.0x, then re-apply smart Auto crop with 'a', click the pill controls (+, -, Reset/Auto), drag to pan, and confirm.
+    NSCAssert(press(cropSheet, @"0", 0) && fabs([cropView cropZoom] - 1.0) < 0.001, @"0 resets chosen crop");
+    NSCAssert(press(cropSheet, @"a", 0) && [cropView cropZoom] > 1.25, @"a re-applies smart portrait crop");
+    [window display];
+    CGFloat smartZoom = [cropView cropZoom];
+    CGFloat pillY = NSHeight([cropView bounds]) - 14 - 14;
+    CGFloat pillLeft = round(NSMidX([cropView bounds]) - (28 + 38 + 28 + 1 + 48) / 2.0);
+    NSPoint modePt = [cropView convertPoint:NSMakePoint(pillLeft + 28 + 38 + 28 + 1 + 24, pillY) toView:nil];
+    [cropView mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:modePt modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:10 clickCount:1 pressure:1.0]];
+    [cropView mouseUp:[NSEvent mouseEventWithType:NSLeftMouseUp location:modePt modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:11 clickCount:1 pressure:0.0]];
+    NSCAssert(fabs([cropView cropZoom] - 1.0) < 0.001, @"clicking Reset on pill returns to 1.0x");
+    [cropView mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:modePt modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:12 clickCount:1 pressure:1.0]];
+    [cropView mouseUp:[NSEvent mouseEventWithType:NSLeftMouseUp location:modePt modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:13 clickCount:1 pressure:0.0]];
+    NSCAssert(fabs([cropView cropZoom] - smartZoom) < 0.01, @"clicking Auto on pill restores smart portrait crop");
+    NSPoint plusPt = [cropView convertPoint:NSMakePoint(pillLeft + 28 + 38 + 14, pillY) toView:nil];
+    [cropView mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:plusPt modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:14 clickCount:1 pressure:1.0]];
+    [cropView mouseUp:[NSEvent mouseEventWithType:NSLeftMouseUp location:plusPt modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:15 clickCount:1 pressure:0.0]];
+    NSCAssert([cropView cropZoom] > smartZoom + 0.2, @"clicking + on pill zooms in");
+    NSPoint minusPt = [cropView convertPoint:NSMakePoint(pillLeft + 14, pillY) toView:nil];
+    [cropView mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:minusPt modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:16 clickCount:1 pressure:1.0]];
+    [cropView mouseUp:[NSEvent mouseEventWithType:NSLeftMouseUp location:minusPt modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:17 clickCount:1 pressure:0.0]];
+    NSCAssert(fabs([cropView cropZoom] - smartZoom) < 0.01, @"clicking - on pill zooms out");
+    NSPoint viewMid = [cropView convertPoint:NSMakePoint(NSMidX([cropView bounds]), NSMidY([cropView bounds])) toView:nil];
+    NSPoint dragged = [cropView convertPoint:NSMakePoint(NSMidX([cropView bounds]) + 40, NSMidY([cropView bounds]) + 20) toView:nil];
+    CGFloat preDragX = [cropView cropCenter].x;
+    [cropView mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:viewMid modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:1 clickCount:1 pressure:1.0]];
+    [cropView mouseDragged:[NSEvent mouseEventWithType:NSLeftMouseDragged location:dragged modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:2 clickCount:1 pressure:1.0]];
+    [cropView mouseUp:[NSEvent mouseEventWithType:NSLeftMouseUp location:dragged modifierFlags:0 timestamp:0
+        windowNumber:[window windowNumber] context:nil eventNumber:3 clickCount:1 pressure:0.0]];
+    NSCAssert([cropView cropCenter].x < preDragX, @"dragging right shifts crop window left to follow pointer");
+    [window display];
+    // Reduced-motion visual stillness: two consecutive renders of LMCameraStill with crop pill match pixel-for-pixel.
+    NSBitmapImageRep *stillA = [cropView bitmapImageRepForCachingDisplayInRect:[cropView bounds]];
+    NSBitmapImageRep *stillB = [cropView bitmapImageRepForCachingDisplayInRect:[cropView bounds]];
+    [cropView cacheDisplayInRect:[cropView bounds] toBitmapImageRep:stillA];
+    spin(0.05);
+    [cropView cacheDisplayInRect:[cropView bounds] toBitmapImageRep:stillB];
+    NSCAssert([stillA bytesPerRow] == [stillB bytesPerRow]
+        && memcmp([stillA bitmapData], [stillB bitmapData], (size_t)[stillA bytesPerRow] * [stillA pixelsHigh]) == 0,
+        @"still crop view has zero animated pixel movement");
+    NSCAssert(press(cropSheet, @"\r", 0) && asker->answers == 3 && asker->confirmed
+        && [files fileExistsAtPath:asker->path] && mode(asker->path) == 0600, @"Use Picture writes private cropped PNG");
+    NSBitmapImageRep *croppedSaved = (NSBitmapImageRep *)[NSBitmapImageRep imageRepWithContentsOfFile:asker->path];
+    NSCAssert([croppedSaved pixelsWide] == 512 && [croppedSaved pixelsHigh] == 512, @"cropped file is 512x512");
+
+    // Live 1280x720 portrait stand-in camera: takePhoto captures full mirrored frame and smart-crops onto the mirrored face.
+    NSString *portraitCamPath = [folder stringByAppendingPathComponent:@"portrait-cam.png"];
+    [[portraitLeft representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]]
+        writeToFile:portraitCamPath atomically:YES];
+    setenv("LUMEN_CAMERA_SOURCE", [portraitCamPath fileSystemRepresentation], 1);
+    LMPhotoSheet *portraitSheet = [LMPhotoSheet presentPhotoIn:window header:0 device:@"/dev/video-none"
+        title:@"Take a Photo" explanation:nil take:@"Take Photo" use:@"Use Photo" retake:@"Retake"
+        unsaved:@"The photo couldn't be saved." target:asker action:@selector(answered:)];
+    [portraitSheet start];
+    UNTIL([[portraitSheet cameraView] state] == LMCameraLive, 3);
+    NSCAssert(press(portraitSheet, @"\r", 0) && [[portraitSheet cameraView] state] == LMCameraStill,
+        @"Return captures live portrait");
+    // Source face at x=420/1280 mirrors to (1280 - 420)/1280 = 860/1280 = 0.672 in the full mirrored frame!
+    NSCAssert([[portraitSheet cameraView] hasSmartCrop]
+        && [[portraitSheet cameraView] cropZoom] > 1.25
+        && fabs([[portraitSheet cameraView] cropCenter].x - (1280.0 - 420.0) / 1280.0) < 0.05,
+        @"live widescreen webcam photo auto-centers on the off-center mirrored face");
+    press(portraitSheet, @"\033", 0);
+    setenv("LUMEN_CAMERA_SOURCE", [pictures fileSystemRepresentation], 1);
+    asker->answers = 2; // Keep subsequent answer counter expectations aligned.
 
     // The owner closing takes the sheet and the camera with it.
     sheet = [LMPhotoSheet presentPhotoIn:window header:0 device:@"/dev/video-none" title:@"Take a Photo"
@@ -441,6 +626,6 @@ int main(int argc, const char *argv[]) {
     [files removeItemAtPath:folder error:NULL];
     [window release];
     [pool drain];
-    printf("LumenKit camera square, mirror, stand-in, view states, photo file, page body and photo sheet passed\n");
+    printf("LumenKit camera square, mirror, stand-in, view states, photo file, page body, smart portrait crop and photo sheet passed\n");
     return 0;
 }

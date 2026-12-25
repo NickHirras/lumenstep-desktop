@@ -78,20 +78,65 @@
 - (BOOL)isEnabled {
     return [[self subviews] count] > 0 && [[self buttonAtIndex:0] isEnabled];
 }
+- (CGFloat)intrinsicWidthForButton:(NSButton *)btn {
+    NSString *title = [btn title] ?: @"";
+    CGFloat pt = [[btn font] pointSize] > 0 ? [[btn font] pointSize] : (CGFloat)LMTypeActionSize;
+    CGFloat lead = symbol && !stacked ? symbol + LMSpace2 : 0;
+    CGFloat textW = [title length] ? LMStableTextWidth(title, pt, LMTypeSemiBoldWeight) : 0;
+    return MAX((CGFloat)LMSizeTarget, ceil(MAX(lead + textW, stacked ? symbol : 0) + 2.0 * LMSpace3));
+}
+- (void)setEqualWidths:(BOOL)flag {
+    BOOL wantUnequal = !flag;
+    if (unequalWidths == wantUnequal) return;
+    unequalWidths = wantUnequal;
+    [self resizeSubviewsWithOldSize:[self bounds].size];
+}
+- (BOOL)equalWidths { return !unequalWidths; }
+- (CGFloat)minimumSingleLineWidth {
+    NSUInteger count = [[self subviews] count];
+    if (!count) return 0;
+    CGFloat sum = 0, maxSegW = LMSizeTarget;
+    for (NSButton *btn in [self subviews]) {
+        CGFloat segW = [self intrinsicWidthForButton:btn];
+        sum += segW;
+        if (segW > maxSegW) maxSegW = segW;
+    }
+    return unequalWidths ? sum : maxSegW * (CGFloat)count;
+}
 - (void)setSegmentFont:(NSFont *)font {
     if (!font) return;
     for (NSButton *button in [self subviews]) [button setFont:font];
-    [self setNeedsDisplay:YES];
+    if (unequalWidths) [self resizeSubviewsWithOldSize:[self bounds].size];
+    else [self setNeedsDisplay:YES];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     NSUInteger count = [[self subviews] count];
     if (!count) return;
     CGFloat totalW = NSWidth([self bounds]);
-    CGFloat width = totalW / count;
     BOOL rtl = LMViewIsRTL(self);
+    if (!unequalWidths) {
+        CGFloat width = totalW / count;
+        for (NSUInteger i = 0; i < count; i++) {
+            CGFloat x0 = round(width * i);
+            CGFloat w = round(width * (i + 1)) - x0;
+            NSRect frame = NSMakeRect(rtl ? totalW - (x0 + w) : x0, 0, w, NSHeight([self bounds]));
+            [[self buttonAtIndex:i] setFrame:frame];
+        }
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    CGFloat sumBase = 0;
+    for (NSUInteger i = 0; i < count; i++)
+        sumBase += [self intrinsicWidthForButton:[self buttonAtIndex:i]];
+    CGFloat extra = totalW >= sumBase ? (totalW - sumBase) / (CGFloat)count : 0;
+    CGFloat scale = (totalW < sumBase && sumBase > 0) ? (totalW / sumBase) : 1.0;
+    CGFloat acc = 0;
     for (NSUInteger i = 0; i < count; i++) {
-        CGFloat x0 = round(width * i);
-        CGFloat w = round(width * (i + 1)) - x0;
+        CGFloat x0 = round(acc);
+        CGFloat segW = [self intrinsicWidthForButton:[self buttonAtIndex:i]] * scale + extra;
+        acc += segW;
+        CGFloat x1 = (i + 1 == count) ? totalW : round(acc);
+        CGFloat w = MAX(0, x1 - x0);
         NSRect frame = NSMakeRect(rtl ? totalW - (x0 + w) : x0, 0, w, NSHeight([self bounds]));
         [[self buttonAtIndex:i] setFrame:frame];
     }
@@ -114,26 +159,21 @@
 - (void)setSymbolSize:(CGFloat)size aboveTitle:(BOOL)above {
     symbol = size;
     stacked = above;
-    [self setNeedsDisplay:YES];
+    if (unequalWidths) [self resizeSubviewsWithOldSize:[self bounds].size];
+    else [self setNeedsDisplay:YES];
 }
 - (NSSize)fittingSize {
     NSUInteger count = [[self subviews] count];
     if (!count) return NSMakeSize(0, LMSizeTarget);
-    CGFloat maxSegW = LMSizeTarget;
     CGFloat maxH = LMSizeTarget;
-    CGFloat lead = symbol && !stacked ? symbol + LMSpace2 : 0;
     CGFloat top = symbol && stacked ? symbol + LMSpace1 : 0;
     for (NSButton *btn in [self subviews]) {
-        NSString *title = [btn title] ?: @"";
         CGFloat pt = [[btn font] pointSize] > 0 ? [[btn font] pointSize] : (CGFloat)LMTypeActionSize;
-        CGFloat textW = [title length] ? LMStableTextWidth(title, pt, LMTypeSemiBoldWeight) : 0;
-        CGFloat segW = MAX(lead + textW, stacked ? symbol : 0) + 2.0 * LMSpace3;
-        if (segW > maxSegW) maxSegW = segW;
         CGFloat lineH = ceil([LMFontWeight(pt, LMTypeSemiBoldWeight) defaultLineHeightForFont]);
         CGFloat segH = top + lineH + LMSpace2;
         if (segH > maxH) maxH = segH;
     }
-    return NSMakeSize(maxSegW * (CGFloat)count, maxH);
+    return NSMakeSize([self minimumSingleLineWidth], maxH);
 }
 - (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color {}
 - (void)drawLabel:(NSButton *)item ink:(NSColor *)ink press:(CGFloat)press {
@@ -145,8 +185,14 @@
         : (chosen ? LMTypeSemiBoldWeight : LMTypeRegularWeight);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
         LMFontWeight(pt, weight), NSFontAttributeName, ink, NSForegroundColorAttributeName, nil];
-    CGFloat lead = symbol && !stacked ? symbol+LMSpace2 : 0;
-    CGFloat top = symbol && stacked ? symbol+LMSpace1 : 0;
+    CGFloat lead = symbol && !stacked && [[item title] length] ? symbol+LMSpace2 : 0;
+    CGFloat top = symbol && stacked && [[item title] length] ? symbol+LMSpace1 : 0;
+    if (symbol && ![[item title] length]) {
+        NSRect r = NSMakeRect(round((NSWidth(box) - symbol) / 2.0), round((NSHeight(box) - symbol) / 2.0), symbol, symbol);
+        CGFloat inset = symbol * LMSpringCompression * press / 2.0;
+        [self drawSymbolAtIndex:[item tag] inRect:NSInsetRect(r, inset, inset) color:ink];
+        return;
+    }
     CGFloat availW = MAX(0, NSWidth(box) - lead - LMSpace3);
     NSString *title = LMFit([item title] ?: @"", availW, attrs);
     NSSize size = [title sizeWithAttributes:attrs];

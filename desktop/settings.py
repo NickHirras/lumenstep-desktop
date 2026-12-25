@@ -88,6 +88,9 @@ PAGES = dict(network=0, sound=1, lock=2, displays=3, appearance=4, typography=5,
              desktop=7, widgets=7, defaults=8, accounts=9, input=10, users=11, notifications=12, clipboard=13,
              about=14, bluetooth=15, continuity=16, actions=17, ai=17, printers=18, privacy=19,
              casting=20, cast=20)
+INPUT_TABS = dict(keyboard=0, mouse=1, touchpad=2, trackpad=2,
+                  stick=3, trackpoint=3, dictation=4,
+                  **{'pointing-stick': 3, 'pointing_stick': 3})
 RECENT_SETTINGS = {'recent.enabled': 'enabled', 'recent.days': 'days', 'recent.excluded': 'excluded'}
 NM = PERSONAL and SEAT and 'DBUS_SYSTEM_BUS_ADDRESS' in os.environ and shutil.which('nmcli')
 AUDIO = PERSONAL and SEAT and ('LUMEN_INSTALLED' in os.environ or 'PULSE_SERVER' in os.environ)
@@ -1043,8 +1046,8 @@ class Settings:
         tab = None
         if isinstance(page, str):
             norm = page.strip().lower()
-            if norm == 'dictation':
-                page, tab = PAGES['input'], 4
+            if norm in INPUT_TABS:
+                page, tab = PAGES['input'], INPUT_TABS[norm]
             else:
                 page = PAGES.get(norm, 0)
         bt = getattr(self, 'bluetooth_controls', None)

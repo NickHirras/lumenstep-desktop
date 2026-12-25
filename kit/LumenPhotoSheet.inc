@@ -25,8 +25,10 @@
     sheet->takeVerb = [take copy];
     sheet->useVerb = [use copy];
     sheet->problem = [unsaved copy];
+    sheet->liveExplanation = [message copy];
     NSView *page = [sheet->body documentView];
     sheet->camera = [[[LMCameraView alloc] initWithFrame:NSZeroRect] autorelease];
+    [sheet->camera setInteractiveCrop:YES];
     [page addSubview:sheet->camera];
     sheet->caption = LMFormLabel(page, @"");
     [sheet->caption setAlignment:NSCenterTextAlignment];
@@ -38,15 +40,41 @@
     [owner makeFirstResponder:sheet->confirmButton];
     return sheet;
 }
++ (instancetype)presentCropIn:(NSWindow *)owner header:(CGFloat)inset image:(NSImage *)image
+    title:(NSString *)title explanation:(NSString *)message use:(NSString *)use
+    target:(id)receiver action:(SEL)selector {
+    NSParameterAssert([use length]);
+    if (!image || !LMCameraBitmapFromImage(image, NO)) return nil;
+    LMPhotoSheet *sheet = [super presentIn:owner header:inset title:title explanation:message ?: @""
+        confirm:use target:receiver action:selector];
+    if (!sheet) return nil;
+    sheet->constructive = YES;
+    [sheet->cancelButton setKeyEquivalent:@""];
+    [owner setDefaultButtonCell:nil];
+    sheet->takeVerb = [use copy];
+    sheet->useVerb = [use copy];
+    sheet->problem = [@"The picture could not be saved." copy];
+    NSView *page = [sheet->body documentView];
+    sheet->camera = [[[LMCameraView alloc] initWithFrame:NSZeroRect] autorelease];
+    [sheet->camera setName:@"Picture" starting:nil live:nil silent:nil still:@"Chosen picture"];
+    [sheet->camera setInteractiveCrop:YES];
+    [sheet->camera showEditableImage:image mirrored:NO autoCrop:YES];
+    [page addSubview:sheet->camera];
+    sheet->caption = LMFormLabel(page, @"");
+    [sheet->caption setAlignment:NSCenterTextAlignment];
+    [sheet lmSync];
+    [owner makeFirstResponder:sheet->confirmButton];
+    return sheet;
+}
 - (void)dealloc {
     [camera stop];
-    [device release]; [takeVerb release]; [useVerb release]; [problem release]; [path release];
+    [device release]; [takeVerb release]; [useVerb release]; [problem release]; [path release]; [liveExplanation release];
     [super dealloc];
 }
 - (LMCameraView *)cameraView { return camera; }
 - (NSString *)photoPath { return confirmed ? path : nil; }
 - (void)start {
-    if (dismissed) return;
+    if (dismissed || !device) return;
     [camera startWithDevice:device];
     [self lmSync];
 }
@@ -54,12 +82,16 @@
 - (void)lmSync {
     BOOL photo = [camera state] == LMCameraStill;
     NSWindow *owner = [self window];
-    BOOL held = [owner firstResponder] == retakeButton;
+    BOOL held = retakeButton && [owner firstResponder] == retakeButton;
     [confirmButton setTitle:photo ? useVerb : takeVerb];
-    alternativeButton = photo ? retakeButton : nil;
+    if (retakeButton && explanation)
+        [explanation setStringValue:photo ? @"Drag to reposition, or scroll to zoom." : (liveExplanation ?: @"")];
+    alternativeButton = (photo && retakeButton) ? retakeButton : nil;
     // A short window keeps its actions in the scrolling body. This one follows the others there.
-    if ([retakeButton superview] != [cancelButton superview]) [[cancelButton superview] addSubview:retakeButton];
-    [retakeButton setHidden:!photo];
+    if (retakeButton) {
+        if ([retakeButton superview] != [cancelButton superview]) [[cancelButton superview] addSubview:retakeButton];
+        [retakeButton setHidden:!photo];
+    }
     if (!photo && held) [owner makeFirstResponder:confirmButton];
     [self setTextScale:textScale touch:touch rightToLeft:rtl];
 }
@@ -69,7 +101,7 @@
     LMAnnounce(caption, text);
 }
 - (void)lmRetake:(id)sender {
-    if (dismissed) return;
+    if (dismissed || !device) return;
     [self lmSay:nil];
     [self start];
     [[self window] makeFirstResponder:confirmButton];
@@ -82,7 +114,7 @@
         return;
     }
     [path autorelease];
-    path = [LMCameraSavePhoto([camera photo]) copy];
+    path = [LMCameraSavePhoto([camera croppedPhoto]) copy];
     if (path) [super confirm:sender];
     else [self lmSay:problem];
 }
@@ -141,7 +173,7 @@
         // A focused button answers for itself. Anywhere else Return is the verb.
         if ([event isARepeat]) return YES;
         if (focus == cancelButton) [self cancel:self];
-        else if (focus == retakeButton) [self lmRetake:self];
+        else if (retakeButton && focus == retakeButton) [self lmRetake:self];
         else [self confirm:self];
         return YES;
     }
@@ -156,6 +188,21 @@
         if ([next isDescendantOf:[body documentView]])
             [[body documentView] scrollRectToVisible:[next convertRect:[next bounds] toView:[body documentView]]];
         return YES;
+    }
+    if ([camera state] == LMCameraStill && [camera interactiveCrop] && [key length] == 1) {
+        unichar ch = [key characterAtIndex:0];
+        if (ch == '+' || ch == '=') { [camera zoomBy:0.2]; return YES; }
+        if (ch == '-' || ch == '_') { [camera zoomBy:-0.2]; return YES; }
+        if (ch == '0') { [camera resetCrop]; return YES; }
+        if (ch == 'a' || ch == 'A') {
+            if ([camera hasSmartCrop]) [camera applySmartCrop];
+            else [camera resetCrop];
+            return YES;
+        }
+        if (ch == NSLeftArrowFunctionKey) { [camera panByX:-0.06 Y:0]; return YES; }
+        if (ch == NSRightArrowFunctionKey) { [camera panByX:0.06 Y:0]; return YES; }
+        if (ch == NSUpArrowFunctionKey) { [camera panByX:0 Y:-0.06]; return YES; }
+        if (ch == NSDownArrowFunctionKey) { [camera panByX:0 Y:0.06]; return YES; }
     }
     return NO;
 }

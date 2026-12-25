@@ -119,5 +119,25 @@ int main(void) {
     [routes keyDown:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
         windowNumber:[win windowNumber] context:nil characters:tab charactersIgnoringModifiers:tab isARepeat:NO keyCode:0]];
     NSCAssert(![routes accessibilityExpanded],@"Tab moves past a choice");
+
+    // Intrinsic hug-width buttons, inline row details and field + trailing action pairs.
+    NSButton *act=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [act setTitle:@"Test speakers"];
+    NSSwitch *sw=[[[NSSwitch alloc] initWithFrame:NSZeroRect] autorelease];
+    NSTextField *entry=[[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    NSButton *save=[[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [save setTitle:@"Save"];
+    [page beginUpdates];
+    LMPreferenceRow *btnRow=[page addRow:nil controls:[NSArray arrayWithObject:act]];
+    btnRow->hugControls=YES;
+    LMPreferenceRow *swRow=[page addRow:@"Tap to click" controls:[NSArray arrayWithObject:sw]];
+    [swRow setDetail:@"Tap the touchpad with one finger to click."];
+    LMPreferenceRow *pairRow=[page addRow:@"Full name" controls:[NSArray arrayWithObjects:entry,save,nil]];
+    pairRow->stacked=YES;
+    [page endUpdates];
+    [page fitWidth:680 minimumHeight:300 scale:1 rtl:NO];
+    NSCAssert(NSWidth([act frame]) < 240,@"Action buttons hug their intrinsic title width");
+    NSCAssert(NSMinY([swRow->detail frame]) >= NSMaxY([swRow->label frame]),@"Detail sits directly beneath its label");
+    NSCAssert(NSWidth([entry frame]) > NSWidth([save frame]) * 2,@"Field gets remaining space while Save hugs its title");
     [pool drain]; return 0;
 }

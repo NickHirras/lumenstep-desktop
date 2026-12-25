@@ -31,7 +31,15 @@
 - (BOOL)isOpen;
 // The newest picture if one has arrived since the last call, otherwise nil.
 - (NSBitmapImageRep *)nextPicture;
+// Atomically captures any unseen square picture and the latest full mirrored frame.
+- (NSBitmapImageRep *)capturePicture:(NSBitmapImageRep **)outFull;
 @end
+
+// On-device head-and-shoulders portrait framing for an RGB bitmap.
+// Returns YES when a real face with interior features is detected, writing
+// normalized crop center (0..1) and square zoom (1.0..2.5); returns NO
+// (writing 0.5, 0.5, 1.0) on flat shapes, gradients or non-portrait scenes.
+BOOL LMDetectPortraitFocus(NSBitmapImageRep *rep, CGFloat *outCenterX, CGFloat *outCenterY, CGFloat *outZoom);
 
 typedef enum {
     LMCameraOff,       // Nothing to show, and the camera is closed.
@@ -49,10 +57,16 @@ typedef enum {
     LMCamera *camera;
     NSTimer *clock;
     NSImage *picture;
+    NSBitmapImageRep *sourceRep;
     NSString *viewName, *starting, *live, *silent, *still;
     LMCameraState state;
     NSTimeInterval since, drawn, cost;
-    BOOL waiting;
+    CGFloat cropCenterX, cropCenterY, cropZoom;
+    CGFloat autoCenterX, autoCenterY, autoZoom;
+    NSPoint dragStartPoint;
+    CGFloat dragStartCX, dragStartCY;
+    int pressedControl;
+    BOOL waiting, interactiveCrop, hasAutoCrop, fileSource, cropDirty, draggingCrop;
 }
 // What a screen reader calls the view, and one sentence for each state. The
 // starting and silent sentences are also drawn where the picture would be.
@@ -66,7 +80,21 @@ typedef enum {
 - (NSImage *)takePhoto;
 // Show a photo taken earlier.
 - (void)showPhoto:(NSImage *)photo;
+// Show an image in still mode for framing and cropping, optionally mirrored
+// and smart-centered on any detected portrait.
+- (void)showEditableImage:(NSImage *)image mirrored:(BOOL)mirrored autoCrop:(BOOL)autoCrop;
 - (NSImage *)photo;
+- (NSImage *)croppedPhoto;
+- (void)setInteractiveCrop:(BOOL)enabled;
+- (BOOL)interactiveCrop;
+- (BOOL)hasSmartCrop;
+- (CGFloat)cropZoom;
+- (NSPoint)cropCenter;
+- (void)setCropCenter:(NSPoint)center zoom:(CGFloat)zoom;
+- (void)zoomBy:(CGFloat)delta;
+- (void)panByX:(CGFloat)dx Y:(CGFloat)dy;
+- (void)applySmartCrop;
+- (void)resetCrop;
 @end
 
 // A photo as a PNG in a folder only this account can read, for the service

@@ -115,7 +115,15 @@ def check_page(d):
     push(d, busy=True, status='Saving…')
     assert not d.enabled(BUTTON)
     push(d)
-    print('offered beside Choose Picture, only with a camera')
+    # Bundled profile illustrations appear inline and send the chosen picture path by keyboard.
+    names = d.names()
+    for avatar in ('Paper lantern', 'Luna moth', 'Dusk fox', 'Tea bowl'):
+        assert avatar in names, (avatar, names)
+    d.goto('take a photo')
+    d.key('Tab')  # Remove Picture is disabled with no photo, so 1 Tab lands on Profile illustrations
+    sent = d.press('Right', 'Right', 'Right', 'Return')
+    assert len(sent) == 1 and sent[0][0] == 'user.photo' and sent[0][1].endswith('/fox.png'), sent
+    print('offered beside Choose Picture, only with a camera, plus bundled avatar gallery')
 
 
 def check_search(d):

@@ -2457,6 +2457,7 @@ enum {
     segments = [[[LMSegments alloc] initWithFrame:NSZeroRect
         labels:[NSArray arrayWithObjects:@"All", @"Symbols", @"Emoji", @"Captures", nil]
         target:self action:@selector(modeChanged:)] autorelease];
+    [segments setEqualWidths:NO];
     [segments setSegmentFont:LMFontWeight(13, LMTypeMediumWeight)];
     [self addSubview:segments];
 

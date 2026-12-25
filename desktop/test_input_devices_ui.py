@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Headless AT-SPI walkthrough of System Settings -> Input Devices."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ != '__main__':
+    raise unittest.SkipTest('a scripted session, run by desktop/input-devices-ui-test')
+import testenv
+testenv.isolate(integration=True)
+
+from settings_ui_driver import Atspi, Driver, OUT
+
+INPUT_PAGE = 10
+
+
+def appearance(mode: str) -> None:
+    Path(os.environ['XDG_RUNTIME_DIR'], 'lumen-appearance').write_text(
+        f'{mode} 1766D8 0\n', encoding='utf-8')
+
+
+def page() -> str:
+    return Path(OUT, 'settings-page').read_text(encoding='utf-8')
+
+
+def frames() -> dict:
+    return json.loads(Path(OUT, 'settings-frames.json').read_text(encoding='utf-8'))
+
+
+def sample_inputs(**overrides) -> dict:
+    base = {
+        'layoutNames': ['System default', 'English (US)', 'German'],
+        'layout': 1,
+        'secondNames': ['None', 'French', 'Spanish'],
+        'second': 0,
+        'composeNames': ['System default', 'Right Alt', 'Caps Lock'],
+        'compose': 1,
+        'repeatRate': 25,
+        'repeatDelay': 600,
+        'summonNames': ['Super+F12', 'F12', 'Ctrl+`'],
+        'summon': 0,
+        'summonHeight': 55,
+        'mouse.speed': 50,
+        'mouse.accelProfile': 1,
+        'mouse.leftHanded': 0,
+        'mouse.naturalScroll': 1,
+        'pad.speed': 55,
+        'pad.leftHanded': 0,
+        'pad.naturalScroll': 1,
+        'pad.scrollMethod': 0,
+        'pad.clickMethod': 0,
+        'pad.tap': 1,
+        'pad.disableWhileTyping': 1,
+        'pad.sendEventsMode': 0,
+        'stick.speed': 60,
+        'stick.accelProfile': 1,
+    }
+    base.update(overrides)
+    return base
+
+
+def sample_dictation() -> dict:
+    return {
+        'enabled': 0,
+        'cleanSpeech': 1,
+        'shortcut': 'Alt+D / Super+D',
+        'engineLabel': 'Vulkan GPU (RX 6500M)',
+        'modelNames': ['Small English (Fast · 252 MB)', 'Large v3 Turbo (Accurate · 547 MB)'],
+        'modelIndex': 0,
+        'modelReady': 1,
+        'selectedModelReady': 1,
+        'canPrepare': 1,
+    }
+
+
+def push(d: Driver, inputs=None, extra=None):
+    payload = dict(
+        accounts=0,
+        personal=1,
+        seat=1,
+        manager=0,
+        note='',
+        font_size=14,
+        inputs=sample_inputs() if inputs is None else inputs,
+        dictation=sample_dictation(),
+    )
+    if extra:
+        payload.update(extra)
+    d.mine.sendall(json.dumps(payload).encode() + b'\n')
+    return d.messages(0.4)
+
+
+def click_frame(d: Driver, key: str):
+    f = frames()[key]
+    d.messages(0.1)
+    d.xdo('mousemove', '--window', d.window, str(f[0]), str(f[1]), 'sleep', '.2', 'click', '1')
+    d.last = d.messages()
+    return d.last
+
+
+def inside_window(d: Driver, key: str):
+    cx, cy, w, h = frames()[key]
+    width, height = (int(value) for value in d.xdo('getwindowgeometry', '--shell', d.window).split('\n')[3:5]
+                     for value in [value.split('=')[1]])
+    assert cx - w // 2 >= 0 and cx + w // 2 <= width, (key, cx, w, width)
+    assert cy - h // 2 >= 0 and cy + h // 2 <= height, (key, cy, h, height)
+
+
+def is_selected(d: Driver, name: str) -> bool:
+    st = d.node(name).get_state_set()
+    return st.contains(Atspi.StateType.SELECTED) or st.contains(Atspi.StateType.CHECKED)
+
+
+def check_tabs_and_keyboard(d: Driver):
+    push(d, extra=dict(page=INPUT_PAGE, tab=0))
+    assert page() == 'Input Devices', page()
+    names = d.names()
+    # The Device dropdown is gone; segmented tabs expose all 5 devices cleanly.
+    for label in ('Keyboard', 'Mouse', 'Touchpad', 'Pointing Stick', 'Dictation'):
+        assert label in names, (label, names)
+    assert is_selected(d, 'Keyboard') and not is_selected(d, 'Mouse')
+    d.shot('keyboard-light')
+
+    # Focus the selected segment tab and cycle across all 5 devices with Right/Left arrows.
+    box = d.node('Set keyboard, pointer and on-device voice dictation preferences').get_extents(Atspi.CoordType.SCREEN)
+    d.xdo('mousemove', str(box.x + 12), str(box.y + 8), 'sleep', '.2', 'click', '1')
+    for _ in range(5):
+        if d.focus() == ['Keyboard']:
+            break
+        d.key('Tab')
+    d.focused('Keyboard')
+
+    d.key('Right')
+    d.focused('Mouse')
+    assert is_selected(d, 'Mouse')
+    d.shot('mouse-light')
+
+    d.key('Right')
+    d.focused('Touchpad')
+    assert is_selected(d, 'Touchpad')
+    d.shot('touchpad-light')
+
+    d.key('Right')
+    d.focused('Pointing Stick')
+    assert is_selected(d, 'Pointing Stick')
+    # Technical jargon "Linux pointing-stick devices" is gone.
+    assert not [n for n in d.names() if 'Linux pointing-stick' in n], d.names()
+    d.shot('stick-light')
+
+    d.key('Right')
+    d.focused('Dictation')
+    assert is_selected(d, 'Dictation')
+    assert not [n for n in d.names() if '0600' in n or 'SHA-256' in n], d.names()
+    d.shot('dictation-light')
+
+    d.key('Left', 'Left')
+    d.focused('Touchpad')
+    assert is_selected(d, 'Touchpad')
+    print('verified segmented device tabs and arrow-key navigation')
+
+
+def check_visual_cards_and_search(d: Driver):
+    # Search lands directly on Secondary click visual card on Touchpad tab.
+    d.goto('secondary click')
+    assert page() == 'Input Devices'
+    assert any('Two-finger push' in f and 'selected' in f for f in d.focus()), d.focus()
+    # Right arrow switches to Corner push and emits input.pad.clickMethod = 1.
+    sent = d.press('Right')
+    assert sent == [['input.pad.clickMethod', 1]], sent
+    push(d, inputs=sample_inputs(**{'pad.clickMethod': 1}))
+    assert any('Corner push' in n and 'selected' in n for n in d.names()), d.names()
+
+    # Pointer click on Scroll method visual card ("Along the edge").
+    sent = click_frame(d, 'input.pad.scrollMethod.1')
+    assert sent == [['input.pad.scrollMethod', 1]], sent
+
+    # Pointer click on Scroll direction visual card ("Traditional").
+    sent = click_frame(d, 'input.pad.naturalScroll.0')
+    assert sent == [['input.pad.naturalScroll', 0]], sent
+
+    # Search routes to Mouse primary button visual card.
+    d.goto('mouse primary button')
+    assert any('Left' in f and 'selected' in f for f in d.focus()), d.focus()
+    sent = d.press('Right')
+    assert sent == [['input.mouse.leftHanded', 1]], sent
+    print('verified visual choice cards by search, keyboard arrows, and pointer clicks')
+
+
+def check_compact_and_dark(d: Driver):
+    appearance('dark')
+    push(d, extra=dict(page=INPUT_PAGE, tab=2))
+    d.shot('touchpad-dark')
+
+    # At 320px compact width, the device selector collapses to icon-only buttons inside the viewport.
+    d.resize(320, 640)
+    time.sleep(0.4)
+    inside_window(d, 'tab')
+    for label in ('Keyboard', 'Mouse', 'Touchpad', 'Pointing Stick', 'Dictation'):
+        box = d.node(label).get_extents(Atspi.CoordType.WINDOW)
+        assert box.x >= 0 and box.x + box.width <= 320 and box.height >= 44, (label, box.x, box.width, box.height)
+    d.shot('touchpad-compact-320')
+
+    appearance('light')
+    d.resize(900, 1240)
+    push(d, extra=dict(font_size=20, page=INPUT_PAGE, tab=2))
+    d.shot('touchpad-large-text')
+    print('verified dark mode, 320px compact icon tabs, and large text scaling')
+
+
+if __name__ == '__main__':
+    appearance('light')
+    d = Driver()
+    try:
+        check_tabs_and_keyboard(d)
+        check_visual_cards_and_search(d)
+        check_compact_and_dark(d)
+    except AssertionError:
+        d.shot('failure')
+        raise
+    finally:
+        d.close()
+
+    # Under LUMEN_REDUCED_MOTION=YES, scroll direction cards hold completely still (0 moving pixels).
+    d = Driver(LUMEN_REDUCED_MOTION='YES')
+    try:
+        push(d, extra=dict(page=INPUT_PAGE, tab=2))
+        d.shot('reduced-motion-1')
+        d.shot('reduced-motion-2')
+        diff = subprocess.run(
+            ['compare', '-metric', 'AE', f'{OUT}/reduced-motion-1.png', f'{OUT}/reduced-motion-2.png', 'null:'],
+            capture_output=True, text=True).stderr.split()[0]
+        assert float(diff) == 0, f'{diff} pixels moved under LUMEN_REDUCED_MOTION=YES'
+        Path(OUT, 'reduced-motion-2.png').unlink()
+    finally:
+        d.close()
+    print('verified 0 moving pixels under reduced motion')
+    print('Verified System Settings -> Input Devices')

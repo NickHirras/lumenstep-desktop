@@ -5,13 +5,16 @@
 #import <GNUstepGUI/GSTheme.h>
 #import <GNUstepGUI/GSTrackingRect.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <signal.h>
 #import "../kit/LumenMotion.h"
 #import "../kit/LumenScroll.h"
 #import "../kit/LumenKit.h"
+#import "../kit/LumenIcons.h"
 #import "../kit/LumenAccessibleCollection.h"
 
 #define R NSMakeRect
@@ -413,6 +416,34 @@ static void markViewTreeNeedsDisplay(NSView *view) {
     }
 }
 
+static NSString *lmFitMiddleLine(NSString *s, CGFloat width, NSDictionary *attrs) {
+    if (![s length] || width < 1.0) return @"";
+    if ([s sizeWithAttributes:attrs].width <= width) return s;
+    NSString *structured = LMTabLabelFitStructured(s, width, 0.0, attrs);
+    if (structured) return structured;
+    CGFloat ellW = [@"…" sizeWithAttributes:attrs].width;
+    if (width <= ellW + 4.0) return LMFit(s, width, attrs);
+    NSUInteger len = [s length];
+    CGFloat tailBudget = (width - ellW) * 0.45;
+    NSUInteger right = len;
+    while (right > 0) {
+        NSUInteger prev = [s rangeOfComposedCharacterSequenceAtIndex:right - 1].location;
+        if ([[s substringFromIndex:prev] sizeWithAttributes:attrs].width <= tailBudget) right = prev;
+        else break;
+    }
+    NSString *tail = [s substringFromIndex:right];
+    NSUInteger left = 0;
+    while (left < right) {
+        NSUInteger next = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:left]);
+        if (next >= right) break;
+        NSString *trial = [NSString stringWithFormat:@"%@…%@", [s substringToIndex:next], tail];
+        if ([trial sizeWithAttributes:attrs].width <= width) left = next;
+        else break;
+    }
+    return left > 0 ? [NSString stringWithFormat:@"%@…%@", [s substringToIndex:left], tail]
+                    : LMFit(s, width, attrs);
+}
+
 // Preserve AppKit's file handling, field editor, delegates and accessory views.
 // Only the browser inside these two panels uses this cell.
 @interface LMFileCell : NSBrowserCell
@@ -429,7 +460,8 @@ static void markViewTreeNeedsDisplay(NSView *view) {
     if (selected) selection(NSInsetRect(r,2,1), view, p.controlBg, &p);
     unsigned int ink = ![self isEnabled] ? p.disabledText : p.ink;
     CGFloat x = NSMinX(r)+10, y = floor(NSMidY(r));
-    if ([self isLeaf]) {
+    BOOL leaf = [self isLeaf];
+    if (leaf) {
         pill(R(x+2,y-8,12,16),2,p.controlBg,p.muted,YES);
         [rgb(p.muted) set];
         NSRectFill(R(x+5,y-3,6,1)); NSRectFill(R(x+5,y+1,4,1));
@@ -444,72 +476,1331 @@ static void markViewTreeNeedsDisplay(NSView *view) {
         [arrow relativeLineToPoint:NSMakePoint(-3,3)];
         [arrow stroke];
     }
-    NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
-    [style setLineBreakMode:NSLineBreakByTruncatingMiddle];
     NSFont *font = LMFontWeight(13, selected ? LMTypeSemiBoldWeight : LMTypeRegularWeight);
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:font,NSFontAttributeName,
-        rgb(ink),NSForegroundColorAttributeName,style,NSParagraphStyleAttributeName,nil];
+        rgb(ink),NSForegroundColorAttributeName,nil];
     CGFloat h = [font defaultLineHeightForFont];
-    [[self stringValue] drawInRect:R(x+23,y-floor(h/2),MAX(0,r.size.width-54),h+2) withAttributes:attrs];
+    CGFloat availW = MAX(0.0, r.size.width - (leaf ? 40.0 : 51.0));
+    NSString *fitted = lmFitMiddleLine([self stringValue] ?: @"", availW, attrs);
+    [fitted drawAtPoint:NSMakePoint(x+23, y-floor(h/2)) withAttributes:attrs];
 }
 @end
 
-static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form, NSButton *ok) {
+enum {
+    LMFilePanelPreviewWidth = 224,
+    LMFilePanelPreviewGap = 12,
+    LMFilePanelPreviewMinWidth = 620,
+    LMFilePreviewThumbMaxEdge = 360,
+    LMFilePreviewMaxImageBytes = 25 * 1024 * 1024,
+    LMFilePreviewMaxSVGBytes = 2 * 1024 * 1024,
+    LMFilePreviewMaxUnknownTextBytes = 128 * 1024,
+    LMFilePreviewSnippetBytes = 1536,
+    LMFilePreviewDirCountCap = 500
+};
+
+typedef enum {
+    LMFilePreviewNone = 0,
+    LMFilePreviewDirectory,
+    LMFilePreviewImage,
+    LMFilePreviewText,
+    LMFilePreviewOther
+} LMFilePreviewKind;
+
+static NSString *lmNormalizeFilePanelPath(NSString *path) {
+    if (![path length]) return nil;
+    NSString *s = path;
+    while ([s length] > 1 && [s hasSuffix:@"/"])
+        s = [s substringToIndex:[s length] - 1];
+    return [s length] ? s : nil;
+}
+
+static NSString *lmFormatFileBytes(off_t bytes) {
+    if (bytes <= 0) return @"0 B";
+    if (bytes < 1024) return [NSString stringWithFormat:@"%lld B", (long long)bytes];
+    double kb = (double)bytes / 1024.0;
+    if (kb < 10.0) {
+        double tenths = round(kb * 10.0) / 10.0;
+        if (fabs(tenths - round(tenths)) < 0.05)
+            return [NSString stringWithFormat:@"%.0f KB", round(tenths)];
+        return [NSString stringWithFormat:@"%.1f KB", tenths];
+    }
+    if (bytes < 1024LL * 1024LL)
+        return [NSString stringWithFormat:@"%.0f KB", round(kb)];
+    double mb = (double)bytes / (1024.0 * 1024.0);
+    if (mb < 1024.0)
+        return [NSString stringWithFormat:mb < 10.0 ? @"%.1f MB" : @"%.0f MB", mb];
+    double gb = mb / 1024.0;
+    return [NSString stringWithFormat:@"%.2f GB", gb];
+}
+
+static NSString *lmFormatModifiedDate(time_t sec) {
+    static const char *const months[12] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    struct tm tmVal;
+    if (!localtime_r(&sec, &tmVal) || tmVal.tm_mon < 0 || tmVal.tm_mon > 11)
+        return @"";
+    return [NSString stringWithFormat:@"Modified %s %d, %d",
+            months[tmVal.tm_mon], tmVal.tm_mday, tmVal.tm_year + 1900];
+}
+
+static NSString *lmCompoundExtensionLower(NSString *name, NSString **outExt) {
+    NSString *lower = [name lowercaseString];
+    static NSString *const compounds[] = {
+        @"tar.gz", @"tar.xz", @"tar.bz2", @"tar.zst"
+    };
+    for (size_t i = 0; i < sizeof(compounds) / sizeof(compounds[0]); i++) {
+        NSString *dot = [@"." stringByAppendingString:compounds[i]];
+        if ([lower length] > [dot length] && [lower hasSuffix:dot]) {
+            if (outExt) *outExt = [[name pathExtension] lowercaseString];
+            return compounds[i];
+        }
+    }
+    NSString *ext = [[name pathExtension] lowercaseString];
+    if (outExt) *outExt = ext;
+    return ext;
+}
+
+static BOOL lmIsPreviewImageExtension(NSString *ext, NSString **outBadge) {
+    if (![ext length]) return NO;
+    static const struct { const char *ext; const char *badge; } table[] = {
+        { "png", "PNG" }, { "jpg", "JPEG" }, { "jpeg", "JPEG" },
+        { "webp", "WEBP" }, { "gif", "GIF" }, { "bmp", "BMP" },
+        { "tif", "TIFF" }, { "tiff", "TIFF" }, { "svg", "SVG" }
+    };
+    const char *c = [ext UTF8String];
+    if (!c) return NO;
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (strcmp(c, table[i].ext) == 0) {
+            if (outBadge) *outBadge = [NSString stringWithUTF8String:table[i].badge];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL lmIsKnownPreviewTextFile(NSString *ext, NSString *name, NSString **outKind) {
+    static const struct { const char *ext; const char *kind; } table[] = {
+        { "txt", "Plain text" }, { "text", "Plain text" },
+        { "md", "Markdown" }, { "markdown", "Markdown" }, { "rst", "reStructuredText" },
+        { "json", "JSON" }, { "jsonl", "JSON Lines" },
+        { "py", "Python" }, { "m", "Objective-C" }, { "mm", "Objective-C++" },
+        { "h", "Header" }, { "hpp", "C++ header" }, { "inc", "Source include" },
+        { "c", "C source" }, { "cc", "C++ source" }, { "cpp", "C++ source" }, { "cxx", "C++ source" },
+        { "rs", "Rust" }, { "go", "Go" }, { "js", "JavaScript" }, { "mjs", "JavaScript" },
+        { "ts", "TypeScript" }, { "tsx", "TypeScript" }, { "jsx", "JavaScript" },
+        { "sh", "Shell script" }, { "bash", "Shell script" }, { "zsh", "Shell script" },
+        { "yml", "YAML" }, { "yaml", "YAML" }, { "toml", "TOML" },
+        { "xml", "XML" }, { "plist", "Property list" },
+        { "html", "HTML" }, { "htm", "HTML" }, { "css", "CSS" },
+        { "csv", "CSV" }, { "tsv", "TSV" },
+        { "ini", "Configuration" }, { "conf", "Configuration" }, { "cfg", "Configuration" },
+        { "service", "Service unit" }, { "desktop", "Desktop entry" },
+        { "log", "Log file" }, { "vcf", "Contact card" }, { "ics", "Calendar event" },
+        { "sql", "SQL" }, { "rb", "Ruby" }, { "lua", "Lua" }, { "tex", "TeX" }
+    };
+    const char *c = [ext length] ? [ext UTF8String] : NULL;
+    if (c) {
+        for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+            if (strcmp(c, table[i].ext) == 0) {
+                if (outKind) *outKind = [NSString stringWithUTF8String:table[i].kind];
+                return YES;
+            }
+        }
+    }
+    NSString *lower = [name lowercaseString];
+    if ([lower isEqual:@"makefile"] || [lower isEqual:@"gnumakefile"]) {
+        if (outKind) *outKind = @"Makefile";
+        return YES;
+    }
+    if ([lower isEqual:@"containerfile"] || [lower isEqual:@"dockerfile"]) {
+        if (outKind) *outKind = @"Containerfile";
+        return YES;
+    }
+    if ([lower isEqual:@"readme"] || [lower isEqual:@"license"] || [lower isEqual:@"copying"] ||
+        [lower isEqual:@".gitignore"] || [lower isEqual:@".gitconfig"]) {
+        if (outKind) *outKind = @"Plain text";
+        return YES;
+    }
+    return NO;
+}
+
+static NSString *lmClassifyOtherFileKind(NSString *compoundExt, NSString *ext,
+                                         LMIcon *outIcon, BOOL *outKnownCategory) {
+    if (outKnownCategory) *outKnownCategory = YES;
+    if ([compoundExt isEqual:@"pdf"]) {
+        if (outIcon) *outIcon = LMIconDocument;
+        return @"PDF document";
+    }
+    if ([compoundExt isEqual:@"rtf"]) {
+        if (outIcon) *outIcon = LMIconDocument;
+        return @"Rich Text document";
+    }
+    if ([compoundExt isEqual:@"doc"] || [compoundExt isEqual:@"docx"] ||
+        [compoundExt isEqual:@"odt"] || [compoundExt isEqual:@"epub"]) {
+        if (outIcon) *outIcon = LMIconDocument;
+        return @"Document";
+    }
+    if ([compoundExt isEqual:@"zip"] || [compoundExt isEqual:@"tar"] ||
+        [compoundExt isEqual:@"tar.gz"] || [compoundExt isEqual:@"tgz"] ||
+        [compoundExt isEqual:@"tar.xz"] || [compoundExt isEqual:@"txz"] ||
+        [compoundExt isEqual:@"tar.bz2"] || [compoundExt isEqual:@"tbz2"] ||
+        [compoundExt isEqual:@"tar.zst"] || [compoundExt isEqual:@"tzst"] ||
+        [compoundExt isEqual:@"7z"] || [compoundExt isEqual:@"rar"] ||
+        [compoundExt isEqual:@"gz"] || [compoundExt isEqual:@"xz"] ||
+        [compoundExt isEqual:@"bz2"] || [compoundExt isEqual:@"zst"]) {
+        if (outIcon) *outIcon = LMIconArchive;
+        return @"Archive";
+    }
+    if ([compoundExt isEqual:@"iso"] || [compoundExt isEqual:@"img"] ||
+        [compoundExt isEqual:@"qcow2"] || [compoundExt isEqual:@"dmg"]) {
+        if (outIcon) *outIcon = LMIconDrive;
+        return @"Disk image";
+    }
+    if ([compoundExt isEqual:@"deb"]) {
+        if (outIcon) *outIcon = LMIconPackage;
+        return @"Debian package";
+    }
+    if ([compoundExt isEqual:@"rpm"] || [compoundExt isEqual:@"flatpak"] ||
+        [compoundExt isEqual:@"appimage"]) {
+        if (outIcon) *outIcon = LMIconPackage;
+        return @"Software package";
+    }
+    if ([compoundExt isEqual:@"mp3"] || [compoundExt isEqual:@"flac"] ||
+        [compoundExt isEqual:@"wav"] || [compoundExt isEqual:@"ogg"] ||
+        [compoundExt isEqual:@"opus"] || [compoundExt isEqual:@"m4a"] ||
+        [compoundExt isEqual:@"aac"] || [compoundExt isEqual:@"aiff"]) {
+        if (outIcon) *outIcon = LMIconAudio;
+        return @"Audio";
+    }
+    if ([compoundExt isEqual:@"mp4"] || [compoundExt isEqual:@"mkv"] ||
+        [compoundExt isEqual:@"webm"] || [compoundExt isEqual:@"mov"] ||
+        [compoundExt isEqual:@"avi"] || [compoundExt isEqual:@"m4v"]) {
+        if (outIcon) *outIcon = LMIconVideo;
+        return @"Video";
+    }
+    if ([compoundExt isEqual:@"ttf"] || [compoundExt isEqual:@"otf"] ||
+        [compoundExt isEqual:@"woff"] || [compoundExt isEqual:@"woff2"]) {
+        if (outIcon) *outIcon = LMIconDocument;
+        return @"Font file";
+    }
+    if (outKnownCategory) *outKnownCategory = NO;
+    if (outIcon) *outIcon = LMIconDocument;
+    if ([ext length] > 0 && [ext length] <= 8)
+        return [NSString stringWithFormat:@"%@ file", [ext uppercaseString]];
+    return @"File";
+}
+
+// Open with O_NONBLOCK | O_CLOEXEC and verify S_ISREG via fstat on the open descriptor
+// so FIFOs, sockets, device nodes and race-swapped symlinks can never block or stream endlessly.
+static NSData *lmReadBoundedRegularFile(const char *fsPath, size_t maxBytes,
+                                        struct stat *outSt, BOOL *outTruncated) {
+    if (outTruncated) *outTruncated = NO;
+    if (!fsPath || !*fsPath) return nil;
+    int fd = open(fsPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return nil;
+    struct stat fst;
+    if (fstat(fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_size < 0) {
+        close(fd);
+        return nil;
+    }
+    if (outSt) *outSt = fst;
+    size_t target = (size_t)fst.st_size;
+    if (target > maxBytes) {
+        target = maxBytes;
+        if (outTruncated) *outTruncated = YES;
+    }
+    if (target == 0) {
+        close(fd);
+        return [NSData data];
+    }
+    NSMutableData *buf = [NSMutableData dataWithLength:target];
+    if (!buf) {
+        close(fd);
+        return nil;
+    }
+    uint8_t *dst = (uint8_t *)[buf mutableBytes];
+    size_t total = 0;
+    while (total < target) {
+        ssize_t n = read(fd, dst + total, target - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return nil;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+    [buf setLength:total];
+    return buf;
+}
+
+// Inspect header dimensions before passing bytes to NSImage so decompression bombs
+// (> 16384 px edge or > 48 MP) are rejected before allocation.
+static BOOL lmProbeRasterDimensions(const uint8_t *b, size_t len,
+                                    NSInteger *outW, NSInteger *outH) {
+    NSInteger w = 0, h = 0;
+    if (len >= 24 && memcmp(b, "\x89PNG\r\n\x1a\n", 8) == 0 && memcmp(b + 12, "IHDR", 4) == 0) {
+        uint32_t pw = ((uint32_t)b[16] << 24) | ((uint32_t)b[17] << 16) | ((uint32_t)b[18] << 8) | b[19];
+        uint32_t ph = ((uint32_t)b[20] << 24) | ((uint32_t)b[21] << 16) | ((uint32_t)b[22] << 8) | b[23];
+        w = (NSInteger)pw;
+        h = (NSInteger)ph;
+    } else if (len >= 10 && (memcmp(b, "GIF87a", 6) == 0 || memcmp(b, "GIF89a", 6) == 0)) {
+        w = (NSInteger)(b[6] | ((uint16_t)b[7] << 8));
+        h = (NSInteger)(b[8] | ((uint16_t)b[9] << 8));
+    } else if (len >= 26 && b[0] == 'B' && b[1] == 'M') {
+        int32_t bw = (int32_t)((uint32_t)b[18] | ((uint32_t)b[19] << 8) | ((uint32_t)b[20] << 16) | ((uint32_t)b[21] << 24));
+        int32_t bh = (int32_t)((uint32_t)b[22] | ((uint32_t)b[23] << 8) | ((uint32_t)b[24] << 16) | ((uint32_t)b[25] << 24));
+        w = bw > 0 ? bw : 0;
+        h = bh < 0 ? -(NSInteger)bh : (NSInteger)bh;
+    } else if (len >= 30 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0) {
+        if (memcmp(b + 12, "VP8X", 4) == 0) {
+            w = 1 + (NSInteger)(b[24] | ((uint32_t)b[25] << 8) | ((uint32_t)b[26] << 16));
+            h = 1 + (NSInteger)(b[27] | ((uint32_t)b[28] << 8) | ((uint32_t)b[29] << 16));
+        } else if (memcmp(b + 12, "VP8L", 4) == 0 && b[20] == 0x2f) {
+            uint32_t bits = (uint32_t)b[21] | ((uint32_t)b[22] << 8) | ((uint32_t)b[23] << 16) | ((uint32_t)b[24] << 24);
+            w = 1 + (NSInteger)(bits & 0x3fffU);
+            h = 1 + (NSInteger)((bits >> 14) & 0x3fffU);
+        } else if (memcmp(b + 12, "VP8 ", 4) == 0 && b[23] == 0x9d && b[24] == 0x01 && b[25] == 0x2a) {
+            w = (NSInteger)((b[26] | ((uint16_t)b[27] << 8)) & 0x3fffU);
+            h = (NSInteger)((b[28] | ((uint16_t)b[29] << 8)) & 0x3fffU);
+        }
+    } else if (len >= 4 && b[0] == 0xff && b[1] == 0xd8) {
+        size_t pos = 2;
+        while (pos + 9 < len) {
+            if (b[pos] != 0xff) { pos++; continue; }
+            while (pos < len && b[pos] == 0xff) pos++;
+            if (pos >= len) break;
+            uint8_t marker = b[pos++];
+            if (marker == 0xd9 || marker == 0xda) break;
+            if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+            if (pos + 2 > len) break;
+            uint16_t segLen = ((uint16_t)b[pos] << 8) | b[pos + 1];
+            if (segLen < 2 || pos + segLen > len) break;
+            if (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc && segLen >= 7) {
+                h = (NSInteger)(((uint16_t)b[pos + 3] << 8) | b[pos + 4]);
+                w = (NSInteger)(((uint16_t)b[pos + 5] << 8) | b[pos + 6]);
+                break;
+            }
+            pos += segLen;
+        }
+    }
+    if (outW) *outW = w;
+    if (outH) *outH = h;
+    if (w > 0 && h > 0) {
+        if (w > 16384 || h > 16384 || (uint64_t)w * (uint64_t)h > 48000000ULL)
+            return NO;
+    }
+    return YES;
+}
+
+static void lmProbeSVGDimensions(const uint8_t *b, size_t len, NSInteger *outW, NSInteger *outH) {
+    if (!b || !len) return;
+    size_t scan = MIN(len, (size_t)4096);
+    NSString *head = [[[NSString alloc] initWithBytes:b length:scan encoding:NSUTF8StringEncoding] autorelease];
+    if (!head) head = [[[NSString alloc] initWithBytes:b length:scan encoding:NSISOLatin1StringEncoding] autorelease];
+    if (!head) return;
+    NSRange svgTag = [head rangeOfString:@"<svg" options:NSCaseInsensitiveSearch];
+    if (svgTag.location == NSNotFound) return;
+    NSString *tail = [head substringFromIndex:svgTag.location];
+    NSRange endTag = [tail rangeOfString:@">"];
+    if (endTag.location != NSNotFound) tail = [tail substringToIndex:endTag.location];
+    NSRange vb = [tail rangeOfString:@"viewBox" options:NSCaseInsensitiveSearch];
+    if (vb.location != NSNotFound) {
+        NSString *after = [tail substringFromIndex:NSMaxRange(vb)];
+        NSRange q1 = [after rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"\"'"]];
+        if (q1.location != NSNotFound && q1.location + 1 < [after length]) {
+            unichar quote = [after characterAtIndex:q1.location];
+            NSString *val = [after substringFromIndex:q1.location + 1];
+            NSRange q2 = [val rangeOfString:[NSString stringWithCharacters:&quote length:1]];
+            if (q2.location != NSNotFound) {
+                val = [[val substringToIndex:q2.location] stringByReplacingOccurrencesOfString:@"," withString:@" "];
+                double x0 = 0, y0 = 0, vw = 0, vh = 0;
+                if (sscanf([val UTF8String], "%lf %lf %lf %lf", &x0, &y0, &vw, &vh) == 4 && vw >= 1.0 && vh >= 1.0) {
+                    if (outW) *outW = (NSInteger)llround(vw);
+                    if (outH) *outH = (NSInteger)llround(vh);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+// Trim 1-3 trailing incomplete UTF-8 bytes when truncated at LMFilePreviewSnippetBytes,
+// reject NUL bytes, and ensure printable UTF-8 content.
+static size_t lmValidUTF8PrefixLength(const uint8_t *buf, size_t len, BOOL truncated, BOOL *outPrintable) {
+    if (outPrintable) *outPrintable = NO;
+    if (!buf || len == 0) {
+        if (outPrintable) *outPrintable = YES;
+        return 0;
+    }
+    if (memchr(buf, 0, len) != NULL) return 0;
+    size_t i = 0, badCtrl = 0, validEnd = 0;
+    while (i < len) {
+        uint8_t c = buf[i];
+        if (c < 0x80) {
+            if (c < 0x20 && c != '\t' && c != '\n' && c != '\r' && c != '\f') badCtrl++;
+            i++;
+            validEnd = i;
+            continue;
+        }
+        size_t need = 0;
+        if ((c & 0xe0) == 0xc0) {
+            if (c < 0xc2) return 0;
+            need = 2;
+        } else if ((c & 0xf0) == 0xe0) {
+            need = 3;
+        } else if ((c & 0xf8) == 0xf0) {
+            if (c > 0xf4) return 0;
+            need = 4;
+        } else {
+            return 0;
+        }
+        if (i + need > len) {
+            if (truncated) break;
+            return 0;
+        }
+        for (size_t k = 1; k < need; k++) {
+            if ((buf[i + k] & 0xc0) != 0x80) return 0;
+        }
+        if (need == 3 && c == 0xe0 && buf[i + 1] < 0xa0) return 0;
+        if (need == 3 && c == 0xed && buf[i + 1] >= 0xa0) return 0;
+        if (need == 4 && c == 0xf0 && buf[i + 1] < 0x90) return 0;
+        if (need == 4 && c == 0xf4 && buf[i + 1] >= 0x90) return 0;
+        i += need;
+        validEnd = i;
+    }
+    if (validEnd == 0 || badCtrl * 50 > validEnd) return 0;
+    if (outPrintable) *outPrintable = YES;
+    return validEnd;
+}
+
+static NSString *lmBuildTextSnippet(const uint8_t *buf, size_t validLen,
+                                    BOOL truncated, NSUInteger *outLines) {
+    if (outLines) *outLines = 0;
+    if (!buf || validLen == 0) return @"";
+    NSString *raw = [[[NSString alloc] initWithBytes:buf length:validLen encoding:NSUTF8StringEncoding] autorelease];
+    if (!raw) return nil;
+    raw = [raw stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    raw = [raw stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    raw = [raw stringByReplacingOccurrencesOfString:@"\t" withString:@"  "];
+    NSArray *lines = [raw componentsSeparatedByString:@"\n"];
+    NSUInteger count = [lines count];
+    if (count > 0 && [[lines lastObject] length] == 0 && !truncated)
+        count--;
+    if (outLines) *outLines = count;
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:12];
+    NSUInteger limit = MIN([lines count], (NSUInteger)12);
+    for (NSUInteger i = 0; i < limit; i++) {
+        NSString *line = [lines objectAtIndex:i];
+        if ([line length] > 64) {
+            NSRange seq = [line rangeOfComposedCharacterSequenceAtIndex:60];
+            line = [[line substringToIndex:NSMaxRange(seq)] stringByAppendingString:@"…"];
+        }
+        [kept addObject:line];
+    }
+    return [kept componentsJoinedByString:@"\n"];
+}
+
+// Wrap a filename or folder title cleanly across at most two lines, preserving its trailing extension.
+static CGFloat lmDrawTwoLineFilename(NSString *name, CGFloat x, CGFloat y, CGFloat width,
+                                     NSFont *font, NSColor *color) {
+    if (![name length] || width < 8.0) return 0.0;
+    NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        font, NSFontAttributeName, color, NSForegroundColorAttributeName, nil];
+    CGFloat lineH = ceil([font defaultLineHeightForFont]) + 2.0;
+    if ([name sizeWithAttributes:attrs].width <= width) {
+        [name drawAtPoint:NSMakePoint(x, y) withAttributes:attrs];
+        return lineH;
+    }
+    NSUInteger len = [name length], fitEnd = 0;
+    while (fitEnd < len) {
+        NSUInteger next = NSMaxRange([name rangeOfComposedCharacterSequenceAtIndex:fitEnd]);
+        if ([[name substringToIndex:next] sizeWithAttributes:attrs].width <= width) fitEnd = next;
+        else break;
+    }
+    if (fitEnd == 0) fitEnd = NSMaxRange([name rangeOfComposedCharacterSequenceAtIndex:0]);
+    NSUInteger split = fitEnd;
+    NSUInteger minBreak = (NSUInteger)(fitEnd * 0.52);
+    for (NSUInteger i = fitEnd; i > minBreak; i--) {
+        unichar ch = [name characterAtIndex:i - 1];
+        if (ch == ' ' || ch == '-' || ch == '_' || ch == '.') {
+            split = i;
+            break;
+        }
+    }
+    NSString *line1 = [[name substringToIndex:split] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    NSString *rest = [[name substringFromIndex:split] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    [line1 drawAtPoint:NSMakePoint(x, y) withAttributes:attrs];
+    if (![rest length]) return lineH;
+    NSString *line2 = lmFitMiddleLine(rest, width, attrs);
+    [line2 drawAtPoint:NSMakePoint(x, y + lineH) withAttributes:attrs];
+    return lineH * 2.0;
+}
+
+@interface LMFilePreviewView : NSView {
+    NSString *_cachedPath;
+    BOOL _hasCachedStat;
+    dev_t _cachedDev;
+    ino_t _cachedIno;
+    mode_t _cachedMode;
+    off_t _cachedSize;
+    time_t _cachedMtimeSec;
+    long _cachedMtimeNsec;
+
+    LMFilePreviewKind _kind;
+    LMIcon _icon;
+    NSString *_title;
+    NSString *_badge;
+    NSString *_primaryMeta;
+    NSString *_secondaryMeta;
+    NSString *_dateMeta;
+    NSImage *_previewImage;
+    NSString *_textSnippet;
+}
+- (void)setPreviewPath:(NSString *)path;
+- (void)invalidateStatCache;
+- (LMFilePreviewKind)previewKind;
+@end
+
+@implementation LMFilePreviewView
+- (BOOL)isFlipped { return YES; }
+- (NSString *)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSString *)accessibilityLabel { return @"File Preview"; }
+- (NSString *)accessibilityValue {
+    if (_kind == LMFilePreviewNone || ![_title length]) return @"Select a file to preview";
+    NSMutableArray *parts = [NSMutableArray arrayWithObject:_title];
+    if ([_badge length] && [_primaryMeta length])
+        [parts addObject:[NSString stringWithFormat:@"%@ · %@", _badge, _primaryMeta]];
+    else if ([_primaryMeta length])
+        [parts addObject:_primaryMeta];
+    if ([_secondaryMeta length]) [parts addObject:_secondaryMeta];
+    if ([_dateMeta length]) [parts addObject:_dateMeta];
+    return [parts componentsJoinedByString:@", "];
+}
+
+- (void)clearResolvedState {
+    [_title release]; _title = nil;
+    [_badge release]; _badge = nil;
+    [_primaryMeta release]; _primaryMeta = nil;
+    [_secondaryMeta release]; _secondaryMeta = nil;
+    [_dateMeta release]; _dateMeta = nil;
+    [_previewImage release]; _previewImage = nil;
+    [_textSnippet release]; _textSnippet = nil;
+    _kind = LMFilePreviewNone;
+    _icon = LMIconImage;
+}
+
+- (void)invalidateStatCache {
+    _hasCachedStat = NO;
+}
+
+- (LMFilePreviewKind)previewKind {
+    return _kind;
+}
+
+- (void)dealloc {
+    [_cachedPath release];
+    [self clearResolvedState];
+    [super dealloc];
+}
+
+- (void)setPreviewPath:(NSString *)rawPath {
+    NSString *path = lmNormalizeFilePanelPath(rawPath);
+    if (![path length]) {
+        if (_kind == LMFilePreviewNone && !_cachedPath) return;
+        [_cachedPath release]; _cachedPath = nil;
+        _hasCachedStat = NO;
+        [self clearResolvedState];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    const char *fsPath = [path fileSystemRepresentation];
+    struct stat lst;
+    if (!fsPath || !*fsPath || lstat(fsPath, &lst) != 0) {
+        [_cachedPath release]; _cachedPath = [path copy];
+        _hasCachedStat = NO;
+        [self clearResolvedState];
+        _kind = LMFilePreviewOther;
+        _icon = LMIconDocument;
+        _title = [[[path lastPathComponent] length] ? [path lastPathComponent] : path copy];
+        _primaryMeta = [@"Unavailable" retain];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    BOOL brokenLink = NO;
+    struct stat st = lst;
+    if (S_ISLNK(lst.st_mode)) {
+        if (stat(fsPath, &st) != 0) {
+            brokenLink = YES;
+            st = lst;
+        }
+    }
+
+    if (!brokenLink && _hasCachedStat && _cachedPath && [_cachedPath isEqualToString:path] &&
+        st.st_dev == _cachedDev && st.st_ino == _cachedIno &&
+        st.st_mode == _cachedMode && st.st_size == _cachedSize &&
+        st.st_mtim.tv_sec == _cachedMtimeSec && st.st_mtim.tv_nsec == _cachedMtimeNsec) {
+        return;
+    }
+
+    [_cachedPath release]; _cachedPath = [path copy];
+    _hasCachedStat = !brokenLink;
+    _cachedDev = st.st_dev;
+    _cachedIno = st.st_ino;
+    _cachedMode = st.st_mode;
+    _cachedSize = st.st_size;
+    _cachedMtimeSec = st.st_mtim.tv_sec;
+    _cachedMtimeNsec = st.st_mtim.tv_nsec;
+
+    [self clearResolvedState];
+    NSString *name = [path lastPathComponent];
+    if (![name length]) name = path;
+    _title = [name copy];
+    _dateMeta = [lmFormatModifiedDate(st.st_mtim.tv_sec) copy];
+
+    if (brokenLink) {
+        _kind = LMFilePreviewOther;
+        _icon = LMIconDocument;
+        _primaryMeta = [@"Broken symbolic link" retain];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    if (S_ISDIR(st.st_mode)) {
+        _kind = LMFilePreviewDirectory;
+        _icon = LMIconFolder;
+        int dfd = open(fsPath, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
+        DIR *dir = dfd >= 0 ? fdopendir(dfd) : NULL;
+        if (!dir) {
+            if (dfd >= 0) close(dfd);
+            _primaryMeta = [@"Folder" retain];
+        } else {
+            NSUInteger count = 0;
+            BOOL capped = NO;
+            struct dirent *ent;
+            while ((ent = readdir(dir)) != NULL) {
+                if (ent->d_name[0] == '.' &&
+                    (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
+                    continue;
+                count++;
+                if (count > LMFilePreviewDirCountCap) {
+                    capped = YES;
+                    break;
+                }
+            }
+            closedir(dir);
+            if (capped)
+                _primaryMeta = [[NSString alloc] initWithFormat:@"%d+ items", LMFilePreviewDirCountCap];
+            else if (count == 1)
+                _primaryMeta = [@"1 item" retain];
+            else
+                _primaryMeta = [[NSString alloc] initWithFormat:@"%lu items", (unsigned long)count];
+            _secondaryMeta = [@"Folder" retain];
+        }
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    if (!S_ISREG(st.st_mode)) {
+        _kind = LMFilePreviewOther;
+        _icon = LMIconDocument;
+        if (S_ISFIFO(st.st_mode)) _primaryMeta = [@"Named pipe (FIFO)" retain];
+        else if (S_ISSOCK(st.st_mode)) _primaryMeta = [@"Socket" retain];
+        else if (S_ISCHR(st.st_mode)) _primaryMeta = [@"Character device" retain];
+        else if (S_ISBLK(st.st_mode)) _primaryMeta = [@"Block device" retain];
+        else _primaryMeta = [@"Special file" retain];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    NSString *ext = nil;
+    NSString *compoundExt = lmCompoundExtensionLower(name, &ext);
+    NSString *sizeStr = lmFormatFileBytes(st.st_size);
+
+    NSString *imgBadge = nil;
+    if (lmIsPreviewImageExtension(ext, &imgBadge)) {
+        size_t cap = [ext isEqual:@"svg"] ? LMFilePreviewMaxSVGBytes : LMFilePreviewMaxImageBytes;
+        _badge = [imgBadge copy];
+        _primaryMeta = [sizeStr copy];
+        _icon = LMIconImage;
+        if (st.st_size > 0 && (uint64_t)st.st_size <= (uint64_t)cap) {
+            BOOL trunc = NO;
+            struct stat fst;
+            NSData *data = lmReadBoundedRegularFile(fsPath, cap, &fst, &trunc);
+            if (data && [data length] > 0 && !trunc) {
+                const uint8_t *bytes = (const uint8_t *)[data bytes];
+                NSInteger pxW = 0, pxH = 0;
+                if ([ext isEqual:@"svg"])
+                    lmProbeSVGDimensions(bytes, [data length], &pxW, &pxH);
+                if (lmProbeRasterDimensions(bytes, [data length], pxW > 0 ? NULL : &pxW, pxH > 0 ? NULL : &pxH)) {
+                    NSImage *src = nil;
+                    if (![ext isEqual:@"svg"] || [[NSImage imageFileTypes] containsObject:@"svg"])
+                        src = [[[NSImage alloc] initWithData:data] autorelease];
+                    if (src && [src size].width > 0.5 && [src size].height > 0.5) {
+                        for (NSImageRep *rep in [src representations]) {
+                            if ([rep pixelsWide] > 0 && [rep pixelsHigh] > 0) {
+                                if (pxW <= 0) pxW = [rep pixelsWide];
+                                if (pxH <= 0) pxH = [rep pixelsHigh];
+                                break;
+                            }
+                        }
+                        if (pxW <= 0 || pxH <= 0) {
+                            pxW = (NSInteger)llround([src size].width);
+                            pxH = (NSInteger)llround([src size].height);
+                        }
+                        if (pxW > 0 && pxH > 0 && pxW <= 16384 && pxH <= 16384) {
+                            CGFloat srcW = (CGFloat)pxW, srcH = (CGFloat)pxH;
+                            CGFloat scale = MIN(1.0, MIN((CGFloat)LMFilePreviewThumbMaxEdge / srcW,
+                                                         (CGFloat)LMFilePreviewThumbMaxEdge / srcH));
+                            NSSize thumbSz = NSMakeSize(MAX(1.0, round(srcW * scale)),
+                                                        MAX(1.0, round(srcH * scale)));
+                            NSImage *thumb = [[NSImage alloc] initWithSize:thumbSz];
+                            [thumb lockFocus];
+                            [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+                            [src drawInRect:R(0, 0, thumbSz.width, thumbSz.height)
+                                   fromRect:NSZeroRect
+                                  operation:NSCompositeSourceOver
+                                   fraction:1.0];
+                            [thumb unlockFocus];
+                            _previewImage = thumb;
+                            _kind = LMFilePreviewImage;
+                            _secondaryMeta = [[NSString alloc] initWithFormat:@"%ld × %ld px",
+                                              (long)pxW, (long)pxH];
+                            [self setNeedsDisplay:YES];
+                            return;
+                        }
+                    }
+                }
+                if (pxW > 0 && pxH > 0)
+                    _secondaryMeta = [[NSString alloc] initWithFormat:@"%ld × %ld px", (long)pxW, (long)pxH];
+            }
+        }
+        _kind = LMFilePreviewOther;
+        [self setNeedsDisplay:YES];
+        return;
+    }
+
+    NSString *textKind = nil;
+    BOOL knownText = lmIsKnownPreviewTextFile(compoundExt, name, &textKind);
+    LMIcon otherIcon = LMIconDocument;
+    BOOL knownBinaryCategory = NO;
+    NSString *otherKind = lmClassifyOtherFileKind(compoundExt, ext, &otherIcon, &knownBinaryCategory);
+    BOOL tryUnknownText = (!knownText && !knownBinaryCategory &&
+        st.st_size > 0 && st.st_size <= LMFilePreviewMaxUnknownTextBytes);
+    if (knownText || tryUnknownText) {
+        if (st.st_size == 0 && knownText) {
+            _kind = LMFilePreviewText;
+            _textSnippet = [@"" retain];
+            _primaryMeta = [[NSString alloc] initWithFormat:@"%@ · 0 B", textKind ?: @"Plain text"];
+            _secondaryMeta = [@"Empty file" retain];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        if (st.st_size > 0) {
+            BOOL trunc = NO;
+            NSData *head = lmReadBoundedRegularFile(fsPath, LMFilePreviewSnippetBytes, NULL, &trunc);
+            if (head && [head length] > 0) {
+                BOOL printable = NO;
+                size_t validLen = lmValidUTF8PrefixLength((const uint8_t *)[head bytes],
+                                                          [head length], trunc, &printable);
+                if (printable && validLen > 0) {
+                    NSUInteger lines = 0;
+                    NSString *snippet = lmBuildTextSnippet((const uint8_t *)[head bytes],
+                                                           validLen, trunc, &lines);
+                    if (snippet) {
+                        _kind = LMFilePreviewText;
+                        _textSnippet = [snippet copy];
+                        NSString *label = textKind ?: ([ext length] > 0 && [ext length] <= 6
+                            ? [NSString stringWithFormat:@"%@ text", [ext uppercaseString]]
+                            : @"Plain text");
+                        _primaryMeta = [[NSString alloc] initWithFormat:@"%@ · %@", label, sizeStr];
+                        if (!trunc)
+                            _secondaryMeta = [[NSString alloc] initWithFormat:lines == 1 ? @"1 line" : @"%lu lines",
+                                              (unsigned long)lines];
+                        [self setNeedsDisplay:YES];
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    _kind = LMFilePreviewOther;
+    _icon = otherIcon;
+    _primaryMeta = [otherKind copy];
+    _secondaryMeta = [sizeStr copy];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    LMPalette p = LMPaletteCurrent();
+    NSRect b = [self bounds];
+    if (NSWidth(b) < 40 || NSHeight(b) < 40) return;
+
+    pill(b, LMRadiusControl, p.controlBg, p.border, YES);
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 1, 1)
+                                     xRadius:MAX(0, LMRadiusControl - 1)
+                                     yRadius:MAX(0, LMRadiusControl - 1)] addClip];
+
+    if (_kind == LMFilePreviewNone) {
+        CGFloat iconBox = 52.0;
+        CGFloat cy = floor(NSMidY(b) - 18.0);
+        NSRect badgeRect = R(floor(NSMidX(b) - iconBox * 0.5), cy - floor(iconBox * 0.5), iconBox, iconBox);
+        pill(badgeRect, 12.0, p.surfaceAltBg, p.border, YES);
+        LMDrawIcon(LMIconImage, R(NSMidX(badgeRect) - 13.0, NSMidY(badgeRect) - 13.0, 26.0, 26.0),
+                   rgb(p.muted), [self userInterfaceLayoutDirection] == NSUserInterfaceLayoutDirectionRightToLeft);
+        NSFont *emptyFont = LMFontWeight(12.5, LMTypeMediumWeight);
+        NSDictionary *emptyAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            emptyFont, NSFontAttributeName, rgb(p.muted), NSForegroundColorAttributeName, nil];
+        NSString *msg = @"Select a file to preview";
+        NSSize msz = [msg sizeWithAttributes:emptyAttrs];
+        [msg drawAtPoint:NSMakePoint(floor(NSMidX(b) - msz.width * 0.5), NSMaxY(badgeRect) + 12.0)
+          withAttributes:emptyAttrs];
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
+
+    CGFloat pad = 14.0;
+    CGFloat innerW = MAX(40.0, NSWidth(b) - 2.0 * pad);
+    CGFloat metaReserve = 118.0;
+    CGFloat stageH = MAX(80.0, MIN(224.0, NSHeight(b) - pad - metaReserve));
+    NSRect stageRect = R(pad, pad, innerW, stageH);
+
+    if (_kind == LMFilePreviewImage && _previewImage) {
+        pill(stageRect, 6.0, p.surfaceAltBg, p.border, YES);
+        NSRect avail = NSInsetRect(stageRect, 8.0, 8.0);
+        NSSize imgSz = [_previewImage size];
+        if (imgSz.width > 0.5 && imgSz.height > 0.5 && !NSIsEmptyRect(avail)) {
+            CGFloat scale = MIN(1.0, MIN(NSWidth(avail) / imgSz.width, NSHeight(avail) / imgSz.height));
+            CGFloat dw = MAX(1.0, round(imgSz.width * scale));
+            CGFloat dh = MAX(1.0, round(imgSz.height * scale));
+            NSRect imgRect = R(round(NSMidX(avail) - dw * 0.5),
+                               round(NSMidY(avail) - dh * 0.5), dw, dh);
+            pillOpt(imgRect, 2.0, p.canvas, 0);
+            [NSGraphicsContext saveGraphicsState];
+            [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+            [_previewImage drawInRect:imgRect
+                             fromRect:NSZeroRect
+                            operation:NSCompositeSourceOver
+                             fraction:1.0
+                       respectFlipped:YES
+                                hints:nil];
+            [NSGraphicsContext restoreGraphicsState];
+            NSBezierPath *hairline = [NSBezierPath bezierPathWithRect:NSInsetRect(imgRect, -0.5, -0.5)];
+            [hairline setLineWidth:1.0];
+            [rgb(LMMixHex(p.border, p.outline, 0.32)) setStroke];
+            [hairline stroke];
+        }
+    } else if (_kind == LMFilePreviewText) {
+        pill(stageRect, 6.0, p.canvas, p.border, YES);
+        NSRect paperIn = NSInsetRect(stageRect, 9.0, 8.0);
+        if (![_textSnippet length]) {
+            NSFont *ef = LMFontWeight(11.5, LMTypeRegularWeight);
+            NSDictionary *ea = [NSDictionary dictionaryWithObjectsAndKeys:
+                ef, NSFontAttributeName, rgb(p.muted), NSForegroundColorAttributeName, nil];
+            NSString *em = @"Empty file";
+            NSSize esz = [em sizeWithAttributes:ea];
+            [em drawAtPoint:NSMakePoint(floor(NSMidX(stageRect) - esz.width * 0.5),
+                                        floor(NSMidY(stageRect) - esz.height * 0.5))
+             withAttributes:ea];
+        } else {
+            [NSGraphicsContext saveGraphicsState];
+            NSRectClip(paperIn);
+            NSFont *mono = [NSFont userFixedPitchFontOfSize:10.0]
+                ?: [NSFont fontWithName:@"DejaVu Sans Mono" size:10.0]
+                ?: LMFont(10.0, NO);
+            NSColor *codeInk = [rgb(p.ink) colorWithAlphaComponent:0.85];
+            NSDictionary *ca = [NSDictionary dictionaryWithObjectsAndKeys:
+                mono, NSFontAttributeName, codeInk, NSForegroundColorAttributeName, nil];
+            CGFloat lh = MAX(13.0, ceil([mono defaultLineHeightForFont]) + 1.0);
+            NSArray *lines = [_textSnippet componentsSeparatedByString:@"\n"];
+            CGFloat ly = NSMinY(paperIn);
+            for (NSString *line in lines) {
+                if (ly + lh > NSMaxY(paperIn) + 2.0) break;
+                [LMFit(line, NSWidth(paperIn), ca) drawAtPoint:NSMakePoint(NSMinX(paperIn), ly) withAttributes:ca];
+                ly += lh;
+            }
+            [NSGraphicsContext restoreGraphicsState];
+        }
+    } else {
+        pill(stageRect, 6.0, p.surfaceAltBg, p.border, YES);
+        NSRect iconRect = R(floor(NSMidX(stageRect) - 26.0), floor(NSMidY(stageRect) - 26.0), 52.0, 52.0);
+        LMDrawFileIcon(_icon, iconRect);
+    }
+
+    CGFloat y = NSMaxY(stageRect) + 12.0;
+    NSFont *titleFont = LMFontWeight(13.5, LMTypeSemiBoldWeight);
+    y += lmDrawTwoLineFilename(_title ?: @"", pad, y, innerW, titleFont, rgb(p.ink));
+    y += 6.0;
+
+    NSFont *metaFont = LMFontWeight(12.0, LMTypeRegularWeight);
+    NSDictionary *metaAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        metaFont, NSFontAttributeName, rgb(p.mutedStrong), NSForegroundColorAttributeName, nil];
+    CGFloat metaLineH = ceil([metaFont defaultLineHeightForFont]) + 2.0;
+
+    if ([_badge length]) {
+        NSFont *badgeFont = LMFontWeight(10.5, LMTypeSemiBoldWeight);
+        NSDictionary *badgeAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            badgeFont, NSFontAttributeName, rgb(p.accentText), NSForegroundColorAttributeName, nil];
+        NSSize bsz = [_badge sizeWithAttributes:badgeAttrs];
+        CGFloat bw = ceil(bsz.width) + 10.0, bh = 17.0;
+        NSRect pillRect = R(pad, y + floor((metaLineH - bh) * 0.5), bw, bh);
+        pillOpt(pillRect, 4.0, p.accentSoft, 0);
+        [_badge drawAtPoint:NSMakePoint(pad + 5.0, NSMinY(pillRect) + floor((bh - bsz.height) * 0.5))
+             withAttributes:badgeAttrs];
+        if ([_primaryMeta length]) {
+            NSString *tail = [@"· " stringByAppendingString:_primaryMeta];
+            CGFloat rx = NSMaxX(pillRect) + 5.0;
+            [LMFit(tail, MAX(0.0, pad + innerW - rx), metaAttrs)
+                drawAtPoint:NSMakePoint(rx, y) withAttributes:metaAttrs];
+        }
+        y += metaLineH + 2.0;
+    } else if ([_primaryMeta length]) {
+        [LMFit(_primaryMeta, innerW, metaAttrs) drawAtPoint:NSMakePoint(pad, y) withAttributes:metaAttrs];
+        y += metaLineH + 2.0;
+    }
+
+    NSDictionary *subAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+        metaFont, NSFontAttributeName, rgb(p.muted), NSForegroundColorAttributeName, nil];
+    if ([_secondaryMeta length] && y + metaLineH <= NSHeight(b) - 10.0) {
+        [LMFit(_secondaryMeta, innerW, subAttrs) drawAtPoint:NSMakePoint(pad, y) withAttributes:subAttrs];
+        y += metaLineH + 2.0;
+    }
+
+    if ([_dateMeta length]) {
+        NSFont *dateFont = LMFontWeight(11.5, LMTypeRegularWeight);
+        NSDictionary *dateAttrs = [NSDictionary dictionaryWithObjectsAndKeys:
+            dateFont, NSFontAttributeName, rgb(p.muted), NSForegroundColorAttributeName, nil];
+        CGFloat dh = ceil([dateFont defaultLineHeightForFont]) + 2.0;
+        if (y + dh <= NSHeight(b) - 6.0)
+            [LMFit(_dateMeta, innerW, dateAttrs) drawAtPoint:NSMakePoint(pad, y) withAttributes:dateAttrs];
+    }
+
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+@interface NSSavePanel (LMPrivateHooks)
+- (void)_resetDefaults;
+@end
+
+static void layoutFilePanelViews(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
+                                 NSButton *ok, LMFilePreviewView *preview) {
+    NSView *top = [browser superview], *bottom = [form superview];
+    if (!top || !bottom) return;
+
+    NSRect tb = [top bounds];
+    CGFloat tx = NSMinX(tb), ty = NSMinY(tb), topW = NSWidth(tb), topH = NSHeight(tb);
+    BOOL canPreviewFiles = ![panel isKindOfClass:[NSOpenPanel class]] || [(NSOpenPanel *)panel canChooseFiles];
+    if (preview && canPreviewFiles) {
+        BOOL showPreview = (topW >= (CGFloat)LMFilePanelPreviewMinWidth);
+        if (showPreview) {
+            NSRect pFrame = R(tx + topW - 14.0 - LMFilePanelPreviewWidth,
+                              ty + 6.0,
+                              LMFilePanelPreviewWidth,
+                              MAX(40.0, topH - 12.0));
+            NSRect bFrame = R(tx + 14.0,
+                              ty + 6.0,
+                              MAX(176.0, topW - 28.0 - LMFilePanelPreviewWidth - LMFilePanelPreviewGap),
+                              MAX(40.0, topH - 12.0));
+            [preview setHidden:NO];
+            if (!NSEqualRects([preview frame], pFrame))
+                [preview setFrame:pFrame];
+            [browser setMinColumnWidth:176];
+            if (!NSEqualRects([browser frame], bFrame)) {
+                [browser setFrame:bFrame];
+                [browser tile];
+            }
+        } else {
+            [preview setHidden:YES];
+            NSRect bFrame = NSInsetRect(tb, 14.0, 6.0);
+            [browser setMinColumnWidth:176];
+            if (!NSEqualRects([browser frame], bFrame)) {
+                [browser setFrame:bFrame];
+                [browser tile];
+            }
+        }
+    } else {
+        if (preview) [preview setHidden:YES];
+        NSRect area = NSInsetRect(tb, 14.0, 6.0);
+        [browser setMinColumnWidth:196];
+        if (!NSEqualRects([browser frame], area)) {
+            [browser setFrame:area];
+            [browser tile];
+        }
+    }
+
+    NSRect bb = [bottom bounds];
+    CGFloat bx = NSMinX(bb), by = NSMinY(bb), w = NSWidth(bb);
+    CGFloat fw = MAX(120.0, w - 32.0);
+    NSRect formFrame = R(bx + 16.0, by + 40.0, fw, 24.0);
+    if (!NSEqualRects([form frame], formFrame) || fabs([form cellSize].width - fw) > 0.5) {
+        [form setFrame:formFrame];
+        [form setCellSize:NSMakeSize(fw, 24.0)];
+        [form setEntryWidth:fw];
+        [form calcSize];
+        [form setNeedsDisplay:YES];
+    }
+    NSInteger tags[] = {
+        NSFileHandlingPanelHomeButton,
+        NSFileHandlingPanelDiskButton,
+        NSFileHandlingPanelDiskEjectButton
+    };
+    for (int i = 0; i < 3; i++) {
+        NSButton *b = (NSButton *)[bottom viewWithTag:tags[i]];
+        if (!b) continue;
+        NSRect bf = R(bx + 14.0 + i * 76.0, by + 6.0, 70.0, 29.0);
+        if (!NSEqualRects([b frame], bf)) [b setFrame:bf];
+    }
+
+    CGFloat okW = 92.0;
+    if (ok && [ok cell]) {
+        CGFloat intrinsic = ceil([[ok cell] cellSize].width);
+        if (intrinsic > okW) okW = MIN(164.0, intrinsic);
+    }
+    NSRect okFrame = R(bx + w - 14.0 - okW, by + 6.0, okW, 29.0);
+    NSRect cancelFrame = R(NSMinX(okFrame) - 10.0 - 92.0, by + 6.0, 92.0, 29.0);
+    NSButton *cancel = (NSButton *)[bottom viewWithTag:NSFileHandlingPanelCancelButton];
+    if (cancel && !NSEqualRects([cancel frame], cancelFrame))
+        [cancel setFrame:cancelFrame];
+    if (ok && !NSEqualRects([ok frame], okFrame))
+        [ok setFrame:okFrame];
+    (void)panel;
+}
+
+static void styleFilePanel(NSSavePanel *panel, NSBrowser *browser, NSForm *form,
+                           NSButton *ok, LMFilePreviewView *preview) {
+    BOOL isOpen = [panel isKindOfClass:[NSOpenPanel class]];
     NSView *top = [browser superview], *bottom = [form superview];
     for (NSView *v in [top subviews]) {
-        if (v != browser && ([v isKindOfClass:[NSBox class]] ||
+        if (v != browser && v != preview && ([v isKindOfClass:[NSBox class]] ||
             [v tag] == NSFileHandlingPanelImageButton || [v tag] == NSFileHandlingPanelTitleField))
             [v setHidden:YES];
     }
-    [panel setContentMinSize:NSMakeSize(470,310)];
-    [panel setContentSize:NSMakeSize(680,440)];
-    NSRect area = NSInsetRect([top bounds],14,6);
-    [browser setFrame:area];
+    [panel setContentMinSize:NSMakeSize(470, 310)];
+    [panel setContentSize:isOpen ? NSMakeSize(860, 480) : NSMakeSize(680, 440)];
+    [browser setAutoresizingMask:NSViewNotSizable];
+    if (preview) [preview setAutoresizingMask:NSViewNotSizable];
     [browser setCellClass:[LMFileCell class]];
-    [browser setMinColumnWidth:196];
     [browser setMaxVisibleColumns:3];
-    CGFloat w = NSWidth([bottom bounds]);
-    [form setFrame:R(16,39,w-32,24)];
-    [form setCellSize:NSMakeSize(w-32,24)];
-    [form setEntryWidth:w-32];
-    NSArray *names = [NSArray arrayWithObjects:@"Home",@"Mount",@"Eject",nil];
-    NSInteger tags[] = {NSFileHandlingPanelHomeButton,NSFileHandlingPanelDiskButton,NSFileHandlingPanelDiskEjectButton};
-    for (int i=0;i<3;i++) {
+    [form setAutoresizingMask:NSViewNotSizable];
+    NSArray *names = [NSArray arrayWithObjects:@"Home", @"Mount", @"Eject", nil];
+    NSInteger tags[] = {
+        NSFileHandlingPanelHomeButton,
+        NSFileHandlingPanelDiskButton,
+        NSFileHandlingPanelDiskEjectButton
+    };
+    for (int i = 0; i < 3; i++) {
         NSButton *b = (NSButton *)[bottom viewWithTag:tags[i]];
         [b setImagePosition:NSNoImage];
         [b setTitle:[names objectAtIndex:i]];
         [b setAutoresizingMask:NSViewMaxXMargin];
-        [b setFrame:R(14+i*76,5,70,29)];
     }
-    [[bottom viewWithTag:NSFileHandlingPanelCancelButton] setFrame:R(w-208,5,92,29)];
-    [ok setFrame:R(w-106,5,92,29)];
+    NSButton *cancel = (NSButton *)[bottom viewWithTag:NSFileHandlingPanelCancelButton];
+    [cancel setAutoresizingMask:NSViewMinXMargin];
+    [ok setAutoresizingMask:NSViewMinXMargin];
     [ok setImagePosition:NSNoImage];
-    [ok setTitle:[panel isKindOfClass:[NSOpenPanel class]] ? @"Open" : @"Save"];
+    [ok setTitle:isOpen ? @"Open" : @"Save"];
+    [top setPostsFrameChangedNotifications:YES];
+    [bottom setPostsFrameChangedNotifications:YES];
+    layoutFilePanelViews(panel, browser, form, ok, preview);
 }
 
-@interface LMOpenPanel : NSOpenPanel
+@class LMOpenPanel;
+@interface LMOpenPanelTimerProxy : NSObject {
+@public
+    LMOpenPanel *panel; // Non-retained owner; cleared synchronously on stop/dealloc.
+}
+- (void)tick:(NSTimer *)timer;
 @end
-@interface LMSavePanel : NSSavePanel
+
+@interface LMOpenPanel : NSOpenPanel {
+    LMFilePreviewView *_previewView;
+    LMOpenPanelTimerProxy *_timerProxy;
+    NSTimer *_previewTimer;
+    NSString *_lastPolledPath;
+    BOOL _layingOut;
+}
+- (NSString *)lmResolvedPreviewPath;
+- (void)lmLayoutNow;
+- (void)lmRefreshPreview;
+- (void)lmStartPreviewTimer;
+- (void)lmStopPreviewTimer;
+- (LMFilePreviewView *)lmPreviewView;
+@end
+
+@implementation LMOpenPanelTimerProxy
+- (void)tick:(NSTimer *)timer {
+    (void)timer;
+    if (!panel) return;
+    if (![panel isVisible]) {
+        [panel lmStopPreviewTimer];
+        return;
+    }
+    [panel lmRefreshPreview];
+}
+@end
+
+@interface LMSavePanel : NSSavePanel {
+    BOOL _layingOut;
+}
+- (void)lmLayoutNow;
 @end
 
 @implementation LMOpenPanel
 - (id)init {
     if ((self = [super init])) {
-        styleFilePanel(self,_browser,_form,_okButton);
+        NSView *top = [_browser superview], *bottom = [_form superview];
+        _previewView = [[LMFilePreviewView alloc] initWithFrame:NSZeroRect];
+        [top addSubview:_previewView];
+        styleFilePanel(self, _browser, _form, _okButton, _previewView);
         _originalSize = [[self contentView] frame].size;
         _originalMinSize = [self minSize];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(lmFrameChanged:)
+                   name:NSViewFrameDidChangeNotification object:top];
+        [nc addObserver:self selector:@selector(lmFrameChanged:)
+                   name:NSViewFrameDidChangeNotification object:bottom];
+        [nc addObserver:self selector:@selector(lmFrameChanged:)
+                   name:NSWindowDidResizeNotification object:self];
+        [nc addObserver:self selector:@selector(lmWindowWillClose:)
+                   name:NSWindowWillCloseNotification object:self];
+        [nc addObserver:self selector:@selector(lmWindowDidBecomeKey:)
+                   name:NSWindowDidBecomeKeyNotification object:self];
+        [nc addObserver:self selector:@selector(lmAppearanceChanged:)
+                   name:LMAppearanceDidChangeNotification object:nil];
     }
     return self;
 }
+
+- (void)dealloc {
+    [self lmStopPreviewTimer];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [_lastPolledPath release];
+    [_previewView release];
+    [super dealloc];
+}
+
+- (LMFilePreviewView *)lmPreviewView {
+    return _previewView;
+}
+
+- (void)_resetDefaults {
+    [super _resetDefaults];
+    [_okButton setTitle:@"Open"];
+    [_lastPolledPath release]; _lastPolledPath = nil;
+    [_previewView invalidateStatCache];
+    NSSize target = [self canChooseFiles] ? NSMakeSize(860, 480) : NSMakeSize(680, 440);
+    if (!NSEqualSizes([[self contentView] frame].size, target))
+        [self setContentSize:target];
+    _originalSize = [[self contentView] frame].size;
+    [self lmLayoutNow];
+}
+
+- (void)setCanChooseFiles:(BOOL)flag {
+    BOOL prev = [self canChooseFiles];
+    [super setCanChooseFiles:flag];
+    if (prev != flag) {
+        NSSize target = flag ? NSMakeSize(860, 480) : NSMakeSize(680, 440);
+        [self setContentSize:target];
+        _originalSize = [[self contentView] frame].size;
+        [self lmLayoutNow];
+    }
+}
+
+- (void)lmLayoutNow {
+    if (_layingOut) return;
+    _layingOut = YES;
+    layoutFilePanelViews(self, _browser, _form, _okButton, _previewView);
+    _layingOut = NO;
+}
+
+- (void)lmFrameChanged:(NSNotification *)note {
+    (void)note;
+    [self lmLayoutNow];
+}
+
+- (void)lmAppearanceChanged:(NSNotification *)note {
+    (void)note;
+    if (![[self backgroundColor] isEqual:[NSColor windowBackgroundColor]])
+        [self setBackgroundColor:[NSColor windowBackgroundColor]];
+    [_previewView setNeedsDisplay:YES];
+}
+
+- (NSString *)lmResolvedPreviewPath {
+    if (!_browser) return nil;
+    NSString *dirPath = lmNormalizeFilePanelPath([self directory]);
+    NSString *formText = [[[_form cellAtIndex:0] stringValue]
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    NSString *bPath = nil;
+    NSInteger selCol = [_browser selectedColumn];
+    if (selCol >= 0) {
+        NSArray *cells = [_browser selectedCells];
+        NSCell *cell = [cells count] ? [cells lastObject] : [_browser selectedCellInColumn:selCol];
+        NSString *title = [cell stringValue];
+        if ([title length]) {
+            NSString *prefix = [_browser pathToColumn:selCol];
+            if (![prefix length]) prefix = @"/";
+            bPath = [prefix stringByAppendingPathComponent:title];
+        }
+    }
+    if (![bPath length]) bPath = [_browser path];
+    bPath = lmNormalizeFilePanelPath(bPath);
+
+    if ([bPath length]) {
+        if (!dirPath || ![bPath isEqualToString:dirPath])
+            return bPath;
+        if ([formText length]) {
+            if ([formText isEqualToString:[dirPath lastPathComponent]])
+                return bPath;
+            NSString *typed = [formText hasPrefix:@"/"]
+                ? lmNormalizeFilePanelPath(formText)
+                : lmNormalizeFilePanelPath([dirPath stringByAppendingPathComponent:formText]);
+            struct stat st;
+            if ([typed length] && lstat([typed fileSystemRepresentation], &st) == 0)
+                return typed;
+        }
+        return nil;
+    }
+
+    if ([formText length]) {
+        NSString *typed = [formText hasPrefix:@"/"]
+            ? lmNormalizeFilePanelPath(formText)
+            : ([dirPath length] ? lmNormalizeFilePanelPath([dirPath stringByAppendingPathComponent:formText]) : nil);
+        struct stat st;
+        if ([typed length] && lstat([typed fileSystemRepresentation], &st) == 0)
+            return typed;
+    }
+    return nil;
+}
+
+- (void)lmRefreshPreview {
+    if (!_previewView || [_previewView isHidden]) return;
+    NSString *next = [self lmResolvedPreviewPath];
+    if ((next == nil && _lastPolledPath == nil) ||
+        (next != nil && _lastPolledPath != nil && [next isEqualToString:_lastPolledPath]))
+        return;
+    [_lastPolledPath release];
+    _lastPolledPath = [next copy];
+    [_previewView setPreviewPath:next];
+}
+
+- (void)lmStartPreviewTimer {
+    [self lmLayoutNow];
+    [_lastPolledPath release];
+    _lastPolledPath = nil;
+    [_previewView invalidateStatCache];
+    [self lmRefreshPreview];
+    if (_previewTimer) return;
+    _timerProxy = [[LMOpenPanelTimerProxy alloc] init];
+    _timerProxy->panel = self;
+    _previewTimer = [[NSTimer timerWithTimeInterval:0.09
+                                             target:_timerProxy
+                                           selector:@selector(tick:)
+                                           userInfo:nil
+                                            repeats:YES] retain];
+    NSRunLoop *rl = [NSRunLoop currentRunLoop];
+    [rl addTimer:_previewTimer forMode:NSDefaultRunLoopMode];
+    [rl addTimer:_previewTimer forMode:NSRunLoopCommonModes];
+    [rl addTimer:_previewTimer forMode:NSModalPanelRunLoopMode];
+    [rl addTimer:_previewTimer forMode:NSEventTrackingRunLoopMode];
+}
+
+- (void)lmStopPreviewTimer {
+    if (_timerProxy) {
+        _timerProxy->panel = nil;
+        [_timerProxy release];
+        _timerProxy = nil;
+    }
+    if (_previewTimer) {
+        [_previewTimer invalidate];
+        [_previewTimer release];
+        _previewTimer = nil;
+    }
+}
+
+- (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)otherWin {
+    if (place != NSWindowOut)
+        [self lmLayoutNow];
+    [super orderWindow:place relativeTo:otherWin];
+    if (place == NSWindowOut || ![self isVisible])
+        [self lmStopPreviewTimer];
+    else
+        [self lmStartPreviewTimer];
+}
+
+- (void)lmWindowDidBecomeKey:(NSNotification *)note {
+    (void)note;
+    if ([self isVisible]) [self lmStartPreviewTimer];
+}
+
+- (void)lmWindowWillClose:(NSNotification *)note {
+    (void)note;
+    [self lmStopPreviewTimer];
+}
 @end
+
 @implementation LMSavePanel
 - (id)init {
     if ((self = [super init])) {
-        styleFilePanel(self,_browser,_form,_okButton);
+        NSView *top = [_browser superview], *bottom = [_form superview];
+        styleFilePanel(self, _browser, _form, _okButton, nil);
         _originalSize = [[self contentView] frame].size;
         _originalMinSize = [self minSize];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(lmFrameChanged:)
+                   name:NSViewFrameDidChangeNotification object:top];
+        [nc addObserver:self selector:@selector(lmFrameChanged:)
+                   name:NSViewFrameDidChangeNotification object:bottom];
+        [nc addObserver:self selector:@selector(lmFrameChanged:)
+                   name:NSWindowDidResizeNotification object:self];
+        [nc addObserver:self selector:@selector(lmAppearanceChanged:)
+                   name:LMAppearanceDidChangeNotification object:nil];
     }
     return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [super dealloc];
+}
+
+- (void)_resetDefaults {
+    [super _resetDefaults];
+    [_okButton setTitle:@"Save"];
+    [self lmLayoutNow];
+}
+
+- (void)lmLayoutNow {
+    if (_layingOut) return;
+    _layingOut = YES;
+    layoutFilePanelViews(self, _browser, _form, _okButton, nil);
+    _layingOut = NO;
+}
+
+- (void)lmFrameChanged:(NSNotification *)note {
+    (void)note;
+    [self lmLayoutNow];
+}
+
+- (void)lmAppearanceChanged:(NSNotification *)note {
+    (void)note;
+    if (![[self backgroundColor] isEqual:[NSColor windowBackgroundColor]])
+        [self setBackgroundColor:[NSColor windowBackgroundColor]];
+}
+
+- (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)otherWin {
+    if (place != NSWindowOut)
+        [self lmLayoutNow];
+    [super orderWindow:place relativeTo:otherWin];
 }
 @end
 

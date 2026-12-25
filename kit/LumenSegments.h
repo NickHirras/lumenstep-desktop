@@ -10,6 +10,7 @@
     LMSegmentMark mark;
     CGFloat symbol;
     BOOL stacked;
+    BOOL unequalWidths;
 }
 - (id)initWithFrame:(NSRect)frame labels:(NSArray *)labels target:(id)target action:(SEL)action;
 - (NSInteger)selectedIndex;
@@ -18,6 +19,9 @@
 - (NSButton *)selectedButton;
 - (void)setEnabled:(BOOL)flag;
 - (BOOL)isEnabled;
+- (void)setEqualWidths:(BOOL)flag;
+- (BOOL)equalWidths;
+- (CGFloat)minimumSingleLineWidth;
 - (void)setSegmentFont:(NSFont *)font;
 - (void)setSymbolSize:(CGFloat)size aboveTitle:(BOOL)above;
 - (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color;

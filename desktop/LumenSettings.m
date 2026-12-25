@@ -5,6 +5,8 @@
 #import "../kit/LumenForm.inc"
 #import "../kit/LumenMenu.h"
 #import "../kit/LumenSelection.inc"
+#import "../kit/LumenSegments.inc"
+#import "../kit/LumenPeople.h"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenBar.inc"
@@ -38,6 +40,13 @@ static NSString *pct(int value) { return [NSString stringWithFormat:@"%d%%",valu
 static NSArray *powerRules(void) { return words(@"ruleProfile|displayOff|lockDelay|sleepDelay|lidAction"); }
 static NSString *wallpaperName(NSString *value) {
     return [value hasPrefix:@"/"] ? [value lastPathComponent] : (value ?: @"");
+}
+static NSString *wallpaperDisplayTitle(NSString *value) {
+    NSString *leaf=[wallpaperName(value) stringByDeletingPathExtension];
+    if (![leaf length]) return @"Default Wallpaper";
+    NSString *spaced=[[leaf stringByReplacingOccurrencesOfString:@"_" withString:@" "]
+        stringByReplacingOccurrencesOfString:@"-" withString:@" "];
+    return [spaced capitalizedString];
 }
 
 // Display order is independent of the page IDs used by settings.py and shell shortcuts.
@@ -350,10 +359,15 @@ static void drawCategory(int page, CGFloat x, CGFloat y, int color) {
             [path curveToPoint:NSMakePoint(17,14) controlPoint1:NSMakePoint(18,3) controlPoint2:NSMakePoint(14,11)];
             [path closePath]; drawCategoryLine(9,17,11,17,ink,2); break;
         case 11:
-        case 9:
             [path appendBezierPathWithOvalInRect:NSMakeRect(6,2,8,8)];
             [path moveToPoint:NSMakePoint(2,18)];
             [path curveToPoint:NSMakePoint(18,18) controlPoint1:NSMakePoint(3,10) controlPoint2:NSMakePoint(17,10)];
+            break;
+        case 9:
+            // Connected accounts globe with meridian and equator lines.
+            [path appendBezierPathWithOvalInRect:NSMakeRect(2.2,2.2,15.6,15.6)];
+            [path appendBezierPathWithOvalInRect:NSMakeRect(6.2,2.2,7.6,15.6)];
+            drawCategoryLine(2.6,10.0,17.4,10.0,ink,1.4);
             break;
         case 10:
             [path appendBezierPathWithRoundedRect:NSMakeRect(1,4,18,12) xRadius:2 yRadius:2];
@@ -912,25 +926,15 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     NSString *brandId=text(brand,@"id");
     NSString *badge=text(brand,@"badge");
     unsigned int brandHex=aboutBrandHex(brand,&p);
-    unsigned int cardBg=LMMixHex(p.controlBg,brandHex,p.dark ? 0.13 : 0.06);
-    unsigned int cardBorder=LMMixHex(p.border,brandHex,p.dark ? 0.42 : 0.28);
-    unsigned int stripeHex=p.dark ? LMMixHex(brandHex,0xffffffu,0.12) : brandHex;
-    unsigned int badgeBg=LMMixHex(cardBg,brandHex,p.dark ? 0.28 : 0.14);
+    unsigned int cardBg=p.controlBg;
+    unsigned int cardBorder=p.border;
+    unsigned int badgeBg=LMMixHex(cardBg,brandHex,p.dark ? 0.24 : 0.12);
     unsigned int badgeInk=LMEnsureContrast(brandHex,badgeBg,p.dark,4.5);
 
     NSRect card=NSInsetRect(b,1,1);
     NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
     [LMRawColor(cardBg) setFill];
     [path fill];
-
-    // Leading brand accent stripe clipped cleanly to the card radius.
-    [NSGraphicsContext saveGraphicsState];
-    [path addClip];
-    NSRect stripe=LMLogicalRect(card,NSMakeRect(NSMinX(card),NSMinY(card),4,NSHeight(card)),rtl);
-    [LMRawColor(stripeHex) setFill];
-    NSRectFill(stripe);
-    [NSGraphicsContext restoreGraphicsState];
-
     [LMRawColor(cardBorder) setStroke];
     [path setLineWidth:LMStrokeRule];
     [path stroke];
@@ -938,7 +942,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     CGFloat w=NSWidth(b);
     BOOL narrow=w<420;
     CGFloat pad=narrow ? LMSpace4 : LMSpace5;
-    CGFloat lead=pad+4;
+    CGFloat lead=pad;
     CGFloat side=narrow ? 44.0 : round(54.0+4.0*MIN(textScale,1.4));
     NSRect emblem=LMLogicalRect(b,NSMakeRect(lead,pad,side,side),rtl);
     drawBrandEmblem(brandId,text(info,@"chassisKind"),brandHex,&p,emblem);
@@ -1058,7 +1062,7 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
     [LMRawColor(p.track) setFill];
     [trackPath fill];
 
-    unsigned int fillHex=percent>=95 ? p.critical : percent>=85 ? p.warning : aboutBrandHex(brand,&p);
+    unsigned int fillHex=percent>=95 ? p.critical : percent>=85 ? p.warning : p.accentFill;
     CGFloat fillW=percent>0 ? MAX(8,round(innerW*(percent/100.0))) : 0;
     if (fillW>0) {
         [NSGraphicsContext saveGraphicsState];
@@ -1832,6 +1836,94 @@ enum { PrinterRowCompact = 440 };
 
 @class DisplaySheet;
 @class BluetoothPairingSheet;
+
+typedef enum {
+    InputVisualMouseLeft,
+    InputVisualMouseRight,
+    InputVisualPadLeft,
+    InputVisualPadRight,
+    InputVisualClickTwoFinger,
+    InputVisualClickCorner,
+    InputVisualScrollTwoFinger,
+    InputVisualScrollEdge,
+    InputVisualScrollTraditional,
+    InputVisualScrollNatural
+} InputVisualKind;
+
+@interface InputDeviceSegments : LMSegments {
+    int layoutMode;
+    CGFloat cachedScale;
+}
+- (id)initWithTarget:(id)target action:(SEL)action;
+- (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)s selected:(int)sel;
+- (BOOL)isIconOnly;
+@end
+
+@interface InputVisualCard : NSButton {
+@public
+    InputVisualKind kind;
+    BOOL touchpadMode;
+    NSString *settingKey, *captionText;
+    int optionValue;
+    InputVisualCard *peerCard;
+    LMControlMotion motion;
+    NSTrackingRectTag tracking;
+    BOOL hovered, pressed, animating;
+    NSTimeInterval animStart, frameRequested;
+    CGFloat textScale;
+}
+- (void)configureKind:(InputVisualKind)k title:(NSString *)t caption:(NSString *)cap
+                  key:(NSString *)key value:(int)val selected:(BOOL)sel
+             touchpad:(BOOL)isPad scale:(CGFloat)s;
+- (void)startDemo;
+@end
+
+@interface PointingStickHeroView : NSView {
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configureScale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+@end
+
+@interface UserProfileHero : NSView {
+    NSDictionary *profile;
+    NSImage *avatarImage;
+    NSString *cachedPhotoB64;
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configure:(NSDictionary *)info scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+@end
+
+@interface UsersAvatarGallery : LMRowList {
+    SettingsView *owner;
+    NSArray *items;
+    NSString *selectedPath;
+    int columns, cursor, hoveredIndex;
+    CGFloat tileSide, tileHeight, pad;
+    CGFloat textScale;
+    BOOL enabled;
+    NSTrackingRectTag tracking;
+}
+- (void)configureOwner:(SettingsView *)view enabled:(BOOL)en hasPhoto:(BOOL)hasPhoto scale:(CGFloat)s;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+- (void)clearSelection;
+@end
+
+@interface WallpaperHeroRow : NSView {
+    NSString *wallpaperPath;
+    NSImage *previewImage;
+    NSString *cachedPreviewKey;
+    NSButton *browseBtn;
+    CGFloat textScale;
+    BOOL rtl;
+}
+- (void)configure:(NSString *)wall button:(NSButton *)btn scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
+@end
+
 @interface SettingsView : NSView <NSTextFieldDelegate, LMSplitButtonMenuProvider> {
     NSDictionary *state;
     NSArray *colors;
@@ -1873,8 +1965,14 @@ enum { PrinterRowCompact = 440 };
     DisplayArrangement *arrangement;
     SystemAboutHero *aboutHero;
     SystemStorageBar *aboutStorageBar;
+    InputDeviceSegments *deviceTabs;
+    PointingStickHeroView *stickHero;
+    UserProfileHero *userHero;
+    UsersAvatarGallery *userGallery;
+    WallpaperHeroRow *wallpaperHero;
     LMPeakMeter *sourceMeter;
     LMPreferenceRow *aboutHeroRow, *aboutStorageRow;
+    LMPreferenceRow *deviceTabsRow, *stickHeroRow, *userHeroRow, *userGalleryRow, *wallpaperHeroRow;
     NSMutableArray *cardRows;
     NSSet *addressKnown;
     BOOL addressBusy;
@@ -1920,6 +2018,1125 @@ enum { PrinterRowCompact = 440 };
 - (void)reviewHardwareReport;
 - (void)zoneChosen:(LMOptionSheet *)asked;
 - (void)takePhoto;
+- (void)cropChosenPhoto:(NSString *)chosenPath;
+@end
+
+static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
+    if (NSIsEmptyRect(rect)) return;
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *xf=[NSAffineTransform transform];
+    [xf translateXBy:NSMinX(rect) yBy:NSMinY(rect)];
+    [xf scaleXBy:NSWidth(rect)/18.0 yBy:NSHeight(rect)/18.0];
+    [xf concat];
+    [ink setStroke];
+    [ink setFill];
+    NSBezierPath *p=[NSBezierPath bezierPath];
+    [p setLineWidth:1.45];
+    [p setLineCapStyle:NSRoundLineCapStyle];
+    [p setLineJoinStyle:NSRoundLineJoinStyle];
+    switch (idx) {
+        case 0: { // Keyboard
+            [p appendBezierPathWithRoundedRect:NSMakeRect(1.5,3.8,15.0,10.4) xRadius:2.0 yRadius:2.0];
+            [p stroke];
+            CGFloat xs[]={4.2,7.4,10.6,13.8};
+            for (int i=0;i<4;i++) {
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(xs[i]-0.75,6.3,1.5,1.5)] fill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(xs[i]-0.7,8.7,1.4,1.4)] fill];
+            }
+            NSBezierPath *bar=[NSBezierPath bezierPath];
+            [bar setLineWidth:1.45]; [bar setLineCapStyle:NSRoundLineCapStyle];
+            [bar moveToPoint:NSMakePoint(5.4,11.6)];
+            [bar lineToPoint:NSMakePoint(12.6,11.6)];
+            [bar stroke];
+            break;
+        }
+        case 1: { // Mouse
+            [p appendBezierPathWithRoundedRect:NSMakeRect(4.3,1.8,9.4,14.4) xRadius:4.7 yRadius:4.7];
+            [p moveToPoint:NSMakePoint(9.0,2.2)];
+            [p lineToPoint:NSMakePoint(9.0,7.2)];
+            [p moveToPoint:NSMakePoint(4.6,7.4)];
+            [p lineToPoint:NSMakePoint(13.4,7.4)];
+            [p stroke];
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(8.2,4.0,1.6,2.4) xRadius:0.8 yRadius:0.8] fill];
+            break;
+        }
+        case 2: { // Touchpad
+            [p appendBezierPathWithRoundedRect:NSMakeRect(1.8,3.2,14.4,11.6) xRadius:2.2 yRadius:2.2];
+            [p moveToPoint:NSMakePoint(2.2,11.2)];
+            [p lineToPoint:NSMakePoint(15.8,11.2)];
+            [p moveToPoint:NSMakePoint(9.0,11.2)];
+            [p lineToPoint:NSMakePoint(9.0,14.5)];
+            [p stroke];
+            break;
+        }
+        case 3: { // Pointing Stick (TrackPoint dome + 3 top buttons)
+            [p appendBezierPathWithOvalInRect:NSMakeRect(5.2,3.0,7.6,7.6)];
+            [p stroke];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(8.1,5.9,1.8,1.8)] fill];
+            CGFloat d=2.1;
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(9.0-0.55,6.8-d-0.55,1.1,1.1)] fill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(9.0-0.55,6.8+d-0.55,1.1,1.1)] fill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(9.0-d-0.55,6.8-0.55,1.1,1.1)] fill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(9.0+d-0.55,6.8-0.55,1.1,1.1)] fill];
+            NSBezierPath *btns=[NSBezierPath bezierPath];
+            [btns setLineWidth:1.35]; [btns setLineCapStyle:NSRoundLineCapStyle];
+            [btns appendBezierPathWithRoundedRect:NSMakeRect(2.2,12.4,13.6,3.2) xRadius:1.2 yRadius:1.2];
+            [btns moveToPoint:NSMakePoint(6.7,12.5)]; [btns lineToPoint:NSMakePoint(6.7,15.5)];
+            [btns moveToPoint:NSMakePoint(11.3,12.5)]; [btns lineToPoint:NSMakePoint(11.3,15.5)];
+            [btns stroke];
+            break;
+        }
+        default: { // Dictation microphone
+            [p appendBezierPathWithRoundedRect:NSMakeRect(6.6,2.0,4.8,8.0) xRadius:2.4 yRadius:2.4];
+            [p appendBezierPathWithArcWithCenter:NSMakePoint(9.0,7.6) radius:4.6 startAngle:0 endAngle:180 clockwise:NO];
+            [p moveToPoint:NSMakePoint(9.0,12.2)]; [p lineToPoint:NSMakePoint(9.0,15.6)];
+            [p moveToPoint:NSMakePoint(6.2,15.6)]; [p lineToPoint:NSMakePoint(11.8,15.6)];
+            [p stroke];
+            break;
+        }
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+@implementation InputDeviceSegments
+- (id)initWithTarget:(id)target action:(SEL)action {
+    NSArray *labels=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
+    if ((self=[super initWithFrame:NSZeroRect labels:labels target:target action:action])) {
+        layoutMode=-1;
+        [self setEqualWidths:NO];
+        [self setSymbolSize:17.0 aboveTitle:NO];
+    }
+    return self;
+}
+- (BOOL)isIconOnly { return layoutMode==2; }
+- (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color {
+    drawInputDeviceGlyphInRect((int)index,rect,color);
+}
+- (void)setSelectedIndex:(NSInteger)index {
+    [super setSelectedIndex:index];
+    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
+    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation");
+    LMPalette pal=LMPaletteCurrent();
+    for (NSInteger i=0;i<5 && i<(NSInteger)[[self subviews] count];i++) {
+        LMSegmentButton *btn=(LMSegmentButton *)[self buttonAtIndex:i];
+        NSString *shown=layoutMode==0 ? [fullTitles objectAtIndex:(NSUInteger)i]
+            : (layoutMode==1 ? [shortTitles objectAtIndex:(NSUInteger)i] : @"");
+        [btn configure:[fullTitles objectAtIndex:(NSUInteger)i] label:shown selected:(i==selected) palette:pal];
+    }
+}
+- (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)s selected:(int)sel {
+    CGFloat sc=MAX(1.0,s);
+    int nextMode=(width>=round(512*sc)) ? 0 : (width>=round(356*sc) ? 1 : 2);
+    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
+    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation");
+    if (nextMode!=layoutMode || fabs(sc-cachedScale)>0.01) {
+        layoutMode=nextMode;
+        cachedScale=sc;
+        [self setEqualWidths:(layoutMode==2)];
+        CGFloat iconSide=round((layoutMode==2 ? 19.0 : 17.0)*MIN(sc,1.35));
+        [self setSymbolSize:iconSide aboveTitle:(layoutMode==1)];
+        NSFont *segFont=LMFont((layoutMode==1 ? LMTypeCaptionSize : LMTypeLabelSize)*sc,NO);
+        LMPalette pal=LMPaletteCurrent();
+        for (NSInteger i=0;i<5 && i<(NSInteger)[[self subviews] count];i++) {
+            LMSegmentButton *btn=(LMSegmentButton *)[self buttonAtIndex:i];
+            NSString *shown=layoutMode==0 ? [fullTitles objectAtIndex:(NSUInteger)i]
+                : (layoutMode==1 ? [shortTitles objectAtIndex:(NSUInteger)i] : @"");
+            [btn setFont:segFont];
+            [btn configure:[fullTitles objectAtIndex:(NSUInteger)i] label:shown selected:(i==sel) palette:pal];
+        }
+        [self resizeSubviewsWithOldSize:[self bounds].size];
+    }
+    [self setSelectedIndex:MAX(0,MIN(4,sel))];
+    if (layoutMode==1) return MAX(54.0,round(54.0*sc));
+    if (layoutMode==2) return MAX(LMSizeTouchTarget,round(44.0*sc));
+    return MAX(38.0,round(38.0*sc));
+}
+@end
+
+static void drawSmallArrow(CGFloat x, CGFloat y, BOOL up, NSColor *color, CGFloat scale) {
+    [color setStroke];
+    NSBezierPath *a=[NSBezierPath bezierPath];
+    [a setLineWidth:1.7*scale];
+    [a setLineCapStyle:NSRoundLineCapStyle];
+    [a setLineJoinStyle:NSRoundLineJoinStyle];
+    CGFloat h=6.5*scale, w=3.4*scale;
+    if (up) {
+        [a moveToPoint:NSMakePoint(x,y+h)];
+        [a lineToPoint:NSMakePoint(x,y-h)];
+        [a moveToPoint:NSMakePoint(x-w,y-h+w)];
+        [a lineToPoint:NSMakePoint(x,y-h)];
+        [a lineToPoint:NSMakePoint(x+w,y-h+w)];
+    } else {
+        [a moveToPoint:NSMakePoint(x,y-h)];
+        [a lineToPoint:NSMakePoint(x,y+h)];
+        [a moveToPoint:NSMakePoint(x-w,y+h-w)];
+        [a lineToPoint:NSMakePoint(x,y+h)];
+        [a lineToPoint:NSMakePoint(x+w,y+h-w)];
+    }
+    [a stroke];
+}
+
+static void drawFingerPill(CGFloat cx, CGFloat topY, CGFloat height, NSColor *fill, NSColor *stroke) {
+    NSRect r=NSMakeRect(cx-5.0,topY,10.0,height);
+    NSBezierPath *f=[NSBezierPath bezierPathWithRoundedRect:r xRadius:5.0 yRadius:5.0];
+    [fill setFill]; [f fill];
+    [stroke setStroke]; [f setLineWidth:1.2]; [f stroke];
+    // Subtle fingernail arc
+    [[stroke colorWithAlphaComponent:0.45] setStroke];
+    NSBezierPath *nail=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(cx-2.8,topY+2.2,5.6,4.2) xRadius:2.2 yRadius:2.2];
+    [nail setLineWidth:0.9];
+    [nail stroke];
+}
+
+@implementation InputVisualCard
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return [self isEnabled]; }
+- (BOOL)becomeFirstResponder {
+    [self startDemo];
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+- (BOOL)resignFirstResponder {
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+- (void)dealloc {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    [settingKey release];
+    [captionText release];
+    [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)win {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    hovered=NO;
+    if (!win) { animating=NO; frameRequested=0; }
+    [super viewWillMoveToWindow:win];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (tracking) [self removeTrackingRect:tracking];
+    NSPoint p=[self convertPoint:[[self window] mouseLocationOutsideOfEventStream] fromView:nil];
+    BOOL inside=[self window] && NSPointInRect(p,[self bounds]);
+    tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:inside];
+}
+- (void)configureKind:(InputVisualKind)k title:(NSString *)t caption:(NSString *)cap
+                  key:(NSString *)key value:(int)val selected:(BOOL)sel
+             touchpad:(BOOL)isPad scale:(CGFloat)s {
+    BOOL wasSelected=[self state]==NSOnState;
+    BOOL kindChanged=(kind!=k || touchpadMode!=isPad);
+    kind=k; touchpadMode=isPad; optionValue=val; textScale=MAX(1.0,s);
+    [self setTitle:t ?: @""];
+    [settingKey autorelease]; settingKey=[key copy];
+    [captionText autorelease]; captionText=[cap copy];
+    [self setState:sel ? NSOnState : NSOffState];
+    if (sel && (!wasSelected || kindChanged)) [self startDemo];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isAnimatedKind {
+    return kind==InputVisualScrollTraditional || kind==InputVisualScrollNatural;
+}
+- (void)startDemo {
+    if (![self isAnimatedKind] || LMReducedMotion()) {
+        animating=NO;
+        return;
+    }
+    animStart=LMMotionNow();
+    animating=YES;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    hovered=YES;
+    [self startDemo];
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseExited:(NSEvent *)event { hovered=NO; [self setNeedsDisplay:YES]; }
+- (void)mouseDown:(NSEvent *)event {
+    if (![self isEnabled]) return;
+    [[self window] makeFirstResponder:self];
+    pressed=YES; hovered=YES;
+    [self setNeedsDisplay:YES];
+    BOOL inside=YES;
+    while (YES) {
+        event=[[self window] nextEventMatchingMask:NSLeftMouseDraggedMask|NSLeftMouseUpMask|NSMouseExitedMask|NSMouseEnteredMask
+            untilDate:[NSDate distantFuture] inMode:NSEventTrackingRunLoopMode dequeue:YES];
+        if (!event) { inside=NO; break; }
+        NSPoint p=[self convertPoint:[event locationInWindow] fromView:nil];
+        inside=NSPointInRect(p,[self bounds]);
+        if (pressed!=inside) { pressed=inside; hovered=inside; [self setNeedsDisplay:YES]; }
+        if ([event type]==NSLeftMouseUp) break;
+    }
+    pressed=NO;
+    [self setNeedsDisplay:YES];
+    if (inside) {
+        LMControlActivate(&motion,self);
+        [self startDemo];
+        [self sendAction:[self action] to:[self target]];
+    }
+}
+- (void)performClick:(id)sender {
+    if (![self isEnabled]) return;
+    LMControlActivate(&motion,self);
+    [self startDemo];
+    [self sendAction:[self action] to:[self target]];
+}
+- (BOOL)accessibilityPerformPress {
+    if (![self isEnabled]) return NO;
+    [self performClick:nil];
+    return YES;
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars=[event charactersIgnoringModifiers];
+    unichar ch=[chars length] ? [chars characterAtIndex:0] : 0;
+    if (ch==NSLeftArrowFunctionKey || ch==NSRightArrowFunctionKey ||
+        ch==NSUpArrowFunctionKey || ch==NSDownArrowFunctionKey) {
+        if (peerCard && [peerCard isEnabled]) {
+            [[self window] makeFirstResponder:peerCard];
+            [peerCard performClick:nil];
+        }
+        return;
+    }
+    if (ch==' ' || ch=='\r' || ch=='\n' || ch==NSEnterCharacter) {
+        if (![event isARepeat]) [self performClick:nil];
+        return;
+    }
+    [super keyDown:event];
+}
+- (NSString *)accessibilityLabel {
+    NSString *base=[captionText length] ? [NSString stringWithFormat:@"%@, %@",[self title],captionText] : [self title];
+    return [NSString stringWithFormat:@"%@%@",base,[self state] ? @", selected" : @""];
+}
+- (void)drawIllustrationInRect:(NSRect)stage stroke:(double)stroke selected:(BOOL)selected palette:(const LMPalette *)p {
+    CGFloat cx=NSMidX(stage), cy=NSMidY(stage);
+    NSColor *accentFill=LMRawColor(p->accentFill);
+    NSColor *accentText=LMRawColor(p->accentText);
+    NSColor *accentSoft=LMRawColor(p->accentSoft);
+    NSColor *deviceBg=LMRawColor(p->windowBg);
+    NSColor *deviceBorder=LMRawColor(selected ? p->accentBorder : p->borderStrong);
+    NSColor *fingerFill=LMRawColor(p->dark ? 0xD8E2F2u : 0xF8FAFCu);
+    NSColor *fingerStroke=LMRawColor(selected ? p->accentText : p->mutedStrong);
+
+    if (kind==InputVisualMouseLeft || kind==InputVisualMouseRight) {
+        BOOL left=(kind==InputVisualMouseLeft);
+        NSRect m=NSMakeRect(cx-21,cy-28,42,56);
+        NSBezierPath *body=[NSBezierPath bezierPathWithRoundedRect:m xRadius:20 yRadius:20];
+        [deviceBg setFill]; [body fill];
+        [NSGraphicsContext saveGraphicsState];
+        [body addClip];
+        NSRect activeHalf=left ? NSMakeRect(NSMinX(m),NSMinY(m),21,25) : NSMakeRect(NSMidX(m),NSMinY(m),21,25);
+        [(selected ? accentFill : [accentFill colorWithAlphaComponent:0.65]) setFill];
+        NSRectFillUsingOperation(activeHalf,NSCompositeSourceOver);
+        [NSGraphicsContext restoreGraphicsState];
+        [deviceBorder setStroke]; [body setLineWidth:1.6]; [body stroke];
+        NSBezierPath *div=[NSBezierPath bezierPath];
+        [div setLineWidth:1.2];
+        [div moveToPoint:NSMakePoint(NSMinX(m)+2,NSMinY(m)+25)];
+        [div lineToPoint:NSMakePoint(NSMaxX(m)-2,NSMinY(m)+25)];
+        [div moveToPoint:NSMakePoint(cx,NSMinY(m)+2)];
+        [div lineToPoint:NSMakePoint(cx,NSMinY(m)+25)];
+        [deviceBorder setStroke]; [div stroke];
+        NSRect wheel=NSMakeRect(cx-2.5,NSMinY(m)+9,5,9);
+        [LMRawColor(p->controlBg) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:wheel xRadius:2.5 yRadius:2.5] fill];
+        [deviceBorder setStroke];
+        [[NSBezierPath bezierPathWithRoundedRect:wheel xRadius:2.5 yRadius:2.5] stroke];
+        // Subtle click arc over active button
+        CGFloat arcX=left ? (cx-11) : (cx+11);
+        NSBezierPath *arc=[NSBezierPath bezierPath];
+        [arc setLineWidth:1.5]; [arc setLineCapStyle:NSRoundLineCapStyle];
+        [arc appendBezierPathWithArcWithCenter:NSMakePoint(arcX,NSMinY(m)+2) radius:7 startAngle:205 endAngle:335];
+        [accentText setStroke]; [arc stroke];
+        return;
+    }
+
+    if (kind==InputVisualPadLeft || kind==InputVisualPadRight) {
+        BOOL left=(kind==InputVisualPadLeft);
+        NSRect pad=NSMakeRect(cx-40,cy-24,80,48);
+        NSBezierPath *body=[NSBezierPath bezierPathWithRoundedRect:pad xRadius:7 yRadius:7];
+        [deviceBg setFill]; [body fill];
+        [NSGraphicsContext saveGraphicsState];
+        [body addClip];
+        NSRect zone=left ? NSMakeRect(NSMinX(pad),NSMaxY(pad)-15,40,15) : NSMakeRect(NSMidX(pad),NSMaxY(pad)-15,40,15);
+        [(selected ? accentFill : [accentFill colorWithAlphaComponent:0.65]) setFill];
+        NSRectFillUsingOperation(zone,NSCompositeSourceOver);
+        [NSGraphicsContext restoreGraphicsState];
+        [deviceBorder setStroke]; [body setLineWidth:1.5]; [body stroke];
+        NSBezierPath *div=[NSBezierPath bezierPath];
+        [div setLineWidth:1.15];
+        [div moveToPoint:NSMakePoint(NSMinX(pad)+2,NSMaxY(pad)-15)];
+        [div lineToPoint:NSMakePoint(NSMaxX(pad)-2,NSMaxY(pad)-15)];
+        [div moveToPoint:NSMakePoint(cx,NSMaxY(pad)-15)];
+        [div lineToPoint:NSMakePoint(cx,NSMaxY(pad)-1)];
+        [deviceBorder setStroke]; [div stroke];
+        return;
+    }
+
+    if (kind==InputVisualClickTwoFinger || kind==InputVisualClickCorner) {
+        NSRect pad=NSMakeRect(cx-40,cy-26,80,46);
+        NSBezierPath *body=[NSBezierPath bezierPathWithRoundedRect:pad xRadius:7 yRadius:7];
+        [deviceBg setFill]; [body fill];
+        if (kind==InputVisualClickCorner) {
+            [NSGraphicsContext saveGraphicsState];
+            [body addClip];
+            NSRect corner=NSMakeRect(NSMaxX(pad)-26,NSMaxY(pad)-17,26,17);
+            [accentSoft setFill]; NSRectFill(corner);
+            [accentFill setStroke];
+            NSBezierPath *cb=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(corner,1,1) xRadius:4 yRadius:4];
+            [cb setLineWidth:1.4]; [cb stroke];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        [deviceBorder setStroke]; [body setLineWidth:1.5]; [body stroke];
+        if (kind==InputVisualClickTwoFinger) {
+            for (int i=0;i<2;i++) {
+                CGFloat fx=cx+(i==0 ? -8.0 : 8.0), fy=cy-4.0;
+                [[accentFill colorWithAlphaComponent:0.22] setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(fx-7.5,fy-7.5,15,15)] fill];
+                [accentText setStroke];
+                NSBezierPath *ring=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(fx-6.5,fy-6.5,13,13)];
+                [ring setLineWidth:1.2]; [ring stroke];
+                drawFingerPill(fx,fy-1.0,27.0,fingerFill,fingerStroke);
+            }
+        } else {
+            CGFloat fx=NSMaxX(pad)-13.0, fy=NSMaxY(pad)-8.5;
+            [[accentFill colorWithAlphaComponent:0.28] setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(fx-7.5,fy-7.5,15,15)] fill];
+            drawFingerPill(fx,fy-1.5,24.0,fingerFill,fingerStroke);
+        }
+        return;
+    }
+
+    if (kind==InputVisualScrollTwoFinger || kind==InputVisualScrollEdge) {
+        NSRect pad=NSMakeRect(cx-40,cy-25,80,48);
+        NSBezierPath *body=[NSBezierPath bezierPathWithRoundedRect:pad xRadius:7 yRadius:7];
+        [deviceBg setFill]; [body fill];
+        if (kind==InputVisualScrollEdge) {
+            [NSGraphicsContext saveGraphicsState];
+            [body addClip];
+            NSRect strip=NSMakeRect(NSMaxX(pad)-13,NSMinY(pad),13,NSHeight(pad));
+            [accentSoft setFill]; NSRectFill(strip);
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        [deviceBorder setStroke]; [body setLineWidth:1.5]; [body stroke];
+        if (kind==InputVisualScrollTwoFinger) {
+            drawSmallArrow(cx-19,cy-2,YES,accentText,0.85);
+            drawSmallArrow(cx-19,cy+10,NO,[accentText colorWithAlphaComponent:0.6],0.75);
+            drawFingerPill(cx-3.0,cy-7.0,28.0,fingerFill,fingerStroke);
+            drawFingerPill(cx+11.0,cy-7.0,28.0,fingerFill,fingerStroke);
+        } else {
+            CGFloat fx=NSMaxX(pad)-6.5;
+            drawSmallArrow(fx-14,cy-2,YES,accentText,0.85);
+            drawFingerPill(fx,cy-6.0,27.0,fingerFill,fingerStroke);
+        }
+        return;
+    }
+
+    // Animated Scroll Direction: mini document viewport + input gesture!
+    BOOL natural=(kind==InputVisualScrollNatural);
+    CGFloat gestureShift=(CGFloat)(-stroke*8.5); // fingers / wheel push UP
+    CGFloat docShift=(CGFloat)((natural ? -1.0 : 1.0)*stroke*10.5); // page follows (UP) or opposes (DOWN)
+
+    // Left: Mini document card with scrolling lines
+    NSRect doc=NSMakeRect(cx-58,cy-25,52,50);
+    NSBezierPath *docPath=[NSBezierPath bezierPathWithRoundedRect:doc xRadius:6 yRadius:6];
+    [deviceBg setFill]; [docPath fill];
+    [NSGraphicsContext saveGraphicsState];
+    [docPath addClip];
+    // Document top bar
+    [LMRawColor(p->surfaceAltBg) setFill];
+    NSRectFill(NSMakeRect(NSMinX(doc),NSMinY(doc),NSWidth(doc),10));
+    // Scrolling lines inside document body
+    NSBezierPath *contentClip=[NSBezierPath bezierPathWithRect:NSMakeRect(NSMinX(doc)+2,NSMinY(doc)+11,NSWidth(doc)-4,NSHeight(doc)-13)];
+    [contentClip addClip];
+    for (int row=-2; row<=6; row++) {
+        CGFloat ly=NSMinY(doc)+16.0+row*8.0+docShift;
+        BOOL highlight=(row==2);
+        CGFloat lw=(row%2==0) ? 34.0 : 26.0;
+        NSRect bar=NSMakeRect(NSMinX(doc)+7,ly,highlight ? 38.0 : lw,highlight ? 4.2 : 2.8);
+        [(highlight ? accentFill : [LMRawColor(p->muted) colorWithAlphaComponent:0.42]) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:1.5 yRadius:1.5] fill];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    [deviceBorder setStroke]; [docPath setLineWidth:1.4]; [docPath stroke];
+
+    // Middle: Page motion arrow (UP for Natural, DOWN for Traditional)
+    drawSmallArrow(cx+3,cy,natural,accentText,1.0);
+
+    // Right: Touchpad fingers or Mouse scroll wheel pushing UP
+    if (touchpadMode) {
+        NSRect miniPad=NSMakeRect(cx+16,cy-23,44,46);
+        NSBezierPath *mp=[NSBezierPath bezierPathWithRoundedRect:miniPad xRadius:6 yRadius:6];
+        [deviceBg setFill]; [mp fill];
+        [deviceBorder setStroke]; [mp setLineWidth:1.35]; [mp stroke];
+        drawFingerPill(NSMinX(miniPad)+15,cy-3+gestureShift,24.0,fingerFill,fingerStroke);
+        drawFingerPill(NSMinX(miniPad)+28,cy-3+gestureShift,24.0,fingerFill,fingerStroke);
+        drawSmallArrow(NSMaxX(miniPad)+7,cy-2,YES,accentText,0.82);
+    } else {
+        NSRect miniMouse=NSMakeRect(cx+20,cy-24,32,48);
+        NSBezierPath *mm=[NSBezierPath bezierPathWithRoundedRect:miniMouse xRadius:15 yRadius:15];
+        [deviceBg setFill]; [mm fill];
+        [deviceBorder setStroke]; [mm setLineWidth:1.4]; [mm stroke];
+        NSRect wheelWell=NSMakeRect(NSMidX(miniMouse)-3.2,NSMinY(miniMouse)+7,6.4,15);
+        [accentSoft setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:wheelWell xRadius:3.2 yRadius:3.2] fill];
+        CGFloat wy=NSMinY(wheelWell)+7.0+gestureShift*0.45;
+        [accentFill setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(miniMouse)-2.2,wy,4.4,4.4)] fill];
+        drawSmallArrow(NSMaxX(miniMouse)+8,cy-2,YES,accentText,0.85);
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    BOOL selected=[self state]==NSOnState;
+    BOOL focus=[[self window] firstResponder]==self;
+    LMControlUpdate(&motion,self,[self isEnabled],hovered,pressed,selected);
+    double press=MAX(0.0,motion.press.value);
+    double wash=MIN(LMOpacityPressed,MAX(0.0,motion.wash.value));
+
+    double stroke=0.0;
+    if (animating) {
+        if (LMReducedMotion() || ![self window] || [self isHiddenOrHasHiddenAncestor]) {
+            animating=NO;
+        } else {
+            double elapsed=LMMotionNow()-animStart;
+            if (elapsed>=2.10) {
+                animating=NO;
+            } else {
+                double cyc=fmod(MAX(0.0,elapsed),1.05);
+                if (cyc<0.42) stroke=0.5-0.5*cos(M_PI*(cyc/0.42));
+                else if (cyc<0.58) stroke=1.0;
+                else if (cyc<0.92) stroke=0.5+0.5*cos(M_PI*((cyc-0.58)/0.34));
+                else stroke=0.0;
+                LMRequestFrame(self,&frameRequested);
+            }
+        }
+    }
+
+    NSRect b=[self bounds];
+    CGFloat restR=selected ? LMRadiusControlSelected : LMRadiusWindow;
+    CGFloat pressR=selected ? LMRadiusControl : LMRadiusControlPressed;
+    CGFloat radius=LMInterpolateRadius(restR,pressR,press);
+    NSRect card=NSInsetRect(b,1.5,1.5);
+    NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:card xRadius:radius yRadius:radius];
+    unsigned int baseHex=selected ? LMMixHex(p.controlBg,p.accentSoft,p.dark ? 0.55 : 0.70) : p.controlBg;
+    [LMRawColor(wash>0.001 ? LMMixHex(baseHex,p.ink,wash) : baseHex) setFill];
+    [path fill];
+    [LMRawColor(selected ? p.accentFill : (hovered ? p.borderStrong : p.border)) setStroke];
+    [path setLineWidth:selected ? LMStrokeFocus : LMStrokeRule];
+    [path stroke];
+    if (focus) {
+        [LMColorInk() setStroke];
+        NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,4.5,4.5)
+            xRadius:MAX(3,radius-2.5) yRadius:MAX(3,radius-2.5)];
+        [ring setLineWidth:LMStrokeFocus];
+        [ring stroke];
+    }
+
+    CGFloat sc=MAX(1.0,textScale);
+    CGFloat footerH=round(46.0*sc);
+    NSRect stage=NSMakeRect(NSMinX(card)+LMSpace2,NSMinY(card)+LMSpace2,
+        MAX(40,NSWidth(card)-2*LMSpace2),MAX(48,NSHeight(card)-footerH-LMSpace2));
+    NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:stage xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(selected ? LMMixHex(p.surfaceAltBg,p.accentSoft,0.45) : p.surfaceAltBg) setFill];
+    [well fill];
+    [NSGraphicsContext saveGraphicsState];
+    [well addClip];
+    [self drawIllustrationInRect:stage stroke:stroke selected:selected palette:&p];
+    [NSGraphicsContext restoreGraphicsState];
+
+    // Radio indicator + option title + short subtitle
+    BOOL isRtl=[self userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat footY=NSMaxY(stage)+LMSpace2;
+    CGFloat radioSide=round(16.0*MIN(sc,1.25));
+    NSRect radioLog=NSMakeRect(NSMinX(card)+LMSpace3,footY+2,radioSide,radioSide);
+    NSRect radio=LMLogicalRect(b,radioLog,isRtl);
+    NSBezierPath *rCircle=[NSBezierPath bezierPathWithOvalInRect:radio];
+    if (selected) {
+        [LMRawColor(p.accentFill) setFill]; [rCircle fill];
+        CGFloat dot=round(radioSide*0.42);
+        [LMRawColor(p.onAccent) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMidX(radio)-dot/2,NSMidY(radio)-dot/2,dot,dot)] fill];
+    } else {
+        [LMRawColor(p.windowBg) setFill]; [rCircle fill];
+        [LMRawColor(p.checkboxBorder) setStroke]; [rCircle setLineWidth:1.4]; [rCircle stroke];
+    }
+
+    CGFloat tx=NSMinX(card)+LMSpace3+radioSide+LMSpace2;
+    CGFloat tw=MAX(40,NSWidth(card)-LMSpace3*2-radioSide-LMSpace2);
+    NSFont *titleFont=LMFontWeight(round(13.5*sc),selected ? LMTypeSemiBoldWeight : LMTypeMediumWeight);
+    NSFont *capFont=LMFont(round(11.5*sc),NO);
+    CGFloat th=ceil([titleFont defaultLineHeightForFont]);
+    NSRect tRect=LMLogicalRect(b,NSMakeRect(tx,footY,tw,th+2),isRtl);
+    LMDrawLabel([self title],tRect,titleFont,LMRawColor(p.ink));
+    if ([captionText length]) {
+        CGFloat ch=ceil([capFont defaultLineHeightForFont]);
+        NSRect cRect=LMLogicalRect(b,NSMakeRect(tx,footY+th+1,tw,ch+2),isRtl);
+        LMDrawLabel(captionText,cRect,capFont,LMRawColor(p.muted));
+    }
+}
+@end
+
+@implementation PointingStickHeroView
+- (BOOL)isFlipped { return YES; }
+- (void)configureScale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    textScale=MAX(1.0,s); rtl=rightToLeft;
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    return @"Pointing Stick and top buttons. Hold the middle button and push the stick to scroll in any direction.";
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    CGFloat sc=MAX(1.0,s);
+    BOOL narrow=width<400;
+    if (narrow) return round(164*sc);
+    NSFont *subFont=LMFont(LMTypeCaptionSize*sc,NO);
+    CGFloat tw=MAX(100,width-158-LMSpace5*2);
+    CGFloat sh=aboutTextHeight(@"Hold the middle button and push the stick to scroll smoothly in any direction.",subFont,tw);
+    return MAX(round(108*sc),LMSpace4*2+ceil(LMTypeLabelHeight*sc)+LMSpace2+sh);
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    NSRect card=NSInsetRect(b,0.5,0.5);
+    NSBezierPath *plate=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    [LMRawColor(p.controlBg) setFill]; [plate fill];
+    [LMRawColor(p.border) setStroke]; [plate setLineWidth:LMStrokeRule]; [plate stroke];
+
+    BOOL narrow=NSWidth(b)<400;
+    NSRect artLog=narrow ? NSMakeRect(floor((NSWidth(b)-138)/2),LMSpace3,138,76)
+                         : NSMakeRect(LMSpace4,floor((NSHeight(b)-78)/2),138,78);
+    NSRect art=narrow ? artLog : LMLogicalRect(b,artLog,rtl);
+    NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:art xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [LMRawColor(p.surfaceAltBg) setFill]; [well fill];
+
+    CGFloat ax=NSMidX(art), ay=NSMinY(art)+8;
+    // Keycaps G, H, B around the TrackPoint dome
+    NSRect keys[3]={
+        NSMakeRect(ax-45,ay,26,22),
+        NSMakeRect(ax+19,ay,26,22),
+        NSMakeRect(ax-13,ay+24,26,18)
+    };
+    NSString *letters[3]={@"G",@"H",@"B"};
+    for (int i=0;i<3;i++) {
+        NSBezierPath *kp=[NSBezierPath bezierPathWithRoundedRect:keys[i] xRadius:4 yRadius:4];
+        [LMRawColor(p.windowBg) setFill]; [kp fill];
+        [LMRawColor(p.borderStrong) setStroke]; [kp setLineWidth:1.0]; [kp stroke];
+        LMDrawLabel(letters[i],NSMakeRect(NSMinX(keys[i])+5,NSMinY(keys[i])+3,16,15),
+            LMFont(10,YES),LMRawColor(p.muted));
+    }
+    // Textured crimson/accent pointing stick dome in the center
+    NSRect dome=NSMakeRect(ax-8.5,ay+12,17,17);
+    [LMRawColor(0xE2231Au) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:dome] fill];
+    [LMRawColor(0x9E140Eu) setStroke];
+    [[NSBezierPath bezierPathWithOvalInRect:dome] stroke];
+    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.82] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(ax-1.1,ay+19.4,2.2,2.2)] fill];
+    for (int i=0;i<4;i++) {
+        double ang=i*M_PI_2;
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(ax+3.8*cos(ang)-0.9,ay+20.5+3.8*sin(ang)-0.9,1.8,1.8)] fill];
+    }
+    // Three physical top buttons below (Left | Middle Scroll | Right)
+    NSRect btnStrip=NSMakeRect(ax-48,ay+46,96,17);
+    NSBezierPath *bs=[NSBezierPath bezierPathWithRoundedRect:btnStrip xRadius:4 yRadius:4];
+    [LMRawColor(p.windowBg) setFill]; [bs fill];
+    NSRect midBtn=NSMakeRect(ax-15,ay+46,30,17);
+    [LMRawColor(p.accentSoft) setFill];
+    NSRectFill(NSInsetRect(midBtn,1,1));
+    [LMRawColor(p.accentFill) setFill];
+    for (int d=-1;d<=1;d++)
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(ax+d*5-1.1,ay+53.4,2.2,2.2)] fill];
+    [LMRawColor(p.borderStrong) setStroke]; [bs setLineWidth:1.1]; [bs stroke];
+    NSBezierPath *divs=[NSBezierPath bezierPath];
+    [divs moveToPoint:NSMakePoint(ax-15,NSMinY(btnStrip))]; [divs lineToPoint:NSMakePoint(ax-15,NSMaxY(btnStrip))];
+    [divs moveToPoint:NSMakePoint(ax+15,NSMinY(btnStrip))]; [divs lineToPoint:NSMakePoint(ax+15,NSMaxY(btnStrip))];
+    [divs stroke];
+
+    NSTextAlignment align=narrow ? NSCenterTextAlignment : (rtl ? NSRightTextAlignment : NSLeftTextAlignment);
+    NSFont *tFont=LMFontWeight(LMTypeLabelSize*textScale,LMTypeSemiBoldWeight);
+    NSFont *sFont=LMFont(LMTypeCaptionSize*textScale,NO);
+    NSString *title=@"Pointing Stick & Top Buttons";
+    NSString *body=@"Hold the middle button and push the stick to scroll smoothly in any direction.";
+    if (narrow) {
+        CGFloat tw=MAX(80,NSWidth(b)-2*LMSpace4);
+        CGFloat ty=NSMaxY(art)+LMSpace2;
+        CGFloat th=aboutTextHeight(title,tFont,tw);
+        aboutDrawWrapped(title,NSMakeRect(LMSpace4,ty,tw,th+2),tFont,LMRawColor(p.ink),align);
+        CGFloat sh=aboutTextHeight(body,sFont,tw);
+        aboutDrawWrapped(body,NSMakeRect(LMSpace4,ty+th+4,tw,sh+2),sFont,LMRawColor(p.muted),align);
+    } else {
+        CGFloat tx=LMSpace4+138+LMSpace4;
+        CGFloat tw=MAX(80,NSWidth(b)-tx-LMSpace4);
+        CGFloat th=aboutTextHeight(title,tFont,tw);
+        CGFloat sh=aboutTextHeight(body,sFont,tw);
+        CGFloat ty=floor((NSHeight(b)-(th+4+sh))/2);
+        aboutDrawWrapped(title,LMLogicalRect(b,NSMakeRect(tx,ty,tw,th+2),rtl),tFont,LMRawColor(p.ink),align);
+        aboutDrawWrapped(body,LMLogicalRect(b,NSMakeRect(tx,ty+th+4,tw,sh+2),rtl),sFont,LMRawColor(p.muted),align);
+    }
+}
+@end
+
+@implementation UserProfileHero
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    [profile release];
+    [avatarImage release];
+    [cachedPhotoB64 release];
+    [super dealloc];
+}
+- (void)configure:(NSDictionary *)info scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [profile release]; profile=[info retain];
+    textScale=MAX(1.0,s); rtl=rightToLeft;
+    NSString *b64=text(info,@"photo");
+    if (![b64 isEqual:cachedPhotoB64 ?: @""]) {
+        [cachedPhotoB64 release]; cachedPhotoB64=[b64 copy];
+        [avatarImage release]; avatarImage=nil;
+        if ([b64 length]) {
+            NSData *raw=[[[NSData alloc] initWithBase64EncodedString:b64 options:0] autorelease];
+            if ([raw length]) avatarImage=[[NSImage alloc] initWithData:raw];
+        }
+    }
+    [self setNeedsDisplay:YES];
+}
+- (NSString *)accessibilityLabel {
+    NSString *login=text(profile,@"login");
+    NSString *name=[text(profile,@"name") length] ? text(profile,@"name") : login;
+    NSString *role=number(profile,@"admin") ? @"Administrator" : @"Standard user";
+    return [NSString stringWithFormat:@"%@, %@, @%@",name,role,login];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    CGFloat sc=MAX(1.0,s);
+    BOOL narrow=width<380;
+    CGFloat pad=narrow ? LMSpace3 : LMSpace5;
+    CGFloat side=narrow ? round(64*sc) : round(88*sc);
+    return MAX(pad*2+side, round((narrow ? 104 : 128)*sc));
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    NSRect card=NSInsetRect(b,0.5,0.5);
+    NSBezierPath *plate=[NSBezierPath bezierPathWithRoundedRect:card xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    unsigned int heroBg=LMMixHex(p.controlBg,p.accentSoft,p.dark ? 0.16 : 0.28);
+    [LMRawColor(heroBg) setFill]; [plate fill];
+    [LMRawColor(p.border) setStroke]; [plate setLineWidth:LMStrokeRule]; [plate stroke];
+
+    CGFloat w=NSWidth(b);
+    BOOL narrow=w<380;
+    CGFloat pad=narrow ? LMSpace3 : LMSpace5;
+    CGFloat side=narrow ? round(64*MIN(textScale,1.25)) : round(88*MIN(textScale,1.25));
+    CGFloat radius=round(side*0.30); // Official sign-in 30% squircle shape
+    NSRect avLog=NSMakeRect(pad,floor((NSHeight(b)-side)/2),side,side);
+    NSRect av=LMLogicalRect(b,avLog,rtl);
+    NSBezierPath *sq=[NSBezierPath bezierPathWithRoundedRect:av xRadius:radius yRadius:radius];
+
+    NSString *login=text(profile,@"login");
+    NSString *displayName=[text(profile,@"name") length] ? text(profile,@"name") : login;
+    [NSGraphicsContext saveGraphicsState];
+    [sq addClip];
+    NSSize imgSz=avatarImage ? [avatarImage size] : NSZeroSize;
+    if (avatarImage && imgSz.width>0 && imgSz.height>0) {
+        CGFloat cropSide=MIN(imgSz.width,imgSz.height);
+        NSRect crop=NSMakeRect((imgSz.width-cropSide)/2,(imgSz.height-cropSide)/2,cropSide,cropSide);
+        [avatarImage drawInRect:av fromRect:crop operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+    } else {
+        [LMRawColor(p.accentSoft) setFill]; [sq fill];
+        NSString *initials=LMPersonInitials(displayName);
+        CGFloat pt=round(side*0.36);
+        NSFont *iFont=LMFontWeight(pt,LMTypeSemiBoldWeight);
+        NSDictionary *attrs=[NSDictionary dictionaryWithObjectsAndKeys:
+            iFont, NSFontAttributeName, LMRawColor(p.accentText), NSForegroundColorAttributeName, nil];
+        NSSize ts=[initials sizeWithAttributes:attrs];
+        [initials drawAtPoint:NSMakePoint(NSMidX(av)-ts.width/2,NSMidY(av)-ts.height/2) withAttributes:attrs];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    [LMRawColor(avatarImage ? p.borderStrong : p.accentBorder) setStroke];
+    [sq setLineWidth:1.25];
+    [sq stroke];
+
+    CGFloat tx=pad+side+(narrow ? LMSpace3 : LMSpace4);
+    CGFloat tw=MAX(60,w-tx-pad);
+    BOOL isAdmin=number(profile,@"admin");
+    NSString *role=isAdmin ? @"Administrator" : @"Standard User";
+    NSFont *badgeFont=LMFontWeight(round(11.0*textScale),LMTypeSemiBoldWeight);
+    NSFont *nameFont=LMFontWeight(round((narrow ? 18.0 : 22.0)*textScale),LMTypeSemiBoldWeight);
+    NSFont *metaFont=LMFont(LMTypeCaptionSize*textScale,NO);
+
+    CGFloat bh=ceil(LMTypeCaptionHeight*textScale)+4;
+    CGFloat bw=MIN(tw,ceil([badgeFont widthOfString:role])+LMSpace4);
+    CGFloat nh=ceil([nameFont defaultLineHeightForFont]);
+    CGFloat mh=ceil([metaFont defaultLineHeightForFont]);
+    CGFloat totalH=bh+LMSpace1+nh+2+mh;
+    CGFloat y=MAX(LMSpace2,floor((NSHeight(b)-totalH)/2));
+
+    NSRect pill=LMLogicalRect(b,NSMakeRect(tx,y,bw,bh),rtl);
+    [LMRawColor(isAdmin ? p.accentSoft : p.surfaceAltBg) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:bh/2 yRadius:bh/2] fill];
+    CGFloat bth=ceil([badgeFont defaultLineHeightForFont]);
+    aboutDrawWrapped(role,NSMakeRect(NSMinX(pill)+LMSpace2,NSMinY(pill)+floor((bh-bth)/2),
+        MAX(1,NSWidth(pill)-LMSpace4),bth+1),badgeFont,
+        LMRawColor(isAdmin ? p.accentText : p.mutedStrong),NSCenterTextAlignment);
+    y+=bh+LMSpace1;
+
+    NSRect nameRect=LMLogicalRect(b,NSMakeRect(tx,y,tw,nh+2),rtl);
+    LMDrawLabel(displayName,nameRect,nameFont,LMRawColor(p.ink));
+    y+=nh+2;
+
+    NSString *email=text(profile,@"email");
+    NSString *handle=[email length] ? [NSString stringWithFormat:@"@%@  ·  %@",login,email]
+        : [NSString stringWithFormat:@"@%@  ·  Shown on sign-in and lock screens",login];
+    NSRect metaRect=LMLogicalRect(b,NSMakeRect(tx,y,tw,mh+2),rtl);
+    LMDrawLabel(handle,metaRect,metaFont,LMRawColor(p.muted));
+}
+@end
+
+static NSArray *bundledProfileAvatars(void) {
+    static NSArray *cached=nil;
+    if (cached) return cached;
+    static NSString *const ids[]={
+        @"lantern",@"moth",@"cat",@"fox",@"owl",
+        @"hare",@"heron",@"koi",@"firefly",@"beetle",
+        @"fern",@"lighthouse",@"moon",@"sun",@"tea"
+    };
+    static NSString *const names[]={
+        @"Paper lantern",@"Luna moth",@"Night cat",@"Dusk fox",@"Barn owl",
+        @"Tawny hare",@"Night heron",@"Copper koi",@"Firefly",@"Stag beetle",
+        @"Moon fern",@"Lighthouse",@"Crescent moon",@"Dusk sun",@"Tea bowl"
+    };
+    NSArray *dirs=[NSArray arrayWithObjects:
+        [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"Pictures"] ?: @"",
+        @"/opt/LumenWelcome.app/Resources/Pictures",
+        @"/usr/lib/GNUstep/Applications/LumenWelcome.app/Resources/Pictures",
+        @"welcome/pictures",
+        @"/source/welcome/pictures",
+        nil];
+    NSFileManager *fm=[NSFileManager defaultManager];
+    NSMutableArray *found=[NSMutableArray arrayWithCapacity:15];
+    for (int i=0;i<15;i++) {
+        NSString *hit=nil;
+        for (NSString *dir in dirs) {
+            if (![dir length]) continue;
+            NSString *cand=[dir stringByAppendingPathComponent:[ids[i] stringByAppendingString:@".png"]];
+            if ([fm isReadableFileAtPath:cand]) { hit=cand; break; }
+        }
+        if (!hit) continue;
+        NSImage *img=[[[NSImage alloc] initWithContentsOfFile:hit] autorelease];
+        if (!img || [img size].width<=0) continue;
+        [found addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            ids[i],@"id", names[i],@"name", hit,@"path", img,@"image", nil]];
+    }
+    cached=[found copy];
+    return cached;
+}
+
+@implementation UsersAvatarGallery
+- (BOOL)isFlipped { return YES; }
+- (id)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        hoveredIndex=-1; cursor=0; enabled=YES; textScale=1.0;
+    }
+    return self;
+}
+- (void)dealloc {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    [items release];
+    [selectedPath release];
+    [super dealloc];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)win {
+    if (tracking) { [self removeTrackingRect:tracking]; tracking=0; }
+    hoveredIndex=-1;
+    [super viewWillMoveToWindow:win];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (tracking) [self removeTrackingRect:tracking];
+    tracking=[self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+}
+- (void)clearSelection {
+    [selectedPath release]; selectedPath=nil;
+    [self setNeedsDisplay:YES];
+}
+- (void)configureOwner:(SettingsView *)view enabled:(BOOL)en hasPhoto:(BOOL)hasPhoto scale:(CGFloat)s {
+    owner=view; enabled=en; textScale=MAX(1.0,s);
+    if (!hasPhoto) { [selectedPath release]; selectedPath=nil; }
+    if (!items) items=[bundledProfileAvatars() retain];
+    NSMutableArray *ids=[NSMutableArray arrayWithCapacity:[items count]];
+    NSString *selID=nil;
+    for (NSDictionary *entry in items) {
+        NSString *eid=text(entry,@"id");
+        [ids addObject:eid];
+        if (selectedPath && [text(entry,@"path") isEqual:selectedPath]) selID=eid;
+    }
+    if (cursor>=(int)[items count]) cursor=0;
+    [self publishRows:ids selected:selID];
+    [self setNeedsDisplay:YES];
+}
+- (void)computeGridForWidth:(CGFloat)width {
+    pad=LMSpace3;
+    CGFloat inner=MAX(120,width-2*pad);
+    columns=inner>=440 ? 5 : (inner>=300 ? 4 : 3);
+    CGFloat gap=LMSpace2;
+    tileSide=floor((inner-(columns-1)*gap)/columns);
+    tileHeight=tileSide;
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    if (!items) items=[bundledProfileAvatars() retain];
+    if (![items count]) return 0;
+    [self computeGridForWidth:width];
+    int rows=((int)[items count]+columns-1)/columns;
+    return 2*pad+rows*tileHeight+MAX(0,rows-1)*LMSpace2;
+}
+- (NSRect)tileRect:(NSUInteger)i {
+    if (!columns || i>=[items count]) return NSZeroRect;
+    [self computeGridForWidth:NSWidth([self bounds])];
+    BOOL isRtl=[self userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
+    int col=(int)(i%columns), row=(int)(i/columns);
+    CGFloat lx=pad+col*(tileSide+LMSpace2);
+    CGFloat ly=pad+row*(tileHeight+LMSpace2);
+    NSRect logical=NSMakeRect(lx,ly,tileSide,tileHeight);
+    return LMLogicalRect([self bounds],logical,isRtl);
+}
+- (NSInteger)indexAtPoint:(NSPoint)p {
+    for (NSUInteger i=0;i<[items count];i++)
+        if (NSPointInRect(p,[self tileRect:i])) return (NSInteger)i;
+    return -1;
+}
+- (void)mouseMoved:(NSEvent *)event {
+    NSInteger next=[self indexAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (next!=hoveredIndex) { hoveredIndex=(int)next; [self setNeedsDisplay:YES]; }
+}
+- (void)mouseExited:(NSEvent *)event {
+    if (hoveredIndex!=-1) { hoveredIndex=-1; [self setNeedsDisplay:YES]; }
+}
+- (BOOL)acceptsFirstResponder { return enabled && [items count]>0; }
+- (BOOL)lumenAccessibilityIsGrid { return YES; }
+- (NSString *)accessibilityLabel { return @"Profile illustrations"; }
+- (NSRect)rectForRow:(NSUInteger)i { return [self tileRect:i]; }
+- (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
+    if (i>=[items count]) return @"";
+    NSDictionary *entry=[items objectAtIndex:i];
+    BOOL sel=selectedPath && [text(entry,@"path") isEqual:selectedPath];
+    return [NSString stringWithFormat:@"%@%@",text(entry,@"name"),sel ? @", selected" : @""];
+}
+- (BOOL)lumenAccessibilityFocusAtIndex:(NSUInteger)i {
+    if (i>=[items count]) return NO;
+    cursor=(int)i;
+    return [super lumenAccessibilityFocusAtIndex:i];
+}
+- (BOOL)selectRow:(NSUInteger)i {
+    if (!enabled || i>=[items count] || ![self lumenAccessibilityFocusAtIndex:i]) return NO;
+    NSDictionary *entry=[items objectAtIndex:i];
+    NSString *p=text(entry,@"path");
+    if (![p length]) return NO;
+    [selectedPath autorelease]; selectedPath=[p copy];
+    [self setNeedsDisplay:YES];
+    [owner send:@"user.photo" value:p];
+    return YES;
+}
+- (BOOL)activateRow:(NSUInteger)i { return [self selectRow:i]; }
+- (void)mouseDown:(NSEvent *)event {
+    if (!enabled) return;
+    NSInteger i=[self indexAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (i>=0) {
+        [[self window] makeFirstResponder:self];
+        [self selectRow:(NSUInteger)i];
+    }
+}
+- (void)keyDown:(NSEvent *)event {
+    if (!enabled || ![items count]) { [super keyDown:event]; return; }
+    NSString *keys=[event charactersIgnoringModifiers];
+    if (![keys length]) return;
+    unichar key=[keys characterAtIndex:0];
+    if (key==' ' || key=='\r' || key=='\n' || key==NSEnterCharacter) {
+        if (![event isARepeat]) [self selectRow:(NSUInteger)cursor];
+        return;
+    }
+    NSUInteger next=LMCollectionMove((LMCollectionLayout){.columns=MAX(1,columns),.count=[items count]},cursor,key);
+    if ((int)next!=cursor) {
+        [self lumenAccessibilityFocusAtIndex:next];
+        [self setNeedsDisplay:YES];
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    if (![items count]) return;
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    [self computeGridForWidth:NSWidth(b)];
+    NSBezierPath *plate=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5)
+        xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    [LMRawColor(p.controlBg) setFill]; [plate fill];
+    [LMRawColor(p.border) setStroke]; [plate setLineWidth:LMStrokeRule]; [plate stroke];
+
+    BOOL viewFocused=[[self window] firstResponder]==self;
+    for (NSUInteger i=0;i<[items count];i++) {
+        NSRect cell=[self tileRect:i];
+        if (!NSIntersectsRect(cell,dirty)) continue;
+        NSDictionary *entry=[items objectAtIndex:i];
+        BOOL sel=selectedPath && [text(entry,@"path") isEqual:selectedPath];
+        BOOL hov=!sel && hoveredIndex==(int)i && enabled;
+        BOOL foc=viewFocused && cursor==(int)i;
+        CGFloat cellR=round(MIN(NSWidth(cell),NSHeight(cell))*0.28);
+        NSRect outer=NSInsetRect(cell,1,1);
+        NSBezierPath *tileBg=[NSBezierPath bezierPathWithRoundedRect:outer xRadius:cellR yRadius:cellR];
+        [LMRawColor(sel ? p.accentSoft : (hov ? LMMixHex(p.surfaceAltBg,p.ink,LMOpacityHover) : p.surfaceAltBg)) setFill];
+        [tileBg fill];
+
+        NSRect artRect=NSInsetRect(outer,5,5);
+        CGFloat artR=MAX(6,round(MIN(NSWidth(artRect),NSHeight(artRect))*0.28));
+        NSBezierPath *artClip=[NSBezierPath bezierPathWithRoundedRect:artRect xRadius:artR yRadius:artR];
+        [NSGraphicsContext saveGraphicsState];
+        [artClip addClip];
+        NSImage *img=[entry objectForKey:@"image"];
+        [img drawInRect:artRect fromRect:NSZeroRect operation:NSCompositeSourceOver
+            fraction:enabled ? 1.0 : 0.55 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+
+        [LMRawColor(sel ? p.accentFill : (hov ? p.borderStrong : p.border)) setStroke];
+        [tileBg setLineWidth:sel ? LMStrokeFocus : LMStrokeRule];
+        [tileBg stroke];
+
+        if (foc) {
+            [LMColorInk() setStroke];
+            NSBezierPath *ring=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(outer,2.5,2.5)
+                xRadius:MAX(4,cellR-2) yRadius:MAX(4,cellR-2)];
+            [ring setLineWidth:LMStrokeFocus];
+            [ring stroke];
+        }
+        if (sel) {
+            CGFloat badge=18.0;
+            NSRect br=NSMakeRect(NSMaxX(outer)-badge-3,NSMinY(outer)+3,badge,badge);
+            [LMRawColor(p.accentFill) setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:br] fill];
+            [LMRawColor(p.onAccent) setStroke];
+            NSBezierPath *chk=[NSBezierPath bezierPath];
+            [chk setLineWidth:1.8]; [chk setLineCapStyle:NSRoundLineCapStyle]; [chk setLineJoinStyle:NSRoundLineJoinStyle];
+            [chk moveToPoint:NSMakePoint(NSMinX(br)+5.0,NSMidY(br)+0.5)];
+            [chk lineToPoint:NSMakePoint(NSMinX(br)+8.0,NSMidY(br)+3.5)];
+            [chk lineToPoint:NSMakePoint(NSMaxX(br)-4.5,NSMidY(br)-3.0)];
+            [chk stroke];
+        }
+    }
+}
+@end
+
+@implementation WallpaperHeroRow
+- (BOOL)isFlipped { return YES; }
+- (void)dealloc {
+    [wallpaperPath release];
+    [previewImage release];
+    [cachedPreviewKey release];
+    [super dealloc];
+}
+- (void)layoutControls {
+    NSRect b=[self bounds];
+    if (NSWidth(b)<80 || !browseBtn) return;
+    NSFont *font=LMFont(LMTypeLabelSize*textScale,NO);
+    [browseBtn setFont:font];
+    CGFloat bw=lmPrefButtonWidth(browseBtn,font,textScale);
+    CGFloat bh=MAX(LMSizeControl,ceil([font defaultLineHeightForFont])+LMSpace3);
+    BOOL narrow=NSWidth(b)<360;
+    NSRect btnLog=narrow
+        ? NSMakeRect(LMSpace3,NSHeight(b)-LMSpace3-bh,MIN(NSWidth(b)-2*LMSpace3,bw),bh)
+        : NSMakeRect(NSWidth(b)-LMSpace4-bw,floor((NSHeight(b)-bh)/2),bw,bh);
+    [browseBtn setFrame:LMLogicalRect(b,btnLog,rtl)];
+}
+- (void)setFrame:(NSRect)frame {
+    [super setFrame:frame];
+    [self layoutControls];
+}
+- (void)configure:(NSString *)wall button:(NSButton *)btn scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+    [wallpaperPath autorelease]; wallpaperPath=[wall copy];
+    textScale=MAX(1.0,s); rtl=rightToLeft;
+    if (browseBtn!=btn) { [browseBtn removeFromSuperview]; browseBtn=btn; }
+    if (browseBtn && [browseBtn superview]!=self) [self addSubview:browseBtn];
+    NSString *key=wall ?: @"";
+    if (![key isEqual:cachedPreviewKey ?: @""]) {
+        [cachedPreviewKey release]; cachedPreviewKey=[key copy];
+        [previewImage release]; previewImage=nil;
+        NSFileManager *fm=[NSFileManager defaultManager];
+        NSString *leaf=wallpaperName(key);
+        NSArray *candidates=[NSArray arrayWithObjects:
+            [key hasPrefix:@"/"] ? key : @"",
+            [@"/usr/share/backgrounds/lumenstep" stringByAppendingPathComponent:leaf],
+            [@"backgrounds" stringByAppendingPathComponent:leaf],
+            [@"/source/backgrounds" stringByAppendingPathComponent:leaf],
+            nil];
+        for (NSString *cand in candidates) {
+            if ([cand length] && [fm isReadableFileAtPath:cand]) {
+                previewImage=[[NSImage alloc] initWithContentsOfFile:cand];
+                if (previewImage && [previewImage size].width>0) break;
+                [previewImage release]; previewImage=nil;
+            }
+        }
+    }
+    [self layoutControls];
+    [self setNeedsDisplay:YES];
+}
+- (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s {
+    CGFloat sc=MAX(1.0,s);
+    if (width<360) return round(136*sc);
+    return round(96*sc);
+}
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    NSRect b=[self bounds];
+    NSBezierPath *plate=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b,0.5,0.5)
+        xRadius:LMRadiusWindow yRadius:LMRadiusWindow];
+    [LMRawColor(p.controlBg) setFill]; [plate fill];
+    [LMRawColor(p.border) setStroke]; [plate setLineWidth:LMStrokeRule]; [plate stroke];
+
+    BOOL narrow=NSWidth(b)<360;
+    CGFloat thumbW=narrow ? 92 : 112, thumbH=narrow ? 58 : 70;
+    NSRect thumbLog=NSMakeRect(narrow ? LMSpace3 : LMSpace4,
+        narrow ? LMSpace3 : floor((NSHeight(b)-thumbH)/2),thumbW,thumbH);
+    NSRect thumb=LMLogicalRect(b,thumbLog,rtl);
+    NSBezierPath *tClip=[NSBezierPath bezierPathWithRoundedRect:thumb xRadius:LMRadiusControl yRadius:LMRadiusControl];
+    [NSGraphicsContext saveGraphicsState];
+    [tClip addClip];
+    if (previewImage && [previewImage size].width>0 && [previewImage size].height>0) {
+        NSSize sz=[previewImage size];
+        CGFloat targetAspect=NSWidth(thumb)/NSHeight(thumb), srcAspect=sz.width/sz.height;
+        NSRect src=srcAspect>targetAspect
+            ? NSMakeRect((sz.width-sz.height*targetAspect)/2,0,sz.height*targetAspect,sz.height)
+            : NSMakeRect(0,(sz.height-sz.width/targetAspect)/2,sz.width,sz.width/targetAspect);
+        [previewImage drawInRect:thumb fromRect:src operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+    } else {
+        // Stylized Dusk twilight landscape fallback when running without system backgrounds mounted.
+        for (int band=0;band<16;band++) {
+            double t=band/15.0;
+            unsigned int sky=LMMixHex(0x1E2952u,0xD96B43u,t);
+            [LMRawColor(sky) setFill];
+            CGFloat bh=ceil(NSHeight(thumb)/16.0)+1;
+            NSRectFill(NSMakeRect(NSMinX(thumb),NSMinY(thumb)+floor(t*NSHeight(thumb)),NSWidth(thumb),bh));
+        }
+        NSBezierPath *ridge=[NSBezierPath bezierPath];
+        [ridge moveToPoint:NSMakePoint(NSMinX(thumb),NSMaxY(thumb))];
+        [ridge lineToPoint:NSMakePoint(NSMinX(thumb),NSMaxY(thumb)-18)];
+        [ridge curveToPoint:NSMakePoint(NSMaxX(thumb),NSMaxY(thumb)-14)
+              controlPoint1:NSMakePoint(NSMinX(thumb)+thumbW*0.35,NSMaxY(thumb)-28)
+              controlPoint2:NSMakePoint(NSMinX(thumb)+thumbW*0.70,NSMaxY(thumb)-10)];
+        [ridge lineToPoint:NSMakePoint(NSMaxX(thumb),NSMaxY(thumb))];
+        [ridge closePath];
+        [LMRawColor(0x141B33u) setFill];
+        [ridge fill];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    [LMRawColor(p.borderStrong) setStroke];
+    [tClip setLineWidth:1.0];
+    [tClip stroke];
+
+    CGFloat btnReserve=narrow ? 0 : (NSWidth([browseBtn frame])+LMSpace4);
+    CGFloat tx=(narrow ? LMSpace3 : LMSpace4)+thumbW+LMSpace3;
+    CGFloat tw=MAX(50,NSWidth(b)-tx-LMSpace4-btnReserve);
+    NSFont *titleFont=LMFontWeight(LMTypeLabelSize*textScale,LMTypeSemiBoldWeight);
+    NSFont *subFont=LMFont(LMTypeCaptionSize*textScale,NO);
+    CGFloat th=ceil([titleFont defaultLineHeightForFont]);
+    CGFloat sh=ceil([subFont defaultLineHeightForFont]);
+    CGFloat ty=narrow ? (LMSpace3+floor((thumbH-(th+2+sh))/2)) : floor((NSHeight(b)-(th+2+sh))/2);
+
+    NSString *friendly=wallpaperDisplayTitle(wallpaperPath);
+    LMDrawLabel(friendly,LMLogicalRect(b,NSMakeRect(tx,ty,tw,th+2),rtl),titleFont,LMRawColor(p.ink));
+    LMDrawLabel(@"Desktop & sign-in background",LMLogicalRect(b,NSMakeRect(tx,ty+th+2,tw,sh+2),rtl),
+        subFont,LMRawColor(p.muted));
+}
 @end
 
 @implementation WallpaperGrid
@@ -2809,7 +4026,12 @@ enum { PrinterRowCompact = 440 };
     NSRect bounds=[self bounds];
     CGFloat h=NSHeight(bounds), top=0;
     rtl=[self userInterfaceLayoutDirection]==NSUserInterfaceLayoutDirectionRightToLeft;
-    CGFloat nav=MAX(LMLayoutNavigationMin,ceil([LMFont(LMTypeLabelSize*scale,YES) widthOfString:@"Fonts & Text Size"])+LMSpace10);
+    CGFloat widestCat=0;
+    for (int i=0;i<PageCount;i++) {
+        CGFloat tw=LMStableTextWidth(settingsPages[i].title,LMTypeLabelSize*scale,LMTypeSemiBoldWeight);
+        if (tw>widestCat) widestCat=tw;
+    }
+    CGFloat nav=MAX(LMLayoutNavigationInitial,ceil(widestCat)+LMSizeIcon+LMSpace2*5+18);
     LMLayout layout=LMColumns(bounds,(LMColumnOptions){.hasNavigation=YES,.rtl=rtl,
         .navigationMin=nav,.navigationWidth=nav,.detailMin=LMLayoutSettingsWidth-LMLayoutNavigationMin,
         .page=detail ? LMDetail : LMNavigation});
@@ -2901,6 +4123,11 @@ enum { PrinterRowCompact = 440 };
             CGFloat fw=LMFormWidth(cw,LMPageInset(cw));
             if (aboutHeroRow) aboutHeroRow->height=[aboutHero preferredHeightForWidth:fw scale:scale];
             if (aboutStorageRow) aboutStorageRow->height=[aboutStorageBar preferredHeightForWidth:fw scale:scale];
+            if (deviceTabsRow) deviceTabsRow->height=[deviceTabs configureForWidth:fw scale:scale selected:tab];
+            if (stickHeroRow) stickHeroRow->height=[stickHero preferredHeightForWidth:fw scale:scale];
+            if (userHeroRow) userHeroRow->height=[userHero preferredHeightForWidth:fw scale:scale];
+            if (userGalleryRow) userGalleryRow->height=[userGallery preferredHeightForWidth:fw scale:scale];
+            if (wallpaperHeroRow) wallpaperHeroRow->height=[wallpaperHero preferredHeightForWidth:fw scale:scale];
             for (LMPreferenceRow *row in cardRows)
                 row->height=[(BluetoothDeviceRow *)[row->controls firstObject] preferredHeightForWidth:fw scale:scale];
             [form fitWidth:cw minimumHeight:[content contentSize].height scale:scale rtl:rtl];
@@ -2908,6 +4135,27 @@ enum { PrinterRowCompact = 440 };
         }
         if ([galleryScroll superview]) {
             [grid fit]; [grid configure:field(state,@"gallery") owner:self];
+        }
+    }
+    if (getenv("LUMEN_SESSION_TEST") && [self window]) {
+        NSMutableDictionary *frames=[NSMutableDictionary dictionary];
+        CGFloat winH=NSHeight([[[self window] contentView] bounds]);
+        for (NSString *k in controls) {
+            id obj=[controls objectForKey:k];
+            if (![obj isKindOfClass:[NSView class]]) continue;
+            NSView *v=(NSView *)obj;
+            if (![v window] || [v isHiddenOrHasHiddenAncestor]) continue;
+            NSRect wr=[v convertRect:[v bounds] toView:nil];
+            [frames setObject:[NSArray arrayWithObjects:
+                [NSNumber numberWithInt:(int)llround(NSMidX(wr))],
+                [NSNumber numberWithInt:(int)llround(winH-NSMidY(wr))],
+                [NSNumber numberWithInt:(int)llround(NSWidth(wr))],
+                [NSNumber numberWithInt:(int)llround(NSHeight(wr))],nil] forKey:k];
+        }
+        NSData *json=[NSJSONSerialization dataWithJSONObject:frames options:0 error:NULL];
+        if (json) {
+            NSString *fpath=[NSString stringWithFormat:@"%s/settings-frames.json",getenv("LUMEN_OUT") ?: "/out"];
+            [json writeToFile:fpath atomically:YES];
         }
     }
     [self setNeedsDisplay:YES];
@@ -2938,6 +4186,11 @@ enum { PrinterRowCompact = 440 };
     arrangement=[DisplayArrangement new];
     aboutHero=[SystemAboutHero new];
     aboutStorageBar=[SystemStorageBar new];
+    deviceTabs=[[InputDeviceSegments alloc] initWithTarget:self action:@selector(action:)];
+    stickHero=[PointingStickHeroView new];
+    userHero=[UserProfileHero new];
+    userGallery=[UsersAvatarGallery new];
+    wallpaperHero=[WallpaperHeroRow new];
     sourceMeter=[[LMPeakMeter alloc] initWithFrame:NSZeroRect];
     [sourceMeter setToolTip:@"Microphone signal"];
     cardRows=[NSMutableArray new];
@@ -3365,10 +4618,7 @@ enum { PrinterRowCompact = 440 };
         }
         BOOL select=field(next,@"page")!=nil;
         if (select) {
-            if ([search currentEditor] || [[[self window] firstResponder] isKindOfClass:[NSText class]]) {
-                [[self window] makeFirstResponder:nil];
-                [[self window] endEditingFor:nil];
-            }
+            if ([search currentEditor]) [[self window] makeFirstResponder:nil];
             filtering=browsing=NO; page=number(next,@"page"); detail=page!=0;
             if (field(next,@"tab")) tab=number(next,@"tab");
             [search setStringValue:@""];
@@ -3887,6 +5137,13 @@ enum { PrinterRowCompact = 440 };
         return;
     }
     BOOL photo=[key isEqual:@"user.photo"];
+    if ([key isEqual:@"user.remove"]) [userGallery clearSelection];
+    if ([sender isKindOfClass:[InputVisualCard class]]) {
+        InputVisualCard *card=(InputVisualCard *)sender;
+        if ([card->settingKey length])
+            [self send:card->settingKey value:[NSNumber numberWithInt:card->optionValue]];
+        return;
+    }
     if (photo || [key isEqual:@"addFiles"] || [key isEqual:@"addFolder"]) {
         BOOL folder=[key isEqual:@"addFolder"];
         NSOpenPanel *panel=[NSOpenPanel openPanel];
@@ -3902,8 +5159,14 @@ enum { PrinterRowCompact = 440 };
         [(NSButton *)[[panel contentView] viewWithTag:NSFileHandlingPanelOKButton]
             setTitle:photo ? @"Choose" : folder ? @"Add Folder" : @"Add"];
         [panel setAllowedFileTypes:photo ? words(@"jpg|jpeg|png") : folder ? nil : words(@"jpg|jpeg|png|webp|bmp|tiff|tif|svg|jxl|avif")];
-        if ([panel runModal]==NSOKButton && [[panel filenames] count])
-            [self send:photo ? key : @"gallery.add" value:photo ? [[panel filenames] firstObject] : [panel filenames]];
+        if ([panel runModal]==NSOKButton && [[panel filenames] count]) {
+            if (photo) {
+                [userGallery clearSelection];
+                [self cropChosenPhoto:[[panel filenames] firstObject]];
+            } else {
+                [self send:@"gallery.add" value:[panel filenames]];
+            }
+        }
         return;
     }
     if ([key isEqual:@"defaults.toggleAll"]) {
@@ -3917,7 +5180,17 @@ enum { PrinterRowCompact = 440 };
         if (i>=0) [self send:key value:[NSArray arrayWithObjects:[self ruleSourceKey],[NSNumber numberWithInteger:i],nil]];
         return;
     }
-    if ([key isEqual:@"tab"]) { tab=[(NSPopUpButton *)sender indexOfSelectedItem]; [self render]; return; }
+    if ([key isEqual:@"tab"]) {
+        id oldFocus=[[self window] firstResponder];
+        BOOL wasInTabs=[oldFocus isKindOfClass:[NSView class]] && [(NSView *)oldFocus isDescendantOf:deviceTabs];
+        tab=[sender isKindOfClass:[LMSegments class]]
+            ? (int)[(LMSegments *)sender selectedIndex]
+            : (int)[(NSPopUpButton *)sender indexOfSelectedItem];
+        [self render];
+        if (wasInTabs && [deviceTabs selectedButton])
+            [[self window] makeFirstResponder:[deviceTabs selectedButton]];
+        return;
+    }
     id value=@"";
     if ([key isEqual:@"accent"]) {
         NSString *hex=LMHexFromColor(LMColorFromHex([custom currentValue]));
@@ -4061,12 +5334,14 @@ enum { PrinterRowCompact = 440 };
 }
 - (LMPreferenceRow *)heading:(NSString *)title {
     LMPreferenceRow *r=[form addRow:title controls:nil];
-    r->size=LMTypeHeadingSize; r->bold=YES; return r;
+    r->size=LMTypeHeadingSize; r->bold=YES;
+    if (page!=4) { r->topGap=LMSpace3; r->gap=LMSpace2; }
+    return r;
 }
 - (void)help:(NSString *)message {
     if (![message length]) return;
     LMPreferenceRow *r=[form addRow:message controls:nil];
-    r->muted=YES; r->gap=LMSpace4;
+    r->muted=YES; r->gap=(page==4) ? LMSpace4 : LMSpace3;
 }
 - (void)row:(NSString *)name detail:(NSString *)info {
     LMPreferenceLabel *value=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
@@ -4079,15 +5354,25 @@ enum { PrinterRowCompact = 440 };
     NSButton *b=[self control:[NSButton class] key:key]; [b setTitle:name]; return b;
 }
 - (void)buttons:(NSArray *)buttons {
-    LMPreferenceRow *r=[form addRow:nil controls:buttons]; r->gap=LMSpace6; r->separated=YES;
+    LMPreferenceRow *r=[form addRow:nil controls:buttons];
+    if (page==4) {
+        r->gap=LMSpace6; r->separated=YES;
+    } else {
+        r->hugControls=YES; r->ungrouped=YES; r->gap=LMSpace4;
+    }
 }
-- (NSSwitch *)check:(NSString *)name key:(NSString *)key on:(BOOL)on {
+- (NSSwitch *)check:(NSString *)name detail:(NSString *)sub key:(NSString *)key on:(BOOL)on {
     NSSwitch *b=[self control:[NSSwitch class] key:key];
     [b setState:on ? NSOnState : NSOffState]; [b setToolTip:name];
-    [form addRow:name controls:[NSArray arrayWithObject:b]]->gap=LMSpace4;
+    LMPreferenceRow *row=[form addRow:name controls:[NSArray arrayWithObject:b]];
+    row->gap=LMSpace4;
+    if ([sub length]) [row setDetail:sub];
     return b;
 }
-- (NSPopUpButton *)choice:(NSString *)name key:(NSString *)key items:(NSArray *)items index:(int)index {
+- (NSSwitch *)check:(NSString *)name key:(NSString *)key on:(BOOL)on {
+    return [self check:name detail:nil key:key on:on];
+}
+- (NSPopUpButton *)choice:(NSString *)name detail:(NSString *)sub key:(NSString *)key items:(NSArray *)items index:(int)index {
     LMPreferenceChoice *b=[self control:[LMPreferenceChoice class] key:key];
     [b setToolTip:name];
     if (![[b itemTitles] isEqual:items]) {
@@ -4101,7 +5386,41 @@ enum { PrinterRowCompact = 440 };
     [b selectItemAtIndex:index]; [b setEnabled:[items count]>0];
     LMPreferenceRow *row=[form addRow:name controls:[NSArray arrayWithObject:b]];
     row->minimum=LMLayoutNavigationMin; row->gap=LMSpace4;
+    if ([sub length]) [row setDetail:sub];
     return b;
+}
+- (NSPopUpButton *)choice:(NSString *)name key:(NSString *)key items:(NSArray *)items index:(int)index {
+    return [self choice:name detail:nil key:key items:items index:index];
+}
+- (void)visualChoice:(NSString *)label key:(NSString *)key selected:(int)sel touchpad:(BOOL)isPad
+               kind0:(InputVisualKind)k0 title0:(NSString *)t0 caption0:(NSString *)c0
+               kind1:(InputVisualKind)k1 title1:(NSString *)t1 caption1:(NSString *)c1 {
+    NSString *key0=[key stringByAppendingString:@".0"];
+    NSString *key1=[key stringByAppendingString:@".1"];
+    InputVisualCard *card0=[controls objectForKey:key0];
+    if (![card0 isKindOfClass:[InputVisualCard class]])
+        card0=[[[InputVisualCard alloc] initWithFrame:NSZeroRect] autorelease];
+    InputVisualCard *card1=[controls objectForKey:key1];
+    if (![card1 isKindOfClass:[InputVisualCard class]])
+        card1=[[[InputVisualCard alloc] initWithFrame:NSZeroRect] autorelease];
+    int active=(sel==1) ? 1 : 0;
+    [card0 configureKind:k0 title:t0 caption:c0 key:key value:0 selected:(active==0) touchpad:isPad scale:scale];
+    [card1 configureKind:k1 title:t1 caption:c1 key:key value:1 selected:(active==1) touchpad:isPad scale:scale];
+    [card0 setTarget:self]; [card0 setAction:@selector(action:)];
+    [card1 setTarget:self]; [card1 setAction:@selector(action:)];
+    card0->peerCard=card1;
+    card1->peerCard=card0;
+    [nextControls setObject:card0 forKey:key0];
+    [nextControls setObject:card1 forKey:key1];
+    InputVisualCard *focusCard=(active==1) ? card1 : card0;
+    [nextControls setObject:focusCard forKey:key];
+    [order addObject:focusCard];
+    LMPreferenceRow *row=[form addRow:label controls:[NSArray arrayWithObjects:card0,card1,nil]];
+    row->stacked=YES;
+    row->ungrouped=YES;
+    row->minimum=round(168*scale);
+    row->height=round(134*scale);
+    row->gap=LMSpace4;
 }
 - (NSTextField *)input:(NSString *)value key:(NSString *)key {
     BOOL existing=[controls objectForKey:key]!=nil;
@@ -4154,30 +5473,18 @@ enum { PrinterRowCompact = 440 };
     NSDictionary *power=field(state,@"power");
     BOOL laptop=number(state,@"batteryPresent");
     if (laptop) {
-        [self row:@"Battery" detail:text(power,@"battery")];
+        [self heading:@"Battery"];
+        [self row:@"Status" detail:text(power,@"battery")];
         if ([text(power,@"health") length]) [self row:@"Battery health" detail:text(power,@"health")];
         if (number(power,@"chargeLimitSupported")) {
-            [[self check:@"Limit charge to 80%" key:@"chargeLimit" on:number(power,@"chargeLimited")]
+            [[self check:@"Limit charge to 80%"
+                  detail:@"Stops charging at 80% to slow battery aging. May ask for an administrator password."
+                     key:@"chargeLimit" on:number(power,@"chargeLimited")]
                 setEnabled:live && !number(power,@"chargeLimitPending")];
-            [self help:@"Stops charging at 80% to slow battery aging. Changing this may require an administrator password."];
         }
     } else [self row:@"Power source" detail:@"AC power"];
 
-    [self heading:@"Stay awake and automation"];
-    BOOL awake=number(power,@"stayAwake")>0;
-    [[self choice:@"Stay awake" key:@"stayAwake"
-        items:words(@"Normal|Keep Awake (prevent sleep)|Keep Unlocked (prevent lock & sleep)")
-        index:number(power,@"stayAwake")] setEnabled:live];
-    if (awake) [[self choice:@"Stay awake duration" key:@"stayAwakeDuration" items:field(power,@"stayAwakeDurations")
-        index:number(power,@"stayAwakeDuration")] setEnabled:live];
-    if ([text(power,@"inhibitors") length]) [self row:@"Active inhibitors" detail:text(power,@"inhibitors")];
-    [[self check:@"Keep awake for AI agents & jobs" key:@"agentKeepAwake" on:number(power,@"agentKeepAwake")] setEnabled:live];
-    [self help:laptop ? @"Stay awake while Assistant, Claude Code, Codex and other agents run. The screen still locks. Sleep resumes at 10% battery."
-        : @"Stay awake while Assistant, Claude Code, Codex and other agents run. The screen still locks."];
-    [[self check:@"Keep awake for SSH on AC power" key:@"sshKeepAwake" on:number(power,@"sshKeepAwake")] setEnabled:live];
-    [self help:@"Stay awake while someone is connected to this computer over SSH."];
-
-    [self heading:@"Power mode and hardware"];
+    [self heading:@"Power & Brightness"];
     NSArray *modes=field(state,@"powerProfiles");
     NSInteger mode=number(state,@"powerProfileIndex");
     if (number(power,@"tlpActive")) [self row:@"Power mode" detail:@"Managed by TLP"];
@@ -4194,14 +5501,33 @@ enum { PrinterRowCompact = 440 };
         else [self row:@"Keyboard backlight" detail:pct(number(power,@"kbdBrightness"))];
     }
     if (laptop) {
-        [[self check:@"Battery Saver" key:@"batterySaver" on:number(power,@"batterySaver")] setEnabled:live];
-        [self help:@"On battery, dim the display, use Power Saver when available and shorten display and sleep timers."];
+        [[self check:@"Battery Saver"
+              detail:@"Dims the display, uses Power Saver when available and shortens sleep timers on battery."
+                 key:@"batterySaver" on:number(power,@"batterySaver")] setEnabled:live];
         [[self choice:@"Automatic Battery Saver" key:@"autoSaverLevel" items:field(power,@"autoSaverLevels")
             index:number(power,@"autoSaverLevel")] setEnabled:live];
         [[self choice:@"Critical battery (5%)" key:@"criticalAction" items:words(@"Suspend|Hybrid sleep")
             index:number(power,@"criticalAction")] setEnabled:live];
     }
+
     [self powerRulesFor:power live:live];
+
+    [self heading:@"Stay Awake & Background Work"];
+    BOOL awake=number(power,@"stayAwake")>0;
+    [[self choice:@"Stay awake" key:@"stayAwake"
+        items:words(@"Normal|Keep Awake (prevent sleep)|Keep Unlocked (prevent lock & sleep)")
+        index:number(power,@"stayAwake")] setEnabled:live];
+    if (awake) [[self choice:@"Stay awake duration" key:@"stayAwakeDuration" items:field(power,@"stayAwakeDurations")
+        index:number(power,@"stayAwakeDuration")] setEnabled:live];
+    if ([text(power,@"inhibitors") length]) [self row:@"Keeping this computer awake" detail:text(power,@"inhibitors")];
+    [[self check:@"Keep awake for AI agents & jobs"
+          detail:laptop ? @"Stays awake while Assistant and coding agents run. The screen still locks; sleep resumes at 10% battery."
+                        : @"Stays awake while Assistant and coding agents run. The screen still locks."
+             key:@"agentKeepAwake" on:number(power,@"agentKeepAwake")] setEnabled:live];
+    [[self check:@"Keep awake for SSH on AC power"
+          detail:@"Prevents automatic sleep while someone is signed in over SSH."
+             key:@"sshKeepAwake" on:number(power,@"sshKeepAwake")] setEnabled:live];
+
     if (live) [self buttons:[NSArray arrayWithObject:[self button:@"Suspend…" key:@"suspend"]]];
 }
 - (void)users {
@@ -4212,14 +5538,12 @@ enum { PrinterRowCompact = 440 };
         else [self help:@"Sign in to the installed desktop to manage your local profile."];
         return;
     }
-    NSData *photo=[[[NSData alloc] initWithBase64EncodedString:text(p,@"photo") options:0] autorelease];
-    if ([photo length]) {
-        NSImageView *avatar=[[[NSImageView alloc] initWithFrame:NSZeroRect] autorelease];
-        [avatar setImage:[[[NSImage alloc] initWithData:photo] autorelease]];
-        [avatar setImageScaling:NSImageScaleProportionallyUpOrDown];
-        [form addRow:nil controls:[NSArray arrayWithObject:avatar]]->height=LMSizeMessageRow;
-    }
-    [self row:number(p,@"admin") ? @"Administrator" : @"Standard user" detail:text(p,@"login")];
+    BOOL hasPhoto=[text(p,@"photo") length]>0;
+    [userHero configure:p scale:scale rtl:rtl];
+    userHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:userHero]];
+    userHeroRow->ungrouped=YES;
+    userHeroRow->gap=LMSpace3;
+
     NSButton *choose=[self button:@"Choose Picture…" key:@"user.photo"], *remove=[self button:@"Remove Picture" key:@"user.remove"];
     [choose setEnabled:enabled]; [remove setEnabled:enabled && number(p,@"removable")];
     NSMutableArray *pictures=[NSMutableArray arrayWithObject:choose];
@@ -4230,29 +5554,49 @@ enum { PrinterRowCompact = 440 };
     }
     [pictures addObject:remove];
     [self buttons:pictures];
+
+    if ([bundledProfileAvatars() count]) {
+        [self heading:@"Profile Illustrations"];
+        [userGallery configureOwner:self enabled:enabled hasPhoto:hasPhoto scale:scale];
+        [nextControls setObject:userGallery forKey:@"user.gallery"];
+        [order addObject:userGallery];
+        userGalleryRow=[form addRow:nil controls:[NSArray arrayWithObject:userGallery]];
+        userGalleryRow->ungrouped=YES;
+        userGalleryRow->gap=LMSpace4;
+    }
+
+    [self heading:@"Account Details"];
     for (NSString *k in words(@"name|email")) {
         NSTextField *t=[self input:text(p,k) key:k];
         if ([k isEqual:@"name"]) profileName=t; else profileEmail=t;
         NSString *name=[k isEqual:@"name"] ? @"Full name" : @"Email";
-        NSButton *save=[self button:[@"Save " stringByAppendingString:name] key:[@"user." stringByAppendingString:k]];
+        NSButton *save=[self button:@"Save" key:[@"user." stringByAppendingString:k]];
+        [save setToolTip:[@"Save " stringByAppendingString:name]];
         [save setEnabled:enabled];
-        [form addRow:name controls:[NSArray arrayWithObjects:t,save,nil]]->stacked=YES;
+        LMPreferenceRow *r=[form addRow:name controls:[NSArray arrayWithObjects:t,save,nil]];
+        r->gap=LMSpace4;
     }
     NSButton *b=[self button:@"Change in Terminal…" key:@"user.password"];
-    [b setEnabled:enabled]; [form addRow:@"Password" controls:[NSArray arrayWithObject:b]];
+    [b setEnabled:enabled];
+    LMPreferenceRow *pwRow=[form addRow:@"Password" controls:[NSArray arrayWithObject:b]];
+    [pwRow setDetail:@"Opens Terminal to update your local sign-in password"];
+    pwRow->hugControls=YES;
+    pwRow->gap=LMSpace4;
 }
 - (void)dictationTab {
     NSDictionary *dict=field(state,@"dictation");
     BOOL enabled=number(dict,@"enabled");
     BOOL clean=dict ? ([dict objectForKey:@"cleanSpeech"] ? number(dict,@"cleanSpeech") : YES) : YES;
-    [self check:@"Enable Voice Dictation" key:@"dictation.enabled" on:enabled];
-    [self help:@"Off by default. Audio is captured locally into a private 0600 buffer only while listening and deleted immediately on commit, cancel, focus loss or screen lock."];
-    [self check:@"Clean up filler words and corrections" key:@"dictation.cleanSpeech" on:clean];
-    [self help:@"Removes fillers (\"um\", \"uh\"), stutters and self-corrections (\"no wait\", \"scratch that\"), and formats spoken bullets, line breaks and punctuation on-device."];
+    [self check:@"Enable Voice Dictation"
+         detail:@"Audio stays on this computer while listening and is deleted as soon as you finish, cancel or lock the screen."
+            key:@"dictation.enabled" on:enabled];
+    [self check:@"Clean up filler words and corrections"
+         detail:@"Removes fillers (\"um\", \"uh\") and self-corrections (\"scratch that\") and formats spoken punctuation on-device."
+            key:@"dictation.cleanSpeech" on:clean];
     NSString *shortcut=[text(dict,@"shortcut") length] ? text(dict,@"shortcut") : @"Alt+D / Super+D";
     [self row:@"Shortcut" detail:shortcut];
 
-    [self heading:@"On-device speech engine"];
+    [self heading:@"Speech Recognition"];
     NSString *engineLabel=[text(dict,@"engineLabel") length] ? text(dict,@"engineLabel") : @"Model required";
     [self row:@"Engine" detail:engineLabel];
     NSArray *modelNames=[field(dict,@"modelNames") count] ? field(dict,@"modelNames") : words(@"Small English (Fast · 252 MB)|Large v3 Turbo (Accurate · 547 MB)|Medium English (Detailed · 785 MB)");
@@ -4268,7 +5612,7 @@ enum { PrinterRowCompact = 440 };
     } else {
         NSButton *prep=[self button:@"Prepare Offline Model…" key:@"dictation.prepare"];
         [prep setEnabled:!selectedReady && canPrepare];
-        [prep setToolTip:selectedReady ? @"This speech model is already installed and ready offline" : (canPrepare ? @"Download and SHA-256 verify a local quantized Whisper model" : @"Available only in online personal sessions")];
+        [prep setToolTip:selectedReady ? @"This speech model is already installed and ready offline" : (canPrepare ? @"Download and verify a local offline Whisper speech model" : @"Available only in online personal sessions")];
         [self buttons:[NSArray arrayWithObject:prep]];
     }
     NSString *modelStatus=text(dict,@"modelStatus");
@@ -4284,90 +5628,131 @@ enum { PrinterRowCompact = 440 };
         return;
     }
     if (tab<0 || tab>4) tab=0;
-    NSArray *tabs=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
-    [self choice:@"Device" key:@"tab" items:tabs index:tab];
+    [deviceTabs configureForWidth:560 scale:scale selected:tab];
+    [nextControls setObject:deviceTabs forKey:@"tab"];
+    if ([deviceTabs selectedButton]) [order addObject:[deviceTabs selectedButton]];
+    deviceTabsRow=[form addRow:nil controls:[NSArray arrayWithObject:deviceTabs]];
+    deviceTabsRow->ungrouped=YES;
+    deviceTabsRow->gap=LMSpace4;
+
+    NSArray *tabTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation");
+    if (compact || NSWidth([self bounds])<440)
+        [self heading:[tabTitles objectAtIndex:tab]];
+
     if (tab==4) {
         [self dictationTab];
         return;
     }
     if (!tab) {
+        [self heading:@"Layouts"];
         [self choice:@"Primary layout" key:@"input.layout" items:field(d,@"layoutNames") index:number(d,@"layout")];
         [self choice:@"Second layout" key:@"input.second" items:field(d,@"secondNames") index:number(d,@"second")];
-        [self choice:@"Compose key" key:@"input.compose" items:field(d,@"composeNames") index:number(d,@"compose")];
+        [self choice:@"Compose key" detail:@"Hold or press to type accents and symbols"
+                 key:@"input.compose" items:field(d,@"composeNames") index:number(d,@"compose")];
+        [self row:@"Switch layouts" detail:@"Super + Space after signing in again"];
+
+        [self heading:@"Typing & Key Repeat"];
         [self slider:@"Repeat rate" key:@"input.repeatRate" min:1 max:60 value:number(d,@"repeatRate")];
         [self slider:@"Repeat delay" key:@"input.repeatDelay" min:200 max:1200 value:number(d,@"repeatDelay")];
+        NSTextField *testField=[self input:@"" key:@"typing"];
+        [[testField cell] setPlaceholderString:@"Hold a key to test repeat speed…"];
+        [form addRow:@"Try typing here" controls:[NSArray arrayWithObject:testField]];
+
         if ([field(d,@"summonNames") count]) {
+            [self heading:@"Drop-Down Console"];
             [self choice:@"Summon Lumen" key:@"input.summon" items:field(d,@"summonNames") index:number(d,@"summon")];
             [self slider:@"Lumen height" key:@"input.summonHeight" min:30 max:90 value:number(d,@"summonHeight")];
         }
-        [self row:@"Switch layouts" detail:@"Super + Space after signing in again"];
-        [form addRow:@"Try typing here" controls:[NSArray arrayWithObject:[self input:@"" key:@"typing"]]];
         return;
     }
     NSString *prefix=[words(@"|mouse.|pad.|stick.") objectAtIndex:tab];
     NSString *speed=[prefix stringByAppendingString:@"speed"];
     NSString *accel=[prefix stringByAppendingString:@"accelProfile"];
-    [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
-    if (tab!=2)
-        [self check:@"Pointer acceleration" key:[@"input." stringByAppendingString:accel] on:number(d,accel)];
+
     if (tab==3) {
-        [self row:@"TrackPoint" detail:@"Applies to Linux pointing-stick devices"];
+        [stickHero configureScale:scale rtl:rtl];
+        stickHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:stickHero]];
+        stickHeroRow->ungrouped=YES;
+        stickHeroRow->gap=LMSpace4;
+        [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
+        [self check:@"Pointer acceleration"
+             detail:@"Move further when pushing the stick quickly, and stay precise for small adjustments."
+                key:[@"input." stringByAppendingString:accel] on:number(d,accel)];
         return;
     }
+
+    [self slider:@"Pointer speed" key:[@"input." stringByAppendingString:speed] min:0 max:100 value:number(d,speed)];
+    if (tab==1) {
+        [self check:@"Pointer acceleration"
+             detail:@"Adjust cursor distance with movement speed for faster travel across displays."
+                key:[@"input." stringByAppendingString:accel] on:number(d,accel)];
+    } else if (tab==2) {
+        [self check:@"Tap to click" detail:@"Lightly tap the touchpad with one finger to click"
+                key:@"input.pad.tap" on:number(d,@"pad.tap")];
+        [self check:@"Disable while typing" detail:@"Ignore accidental palm brushes while typing on the keyboard"
+                key:@"input.pad.disableWhileTyping" on:number(d,@"pad.disableWhileTyping")];
+        [self check:@"Disable when a mouse is connected"
+                key:@"input.pad.sendEventsMode" on:number(d,@"pad.sendEventsMode")];
+    }
+
     NSString *left=[prefix stringByAppendingString:@"leftHanded"];
     NSString *scroll=[prefix stringByAppendingString:@"naturalScroll"];
-    [self choice:@"Primary button" key:[@"input." stringByAppendingString:left] items:words(@"Left|Right") index:number(d,left)];
-    [self choice:@"Scroll direction" key:[@"input." stringByAppendingString:scroll] items:words(@"Traditional|Natural") index:number(d,scroll)];
-    if (tab==2) {
-        [self choice:@"Scroll method" key:@"input.pad.scrollMethod" items:words(@"Two fingers|Edge") index:number(d,@"pad.scrollMethod")];
-        [self choice:@"Secondary click" key:@"input.pad.clickMethod" items:words(@"Two fingers|Corner") index:number(d,@"pad.clickMethod")];
-        [self check:@"Tap to click" key:@"input.pad.tap" on:number(d,@"pad.tap")];
-        [self check:@"Disable while typing" key:@"input.pad.disableWhileTyping" on:number(d,@"pad.disableWhileTyping")];
-        [self check:@"Disable when a mouse is connected" key:@"input.pad.sendEventsMode" on:number(d,@"pad.sendEventsMode")];
+    BOOL isPad=(tab==2);
+    if (isPad) {
+        [self visualChoice:@"Secondary click" key:@"input.pad.clickMethod"
+                  selected:number(d,@"pad.clickMethod") touchpad:YES
+                     kind0:InputVisualClickTwoFinger title0:@"Two-finger push" caption0:@"Press anywhere with two fingers"
+                     kind1:InputVisualClickCorner title1:@"Corner push" caption1:@"Press the bottom-right corner"];
+        [self visualChoice:@"Scrolling" key:@"input.pad.scrollMethod"
+                  selected:number(d,@"pad.scrollMethod") touchpad:YES
+                     kind0:InputVisualScrollTwoFinger title0:@"Two fingers" caption0:@"Glide two fingers anywhere"
+                     kind1:InputVisualScrollEdge title1:@"Along the edge" caption1:@"Slide along the right edge"];
     }
+    [self visualChoice:@"Scroll direction" key:[@"input." stringByAppendingString:scroll]
+              selected:number(d,scroll) touchpad:isPad
+                 kind0:InputVisualScrollTraditional title0:@"Traditional" caption0:@"Content moves like a scrollbar"
+                 kind1:InputVisualScrollNatural title1:@"Natural" caption1:@"Content follows your fingers"];
+    [self visualChoice:@"Primary button" key:[@"input." stringByAppendingString:left]
+              selected:number(d,left) touchpad:isPad
+                 kind0:isPad ? InputVisualPadLeft : InputVisualMouseLeft title0:@"Left" caption0:@"Standard primary click"
+                 kind1:isPad ? InputVisualPadRight : InputVisualMouseRight title1:@"Right" caption1:@"Swapped for left-handed use"];
 }
 - (void)network {
     [self row:@"Connection" detail:[text(state,@"connection") length] ? text(state,@"connection") :
         ([text(state,@"device") length] ? text(state,@"device") : @"Offline")];
-    [self row:@"IPv4 address" detail:[text(state,@"ip") length] ? text(state,@"ip") : @"—"];
-    [self row:@"Gateway" detail:[text(state,@"gateway") length] ? text(state,@"gateway") : @"—"];
     NSString *internet=text(state,@"internet");
     [self row:@"Internet" detail:[internet isEqual:@"Portal"] ? @"Sign-in required" :
         [internet isEqual:@"Full"] ? @"Connected" : [internet isEqual:@"None"] ? @"No access" : internet];
+    [self row:@"IPv4 address" detail:[text(state,@"ip") length] ? text(state,@"ip") : @"—"];
+    [self row:@"Gateway" detail:[text(state,@"gateway") length] ? text(state,@"gateway") : @"—"];
     if (!number(state,@"manager")) {
         [self help:number(state,@"seat") ? @"NetworkManager is unavailable." : @"Use the host computer to manage connections."];
         return;
     }
     BOOL busy=number(state,@"networkBusy"), ready=number(state,@"canScan") && !busy;
     if (field(state,@"wireless")) {
-        NSSwitch *radio=[self check:@"Enable Wi-Fi" key:@"wireless" on:number(state,@"wireless")];
+        [self heading:@"Wi-Fi"];
+        NSString *wifiSub=!number(state,@"wifiHardware") ? @"Wi-Fi is blocked. Check the hardware switch or airplane mode." :
+            (!number(state,@"wifiAllowed") ? @"Switching Wi-Fi requires NetworkManager permission." :
+            (!number(state,@"wireless") ? @"Turn on Wi-Fi to scan or connect to nearby networks." : nil));
+        NSSwitch *radio=[self check:@"Enable Wi-Fi" detail:wifiSub key:@"wireless" on:number(state,@"wireless")];
         [radio setEnabled:!busy && number(state,@"wifiHardware") && number(state,@"wifiAllowed")];
-        if (!number(state,@"wifiHardware")) [self help:@"Wi-Fi is blocked. Check the hardware switch or airplane mode."];
-        else if (!number(state,@"wifiAllowed")) [self help:@"Switching Wi-Fi requires permission. Check NetworkManager access."];
-        else if (!number(state,@"wireless")) [self help:@"Turn on Wi-Fi to scan or connect."];
     } else [self help:@"No Wi-Fi adapter available."];
-    NSButton *scan=[self button:@"Scan for Wi-Fi" key:@"scan"];
-    NSButton *profiles=[self button:@"Saved networks" key:@"saved"];
-    [scan setEnabled:ready]; [profiles setEnabled:!busy];
-    [self buttons:[NSArray arrayWithObjects:scan,profiles,nil]];
-    NSButton *editor=[self button:@"Manage connections…" key:@"editor"];
-    [editor setEnabled:number(state,@"editor")];
-    [self buttons:[NSArray arrayWithObject:editor]];
+
     if ([field(state,@"networks") count] && ready) {
         NSInteger index=[controls objectForKey:@"nearby"] ? [networks indexOfSelectedItem] : 0;
         if (index<0 || index>=[field(state,@"networks") count]) index=0;
-        networks=[self choice:@"Nearby networks" key:@"nearby" items:field(state,@"networks") index:index];
         NSString *mode=[field(state,@"joinModes") objectAtIndex:index];
-        if ([mode isEqual:@"connected"]) [self help:@"Already connected."];
-        else if ([mode isEqual:@"editor"]) [self help:number(state,@"editor") ?
-            @"Use Manage connections for this security type." : @"This security type requires the NetworkManager connection editor."];
-        else if ([mode isEqual:@"open"]) {
-            [self help:@"This is an open network. Traffic may be visible to others."];
+        NSString *modeNote=[mode isEqual:@"connected"] ? @"Currently connected" :
+            ([mode isEqual:@"editor"] ? (number(state,@"editor") ? @"Use Manage connections for this security type" : @"Requires NetworkManager connection editor") :
+            ([mode isEqual:@"open"] ? @"Open network — traffic may be visible to others" : nil));
+        networks=[self choice:@"Nearby networks" detail:modeNote key:@"nearby" items:field(state,@"networks") index:index];
+        if ([mode isEqual:@"open"]) {
             [self buttons:[NSArray arrayWithObject:[self button:@"Join open network" key:@"join"]]];
-        } else {
+        } else if (![mode isEqual:@"connected"] && ![mode isEqual:@"editor"]) {
             password=[self control:[NSSecureTextField class] key:@"password"];
             [password setToolTip:@"Wi-Fi password"];
-            [form addRow:@"Wi-Fi password" controls:[NSArray arrayWithObjects:password,[self button:@"Join" key:@"join"],nil]]->stacked=YES;
+            [form addRow:@"Wi-Fi password" controls:[NSArray arrayWithObjects:password,[self button:@"Join" key:@"join"],nil]];
         }
     } else if ([field(state,@"saved") count]) {
         int index=[controls objectForKey:@"profiles"] ? [saved indexOfSelectedItem] : 0;
@@ -4376,9 +5761,16 @@ enum { PrinterRowCompact = 440 };
         [connect setEnabled:ready];
         [self buttons:[NSArray arrayWithObjects:connect,[self button:@"Forget…" key:@"forget"],nil]];
     }
+
+    NSButton *scan=[self button:@"Scan for Wi-Fi" key:@"scan"];
+    NSButton *profiles=[self button:@"Saved networks" key:@"saved"];
+    NSButton *editor=[self button:@"Manage connections…" key:@"editor"];
+    [scan setEnabled:ready]; [profiles setEnabled:!busy]; [editor setEnabled:number(state,@"editor")];
+    [self buttons:[NSArray arrayWithObjects:scan,profiles,editor,nil]];
 }
 - (void)audio:(NSString *)kind {
     BOOL input=[kind isEqual:@"source"];
+    [self heading:input ? @"Microphone" : @"Speakers"];
     NSDictionary *group=field(state,kind), *current=field(group,@"selected");
     NSMutableArray *names=[NSMutableArray array];
     int index=-1;
@@ -4401,7 +5793,7 @@ enum { PrinterRowCompact = 440 };
         [item setRepresentedObject:avail ? nil : @"Unplugged"];
     }
     if (!current) { [self row:@"Default device" detail:@"Select a device above"]; return; }
-    [self slider:input ? @"Input gain" : @"Volume" key:[kind stringByAppendingString:@".volume"]
+    [self slider:input ? @"Microphone volume" : @"Volume" key:[kind stringByAppendingString:@".volume"]
         min:0 max:input ? 150 : 100 value:number(current,@"volume")];
     [self check:input ? @"Mute microphone" : @"Mute sound" key:[kind stringByAppendingString:@".mute"]
         on:number(current,@"mute")];
@@ -4420,20 +5812,21 @@ enum { PrinterRowCompact = 440 };
         NSString *btnTitle=autoLeveling ? @"Stop · Speak…" : (testing ? @"Stop test" : @"Test microphone");
         NSButton *testBtn=[self button:btnTitle key:@"source.test"];
         [testBtn setEnabled:testing || canRun];
-        NSMutableArray *row=[NSMutableArray arrayWithObject:testBtn];
         if (!testing) {
             [sourceMeter reset];
             NSButton *autoBtn=[self button:@"Auto-level" key:@"source.autoLevel"];
             [autoBtn setToolTip:@"Speak normally to calibrate microphone input gain automatically."];
             [autoBtn setEnabled:canRun];
-            [row addObject:autoBtn];
+            [self buttons:[NSArray arrayWithObjects:testBtn,autoBtn,nil]];
         } else {
-            [row addObject:sourceMeter];
+            LMPreferenceRow *meterRow=[form addRow:nil controls:[NSArray arrayWithObjects:testBtn,sourceMeter,nil]];
+            meterRow->ungrouped=YES;
+            meterRow->gap=LMSpace4;
         }
-        [self buttons:row];
     }
 }
 - (void)webcam {
+    [self heading:@"Camera"];
     NSDictionary *group=field(state,@"webcam"), *current=field(group,@"selected");
     NSMutableArray *names=[NSMutableArray array];
     int index=-1;
@@ -4451,23 +5844,20 @@ enum { PrinterRowCompact = 440 };
     NSDictionary *d=field(state,@"screens");
     if (!field(d,@"names")) { [self row:@"Displays" detail:@"No outputs available"]; return; }
     BOOL several=[field(d,@"names") count]>1;
+    if ([field(d,@"positions") count]>1) {
+        [arrangement configure:d owner:self]; [order addObject:arrangement];
+        LMPreferenceRow *arrRow=[form addRow:nil controls:[NSArray arrayWithObject:arrangement]];
+        arrRow->height=LMSizeMessageRow*2+24;
+        arrRow->ungrouped=YES;
+        arrRow->gap=LMSpace3;
+    }
     NSMutableArray *buttons=[NSMutableArray array];
     if (several) [buttons addObject:[self button:@"Identify" key:@"display.identify"]];
     NSButton *reset=[self button:@"Reset" key:@"display.reset"], *apply=[self button:@"Apply Changes" key:@"display.apply"];
     [reset setEnabled:number(d,@"dirty")]; [apply setEnabled:number(d,@"dirty")];
     [buttons addObject:reset]; [buttons addObject:apply]; [self buttons:buttons];
-    if ([field(d,@"positions") count]>1) {
-        [arrangement configure:d owner:self]; [order addObject:arrangement];
-        [form addRow:nil controls:[NSArray arrayWithObject:arrangement]]->height=LMSizeMessageRow*2;
-        NSMutableArray *directions=[NSMutableArray array];
-        for (NSString *side in words(@"left|right|above|below")) {
-            NSButton *b=[self button:[side capitalizedString] key:[@"display.move." stringByAppendingString:side]];
-            [b setEnabled:number(d,@"enabled") && !number(d,@"seconds")];
-            [b setToolTip:[@"Move selected display " stringByAppendingString:side]];
-            [directions addObject:b];
-        }
-        [form addRow:@"Move selected display" controls:directions]->stacked=YES;
-    }
+
+    [self heading:several ? @"Selected Display" : @"Display"];
     NSMutableArray *monitors=[NSMutableArray array];
     for (NSString *name in field(d,@"names"))
         [monitors addObject:several ? [NSString stringWithFormat:@"%d · %@",(int)[monitors count]+1,name] : name];
@@ -4484,22 +5874,37 @@ enum { PrinterRowCompact = 440 };
         [self choice:@"Scale" key:@"display.scale" items:scales index:number(d,@"scale")];
         [self choice:@"Orientation" key:@"display.transform" items:field(d,@"transforms") index:number(d,@"transform")];
     }
+    if ([field(d,@"positions") count]>1) {
+        NSMutableArray *directions=[NSMutableArray array];
+        for (NSString *side in words(@"left|right|above|below")) {
+            NSButton *b=[self button:[side capitalizedString] key:[@"display.move." stringByAppendingString:side]];
+            [b setEnabled:number(d,@"enabled") && !number(d,@"seconds")];
+            [b setToolTip:[@"Move selected display " stringByAppendingString:side]];
+            [directions addObject:b];
+        }
+        LMPreferenceRow *moveRow=[form addRow:@"Move selected display" controls:directions];
+        moveRow->hugControls=YES;
+        moveRow->gap=LMSpace4;
+    }
 }
 - (void)backgrounds {
     NSDictionary *gallery=field(state,@"gallery");
-    [self buttons:[NSArray arrayWithObjects:[self button:@"‹ Desktop & Dock" key:@"back"],
-        [self button:@"Add Files…" key:@"addFiles"],[self button:@"Add Folder…" key:@"addFolder"],nil]];
-    if (![gallery count]) { [self help:@"Loading backgrounds…"]; return; }
+    NSMutableArray *topBtns=[NSMutableArray arrayWithObjects:[self button:@"‹ Desktop & Dock" key:@"back"],
+        [self button:@"Add Files…" key:@"addFiles"],[self button:@"Add Folder…" key:@"addFolder"],
+        [self button:@"Refresh" key:@"gallery.refresh"],nil];
     int index=number(gallery,@"index");
-    NSMutableArray *commands=[NSMutableArray arrayWithObject:[self button:@"Refresh" key:@"gallery.refresh"]];
-    if (index>=3) {
+    if ([gallery count] && index>=3) {
         NSButton *remove=[self button:@"Remove source" key:@"gallery.remove"];
-        [remove setToolTip:@"Original files stay on disk."]; [commands addObject:remove];
+        [remove setToolTip:@"Original files stay on disk."];
+        [topBtns addObject:remove];
     }
-    [self buttons:commands];
+    [self buttons:topBtns];
+    if (![gallery count]) { [self help:@"Loading backgrounds…"]; return; }
     [self choice:@"Collection" key:@"gallery.filter" items:field(gallery,@"sources") index:index];
     if (number(gallery,@"total")) {
-        [form addRow:nil controls:[NSArray arrayWithObject:galleryScroll]]->height=MAX(240,NSHeight([self bounds])-360);
+        LMPreferenceRow *gRow=[form addRow:nil controls:[NSArray arrayWithObject:galleryScroll]];
+        gRow->height=MAX(240,NSHeight([self bounds])-320);
+        gRow->ungrouped=YES;
         [order addObject:grid];
     } else [self help:@"No backgrounds. Try another collection or add images."];
 }
@@ -4670,8 +6075,9 @@ enum { PrinterRowCompact = 440 };
 - (void)notifications {
     NSDictionary *delivery=field(state,@"notifications");
     if (!delivery) { [self help:@"The notification service is unavailable. Check again when it’s running."]; return; }
-    [self check:@"Play a chime" key:@"chime" on:number(delivery,@"chime")];
-    [self help:@"Reminders and urgent system alerts can play a sound. Turn on Do Not Disturb from the bell to silence them temporarily."];
+    [self check:@"Play a chime"
+         detail:@"Reminders and urgent system alerts can play a sound. Use Do Not Disturb from the bell to silence them temporarily."
+            key:@"chime" on:number(delivery,@"chime")];
     [self heading:@"App delivery"];
     [self help:@"History only puts new alerts in Quiet and keeps the bell dot. Off discards new notifications."];
     NSArray *apps=field(delivery,@"apps");
@@ -4682,7 +6088,7 @@ enum { PrinterRowCompact = 440 };
     NSDictionary *topics=field(delivery,@"topics");
     if (![topics count]) return;
     [self heading:@"Quiet topics"];
-    [self help:@"Send these updates straight to Quiet without a bell dot. Apps supply the labels. LumenStep never guesses from message text."];
+    [self help:@"Send these updates straight to Quiet without a bell dot. Apps supply the labels."];
     BOOL enabled=NO;
     for (NSString *topic in words(@"promotions|news|social|suggested")) {
         BOOL on=number(topics,topic);
@@ -4700,7 +6106,7 @@ enum { PrinterRowCompact = 440 };
     LMPreferenceLabel *label=[[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect] autorelease];
     [label setStringValue:sample]; [label setTextColor:LMColorInk()];
     LMPreferenceRow *r=[form addRow:nil controls:[NSArray arrayWithObject:label]];
-    r->sample=YES; r->height=MAX(LMSizeControl,size*2); r->gap=LMSpace6; r->separated=YES;
+    r->sample=YES; r->height=MAX(LMSizeControl+8,size*2+10); r->gap=LMSpace4;
     [label setFont:[NSFont fontWithName:face size:size] ?: LMFont(size,NO)];
 }
 - (void)aboutPage {
@@ -4713,7 +6119,8 @@ enum { PrinterRowCompact = 440 };
     }
     [aboutHero configure:info scale:scale rtl:rtl];
     aboutHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:aboutHero]];
-    aboutHeroRow->gap=LMSpace4;
+    aboutHeroRow->ungrouped=YES;
+    aboutHeroRow->gap=LMSpace3;
 
     NSButton *copyBtn=[self button:@"Copy System Info" key:@"about.copy"];
     [copyBtn setEnabled:[text(info,@"copyText") length]>0];
@@ -4749,7 +6156,8 @@ enum { PrinterRowCompact = 440 };
         if ([text(storage,@"summary") length]) {
             [aboutStorageBar configure:storage brand:field(info,@"brand") scale:scale rtl:rtl];
             aboutStorageRow=[form addRow:nil controls:[NSArray arrayWithObject:aboutStorageBar]];
-            aboutStorageRow->gap=LMSpace4;
+            aboutStorageRow->ungrouped=YES;
+            aboutStorageRow->gap=LMSpace3;
         }
         if ([disks count]==1) {
             [self row:@"Drive" detail:[disks objectAtIndex:0]];
@@ -4772,7 +6180,9 @@ enum { PrinterRowCompact = 440 };
         NSButton *reveal=[self button:@"Reveal…" key:@"about.serial"];
         [reveal setEnabled:!number(info,@"busy")];
         [reveal setToolTip:@"Authenticate as administrator to view the hardware serial number"];
-        [form addRow:@"Serial number" controls:[NSArray arrayWithObject:reveal]]->gap=LMSpace4;
+        LMPreferenceRow *sr=[form addRow:@"Serial number" controls:[NSArray arrayWithObject:reveal]];
+        sr->hugControls=YES;
+        sr->gap=LMSpace4;
     } else if (number(info,@"serialProtected")) {
         [self row:@"Serial number" detail:@"Protected"];
     }
@@ -4859,10 +6269,10 @@ enum { PrinterRowCompact = 440 };
     [self check:@"Enable Bluetooth" key:@"bluetooth.power" on:powered];
     NSString *adapterName=[text(bt,@"name") length] ? text(bt,@"name") : @"Bluetooth";
     NSString *adapterDetail=powered ?
-        (number(bt,@"discoverable") ? [adapterName stringByAppendingString:@" · Discoverable while this page is open"] :
+        (number(bt,@"discoverable") ? [adapterName stringByAppendingString:@" · Visible while this page is open"] :
          [adapterName stringByAppendingString:@" · On"]) :
         [adapterName stringByAppendingString:@" · Off"];
-    [self row:@"Adapter" detail:adapterDetail];
+    [self row:@"This computer" detail:adapterDetail];
     if (!powered) {
         [self help:@"Turn on Bluetooth to connect to paired devices or pair nearby accessories."];
         return;
@@ -4889,6 +6299,7 @@ enum { PrinterRowCompact = 440 };
             [nextControls setObject:rowView forKey:rowKey];
             [rowView configure:dev primary:pBtn secondary:fBtn nearby:NO scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->ungrouped=YES;
             row->gap=LMSpace2;
             [cardRows addObject:row];
         }
@@ -4913,6 +6324,7 @@ enum { PrinterRowCompact = 440 };
             [nextControls setObject:rowView forKey:rowKey];
             [rowView configure:dev primary:pBtn secondary:nil nearby:YES scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->ungrouped=YES;
             row->gap=LMSpace2;
             [cardRows addObject:row];
         }
@@ -4929,6 +6341,7 @@ enum { PrinterRowCompact = 440 };
     [nextControls setObject:view forKey:key];
     [view configure:info action:action scale:scale rtl:rtl];
     LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:view]];
+    row->ungrouped=YES;
     row->gap=LMSpace2;
     [cardRows addObject:row];
 }
@@ -5006,8 +6419,8 @@ enum { PrinterRowCompact = 440 };
     if ([jobs count]) ((LMPreferenceRow *)[cardRows lastObject])->gap=LMSpace6;
 
     [self heading:@"Add Printer"];
-    [form addRow:nil controls:[NSArray arrayWithObject:
-        [self button:searching ? @"Stop Searching" : @"Search for Printers" key:@"printers.search"]]]->gap=LMSpace4;
+    [self buttons:[NSArray arrayWithObject:
+        [self button:searching ? @"Stop Searching" : @"Search for Printers" key:@"printers.search"]]];
     if (![nearby count]) [self help:searching ? @"Looking for printers…" : @"Find printers on your network or connected by USB."];
     for (NSDictionary *found in nearby) {
         NSString *foundID=text(found,@"id"), *operation=text(found,@"operation");
@@ -5018,14 +6431,14 @@ enum { PrinterRowCompact = 440 };
     }
     if ([nearby count]) ((LMPreferenceRow *)[cardRows lastObject])->gap=LMSpace6;
     NSTextField *address=[self input:text(draft,@"printerAddress") key:@"printers.address"];
+    [[address cell] setPlaceholderString:@"Host name, IP address or ipp:// address"];
     LMPreferenceRow *row=[form addRow:@"Add by address" controls:[NSArray arrayWithObjects:address,
         [self printerButton:@"Add" key:@"printers.addAddress" object:@"printer by address" enabled:!busy],nil]];
-    row->stacked=YES;
-    [self help:@"Enter a host name, IP address or ipp:// address."];
+    row->gap=LMSpace4;
 
     NSButton *advanced=[self button:@"Advanced…" key:@"printers.advanced"];
     [advanced setEnabled:number(info,@"canAdvanced")];
-    [form addRow:nil controls:[NSArray arrayWithObject:advanced]];
+    [self buttons:[NSArray arrayWithObject:advanced]];
 }
 // My place: a town the owner types once, for the widgets they allow to use it.
 // The clock chosen in Clock format, as the panel shows it: 12 or 24 hours. The
@@ -5168,8 +6581,28 @@ enum { PrinterRowCompact = 440 };
 - (void)photoAnswered:(LMPhotoSheet *)asked {
     NSString *photo=[asked photoPath];
     [decision release]; decision=nil;
-    if ([photo length]) { photoSent=1; [self send:@"user.photo" value:photo]; }
-    [self focusControl:[controls objectForKey:@"user.camera"]];
+    if ([photo length]) {
+        [userGallery clearSelection];
+        photoSent=1;
+        [self send:@"user.photo" value:photo];
+    }
+    [self focusControl:[controls objectForKey:@"user.camera"] ?: [controls objectForKey:@"user.photo"]];
+}
+- (void)cropChosenPhoto:(NSString *)chosenPath {
+    if (![chosenPath length]) return;
+    NSImage *img=[[[NSImage alloc] initWithContentsOfFile:chosenPath] autorelease];
+    if (!decision && !sheet && !pairingSheet && img && [img size].width>0 && [img size].height>0) {
+        LMPhotoSheet *asked=[LMPhotoSheet presentCropIn:[self window] header:0 image:img
+            title:@"Adjust Profile Picture"
+            explanation:@"Drag to reposition, or scroll to zoom."
+            use:@"Use Picture" target:self action:@selector(photoAnswered:)];
+        if (asked) {
+            decision=[[NSArray alloc] initWithObjects:@"user.photo",nil];
+            [asked setTextScale:scale touch:NO rightToLeft:rtl];
+            return;
+        }
+    }
+    [self send:@"user.photo" value:chosenPath];
 }
 - (void)placeRows {
     NSString *place=text(state,@"placeLabel");
@@ -5188,59 +6621,62 @@ enum { PrinterRowCompact = 440 };
     [set setToolTip:[place length] ? @"Change My place" : @"Set My place"];
     [set setEnabled:!busy];
     LMPreferenceRow *row=[form addRow:[place length] ? @"Change to" : @"Town or city" controls:[NSArray arrayWithObjects:town,set,nil]];
-    row->stacked=YES;
-    [self help:@"Widgets you allow can use this town, for local weather for example. It is kept on this computer to about a kilometre, never as an address. Looking up a name sends that name to Open-Meteo."];
-    if ([place length]) [form addRow:nil controls:[NSArray arrayWithObject:[self button:@"Remove My Place" key:@"place.clear"]]];
+    [row setDetail:@"Kept locally to ~1 km for weather and regional widgets (looked up via Open-Meteo)"];
+    row->gap=LMSpace4;
+    if ([place length]) [self buttons:[NSArray arrayWithObject:[self button:@"Remove My Place" key:@"place.clear"]]];
 }
 - (void)privacyPage {
-    NSArray *demo=field(state,@"demo");
-    [self heading:@"Demo Mode"];
-    [self help:@"Choose what can appear when you confirm Demo Mode for a screen recording. Changes apply to future recordings."];
-    [self check:@"Notification history" key:@"demo.history" on:[demo containsObject:@"history"]];
-    [self help:@"Show senders, subjects and message previews in the notification list."];
-    [self check:@"Incoming notification banners" key:@"demo.banners" on:[demo containsObject:@"banners"]];
-    [self help:@"Show incoming alerts and app names in the panel. Do Not Disturb still applies."];
-    [self check:@"Lumen dashboards" key:@"demo.dashboards" on:[demo containsObject:@"dashboards"]];
-    [self help:@"Show live system, app and device details in the Lumen console."];
-    [self check:@"Window titles" key:@"demo.titles" on:[demo containsObject:@"titles"]];
-    [self help:@"Show titles in Lumen’s window list. They can include file and web page names."];
-    [self check:@"Assistant conversations" key:@"demo.assistant" on:[demo containsObject:@"assistant"]];
-    [self help:@"Show threads, messages, drafts and attachments in the Assistant window."];
-    [self check:@"Personal widgets" key:@"demo.widgets" on:[demo containsObject:@"widgets"]];
-    [self help:@"Show personal desktop cards, including notes and calendar events."];
-
     NSDictionary *recent=field(state,@"recent");
-    if (!recent) {
+    if (recent) {
+        [self heading:@"Recent Files"];
+        [self check:@"Remember recently used files"
+             detail:@"Turning this off clears recent file history in Files, Editor and the Dock."
+                key:@"recent.enabled" on:number(recent,@"enabled")];
+
+        NSArray *retention=field(recent,@"retention");
+        NSMutableArray *choices=[NSMutableArray arrayWithCapacity:[retention count]];
+        for (NSNumber *days in retention) {
+            int count=[days intValue];
+            [choices addObject:count==0 ? @"Forever" : count==1 ? @"1 day" :
+                [NSString stringWithFormat:@"%d days",count]];
+        }
+        NSUInteger index=[retention indexOfObject:field(recent,@"days")];
+        [self choice:@"Keep history for"
+              detail:[NSString stringWithFormat:@"Keeps up to %d files in history. Shortening removes older entries.",number(recent,@"limit")]
+                 key:@"recent.days" items:choices index:index==NSNotFound ? -1 : (int)index];
+        [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recent Files…" key:@"recent.clear"]]];
+
+        [self heading:@"Excluded Folders"];
+        [self help:@"Files in excluded folders and their subfolders stay out of history and the search index."];
+        [self buttons:[NSArray arrayWithObject:[self button:@"Add Excluded Folder…" key:@"recent.add"]]];
+        for (NSString *path in field(recent,@"excluded")) {
+            NSString *key=[@"recent.remove." stringByAppendingString:path];
+            SettingsObjectButton *remove=[self control:[SettingsObjectButton class] key:key];
+            [remove setTitle:@"Remove"];
+            [remove setToolTip:[NSString stringWithFormat:@"Remove %@ from excluded folders",path]];
+            LMPreferenceRow *er=[form addRow:[path stringByAbbreviatingWithTildeInPath] controls:[NSArray arrayWithObject:remove]];
+            er->hugControls=YES;
+            er->gap=LMSpace4;
+        }
+    } else {
         [self help:@"Recent file history is unavailable."];
-        return;
     }
-    [self heading:@"Recent Files"];
-    [self check:@"Remember recently used files" key:@"recent.enabled" on:number(recent,@"enabled")];
-    [self help:@"Turning this off clears recent file history in Files, Editor and the Dock."];
 
-    NSArray *retention=field(recent,@"retention");
-    NSMutableArray *choices=[NSMutableArray arrayWithCapacity:[retention count]];
-    for (NSNumber *days in retention) {
-        int count=[days intValue];
-        [choices addObject:count==0 ? @"Forever" : count==1 ? @"1 day" :
-            [NSString stringWithFormat:@"%d days",count]];
-    }
-    NSUInteger index=[retention indexOfObject:field(recent,@"days")];
-    [self choice:@"Keep history for" key:@"recent.days" items:choices index:index==NSNotFound ? -1 : (int)index];
-    [self help:[NSString stringWithFormat:@"LumenStep keeps up to %d files in history. Shortening this period removes older entries.",
-        number(recent,@"limit")]];
-    [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recent Files…" key:@"recent.clear"]]];
-
-    [self heading:@"Excluded Folders"];
-    [self help:@"Files in excluded folders and their subfolders are removed from history and the Recall index."];
-    [form addRow:nil controls:[NSArray arrayWithObject:[self button:@"Add Excluded Folder…" key:@"recent.add"]]]->gap=LMSpace4;
-    for (NSString *path in field(recent,@"excluded")) {
-        NSString *key=[@"recent.remove." stringByAppendingString:path];
-        SettingsObjectButton *remove=[self control:[SettingsObjectButton class] key:key];
-        [remove setTitle:@"Remove"];
-        [remove setToolTip:[NSString stringWithFormat:@"Remove %@ from excluded folders",path]];
-        [form addRow:[path stringByAbbreviatingWithTildeInPath] controls:[NSArray arrayWithObject:remove]]->gap=LMSpace4;
-    }
+    NSArray *demo=field(state,@"demo");
+    [self heading:@"Screen Recordings (Demo Mode)"];
+    [self help:@"Choose what can appear when you turn on Demo Mode for a recording."];
+    [self check:@"Notification history" detail:@"Senders, subjects and message previews in the notification list"
+            key:@"demo.history" on:[demo containsObject:@"history"]];
+    [self check:@"Incoming notification banners" detail:@"Incoming alert banners and app names in the top panel"
+            key:@"demo.banners" on:[demo containsObject:@"banners"]];
+    [self check:@"Lumen dashboards" detail:@"Live system, app and device details in the Lumen console"
+            key:@"demo.dashboards" on:[demo containsObject:@"dashboards"]];
+    [self check:@"Window titles" detail:@"File and web page titles in the window switcher"
+            key:@"demo.titles" on:[demo containsObject:@"titles"]];
+    [self check:@"Assistant conversations" detail:@"Threads, messages, drafts and attachments in Assistant"
+            key:@"demo.assistant" on:[demo containsObject:@"assistant"]];
+    [self check:@"Personal widgets" detail:@"Notes, calendar events and personal cards on the desktop"
+            key:@"demo.widgets" on:[demo containsObject:@"widgets"]];
 }
 - (void)castingPage {
     NSDictionary *info=field(state,@"casting");
@@ -5264,7 +6700,7 @@ enum { PrinterRowCompact = 440 };
         }
         [btns addObject:[self button:@"Stop Casting" key:@"casting.stop"]];
         LMPreferenceRow *sr=[form addRow:sLabel controls:btns];
-        sr->gap=LMSpace4; sr->stacked=YES;
+        sr->gap=LMSpace4; sr->hugControls=YES;
     }
 
     [self heading:@"Defaults"];
@@ -5317,6 +6753,7 @@ enum { PrinterRowCompact = 440 };
             [nextControls setObject:rowView forKey:rowKey];
             [rowView configure:rowDict primary:pBtn secondary:sBtn nearby:NO scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->ungrouped=YES;
             row->gap=LMSpace2;
             [cardRows addObject:row];
         }
@@ -5328,7 +6765,7 @@ enum { PrinterRowCompact = 440 };
     NSButton *addBtn=[self button:@"Add" key:@"casting.addAddress"];
     [addBtn setEnabled:enabled];
     LMPreferenceRow *arow=[form addRow:@"TV address" controls:[NSArray arrayWithObjects:addrField,addBtn,nil]];
-    arow->stacked=YES;
+    arow->gap=LMSpace4;
     [self help:@"Checks Google Cast (port 8009), AirPlay 2 (port 7000) and Miracast over LAN (port 7250)."];
 }
 - (void)continuityPage {
@@ -5336,31 +6773,24 @@ enum { PrinterRowCompact = 440 };
     BOOL enabled=number(cont,@"enabled");
     BOOL isolated=number(cont,@"isolated");
     BOOL scanning=number(cont,@"scanning");
-    [self check:@"Enable Continuity" key:@"continuity.enabled" on:enabled];
-    if (isolated) {
-        [self help:@"Preview and demo sessions keep Continuity isolated from your paired devices and personal files."];
-    }
-    if (!enabled) {
-        [self help:@"Turn on Continuity to send files to nearby devices, hand off open work from your phone, browse paired phone storage in Files, or use Phone Hotspot from the Network popover."];
-        return;
-    }
+    [self check:@"Enable Continuity"
+         detail:isolated ? @"Preview and demo sessions keep Continuity isolated from personal devices."
+                         : @"Send files nearby, hand off work from your phone, browse phone files and share Phone Hotspot."
+            key:@"continuity.enabled" on:enabled];
+    if (!enabled) return;
 
     NSString *vis=text(cont,@"visibility");
     NSInteger visIdx=number(cont,@"visibilityIndex");
     if (visIdx<0 || visIdx>2) visIdx=0;
-    [self choice:@"Visible to" key:@"continuity.visibility"
+    NSString *visDetail=[vis isEqual:@"hidden"] ? @"Outbound only — other devices cannot send files to this computer."
+        : ([vis isEqual:@"everyone"] ? @"Nearby devices can offer files for 10 minutes before reverting to Paired Devices."
+        : @"Only your paired devices can send files or hand off work to this computer.");
+    [self choice:@"Visible to" detail:visDetail key:@"continuity.visibility"
            items:words(@"Hidden|Paired Devices|Everyone for 10 Minutes") index:(int)visIdx];
     if ([vis isEqual:@"everyone"]) {
         NSString *countdown=[text(cont,@"visibilityCountdown") length] ? text(cont,@"visibilityCountdown") : @"10:00";
         [self row:@"Temporary visibility"
            detail:[NSString stringWithFormat:@"Visible to everyone · Reverts in %@",countdown]];
-    }
-    if ([vis isEqual:@"hidden"]) {
-        [self help:@"Outbound only. Other devices cannot send files to this computer."];
-    } else if ([vis isEqual:@"everyone"]) {
-        [self help:@"Nearby devices can offer files for 10 minutes. Automatically reverts to Paired Devices when the timer ends or the screen locks."];
-    } else {
-        [self help:@"Only authenticated paired devices can send files or hand off work to this computer."];
     }
 
     NSArray *drops=field(cont,@"pendingDrops");
@@ -5374,7 +6804,7 @@ enum { PrinterRowCompact = 440 };
             NSButton *accept=[self button:@"Accept" key:[@"continuity.drop.accept." stringByAppendingString:oid]];
             NSButton *decline=[self button:@"Decline" key:[@"continuity.drop.decline." stringByAppendingString:oid]];
             LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObjects:accept,decline,nil]];
-            r->gap=LMSpace2; r->stacked=YES;
+            r->gap=LMSpace2; r->hugControls=YES;
         }
         for (NSDictionary *tx in transfers) {
             NSString *oid=text(tx,@"offer_id");
@@ -5383,7 +6813,7 @@ enum { PrinterRowCompact = 440 };
                 text(tx,@"filename"),number(tx,@"percent")];
             NSButton *cancel=[self button:@"Cancel" key:[@"continuity.drop.cancel." stringByAppendingString:oid]];
             LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObject:cancel]];
-            r->gap=LMSpace2; r->stacked=YES;
+            r->gap=LMSpace2; r->hugControls=YES;
         }
         for (NSDictionary *ho in handoffs) {
             NSString *oid=text(ho,@"offer_id");
@@ -5393,7 +6823,7 @@ enum { PrinterRowCompact = 440 };
             NSButton *go=[self button:@"Continue" key:[@"continuity.handoff.accept." stringByAppendingString:oid]];
             NSButton *dismiss=[self button:@"Dismiss" key:[@"continuity.handoff.dismiss." stringByAppendingString:oid]];
             LMPreferenceRow *r=[form addRow:label controls:[NSArray arrayWithObjects:go,dismiss,nil]];
-            r->gap=LMSpace2; r->stacked=YES;
+            r->gap=LMSpace2; r->hugControls=YES;
         }
     }
 
@@ -5414,7 +6844,7 @@ enum { PrinterRowCompact = 440 };
         }
         if ([intakeBtns count]) {
             LMPreferenceRow *r=[form addRow:label controls:intakeBtns];
-            r->gap=LMSpace4; r->stacked=YES;
+            r->gap=LMSpace4; r->stacked=YES; r->hugControls=YES;
         }
     }
 
@@ -5429,7 +6859,7 @@ enum { PrinterRowCompact = 440 };
             BOOL mounted=number(dev,@"storageMounted");
             NSString *netType=text(dev,@"networkType");
             NSString *subText=online ?
-                (mounted ? ([netType length] ? [NSString stringWithFormat:@"Online · %@ · Storage mounted",netType] : @"Online · Storage mounted")
+                (mounted ? ([netType length] ? [NSString stringWithFormat:@"Online · %@ · Files mounted",netType] : @"Online · Files mounted")
                          : ([netType length] ? [NSString stringWithFormat:@"Online · %@ · Hotspot ready",netType] : @"Online"))
                 : @"Offline";
             NSMutableDictionary *rowDict=[NSMutableDictionary dictionaryWithDictionary:dev];
@@ -5438,9 +6868,9 @@ enum { PrinterRowCompact = 440 };
             [rowDict setObject:subText forKey:@"subtitle"];
             NSString *sKey=[@"continuity.storage." stringByAppendingString:devId];
             NSString *uKey=[@"continuity.unpair." stringByAppendingString:devId];
-            NSButton *sBtn=[self button:mounted ? @"Unmount" : @"Mount Storage" key:sKey];
+            NSButton *sBtn=[self button:mounted ? @"Unmount" : @"Browse Files" key:sKey];
             NSButton *uBtn=[self button:@"Unpair…" key:uKey];
-            [sBtn setToolTip:[NSString stringWithFormat:@"%@ %@ storage in Files",mounted ? @"Unmount" : @"Mount",text(dev,@"name")]];
+            [sBtn setToolTip:[NSString stringWithFormat:@"%@ %@ storage in Files",mounted ? @"Unmount" : @"Browse",text(dev,@"name")]];
             [uBtn setToolTip:[NSString stringWithFormat:@"Unpair %@",text(dev,@"name")]];
             NSString *rowKey=[@"cont.row." stringByAppendingString:devId];
             BluetoothDeviceRow *rowView=[controls objectForKey:rowKey];
@@ -5449,6 +6879,7 @@ enum { PrinterRowCompact = 440 };
             [nextControls setObject:rowView forKey:rowKey];
             [rowView configure:rowDict primary:sBtn secondary:uBtn nearby:NO scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->ungrouped=YES;
             row->gap=LMSpace2;
             [cardRows addObject:row];
         }
@@ -5473,6 +6904,7 @@ enum { PrinterRowCompact = 440 };
             [nextControls setObject:rowView forKey:rowKey];
             [rowView configure:dev primary:pBtn secondary:nil nearby:YES scale:scale rtl:rtl];
             LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+            row->ungrouped=YES;
             row->gap=LMSpace2;
             [cardRows addObject:row];
         }
@@ -5486,6 +6918,7 @@ enum { PrinterRowCompact = 440 };
     [nextControls setObject:rowView forKey:rowKey];
     [rowView configure:pr primary:pBtn secondary:sBtn scale:scale rtl:rtl];
     LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+    row->ungrouped=YES;
     row->gap=LMSpace2;
     [cardRows addObject:row];
 }
@@ -5551,33 +6984,35 @@ enum { PrinterRowCompact = 440 };
     }
     BOOL available=number(info,@"available"), busy=number(info,@"busy"), hasTerms=NO;
     NSString *loaded=text(info,@"loaded");
-    [self help:available ? @"Download from Hugging Face for this account, then choose On This Device in Assistant. SmolVLM includes the image projector for pictures."
+    [self help:available ? @"Download models from Hugging Face for this account, then choose On This Device in Assistant. SmolVLM supports pictures as well as text."
         : @"Install lumenstep-inference through APT to run models on this computer."];
     NSArray *performanceIDs=words(@"automatic|performance|balanced|battery|gpu-free");
     NSArray *performanceNames=words(@"Automatic|Best Performance|Balanced|Best Battery Life|Keep GPU Free");
     NSUInteger performanceIndex=[performanceIDs indexOfObject:text(info,@"performance")];
-    NSPopUpButton *performance=[self choice:@"Local Model Performance" key:@"localPerformance"
-        items:performanceNames index:performanceIndex==NSNotFound ? 0 : (int)performanceIndex];
+    NSArray *guides=words(@"Adapts to power, memory and graphics use.|Favors faster replies once loaded. Battery Saver still favors the CPU.|Favors lower graphics memory use when response times are close.|Favors the CPU to avoid waking graphics hardware.|Uses only the CPU for local requests.");
+    NSPopUpButton *performance=[self choice:@"Local Model Performance"
+        detail:[guides objectAtIndex:performanceIndex==NSNotFound ? 0 : performanceIndex]
+           key:@"localPerformance"
+         items:performanceNames index:performanceIndex==NSNotFound ? 0 : (int)performanceIndex];
     for (NSUInteger i=0;i<[performanceIDs count];i++) [[performance itemAtIndex:i] setRepresentedObject:[performanceIDs objectAtIndex:i]];
-    NSArray *guides=words(@"Automatic adapts to power, memory and graphics use.|Favors faster replies once the model is loaded, even if startup takes longer. Battery Saver still favors the CPU.|Favors lower graphics memory use when response times are close.|Favors the CPU to avoid waking graphics hardware. Battery savings vary.|Uses only the CPU for local requests. Optimize still tests every available processor.");
-    [self help:[NSString stringWithFormat:@"%@ Changes apply to the next local request.",
-        [guides objectAtIndex:performanceIndex==NSNotFound ? 0 : performanceIndex]]];
     NSMutableArray *models=[NSMutableArray array];
     for (NSDictionary *item in field(info,@"models"))
         if (number(item,@"installed") && !number(item,@"companion")) [models addObject:item];
     if ([models count]>1) {
         NSArray *ids=[models valueForKey:@"id"];
         NSUInteger preferred=[ids indexOfObject:text(info,@"defaultModel")];
-        NSPopUpButton *choice=[self choice:@"Default Local Model" key:@"assistant.defaultModel"
-            items:[models valueForKey:@"name"] index:preferred==NSNotFound ? 0 : (int)preferred];
+        NSPopUpButton *choice=[self choice:@"Default Local Model"
+            detail:@"Used for new on-device conversations, writing tools and console plans."
+               key:@"assistant.defaultModel"
+             items:[models valueForKey:@"name"] index:preferred==NSNotFound ? 0 : (int)preferred];
         for (NSUInteger i=0;i<[ids count];i++) [[choice itemAtIndex:i] setRepresentedObject:[ids objectAtIndex:i]];
-        [self help:@"Used for new on-device conversations, local writing tools and console plans."];
     }
     if ([loaded length]) {
         NSString *summary=[NSString stringWithFormat:@"%@ · %@",loaded,text(info,@"device")];
         NSButton *unload=[self button:@"Unload Now" key:@"model.unload"];
         [unload setEnabled:!busy];
-        [form addRow:summary controls:[NSArray arrayWithObject:unload]];
+        LMPreferenceRow *ur=[form addRow:summary controls:[NSArray arrayWithObject:unload]];
+        ur->hugControls=YES;
     }
     NSMutableArray *companions=[NSMutableArray array];
     for (NSDictionary *model in field(info,@"models")) {
@@ -5614,32 +7049,35 @@ enum { PrinterRowCompact = 440 };
     if (![info count]) return;
     [self heading:@"On-Device Assistance"];
     BOOL enabled=number(info,@"enabled");
-    [self check:@"Enable on-device assistance" key:@"ambient.enabled" on:enabled];
+    NSString *offSub=number(info,@"managed") ? @"Recall and suggestions are off. Turn on assistance to choose sources."
+        : @"Enables topic search across your chosen local sources.";
+    [self check:@"Enable on-device assistance" detail:enabled ? nil : offSub key:@"ambient.enabled" on:enabled];
     if (enabled) {
-        [self check:@"Pause assistance" key:@"ambient.paused" on:number(info,@"paused")];
-        [self help:@"Pause stops searches and suggestions. Turning assistance off also clears the index and your source choices."];
+        [self check:@"Pause assistance"
+             detail:@"Temporarily stops searches and suggestions without clearing your index."
+                key:@"ambient.paused" on:number(info,@"paused")];
         [self heading:@"Recall Sources"];
-        [self help:@"Choose what Recall can search. Text and categories stay in a private, unencrypted index. Manage excluded folders in Privacy."];
+        [self help:@"Choose what Recall can search locally. Manage excluded folders in Privacy."];
         NSArray *keys=words(@"documents|recording|article|event|contact|mail");
         NSArray *names=words(@"Notes and PDFs in Documents|Recorder transcripts|Saved Reader articles|Calendar events|Contacts|Mail and drafts");
         for (NSUInteger i=0;i<[keys count];i++) {
             NSString *key=[keys objectAtIndex:i];
             [self check:[names objectAtIndex:i] key:[@"ambient." stringByAppendingString:key] on:number(info,key)];
         }
-        [self check:@"Update index in the background" key:@"ambient.background" on:number(info,@"background")];
-        [self help:@"Otherwise, Recall updates when you search. Background updates need AC power and pause during Battery Saver."];
-    } else {
-        [self help:number(info,@"managed") ? @"Recall and suggestions are off. Turn on assistance to choose sources." :
-            @"Recall currently searches by keyword on demand. Enabling assistance clears that cache and lets you choose sources for search by topic."];
+        [self check:@"Update index in the background"
+             detail:@"Runs on AC power and pauses during Battery Saver."
+                key:@"ambient.background" on:number(info,@"background")];
     }
     if ([text(info,@"status") length]) [self help:text(info,@"status")];
     [self buttons:[NSArray arrayWithObject:[self button:@"Clear Recall Index…" key:@"ambient.clear"]]];
     if (enabled) {
         [self heading:@"Suggestions"];
-        [self check:@"Summarize visible notifications" key:@"ambient.notifications" on:number(info,@"notifications")];
-        [self check:@"Suggest writing improvements" key:@"ambient.writing" on:number(info,@"writing")];
-        [self check:@"Summarize meeting transcripts" key:@"ambient.meetings" on:number(info,@"meetings")];
-        [self help:@"Open Notifications with Super+N. For writing and meeting notes, select text and press Super+/. These two actions need a downloaded model below."];
+        [self check:@"Summarize visible notifications" detail:@"Available in Notifications (Super+N)"
+                key:@"ambient.notifications" on:number(info,@"notifications")];
+        [self check:@"Suggest writing improvements" detail:@"Select text and press Super+/ (requires a local model)"
+                key:@"ambient.writing" on:number(info,@"writing")];
+        [self check:@"Summarize meeting transcripts" detail:@"Select transcript text and press Super+/ (requires a local model)"
+                key:@"ambient.meetings" on:number(info,@"meetings")];
     }
 }
 
@@ -5723,26 +7161,31 @@ enum { PrinterRowCompact = 440 };
     BOOL extCLIs=number(mcp,@"allowExternalCLIs");
     BOOL fullAccess=number(asst,@"fullAccessDefault");
 
-    [self check:@"Work with open apps & windows" key:@"mcp.enabled" on:mcpEnabled];
-    [self help:@"Turns on automatically when you send a message in Assistant, and pauses immediately whenever your screen is locked."];
+    [self check:@"Work with open apps & windows"
+         detail:@"Turns on when you message Assistant and pauses automatically whenever your screen is locked."
+            key:@"mcp.enabled" on:mcpEnabled];
 
-    [[self check:@"Read open windows, notes & screen text" key:@"mcp.tierRead" on:tierRead] setEnabled:mcpEnabled];
-    [self help:@"Shows the green top-panel Privacy Pill whenever screen text is inspected."];
+    [[self check:@"Read open windows, notes & screen text"
+          detail:@"Shows the green top-panel Privacy Pill whenever screen text is inspected."
+             key:@"mcp.tierRead" on:tierRead] setEnabled:mcpEnabled];
 
-    [[self check:@"Create drafts & arrange windows" key:@"mcp.tierDraft" on:tierDraft] setEnabled:mcpEnabled];
-    [self help:@"Pre-fills Calendar, Mail & Contacts drafts for your review, arranges windows and edits open Editor notes with 1-step Ctrl+Z Undo."];
+    [[self check:@"Create drafts & arrange windows"
+          detail:@"Pre-fills Calendar, Mail & Contacts drafts for review, arranges windows and edits notes with Ctrl+Z Undo."
+             key:@"mcp.tierDraft" on:tierDraft] setEnabled:mcpEnabled];
 
-    [[self choice:@"Save items, change settings & move to Trash" key:@"mcp.tierWrite"
+    [[self choice:@"Save items, change settings & move to Trash"
+           detail:@"Sending email and permanent deletion always wait for your own click in Safe Mode."
+              key:@"mcp.tierWrite"
             items:words(@"Ask Every Time|Off") index:tierWriteIdx] setEnabled:mcpEnabled];
-    [self help:@"Sending email and permanent deletion always wait for your own click in Safe Mode."];
 
     NSArray *folderModes=[field(asst,@"folderModeNames") count]
         ? field(asst,@"folderModeNames")
         : words(@"Private Scratch Folder (Recommended)|Home Folder (~/)|Custom Folder…");
     int folderIdx=number(asst,@"defaultFolderModeIndex");
     if (folderIdx<0 || folderIdx>=(int)[folderModes count]) folderIdx=0;
-    [self choice:@"New conversations can access" key:@"assistant.defaultFolderMode" items:folderModes index:folderIdx];
-    [self help:@"Attach any project folder per conversation with Folder. SSH, GPG and keyring secrets stay hidden in Safe Mode."];
+    [self choice:@"New conversations can access"
+          detail:@"Attach any project folder per conversation. SSH, GPG and keyring secrets stay hidden in Safe Mode."
+             key:@"assistant.defaultFolderMode" items:folderModes index:folderIdx];
     if (folderIdx==2) {
         NSString *curFolder=[draft objectForKey:@"assistantCustomFolder"] ?: text(asst,@"customDefaultFolder");
         assistantCustomFolderField=[self input:curFolder key:@"assistant.customFolderInput"];
@@ -5750,23 +7193,25 @@ enum { PrinterRowCompact = 440 };
         [form addRow:@"Custom folder" controls:[NSArray arrayWithObjects:
             assistantCustomFolderField,
             [self button:@"Save" key:@"assistant.saveCustomFolder"],
-            [self button:@"Browse…" key:@"assistant.browseCustomFolder"], nil]]->stacked=YES;
+            [self button:@"Browse…" key:@"assistant.browseCustomFolder"], nil]];
     } else {
         assistantCustomFolderField=nil;
     }
 
     [self heading:@"Advanced"];
-    [self check:@"Unsupervised Mode (Full Access)…" key:@"assistant.fullAccessDefault" on:fullAccess];
-    [self help:@"Skip confirmation prompts and allow full Home folder and app control (including sending email). Can be locked back to Safe Mode in one click."];
+    [self check:@"Unsupervised Mode (Full Access)…"
+         detail:@"Skip confirmation prompts for Home folder and app actions. Lock back to Safe Mode in one click."
+            key:@"assistant.fullAccessDefault" on:fullAccess];
 
-    [[self check:@"External Terminal & IDE Agents (MCP)" key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];
-    [self help:@"Allow standalone CLI or editor agents launched outside Assistant to connect to LumenStep over Desktop MCP."];
+    [[self check:@"External Terminal & IDE Agents (MCP)"
+          detail:@"Allow standalone CLI or editor agents outside Assistant to use LumenStep desktop tools."
+             key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];
     [self buttons:[NSArray arrayWithObject:[self button:@"Copy MCP Config JSON" key:@"mcp.copyConfig"]]];
 
-    [self heading:@"External MCP Servers"];
+    [self heading:@"External Tool Servers (MCP)"];
     [self help:number(state,@"personal")
-        ? @"Configure external stdio MCP servers once and attach enabled servers automatically across Claude Code, OpenAI Codex, Google Antigravity, GitHub Copilot, Custom ACP agents and Terminal /chat."
-        : @"Preview sessions keep external MCP servers paused so demo turns stay isolated."];
+        ? @"Configure local tool servers once and share them across Assistant, coding agents and Terminal /chat."
+        : @"Preview sessions keep external tool servers paused so demo turns stay isolated."];
     NSArray *extServers=field(asst,@"externalMcpServers");
     for (NSDictionary *srv in extServers) {
         NSString *sid=text(srv,@"id");
@@ -5790,6 +7235,7 @@ enum { PrinterRowCompact = 440 };
         [nextControls setObject:rowView forKey:rowKey];
         [rowView configure:srv toggle:sw remove:rBtn scale:scale rtl:rtl];
         LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
+        row->ungrouped=YES;
         row->gap=LMSpace2;
         [cardRows addObject:row];
     }
@@ -5840,6 +7286,8 @@ enum { PrinterRowCompact = 440 };
     if (page!=4 || !visibleCount) { [accentPanel close]; custom=nil; appearanceError=nil; }
     if (page!=14 || !visibleCount) aboutNote=nil;
     aboutHeroRow=nil; aboutStorageRow=nil; zoneValue=nil; reportValue=nil;
+    deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil;
+    [form setGrouped:(page!=4)];
     [cardRows removeAllObjects];
     BOOL changed=page!=lastPage || tab!=lastTab || browsing!=lastBrowsing;
     NSPoint priorScroll=[form visibleRect].origin;
@@ -5859,7 +7307,9 @@ enum { PrinterRowCompact = 440 };
         NSString *path=[NSString stringWithFormat:@"%s/settings-page",getenv("LUMEN_OUT") ?: "/out"];
         [title writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
-    [self heading:!item ? @"No matching settings" : browsing ? @"Wallpaper" : title]->size=LMTypeTitleSize;
+    LMPreferenceRow *titleRow=[self heading:!item ? @"No matching settings" : browsing ? @"Wallpaper" : title];
+    titleRow->size=LMTypeTitleSize;
+    titleRow->topGap=0;
     if (!item) {
         [self help:@"Try a shorter search or press Escape to show all settings."];
         NSButton *clear=[self button:@"Clear search" key:@"clear"];
@@ -5906,51 +7356,74 @@ enum { PrinterRowCompact = 440 };
         case 0: [self network]; break;
         case 1:
             [self audio:@"sink"];  [self audio:@"source"];  [self webcam]; break;
-        case 2:
-            if (personal && seat) [self choice:@"Lock after" key:@"idle" items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes|Never") index:number(state,@"idle")];
-            if (personal && seat && number(state,@"batteryPresent"))
-                [self help:[text(field(state,@"power"),@"source") isEqual:@"battery"] ?
-                    @"Applies on battery. Set the plugged-in delay in Power." : @"Applies when plugged in. Set the battery delay in Power."];
+        case 2: {
+            NSString *powerNote=(personal && seat && number(state,@"batteryPresent"))
+                ? ([text(field(state,@"power"),@"source") isEqual:@"battery"]
+                    ? @"Applies on battery. Set the plugged-in delay in Power."
+                    : @"Applies when plugged in. Set the battery delay in Power.")
+                : nil;
+            if (personal && seat)
+                [self choice:@"Lock after" detail:powerNote key:@"idle"
+                       items:words(@"1 minute|5 minutes|10 minutes|15 minutes|30 minutes|Never")
+                       index:number(state,@"idle")];
             if (personal && number(state,@"idle")==5) [self row:@"Idle lock is off" detail:@"Lock manually or before sleep."];
-            if (seat) { [form addRow:@"Super + L" controls:[NSArray arrayWithObject:[self button:@"Lock now" key:@"lock"]]]; }
-            else [self row:@"Nested desktop" detail:@"Lock the host computer to secure this session."];
+            if (seat) {
+                LMPreferenceRow *lr=[form addRow:@"Lock screen" controls:[NSArray arrayWithObject:[self button:@"Lock now" key:@"lock"]]];
+                [lr setDetail:@"Shortcut: Super + L"];
+                lr->hugControls=YES;
+            } else {
+                [self row:@"Session locking" detail:@"Lock the host computer to secure this session."];
+            }
             if (number(state,@"idleFailed")) [self row:@"Automatic lock" detail:@"Unavailable"];
             break;
+        }
         case 3: [self displays]; break;
         case 4: [self appearance]; break;
         case 5:
+            [self heading:@"Desktop"];
             [self choice:@"Font family" key:@"family" items:field(state,@"fonts") index:[field(state,@"fonts") indexOfObject:text(state,@"font_family")]];
             [self slider:@"Text size" key:@"fontSize" min:10 max:22 value:number(state,@"font_size")];
             [self sample:@"The quick brown fox jumps over the lazy dog." face:text(state,@"font_family") size:number(state,@"font_size")];
+            [self heading:@"Terminal"];
             [self choice:@"Terminal font" key:@"terminalFont" items:field(state,@"terminalFonts") index:number(state,@"terminalIndex")];
             [self slider:@"Terminal size" key:@"terminalSize" min:9 max:28 value:number(state,@"terminalSize")];
             [self sample:@"~/src  git:main  $  0O 1il  {} []" face:text(state,@"terminalFace") size:number(state,@"terminalSize")];
             [self buttons:[NSArray arrayWithObject:[self button:@"Restore font defaults" key:@"resetFont"]]]; break;
         case 6: [self powerPage:seat && personal]; break;
-        case 7:
+        case 7: {
             if (browsing) { [self backgrounds]; break; }
-            [form addRow:@"Wallpaper" controls:[NSArray arrayWithObject:[self button:@"Browse…" key:@"browse"]]];
-            [self help:wallpaperName([self wallpaper])];
+            NSButton *browseBtn=[self button:@"Browse…" key:@"browse"];
+            [wallpaperHero configure:[self wallpaper] button:browseBtn scale:scale rtl:rtl];
+            wallpaperHeroRow=[form addRow:nil controls:[NSArray arrayWithObject:wallpaperHero]];
+            wallpaperHeroRow->ungrouped=YES;
+            wallpaperHeroRow->gap=LMSpace4;
+
+            [self heading:@"Dock"];
             [self choice:@"Dock icons" key:@"size" items:words(@"Small|Medium|Large") index:number(state,@"size")];
             if (field(state,@"dodge"))
                 [self choice:@"Dock visibility" key:@"dodge" items:words(@"Always visible|Dodge windows") index:number(state,@"dodge")];
+
+            [self heading:@"Clock & Region"];
             if (field(state,@"clockFormat"))
                 [self choice:@"Clock format" key:@"clock.format" items:words(@"Automatic (Locale)|12-Hour (AM/PM)|24-Hour") index:number(state,@"clockFormat")];
             [self timeZoneRow];
+
             if (personal) {
+                [self heading:@"Sign-In & Recovery"];
                 NSMutableArray *choices=[NSMutableArray arrayWithArray:field(state,@"startups")];
                 NSUInteger none=[choices indexOfObject:@"None"];
                 if (none!=NSNotFound) [choices replaceObjectAtIndex:none withObject:@"Start with an empty desktop"];
                 [self choice:@"When I log in" key:@"startup" items:choices index:number(state,@"startup")];
+                if (number(state,@"checkpointSeconds"))
+                    [self row:@"Crash recovery" detail:[NSString stringWithFormat:@"Saves open apps every %ld seconds", (long)number(state,@"checkpointSeconds")]];
             }
-            if (personal && number(state,@"checkpointSeconds"))
-                [self row:@"Crash recovery" detail:[NSString stringWithFormat:@"Saves open apps every %ld seconds", (long)number(state,@"checkpointSeconds")]];
             [self heading:@"Desktop Widgets"];
             [self check:@"Show widgets on desktop" key:@"widgets.enabled" on:field(state,@"widgetsEnabled") ? number(state,@"widgetsEnabled") : YES];
             [self row:@"Placed widgets" detail:number(state,@"widgetsCount") ? [NSString stringWithFormat:@"%ld on desktop", (long)number(state,@"widgetsCount")] : @"None placed"];
             [self buttons:[NSArray arrayWithObjects:[self button:@"Browse Widgets…" key:@"widgets.browse"], [self button:@"Create My Widget…" key:@"widgets.create"], nil]];
             [self placeRows];
             break;
+        }
         case 8: {
             NSDictionary *defs=field(state,@"defaults");
             NSDictionary *sections=field(state,@"defaultSections");
@@ -5978,8 +7451,8 @@ enum { PrinterRowCompact = 440 };
             }
             NSArray *protocols=field(sections,@"protocols");
             if ([protocols count]) {
-                [self heading:@"Protocol Handlers"];
-                [self help:@"Custom link schemes registered by installed applications."];
+                [self heading:@"Other Links"];
+                [self help:@"Link types handled by installed applications."];
                 for (NSDictionary *row in protocols) {
                     NSString *key=text(row,@"key"), *label=text(row,@"label");
                     NSDictionary *d=field(defs,key);
@@ -5999,7 +7472,7 @@ enum { PrinterRowCompact = 440 };
             if ([types count]) {
                 [self heading:@"File Types"];
                 defaultsFilter=[self input:@"" key:@"defaults.filter"];
-                [[defaultsFilter cell] setPlaceholderString:@"Filter by format or MIME type"];
+                [[defaultsFilter cell] setPlaceholderString:@"Search by file type or extension"];
                 [form addRow:@"Filter file types" controls:[NSArray arrayWithObject:defaultsFilter]];
                 NSString *q=[[defaultsFilter stringValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
                 NSArray *qTerms=[q length] ? [q componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : nil;
@@ -6062,22 +7535,27 @@ enum { PrinterRowCompact = 440 };
             BOOL available=number(history,@"available");
             BOOL enabled=number(history,@"enabled");
             BOOL persist=[history objectForKey:@"persist"] ? number(history,@"persist") : YES;
-            NSSwitch *toggle=[self check:@"Clipboard History" key:@"clipboard" on:enabled];
+            NSSwitch *toggle=[self check:@"Clipboard History"
+                detail:@"Keep up to 20 recent copies for quick recall with Super+V."
+                   key:@"clipboard" on:enabled];
             [toggle setEnabled:available || enabled];
-            [self help:@"Keep up to 20 copies for quick recall. Press Super+V to find them."];
-            NSSwitch *images=[self check:@"Remember Images" key:@"clipboard.images" on:number(history,@"images")];
+            NSSwitch *images=[self check:@"Remember Images"
+                detail:@"Include copied screenshots and pictures in history."
+                   key:@"clipboard.images" on:number(history,@"images")];
             [images setEnabled:available];
-            [self help:@"Keep copied screenshots and photos. Turn off to forget images."];
-            NSSwitch *panelToggle=[self check:@"Show in top panel" key:@"clipboard.panel"
-                on:[history objectForKey:@"panel"] ? number(history,@"panel") : YES];
+            NSSwitch *panelToggle=[self check:@"Show in top panel"
+                detail:@"Display a quick-access clipboard icon on the top bar."
+                   key:@"clipboard.panel"
+                    on:[history objectForKey:@"panel"] ? number(history,@"panel") : YES];
             [panelToggle setEnabled:available];
-            [self help:@"Show a clipboard button in the panel while history is enabled."];
-            NSSwitch *persistToggle=[self check:@"Keep history across logins" key:@"clipboard.persist" on:persist];
+            NSSwitch *persistToggle=[self check:@"Keep history across logins"
+                detail:@"Save history privately in your account across sign-out and restart."
+                   key:@"clipboard.persist" on:persist];
             [persistToggle setEnabled:available];
-            [self help:@"Save history privately in your account so it survives logout, crashes and reboot. Turn off to keep history in memory only and erase any saved copy."];
-            NSSwitch *lockToggle=[self check:@"Clear when screen locks" key:@"clipboard.lock" on:number(history,@"clearOnLock")];
+            NSSwitch *lockToggle=[self check:@"Clear when screen locks"
+                detail:@"Erase history on screen lock. Passwords can appear if an app doesn’t mark them private."
+                   key:@"clipboard.lock" on:number(history,@"clearOnLock")];
             [lockToggle setEnabled:available];
-            [self help:@"Empty history on screen lock, including any saved copy. Passwords and other secrets can appear if an app doesn’t mark them as private."];
             if (!available) [self help:@"Clipboard access is unavailable. Open history to try again."];
             if ([text(history,@"error") length]) [self help:text(history,@"error")];
             [self buttons:[NSArray arrayWithObject:[self button:@"Open Clipboard History…" key:@"clipboard.show"]]];
@@ -6142,7 +7620,7 @@ enum { PrinterRowCompact = 440 };
             drawCategory(row.item->page,ix,iy,selected==i ? p.accentText : p.muted);
         }
         if (!rtl) x+=LMSizeIcon+LMSpace2;
-        CGFloat width=NSWidth(r)-LMSpace9-LMSpace1;
+        CGFloat width=NSWidth(r)-(LMSizeIcon+LMSpace2*3);
         LMLabel(row.destination ? row.destination->name : row.item->title,x,y,width,LMTypeLabelSize*scale,i==selected,p.ink);
         if (row.destination) LMLabel(row.item->title,x,y+LMTypeLabelHeight*scale,width,LMTypeCaptionSize*scale,NO,p.muted);
     }
