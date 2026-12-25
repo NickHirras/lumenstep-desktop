@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The first-start pages' checks that need no display: their decisions
+# (tests.m) and their words (kit/copy-lint.py). Nothing here makes an account
+# or asks anything of this computer. first-start/app/ui-test drives the pages.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD:/source:ro" -e HOME=/tmp "$image" bash -ec '
+    cd /source
+    # shellcheck disable=SC2046
+    nice -n 15 gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -Werror -Ifirst-start/app -o /tmp/first-start-tests \
+        first-start/app/tests.m first-start/app/LFModel.m $(gnustep-config --base-libs) -lm
+    /tmp/first-start-tests first-start/app
+    python3 -B kit/copy-lint.py first-start/app --name "First start" \
+        --jargon driver daemon token config package repository username hostname login user greeter helper \
+            socket PAM D-Bus NetworkManager SSID "home directory" marker'

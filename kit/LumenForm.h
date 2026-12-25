@@ -47,6 +47,8 @@
 // that calls submit:. Actions added with addAction: stay under the fields.
 - (void)setHosted:(BOOL)flag;
 - (void)setHelp:(NSString *)help forKey:(NSString *)key;
+// The height the fields and actions take at the form's present width.
+- (CGFloat)contentHeight;
 @end
 
 // One decision per owner. Return cancels unless a safe default is explicitly offered. The target receives one

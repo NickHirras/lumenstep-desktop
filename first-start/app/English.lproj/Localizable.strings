@@ -1,0 +1,125 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* First start. Every word the pages show. They are read by someone who was
+   handed this computer and may never have set one up: say what an answer is
+   for, never how it is kept. The person who installed LumenStep is "the
+   person who set up this computer". */
+
+"action.continue" = "Continue";
+"action.back" = "Back";
+"action.tryAgain" = "Try Again";
+"action.saveDetails" = "Save Details…";
+
+"hello.title" = "Hello";
+"hello.message" = "This computer is ready for someone new. Answer a few questions and it's yours.";
+"hello.start" = "Get Started";
+
+/* The network step is LumenKit's. These are its words here, the same as Welcome's where they say the same thing.
+   The helper joins for everyone, so the system's rules never turn the join down and "refused" has no words. */
+"internet.title" = "Connect to Wi-Fi";
+"internet.message" = "Choose a Wi-Fi network, or plug in a network cable. This computer will remember your Wi-Fi.";
+"internet.list" = "Wi-Fi networks";
+"internet.connect" = "Connect";
+"internet.skip" = "Skip";
+"internet.looking" = "Looking for networks…";
+"internet.connecting" = "Connecting to %@…";
+"internet.strong" = "Strong signal";
+"internet.good" = "Good signal";
+"internet.weak" = "Weak signal";
+"internet.open" = "No password";
+"internet.connected" = "Connected";
+"internet.cable" = "Connected by cable.";
+"internet.online" = "Connected.";
+"internet.choose" = "Choose a network, or skip this for now.";
+"internet.detail" = "%@ · %@";
+"internet.secured" = "Needs a password";
+"internet.unsupported" = "Needs more than a password. You can connect later, from the top of the screen.";
+"internet.failed" = "This computer couldn't connect to %@. Try again, move closer to the router, or choose another network.";
+"internet.password.title" = "Enter the Wi-Fi password";
+"internet.password.message" = "For the network “%@”.";
+"internet.password.label" = "Wi-Fi password";
+"internet.password.help" = "It's often printed on the router.";
+"internet.password.remedy" = "That password didn't work. Wi-Fi passwords have at least 8 characters. Check it and try again.";
+"internet.none.title" = "No internet connection";
+"internet.none.message" = "You can finish setting up without it and connect later from the top of the screen.";
+"internet.none.next" = "To connect now, plug in a network cable or check that the router is on, then try again.";
+"internet.none.offline" = "Continue Offline";
+"internet.none.checking" = "Checking the connection…";
+"internet.none.still" = "Still no connection. Check the cable or the router, or continue offline.";
+
+/* The time zone step is LumenKit's too. */
+"place.title" = "What town or city are you near?";
+"place.message" = "This sets your clock. Choose a time zone, or search for a town near you.";
+"place.list" = "Time zones and towns";
+"place.search" = "Search for a town or city";
+"place.empty" = "No towns match. Check the spelling, or try a larger town nearby that keeps the same time.";
+"place.hint" = "Type the name of a town or city to find it.";
+"place.sameAs" = "Same time as %@";
+"place.town" = "%@ · %@";
+"place.where" = "%@, %@";
+"place.time" = "%@. It's %@ there now.";
+"place.zoneOnly" = "%@.";
+"place.choose" = "Choose a time zone or a town to continue.";
+"place.guess.title" = "Is this the right time?";
+"place.guess.message" = "Estimated from your internet connection. LumenStep saves the time zone, not your location.";
+"place.guess.change" = "Change Time Zone";
+"place.zone.title" = "Is this your time zone?";
+"place.zone.message" = "Estimated from your internet connection. LumenStep saves the time zone, not your location.";
+/* With no estimate, the page offers the time zone the computer already keeps. */
+"place.kept.message" = "This computer was set up with this time zone. Change it if you're somewhere else.";
+
+"name.title" = "What's your name?";
+"name.message" = "LumenStep uses it to greet you and to suggest a sign-in name.";
+"name.label" = "Your name";
+"name.help" = "You'll sign in as %@.";
+"name.helpEmpty" = "For example, Maya Lin.";
+"name.remedy" = "Enter your name to continue.";
+"name.change" = "Change Sign-In Name";
+"signIn.label" = "Sign-in name";
+"signIn.help" = "A short name you'll use to sign in, such as maya.";
+"signIn.remedy" = "Use lowercase letters and numbers, starting with a letter. A few names are kept for the system.";
+
+"password.title" = "Create a password";
+"password.message" = "You'll use it to sign in and to approve changes to this computer. This is the last question.";
+"password.label" = "Password";
+"password.help" = "At least 8 characters. A short sentence is easy to remember.";
+"password.remedy" = "Use at least 8 characters.";
+"password.again" = "Type it again";
+"password.againHelp" = "This catches typing mistakes.";
+"password.againRemedy" = "The passwords don't match. Type the same password in both boxes.";
+"password.create" = "Create Account";
+
+/* While the account is made. The desktop opens next, and Welcome greets the person by name. */
+"finish.making" = "Making your account…";
+"finish.signingIn" = "Signing you in…";
+"finish.slow" = "Still making your account. This can take a minute.";
+
+/* An answer the computer turned down: one sentence beside the question it belongs to. */
+"problem.name" = "LumenStep couldn't use that name, so type it another way.";
+"problem.signIn" = "That sign-in name can't be used, so choose another.";
+"problem.taken" = "That sign-in name is already in use on this computer, so choose another.";
+"problem.home" = "A folder on this computer already uses that sign-in name, so choose another.";
+"problem.password" = "LumenStep couldn't use that password, so choose another.";
+
+"stop.next" = "What to do next";
+"stop.zone.title" = "The time zone couldn't be set";
+"stop.zone.message" = "This computer doesn't know the time zone that was chosen. Nothing was changed.";
+"stop.zone.next" = "Choose the time zone again.";
+"stop.zone.choose" = "Choose Again";
+"stop.account.title" = "Your account couldn't be made";
+"stop.account.message" = "Something went wrong while LumenStep was making your account. Nothing was changed.";
+"stop.account.next" = "Try again. If it stops again, save the details and ask the person who set up this computer.";
+"stop.slow.title" = "Making your account took too long";
+"stop.slow.message" = "LumenStep waited and got no answer. Nothing was changed.";
+"stop.slow.next" = "Try again. If it happens again, turn the computer off and on, then start over.";
+"stop.unavailable.title" = "This computer can't be set up right now";
+"stop.unavailable.message" = "LumenStep couldn't reach the part of the system that makes your account. Nothing was changed.";
+"stop.unavailable.next" = "Try again. If it keeps happening, turn the computer off and on again.";
+"stop.checking" = "Checking…";
+"stop.still" = "That didn't work. Turn the computer off and on, or save the details and ask the person who set up this computer.";
+"stop.saved" = "Details saved on this computer as %@. Someone helping you can find them there.";
+"stop.saveFailed" = "LumenStep couldn't save the details.";
+"stop.saveName" = "LumenStep first start details.txt";
+
+"power.shutDown" = "Shut Down";
+"power.confirm" = "Press Shut Down again to turn off this computer.";
+"power.failed" = "This computer couldn't be turned off. Hold its power button instead.";

@@ -911,7 +911,7 @@ static void drawFieldChrome(NSTextField *field) {
     BOOL reboot = [pendingPower isEqual:@"Reboot"];
     if (result == 10 || (checkingPower && result == 0)) {
         shared = result == 10;
-        confirmBy = [NSDate timeIntervalSinceReferenceDate] + 12.0;
+        confirmBy = [NSDate timeIntervalSinceReferenceDate] + LMTimePowerConfirm / 1000.0;
         if (shared) [self warn:reboot ?
             @"Other users are signed in. Restart anyway?\nUnsaved work may be lost." :
             @"Other users are signed in. Shut down anyway?\nUnsaved work may be lost."];

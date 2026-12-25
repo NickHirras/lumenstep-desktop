@@ -57,10 +57,12 @@ NSArray *LMSetupWordsMissing(NSDictionary *words, NSArray *roles);
 @end
 
 // A short form with a line under it for what is happening to the answer, such
-// as "Connecting…". The line's room is always kept.
+// as "Connecting…", or for what became of it when no single field was at
+// fault. The line's room is always kept.
 @interface LMSetupFormPane : LMSetupPane {
     LMForm *form;
     LMSetupWaiting *waiting;
+    NSTextField *status;
 }
 // Give it a hosted form (-setHosted:), because the page supplies the title
 // and the action that submits. The form is not retained.
@@ -68,4 +70,7 @@ NSArray *LMSetupWordsMissing(NSDictionary *words, NSArray *roles);
 - (LMForm *)form;
 - (void)setWaiting:(NSString *)reason;
 - (BOOL)isWaiting;
+// One sentence in the line's place, such as why the answer was turned down.
+// It ends a wait. Clear it with nil as soon as the answer changes.
+- (void)setStatus:(NSString *)message attention:(BOOL)attention;
 @end

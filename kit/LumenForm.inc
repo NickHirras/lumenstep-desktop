@@ -260,6 +260,8 @@ static void LMAnnounce(NSView *view, NSString *text) {
                         LMTypeHeadingHeight * textScale, resultExample) + inset;
 }
 
+- (CGFloat)contentHeight { return [self arrangeWithWidth:[self contentSize].width]; }
+
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     if (layingOut) return;
     layingOut = YES;

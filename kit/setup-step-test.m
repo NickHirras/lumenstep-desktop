@@ -183,6 +183,26 @@ static void testViews(void) {
     NSCAssert(NSHeight([form frame]) == 240 - LMSizeLoadingContainer - LMSpace2, @"and the form does not move");
     [pane setWaiting:nil];
     NSCAssert(![pane isWaiting], @"the line goes");
+    // What became of the answer takes the line's place, and ends a wait.
+    [pane setWaiting:@"Making your account…"];
+    [pane setStatus:@"That sign-in name is already in use. Choose another." attention:YES];
+    NSTextField *said = [[pane subviews] lastObject];
+    NSCAssert(![pane isWaiting] && [[said stringValue] hasPrefix:@"That sign-in name"], @"a status ends the wait");
+    NSCAssert(NSHeight([form frame]) == 240 - LMSizeLoadingContainer - LMSpace2, @"a sentence that fits moves nothing");
+    NSCAssert([form contentHeight] < 200 && NSMinY([said frame]) == [form contentHeight] + LMSpace2,
+              @"it sits under the last field");
+    // Where it wraps and the pane is short, its lines come from the form, which scrolls.
+    [pane setFrame:NSMakeRect(0, 0, 150, 120)];
+    [pane arrange];
+    NSCAssert(NSHeight([said frame]) > LMSizeLoadingContainer && NSMaxY([said frame]) == 120
+              && NSMaxY([form frame]) + LMSpace2 == NSMinY([said frame]), @"a long sentence is shown whole");
+    [pane setFrame:NSMakeRect(0, 0, 420, 240)];
+    [pane arrange];
+    [pane setStatus:nil attention:NO];
+    NSCAssert(![[said stringValue] length] && NSHeight([form frame]) == 240 - LMSizeLoadingContainer - LMSpace2,
+              @"and the room goes back when it is cleared");
+    [pane setFrame:NSMakeRect(0, 0, 420, 240)];
+    [pane arrange];
 }
 
 static void testWords(void) {
@@ -243,6 +263,8 @@ static void testConnect(Owner *owner) {
     NSCAssert(says(page->title, @"TITLE") && says(page->primary, @"CONNECT") && says(page->secondary, @"SKIP")
               && says(page->leading, @"BACK"), @"list words");
     WAIT(listed(flow) == 5);
+    NSCAssert([[flow window] firstResponder] == [[chooser(flow) picker] list],
+              @"the list takes the keyboard when it arrives, though it was hidden while the page looked");
     NSArray *options = [[[chooser(flow) picker] list] options];
     LMOption *harbor = [options objectAtIndex:0], *staff = [options objectAtIndex:2], *shop = [options objectAtIndex:3];
     NSCAssert(says(harbor->key, @"Harbor House") && says(harbor->detail, @"detail STRONG | SECURED") && !harbor->disabled,

@@ -90,18 +90,35 @@ static LMSetupPage *LMSetupStepPage(NSString *identifier, NSString *title, NSStr
     waiting = [[[LMSetupWaiting alloc] initWithFrame:NSZeroRect] autorelease];
     [waiting setHidden:YES];
     [self addSubview:waiting];
+    status = [self label:@"" font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleMuted];
     return self;
 }
 - (LMForm *)form { return form; }
 - (BOOL)isWaiting { return ![waiting isHidden]; }
 - (void)setWaiting:(NSString *)reason {
+    if (reason) [status setStringValue:@""];
     [waiting setReason:reason working:reason != nil];
     [waiting setHidden:reason == nil];
+    [self arrange];
+}
+- (void)setStatus:(NSString *)message attention:(BOOL)attention {
+    [self setWaiting:nil];
+    [status setStringValue:message ?: @""];
+    [self setRole:attention ? LMSetupRoleAttention : LMSetupRoleMuted forLabel:status];
+    [self arrange];
+    LMSetupAnnounce(status, message);
 }
 - (void)arrange {
     NSRect b = [self bounds];
-    CGFloat line = LMSizeLoadingContainer + LMSpace2;
+    // A sentence that wraps takes its lines from the form, which scrolls.
+    CGFloat said = [[status stringValue] length]
+        ? LMSetupTextHeight([status stringValue], [status font], NSWidth(b)) : 0;
+    CGFloat room = MAX(LMSizeLoadingContainer, said), line = room + LMSpace2;
     [form setFrame:NSMakeRect(0, 0, NSWidth(b), MAX(1, NSHeight(b) - line))];
     [waiting setFrame:NSMakeRect(0, NSHeight(b) - LMSizeLoadingContainer, NSWidth(b), LMSizeLoadingContainer)];
+    // The sentence is read with the answer it is about, so it sits under the
+    // last field, and at the foot of the pane only where the form scrolls.
+    CGFloat under = MIN(NSHeight(b) - room, [form contentHeight] + LMSpace2);
+    [status setFrame:NSMakeRect(0, under, NSWidth(b), room)];
 }
 @end

@@ -41,6 +41,7 @@ COPY restore/start restore/start
 COPY welcome/app welcome/app
 COPY welcome/pictures welcome/pictures
 COPY welcome/start welcome/start
+COPY first-start/app first-start/app
 COPY gorm/sample /work/gorm/sample
 COPY gorm/start /work/gorm/start
 COPY projectcenter /work/projectcenter

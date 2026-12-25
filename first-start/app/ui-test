@@ -1,0 +1,26 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Drive the first-start pages by keyboard against a stand-in for
+# first-start/ask and capture every page, in light, dark, compact and Reduce
+# Motion. No account is made and nothing is asked of this computer: the asker
+# is first-start/app/test/fake-ask. Pass scenario names to run a few.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[[ -x build/Lumen.theme/Lumen ]] || ./lumen build
+out=build/first-start-ui
+rm -rf "$out" && mkdir -p "$out"
+podman run --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD:/source:ro" -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/out" \
+    -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp/runtime -e LUMEN_PLACES=/source/desktop/places.tsv \
+    "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" bash -ec '
+    mkdir -m700 "$XDG_RUNTIME_DIR"
+    mkdir -p /tmp/work/first-start /tmp/work/installer/app && cd /tmp/work
+    cp -r /source/first-start/app first-start/
+    cp -r /source/installer/app/test installer/app/
+    cp -r /source/kit .
+    nice -n 15 bash first-start/app/build.sh >/dev/null
+    build/first-start/LumenFirstStart.app/LumenFirstStart --check-words
+    export GNUSTEP_USER_ROOT=/tmp/gs
+    MAGICK_THREAD_LIMIT=2 timeout 1500 xvfb-run -a -s "-screen 0 1440x1000x24" python3 -B first-start/app/ui-test.py \
+        "$PWD/build/first-start/LumenFirstStart.app" /work/build/Lumen.theme /out "$PWD/first-start/app/test" "$@"' ui-test "$@"
+ls "$out" | wc -l

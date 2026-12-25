@@ -1,0 +1,91 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for first-start/ask in the app's tests. It makes no account.
+
+$LF_FAKE_STATE holds one small file per setting:
+
+  status    armed | refused | unavailable | hang. What "status" answers.
+  finish    ok, or how "finish" goes wrong: one of ask's failure codes,
+            sign-in (the account is made and signing in fails), die (the
+            asker ends without a word), die-made (the same, after the account
+            was made), or hang (it never answers).
+  finish-delay, sign-in-delay   Seconds each half of a good Finish takes.
+  network, zone, scan-delay     As installer/app/test/fake-network reads them:
+            the network questions are passed on to that stand-in.
+  join-delay   Seconds before a join is answered. The real one takes about 25
+            to find a password wrong: NetworkManager never says so, and its
+            attempt is waited out.
+
+Every question is added to $LF_FAKE_STATE/calls, and a Finish request to
+finish.json, so a test can check what was asked. The password is in that
+request and nowhere else.
+"""
+import json
+import os
+import sys
+import time
+
+STATE = os.environ['LF_FAKE_STATE']
+NETWORK = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../../installer/app/test/fake-network')
+
+
+def setting(name, default):
+    try:
+        with open(f'{STATE}/{name}') as file:
+            return file.read().strip() or default
+    except OSError:
+        return default
+
+
+def say(**report):
+    print(json.dumps(report), flush=True)
+
+
+def fail(code):
+    say(event='failed', code=code)
+    sys.exit(1)
+
+
+def made():
+    """An account exists from here on, as the real helper leaves things."""
+    with open(f'{STATE}/status', 'w') as file:
+        file.write('refused\n')
+
+
+action = sys.argv[1:]
+with open(f'{STATE}/calls', 'a') as file:
+    file.write(' '.join(action) + '\n')
+if action == ['status']:
+    answer = setting('status', 'armed')
+    if answer == 'hang':
+        time.sleep(3600)
+    if answer != 'armed':
+        fail(answer)
+    say(event='status', armed=True)
+elif action[:1] == ['network'] or action == ['zone']:
+    if action == ['network', 'join']:
+        time.sleep(float(setting('join-delay', '0')))
+    os.execve(NETWORK, [NETWORK, action[-1]], dict(os.environ, LI_FAKE_STATE=STATE))
+elif action == ['finish']:
+    request = json.load(sys.stdin)
+    with open(f'{STATE}/finish.json', 'w') as file:
+        json.dump(request, file)
+    mode = setting('finish', 'ok')
+    if mode == 'hang':
+        time.sleep(3600)
+    time.sleep(float(setting('finish-delay', '0.6')))
+    if mode == 'die':
+        sys.exit(1)
+    if mode == 'die-made':
+        made()
+        sys.exit(1)
+    if mode not in ('ok', 'sign-in'):
+        fail(mode)
+    made()
+    say(event='finished', login=request['login'], home='new', copy='none')
+    time.sleep(float(setting('sign-in-delay', '0.6')))
+    if mode == 'sign-in':
+        fail('sign-in')
+    say(event='signed-in')
+else:
+    sys.exit(__doc__)
