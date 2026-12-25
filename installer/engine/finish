@@ -105,8 +105,10 @@ END
 
     # The marker that makes the next start a first start: this one line, in
     # the folder the package made. See first-start/README.md. It comes before
-    # the first saved copy, so that going back to that copy leads to first
-    # start again and not to a sign-in screen nobody could pass.
+    # the first saved copy, so that until the owner has an account, going back
+    # to that copy leads to first start again and not to a sign-in screen
+    # nobody could pass. Finish then removes that copy, with every other one
+    # that holds the marker or has no account in it.
     state=$root/var/lib/lumenstep-first-start
     helper=/usr/lib/lumenstep/first-start/helper
     [[ -x $root$helper && -d $state && ! -L $state ]]
