@@ -52,8 +52,8 @@ int main(void) {
     [[window contentView] addSubview:more];
     [more display];
     // Regression: a press tracked in NSEventTrackingRunLoopMode that opens a
-    // menu on mouseUp and returns immediately to NSDefaultRunLoopMode (within
-    // LMRequestFrame's 1/120s coalesce window, with zero subsequent mouse
+    // menu on mouseUp and returns immediately to NSDefaultRunLoopMode (before
+    // the frame LMRequestFrame has pending there, with zero subsequent mouse
     // motion) must still advance its symbol spring in NSDefaultRunLoopMode.
     [window orderFront:nil];
     NSDate *warm = [NSDate dateWithTimeIntervalSinceNow:0.04];

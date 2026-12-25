@@ -217,7 +217,18 @@ static inline void LMMarkTarget(LMMarkSpring *mark, BOOL right, NSTimeInterval n
     LMMarkEdges(mark, right, right, now, instant);
 }
 
+// A view has one frame pending in each run loop mode, however many of its
+// springs ask. The run loop fires one timer a pass, so a timer for each
+// spring outruns a slow redraw, and every other timer in the app, a drag's
+// among them, then waits behind the frames.
 static inline void lmScheduleFrameTimer(NSView *view, NSRunLoop *loop, NSString *mode) {
+    static NSMapTable *pending[3];
+    NSMapTable **frames = &pending[[mode isEqual:NSDefaultRunLoopMode] ? 0 :
+        [mode isEqual:NSEventTrackingRunLoopMode] ? 1 : 2];
+    if (!*frames) *frames = NSCreateMapTable(NSNonOwnedPointerMapKeyCallBacks, NSObjectMapValueCallBacks, 8);
+    // A timer that has fired is invalid and has let go of its view.
+    if ([(NSTimer *)NSMapGet(*frames, view) isValid]) return;
+    if (NSCountMapTable(*frames) > 256) NSResetMapTable(*frames);
     SEL redraw = @selector(setNeedsDisplay:);
     NSInvocation *call = [NSInvocation invocationWithMethodSignature:[view methodSignatureForSelector:redraw]];
     BOOL yes = YES;
@@ -225,21 +236,21 @@ static inline void lmScheduleFrameTimer(NSView *view, NSRunLoop *loop, NSString 
     [call setSelector:redraw];
     [call setArgument:&yes atIndex:2];
     [call retainArguments];
-    [loop addTimer:[NSTimer timerWithTimeInterval:1.0/60 invocation:call repeats:NO] forMode:mode];
+    NSTimer *frame = [NSTimer timerWithTimeInterval:1.0/60 invocation:call repeats:NO];
+    NSMapInsert(*frames, view, frame);
+    [loop addTimer:frame forMode:mode];
 }
 
 // Views request one redraw at a time. Run while AppKit tracks a press as
 // well as in the ordinary event loop. No timer runs on a resting surface.
 static inline void LMRequestFrame(NSView *view, NSTimeInterval *requested) {
-    double now = LMMotionNow();
-    if (now - *requested < 1.0/120) return;
-    *requested = now;
+    *requested = LMMotionNow();
     NSRunLoop *loop = [NSRunLoop currentRunLoop];
     // GNUstep retains expired timers in dormant modes, and adding one NSTimer
     // instance to a second mode unlinks it from the first. Never touch
     // tracking/modal modes from default mode; when drawing inside mouse
     // tracking, schedule a distinct fallback timer in NSDefaultRunLoopMode so
-    // returning on mouseUp within the 1/120s window never strands the spring.
+    // returning on mouseUp before the frame never strands the spring.
     NSString *mode = [loop currentMode];
     if (![mode isEqual:NSEventTrackingRunLoopMode] && ![mode isEqual:NSModalPanelRunLoopMode])
         mode = NSDefaultRunLoopMode;

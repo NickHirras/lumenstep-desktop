@@ -28,6 +28,10 @@ while True:
         send(2, 0, name, len(interface), *struct.unpack(f'={len(padded)//4}I', padded), 1, 4)
         send(4, 0, 0, 5)  # create_virtual_pointer, default seat
 
+# A script that starts this in the background can wait here before its first
+# event. Earlier ones are not lost, but they lose the pauses between them.
+open(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'pointer-ready'), 'w').close()
+
 for line in sys.stdin:
     now = int(time.monotonic()*1000) & 0xffffffff
     if line.strip() in ('wheel-down', 'wheel-up', 'finger-down', 'finger-up'):

@@ -7,6 +7,14 @@ set -euo pipefail
 trap 'echo "Files native verification failed on line $LINENO" >&2' ERR
 exec </dev/null
 exec 3> >(python3 /desktop/pointer.py)
+# Events written while the pointer is still starting arrive in one burst,
+# and a press and release in the same instant do not make a click.
+for _ in {1..250}; do [[ -e $XDG_RUNTIME_DIR/pointer-ready ]] && break; sleep .02; done
+test -e "$XDG_RUNTIME_DIR/pointer-ready"
+# The headless seat gains its keyboard with the first virtual key. An app
+# that is already running binds it only afterwards and can miss that key,
+# so give the seat a keyboard before anything is launched.
+wtype -k Shift_L
 
 point() {
     echo "$(($1+1)) $2" >&3
