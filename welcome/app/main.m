@@ -23,8 +23,8 @@
 
 static NSString *LWHelperPath = @"/usr/lib/lumenstep/welcome/helper";
 // The pictures in the app, in the order they are shown.
-static NSString *const LWPictures[] = { @"cat", @"dog", @"fox", @"owl", @"houseplant", @"sunflower",
-    @"mountain", @"sailboat", @"bicycle", @"guitar", @"coffee", @"paper-plane" };
+static NSString *const LWPictures[] = { @"lantern", @"moth", @"cat", @"fox", @"owl", @"hare",
+    @"heron", @"koi", @"firefly", @"beetle", @"fern", @"lighthouse", @"moon", @"sun", @"tea" };
 static NSString *const LWInitialTile = @"initial", *const LWCurrentTile = @"current", *const LWChosenTile = @"chosen";
 // How long the first page waits to learn who is signed in before it greets them without a name.
 static const NSTimeInterval LWStateWait = 5.0;

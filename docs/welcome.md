@@ -22,7 +22,7 @@ Welcome stays in All Apps and in search for anyone who wants it again. It is not
 | --- | --- | --- |
 | Welcome, *name* | **Get Started**, or **Not Now** to close | |
 | Connect to the internet | Only on a computer that is offline and has Wi-Fi. The networks in reach, the strongest first, none chosen: **Connect** joins the chosen one, asking for its password on a page of its own, and **Skip** is beside it. Once connected, by a network or by a cable plugged in meanwhile, the primary is **Continue** | The top of the screen, and Network |
-| Choose a picture | Twelve pictures and the account's initial, **Choose a File…**, or with a camera **Take a Photo…**. It arrives on the picture in use, so Return changes nothing | Users |
+| Choose a picture | Fifteen pictures and the account's initial, **Choose a File…**, or with a camera **Take a Photo…**. It arrives on the picture in use, so Return changes nothing | Users |
 | Take a photo | A square, mirrored picture from the camera. **Take Photo** is Return. **Back** and Escape return to the pictures | |
 | The photo | The photo, with the camera closed. **Use Photo** is Return, **Retake** opens the camera again. **Back** and Escape return to the pictures without it | |
 | Add your accounts | **Add an Account…** opens the usual sign-in window. The primary is **Skip** until an account is connected, then **Continue** | Online Accounts |

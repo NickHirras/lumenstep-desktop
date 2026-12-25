@@ -203,12 +203,12 @@ def do_everything():
     appearance('light')
     app = Welcome(add_delay=1.5)
     app.go('picture')
-    # The arrows move the choice across the pictures: the initial, the cat, the dog, the fox.
+    # The arrows move the choice across the pictures: the initial, the lantern, the moth, the cat.
     app.key('Right', 'Right', 'Right')
     app.shot('10-picture-chosen')
     assert not app.changes(), 'Choosing a tile changed the picture before Continue'
     app.go('accounts')
-    assert app.calls('picture') == [f'picture {PICTURES}/fox.png'], app.calls('picture')
+    assert app.calls('picture') == [f'picture {PICTURES}/cat.png'], app.calls('picture')
     # Return is Skip here. The way to an account is one Tab away.
     app.key('Tab', 'space')
     app.shot('11-accounts-signing-in')
@@ -293,11 +293,11 @@ def pictures():
     assert app.page() == 'picture' and not app.changes()
     app.xdo('mousemove', '--window', app.window, '756', '106', 'click', '--repeat', '2', '--delay', '80', '1')
     app.wait('accounts')
-    assert app.calls('picture') == [f'picture {PICTURES}/fox.png'], app.calls('picture')
+    assert app.calls('picture') == [f'picture {PICTURES}/cat.png'], app.calls('picture')
     app.close()
 
     # Opened again by someone who already has a picture: it is the choice, and it is left alone.
-    app = Welcome(photo=f'{PICTURES}/sailboat.png')
+    app = Welcome(photo=f'{PICTURES}/lighthouse.png')
     app.go('picture')
     app.shot('24-picture-already-set')
     app.go('accounts')
@@ -667,13 +667,13 @@ def ways_out():
     app.go('picture', 'Escape')
     app.key('ctrl+w')
     app.ended()
-    assert app.calls('picture') == [f'picture {PICTURES}/cat.png'], app.calls('picture')
+    assert app.calls('picture') == [f'picture {PICTURES}/lantern.png'], app.calls('picture')
     # The whole circle of Tab stops comes back to the pictures.
     app = Welcome()
     app.go('picture')
     app.key('Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Right')
     app.go('accounts')
-    assert app.calls('picture') == [f'picture {PICTURES}/cat.png'], app.calls('picture')
+    assert app.calls('picture') == [f'picture {PICTURES}/lantern.png'], app.calls('picture')
     app.close()
     # Shift+Tab walks the same circle the other way: Continue, then Back.
     app = Welcome()
