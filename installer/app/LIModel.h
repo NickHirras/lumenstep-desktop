@@ -3,6 +3,7 @@
 // drives the engine reported, the account being created and the request sent
 // back to the engine. Everything here can be tested without a display.
 #import <Foundation/Foundation.h>
+#import "../../kit/LumenAccount.h"
 #import "../../kit/LumenPlaces.h"
 
 // Copy comes from Localizable.strings so it can be translated in one place.
@@ -77,14 +78,10 @@ NSString *LIJoin(NSArray *names);
 - (LIShare *)shareOrStop:(LIStop **)why;
 @end
 
-// The name as the account record can hold it: single spaces, no separators.
-NSString *LIPlainName(NSString *name);
-// A sign-in name people can type anywhere: a-z, 0-9, starting with a letter.
-BOOL LILoginIsValid(NSString *login, NSSet *taken);
-NSString *LILoginFromName(NSString *name, NSSet *taken);
+// The rules for the account are LumenKit's (kit/LumenAccount.h), shared with
+// the other flows that make one. Here a new account can also not take the name
+// of the USB session's own, "live".
 NSSet *LILoginsTaken(NSString *passwd, NSString *group);
-NSString *LIComputerName(NSString *login, NSString *chassis);
-BOOL LIPasswordIsValid(NSString *password);
 
 // Keyboard layouts from xkeyboard-config's list. Keys are "layout" or "layout:variant".
 NSArray *LIKeyboards(NSString *list);

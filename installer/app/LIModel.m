@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LIModel.h"
+#import "../../kit/LumenAccount.inc"
 #import "../../kit/LumenPlaces.inc"
 
 static NSString *LIResources;
@@ -273,65 +274,8 @@ static NSString *LIWithoutCapacity(NSString *model) {
 }
 @end
 
-NSString *LIPlainName(NSString *name) {
-    // The name becomes one field of a record that colons and commas divide.
-    NSArray *words = [(name ?: @"") componentsSeparatedByCharactersInSet:
-        [NSCharacterSet characterSetWithCharactersInString:@":,\n\r\t "]];
-    NSMutableArray *kept = [NSMutableArray array];
-    for (NSString *word in words) if ([word length]) [kept addObject:word];
-    return [kept componentsJoinedByString:@" "];
-}
-
-BOOL LILoginIsValid(NSString *login, NSSet *taken) {
-    NSUInteger length = [login length];
-    if (!length || length > 31 || [taken containsObject:login]) return NO;
-    for (NSUInteger i = 0; i < length; i++) {
-        unichar c = [login characterAtIndex:i];
-        BOOL letter = c >= 'a' && c <= 'z', digit = c >= '0' && c <= '9';
-        if (!(letter || (i && digit))) return NO;
-    }
-    return YES;
-}
-
-NSString *LILoginFromName(NSString *name, NSSet *taken) {
-    // The first name, in plain letters: "Zoë Müller" signs in as "zoe".
-    NSString *first = [[LITrim(name) componentsSeparatedByCharactersInSet:
-        [NSCharacterSet whitespaceCharacterSet]] objectAtIndex:0];
-    NSString *plain = [[first decomposedStringWithCanonicalMapping] lowercaseString];
-    NSMutableString *login = [NSMutableString string];
-    for (NSUInteger i = 0; i < [plain length] && [login length] < 24; i++) {
-        unichar c = [plain characterAtIndex:i];
-        if ((c >= 'a' && c <= 'z') || ([login length] && c >= '0' && c <= '9'))
-            [login appendFormat:@"%c", (char)c];
-    }
-    if (LILoginIsValid(login, taken)) return login;
-    // A name in another script, or one the system already uses.
-    return LILoginIsValid(@"user", taken) ? @"user" : @"owner";
-}
-
 NSSet *LILoginsTaken(NSString *passwd, NSString *group) {
-    NSMutableSet *taken = [NSMutableSet setWithObjects:@"root", @"live", nil];
-    for (NSString *table in [NSArray arrayWithObjects:passwd ?: @"", group ?: @"", nil]) {
-        for (NSString *line in [table componentsSeparatedByString:@"\n"]) {
-            NSString *entry = [[line componentsSeparatedByString:@":"] objectAtIndex:0];
-            if ([entry length]) [taken addObject:entry];
-        }
-    }
-    return taken;
-}
-
-NSString *LIComputerName(NSString *login, NSString *chassis) {
-    // SMBIOS chassis types: portables are 8-10, 14, 30-32. Desktops are 3-7, 13, 15, 35.
-    NSInteger type = [chassis integerValue];
-    NSString *kind = @"computer";
-    if ((type >= 8 && type <= 10) || type == 14 || (type >= 30 && type <= 32)) kind = @"laptop";
-    else if ((type >= 3 && type <= 7) || type == 13 || type == 15 || type == 35) kind = @"desktop";
-    return [NSString stringWithFormat:@"%@-%@", [login length] ? login : @"lumenstep", kind];
-}
-
-BOOL LIPasswordIsValid(NSString *password) {
-    return [password length] >= 8 && [password rangeOfString:@"\n"].location == NSNotFound
-        && [password rangeOfString:@"\r"].location == NSNotFound;
+    return [LMAccountLoginsTaken(passwd, group) setByAddingObject:@"live"];
 }
 
 @implementation LIChoice
@@ -414,8 +358,8 @@ NSString *LICountryForKeyboard(LMPlaces *places, NSString *keyboard) {
     [super dealloc];
 }
 - (NSDictionary *)request {
-    NSString *full = LIPlainName(name);
-    if (!drive || ![full length] || ![login length] || !LIPasswordIsValid(password)
+    NSString *full = LMAccountPlainName(name);
+    if (!drive || ![full length] || ![login length] || !LMAccountPasswordIsValid(password)
         || ![place length] || ![keyboard length]) return nil;
     NSString *layout, *variant;
     LIKeyboardParts(keyboard, &layout, &variant);
@@ -424,7 +368,7 @@ NSString *LICountryForKeyboard(LMPlaces *places, NSString *keyboard) {
         @"erase", @"mode",
         [drive identity], @"drive",
         [NSDictionary dictionaryWithObjectsAndKeys:full, @"name", login, @"login",
-            [computer length] ? computer : LIComputerName(login, nil), @"computer", password, @"password", nil], @"user",
+            [computer length] ? computer : LMAccountComputerName(login, nil), @"computer", password, @"password", nil], @"user",
         place, @"timezone",
         [language length] ? language : @"en_US.UTF-8", @"language",
         [NSDictionary dictionaryWithObjectsAndKeys:layout, @"layout", variant, @"variant", nil], @"keyboard",

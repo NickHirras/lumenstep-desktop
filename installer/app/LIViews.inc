@@ -50,74 +50,6 @@
 }
 @end
 
-// A place to try the chosen keyboard.
-@interface LITryField : LMSetupPane {
-    NSTextField *title, *help;
-    LMLabeledField *field;
-}
-- (NSTextField *)field;
-@end
-@implementation LITryField
-- (id)initWithFrame:(NSRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    title = [self label:LIText(@"keyboard.try") font:LMFont(LMTypeLabelSize, NO) role:LMSetupRoleInk];
-    help = [self label:LIText(@"keyboard.tryHelp") font:LMFont(LMTypeCaptionSize, NO) role:LMSetupRoleMuted];
-    field = [[[LMLabeledField alloc] initWithFrame:NSZeroRect] autorelease];
-    [field setFieldLabel:title];
-    [field setFont:LMFont(LMTypeLabelSize, NO)];
-    [self addSubview:field];
-    [self recolor:nil];
-    return self;
-}
-- (NSTextField *)field { return field; }
-- (void)recolor:(NSNotification *)note {
-    [super recolor:note];
-    LMPalette p = LMPaletteCurrent();
-    [field setTextColor:LMRawColor(p.ink)];
-    [field setBackgroundColor:LMRawColor(p.controlBg)];
-}
-- (CGFloat)heightForWidth:(CGFloat)width {
-    return LMTypeLabelHeight + LMSpace1 + LMSizeControl + LMSpace1
-        + MAX(LMTypeCaptionHeight, LMSetupTextHeight([help stringValue], [help font], width));
-}
-- (void)arrange {
-    CGFloat width = NSWidth([self bounds]);
-    [title setFrame:NSMakeRect(0, 0, width, LMTypeLabelHeight)];
-    [field setFrame:NSMakeRect(0, LMTypeLabelHeight + LMSpace1, width, LMSizeControl)];
-    [self place:help x:0 y:NSMaxY([field frame]) + LMSpace1 width:width minimum:LMTypeCaptionHeight];
-}
-@end
-
-// The time the new system's clock would show, large enough to check against a
-// phone or a wall clock at a glance, with the name of its time zone. Where the
-// computer's own clock cannot be trusted yet, the zone stands alone.
-@interface LIClock : LMSetupPane {
-    NSTextField *time, *zone;
-}
-- (void)setTime:(NSString *)clock zone:(NSString *)name;
-@end
-@implementation LIClock
-- (id)initWithFrame:(NSRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    time = [self label:@"" font:LMFont(LMTypeDisplaySize, YES) role:LMSetupRoleInk];
-    zone = [self label:@"" font:LMFont(LMTypeHeadingSize, YES) role:LMSetupRoleInk];
-    return self;
-}
-- (void)setTime:(NSString *)clock zone:(NSString *)name {
-    if ([[time stringValue] isEqual:clock ?: @""] && [[zone stringValue] isEqual:name ?: @""]) return;
-    [time setStringValue:clock ?: @""];
-    [time setHidden:![clock length]];
-    [zone setStringValue:name ?: @""];
-    [zone setFont:LMFont([clock length] ? LMTypeHeadingSize : LMTypeTitleSize, YES)];
-    [self arrange];
-}
-- (void)arrange {
-    CGFloat width = NSWidth([self bounds]), y = 0;
-    if (![time isHidden]) y = [self place:time x:0 y:y width:width minimum:LMTypeDisplayHeight] + LMSpace1;
-    [self place:zone x:0 y:y width:width minimum:[time isHidden] ? LMTypeTitleHeight : LMTypeHeadingHeight];
-}
-@end
-
 // The chosen drive, as a row in the list and as the subject of the
 // confirmation. One view draws both, so it can travel from one to the other.
 @interface LIDriveCard : NSView <LMSetupCarried> {
@@ -388,37 +320,5 @@ static const CGFloat LISplitBar = LMSpace5, LISplitGap = LMSpace1, LISplitSwatch
     [stage setFrame:NSMakeRect(0, 0, width, LMTypeHeadingHeight)];
     [bar setFrame:NSMakeRect(0, LMTypeHeadingHeight + LMSpace4, width, LMSizeProgressHeight)];
     [amount setFrame:NSMakeRect(0, NSMaxY([bar frame]) + LMSpace2, width, LMTypeLabelHeight)];
-}
-@end
-
-// A short form with a line under it for what is happening to the answer.
-@interface LIFormPane : LMSetupPane {
-    LMForm *form;
-    LMSetupWaiting *waiting;
-}
-- (id)initWithForm:(LMForm *)value;
-- (LMForm *)form;
-- (void)setWaiting:(NSString *)reason;
-@end
-@implementation LIFormPane
-- (id)initWithForm:(LMForm *)value {
-    if (!(self = [super initWithFrame:NSZeroRect])) return nil;
-    form = value;
-    [self addSubview:form];
-    waiting = [[[LMSetupWaiting alloc] initWithFrame:NSZeroRect] autorelease];
-    [waiting setHidden:YES];
-    [self addSubview:waiting];
-    return self;
-}
-- (LMForm *)form { return form; }
-- (void)setWaiting:(NSString *)reason {
-    [waiting setReason:reason working:reason != nil];
-    [waiting setHidden:reason == nil];
-}
-- (void)arrange {
-    NSRect b = [self bounds];
-    CGFloat line = LMSizeLoadingContainer + LMSpace2;
-    [form setFrame:NSMakeRect(0, 0, NSWidth(b), MAX(1, NSHeight(b) - line))];
-    [waiting setFrame:NSMakeRect(0, NSHeight(b) - LMSizeLoadingContainer, NSWidth(b), LMSizeLoadingContainer)];
 }
 @end

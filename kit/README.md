@@ -58,7 +58,9 @@ The code-built and visual starters have distinct sources. Interface Builder edit
 | One question per page: first run and install | [LumenSetup.h](LumenSetup.h) and [LumenSetup.inc](LumenSetup.inc) · `LMSetupFlow`, `LMSetupPage`, `LMOptionList`, `LMOptionGrid`, `LMOptionPicker`, `LMSetupEmblem`, `LMSetupCarried`, and the page bodies `LMSetupChooser`, `LMSetupGallery`, `LMSetupDocument`, `LMSetupNote`, `LMSetupWaiting`, `LMSetupPane` | [Build each page](#build-a-setup-flow) from your model, decide the order and what Back means, and write the copy. Keep every answer in the app so a page can be rebuilt on return. Do the irreversible work only after the consequence page. |
 | Calendar dates and wall times | [LumenDate.h](LumenDate.h) and [LumenDate.inc](LumenDate.inc) · `LMDatePicker`, `LMParseCivilDay`, `LMWallTimes`, `LMUTCOffset` | Use `openFrom:day:target:action:` in a flipped content view. Read `civilDay` on acceptance. Keep dates as components, persist a named zone and chosen instant for timed values. Zero matches means a gap. Offer every match with its offset when there are two. |
 | Towns, time zones and their everyday names | [LumenPlaces.h](LumenPlaces.h) and [LumenPlaces.inc](LumenPlaces.inc) · `LMPlaces`, `LMPlaceChoice`, `LMZoneName`, `LMZoneClock`, `LMZoneClockIn` | Foundation only. Ask `choicesFor:near:limit:` for what to list: a country's time zones while nothing is typed, then matching zones and towns. Show `LMZoneName` ("Central Time"), never the zone's identifier, and store `LMPlaceZone` of the chosen key. Follow [Time zone](../docs/hig/workflows.md#time-zone). |
-| The rows of a time zone list, worded once | [LumenPlaceOptions.h](LumenPlaceOptions.h) and [LumenPlaceOptions.inc](LumenPlaceOptions.inc) · `LMPlaceOptions` | Give it the places and the country to start from, then `supply:hint:` an `LMOptionPicker`. It lists the country's zones, then matching zones and towns with their state or country and zone, and keeps the choice on top when a search is cleared. Read the zone with `LMPlaceZone` from the chosen key. |
+| The rows of a time zone list, worded once | [LumenPlaceOptions.h](LumenPlaceOptions.h) and [LumenPlaceOptions.inc](LumenPlaceOptions.inc) · `LMPlaceOptions` | Give it the places and the country to start from, then `supply:hint:` an `LMOptionPicker`. It lists the country's zones, then matching zones and towns with their state or country and zone, and keeps the choice on top when a search is cleared. Read the zone with `LMPlaceZone` from the chosen key. An app with a string catalog gives the notes' wording with `setSameAs:town:where:`. |
+| A setup step that several flows ask the same way | [LumenSetupStep.h](LumenSetupStep.h), [LumenConnect.h](LumenConnect.h) and [LumenTimeZone.h](LumenTimeZone.h), each with its `.inc` · `LMConnectStep`, `LMTimeZoneStep`, `LMSetupStepOwner`, and the page bodies `LMSetupClock`, `LMSetupTryField`, `LMSetupFormPane` | [Share the step](#share-a-step-between-flows): give it words for its roles from your own catalog, name the helper command, show the pages it hands you and act on how it ends. Decide what comes before and after, and what is done with the answer. |
+| The rules for a new account | [LumenAccount.h](LumenAccount.h) and [LumenAccount.inc](LumenAccount.inc) · `LMAccountPlainName`, `LMAccountLoginFromName`, `LMAccountLoginIsValid`, `LMAccountLoginsTaken`, `LMAccountComputerName`, `LMAccountPasswordIsValid` | Foundation only. Read `/etc/passwd` and `/etc/group` into `LMAccountLoginsTaken` and add any name of your own that must stay free. Propose the sign-in name from the full name until someone edits it. Validate with these in the form, and again in whatever creates the account. |
 | One choice from a long list, asked in a sheet | [LumenOptionSheet.h](LumenOptionSheet.h) and [LumenOptionSheet.inc](LumenOptionSheet.inc) · `LMOptionSheet` | Present it over the owner, fill its `picker`, then `setCurrent:`. Answer `setChoiceAction:` with the line under the list through `setCaption:`, and call `setChangesNothing:` when a choice is the current value under another name. Give the sheet the window's key-down events first, as for any `LMReview`. The target hears once, with `confirmed` and `selectedKey`. Apply the choice and report a refusal yourself. |
 | Choice menu within a Wayland surface | [LumenChoice.h](LumenChoice.h) · `LMChoice` | Supply items and target/action. ProjectCenter uses this for template selection. Tab moves past it and any other key opens it. To make an editable field with a list, put a subclass at the field’s trailing end, override `choiceRect` to span the field and `choiceFocus` to return the field, and open it on Down. [Lumen Greeter](../login/greeter/LumenGreeter.m) does this for usernames. |
 | Visual placement in Interface Builder | [GormPlacement.h](../gorm/src/GormPlacement.h) | Designer-only geometry uses the same generated tokens. Save regular AppKit frames. Keep designer code out of the built app. |
@@ -318,6 +320,102 @@ page->secondary = @"Back";
 * `LUMEN_REDUCED_MOTION` and the system setting both make `present:…` show the final page at once. Never wait on `setupFlowDidSettle:` for correctness.
 
 [Install LumenStep](../installer/app/main.m) is the reference: it rebuilds each page from its model, so going back never loses an answer. Its [UI test](../installer/app/ui-test.py) drives the flow with the keyboard alone in regular, compact, dark and reduced-motion variants. [Restore LumenStep](../restore/app/main.m) is a second, smaller flow built from the ready-made bodies alone. [Welcome](../welcome/app/main.m) is a flow of [optional steps](../docs/hig/workflows.md#setup-flows): a step is left out when its service is missing, and a failed act puts the choice back. Keep every word in a string catalog and check it with [copy-lint.py](copy-lint.py), which fails on technical words and on a key that is missing or unused. Run `./lumen kit-test` for option wrapping, measuring, the picker, the picture grid, page actions and the compact layout.
+
+## Share a step between flows
+
+Some questions are asked by more than one flow: the installer on the USB drive, [Welcome](../docs/welcome.md) at a first sign-in, and the first start of a computer set up for someone else. A question that takes several pages, a helper and a timer is a **step**, written once here. The step owns its pages, their state and the helpers it runs. The app owns the flow: what comes before and after, the words, who the helper acts as, and what is done with the answer.
+
+| Step | Pages, by identifier | Ends forward when |
+| --- | --- | --- |
+| [LMConnectStep](LumenConnect.h) | `internet` (the networks), `internet.password`, `internet.none` (no Wi-Fi here, or nothing in reach) | The computer is online, or the person chose to go on without. `isOnline` says which. |
+| [LMTimeZoneStep](LumenTimeZone.h) | `place.guess` (an estimate to confirm), `place` (a country's zones and every town) | `zone` holds the answer, such as `America/Chicago`. |
+
+```objc
+#import <LumenStep/LumenHelper.inc>
+#import <LumenStep/LumenConnect.inc>    // LumenTimeZone.inc also needs LumenPlaces.inc
+
+// The controller adopts LMSetupFlowDelegate and LMConnectOwner.
+connect = [[LMConnectStep alloc] initWithFlow:flow owner:self words:MYConnectWords()];
+[connect check];                      // Look at the connection early. -connectStepDidCheck: follows.
+
+- (NSArray *)connectStep:(LMConnectStep *)step commandFor:(NSString *)action {
+    NSArray *command = [LMHelper commandFromEnvironment:"MYAPP_NETWORK"
+        standard:[NSArray arrayWithObject:@"/usr/lib/lumenstep/setup-network"] action:action];
+    // Who the network is saved for is the app's to say. See the helper below.
+    return [action isEqual:@"join"] ? [command arrayByAddingObjectsFromArray:
+        [NSArray arrayWithObjects:@"--as", @"person", nil]] : command;
+}
+- (void)setupStep:(id)step present:(LMSetupPage *)page forward:(BOOL)forward {
+    [flow setBusy:NO];
+    [flow present:page forward:forward animated:[flow page] != nil];
+}
+- (void)setupStep:(id)step finished:(LMSetupStepOutcome)outcome {
+    if (outcome == LMSetupStepBack) [self showPageBefore];
+    else [self showPageAfter];         // [connect isOnline] says whether a network was joined.
+}
+- (void)setupFlow:(LMSetupFlow *)view perform:(LMSetupAction)action {
+    if ([connect owns:[view page]]) { [connect perform:action]; return; }
+    // The app's own pages.
+}
+```
+
+Arrive with `[connect enter:forward]`, from the page before or coming back from the page after. Call `stop` on every step before the app quits. `LMTimeZoneStep` is used the same way: `setPlaces:locale:words:` before it is entered and again when the language changes, `setCountry:` for where to start without an estimate, `lookUp:` with the helper's `zone` command whenever the computer is found online, then `enter:`, and read `zone` when it ends forward.
+
+**Words.** A step shows no word of its own. The app gives a dictionary from the step's roles to the words, from its own string catalog, so `copy-lint.py` still sees every key as a literal in the app's sources and a translation covers the step with the rest of the app:
+
+```objc
+static NSDictionary *MYConnectWords(void) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        MYText(@"internet.title"), @"title", MYText(@"internet.message"), @"message",
+        MYText(@"internet.password.label"), @"passwordLabel", /* … one pair for every role … */ nil];
+}
+```
+
+`+roles` lists what a step needs, and `LMSetupWordsMissing(words, [LMConnectStep roles])` is empty when the dictionary is complete: assert that in the app's own tests. A role without words shows nothing. Give the words again with `setWords:` when the language changes. The installer's catalog ([Localizable.strings](../installer/app/English.lproj/Localizable.strings), keys `internet.*` and `place.*`) is the wording to start from, and [LIConnectWords and LITimeZoneWords](../installer/app/main.m) pair each role with its key.
+
+| `LMConnectStep` roles | What they say |
+| --- | --- |
+| `title`, `message`, `list` | The list page's title and explanation, and the list's spoken name |
+| `connect`, `skip`, `continue`, `back` | The actions: join the chosen network, go on without one, go on once connected, go back |
+| `looking`, `choose` | Under the list: while networks are looked for, and when nothing is chosen |
+| `cable`, `online` | Under the list once connected, by a cable or by a network |
+| `connecting`, `failed` | Formats with the network's name: while joining, and when it could not be joined |
+| `detail`, `strong`, `good`, `weak`, `open`, `secured`, `connected`, `unsupported` | A network's row: `detail` is a format for signal and access, such as "%@ · %@". `unsupported` stands alone for a network that needs more than a password. |
+| `passwordTitle`, `passwordMessage`, `passwordLabel`, `passwordHelp`, `passwordRemedy` | The password page. `passwordMessage` is a format with the network's name. The remedy is shown for a password of the wrong length and for one the network refused. |
+| `offlineTitle`, `offlineMessage`, `offlineNext` | The page that says there is no way to connect, and what to do about it |
+| `offlineContinue`, `offlineRetry`, `offlineChecking`, `offlineStill` | Its actions, the line while looking again, and the line when there is still no connection |
+
+| `LMTimeZoneStep` roles | What they say |
+| --- | --- |
+| `title`, `message`, `list`, `search`, `empty`, `hint`, `choose` | The search page: title, explanation, the list's spoken name, the search field's placeholder, no match, what to type, and the line when nothing is chosen |
+| `sameAs`, `town`, `where` | Formats for a row's note: "Same time as %@", "%@ · %@" (state or country, zone) and "%@, %@" (state, country) |
+| `time`, `zoneOnly` | Formats for the line under the list: the zone with the time there, and the zone alone while the clock is not set |
+| `guessTitle`, `guessMessage` | The estimate, asked as a time: "Is this the right time?" |
+| `zoneTitle`, `zoneMessage` | The estimate, asked as a zone while the clock has not been set from the network |
+| `change`, `continue`, `back` | The actions: search for another zone, accept, go back |
+
+**The helper.** `LMConnectStep` never talks to NetworkManager. It runs the command the app names for `status`, `scan` and `join`, and `LMTimeZoneStep` runs the one given to `lookUp:`. The program is `/usr/lib/lumenstep/setup-network` ([desktop/setup-network](../desktop/setup-network)), installed by `lumenstep-shell` because it joins with the shell's own Wi-Fi code. It answers with JSON lines:
+
+| Command | Answer |
+| --- | --- |
+| `setup-network status` | `{"event": "status", "online": true, "wifi": true, "connection": "…", "kind": "ethernet"}` |
+| `setup-network scan` | `{"event": "networks", "networks": [{"ssid": "…", "signal": 86, "bars": 4, "mode": "password"}]}`. `mode` is `open`, `password`, `connected`, or `editor` for a network this page cannot join. |
+| `setup-network join --as WAY` | Reads `{"ssid": "…", "password": "…"}` from standard input, with no password for an open network. Answers `{"event": "joined"}`, or `{"event": "failed", "code": "…"}` and a non-zero exit. `password` means the network refused the password. |
+| `setup-network zone` | `{"event": "zone", "zone": "America/Chicago"}`: an estimate from the connection. See [Time zone](../docs/installer.md#time-zone) for what is asked of whom. |
+
+A password travels on standard input only and is never in a command line, a log, a report or an error. A join that fails removes the profile it added. The caller chooses who joins and who the network is saved for:
+
+| `--as` | Runs as | The network is saved for | For |
+| --- | --- | --- | --- |
+| `usb` | root, or anyone who may `sudo -n` | every account | The installer on the USB drive, which carries the network to the new system |
+| `person` | the person signed in, by NetworkManager's own permissions, as the panel joins | that person | Welcome. Refused as root. |
+| `system` | root, and nothing is asked of `sudo` | every account | A root helper acting for a flow with no rights of its own, before any account exists. Refused to anyone else. |
+
+For `system`, the flow's own process (a system user with no session) sends its root helper the request, and the root helper runs `setup-network join --as system` with that request as its standard input, unchanged. The password is then in no argument list on the way. As root the program takes nothing from its environment: commands come from the system's folders and the Wi-Fi code from `/usr/lib/lumenstep/desktop`. `status` and `zone` need no rights. NetworkManager may refuse `scan` to a user without a session, so a root helper can run that too. [setup-network-test](../desktop/setup-network-test) covers every way against a stand-in `nmcli`, the root ones in a container.
+
+**Other shared pieces.** `LMSetupTryField` is a field to try something out in, such as a keyboard layout: give it as an `LMSetupChooser`'s `setExtra:`. `LMSetupClock` shows a time over the name of its zone, or the zone alone. `LMSetupFormPane` puts a line for "Connecting…" under a hosted `LMForm`. [LumenAccount.h](LumenAccount.h) holds the rules for a new account's names and password.
+
+[Install LumenStep](../installer/app/main.m) is the reference for both steps. `./lumen kit-test` runs [setup-step-test.m](setup-step-test.m), which drives them against stand-in helpers, and [account-test.m](account-test.m).
 
 ## Restore a utility
 

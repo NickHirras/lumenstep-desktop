@@ -1,0 +1,15 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The setup flows' network helper (desktop/setup-network) against a stand-in
+# nmcli: as an ordinary user, the way the installer and Welcome run it, then as
+# root, the way a root helper runs it for a flow with no rights of its own. The
+# root checks replace /usr/bin/nmcli, so they get a container of their own.
+# Nothing leaves either: no network, and no NetworkManager but the stand-in.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+check=(python3 -B /source/desktop/setup-network-test.py /source/desktop/setup-network /source/desktop)
+podman run --rm --init --network=none --cpus=2 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    -v "$PWD:/source:ro" -e HOME=/tmp "$image" nice -n 15 "${check[@]}"
+podman run --rm --init --network=none --cpus=2 -v "$PWD:/source:ro" -e HOME=/tmp "$image" \
+    nice -n 15 "${check[@]}" root

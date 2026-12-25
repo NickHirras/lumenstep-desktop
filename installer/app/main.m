@@ -14,6 +14,8 @@
 #import "../../kit/LumenProgress.inc"
 #import "../../kit/LumenSetup.inc"
 #import "../../kit/LumenHelper.inc"
+#import "../../kit/LumenConnect.inc"
+#import "../../kit/LumenTimeZone.inc"
 #import "../../kit/LumenMenu.h"
 #import "LIModel.h"
 #import "LIUpdate.h"
@@ -25,14 +27,7 @@ static NSString *const LIWelcome = @"welcome", *const LILanguage = @"language", 
     *const LIInternet = @"internet", *const LIName = @"name", *const LIPassword = @"password",
     *const LIPlace = @"place", *const LIDriveStep = @"drive", *const LIHowStep = @"how",
     *const LIShareStep = @"share", *const LIConfirmStep = @"confirm";
-static NSString *const LIChecking = @"checking", *const LIWifiPassword = @"internet.password",
-    *const LIOffline = @"internet.none", *const LIInstalling = @"installing", *const LIDone = @"done";
-// The time zone question when there is an estimate to confirm. LIPlace asks for a town.
-static NSString *const LIPlaceGuess = @"place.guess";
-// A list is for choosing from. More matches than this means the search needs another letter.
-static const NSUInteger LIPlaceLimit = 40;
-// How often the Wi-Fi page looks for a cable that was just plugged in.
-static const NSTimeInterval LICablePoll = 4;
+static NSString *const LIChecking = @"checking", *const LIInstalling = @"installing", *const LIDone = @"done";
 // Not a page: after the drives are checked again, ask once more whether the
 // other system can make room.
 static NSString *const LIKeeping = @"how.keep";
@@ -50,6 +45,40 @@ static NSArray *LIEngineCommand(NSString *action) {
 static NSArray *LINetworkCommand(NSString *action) {
     return [LMHelper commandFromEnvironment:"LUMEN_INSTALLER_NETWORK"
         standard:[NSArray arrayWithObject:@"/usr/lib/lumenstep/installer/network"] action:action];
+}
+
+// The internet and time zone steps are LumenKit's, shared with the flows that
+// run after installing. They speak this app's words, role by role.
+static NSDictionary *LIConnectWords(void) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        LIText(@"internet.title"), @"title", LIText(@"internet.message"), @"message",
+        LIText(@"internet.list"), @"list", LIText(@"internet.connect"), @"connect", LIText(@"internet.skip"), @"skip",
+        LIText(@"action.continue"), @"continue", LIText(@"action.back"), @"back",
+        LIText(@"internet.looking"), @"looking", LIText(@"internet.choose"), @"choose",
+        LIText(@"internet.cable"), @"cable", LIText(@"internet.online"), @"online",
+        LIText(@"internet.connecting"), @"connecting", LIText(@"internet.failed"), @"failed",
+        LIText(@"internet.strong"), @"strong", LIText(@"internet.good"), @"good", LIText(@"internet.weak"), @"weak",
+        LIText(@"internet.open"), @"open", LIText(@"internet.secured"), @"secured",
+        LIText(@"internet.connected"), @"connected", LIText(@"internet.unsupported"), @"unsupported",
+        LIText(@"internet.detail"), @"detail",
+        LIText(@"internet.password.title"), @"passwordTitle", LIText(@"internet.password.message"), @"passwordMessage",
+        LIText(@"internet.password.label"), @"passwordLabel", LIText(@"internet.password.help"), @"passwordHelp",
+        LIText(@"internet.password.remedy"), @"passwordRemedy",
+        LIText(@"internet.none.title"), @"offlineTitle", LIText(@"internet.none.message"), @"offlineMessage",
+        LIText(@"internet.none.next"), @"offlineNext", LIText(@"internet.none.offline"), @"offlineContinue",
+        LIText(@"action.tryAgain"), @"offlineRetry", LIText(@"internet.none.checking"), @"offlineChecking",
+        LIText(@"internet.none.still"), @"offlineStill", nil];
+}
+static NSDictionary *LITimeZoneWords(void) {
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        LIText(@"place.title"), @"title", LIText(@"place.message"), @"message", LIText(@"place.list"), @"list",
+        LIText(@"place.search"), @"search", LIText(@"place.empty"), @"empty", LIText(@"place.hint"), @"hint",
+        LIText(@"place.choose"), @"choose", LIText(@"place.sameAs"), @"sameAs", LIText(@"place.town"), @"town",
+        LIText(@"place.where"), @"where", LIText(@"place.time"), @"time", LIText(@"place.zoneOnly"), @"zoneOnly",
+        LIText(@"place.guess.title"), @"guessTitle", LIText(@"place.guess.message"), @"guessMessage",
+        LIText(@"place.zone.title"), @"zoneTitle", LIText(@"place.zone.message"), @"zoneMessage",
+        LIText(@"place.guess.change"), @"change",
+        LIText(@"action.continue"), @"continue", LIText(@"action.back"), @"back", nil];
 }
 
 static NSString *LIRead(NSString *path) {
@@ -113,7 +142,7 @@ static BOOL LIClaimInstance(void) {
 }
 
 @interface LIController : NSObject <LMSetupFlowDelegate, LMHelperDelegate, LMFormDelegate, RunLoopEvents,
-                                    LIUpdaterOwner> {
+                                    LIUpdaterOwner, LMConnectOwner> {
     GSTheme *theme;
     LMUtilityWindow *window;
     LMSetupFlow *flow;
@@ -135,27 +164,16 @@ static BOOL LIClaimInstance(void) {
     BOOL probed, started, installing, installed;
     NSString *driveState;   // What a failed installation knows about the drive.
 
-    // The network.
-    LMHelper *statusTask, *scanTask, *joinTask;
-    NSArray *networks;
-    NSString *network, *rejected, *statusPurpose;
-    BOOL online, wifi, cable, connectionShown;
-    NSTimer *cableTimer;
-
-    // The time zone: an estimate from the connection, when there is one.
-    LMHelper *zoneTask;
-    NSString *guess;
-    int zoneTries;
-    NSTimer *clockTimer;
-    LIClock *clockBody;
-    BOOL placeChosen, placeSearching;
+    // The network and the time zone: steps LumenKit shares with other flows.
+    LMConnectStep *connect;
+    LMTimeZoneStep *zoneStep;
+    BOOL advancing;   // Past the keyboard, once the connection has been looked at.
 
     // Page bodies live as long as the app, so answers survive Back.
-    LMSetupChooser *languageBody, *keyboardBody, *internetBody, *placeBody, *driveBody, *howBody, *shareBody;
+    LMSetupChooser *languageBody, *keyboardBody, *driveBody, *howBody, *shareBody;
     LISplit *splitBody;
     NSString *how;   // "keep" or "replace" for a drive that holds another system, once chosen.
-    LMForm *nameForm, *passwordForm, *wifiForm;
-    LIFormPane *wifiPane;
+    LMForm *nameForm, *passwordForm;
     LIProgress *progressBody;
     LIConfirm *confirmBody;
     LMSetupNote *note;
@@ -168,21 +186,12 @@ static BOOL LIClaimInstance(void) {
     BOOL justUpdated;      // This app reopened after an update.
 }
 - (void)show:(NSString *)identifier forward:(BOOL)forward;
+- (void)present:(LMSetupPage *)page forward:(BOOL)forward;
 - (void)showWindow:(id)sender;
 - (void)startProbe;
 - (void)probeFinished;
-- (void)checkStatus:(NSString *)purpose;
-- (void)statusFinished;
-- (void)showConnection;
-- (NSDictionary *)networkNamed:(NSString *)name;
 - (void)findZone;
 - (LMHelper *)run:(NSString *)name command:(NSArray *)command input:(NSData *)input;
-- (void)keep:(NSTimer **)timer every:(NSTimeInterval)seconds calling:(SEL)selector while:(BOOL)wanted;
-- (void)startScan;
-- (void)scanFinished;
-- (void)connect;
-- (void)join:(NSString *)password;
-- (void)joinFinished:(BOOL)joined;
 - (void)keepOther;
 - (void)install;
 - (void)shutDown;
@@ -228,6 +237,14 @@ static BOOL LIClaimInstance(void) {
     places = [[LMPlaces alloc] initWithTable:LIRead(carried ? own : LMPlacesTable()) locale:[self locale]];
 }
 
+// The shared steps speak the language chosen. Pages they made so far are made
+// again, and a time zone that was only a default is chosen again.
+- (void)wordSteps {
+    [connect setWords:LIConnectWords()];
+    [connect setOfflineAction:LIText(@"action.saveDetails") target:self selector:@selector(saveDetails:)];
+    [zoneStep setPlaces:places locale:[self locale] words:LITimeZoneWords()];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     [self loadTheme];
     LISetDisc(LIStartedFromDisc(LIReadAll(LIEnvironment("LUMEN_INSTALLER_MOUNTS") ?: @"/proc/mounts")));
@@ -267,6 +284,11 @@ static BOOL LIClaimInstance(void) {
     [LMHeaderClass() attachTo:root title:LIText(@"app.name")];
     flow = [[LMSetupFlow alloc] initWithFrame:NSZeroRect delegate:self];
     [root setFlow:flow header:header];
+    connect = [[LMConnectStep alloc] initWithFlow:flow owner:self words:nil];
+    zoneStep = [[LMTimeZoneStep alloc] initWithFlow:flow owner:self];
+    // A test says for itself whether the network has set the clock.
+    if (LIEnvironment("LUMEN_INSTALLER_SYNCED")) [zoneStep setClockMark:LIEnvironment("LUMEN_INSTALLER_SYNCED")];
+    [self wordSteps];
     [window setContentMinSize:NSMakeSize(LMLayoutCompactMin, LMLayoutSetupMinHeight + header)];
     [window restoreUtilityGeometry:nil];
     [window center];
@@ -286,7 +308,7 @@ static BOOL LIClaimInstance(void) {
     [window makeKeyAndOrderFront:nil];
     // Look at the drives while the welcome page is read. Nothing is changed.
     [self startProbe];
-    [self checkStatus:nil];
+    [connect check];
 }
 
 - (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
@@ -308,10 +330,8 @@ static BOOL LIClaimInstance(void) {
     }
     [updater stop];
     [probeTask abandon:YES];
-    [statusTask abandon:YES];
-    [scanTask abandon:YES];
-    [joinTask abandon:YES];
-    [zoneTask abandon:YES];
+    [connect stop];
+    [zoneStep stop];
     return NSTerminateNow;
 }
 - (BOOL)lumenValidateSessionExit { return !installing && ![updater isUpdating]; }
@@ -329,7 +349,7 @@ static BOOL LIClaimInstance(void) {
 
 - (BOOL)skips:(NSString *)step {
     if ([step isEqual:LILanguage]) return [languages count] < 2;
-    if ([step isEqual:LIInternet]) return online;
+    if ([step isEqual:LIInternet]) return [connect isOnline];
     if ([step isEqual:LIUpdateStep]) return ![updater offers];
     // Only a drive that holds another system raises the question of keeping it,
     // and only more than one way to share raises the question of how.
@@ -439,14 +459,11 @@ static BOOL LIClaimInstance(void) {
     }
     // Pages made so far speak the old language. Their answers were defaults.
     [keyboardBody release]; keyboardBody = nil;
-    [placeBody release]; placeBody = nil;
-    [clockBody release]; clockBody = nil;
-    placeChosen = placeSearching = NO;
     [self loadPlaces];
+    [self wordSteps];
     [driveBody release]; driveBody = nil;
     [howBody release]; howBody = nil;
     [shareBody release]; shareBody = nil; splitBody = nil;
-    [internetBody release]; internetBody = nil;
     [nameForm release]; nameForm = nil; changeLogin = nil;
     [passwordForm release]; passwordForm = nil;
     LMSetupPage *page = [flow page];
@@ -468,7 +485,8 @@ static BOOL LIClaimInstance(void) {
             answers->keyboard = @"us";
             [picker setOptions:[self optionsFor:keyboards] selected:answers->keyboard];
         }
-        [keyboardBody setExtra:[[[LITryField alloc] initWithFrame:NSZeroRect] autorelease]];
+        [keyboardBody setExtra:[[[LMSetupTryField alloc] initWithTitle:LIText(@"keyboard.try")
+                                                                  help:LIText(@"keyboard.tryHelp")] autorelease]];
     }
     LMSetupPage *page = [self question:LIKeyboard shape:2 icon:LMIconKeyboard body:keyboardBody];
     page->focus = [[[keyboardBody picker] searchField] retain];
@@ -516,11 +534,11 @@ static BOOL LIClaimInstance(void) {
     return page;
 }
 
-- (NSString *)proposedLogin { return LILoginFromName([nameForm stringForKey:@"name"], taken); }
+- (NSString *)proposedLogin { return LMAccountLoginFromName([nameForm stringForKey:@"name"], taken); }
 
 - (void)changeLogin:(id)sender {
     if ([nameForm fieldForKey:@"login"]) return;
-    NSString *login = [LIPlainName([nameForm stringForKey:@"name"]) length] ? [self proposedLogin] : @"";
+    NSString *login = [LMAccountPlainName([nameForm stringForKey:@"name"]) length] ? [self proposedLogin] : @"";
     NSTextField *field = [nameForm addField:@"login" label:LIText(@"login.label") required:YES value:login
                                        help:LIText(@"login.help") remedy:LIText(@"login.remedy")];
     [changeLogin setHidden:YES];
@@ -543,115 +561,10 @@ static BOOL LIClaimInstance(void) {
     return page;
 }
 
-// Time zone
-
-// Only a clock the network has set is worth showing as a check.
-- (BOOL)clockIsSet {
-    return [[NSFileManager defaultManager] fileExistsAtPath:
-        LIEnvironment("LUMEN_INSTALLER_SYNCED") ?: @"/run/systemd/timesync/synchronized"];
-}
-
-// The country whose time zones are offered before anything is typed: the one
-// the connection points to, or else the one the keyboard is named after.
-- (NSString *)placeCountry {
-    return (guess ? [places countryOfZone:guess] : nil) ?: LICountryForKeyboard(places, answers->keyboard);
-}
-
-- (LMOption *)optionForPlace:(LMPlaceChoice *)choice {
-    LMOption *option = [LMOption optionWithKey:choice->key
-        title:choice->wholeZone ? choice->zoneName : choice->town detail:nil];
-    // A town in the country in question is known by its state. One anywhere
-    // else needs its country too.
-    BOOL near = [choice->code isEqual:[self placeCountry]];
-    NSString *where = !choice->region ? choice->country
-        : near ? choice->region : LIFormat(@"place.where", choice->region, choice->country);
-    option->note = [(choice->wholeZone ? LIFormat(@"place.sameAs", choice->town)
-                                       : LIFormat(@"place.town", where, choice->zoneName)) copy];
-    // Kept for the line under the list, where the zone's name is never cut short.
-    option->terms = [choice->zoneName copy];
-    return option;
-}
-
-// What the list shows for what has been typed. Asked by the picker.
-- (NSArray *)placesFor:(NSString *)typed {
-    NSMutableArray *options = [NSMutableArray array];
-    for (LMPlaceChoice *choice in [places choicesFor:typed near:[self placeCountry] limit:LIPlaceLimit])
-        [options addObject:[self optionForPlace:choice]];
-    // A town stays in sight after the search that found it is cleared.
-    LMOption *chosen = [[placeBody picker] selectedOption];
-    if (chosen && ![typed length]) {
-        for (LMOption *option in options) if ([option->key isEqual:chosen->key]) return options;
-        [options insertObject:chosen atIndex:0];
-    }
-    return options;
-}
-
-- (void)describePlace {
-    // The zone a town keeps, in full, and the time there when it can be trusted.
-    LMOption *chosen = [[placeBody picker] selectedOption];
-    NSString *clock = chosen && [self clockIsSet] ? LMZoneClock(LMPlaceZone(chosen->key), nil, [self locale]) : nil;
-    [placeBody setCaption:clock ? LIFormat(@"place.time", chosen->terms, clock)
-                                : chosen ? LIFormat(@"place.zoneOnly", chosen->terms) : nil attention:NO];
-}
-
-- (void)tick:(NSTimer *)timer {
-    NSString *at = [flow page]->identifier;
-    if ([at isEqual:LIPlaceGuess]) {
-        [clockBody setTime:[self clockIsSet] ? LMZoneClock(guess, nil, [self locale]) : nil
-                      zone:LMZoneName(guess, [self locale])];
-    } else if ([at isEqual:LIPlace] && [[placeBody picker] selectedKey]) {
-        [self describePlace];
-    }
-}
-
-- (LMSetupPage *)placePage {
-    if (!placeBody) {
-        placeBody = [[LMSetupChooser alloc] initWithName:LIText(@"place.list") searchable:YES compact:YES];
-        LMOptionPicker *picker = [placeBody picker];
-        [picker setPlaceholder:LIText(@"place.search") empty:LIText(@"place.empty")];
-        [picker setTarget:self changed:@selector(placeChanged:)];
-        [picker setSource:self options:@selector(placesFor:) hint:LIText(@"place.hint")];
-    }
-    LMOptionPicker *picker = [placeBody picker];
-    // Until someone chooses, a country that keeps one time has one answer.
-    // An estimate someone turned down is not offered again as the answer.
-    if (!placeChosen) {
-        NSArray *zones = guess ? nil : [places zonesInCountry:[self placeCountry]];
-        LMPlaceChoice *only = [zones count] == 1 ? [places choiceForZone:[zones objectAtIndex:0]] : nil;
-        if (only) [picker choose:[self optionForPlace:only]];
-        else [picker setOptions:nil selected:nil];
-    } else {
-        [picker reload];
-    }
-    [self describePlace];
-    LMSetupPage *page = [self question:LIPlace shape:6 icon:LMIconClock body:placeBody];
-    page->focus = [[picker searchField] retain];
-    return page;
-}
-
-- (void)placeChanged:(LMOptionPicker *)picker {
-    placeChosen = YES;
-    [self describePlace];
-}
-
-// An estimate to confirm. With the right time on show the question is one
-// anyone can answer. Without it, the zone's name has to do.
-- (LMSetupPage *)guessPage {
-    if (!clockBody) clockBody = [[LIClock alloc] initWithFrame:NSZeroRect];
-    BOOL timed = [self clockIsSet];
-    [clockBody setTime:timed ? LMZoneClock(guess, nil, [self locale]) : nil zone:LMZoneName(guess, [self locale])];
-    LMSetupPage *page = [self page:LIPlaceGuess text:timed ? @"place.guess" : @"place.zone" shape:6 icon:LMIconClock];
-    page->body = [clockBody retain];
-    page->primary = [LIText(@"action.continue") copy];
-    page->leading = [LIText(@"action.back") copy];
-    page->secondary = [LIText(@"place.guess.change") copy];
-    return page;
-}
-
+// An estimate of the time zone is asked for as soon as there is a connection,
+// so it is usually there before anyone reaches the page it is for.
 - (void)findZone {
-    if (zoneTask || guess || !online || zoneTries >= 2) return;
-    zoneTries++;
-    zoneTask = [self run:@"zone" command:LINetworkCommand(@"zone") input:nil];
+    if ([connect isOnline]) [zoneStep lookUp:LINetworkCommand(@"zone")];
 }
 
 - (LIDrive *)driveAt:(NSString *)path {
@@ -826,59 +739,14 @@ static BOOL LIClaimInstance(void) {
     return page;
 }
 
-- (LMSetupPage *)internetPage {
-    if (!internetBody) {
-        internetBody = [[LMSetupChooser alloc] initWithName:LIText(@"internet.list") searchable:NO compact:NO];
-        [[internetBody picker] setTarget:self changed:@selector(networkChanged:)];
-    }
-    LMSetupPage *page = [self question:LIInternet shape:0 icon:LMIconWifi body:internetBody];
-    [page->primary autorelease];
-    page->primary = [LIText(@"internet.connect") copy];
-    page->secondary = [LIText(@"internet.skip") copy];
-    page->focus = [[[internetBody picker] list] retain];
-    return page;
-}
-
-- (LMSetupPage *)offlinePage {
-    LMSetupPage *page = [self page:LIOffline text:LIOffline shape:0 icon:LMIconWifi];
-    page->body = [[self noteWithHeading:nil text:LIText(@"internet.none.next") details:YES] retain];
-    page->primary = [LIText(@"internet.none.offline") copy];
-    page->secondary = [LIText(@"action.tryAgain") copy];
-    page->leading = [LIText(@"action.back") copy];
-    return page;
-}
-
-- (LMSetupPage *)wifiPasswordPage {
-    [wifiPane release];
-    [wifiForm release];
-    wifiForm = [self newForm];
-    [wifiForm addSecureField:@"wifi" label:LIText(@"internet.password.label")
-                        help:LIText(@"internet.password.help") remedy:LIText(@"internet.password.remedy")];
-    wifiPane = [[LIFormPane alloc] initWithForm:wifiForm];
-    LMSetupPage *page = [LMSetupPage pageWithIdentifier:LIWifiPassword title:LIText(@"internet.password.title")
-        message:LIFormat(@"internet.password.message", network)];
-    page->shape = 4;
-    page->icon = LMIconLock;
-    page->body = [wifiPane retain];
-    page->focus = [[wifiForm fieldForKey:@"wifi"] retain];
-    page->primary = [LIText(@"internet.connect") copy];
-    page->leading = [LIText(@"action.back") copy];
-    return page;
-}
-
 - (LMSetupPage *)pageNamed:(NSString *)identifier {
     if ([identifier isEqual:LIWelcome]) return [self welcomePage];
     if ([identifier isEqual:LIChecking]) return [self checkingPage];
     if ([identifier isEqual:LILanguage]) return [self languagePage];
     if ([identifier isEqual:LIKeyboard]) return [self keyboardPage];
-    if ([identifier isEqual:LIInternet]) return [self internetPage];
-    if ([identifier isEqual:LIOffline]) return [self offlinePage];
-    if ([identifier isEqual:LIWifiPassword]) return [self wifiPasswordPage];
     if ([identifier isEqual:LIUpdateStep]) return [updater page];
     if ([identifier isEqual:LIName]) return [self namePage];
     if ([identifier isEqual:LIPassword]) return [self passwordPage];
-    if ([identifier isEqual:LIPlace]) return [self placePage];
-    if ([identifier isEqual:LIPlaceGuess]) return [self guessPage];
     if ([identifier isEqual:LIDriveStep]) return [self drivePage];
     if ([identifier isEqual:LIHowStep]) return [self howPage];
     if ([identifier isEqual:LIShareStep]) return [self sharePage];
@@ -919,34 +787,31 @@ static BOOL LIClaimInstance(void) {
 }
 
 - (void)show:(NSString *)identifier forward:(BOOL)forward {
-    // Without Wi-Fi there is no network to pick, only the fact to state.
-    if ([identifier isEqual:LIInternet] && !wifi) identifier = LIOffline;
     // These pages are about a chosen drive. Without one, choose first.
     NSArray *aboutDrive = [NSArray arrayWithObjects:LIHowStep, LIShareStep, LIConfirmStep, nil];
     if ([aboutDrive containsObject:identifier] && !answers->drive) identifier = LIDriveStep;
     if ([identifier isEqual:LIShareStep] && !answers->share) identifier = LIHowStep;
     if ([identifier isEqual:LIHowStep] && ![answers->drive->systems count]) identifier = LIDriveStep;
-    // An estimate is confirmed, not searched for, until someone says it is wrong.
-    if ([identifier isEqual:LIPlace] && guess && !placeSearching && !placeChosen) identifier = LIPlaceGuess;
+    // The shared steps decide which of their pages to show, and show it through present:forward:.
+    if ([identifier isEqual:LIInternet]) { [connect enter:forward]; return; }
+    if ([identifier isEqual:LIPlace]) {
+        // Without an estimate, the keyboard says whose time zones to offer.
+        [zoneStep setCountry:LICountryForKeyboard(places, answers->keyboard)];
+        [zoneStep enter:forward];
+        return;
+    }
     NSString *from = [flow page] ? [flow page]->identifier : nil;
     LMSetupPage *page = [self pageNamed:identifier];
     if ([identifier isEqual:LIConfirmStep] && [from isEqual:LIDriveStep]) [self carryDriveTo:page forward:YES];
     if ([identifier isEqual:LIDriveStep] && [from isEqual:LIConfirmStep]) [self carryDriveTo:page forward:NO];
-    [flow setBusy:NO];
-    [flow present:page forward:forward animated:from != nil];
-    [self trace:page->identifier];
-    if ([identifier isEqual:LIInternet]) { [self startScan]; [self showConnection]; }
-    [self keep:&cableTimer every:LICablePoll calling:@selector(lookForCable:) while:[identifier isEqual:LIInternet]];
-    [self keep:&clockTimer every:1 calling:@selector(tick:)
-         while:[identifier isEqual:LIPlace] || [identifier isEqual:LIPlaceGuess]];
+    [self present:page forward:forward];
 }
 
-// A timer that runs only while its page is showing.
-- (void)keep:(NSTimer **)timer every:(NSTimeInterval)seconds calling:(SEL)selector while:(BOOL)wanted {
-    if (wanted == (*timer != nil)) return;
-    [*timer invalidate];
-    *timer = wanted ? [NSTimer scheduledTimerWithTimeInterval:seconds target:self selector:selector
-                                                      userInfo:nil repeats:YES] : nil;
+- (void)present:(LMSetupPage *)page forward:(BOOL)forward {
+    BOOL first = [flow page] == nil;
+    [flow setBusy:NO];
+    [flow present:page forward:forward animated:!first];
+    [self trace:page->identifier];
 }
 
 // Actions
@@ -975,7 +840,11 @@ static BOOL LIClaimInstance(void) {
 - (void)setupFlow:(LMSetupFlow *)sender perform:(LMSetupAction)action {
     NSString *at = [flow page]->identifier;
     BOOL primary = action == LMSetupActionPrimary, leading = action == LMSetupActionLeading;
-    if ([at isEqual:LIWelcome]) {
+    if ([connect owns:[flow page]]) {
+        [connect perform:action];
+    } else if ([zoneStep owns:[flow page]]) {
+        [zoneStep perform:action];
+    } else if ([at isEqual:LIWelcome]) {
         if (primary) [self continueTo:[self stepFrom:LIWelcome by:1]];
         else [self close];
     } else if ([at isEqual:LIConfirmStep]) {
@@ -1006,46 +875,17 @@ static BOOL LIClaimInstance(void) {
         }
         [updater settle];
         [self advanceFrom:at];
-    } else if ([at isEqual:LIOffline]) {
-        if (primary) [self pastInternet];
-        else if (leading) [self backFrom:LIInternet];
-        else [self checkStatus:@"retry"];
-    } else if ([at isEqual:LIWifiPassword]) {
-        if (primary) [wifiForm submit:nil];
-        else [self show:LIInternet forward:NO];
-    } else if ([at isEqual:LIPlaceGuess]) {
-        if (primary) {
-            [answers->place autorelease];
-            answers->place = [guess copy];
-            [self advanceFrom:LIPlace];
-        } else if (leading) {
-            [self backFrom:LIPlace];
-        } else {
-            placeSearching = YES;
-            [self show:LIPlace forward:YES];
-        }
-    } else if (leading && [at isEqual:LIPlace] && guess && placeSearching) {
-        // Back to the estimate, which is the answer again unless it is turned down again.
-        placeSearching = placeChosen = NO;
-        [self show:LIPlace forward:NO];
     } else if (leading) {
         [self backFrom:at];
     } else if ([at isEqual:LIKeyboard]) {
         // A cable may have been plugged in since the app opened.
-        [self checkStatus:@"advance"];
-    } else if ([at isEqual:LIInternet]) {
-        if (primary) [self connect];
-        else [self pastInternet];
+        advancing = YES;
+        [flow setBusy:YES];
+        [connect check];
     } else if ([at isEqual:LIName]) {
         [nameForm submit:nil];
     } else if ([at isEqual:LIPassword]) {
         [passwordForm submit:nil];
-    } else if ([at isEqual:LIPlace]) {
-        NSString *place = LMPlaceZone([[placeBody picker] selectedKey]);
-        if (!place) { [self require:placeBody message:@"place.choose"]; return; }
-        [answers->place autorelease];
-        answers->place = [place copy];
-        [self advanceFrom:at];
     } else if ([at isEqual:LIDriveStep]) {
         if (!answers->drive) { [self require:driveBody message:@"drive.choose"]; return; }
         [self advanceFrom:at];
@@ -1068,36 +908,32 @@ static BOOL LIClaimInstance(void) {
 // Forms
 
 - (BOOL)form:(LMForm *)form acceptsValue:(NSString *)value forKey:(NSString *)key {
-    if ([key isEqual:@"name"]) return [LIPlainName(value) length] > 0;
-    if ([key isEqual:@"login"]) return LILoginIsValid(value, taken);
-    if ([key isEqual:@"password"]) return LIPasswordIsValid(value);
+    if ([key isEqual:@"name"]) return [LMAccountPlainName(value) length] > 0;
+    if ([key isEqual:@"login"]) return LMAccountLoginIsValid(value, taken);
+    if ([key isEqual:@"password"]) return LMAccountPasswordIsValid(value);
     if ([key isEqual:@"again"]) return [value isEqual:[form stringForKey:@"password"]];
-    if ([key isEqual:@"wifi"]) return [value length] >= 8 && [value length] <= 64 && ![value isEqual:rejected]
-        && [value rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location == NSNotFound;
     return YES;
 }
 
 - (void)form:(LMForm *)form didChangeValueForKey:(NSString *)key {
     if (form != nameForm || ![key isEqual:@"name"] || [form fieldForKey:@"login"]) return;
-    BOOL named = [LIPlainName([form stringForKey:@"name"]) length] > 0;
+    BOOL named = [LMAccountPlainName([form stringForKey:@"name"]) length] > 0;
     [form setHelp:named ? LIFormat(@"name.help", [self proposedLogin]) : LIText(@"name.helpEmpty") forKey:@"name"];
 }
 
 - (void)submitForm:(LMForm *)form {
     if (form == nameForm) {
         [answers->name autorelease];
-        answers->name = [LIPlainName([form stringForKey:@"name"]) copy];
+        answers->name = [LMAccountPlainName([form stringForKey:@"name"]) copy];
         [answers->login autorelease];
         answers->login = [([form fieldForKey:@"login"] ? [form stringForKey:@"login"] : [self proposedLogin]) copy];
         [answers->computer autorelease];
-        answers->computer = [LIComputerName(answers->login, LIRead(@"/sys/class/dmi/id/chassis_type")) copy];
+        answers->computer = [LMAccountComputerName(answers->login, LIRead(@"/sys/class/dmi/id/chassis_type")) copy];
         [self advanceFrom:LIName];
     } else if (form == passwordForm) {
         [answers->password autorelease];
         answers->password = [[form stringForKey:@"password"] copy];
         [self advanceFrom:LIPassword];
-    } else if (form == wifiForm) {
-        [self join:[form stringForKey:@"wifi"]];
     }
 }
 
@@ -1133,161 +969,47 @@ static BOOL LIClaimInstance(void) {
     if ([[flow page]->identifier isEqual:LIChecking]) [self continueTo:afterProbe];
 }
 
-- (void)checkStatus:(NSString *)purpose {
-    if (statusTask) return;
-    [statusPurpose autorelease];
-    statusPurpose = [purpose copy];
-    if (purpose) [flow setBusy:YES];
-    if ([purpose isEqual:@"retry"]) [note setWaiting:LIText(@"internet.none.checking")];
-    statusTask = [self run:@"status" command:LINetworkCommand(@"status") input:nil];
-    if (!statusTask) [self statusFinished];
+// The shared steps
+
+- (NSArray *)connectStep:(LMConnectStep *)step commandFor:(NSString *)action {
+    NSArray *command = LINetworkCommand(action);
+    // From the USB drive a joined network is saved for every account, which
+    // lets the installer carry it to the new system.
+    return [action isEqual:@"join"] ? [command arrayByAddingObjectsFromArray:
+        [NSArray arrayWithObjects:@"--as", @"usb", nil]] : command;
 }
 
-- (void)statusFinished {
-    [statusTask release]; statusTask = nil;
-    NSString *purpose = [[statusPurpose retain] autorelease];
-    [statusPurpose release]; statusPurpose = nil;
+- (void)connectStepDidCheck:(LMConnectStep *)step {
     // Both asked as soon as there is a connection, so the answers are usually
     // there before anyone reaches the pages that need them.
-    if (online) [updater check];
+    if ([connect isOnline]) [updater check];
     [self findZone];
-    if (!purpose) { [self showConnection]; return; }
+    if (!advancing) return;
+    advancing = NO;
     [flow setBusy:NO];
-    if ([purpose isEqual:@"advance"]) {
-        if (online) [self pastInternet];
-        else [self advanceFrom:LIKeyboard];
-    } else if (online) {
-        [self pastInternet];
-    } else if (wifi) {
-        [self show:LIInternet forward:YES];
-    } else {
-        [note setStatus:LIText(@"internet.none.still") attention:YES];
-    }
+    if ([connect isOnline]) [self pastInternet];
+    else [self advanceFrom:LIKeyboard];
 }
 
-// The Wi-Fi page also takes a cable for an answer: plugging one in turns the
-// way forward into Continue, and says why.
-- (void)lookForCable:(NSTimer *)timer {
-    if (!statusTask && !joinTask && !awaitingUpdate) [self checkStatus:nil];
+- (void)setupStep:(id)step present:(LMSetupPage *)page forward:(BOOL)forward {
+    [self present:page forward:forward];
 }
 
-- (void)showConnection {
-    LMSetupPage *page = [flow page];
-    if (![page->identifier isEqual:LIInternet] || joinTask) return;
-    BOOL ready = online && ![self networkNamed:[[internetBody picker] selectedKey]];
-    NSString *label = LIText(ready ? @"action.continue" : @"internet.connect");
-    if (![page->primary isEqual:label]) {
-        [page->primary autorelease];
-        page->primary = [label copy];
-        // Once connected, going on skips nothing, so one way forward is enough.
-        [page->secondary autorelease];
-        page->secondary = ready ? nil : [LIText(@"internet.skip") copy];
-        [flow refreshActions];
-    }
-    if (ready) [internetBody setCaption:LIText(cable ? @"internet.cable" : @"internet.online") attention:NO];
-    else if (connectionShown) [internetBody setCaption:nil attention:NO];
-    connectionShown = ready;
-}
-
-- (NSString *)describeNetwork:(NSDictionary *)found {
-    NSInteger bars = [[found objectForKey:@"bars"] integerValue];
-    NSString *signal = LIText(bars >= 4 ? @"internet.strong" : bars >= 2 ? @"internet.good" : @"internet.weak");
-    NSString *mode = [found objectForKey:@"mode"];
-    if ([mode isEqual:@"editor"]) return LIText(@"internet.unsupported");
-    NSString *access = LIText([mode isEqual:@"connected"] ? @"internet.connected"
-        : [mode isEqual:@"open"] ? @"internet.open" : @"internet.secured");
-    return LIFormat(@"internet.detail", signal, access);
-}
-
-- (void)startScan {
-    if (scanTask) return;
-    if (![networks count]) [internetBody setWaiting:LIText(@"internet.looking")];
-    scanTask = [self run:@"scan" command:LINetworkCommand(@"scan") input:nil];
-    if (!scanTask) [self scanFinished];
-}
-
-- (void)scanFinished {
-    [scanTask release]; scanTask = nil;
-    if (![[flow page]->identifier isEqual:LIInternet] || joinTask) return;
-    [internetBody setWaiting:nil];
-    if (![networks count]) { [self show:online ? LIName : LIOffline forward:YES]; return; }
-    NSMutableArray *options = [NSMutableArray array];
-    NSString *chosen = [[internetBody picker] selectedKey], *kept = nil;
-    for (NSDictionary *found in networks) {
-        NSString *name = [found objectForKey:@"ssid"];
-        if (![name isKindOfClass:[NSString class]] || ![name length]) continue;
-        LMOption *option = [LMOption optionWithKey:name title:name detail:[self describeNetwork:found]];
-        option->icon = LMIconWifi;
-        option->disabled = [[found objectForKey:@"mode"] isEqual:@"editor"];
-        [options addObject:option];
-        if ([name isEqual:chosen] && !option->disabled) kept = name;
-    }
-    [internetBody setOptions:options selected:kept];
-    [window recalculateKeyViewLoop];
-    // The list was not there to take the focus when the page arrived.
-    NSResponder *focus = [window firstResponder];
-    if (focus == window || focus == [flow buttonFor:LMSetupActionPrimary])
-        [window makeFirstResponder:[[internetBody picker] list]];
-}
-
-- (void)networkChanged:(LMOptionPicker *)picker {
-    [internetBody setCaption:nil attention:NO];
-    [self showConnection];
-}
-
-- (NSDictionary *)networkNamed:(NSString *)name {
-    for (NSDictionary *found in networks) if ([[found objectForKey:@"ssid"] isEqual:name]) return found;
-    return nil;
-}
-
-- (void)connect {
-    NSDictionary *found = [self networkNamed:[[internetBody picker] selectedKey]];
-    // Already connected, by a cable or a network joined earlier, and no other one asked for.
-    if (!found && online) { [self pastInternet]; return; }
-    if (!found) { [self require:internetBody message:@"internet.choose"]; return; }
-    [network autorelease];
-    network = [[found objectForKey:@"ssid"] copy];
-    [rejected release]; rejected = nil;
-    NSString *mode = [found objectForKey:@"mode"];
-    if ([mode isEqual:@"connected"]) { online = YES; [self findZone]; [self pastInternet]; }
-    else if ([mode isEqual:@"open"]) [self join:nil];
-    else [self show:LIWifiPassword forward:YES];
-}
-
-- (void)join:(NSString *)password {
-    if (joinTask) return;
-    NSMutableDictionary *request = [NSMutableDictionary dictionaryWithObject:network forKey:@"ssid"];
-    if (password) [request setObject:password forKey:@"password"];
-    [failures removeObjectForKey:@"join"];
-    joinTask = [self run:@"join" command:LINetworkCommand(@"join")
-                   input:[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL]];
-    if (!joinTask) { [self joinFinished:NO]; return; }
-    [flow setBusy:YES];
-    NSString *reason = LIFormat(@"internet.connecting", network);
-    if (password) [wifiPane setWaiting:reason];
-    else [internetBody setCaption:reason attention:NO];
-}
-
-- (void)joinFinished:(BOOL)joined {
-    NSString *used = [[[wifiForm stringForKey:@"wifi"] retain] autorelease];
-    BOOL asked = [[flow page]->identifier isEqual:LIWifiPassword];
-    [joinTask release]; joinTask = nil;
-    [flow setBusy:NO];
-    [wifiPane setWaiting:nil];
-    if (joined) {
-        online = YES;
+- (void)setupStep:(id)step finished:(LMSetupStepOutcome)outcome {
+    NSString *at = step == connect ? LIInternet : LIPlace;
+    if (outcome == LMSetupStepBack) {
+        [self backFrom:at];
+    } else if (step == connect) {
         [self findZone];
         [self pastInternet];
-    } else if (asked && [[failures objectForKey:@"join"] isEqual:@"password"]) {
-        // The form explains, and gives the field back for another try.
-        [rejected autorelease];
-        rejected = [used copy];
-        [wifiForm submit:nil];
     } else {
-        if (asked) [self show:LIInternet forward:NO];
-        [internetBody setCaption:LIFormat(@"internet.failed", network) attention:YES];
+        [answers->place autorelease];
+        answers->place = [[zoneStep zone] copy];
+        [self advanceFrom:at];
     }
 }
+
+- (void)setupStep:(id)step heard:(NSDictionary *)report { [events addObject:report]; }
 
 - (void)install {
     NSDictionary *request = [answers request];
@@ -1355,38 +1077,12 @@ static BOOL LIClaimInstance(void) {
         [progressBody setStage:text fraction:fraction];
         [activity setProgressCompleted:(NSInteger)floor(fraction * 100) total:100];
         [activity setStatusText:text];
-    } else if (task == statusTask) {
-        if (![event isEqual:@"status"]) return;
-        BOOL was = online;
-        online = [[report objectForKey:@"online"] boolValue];
-        wifi = [[report objectForKey:@"wifi"] boolValue];
-        cable = [[report objectForKey:@"kind"] isEqual:@"ethernet"];
-        // The Wi-Fi page asks every few seconds. Only a change is worth keeping.
-        if (statusPurpose || was != online || ![events count]) [events addObject:report];
-    } else if (task == zoneTask) {
-        NSString *zone = [report objectForKey:@"zone"];
-        if (![event isEqual:@"zone"] || ![zone isKindOfClass:[NSString class]]) return;
-        // Only a zone this system knows, and can name, is an estimate.
-        if (LMZoneName(zone, [self locale])) { [guess autorelease]; guess = [zone copy]; }
-        [events addObject:report];
-    } else if (task == scanTask) {
-        if (![event isEqual:@"networks"]) return;
-        id found = [report objectForKey:@"networks"];
-        [networks autorelease];
-        networks = [([found isKindOfClass:[NSArray class]] ? found : nil) retain];
-    } else if (task == joinTask) {
-        if ([event isEqual:@"joined"]) online = YES;
-        [events addObject:report];
     }
 }
 
 - (void)task:(LMHelper *)task finished:(int)status {
     if (task == probeTask) [self probeFinished];
     else if (task == installTask && installing) [self installFinished];
-    else if (task == statusTask) [self statusFinished];
-    else if (task == zoneTask) { [zoneTask release]; zoneTask = nil; }
-    else if (task == scanTask) [self scanFinished];
-    else if (task == joinTask) [self joinFinished:status == 0 && online];
 }
 
 // A newer installer
@@ -1395,7 +1091,7 @@ static BOOL LIClaimInstance(void) {
 // asked for a newer installer, and the flow waits for that answer only as
 // long as LIUpdateCheckLimit allows. Without one, nothing is asked.
 - (void)pastInternet {
-    if (online) [updater check];
+    if ([connect isOnline]) [updater check];
     if ([updater isChecking]) {
         awaitingUpdate = YES;
         [flow setBusy:YES];
@@ -1537,7 +1233,9 @@ static NSArray *LIShutDownCommand(BOOL asking) {
         path = [panel filename];
     }
     BOOL saved = [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    [note setStatus:saved ? LIFormat(@"stop.saved", [path stringByAbbreviatingWithTildeInPath]) : LIText(@"stop.saveFailed")
+    // The page that offered it says what became of it. That page may be the shared step's.
+    LMSetupNote *asked = [[sender superview] isKindOfClass:[LMSetupNote class]] ? (LMSetupNote *)[sender superview] : note;
+    [asked setStatus:saved ? LIFormat(@"stop.saved", [path stringByAbbreviatingWithTildeInPath]) : LIText(@"stop.saveFailed")
           attention:!saved];
 }
 @end

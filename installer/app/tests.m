@@ -215,37 +215,37 @@ static void TestAccount(void) {
     NSSet *taken = LILoginsTaken(@"root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1::/:/usr/sbin/nologin\n",
                                  @"sudo:x:27:\nusers:x:100:\n");
     CHECK([taken containsObject:@"daemon"] && [taken containsObject:@"sudo"] && [taken containsObject:@"live"]);
-    SAME(LILoginFromName(@"Maya Lin", taken), @"maya");
-    SAME(LILoginFromName(@"  Zoë Müller ", taken), @"zoe");
-    SAME(LILoginFromName(@"R2-D2", taken), @"r2d2");
-    SAME(LILoginFromName(@"3PO", taken), @"po");
-    SAME(LILoginFromName(@"李雷", taken), @"user");
-    SAME(LILoginFromName(@"Root", taken), @"user");
-    SAME(LILoginFromName(@"", taken), @"user");
-    SAME(LILoginFromName(@"Users", [taken setByAddingObject:@"user"]), @"owner");
-    CHECK(LILoginIsValid(@"maya", taken));
-    CHECK(LILoginIsValid(@"a1", taken));
-    CHECK(!LILoginIsValid(@"Maya", taken));
-    CHECK(!LILoginIsValid(@"1abc", taken));
-    CHECK(!LILoginIsValid(@"ma-ya", taken));
-    CHECK(!LILoginIsValid(@"ma ya", taken));
-    CHECK(!LILoginIsValid(@"", taken));
-    CHECK(!LILoginIsValid(@"root", taken));
-    CHECK(!LILoginIsValid(@"sudo", taken));
-    CHECK(LILoginIsValid(@"abcdefghijklmnopqrstuvwxyz01234", taken));
-    CHECK(!LILoginIsValid(@"abcdefghijklmnopqrstuvwxyz012345", taken));
+    SAME(LMAccountLoginFromName(@"Maya Lin", taken), @"maya");
+    SAME(LMAccountLoginFromName(@"  Zoë Müller ", taken), @"zoe");
+    SAME(LMAccountLoginFromName(@"R2-D2", taken), @"r2d2");
+    SAME(LMAccountLoginFromName(@"3PO", taken), @"po");
+    SAME(LMAccountLoginFromName(@"李雷", taken), @"user");
+    SAME(LMAccountLoginFromName(@"Root", taken), @"user");
+    SAME(LMAccountLoginFromName(@"", taken), @"user");
+    SAME(LMAccountLoginFromName(@"Users", [taken setByAddingObject:@"user"]), @"owner");
+    CHECK(LMAccountLoginIsValid(@"maya", taken));
+    CHECK(LMAccountLoginIsValid(@"a1", taken));
+    CHECK(!LMAccountLoginIsValid(@"Maya", taken));
+    CHECK(!LMAccountLoginIsValid(@"1abc", taken));
+    CHECK(!LMAccountLoginIsValid(@"ma-ya", taken));
+    CHECK(!LMAccountLoginIsValid(@"ma ya", taken));
+    CHECK(!LMAccountLoginIsValid(@"", taken));
+    CHECK(!LMAccountLoginIsValid(@"root", taken));
+    CHECK(!LMAccountLoginIsValid(@"sudo", taken));
+    CHECK(LMAccountLoginIsValid(@"abcdefghijklmnopqrstuvwxyz01234", taken));
+    CHECK(!LMAccountLoginIsValid(@"abcdefghijklmnopqrstuvwxyz012345", taken));
 
-    SAME(LIPlainName(@"  Lin,  Maya: the\tfirst\n"), @"Lin Maya the first");
-    SAME(LIPlainName(nil), @"");
-    SAME(LIComputerName(@"maya", @"10"), @"maya-laptop");
-    SAME(LIComputerName(@"maya", @"3\n"), @"maya-desktop");
-    SAME(LIComputerName(@"maya", @"1"), @"maya-computer");
-    SAME(LIComputerName(@"", nil), @"lumenstep-computer");
+    SAME(LMAccountPlainName(@"  Lin,  Maya: the\tfirst\n"), @"Lin Maya the first");
+    SAME(LMAccountPlainName(nil), @"");
+    SAME(LMAccountComputerName(@"maya", @"10"), @"maya-laptop");
+    SAME(LMAccountComputerName(@"maya", @"3\n"), @"maya-desktop");
+    SAME(LMAccountComputerName(@"maya", @"1"), @"maya-computer");
+    SAME(LMAccountComputerName(@"", nil), @"lumenstep-computer");
 
-    CHECK(LIPasswordIsValid(@"correct horse"));
-    CHECK(!LIPasswordIsValid(@"short"));
-    CHECK(!LIPasswordIsValid(@"line\nbreak here"));
-    CHECK(!LIPasswordIsValid(nil));
+    CHECK(LMAccountPasswordIsValid(@"correct horse"));
+    CHECK(!LMAccountPasswordIsValid(@"short"));
+    CHECK(!LMAccountPasswordIsValid(@"line\nbreak here"));
+    CHECK(!LMAccountPasswordIsValid(nil));
 }
 
 static void TestChoices(void) {

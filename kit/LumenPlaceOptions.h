@@ -19,10 +19,17 @@ enum { LMPlaceOptionsLimit = 40 };
     LMPlaces *places;
     NSString *country;
     LMOptionPicker *picker;   // Not retained. The picker's owner outlives its source.
+    NSString *sameAs, *townNote, *whereNote;
 }
 // code is the country whose zones are offered before anything is typed, and
 // whose towns need no country beside them.
 - (id)initWithPlaces:(LMPlaces *)table near:(NSString *)code;
+// Another country to start from, once more is known. The next search goes by it.
+- (void)setNear:(NSString *)code;
+// The notes in words from the app's own catalog: "Same time as %@" beside a
+// whole zone, "%@ · %@" for a town's state or country and its zone, and
+// "%@, %@" for a state with its country. nil keeps the kit's own.
+- (void)setSameAs:(NSString *)zoneNote town:(NSString *)townFormat where:(NSString *)whereFormat;
 - (LMOption *)optionForChoice:(LMPlaceChoice *)choice;
 // The row for a whole zone, or nil for a name this system has no zone for.
 - (LMOption *)optionForZone:(NSString *)zone;

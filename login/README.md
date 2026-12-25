@@ -157,6 +157,8 @@ The network indicator keeps NetworkManager’s menu, including VPN and provider-
 
 In an installed personal session, open **System Settings → Network → Scan for Wi-Fi** to scan and join a visible open or WPA personal network. Use **Saved networks** to reconnect or forget a profile. New connections request a user-private profile. Use **Manage connections…** for hidden networks and enterprise authentication.
 
+Setup flows ask about the network through one helper, `/usr/lib/lumenstep/setup-network` from `lumenstep-shell`: is the computer online, which Wi-Fi networks are in reach, and join this one. The password arrives on its standard input. Its caller says who joins: the person signed in, whose network is saved for them alone as from the panel, or root, for the installer and for a first start before any account exists, where the network is saved for every account. See [Share a step between flows](../kit/README.md#share-a-step-between-flows).
+
 The installed personal session shares the Linux network namespace, including local services and VPN routes. NetworkManager is optional. Its tray applet, Wi-Fi controls and profile editor require NetworkManager to manage the relevant interfaces. Network changes affect the whole machine and follow its existing authorization policy. The connectivity label reports NetworkManager’s assessment. A local route alone does not prove internet access.
 
 APT normally installs the recommended NetworkManager packages, PipeWire’s PulseAudio service and WirePlumber. Review proposed changes before installing, especially if the machine already uses another network or audio stack.

@@ -12,21 +12,32 @@
 }
 - (void)dealloc {
     [places release]; [country release];
+    [sameAs release]; [townNote release]; [whereNote release];
     [super dealloc];
+}
+- (void)setNear:(NSString *)code {
+    [country autorelease];
+    country = [code copy];
+}
+- (void)setSameAs:(NSString *)zoneNote town:(NSString *)townFormat where:(NSString *)whereFormat {
+    if (zoneNote) { [sameAs autorelease]; sameAs = [zoneNote copy]; }
+    if (townFormat) { [townNote autorelease]; townNote = [townFormat copy]; }
+    if (whereFormat) { [whereNote autorelease]; whereNote = [whereFormat copy]; }
 }
 - (LMOption *)optionForChoice:(LMPlaceChoice *)choice {
     if (!choice) return nil;
     LMOption *option = [LMOption optionWithKey:choice->key
         title:choice->wholeZone ? choice->zoneName : choice->town detail:nil];
     if (choice->wholeZone) {
-        option->note = [[NSString stringWithFormat:NSLocalizedString(@"Same time as %@", nil), choice->town] copy];
+        option->note = [[NSString stringWithFormat:sameAs ?: NSLocalizedString(@"Same time as %@", nil),
+            choice->town] copy];
     } else {
         // A town in the country in question is known by its state. One
         // anywhere else needs its country too.
         NSString *where = !choice->region ? choice->country
             : [choice->code isEqual:country] ? choice->region
-            : [NSString stringWithFormat:@"%@, %@", choice->region, choice->country];
-        option->note = [[NSString stringWithFormat:@"%@ · %@", where, choice->zoneName] copy];
+            : [NSString stringWithFormat:whereNote ?: @"%@, %@", choice->region, choice->country];
+        option->note = [[NSString stringWithFormat:townNote ?: @"%@ · %@", where, choice->zoneName] copy];
     }
     option->terms = [choice->zoneName copy];
     return option;

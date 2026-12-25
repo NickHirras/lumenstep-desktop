@@ -210,6 +210,8 @@ install -Dm755 login/show-activity "$root/show-activity"
 install -Dm755 /usr/lib/lumenstep/media-key "$root/media-key"
 install -Dm755 /usr/lib/lumenstep/mic-peak "$root/mic-peak"
 install -Dm755 /usr/libexec/lumen-power-helper "$dest/usr/libexec/lumen-power-helper"
+# What a setup flow asks about networks, here because it joins with the shell's Wi-Fi code.
+install -Dm755 desktop/setup-network "$root/setup-network"
 install -Dm644 login/org.lumenstep.power.policy "$dest/usr/share/polkit-1/actions/org.lumenstep.power.policy"
 install -Dm755 login/lumen-gnustep "$dest/usr/bin/lumen-gnustep"
 mkdir -p "$root/bin"
@@ -434,8 +436,10 @@ if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     mkdir -p "$root/opt"
     cp -r /opt/LumenInstaller.app "$root/opt/"
     install -Dm755 installer/start "$root/work/installer/start"
-    install -m755 installer/app/network installer/app/update installer/engine/engine installer/engine/finish \
-        "$root/installer/"
+    install -m755 installer/app/update installer/engine/engine installer/engine/finish "$root/installer/"
+    # The network helper is the shell's, shared with the flows that run after
+    # installing. This is a copy for the same reason as the towns below.
+    install -m755 desktop/setup-network "$root/installer/network"
     # The towns the time zone page searches. The desktop has the same table,
     # but an installer that updates itself may land on a desktop from before
     # it existed, so this package carries what its own pages need.
