@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Assistant — LumenStep</title>
-<meta name="description" content="Work across open apps with your existing AI subscription. Review and revert turn file diffs in one click, drop files and images, expand /playbook routines, branch threads safely, jump straight to cited records and build native apps.">
+<meta name="description" content="Work across open apps with your existing AI subscription or a private model that runs on your own computer. Summarize mail and articles offline, review and revert turn file diffs in one click, drop files and images, expand /playbook routines, branch threads safely, jump straight to cited records and build native apps.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 </head>
@@ -13,8 +13,8 @@
 <main>
 <header>
 <h1>Assistant</h1>
-<p>Work across your open apps with the AI subscription you already have—with zero stored API keys, scoped folder grants and reviewable actions.</p>
-<div class="links"><a href="#starters">Context starters</a><a href="#playbooks">Files &amp; playbooks</a><a href="#checkpoints">Turn diffs &amp; revert</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
+<p>Work across your open apps with the AI subscription you already have, or a private model that runs on this device—with zero stored API keys, scoped folder grants and reviewable actions.</p>
+<div class="links"><a href="#starters">Context starters</a><a href="#on-device">On-device models</a><a href="#playbooks">Files &amp; playbooks</a><a href="#checkpoints">Turn diffs &amp; revert</a><a href="#read">Read &amp; cite</a><a href="#write">Rewrite in place</a><a href="#studio">Build native apps</a><a href="#local">On-device voice &amp; focus</a></div>
 </header>
 <a class="shot" href="../../screenshots/tour/assistant-outcomes.webp"><img src="../../screenshots/tour/assistant-outcomes.webp" width="1440" height="900" alt="Assistant completing an architecture note draft over Editor with verified tool badges and a one-click Show in Editor outcome chip"></a>
 <section id="starters">
@@ -22,6 +22,13 @@
 <p>Press <kbd>Super+A</kbd> to open Assistant, send a selection from <kbd>Super+/</kbd> <strong>Actions</strong>, hand off recent redacted shell output from <strong>Terminal</strong> (<kbd>Ctrl+Shift+A</kbd>), or stage a cropped region from <kbd>Print Screen</kbd> <strong>Inspect</strong> and saved photos from <strong>Camera</strong>. Empty threads offer local, zero-token starter prompts tailored to an attached error, image, project folder or open apps.</p>
 <p>Choosing a starter pre-fills and focuses the composer without sending anything online until you review or edit the prompt.</p></div>
 <a class="shot" href="../../screenshots/tour/assistant-starters.webp"><img loading="lazy" src="../../screenshots/tour/assistant-starters.webp" width="1440" height="900" alt="An empty Assistant thread with a Selected Error attachment and three local starter prompts tailored to troubleshooting and bug notes"></a>
+</section>
+<section id="on-device">
+<div><h2>Run private models on this device.</h2>
+<p>Download Qwen 3 or Gemma 3 in <strong>System Settings → Actions &amp; AI → On-Device Models</strong>, choose <strong>On This Device</strong> and keep working with the network off. Every GGUF file is pinned and checked against its SHA-256. <strong>Optimize</strong> finds the fastest processor, starting with your Vulkan GPU, and idle models unload on their own—sooner on battery, or right away with <strong>Activity Monitor → Unload Model</strong>.</p>
+<p>The model runs in an air-gapped <code>bwrap</code> sandbox with no network and no view of your files. Assistant stays outside and runs <strong>Desktop MCP</strong> tools for it in Safe Mode, with the same folder grants, inline approvals and <code>+N / −M</code> turn checkpoints. Photos and screenshots are read by offline OCR. Ask about a long PDF or a 45-minute transcript to get the best-matching passages with page and time citations, or summarize the whole thing section by section.</p>
+<p>In <a href="../#organize">Mail and Reader</a>, press <kbd>Ctrl+Shift+S</kbd> for a <strong>Summary · On this device</strong> card above the text. It uses only your downloaded model, so the text never leaves the machine. <a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/docs/local-models.md">Set up on-device models ↗</a></p></div>
+<a class="shot" href="../../screenshots/tour/assistant-on-device.webp"><img loading="lazy" src="../../screenshots/tour/assistant-on-device.webp" width="1440" height="900" alt="Assistant using an On This Device model in Safe Mode, with Desktop MCP tool results and on-device provenance in the conversation"></a>
 </section>
 <section id="playbooks">
 <div><h2>Mention context, speak offline or run a playbook.</h2>
@@ -50,7 +57,7 @@
 <section id="write">
 <div><h2>Rewrite or format in place.</h2>
 <p>Select text in a participating window and press <kbd>Super+/</kbd> for <strong>Actions</strong>. Apply instant, offline 1-undo-step formatters—<strong>Bullet List</strong>, <strong>Numbered List</strong>, <strong>Format as Markdown Table</strong> or <strong>Join Wrapped Lines</strong>—without sending anything over the network.</p>
-<p>When you choose an online rewrite (<strong>Proofread</strong>, <strong>Tighten &amp; Clarify</strong>, <strong>Make Formal</strong>, <strong>Summarize</strong>, <strong>Translate…</strong> or <strong>Draft at Caret…</strong>), Actions shows the destination provider first, runs the turn in a tool-disabled sandbox, lets you compare <strong>Proposed</strong>, <strong>Compare</strong> and <strong>Original</strong> word counts, and commits cleanly in a single <kbd>Ctrl+Z</kbd> step.</p></div>
+<p>When you choose a model rewrite (<strong>Proofread</strong>, <strong>Tighten &amp; Clarify</strong>, <strong>Make Formal</strong>, <strong>Summarize</strong>, <strong>Translate…</strong> or <strong>Draft at Caret…</strong>), Actions shows the destination provider first, runs the turn in a tool-disabled sandbox, lets you compare <strong>Proposed</strong>, <strong>Compare</strong> and <strong>Original</strong> word counts, and commits cleanly in a single <kbd>Ctrl+Z</kbd> step.</p></div>
 <a class="shot" href="../../screenshots/tour/actions-diff.webp"><img loading="lazy" src="../../screenshots/tour/actions-diff.webp" width="1440" height="900" alt="Actions inline Tighten &amp; Clarify card comparing original and proposed wording above Editor"></a>
 </section>
 <section id="studio">
@@ -77,8 +84,10 @@
 <p>When a Desktop MCP tool creates or edits a draft, note, PDF citation or app, Assistant attaches a verified button—such as <strong>Show in Editor</strong>, <strong>Open p. 14 in Preview</strong>, <strong>Open in ProjectCenter</strong> or <strong>Show Event Draft</strong>—and checks that local files still exist before opening them.</p></article>
 <article><h3>Bring your own CLI login</h3>
 <p>Connect Claude Code, OpenAI Codex, Google Antigravity, Grok or any custom ACP agent through its official browser login in Terminal. Pick the model and reasoning effort directly in the composer.</p></article>
+<article><h3>Subscription or on-device</h3>
+<p>Both kinds of model share threads, folder grants, approvals and outcome chips. Choose one when you start a conversation. A local request that fails stays local and never moves to an online agent.</p></article>
 <article><h3>Scoped folders &amp; Safe Mode</h3>
-<p>Every thread starts in an isolated scratch folder, shields <code>~/.ssh</code>, <code>~/.gnupg</code> and keyrings even when Home is attached, and cuts off all tool access immediately when the screen locks. Persistent writes pause for inline approval unless you arm Full Access.</p></article>
+<p>Every thread starts in an isolated scratch folder, shields <code>~/.ssh</code>, <code>~/.gnupg</code> and keyrings even when Home is attached, and cuts off all tool access immediately when the screen locks. Persistent writes pause for inline approval unless you arm Full Access, which on-device models never get.</p></article>
 <article><h3>Continues in Live Activities</h3>
 <p>Close the Assistant window and active turns keep running in the top panel’s Live Update Pill, showing <code>Working…</code>, <code>Needs approval</code> or <code>Needs answer</code> until you reopen the thread.</p></article>
 <article><h3>External MCP Servers hub</h3>

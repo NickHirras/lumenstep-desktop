@@ -1,12 +1,12 @@
 # LumenStep Assistant & Desktop MCP
 
-Part of the [LumenStep HIG](README.md). This is the design standard for the [native Assistant app](../../desktop/LumenAssistant.m), the [session broker](../../desktop/assistant_broker.py), its [turn checkpoints](../../desktop/assistant_checkpoints.py), the [subscription CLI drivers](../../desktop/assistant_drivers.py) and the [Desktop MCP server](../../desktop/lumen_mcp.py) (`lumen-mcp`).
+Part of the [LumenStep HIG](README.md). This is the design standard for the [native Assistant app](../../desktop/LumenAssistant.m), the [session broker](../../desktop/assistant_broker.py), its [turn checkpoints](../../desktop/assistant_checkpoints.py), the [subscription CLI drivers](../../desktop/assistant_drivers.py), the [on-device driver](../../desktop/local_agent.py) and the [Desktop MCP server](../../desktop/lumen_mcp.py) (`lumen-mcp`).
 
 **Press Super+A, ask your subscription agent to summarize your open Editor notes and draft a follow-up in Mail, then close the Assistant window.** The turn continues in [Live Activities](README.md#activities), opens an unsent Mail compose draft for your review and never exposes an API key or touches files outside the thread's attached folder scope.
 
 ## One intelligence architecture, zero API keys
 
-LumenStep offers optional [on-device text models](../local-models.md), user-managed services and subscription agents in one conversation interface. Users can connect the official CLI harnesses they already subscribe to (**Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Grok** or any **Custom ACP Agent** over JSON-RPC 2.0 `stdio`) through official browser sign-in in **Terminal**.
+LumenStep offers subscription agents, optional [on-device models](../local-models.md) and user-managed services in one conversation interface. Subscription agents and **On This Device** share folder scopes, approvals, checkpoints and outcome chips. Users can connect the official CLI harnesses they already subscribe to (**Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Grok** or any **Custom ACP Agent** over JSON-RPC 2.0 `stdio`) through official browser sign-in in **Terminal**.
 
 1. **Zero bundled proprietary binaries, zero API keys, zero manual refresh.** Never ship proprietary agent CLIs in Debian packages, prompt for paid API keys in System Settings or scrape private browser cookies. **System Settings → Actions & AI** detects installed CLIs, sign-in state and default models automatically via filesystem monitoring—without a manual refresh button. Connected accounts show a calm **`Connected`** status with a secondary **Switch Account…** action; disconnected CLIs offer **Sign In…** (opening the vendor's official CLI login in `LumenTerminal`); uninstalled built-in CLIs offer **Install…**, which runs the vendor's own per-user Linux installer in `LumenTerminal` with the command shown before it starts and never asks for root. A custom agent with no known installer offers **Install Guide…**. After the installer finishes the row changes to **Sign In…** on its own.
 2. **Visible model & reasoning effort controls.** Never hide which model or reasoning effort is running behind an opaque provider name. Present compact **Model** and **Effort** selectors alongside the **Agent** selector in the Assistant composer (pre-selected to the user's real CLI default, hiding **Effort** when not applicable), and stamp **`Agent · Model · Effort`** on every assistant turn header in the conversation feed.
@@ -18,11 +18,46 @@ LumenStep offers optional [on-device text models](../local-models.md), user-mana
 
 Offer installation only in a personal session. Name the model, publisher, terms, download size and destination before a transfer. Keep downloads explicit and resumable. Show progress and Stop in Live Activities. Loading a model requires a request or an explicit optimization. Keep the desktop usable without a model or connection.
 
-Label managed inference **On This Device**. External loopback services may send prompts online and must remain distinct. Bind each send to the reviewed provider and model. Starting a new conversation is required to cross that boundary after sending. Never change provider on failure. In text-only conversations keep folders, Full Access, images, Desktop MCP and external tools out of the worker. Preserve the draft and attachments on rejection unless the user has already started a new draft.
+Label managed inference **On This Device**. External loopback services may send prompts online and must remain distinct. Bind each send to the reviewed provider and model. Starting a new conversation is required to cross that boundary after sending. Never change provider on failure. Preserve the draft and attachments on rejection unless the user has already started a new draft.
+
+### Tools without opening the sandbox
+
+1. **The worker stays air-gapped.** Run `llama-server --offline` in `bwrap --unshare-all` with read-only weights, a temporary home and one private Unix socket. Never add a user folder, the session bus, `lumen-mcp.sock` or network access to it, for any feature.
+2. **The host acts, the model asks.** The Assistant driver outside the sandbox validates each tool request and calls `$XDG_RUNTIME_DIR/lumen-mcp.sock` with the thread's own token. Always use Safe Mode. Folder scope, the credential shield, the `$LUMEN_RUN/locked` cutoff, Tier 3 approvals, [turn checkpoints](#turn-file-checkpoints-and-revert) and [outcome chips](#starters-blocking-questions-and-outcome-actions) behave exactly as they do for a subscription agent.
+3. **Offer few tools.** Send at most 12 schemas relevant to the request, in fewer than 650 tokens, so tools never crowd out the question.
+4. **Inference never gets Full Access.** Keep **Full Access** disabled, with the reason in its help text, and leave External MCP Servers to subscription agents. External loopback services get no Desktop MCP and no folders.
+
+### Pictures become text
+
+On **Send**, read an attached image with offline Tesseract and ZBar and mark the turn **`Recognized text · On this device`**. Never imply that the model saw the picture. Refuse only when the image has no recognizable text or code and the prompt is empty. Keep the draft and the chip, and say what to add.
+
+### Long material in 4,096 tokens
+
+1. **Choose by the request, not the file.** A specific question ranks passages with BM25 and sends the best that fit. `/summarize-doc`, `/meeting-notes` and broad summary requests read every section in turn, then combine the notes.
+2. **Say what was read.** Show **`Selected K of M passages · On this device`** for a selection and **`Summarizing section i of N · On this device…`** while sections run. Never present a selection as the whole document.
+3. **Keep the source marks.** `[Page N]` and `[MM:SS]` stay with their passages through selection and summary, so an answer can cite them.
+4. **Stay bounded and stoppable.** Run sections one at a time on the shared worker, with a fixed upper limit. **Stop** takes effect at once, including between sections. A long document is not an error, so never answer it with a context-limit message.
+
+### Private summaries in Mail and Reader
+
+**Select a message, press `Ctrl+Shift+S`, read four lines, then move to the next message.** The card leaves with the message it describes.
+
+1. **On This Device only.** **Summarize** uses an installed, SHA-256-verified managed model. It never calls a subscription CLI or a loopback service, whatever the Default Assistant is, and never falls back to one. Disable it for restricted messages and say why.
+2. **One inline card.** Place **`Summary · On this device (<Model>)`** above the reading body, never over it. Show 3 or 4 short bullets, with **Stop** while it works and then **Copy Summary** and **Dismiss**. Keep focus and the reading position where they were.
+3. **Nothing lingers.** Clear the card and cancel its work when the message or article changes or `$LUMEN_RUN/locked` appears. A late result must never appear beside another item. Never store a summary.
+4. **No model, no dead end.** Offer **Set Up On-Device Models…**, which opens that Settings page, and **Ask Assistant…**, which stages an unsent draft with its destination visible.
+
+### Memory
 
 Use one shared worker for managed models. Retain conversation history in Assistant independently of the worker. Release idle weights on memory pressure and sooner on battery. Show an idle worker in Activity Monitor with the time to unload. A stale Unload command must leave its replacement running.
 
-**Acceptance.** Cancel a download, resume it, select a default and undo the choice. Run Optimize, turn networking off and ask two related questions separated by an unload. Try an image and an oversized text attachment. Confirm that no online provider receives the draft. Change a writing action's destination while reviewing it and verify that the next send requires fresh review. Remove a pinned model and reopen its conversation. The model remains identified and unavailable.
+**Acceptance.** Cancel a download, resume it, select a default and undo the choice. Run Optimize, turn networking off and ask two related questions separated by an unload. Confirm that no online provider receives the draft. Change a writing action's destination while reviewing it and verify that the next send requires fresh review. Remove a pinned model and reopen its conversation. The model remains identified and unavailable.
+
+**Acceptance.** With networking off, attach a folder and ask for an edit. Deny the first approval, allow the second, then revert the turn from its card. Ask for a file in `~/.ssh` and one outside the folder, and verify that both are refused. Lock the screen during a tool call. Inspect the worker and confirm that it has no user folder, session bus, Desktop MCP socket or network. Open a conversation with an external service and verify that tools and folders are unavailable. Full Access stays disabled for both.
+
+**Acceptance.** Send a screenshot of an error, a photo of a QR code and a photo with neither. The first two show their provenance. The third is refused only with an empty prompt, and its draft and chip remain. Ask a specific question about a long PDF and follow its page citation. Run `/meeting-notes` on a 45-minute transcript, watch the section count, stop it and send another request.
+
+**Acceptance.** Make a subscription agent the Default Assistant, then summarize a message in Mail and an article in Reader by keyboard. Confirm that neither the agent nor a loopback service receives anything. Change the selection while a summary runs, and lock the screen with a card open. No text may remain or arrive late. Remove every model and verify that **Ask Assistant…** sends nothing. Try a restricted message, a narrow window, both appearances and Reduce Motion.
 
 ## Starters, blocking questions and outcome actions
 

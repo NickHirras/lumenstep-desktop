@@ -1,6 +1,18 @@
 # Use Assistant on this computer
 
-In a personal LumenStep session, open **System Settings → Actions & AI → On-Device Models**. Choose **Download** beside a text model. Qwen 3 · 4B uses about 2.5 GB of disk space. Choose the 0.6B version for a smaller download. Check the terms before downloading Gemma. Settings shows progress and can resume an interrupted transfer. Closing Settings leaves the job in Live Activities.
+Assistant works with the AI subscription you already have, through its official command-line agent, or with a model that runs entirely **On This Device**. This page covers the second kind. You can use both, in separate conversations.
+
+In a personal LumenStep session, open **System Settings → Actions & AI → On-Device Models**. Choose **Download** beside a model:
+
+| Model | Download | Terms |
+| --- | --- | --- |
+| Qwen 3 · 0.6B | 0.6 GB | Apache 2.0 |
+| Qwen 3 · 1.7B | 1.8 GB | Apache 2.0 |
+| Qwen 3 · 4B | 2.5 GB | Apache 2.0 |
+| Gemma 3 · 1B | 0.8 GB | [Gemma terms](https://ai.google.dev/gemma/terms) |
+| Gemma 3 · 4B | 2.5 GB | [Gemma terms](https://ai.google.dev/gemma/terms) |
+
+A smaller model downloads faster and uses less memory. A larger one usually gives better answers. Settings shows progress and can resume an interrupted transfer. Closing Settings leaves the job in Live Activities.
 
 Press **Super+A**, open a new conversation, choose **On This Device** and check the model beside it. Try “Write a two-sentence invitation to a picnic.” After the download, these requests work offline. To use this provider for new conversations and writing tools, change **Default Assistant** in Settings. When several models are installed, **Default Local Model** picks one for new work. Older conversations keep their model.
 
@@ -9,11 +21,52 @@ The desktop recommends the **lumenstep-inference** package. If you installed wit
 ## Try it across the desktop
 
 * Select text in Editor, press **Super+/** and choose a writing action. Check the destination and review the result before replacing text.
-* Use **Summarize in Assistant…** in Recorder or attach a text file or a short PDF to a conversation. Review the staged material before sending. For pictures use locally recognized text. These models accept text only.
+* Press **Ctrl+Shift+S** in Mail or Reader to [summarize what you are reading](#summarize-in-mail-and-reader).
+* Use **Summarize in Assistant…** in Recorder, or attach a text file, PDF or picture to a conversation. Review the staged material before sending.
+* Attach a project with **+ Folder** and ask for a change. Read the `+N / −M` card below the reply before you keep it.
 * Type `/plan local Turn on dark mode` in the [Lumen console](console-natural-language.md). The model suggests steps. Review the plan before approving changes. A manually configured console model still takes precedence.
 * In **Create My Widget**, ask for a small reminder that says “Take a walk”. Check the generated preview and any permissions. The regular widget validator still applies.
 
-Keep requests short. The managed worker has room for 4,096 tokens including the model's chat format and answer. It uses recent completed exchanges, omits previous attachment bodies and drops older pairs when necessary. Attach the original again to ask about a detail. Select a shorter excerpt if the current request alone is too long. Check names, dates and amounts before using generated text.
+Check names, dates and amounts before using generated text.
+
+## Desktop tools and folders
+
+A conversation with **On This Device** can read open windows, search your notes, open a cited page, stage a draft and edit files in the folders you attach. It uses the same [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) tools as a subscription agent, always in **Safe Mode**.
+
+The model itself never touches the desktop. It stays inside its sandbox and can only reply with text or ask for a tool by name. Assistant, running outside the sandbox, checks each request and carries it out over the conversation's authenticated `$XDG_RUNTIME_DIR/lumen-mcp.sock`. The sandbox gains no folder, socket or network access. The protections you already know apply:
+
+* Tools reach only the folders attached to that conversation. `~/.ssh`, `~/.gnupg` and keyrings stay blocked, even when Home is attached.
+* Saving a record, writing a file or changing a setting asks first, with **Allow Once**, **Allow in Thread** and **Deny**.
+* A turn that changes files shows a `+N / −M` card with each diff and **Revert Turn Changes…**.
+* A finished tool leaves a button such as **Show in Editor** or **Open p. 14 in Preview**.
+* Locking the screen stops every tool call.
+
+To leave room for your question, Assistant offers the model at most 12 tools that suit the request, in fewer than 650 tokens. If the model misses one, name the app: “Search my **Calendar** for the dentist.” **Full Access** is not available, and External MCP Servers attach only to subscription agents.
+
+## Pictures
+
+Drop a picture on the conversation, paste one with **Ctrl+V**, attach it with **Ctrl+O**, or send one from Camera or Screen Inspect. When you choose **Send**, Tesseract reads the words and ZBar reads any QR code or barcode on this computer. The turn is marked **Recognized text · On this device**, and no part of the picture is uploaded.
+
+The model receives the recognized text, not the picture. It can explain an error message or total a receipt, but it cannot describe a landscape. If a picture has no readable text or code, add a question of your own. With neither, Assistant keeps your draft and says why it cannot send.
+
+## Long documents and transcripts
+
+The managed worker has room for 4,096 tokens, roughly 3,000 words, including the model's chat format and answer. Assistant fits longer material in one of two ways:
+
+* **Ask something specific.** For “What did we decide about the launch date?”, Assistant ranks the passages by your words (BM25) and sends the best ones that fit. The turn says **Selected 6 of 48 passages · On this device**. Page and time marks such as `[Page 14]` and `[12:30]` stay with each passage, so you can check the source.
+* **Ask for the whole thing.** `/summarize-doc`, `/meeting-notes` and requests such as “Summarize this” read a long PDF or a 45-minute transcript one section at a time, then combine the notes. Progress reads **Summarizing section 2 of 4 · On this device…**. This takes several model runs, so a long file can take minutes. **Stop** ends it at once.
+
+A specific answer comes only from the selected passages. If something seems missing, ask again with words that appear in the document. Both ways work on the material that was attached, so check the chip for how much of a long PDF is included.
+
+Conversations keep recent completed exchanges, omit previous attachment bodies and drop older pairs when necessary. Attach the original again to ask about another detail.
+
+## Summarize in Mail and Reader
+
+Select a message in **Mail** or an article in **Reader** and press **Ctrl+Shift+S**, or choose **Summarize** in the reading toolbar. A card named **Summary · On this device (Qwen 3 · 4B)**, with the model you use, opens above the text with three or four short points. **Stop** cancels while it works. **Copy Summary** and **Dismiss** follow when it is ready.
+
+Summarize uses only a verified model you downloaded in **On-Device Models**. It never falls back to a subscription agent or to Other Model Services, even when one of those is your Default Assistant, so it cannot send your mail or reading history off this computer. Restricted messages cannot be summarized. The card clears when you open another message or article and when the screen locks.
+
+If no model is installed, the card offers **Set Up On-Device Models…** and **Ask Assistant…**. The second stages an unsent draft, so you can check the destination before anything is sent.
 
 ## Choosing a model and processor
 
@@ -68,15 +121,17 @@ Check the [FastFlowLM Linux requirements](https://fastflowlm.com/docs/install_li
 3. Under **Ryzen AI Acceleration**, download the extra files for the same model. Allow an additional 0.70 GB for 0.6B, 1.71 GB for 1.7B or 3.30 GB for 4B. The [pinned files](../desktop/local_ryzen.py) come from FastFlowLM on Hugging Face. The NPU uses a different quantization, so answers may differ. **Remove** in this section deletes only the extra files. You can remove them even after removing the original model or the add-on.
 4. Choose **Optimize** beside the original model. This compares cold and warm requests on the available processors. If Ryzen AI wins, Activity Monitor shows **Ryzen AI · NPU** while it runs. Run **Optimize** again after changing the files, runtime or drivers.
 
-Keep choosing **On This Device** and the original model in Assistant. The worker verifies all four extra files before launch and checks the loaded model and processor before sending text. FastFlowLM's loopback server runs inside the worker's private network namespace. It opens no port on the host and exits with the worker on cancellation or unload. Startup failures fall back to Vulkan or CPU locally. Requests that need a grammar, including console plans, use llama.cpp.
+Keep choosing **On This Device** and the original model in Assistant. The worker verifies all four extra files before launch and checks the loaded model and processor before sending text. FastFlowLM's loopback server runs inside the worker's private network namespace. It opens no port on the host and exits with the worker on cancellation or unload. Startup failures fall back to Vulkan or CPU locally. Requests that need a grammar or Desktop MCP tools, including console plans and tool-enabled Assistant turns, use llama.cpp.
 
 ## Where data goes
 
-Settings downloads pinned GGUF files from Hugging Face and verifies the byte count and SHA-256 before publishing them in `$XDG_DATA_HOME/lumenstep/models` (normally `~/.local/share/lumenstep/models`). The [catalog](../desktop/local_models.py) identifies each source and revision. See [Qwen 3](https://huggingface.co/Qwen/Qwen3-4B-GGUF) and [Gemma terms](https://ai.google.dev/gemma/terms).
+Settings downloads pinned GGUF files from Hugging Face and verifies the byte count and SHA-256 before publishing them in `$XDG_DATA_HOME/lumenstep/models` (normally `~/.local/share/lumenstep/models`). The [catalog](../desktop/local_models.py) identifies each source and revision.
 
-The shell starts a Bubblewrap worker with a private network namespace, read-only weights, a temporary home and a private Unix socket. It has no desktop tools, session bus or access to the user's documents. Assistant supplies the text you send and keeps its usual local conversation history. A failed local request stays local. Start a new conversation to use an online agent.
+The shell starts `llama-server --offline` in a Bubblewrap sandbox (`bwrap --unshare-all`) with a private network namespace, read-only weights, a temporary home and a private Unix socket. Nothing in the sandbox can reach the network, the session bus, the Desktop MCP socket or your documents. Assistant supplies the text you send and the results of the tools it ran for the model, and keeps its usual local conversation history. A failed local request stays local. Start a new conversation to use an online agent.
 
-**Other Model Services** connects to an existing Ollama, Gemma 3 snap or Qwen 3 snap on the standard loopback ports 11434, 8328 and 8338. Connect only to services you trust. They can forward prompts online and manage their own memory. Choose **Refresh** to update the list of models. Disconnecting leaves the service running.
+The model runs offline, but a tool can still act on the desktop once you approve it. Read an approval as you would for any other agent.
+
+**Other Model Services** connects to an existing Ollama, Gemma 3 snap or Qwen 3 snap on the standard loopback ports 11434, 8328 and 8338. Connect only to services you trust. They can forward prompts online and manage their own memory, so they get no desktop tools or folders, and Summarize in Mail and Reader never uses them. Choose **Refresh** to update the list of models. Disconnecting leaves the service running.
 
 ## Extending the local runtime
 
@@ -86,7 +141,21 @@ The base `lumenstep-inference` package remains required for CPU fallback. Regist
 
 ## Verification
 
-Run `python3 -B desktop/test_local_policy.py`, `python3 -B desktop/test_local_metrics.py`, `python3 -B desktop/test_local_backends.py`, `python3 -B desktop/test_local_models.py`, `python3 -B desktop/test_local_runtime.py` and `python3 -B desktop/test_runtime_isolation.py`. The runtime suite needs unprivileged user namespaces and Bubblewrap. Use `bash desktop/models-ui-test`, `bash desktop/assistant-test` and `bash activity/test.sh` for the native walkthroughs. These use disposable fixtures. For a hardware check use a disposable personal session, download a model, disconnect from the network, run Optimize, send two requests separated by an unload and check that GPU memory returns after unloading. Stop an active response and retry. Never use a real account as the test fixture.
+Run the suites from the project root:
+
+```sh
+python3 -B desktop/test_local_policy.py      # placement policy and power modes
+python3 -B desktop/test_local_metrics.py     # memory estimates and telemetry
+python3 -B desktop/test_local_backends.py    # CPU, Vulkan and NPU discovery
+python3 -B desktop/test_local_models.py      # catalog, downloads and services
+python3 -B desktop/test_local_runtime.py     # sandboxed worker
+python3 -B desktop/test_local_agent.py       # Safe Mode desktop tools
+python3 -B desktop/test_local_context.py     # recognition, passages and sections
+python3 -B desktop/test_local_summarize.py   # Mail and Reader summaries
+python3 -B desktop/test_runtime_isolation.py
+```
+
+The runtime suite needs unprivileged user namespaces and Bubblewrap. Use `bash desktop/models-ui-test`, `bash desktop/assistant-test` and `bash activity/test.sh` for the native walkthroughs. These use disposable fixtures. For a hardware check use a disposable personal session, download a model, disconnect from the network, run Optimize, send two requests separated by an unload and check that GPU memory returns after unloading. Stop an active response and retry. Never use a real account as the test fixture.
 
 With a trusted local package and an already downloaded copy of the exact catalog weights, run `nice -n 15 desktop/models-hardware-test build/packages/lumenstep-inference_*.deb qwen3-4b /path/to/Qwen3-4B-Q4_K_M.gguf`. Add `--all-devices` to exercise each discovered device individually and verify its stable device id after calibration. This unpacks the runtime and copies the model into a temporary profile. It runs calibration sequentially and exercises streaming through the Assistant driver, unloading from Activity Monitor's service, cancellation, restart and Battery Saver. The follow-up answer is printed for inspection.
 
