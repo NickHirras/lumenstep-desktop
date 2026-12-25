@@ -20,15 +20,10 @@ if [[ ${1:-} == --app ]]; then
     export GNUSTEP_CONFIG_FILE="$root/runtime.conf"
     "$root/opt/lumen/gpbs" --no-fork &
     cd "$HOME"
-    # The first-start app plugs in here. Until it exists, a stand-in asks the
-    # same questions so the path underneath can be driven. Whatever runs here
-    # talks to the rest of the system only through "$here/ask", and exits
-    # when that says the owner is signed in.
-    app=$root/opt/LumenFirstStart.app/LumenFirstStart
-    if [[ -x $app ]]; then
-        exec "$app" -GSBackend libgnustep-wayland -GSTheme "$root/work/build/Lumen.theme" -GSSuppressAppIcon YES
-    fi
-    exec env GDK_BACKEND=wayland /usr/bin/python3 -IB "$here/stand-in"
+    # The pages (first-start/app). They reach the rest of the system only
+    # through "$here/ask", and leave when that says the owner is signed in.
+    exec "$root/opt/LumenFirstStart.app/LumenFirstStart" -GSBackend libgnustep-wayland \
+        -GSTheme "$root/work/build/Lumen.theme" -GSSuppressAppIcon YES
 fi
 # This computer has an account, or was never set up for someone else. Leaving
 # without a session makes greetd stop, and systemd starts it again with the

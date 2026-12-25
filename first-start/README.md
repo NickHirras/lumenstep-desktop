@@ -27,7 +27,7 @@ first-start/greetd            root. Runs "helper recover", asks "helper armed", 
    ├─ not due → /usr/lib/lumenstep/greeter/greetd.toml       the sign-in screen, as ever
    └─ due     → /usr/lib/lumenstep/first-start/greetd.toml   default session:
 first-start/start             as _lumenstep-first-start, in its own compositor
-   └ the first-start app, or the stand-in until it exists
+   └ the first-start app      first-start/app: the pages
         └ first-start/ask     the app's one way to the rest of the system
 ```
 
@@ -40,7 +40,7 @@ first-start/start             as _lumenstep-first-start, in its own compositor
 
 ### Where the app plugs in
 
-`first-start/start --app` runs inside the compositor. It starts `/usr/lib/lumenstep/opt/LumenFirstStart.app/LumenFirstStart` when that exists, and `first-start/stand-in` otherwise. The stand-in is one plain window with the fields Finish needs. It exists so the path underneath can be driven by keyboard in tests, and goes when the app arrives, together with the package's dependency on `python3-gi` and `gir1.2-gtk-3.0`.
+`first-start/start --app` runs inside the compositor and starts `/usr/lib/lumenstep/opt/LumenFirstStart.app/LumenFirstStart`, [the pages](#the-pages).
 
 The app runs as `_lumenstep-first-start` with nothing but its window. It reaches everything else through one program, `first-start/ask`, which prints JSON lines and takes anything secret on its standard input:
 
@@ -78,6 +78,70 @@ What the app must do with them:
 - `copy` is for the record. A copy that could not be saved holds nothing up.
 
 **Signing in is this package's job, not the app's.** `ask finish` signs the owner in as a client of greetd, on the socket greetd gave the session, with the password it was handed a moment before. greetd asks the system's own sign-in rules, so nothing here decides whether to let anyone in, and the keyring opens as at any sign-in. The desktop starts as the sign-in screen starts it. The password is never written anywhere to make this possible. That is also why no later program could do it.
+
+## The pages
+
+The app is `first-start/app/`, built as `LumenFirstStart.app`: Objective-C on LumenKit's [setup flow](../kit/README.md#build-a-setup-flow), with the network and time zone questions the installer and Welcome also ask ([shared steps](../kit/README.md#share-a-step-between-flows)). It follows "A flow the computer needs cannot be left" and "The last question makes the account" in the [HIG](../docs/hig/workflows.md#setup-flows). Its words are in `first-start/app/English.lproj/Localizable.strings`.
+
+| Page | Asks | Arrives with | Ways on |
+| --- | --- | --- | --- |
+| **Hello** | Nothing. Two sentences: this computer is ready for someone new | | **Get Started** |
+| **Connect to Wi-Fi** | A network, and its password on a page of its own | Nothing chosen. Left out when the computer is online already, by cable or otherwise | **Connect**, **Skip**, or a cable |
+| **Is this the right time?** | The time zone | An estimate from the connection, or else the zone the computer was set up with | **Continue**, or **Change Time Zone** for the search by town |
+| **What's your name?** | A name. The sign-in name follows from it and can be changed | Empty | **Continue** |
+| **Create a password** | A password, twice, of at least 8 characters | Empty | **Create Account** |
+
+After **Create Account** the page stays, says "Making your account…" and then "Signing you in…", and the app leaves. The desktop opens and [Welcome](../docs/welcome.md) greets the owner by name, which is why no page here says "Welcome" or "Done".
+
+- **Nothing is made before the last page.** A network joined on the way is saved, as from the USB drive, and that is all. The password is read from its field when **Create Account** is chosen, written to `ask finish` on its standard input, and kept nowhere else.
+- **The time zone is never waited for.** `ask zone` is asked as soon as the computer is online. If its answer is there when the page is reached, that is the estimate, and the page says it came from the connection. If not, the page offers the zone `/etc/localtime` names and says that the computer was set up with it. A zone that belongs to no country, such as UTC, was nobody's choice: the search opens instead, on the time zones of the keyboard's country. The time itself is shown only once the network has set the clock.
+- **The keyboard and the computer's name** are the installer's and are not asked again. The installing person's Wi-Fi is not carried over.
+- **No way out.** The window has no frame and takes the whole screen (the session's compositor does that for a window titled `LumenStep`, as for the sign-in screen). Nothing closes it, nothing quits the app, and Escape on the first page does nothing. Only the system's own signal at shutdown ends it. On a screen with room the page is a card on the sign-in screen's picture, at the size a setup flow's window opens. A smaller screen gives the page all of itself.
+- **Shut Down** is one quiet button, under the card or along the top of a small screen, last in the Tab order. The first press says to press again, the second within 12 seconds runs `systemctl poweroff --no-wall --no-ask-password`, and it is off while the account is made. The computer's own power button works as ever.
+- **Reduced motion and size** follow the sign-in screen: `LUMEN_REDUCED_MOTION` or the `LumenReducedMotion` default, which nothing sets before an account exists, and the scale `greeter/display_default.py` gives a dense screen. The smallest such screen, 1920 × 1200 at 2×, is 960 × 600 units and too short for the card, so there the page fills the screen.
+- **Without the table of places** (`desktop/places.tsv`, from `lumenstep-shell`) there would be nothing to choose a time zone from and no way past the page. The question is then left out and the computer keeps its time zone.
+
+### What the pages take from the installed system
+
+The installer writes the marker and nothing else for first start. The pages read what any installation leaves:
+
+- **The time zone.** The zone `/etc/localtime` names is offered when nothing estimates one, with a sentence saying the computer was set up with it. `Etc/UTC`, or a link that names no zone of a country, opens the search instead.
+- **The keyboard.** `/etc/default/keyboard` is typed with, and its layout chooses the country whose time zones the search lists first.
+- **The computer's name** stays as it is. No page asks for one.
+- **No saved network.** One that is there and connects by itself counts as online, and the Wi-Fi page is then left out.
+- **The table of places and `setup-network`** come with `lumenstep-shell`, which this package depends on.
+
+### When something goes wrong
+
+| What `ask finish` says | What the person sees |
+| --- | --- |
+| `signed-in` | The desktop |
+| `sign-in` | The sign-in screen, with their name on it. The app leaves without a word |
+| `name` | The name page again, with "LumenStep couldn't use that name, so type it another way." |
+| `login`, `taken`, `home` | The name page again with the sign-in name showing, the keyboard in it, and one sentence saying why. That sign-in name is not proposed or accepted again |
+| `password` | The password page stays, both fields kept and the keyboard in the first, with one sentence |
+| `timezone` | A stop page whose way forward, **Choose Again**, is the time zone question |
+| Anything else, or nothing at all | A stop page: "Your account couldn't be made", one next step, **Save Details…** and **Try Again**, which asks for the account again with the same answers |
+| No answer within three minutes | After ten seconds the line reads "Still making your account. This can take a minute." At three minutes the asker is ended and the page stops with **Try Again** |
+
+Before it says any of this the app asks `status`, as the contract above requires. If first start is no longer due, or nobody answers, it leaves: an account exists and the sign-in screen has someone to offer. If it was wrong about that, the session starts the app again.
+
+The app also asks `status` when it starts. Refused means it should not be running, and it leaves. No answer is a stop page, "This computer can't be set up right now", with **Try Again**: the session would otherwise start a flow that cannot finish, again and again.
+
+A flow that was killed, or whose session restarted, begins again at **Hello**. Answers are not kept between runs, because there is nowhere to keep a name that would not outlast the account it was for. A network that was joined is still joined, so its page is left out.
+
+**Save Details…** has no folder to offer, since nobody has a home folder and no drive can be reached. It writes `/var/tmp/LumenStep first start details.txt`, readable from any account, and says so. The file lists the pages shown and what the helpers reported, with no password, name or sign-in name.
+
+### Trying it without a computer to set up
+
+```bash
+./lumen first-start-test                 # the decisions, the words, then every page by keyboard
+bash first-start/app/ui-test failures    # one scenario
+```
+
+`first-start/app/unit-test` checks the order of the pages, what each answer from `ask` leads to and what the saved details leave out, and runs `kit/copy-lint.py` over the catalog. `first-start/app/ui-test` drives the real app under Xvfb against `first-start/app/test/fake-ask`, by keyboard alone, and saves a picture of every page to `build/first-start-ui/`: straight through, a wrong and a right Wi-Fi password, a cable plugged in part way, Skip and no Wi-Fi at all, the time zone with an estimate, without one and with a clock that is not set, names that give no sign-in name, passwords that are too short or differ, every failure code, a helper that dies or never answers, a start with an account already made, a start after a crash, every key that closes a window elsewhere, and Tab and Shift+Tab around a page, in light, dark, 960 × 540, 360 × 640, 320 × 520 and with reduced motion.
+
+The app reads these only so that tests can stand in for the system: `LUMEN_FIRST_START_ASK` (the asker), `LUMEN_FIRST_START_SHUTDOWN` (in place of `systemctl`), `LUMEN_FIRST_START_LOCALTIME` and `LUMEN_FIRST_START_SYNCED` (the time zone link and the mark that the clock is set), `LUMEN_FIRST_START_DETAILS` (where details are saved), `LUMEN_PLACES` (the table of places) and `LUMEN_FIRST_START_LIMIT`, `LUMEN_FIRST_START_STATUS_LIMIT` and `LUMEN_FIRST_START_CHECK_LIMIT` (how long it waits, in seconds). It writes the page it shows to `$XDG_RUNTIME_DIR/lumenstep-first-start.page`: a page's name, then `working` while the account is made, `failed CODE` after a failure, and `signed-in` or `left` as it goes.
 
 ## The helper
 
@@ -199,7 +263,8 @@ Everything here that makes or removes an account runs in a throwaway container o
   - the owner signed in through a stand-in for greetd that asks the real sign-in rules;
   - neither password, nor a name, in the journal, any file, any command line or any environment;
   - removing the package.
-- `login/greeter/test` checks the packaged chooser and session: a marker and no account starts the flow, and a marker beside an account, no marker or a forged one starts the sign-in screen as before.
-- `first-start/vm-test.py` takes an installed system on a virtual drive (`build/iso/test/installed.qcow2`), installs the built packages into it, removes its account and writes the marker, as the installer will. It then drives the stand-in by keyboard to Finish and checks the owner is signed in on the seat, that their password opened the Login keyring, that Welcome meets them, that the helper refuses from then on, and that after a restart the sign-in screen is back. `kill` switches the machine off during Finish, once before the password is set and once after. At each of those sign-ins, the owner's very first included, a program of the session must find the Login keyring open and keep a secret in it without being asked anything (see [What APT installs](../login/README.md#what-apt-installs)).
+- `./lumen first-start-test` checks the pages alone, against a stand-in for `ask`: see [Trying it without a computer to set up](#trying-it-without-a-computer-to-set-up).
+- `login/greeter/test` checks the packaged chooser and session: a marker and no account starts the flow, and a marker beside an account, no marker or a forged one starts the sign-in screen as before. It then drives the pages by keyboard in that session to Finish, against stand-ins for the helper and greetd.
+- `first-start/vm-test.py` takes an installed system on a virtual drive (`build/iso/test/installed.qcow2`), installs the built packages into it, removes its account and writes the marker, as the installer will. It then drives the pages by keyboard: Escape on the first page, a simulated Wi-Fi network with a wrong and a right password, the time zone by a town, a name, and passwords that are too short and that differ before the right ones. It checks the owner is signed in on the seat, that their password opened the Login keyring, that Welcome meets them, that the helper refuses from then on, and that after a restart the sign-in screen is back. `kill` turns the computer off from the flow's own **Shut Down**, then switches the machine off during Finish, once before the password is set and once after. At each of those sign-ins, the owner's very first included, a program of the session must find the Login keyring open and keep a secret in it without being asked anything (see [What APT installs](../login/README.md#what-apt-installs)).
 
 Not covered: real Wi-Fi hardware before an account exists (the virtual machine has simulated radios), and real firmware with Secure Boot.

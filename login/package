@@ -439,7 +439,9 @@ finish 'A welcome at the first sign-in: a picture, accounts, the assistant and a
 # helper, and without the installer's marker it does nothing anywhere.
 begin first-start
 install -Dm755 /opt/lumen/first-start-rules "$root/first-start/rules"
-install -m755 first-start/{helper,ask,greetd,start,stand-in} "$root/first-start/"
+install -m755 first-start/{helper,ask,greetd,start} "$root/first-start/"
+mkdir -p "$root/opt"
+cp -r /opt/LumenFirstStart.app "$root/opt/"
 install -m644 first-start/greetd.toml "$root/first-start/"
 install -Dm644 -t "$dest/usr/lib/systemd/system" first-start/systemd/lumenstep-first-start*
 install -Dm644 first-start/systemd/z-lumenstep-first-start.conf \

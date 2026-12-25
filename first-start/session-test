@@ -3,18 +3,20 @@
 # Which session the sign-in service starts, with the packaged chooser and
 # session on a headless seat: a marker and no account starts the first-start
 # flow, and anything else starts the sign-in screen as before. Then the
-# stand-in is driven by keyboard to Finish against stand-ins for the root
+# pages are driven by keyboard to Finish against stand-ins for the root
 # helper and greetd. login/greeter/test runs this after packaging. The real
 # helper is covered by first-start/package-test and the real greetd by
 # first-start/vm-test.py.
 set -euo pipefail
 if [[ ${1:-} != container ]]; then
     cd "$(dirname "$0")/.."
+    # LUMEN_FIRST_START_SHOTS names a folder to keep a picture of each page in.
     exec podman run --rm --init --network=none -v "$PWD:/src:ro" \
+        ${LUMEN_FIRST_START_SHOTS:+-v "$LUMEN_FIRST_START_SHOTS:/shots"} \
         "${LUMEN_GREETER_IMAGE:-localhost/lumen-desktop}" timeout 300 bash /src/first-start/session-test container
 fi
 test -f /run/.containerenv
-for name in theme runtime compositor greeter first-start; do
+for name in theme runtime compositor greeter shell first-start; do
     dpkg-deb -x /src/build/packages/lumenstep-${name}_*.deb /
 done
 who=_lumenstep-first-start
@@ -96,10 +98,11 @@ session() {
 }
 # This seat has no keyboard until wtype brings one. The window is given it
 # then, so the typing waits a moment after the keyboard appears. wtype makes a
-# keyboard of only the keys it is asked for, and GTK 3 does not act on the
-# last key of a keyboard (it types it, but Return there presses nothing). So
-# every keyboard ends in a key that is never needed.
+# keyboard of only the keys it is asked for, and a toolkit may not act on the
+# last key of such a keyboard (GTK 3 types it, but Return there presses
+# nothing). So every keyboard ends in a key that is never needed.
 type_in() { XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY=wayland-0 wtype -s 1500 -d 30 "$@" -s 100 -k Shift_L; }
+shot() { [[ ! -d /shots ]] || XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY=wayland-0 grim "/shots/$1.png" || :; }
 greetd_stand_in() {
     rm -f "$run/greetd.sock" "$run/greetd.json" "$run/lumenstep-first-start.page"
     python3 -IB /opt/fake-greetd "$run/greetd.sock" "$run/greetd.json" 'tide pool 42' &
@@ -120,13 +123,30 @@ done
 # Due: the flow comes up. Typed answers reach the helper as they were typed,
 # the owner is signed in, and the session ends so greetd can start the desktop.
 marker installer; accounts nobody
+# The time zone the installer set, which the flow offers when nothing estimates one.
+ln -sfn /usr/share/zoneinfo/Europe/Berlin /etc/localtime
 python3 -IB /opt/fake-helper "$who" "$run/request.json" &
 await 10 test -S /run/lumenstep-first-start/helper.sock || fail 'the stand-in for the helper did not start'
 session &
 flow=$!
-await 40 on_page ask || fail 'a marker and no account did not start the flow'
+await 40 on_page hello || fail 'a marker and no account did not start the flow'
 sleep 1
-type_in 'Sam Example' -k Tab sam -k Tab 'tide pool 42' -k Tab 'tide pool 42' -k Return
+shot hello
+# Return is the way forward on every page that arrives with an answer. The
+# stand-in for the helper knows of no network, so that page states the fact,
+# and the time zone on offer is the one this computer was given above.
+for page in internet.none place.guess name; do
+    type_in -k Return
+    await 20 on_page "$page" || fail "Return did not lead to $page"
+    sleep 1
+    shot "$page"
+done
+type_in 'Sam Example' -k Return
+await 20 on_page password || fail 'a name did not lead to the password'
+sleep 1
+type_in 'tide pool 42' -k Tab 'tide pool 42'
+shot password
+type_in -k Return
 await 30 on_page signed-in || fail 'the typed answers did not sign the owner in'
 finished 20 "$flow" 'the session after signing in' || fail 'the session did not end cleanly after signing in'
 python3 -IB - "$run" <<'PYTHON'
@@ -136,7 +156,7 @@ import sys
 asked = json.load(open(sys.argv[1] + '/request.json'))
 zone = asked.pop('timezone')
 assert asked == {'action': 'finish', 'name': 'Sam Example', 'login': 'sam', 'password': 'tide pool 42'}, asked
-assert zone, 'no time zone was sent'
+assert zone == 'Europe/Berlin', zone
 started = json.load(open(sys.argv[1] + '/greetd.json'))
 assert started['user'] == 'sam' and started['cmd'] == ['/usr/bin/lumenstep-session'], started
 PYTHON
@@ -149,8 +169,8 @@ greetd_stand_in
 SECONDS=0
 session &
 flow=$!
-await 40 on_page ask || fail 'the flow did not come up a second time'
-pkill -u "$who" -f first-start/stand-in
+await 40 on_page hello || fail 'the flow did not come up a second time'
+pkill -u "$who" -x LumenFirstStart
 ! finished 30 "$flow" 'the session after its flow died' || fail 'a flow that died reported success'
 (( SECONDS >= 8 )) || fail "a flow that died came back after only $SECONDS seconds"
 kill %% 2>/dev/null || :

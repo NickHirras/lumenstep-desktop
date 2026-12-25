@@ -3,7 +3,7 @@
 """First start on an installed system, in a virtual machine.
 
     /usr/bin/python3 first-start/vm-test.py          a new owner, start to finish
-    /usr/bin/python3 first-start/vm-test.py kill     the machine switched off during Finish, twice
+    /usr/bin/python3 first-start/vm-test.py kill     turned off from the flow, then switched off during Finish, twice
 
 Needs an installed system on a virtual drive, build/iso/test/installed.qcow2
 with installed.fd beside it, which `./lumen iso-test install` leaves there,
@@ -14,8 +14,8 @@ The drive is used through a throwaway copy. The built packages are installed
 into it, its account is removed and the marker is written, which is what the
 installer does when someone chooses Set Up for Someone Else. From there on
 everything is the real thing: systemd, greetd, the sign-in rules, the account
-tools, the keyring and the desktop. Until the first-start app exists, the
-stand-in is driven by keyboard.
+tools, the keyring and the desktop. The pages (first-start/app) are driven by
+keyboard alone.
 
 Only image files below build/ are attached to a machine. See iso/vm.py.
 """
@@ -42,6 +42,9 @@ STATE = '/var/lib/lumenstep-first-start'
 PASSWORD = scenarios.PASSWORD
 ZONE = 'America/Chicago'
 ASK = f'runuser -u {WHO} -- {HERE}/ask'
+APP = 'first-start'             # Whose page scenarios.Scenario reads.
+TOWN = 'Chicago'                # Typed into the time zone search, for ZONE.
+NETWORK, NETWORK_PASSWORD = 'Lumen Studio', 'harbor light 7'
 PEOPLE = "awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' /etc/passwd | paste -sd,"
 
 
@@ -124,8 +127,8 @@ def prepare(run, keep_home):
 
 def flow_is_up(run, shot):
     """The first-start session has taken the sign-in screen's place."""
-    run.wait_for(f'pgrep -u {WHO} -f first-start/stand-in >/dev/null', 120, 'the first-start flow')
-    run.wait_page('ask', 60, 'first-start')
+    run.wait_for(f'pgrep -u {WHO} -x LumenFirstStart >/dev/null', 120, 'the first-start flow')
+    run.wait_page('hello', 60, APP)
     time.sleep(3)
     run.shot(shot)
     facts = run.guest(f'''tr '\\0' ' ' </proc/$(pgrep -xo greetd)/cmdline; echo
@@ -139,18 +142,38 @@ def flow_is_up(run, shot):
     assert '{"event": "status", "armed": true}' in facts, facts
 
 
-def type_answers(machine, name, login):
+def to_time_zone(run):
+    """From the first page past the network: there is none to join, and the page says so."""
+    run.go('internet.none', app=APP)
+    run.go('place', app=APP)
+
+
+def to_password(run, name, login=None):
+    """The time zone by a town near it, then the name. The installer's zone was
+    cleared in prepare, so the page arrives as a search and not with an answer."""
+    machine = run.machine
+    machine.type(TOWN)
+    time.sleep(1.5)
+    machine.key('ret')          # The best match is chosen...
+    time.sleep(1)
+    run.go('name', app=APP)     # ...and Continue takes it.
     machine.type(name)
-    machine.key('tab')
-    machine.type(login)
-    machine.key('tab')
-    machine.type(PASSWORD)
-    machine.key('tab')
-    machine.type(PASSWORD)
-    machine.key('tab')
-    # The time zone the pages would have asked about.
+    if login:
+        # A sign-in name of one's own: the action after the field shows it, filled in and selected.
+        machine.key('tab')
+        machine.key('spc')
+        time.sleep(1)
+        machine.key('ctrl', 'a')
+        machine.type(login)
+    run.go('password', app=APP)
+
+
+def passwords(machine, first=PASSWORD, second=PASSWORD):
     machine.key('ctrl', 'a')
-    machine.type(ZONE)
+    machine.type(first)
+    machine.key('tab')
+    machine.key('ctrl', 'a')
+    machine.type(second)
 
 
 def over(run, login, name, groups, computer):
@@ -216,81 +239,101 @@ def signed_in(run, login, first_start=True):
 
 
 def wifi(run):
-    """Join a network before any account exists, through the helper. Both
-    radios are simulated by the guest's kernel, and the second is the network."""
-    if run.guest('test -x /usr/lib/lumenstep/setup-network && echo yes || echo no') == 'no':
-        assert '"code": "unavailable"' in run.guest(f'{ASK} network status', check=False)
-        run.note('Wi-Fi was not exercised: these packages have no setup-network yet, and the helper says so')
-        return
+    """Join a network from its page before any account exists. Both radios are
+    simulated by the guest's kernel, and the second is the network. Returns
+    whether the page could be exercised. Without it the flow is on the page
+    that says there is no connection, as on a computer with no Wi-Fi."""
     # The second radio is taken from NetworkManager and made an access point
-    # by a wpa_supplicant of its own, so the first is the one radio there is to join with.
-    made = run.guest(r'''modprobe mac80211_hwsim radios=2 && udevadm settle && sleep 4
-        radios=$(nmcli -t -f DEVICE,TYPE device | awk -F: '$2 == "wifi" {print $1}' | sort | xargs)
+    # by a wpa_supplicant of its own, so the first is the one radio there is
+    # to join with. NetworkManager's own hotspot would count as a connection,
+    # and the page is left out on a computer that is online.
+    made = run.guest(rf'''no() {{ echo "$1"; modprobe -r mac80211_hwsim 2>/dev/null; exit 1; }}
+        modprobe mac80211_hwsim radios=2 && udevadm settle && sleep 4
+        radios=$(nmcli -t -f DEVICE,TYPE device | awk -F: '$2 == "wifi" {{print $1}}' | sort | xargs)
         set -- $radios
-        [ $# = 2 ] || { echo "radios: $radios"; exit 1; }
-        command -v dnsmasq >/dev/null || { echo 'no dnsmasq to hand out addresses'; exit 1; }
+        [ $# = 2 ] || no "radios: $radios"
+        command -v dnsmasq >/dev/null || no 'no dnsmasq to hand out addresses'
         nmcli device set "$2" managed no && sleep 2
         ip link set "$2" up && ip address add 192.168.88.1/24 dev "$2"
         umask 077
-        printf '%s\n' 'network={' ' ssid="Lumen Studio"' ' mode=2' ' frequency=2437' ' key_mgmt=WPA-PSK' \
-            ' proto=RSN' ' pairwise=CCMP' ' psk="harbor light 7"' '}' >/run/lumen-ap.conf
+        printf '%s\n' 'network={{' ' ssid="{NETWORK}"' ' mode=2' ' frequency=2437' ' key_mgmt=WPA-PSK' \
+            ' proto=RSN' ' pairwise=CCMP' ' psk="{NETWORK_PASSWORD}"' '}}' >/run/lumen-ap.conf
         wpa_supplicant -B -i "$2" -c /run/lumen-ap.conf -P /run/lumen-ap.pid >/dev/null 2>&1 ||
-            { echo 'no access point could be made'; exit 1; }
+            no 'no access point could be made'
         dnsmasq --port=0 --interface="$2" --bind-interfaces --dhcp-range=192.168.88.10,192.168.88.50,1h \
-            --pid-file=/run/lumen-ap-dnsmasq.pid || { echo 'no addresses could be handed out'; exit 1; }
+            --pid-file=/run/lumen-ap-dnsmasq.pid || no 'no addresses could be handed out'
         sleep 4; echo "$1"''', seconds=120, check=False)
     radio = made.splitlines()[-1] if made else ''
     if not radio.startswith('wlan'):
         run.note(f'Wi-Fi was not exercised: the guest could not simulate a network ({made.strip()[:120]})')
-        return
-    status = run.guest(f'{ASK} network status')
-    assert json.loads(status)['wifi'] is True, status
+        run.go('internet.none', app=APP)
+        return False
     seen = ''
     for _ in range(6):
         seen = run.guest(f'{ASK} network scan', check=False)
-        if 'Lumen Studio' in seen:
+        if NETWORK in seen:
             break
         time.sleep(3)
-    assert 'Lumen Studio' in seen, seen
-    wrong = run.guest(f"""printf '%s' '{{"ssid": "Lumen Studio", "password": "not the one"}}' | {ASK} network join""",
-                      seconds=120, check=False)
-    assert '"event": "failed"' in wrong, wrong
-    joined = run.guest(f"""printf '%s' '{{"ssid": "Lumen Studio", "password": "harbor light 7"}}' | {ASK} network join""",
-                       seconds=120, check=False)
-    assert json.loads(joined) == {'event': 'joined'}, joined
+    assert NETWORK in seen, seen
+    status = json.loads(run.guest(f'{ASK} network status'))
+    assert status['wifi'] is True and status['online'] is False, status
+
+    # Get Started looks again, finds Wi-Fi and lists what is in reach. The list
+    # has the keyboard and nothing is chosen for anyone.
+    machine = run.machine
+    run.go('internet', seconds=60, app=APP)
+    time.sleep(10)
+    run.shot('first-start-wifi')
+    machine.key('down')
+    run.go('internet.password', app=APP)
+    machine.type('not the one')
+    machine.key('ret')
+    # A wrong password is explained on the page, which stays, and nothing is
+    # saved. NetworkManager takes about 25 seconds to give up on one.
+    time.sleep(3)
+    run.wait_for(f"! pgrep -u {WHO} -f 'first-start/ask network join' >/dev/null", 150,
+                 'the wrong password to be refused')
+    time.sleep(2)
+    assert run.page(APP) == 'internet.password', run.page(APP)
+    assert run.guest(f"nmcli -t -f GENERAL.CONNECTION device show {radio} | cut -d: -f2") != NETWORK
+    run.shot('first-start-wifi-refused')
+    machine.key('ctrl', 'a')
+    machine.type(NETWORK_PASSWORD)
+    run.go('place', seconds=120, app=APP)
     saved = run.guest(f'''nmcli -t -f GENERAL.CONNECTION device show {radio} | cut -d: -f2
-        nmcli -t -f connection.permissions connection show 'Lumen Studio'
-        ls /etc/NetworkManager/system-connections/ | grep -c 'Lumen Studio'
-        ! journalctl -b --no-pager -o cat | grep -F 'harbor light 7' && echo "not in the log"''')
-    assert saved.splitlines() == ['Lumen Studio', 'connection.permissions:', '1', 'not in the log'], saved
-    run.note('before any account exists: scanned, refused a wrong password and joined a simulated network through '
-             'the helper, saved for every account, with the password in no log')
-    # The network goes again, so the rest of first start is offline as before.
-    run.guest('nmcli connection delete "Lumen Studio" >/dev/null 2>&1; pkill -F /run/lumen-ap-dnsmasq.pid; '
-              'pkill -F /run/lumen-ap.pid; rm -f /run/lumen-ap.conf; true')
+        nmcli -t -f connection.permissions connection show '{NETWORK}'
+        ls /etc/NetworkManager/system-connections/ | grep -c '{NETWORK}'
+        ! journalctl -b --no-pager -o cat | grep -F '{NETWORK_PASSWORD}' && echo "not in the log"''')
+    assert saved.splitlines() == [NETWORK, 'connection.permissions:', '1', 'not in the log'], saved
+    run.note('before any account exists: the page listed a simulated network, explained a wrong password and '
+             'joined with the right one, saved for every account, with the password in no log')
+    return True
 
 
 def first_start(run):
     machine, groups, computer = prepare(run, keep_home=False)
     flow_is_up(run, 'first-start')
-    wifi(run)
+    machine.key('esc')              # Escape leads nowhere from the first page.
+    time.sleep(1)
+    assert run.page(APP) == 'hello', run.page(APP)
+    if not wifi(run):
+        run.go('place', app=APP)
+    run.shot('first-start-time-zone')
+    to_password(run, 'Sam Example')
 
-    # Bad answers change nothing, and the flow stays. Tab into a field selects what it holds.
-    type_answers(machine, 'Sam Example', 'sam')
-    machine.key('shift', 'tab')
-    machine.type('short')           # The second password now differs from the first.
+    # Bad answers are caught on the page. Nothing is asked of the system, and the flow stays.
+    passwords(machine, 'short', 'short')
     machine.key('ret')
-    run.wait_page('failed mismatch', 20, 'first-start')
-    machine.key('shift', 'tab')
-    machine.type('short')           # Both the same, and too short: the helper's to refuse.
+    time.sleep(2)
+    passwords(machine, PASSWORD, 'tide pool 24')
     machine.key('ret')
-    run.wait_page('failed password', 30, 'first-start')
+    time.sleep(2)
+    assert run.page(APP) == 'password', run.page(APP)
     assert run.guest(PEOPLE) == '' and run.guest(f'{HERE}/helper armed; echo $?') == '0'
     run.shot('first-start-refused')
-    run.note('a password that is too short was refused by the helper, and nothing was made')
+    run.note('a password that is too short, and two that differ, were explained on the page, and nothing was made')
+    # The field that differs has the keyboard.
     machine.key('ctrl', 'a')
-    machine.type(PASSWORD)
-    machine.key('tab')
     machine.type(PASSWORD)
     run.shot('first-start-answers')
     machine.key('ret')
@@ -300,8 +343,7 @@ def first_start(run):
     assert run.guest('journalctl -b --no-pager -o cat -u greetd | grep -c "greeter exited without" || true') == '0'
     over(run, 'sam', 'Sam Example', groups, computer)
     copy_holds(run, 'sam')
-    # Welcome's own pages are its tests' to walk (welcome/session-test). They
-    # differ here: this machine has radios, so Welcome offers a network first.
+    # Welcome's own pages are its tests' to walk (welcome/session-test).
     run.wait_page('welcome', 60, 'welcome')
     run.shot('first-start-desktop')
     run.note('Welcome met the new owner at this first sign-in')
@@ -341,14 +383,19 @@ def switch_off_during(run, machine, step, name, login, flushed=False):
     a matter of luck, as in a power cut, and either way is recovered from.
     flushed takes the luck out, for the case that must find the account whole."""
     # Once the helper has stopped, nothing more may reach it before the power
-    # goes: the flow's next question would have the helper tidy up at once,
-    # which is the other test's case (first-start/test/checks.py).
-    run.guest(f'''mkdir -p /run/systemd/system/lumenstep-first-start@.service.d
-        printf '%s\\n' '[Service]' 'Environment=LUMEN_FIRST_START_STOP_AFTER={step}' \
-            "ExecCondition=/bin/sh -c '! test -e {STATE}/journal'" \
+    # goes. The pages ask what became of a Finish that ended and, told nothing,
+    # leave. The session then starts again, and its chooser would have the
+    # helper tidy up at once, which is the other test's case
+    # (first-start/test/checks.py). So neither starts while a journal stands.
+    run.guest(f'''waits="ExecCondition=/bin/sh -c '! test -e {STATE}/journal'"
+        mkdir -p /run/systemd/system/lumenstep-first-start@.service.d /run/systemd/system/greetd.service.d
+        printf '%s\\n' '[Service]' 'Environment=LUMEN_FIRST_START_STOP_AFTER={step}' "$waits" \
             >/run/systemd/system/lumenstep-first-start@.service.d/test.conf
+        printf '%s\\n' '[Service]' "$waits" >/run/systemd/system/greetd.service.d/zzz-test.conf
         systemctl daemon-reload''')
-    type_answers(machine, name, login)
+    to_time_zone(run)
+    to_password(run, name, login)
+    passwords(machine)
     machine.key('ret')
     run.wait_for(f'''grep -q '"step": "{step}"' {STATE}/journal''', 60, f'Finish to reach "{step}"')
     assert run.guest(f'test -e {STATE}/pending && echo stands') == 'stands'
@@ -367,6 +414,21 @@ def kill(run):
     run.disks = machine.disks
     home = run.guest('cat /run/first-start-home')
     flow_is_up(run, 'first-start')
+
+    # 0. Someone who is not ready turns the computer off from the flow: the
+    # one other thing it offers. Nothing was made, and the flow is back at the next start.
+    machine.key('tab')
+    machine.key('spc')
+    time.sleep(1)
+    run.shot('first-start-shut-down-asked', settle=4)   # The second press counts for 12 seconds.
+    assert machine.running(), 'one press of Shut Down turned the computer off'
+    machine.key('spc')
+    machine.wait_off(90)
+    run.stop()
+    run.note('Shut Down, pressed twice by keyboard, turned the computer off')
+    machine = run.start(disks=run.disks, network='none')
+    machine.wait_agent(300)
+    flow_is_up(run, 'first-start-after-shut-down')
 
     # 1. Before the password is set. The account cannot be completed, so the
     # next start removes it and first start begins again.
