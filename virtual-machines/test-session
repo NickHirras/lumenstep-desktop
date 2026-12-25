@@ -90,6 +90,12 @@ wait_for wlrctl toplevel find app_id:LumenVirtualMachines state:-fullscreen
 wtype -s 250 -M ctrl -k w -m ctrl
 sleep .5
 kill -0 "$app"
+if title_contains "Virtual Machines  —  Trial"; then exit 1; fi
+title_contains "Virtual Machines"
+grim /out/preview.png
+wtype -M ctrl -k w -m ctrl
+sleep .4
+kill -0 "$app"
 if wlrctl toplevel find app_id:LumenVirtualMachines; then exit 1; fi
 timeout 5 lumen-virtual-machines --show "$id"
 wait_for title_contains 'Virtual Machines  —  Trial'
@@ -254,5 +260,70 @@ sleep .3
 wtype -M ctrl -k w -m ctrl
 wait "$app"
 sha256sum -c original
+# The screen and library may be closed independently. This tiny guest stays
+# in a fixed BIOS text mode, so it also exercises resize fallback.
+if [[ $(uname -m) == x86_64 ]]; then
+    python3 /tests/test_guest.py Workshop.img
+    source_id=$(lumen-vm create Workshop.img --memory 512 --firmware bios --clipboard on --files on | awk '{print $1}')
+    lumen-virtual-machines >/out/screens.log 2>&1 &
+    app=$!
+    wait_for title_contains 'Virtual Machines'
+    sleep 1.1
+    wtype -M ctrl -k b -m ctrl
+    sleep .5
+    grim /out/sandbox-review.png
+    wtype -k Return
+    sandbox_created() { lumen-vm list | grep -F 'Sandbox of Workshop'; }
+    wait_for sandbox_created
+    box=$(sandbox_created | awk '{print $1}')
+    sleep .7
+    grim /out/sandbox.png
+    wtype -M ctrl -k comma -m ctrl
+    sleep .5
+    grim /out/sandbox-settings.png
+    wtype -k Return
+    sleep .7
+    lumen-vm --json show "$box" | python3 -c 'import json,sys
+row = json.load(sys.stdin)
+assert row["sandbox"] and row["network"] == "off" and row["firmware"] == "bios"
+assert not any(row[k] for k in ("guest_commands", "clipboard", "files"))'
+    mkdir -p "$HOME/.config"
+    echo '{"picturesDir":"/tmp/Guest Pictures"}' >"$HOME/.config/lumenstep-capture.json"
+    lumen-vm start "$box"
+    lumen-vm start "$source_id"
+    timeout 5 lumen-virtual-machines --show "$source_id"
+    wait_for title_contains 'Virtual Machines  —  Workshop'
+    sleep 1.5
+    wtype -M ctrl -k s -m ctrl
+    captured() { compgen -G '/tmp/Guest Pictures/Screenshot *.png' >/dev/null; }
+    wait_for captured
+    cp '/tmp/Guest Pictures/'*.png /out/guest.png
+    python3 -c 'import struct
+data = open("/out/guest.png", "rb").read()
+assert data.startswith(b"\x89PNG\r\n\x1a\n")
+assert struct.unpack_from(">II", data, 16) in ((720,400), (640,400)), "Expected guest pixels only"'
+    timeout 5 lumen-virtual-machines --show "$box"
+    wait_for title_contains 'Virtual Machines  —  Sandbox of Workshop'
+    sleep .8
+    grim /out/sandbox-screen.png
+    timeout 5 lumen-virtual-machines --show "$source_id"
+    window_count() { [[ $(wlrctl toplevel list | grep -c '^LumenVirtualMachines:') == "$1" ]]; }
+    wait_for window_count 3
+    sleep .8
+    wtype -M ctrl -k p -m ctrl
+    paused_source() { lumen-vm list | grep "$source_id" | grep paused; }
+    wait_for paused_source
+    lumen-vm list | grep "$box" | grep running
+    wtype -M ctrl -k l -m ctrl
+    sleep .8
+    grim /out/screens.png
+    wtype -M ctrl -k w -m ctrl
+    wait_for window_count 2
+    lumen-vm force-off "$box" --yes
+    wait_for window_count 1
+    title_contains 'Virtual Machines  —  Workshop'
+    lumen-vm force-off "$source_id" --yes
+    wait "$app"
+fi
 touch /out/passed
-echo 'Virtual Machines package, installer review, download failure, import, keyboard release, full screen, shutdown, restore points, duplication and Files Trash passed'
+echo 'Virtual Machines package, installer review, download failure, import, keyboard release, full screen, shutdown, restore points, duplication, Files Trash, sandbox and independent screens passed'

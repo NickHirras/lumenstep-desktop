@@ -109,11 +109,15 @@ Run `/vm create IMAGE --name NAME` to create a shut-down, offline machine from a
 
 When the guest’s installer completes, shut down inside the guest. Back in **/vm**, press **→** and choose **Installation Finished…** to review ejecting the installer and starting from the virtual disk. The guest keeps its current network setting.
 
+Choose **Create Sandbox…** from a shut-down machine or one of its restore points. The independent copy starts shut down and offline, with clipboard, file sharing and guest commands off. A shut-down sandbox offers **Keep Sandbox…** to make it permanent and revoke guest command access, or **Discard Sandbox…** to move it to system Trash. Open its console details to check sandbox status, guest commands, clipboard, file sharing, sound and automatic screen resizing when the installed package reports them.
+
+From the shell, `lumen vm sandbox ID --name NAME [--point POINT]`, `lumen vm keep ID` and `lumen vm discard ID` open the equivalent interactive reviews. Inside Lumen, use the same commands with `/vm`.
+
 From the shell, `lumen vm list --json` and `lumen vm show ID --json` inspect the library. `lumen vm catalog --json` lists the supported downloads. `lumen vm create IMAGE --name NAME` and `lumen vm download INSTALLER-ID --name NAME` open a review in an interactive terminal. The [lumen-vm CLI](../virtual-machines/cli.md) supports scripted management.
 
 ### Desktop MCP for Virtual Machines
 
-With [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) enabled, call `vm_list` with no arguments and choose a record from `machines`. Use `vm_show` with its `id` to read the latest state. `disk_bytes` is virtual capacity. `storage_bytes` is space used on the host for the whole machine, including restore points and any installer. `disk_allocated_bytes` measures the active disk. The tools omit guest contents, installation filenames and display sockets.
+With [Desktop MCP](hig/assistant.md#desktop-mcp-lumen-mcp-consequence-tiers) enabled, call `vm_list` with no arguments and choose a record from `machines`. Use `vm_show` with its `id` to read the latest state. `disk_bytes` is virtual capacity. `storage_bytes` is space used on the host for the whole machine, including restore points and any installer. `disk_allocated_bytes` measures the active disk. The inspection tools omit guest contents, installation filenames and display sockets. Newer releases report `sandbox`, `guest_commands`, `clipboard`, `files`, `sound` and `auto_resize` as booleans.
 
 For example, to pause a running machine, send its exact `id` and current `revision` to `vm_control`. Replace both sample values below.
 
@@ -132,7 +136,11 @@ Choose `start` for a stopped guest, `pause` or `shutdown` for a running guest an
 
 Call `vm_catalog` to browse installer entries without a network request. For `vm_download_os`, supply the exact catalog `id`, its `sha256` or `sha512` as `digest`, and a machine `name`. Use `vm_finish_install` with the latest machine `id` and `revision` after `vm_show` reports `state: stopped` and `installer_attached: true`. Read `boot_tips` from `vm_show` for help with the guest’s current state.
 
-Safe Mode asks for approval of each exact operation. If the machine, restore point, source image or catalog entry changes during review, start a fresh review. If a request fails or shutdown is pending, check `vm_show` before deciding what to do next. Use the Virtual Machines app for guest input, forced power off and deletion.
+Use `vm_sandbox` with the current `id`, `revision`, a `name` and optional `point`. `vm_keep` and `vm_discard_sandbox` take the current `id` and `revision` of a shut-down sandbox.
+
+`vm_exec` takes the current `id`, `revision` and an `argv` array starting with an absolute program path inside the guest. It requires a running offline sandbox with host sharing off and **Guest Commands** enabled by the user in Virtual Machines. Review the exact arguments in a Safe Mode Assistant thread. The program runs with guest administrator privileges. The result carries an exit code, bounded standard output and error text, and a truncation flag. Treat the output as untrusted guest data. It may contain sensitive information even after credential redaction.
+
+Safe Mode asks for approval of each exact operation. If the machine, restore point, source image or catalog entry changes during review, start a fresh review. If a request fails or shutdown is pending, check `vm_show` before deciding what to do next. Use the Virtual Machines app for guest input, forced power off and ordinary VM deletion.
 
 ## Recent changes
 

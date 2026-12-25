@@ -1971,6 +1971,8 @@ def public_mcp_tools(*, full_access: bool = False, include_internal: bool = Fals
     for spec in TOOL_DEFINITIONS:
         if spec['name'].startswith('vm_') and not vm_installed:
             continue
+        if spec['name'] == 'vm_exec' and (full_access or not include_internal):
+            continue
         if spec.get('internal_only') and not include_internal:
             continue
         if spec['tier'] == TIER_FULL_ACCESS_ONLY and not full_access:
@@ -1984,7 +1986,7 @@ def public_mcp_tools(*, full_access: bool = False, include_internal: bool = Fals
                 'annotations': {
                     'readOnlyHint': tier == TIER_READ,
                     'destructiveHint': spec['name'] in ('files_trash', 'windows_close', 'mail_send_message',
-                                                        'vm_restore_point'),
+                                                        'vm_restore_point', 'vm_discard_sandbox', 'vm_exec'),
                     'openWorldHint': spec['name'] in ('mail_send_message', 'vm_control', 'vm_download_os',
                                                      'vm_finish_install'),
                 },
@@ -4561,6 +4563,8 @@ class MCPController:
         full_access = (mode == 'full_access')
         vm_write = name in vm_mcp.MUTATIONS
         vm_operation = None
+        if name == 'vm_exec' and (is_external or full_access):
+            raise PermissionError('Guest commands require a Safe Mode thread with inline approval in LumenAssistant.')
 
         # Handle Claude Code's `--permission-prompt-tool mcp__lumenstep__request_permission`
         if name == 'request_permission':
@@ -4709,6 +4713,8 @@ class MCPController:
                         raise PermissionError('LumenStep session is locked.')
                     if sess is not None and self._resolve_session(session_token) != sess:
                         raise PermissionError('Virtual machine access changed while awaiting approval.')
+                    if name == 'vm_exec' and sess['mode_getter']() != mode:
+                        raise PermissionError('Guest command approval requires the original Safe Mode thread.')
                     if full_access:
                         if ((sess is not None and sess['mode_getter']() != 'full_access')
                                 or (is_external and not self._global_full_access())):
@@ -7096,9 +7102,10 @@ def handle_mcp_jsonrpc_message(
         tname = str(params.get('name') or '')
         targs = params.get('arguments') if isinstance(params.get('arguments'), dict) else {}
         request = {'op': 'call_tool', 'name': tname, 'arguments': targs, 'session_token': session_token}
-        if tname in vm_mcp.COPY_TOOLS:
+        if tname == 'vm_exec' or tname in vm_mcp.COPY_TOOLS:
+            timeout = 340.0 if tname == 'vm_exec' else 7200.0
             try:
-                reply = _broker_exchange(request, socket_path=socket_path, timeout=7200.0)
+                reply = _broker_exchange(request, socket_path=socket_path, timeout=timeout)
             except OSError:
                 reply = {'ok': False, 'error': 'Could not confirm the change. Check Virtual Machines before trying again.'}
         else:

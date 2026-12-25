@@ -36,7 +36,16 @@ static void readMessage(int fd, uint8_t *bytes, size_t n) {
         assert(result > 0);
         total += result;
     }
+    if (total != n) fprintf(stderr, "Expected %zu RFB bytes, received %zu\n", n, total);
     assert(total == n);
+}
+
+static void checkQuiet(int fd, int ticks) {
+    struct pollfd input = { .fd = fd, .events = POLLIN };
+    for (int i = 0; i < ticks; i++) {
+        pump();
+        assert(poll(&input, 1, 0) == 0);
+    }
 }
 
 static void checkKey(int fd, int code, BOOL down) {
@@ -59,6 +68,147 @@ static int attach(VMDisplay *screen, int server, NSString *path) {
     int peer = accept(server, NULL, NULL);
     assert(peer >= 0);
     return peer;
+}
+
+static void sendFirstFrame(int fd) {
+    static const uint8_t welcome[] = {
+        'R','F','B',' ','0','0','3','.','0','0','8','\n', 1,1, 0,0,0,0,
+        0,4,0,2, 32,24,0,1, 0,255,0,255,0,255,16,8,0,0,0,0, 0,0,0,0,
+        0,0,0,3, 0,0,0,0,0,4,0,2,255,255,254,254, // QEMU physical keys
+        0,0,0,0,0,1,0,2,255,255,255,17, // Rich cursor with a padded one-bit mask
+        0,0,0,0,255,255,255,0,128,128,
+        0,0,0,0,0,4,0,2,0,0,0,0, // Four by two, red above blue
+        255,0,0,0,255,0,0,0,255,0,0,0,255,0,0,0,
+        0,0,255,0,0,0,255,0,0,0,255,0,0,0,255,0
+    };
+    assert(write(fd, welcome, sizeof welcome) == sizeof welcome);
+    uint8_t handshake[12+1+1+20+28+10];
+    readMessage(fd, handshake, sizeof handshake);
+    assert(handshake[13] == 1 && handshake[37] == 6);
+    static const uint8_t extensions[] = { 255,255,254,204, 255,255,254,253 };
+    assert(!memcmp(handshake + 54, extensions, sizeof extensions));
+}
+
+static void checkUpdateRequest(int fd, BOOL incremental, int w, int h) {
+    uint8_t bytes[10], expected[] = { 3,incremental,0,0,0,0,w >> 8,w,h >> 8,h };
+    readMessage(fd, bytes, sizeof bytes);
+    assert(!memcmp(bytes, expected, sizeof bytes));
+}
+
+static void sendExtendedSize(int fd, int reason, int result, int w, int h) {
+    uint8_t change[] = {
+        0,0,0,1, 0,reason,0,result,w >> 8,w,h >> 8,h,255,255,254,204,
+        1,0,0,0, 0,0,0,0,0,0,0,0,w >> 8,w,h >> 8,h,0,0,0,0
+    };
+    assert(write(fd, change, sizeof change) == sizeof change);
+}
+
+static void checkResizeRequest(int fd, int w, int h) {
+    uint8_t bytes[24], expected[] = {
+        251,0,w >> 8,w,h >> 8,h,1,0,
+        0,0,0,0,0,0,0,0,w >> 8,w,h >> 8,h,0,0,0,0
+    };
+    readMessage(fd, bytes, sizeof bytes);
+    assert(!memcmp(bytes, expected, sizeof bytes));
+}
+
+static void sendAudioAck(int fd) {
+    static const uint8_t ack[] = { 0,0,0,1, 0,0,0,0,0,4,0,2,255,255,254,253 };
+    assert(write(fd, ack, sizeof ack) == sizeof ack);
+}
+
+static void checkAudioStart(int fd) {
+    static const uint8_t start[] = { 255,1,0,2,3,2,0,0,187,128, 255,1,0,0 };
+    uint8_t bytes[sizeof start];
+    readMessage(fd, bytes, sizeof bytes);
+    assert(!memcmp(bytes, start, sizeof bytes));
+}
+
+static void testExtensions(VMDisplay *screen, int server, NSString *path) {
+    int fd = attach(screen, server, path);
+    sendFirstFrame(fd);
+    checkUpdateRequest(fd, YES, 4, 2);
+
+    // Geometry and sound preferences can change before either extension
+    // has been acknowledged. No optional messages go to an older server.
+    [screen setAutomaticResize:YES];
+    [screen setSoundEnabled:YES];
+    [screen setFrameSize:NSMakeSize(600, 360)];
+    checkQuiet(fd, 25);
+    sendAudioAck(fd);
+    checkAudioStart(fd);
+    sendExtendedSize(fd, 0, 0, 4, 2);
+    pump();
+    [screen setFrameSize:NSMakeSize(640, 400)];
+    [screen setFrameSize:NSMakeSize(760, 500)];
+    checkResizeRequest(fd, 760, 500);
+
+    // Keep one request outstanding. QEMU forwarding it does not resize
+    // the visible frame. Only a real framebuffer change has that effect.
+    [screen setFrameSize:NSMakeSize(810, 530)];
+    [screen setFrameSize:NSMakeSize(880, 560)];
+    checkQuiet(fd, 25);
+    sendExtendedSize(fd, 1, 4, 4, 2);
+    checkResizeRequest(fd, 880, 560);
+    assert([[screen snapshot] pixelsWide] == 4);
+    sendExtendedSize(fd, 1, 3, 4, 2);
+    [screen setFrameSize:NSMakeSize(960, 600)];
+    checkQuiet(fd, 25);
+    assert([screen isConnected]);
+
+    // Audio framing is separate from rectangles and keeps video alive
+    // through sound start, mute, pending data and unmute.
+    static const uint8_t samples[] = {
+        255,1,0,1, 255,1,0,2, 0,0,0,4, 12,0,13,0,
+    };
+    assert(write(fd, samples, sizeof samples) == sizeof samples);
+    [screen setSoundEnabled:NO];
+    uint8_t stop[4];
+    readMessage(fd, stop, sizeof stop);
+    assert(!memcmp(stop, (uint8_t[]){ 255,1,0,1 }, sizeof stop));
+    static const uint8_t end[] = { 255,1,0,0 };
+    assert(write(fd, samples, sizeof samples) == sizeof samples);
+    assert(write(fd, end, sizeof end) == sizeof end);
+    [screen setSoundEnabled:YES];
+    checkAudioStart(fd);
+    sendExtendedSize(fd, 0, 0, 2, 1);
+    checkUpdateRequest(fd, NO, 2, 1);
+    sendExtendedSize(fd, 0, 0, 2, 1);
+    checkQuiet(fd, 6);
+    // QEMU pads the final Raw block even after announcing the true width.
+    static const uint8_t adopted[16 + 16 * 4] = {
+        0,0,0,1, 0,0,0,0,0,16,0,1,0,0,0,0, 0,255,0,0,0,255,0,0
+    };
+    assert(write(fd, adopted, sizeof adopted) == sizeof adopted);
+    checkUpdateRequest(fd, YES, 2, 1);
+    NSBitmapImageRep *image = [screen snapshot];
+    assert([image pixelsWide] == 2);
+    NSUInteger pixel[4];
+    [image getPixel:pixel atX:1 y:0];
+    assert(!pixel[0] && pixel[1] == 255 && !pixel[2]);
+    [screen setAutomaticResize:NO];
+    [screen setFrameSize:NSMakeSize(7680, 4320)];
+    checkQuiet(fd, 25);
+    [screen setAutomaticResize:YES];
+    checkResizeRequest(fd, 3840, 2160);
+
+    // A preview is passive even if the same view had both preferences on.
+    [screen setPreviewOnly:YES];
+    readMessage(fd, stop, sizeof stop);
+    assert(!memcmp(stop, (uint8_t[]){ 255,1,0,1 }, sizeof stop));
+    int preview = attach(screen, server, path);
+    close(fd);
+    sendFirstFrame(preview);
+    checkQuiet(preview, 30);
+    assert([screen isConnected] && ![screen acceptsFirstResponder]);
+    checkUpdateRequest(preview, YES, 4, 2);
+    sendAudioAck(preview);
+    sendExtendedSize(preview, 0, 0, 4, 2);
+    [screen sendF11];
+    checkQuiet(preview, 25);
+    [screen disconnect];
+    assert(![screen snapshot]);
+    close(preview);
 }
 
 int main(void) {
@@ -88,26 +238,22 @@ int main(void) {
     int stale = attach(screen, server, path);
     int fd = attach(screen, server, path);
     close(stale);
-    static const uint8_t welcome[] = {
-        'R','F','B',' ','0','0','3','.','0','0','8','\n', 1,1, 0,0,0,0,
-        0,4,0,2, 32,24,0,1, 0,255,0,255,0,255,16,8,0,0,0,0, 0,0,0,0,
-        0,0,0,3, 0,0,0,0,0,4,0,2,255,255,254,254, // QEMU physical keys
-        0,0,0,0,0,1,0,2,255,255,255,17, // Rich cursor with a padded one-bit mask
-        0,0,0,0,255,255,255,0,128,128,
-        0,0,0,0,0,4,0,2,0,0,0,0, // Four by two, red above blue
-        255,0,0,0,255,0,0,0,255,0,0,0,255,0,0,0,
-        0,0,255,0,0,0,255,0,0,0,255,0,0,0,255,0
-    };
-    assert(write(fd, welcome, sizeof welcome) == sizeof welcome);
-    uint8_t handshake[12+1+1+20+20+10+10];
-    readMessage(fd, handshake, sizeof handshake);
-    assert(handshake[13] == 1 && [screen isConnected] && observer->frames == 1 && !observer->failures);
+    sendFirstFrame(fd);
+    checkUpdateRequest(fd, YES, 4, 2);
+    assert([screen isConnected] && observer->frames == 1 && !observer->failures);
+    sendAudioAck(fd);
+    sendExtendedSize(fd, 0, 0, 4, 2);
+    checkQuiet(fd, 25);
     assert([window makeFirstResponder:screen] && observer->focused);
     [screen display];
     [screen lockFocus];
     NSBitmapImageRep *shot = [[NSBitmapImageRep alloc] initWithFocusedViewRect:bounds];
     [screen unlockFocus];
     NSUInteger pixel[4];
+    NSBitmapImageRep *snapshot = [screen snapshot];
+    assert([snapshot pixelsWide] == 4 && [snapshot pixelsHigh] == 2);
+    [snapshot getPixel:pixel atX:0 y:0]; assert(pixel[0] == 255 && !pixel[2]);
+    [snapshot getPixel:pixel atX:0 y:1]; assert(pixel[2] == 255 && !pixel[0]);
     [shot getPixel:pixel atX:200 y:30];  assert(!pixel[0] && !pixel[2]); // letterbox
     [shot getPixel:pixel atX:200 y:150]; assert(pixel[0] > 200 && pixel[2] < 40);
     [shot getPixel:pixel atX:200 y:250]; assert(pixel[2] > 200 && pixel[0] < 40);
@@ -166,9 +312,8 @@ int main(void) {
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
     };
     assert(write(fd, resize, sizeof resize) == sizeof resize);
-    uint8_t request[10];
-    readMessage(fd, request, sizeof request);
-    assert(request[0] == 3 && request[1] == 0 && request[7] == 2 && request[9] == 4);
+    checkUpdateRequest(fd, NO, 2, 4);
+    [snapshot getPixel:pixel atX:3 y:0]; assert(pixel[0] == 255 && !pixel[2]);
     [window displayIfNeeded];
     [root lockFocus];
     shot = [[NSBitmapImageRep alloc] initWithFocusedViewRect:bounds];
@@ -200,11 +345,13 @@ int main(void) {
     assert(write(fd, invalid, sizeof invalid) == sizeof invalid);
     for (int i = 0; i < 200 && [screen isConnected]; i++) pump();
     assert(![screen isConnected] && observer->failures == 1);
+    close(fd);
+    testExtensions(screen, server, path);
+    assert(observer->failures == 1);
     [screen setDelegate:nil];
     [observer release];
     [screen release];
     [window close];
-    close(fd);
     close(server);
     unlink(address.sun_path);
     rmdir(scratch);

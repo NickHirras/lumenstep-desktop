@@ -43,8 +43,24 @@ def _check_local_image(path):
         raise PermissionError('Credential files cannot be used as virtual machine images.')
 
 
-def create_review(args):
+REVIEW_COMMANDS = ('create', 'download', 'sandbox', 'keep', 'discard')
+
+
+def command_review(args):
     _access()
+    action = args[0]
+    if action in ('keep', 'discard'):
+        if len(args) != 2:
+            raise ValueError(f'Use vm {action} ID.')
+        return vm.change('trash' if action == 'discard' else action, vm.show(args[1]))
+    if action == 'sandbox':
+        match args:
+            case ['sandbox', ident, '--name', name]:
+                return vm.change(action, vm.show(ident), name=name)
+            case ['sandbox', ident, '--name', name, '--point', point]:
+                return vm.change(action, vm.show(ident), name=name, point=point)
+            case _:
+                raise ValueError('Use vm sandbox ID --name NAME [--point POINT].')
     source, name = _named_args(args)
     if args[0] == 'download':
         return vm.download_review(source, name)
@@ -61,6 +77,8 @@ def _summary(row, duplicate):
         label += ' · ' + row['id'][:8]
     if row['state'] == 'unavailable':
         return label
+    if row.get('sandbox'):
+        label += ' · Sandbox'
     network = 'Network on' if row['network'] == 'nat' else 'Offline'
     return f'{label} · {vm.memory(row)} · {network}'
 
@@ -82,6 +100,11 @@ def _details(row):
     platform = ' · '.join(part for part in (network, row['firmware'].upper(), acceleration) if part)
     lines = [row['name'], _state(row), f"{vm.memory(row)} memory · {processors} · {vm.size(capacity)} disk capacity",
              platform]
+    if 'sandbox' in row:
+        lines.append('Sandbox' if row['sandbox'] else 'Permanent virtual machine')
+    for key, label in vm.FEATURES.items():
+        if key != 'sandbox' and key in row:
+            lines.append(f"{label} {'on' if row[key] else 'off'}")
     if row.get('installer_attached'):
         lines.append('Installer attached')
     if 'storage_bytes' in row:
@@ -130,7 +153,10 @@ def _open(row):
 def apply(operation, *, check_access=None):
     _access()
     updated = operation.apply(_check_local_image, check_access=check_access)
-    caption = {'create': 'Created', 'download': 'Created with verified installer', 'duplicate': 'Duplicated',
+    if operation.action == 'trash':
+        return dict(machine=updated, lines=['Sandbox moved to Trash.'])
+    caption = {'sandbox': 'Sandbox created', 'keep': 'Kept as a permanent virtual machine',
+               'create': 'Created', 'download': 'Created with verified installer', 'duplicate': 'Duplicated',
                'save-point': 'Restore point saved', 'restore-point': 'Restored',
                'finish-install': 'Installer ejected · Started from disk'}.get(operation.action, _state(updated))
     return dict(machine=updated, lines=[f"{updated['name']} · {caption}"])
@@ -141,11 +167,9 @@ class Machines:
 
     def __init__(self, view, args):
         _access()
-        creating = bool(args and args[0] in ('create', 'download'))
+        reviewing = bool(args and args[0] in REVIEW_COMMANDS)
         self.catalog_mode = args == ['catalog'] or args[:1] == ['download']
-        self.detail = None if creating or self.catalog_mode else _target(args)
-        if creating:
-            _named_args(args)
+        self.detail = None if reviewing or self.catalog_mode else _target(args)
         if self.catalog_mode:
             self.tab_title = 'Operating Systems'
         self.view = view
@@ -158,9 +182,8 @@ class Machines:
         self.progress = 'Reading library…'
         self.confirmable = self.working = False
         self.worker = ThreadPoolExecutor(max_workers=1)
-        if creating:
-            progress = 'Reading installer catalog…' if self.catalog_mode else 'Checking image…'
-            self._start(create_review, args, progress=progress)
+        if reviewing:
+            self._start(command_review, args, progress='Preparing review…')
         self.refresh()
 
     def close(self):
@@ -196,8 +219,10 @@ class Machines:
                     binding = (row['revision'], point['id'])
                     choices = [('Details', ('point-details', *binding))]
                     if row['state'] == 'stopped':
-                        choices.extend(((vm.LABELS[action] + '…', (action, *binding))
-                                        for action in ('duplicate', 'restore-point')))
+                        point_actions = ('duplicate', 'restore-point')
+                        if 'sandbox' in row:
+                            point_actions += ('sandbox',)
+                        choices.extend((vm.LABELS[action] + '…', (action, *binding)) for action in point_actions)
                     points.append((f"{point['name']} · {point['id'][:8]}", choices))
                 options.append(('Restore Points', points))
             options.append(('Show in app', 'open'))
@@ -360,7 +385,7 @@ class Machines:
                 self.review = None
             elif key == 'y' and self.confirmable:
                 progress = {
-                    'create': 'Copying image…', 'duplicate': 'Duplicating machine…',
+                    'sandbox': 'Copying sandbox…', 'create': 'Copying image…', 'duplicate': 'Duplicating machine…',
                     'save-point': 'Saving restore point…', 'restore-point': 'Restoring machine…',
                     'download': 'Downloading and verifying installer…', 'finish-install': 'Starting from virtual disk…',
                 }.get(self.review.action, 'Sending request…')
@@ -410,7 +435,7 @@ class Machines:
             if action == 'point-details':
                 self.detail, self.point = row['id'], point
                 self.detail_offset = 0
-            elif action in ('save-point', 'duplicate'):
+            elif action in ('save-point', 'duplicate', 'sandbox'):
                 self._begin_name(action, row, point)
             else:
                 self.confirmable = False

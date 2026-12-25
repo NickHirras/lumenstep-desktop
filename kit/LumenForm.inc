@@ -1223,7 +1223,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [disclosure setNeedsDisplay:YES];
     [self resizeSubviewsWithOldSize:NSZeroSize];
     [self rebuildFocusRing];
-    [disclosure scrollRectToVisible:[disclosure bounds]];
+    // Initial construction can put the disclosure below the fold. Only
+    // follow it when somebody actually toggles the group.
+    if (sender) [disclosure scrollRectToVisible:[disclosure bounds]];
 }
 - (NSButton *)addDetailsDisclosure:(NSString *)title {
     NSParameterAssert(!disclosure && [title length]);

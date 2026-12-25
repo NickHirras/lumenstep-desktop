@@ -10,7 +10,7 @@ On a LumenStep desktop, install `lumenstep-virtual-machines` from the matching b
 sudo apt install ./lumenstep-virtual-machines_*.deb
 ```
 
-APT pulls in QEMU, firmware for this computer’s processor, Bubblewrap, trusted certificates for HTTPS and the app runtime. Both the desktop and the Lumen console work without this package. The app runs as you. It uses KVM where your account can access it and falls back to slower software emulation. No system virtualization service needs setting up.
+APT pulls in QEMU, firmware for this computer’s processor, Bubblewrap, trusted certificates for HTTPS, the PulseAudio client library and the app runtime. Both the desktop and the Lumen console work without this package. The app runs as you. It uses KVM where your account can access it and falls back to slower software emulation. No system virtualization service needs setting up.
 
 ## Try a system
 
@@ -28,7 +28,31 @@ If a machine won’t start, open **Startup Help** in its details or the screen�
 
 Click the screen or **Use Keyboard** to type inside the guest. The pointer always moves back to the host controls. Choose **Release Keyboard** or press **Ctrl+Alt+G**. In full screen, **Leave Full Screen** stays at the top. **F11** also switches between views on LumenStep. Use the **…** menu to send F11 or Ctrl+Alt+Delete to the guest.
 
-**Machines** returns to the library. Closing the window leaves running guests in Activities. Select **Show Screen** to return. **Pause** keeps the machine’s memory in use. Before logging out, save your work and shut down inside each guest. **Shut Down** sends a power button request. Check the screen for prompts. **Force Off…** loses unsaved guest work.
+**Machines** brings the library forward. Each guest has a separate window. The selected machine shows a silent live preview. Closing a screen or the library leaves running guests in Activities. Select **Show Screen** to return. **Pause** keeps the machine’s memory in use. Before logging out, save your work and shut down inside each guest. **Shut Down** sends a power button request. Check the screen for prompts. **Force Off…** loses unsaved guest work.
+
+## Sound, display and screenshots
+
+**Mute** silences this window. **… → Match Window Size** asks a compatible guest to adjust its resolution. Other guests, including most startup screens, scale to fit. To change either default, shut down the machine and open **Settings…**. Guests have a playback device only. They cannot record your microphone through it.
+
+Choose **View → Save Guest Screenshot** or the picture button. With the keyboard released you can also use **Ctrl+S**. The PNG contains the guest’s screen at its original resolution, without window controls or anything else on the desktop. It goes into the screenshot folder you chose in LumenStep, normally Pictures. It leaves the clipboard alone.
+
+## Share one item at a time
+
+While the machine is shut down, open **Settings…**. Turn on **Share text**, **Send files**, or both. Each is off by default. Start the machine and sign into a desktop that runs **spice-vdagent**. On Debian guests the package has the same name. Some guest desktops or installation screens do not support these actions.
+
+Use **…** in the guest window or the **Share** menu. Each transfer has its own review.
+
+* **Send Clipboard Text…** offers the text you just copied on this computer. Confirm, then paste inside the guest within 30 seconds. Any application in that guest could read the text.
+* **Get Guest Text…** waits for you to copy text inside the guest. Copy it again if it was already selected. Review the result before replacing this computer’s clipboard. Both directions accept plain text up to 64 KiB.
+* **Send File…** gives the guest a copy of one regular file up to 512 MiB. Look in the guest’s Downloads folder. The guest chooses the destination. No host folder is mounted and there is no automatic return path.
+
+## Try changes in a sandbox
+
+Select a shut-down machine or one of its restore points. Choose **Machine → Create Sandbox…** (Ctrl+B). The sandbox gets an independent copy of the guest disk, including its accounts, credentials and files. Use a clean base image when granting tools access. Changes in the sandbox stay separate from the original.
+
+The sandbox is offline, with clipboard and file sharing disabled. You can use it normally without giving any tool access. For automation, install **qemu-guest-agent** inside the base system before making the copy. Shut down the sandbox, open **Settings…**, turn on **Guest commands** and start it. Programs can run as administrator inside the sandbox and return their output. See the [command API](cli.md#disposable-environments) for examples.
+
+A sandbox stays in the library across restarts. Shut it down and choose **… → Keep Sandbox…** to turn it into a regular machine with guest commands revoked. **Discard Sandbox to Trash** moves the whole copy to the system Trash, where Files can restore it. Neither choice modifies the original.
 
 ## Save a place to come back to
 
@@ -52,6 +76,6 @@ A machine in Trash still uses disk space. **Delete Permanently…** removes that
 
 ## Scripts, agents and testing
 
-Use [lumen-vm and its JSON API](cli.md) for the full lifecycle, including creating and configuring machines. Open the library with `lumen-virtual-machines`, review a file with `lumen-virtual-machines /path/to/image.iso` or return to a guest with `lumen-virtual-machines --show ID`. The [Lumen console](../docs/console.md#virtual-machines) offers `/vm` and `lumen vm list`. Desktop MCP can inspect resources, list the catalog, download a reviewed installer, create an offline machine from a reviewed image, finish installation on a stopped guest, duplicate a machine, save or restore a point and control power. It cannot type in the guest, view its screen, read guest files or permanently delete machines or points.
+Use [lumen-vm and its JSON API](cli.md) for the full lifecycle, including creating and configuring machines. Open the library with `lumen-virtual-machines`, review a file with `lumen-virtual-machines /path/to/image.iso` or return to a guest with `lumen-virtual-machines --show ID`. The [Lumen console](../docs/console.md#virtual-machines) offers `/vm` and `lumen vm list`. Desktop MCP can inspect resources, list the catalog, download a reviewed installer, create an offline machine from a reviewed image, finish installation on a stopped guest, duplicate a machine, save or restore a point and control power. In a Safe Mode Assistant thread, you can approve a command in an opted-in sandbox. Its output can include guest files. The VM tools cannot switch on access, send keystrokes, read the screen or clipboard, or permanently delete machines or points.
 
 From a checkout, run `./lumen packages` then `./lumen virtual-machines-test`. The test uses local packages, disposable images and an isolated Wayland session. No ISO download or host guest library is needed.

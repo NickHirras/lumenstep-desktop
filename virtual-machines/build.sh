@@ -13,5 +13,5 @@ cat >"$app/Resources/Info-gnustep.plist" <<'PLIST'
 }
 PLIST
 gcc $(gnustep-config --objc-flags) -std=gnu11 -Wall -O2 -o "$app/LumenVirtualMachines" \
-    virtual-machines/{main,VMDisplay}.m $(gnustep-config --gui-libs)
+    virtual-machines/{main,VMDisplay}.m $(gnustep-config --gui-libs) -lpulse
 rm -f "$app/LumenVirtualMachines.d"

@@ -444,6 +444,8 @@ def usage(args):
         if cmd == 'vm':
             lines.extend(['Open /vm and press → for power, installer and restore point actions.',
                           'Browse verified operating system installers with /vm catalog.',
+                          'Create a sandbox with vm sandbox ID --name NAME [--point POINT].',
+                          'Review keeping or discarding it with vm keep ID or vm discard ID.',
                           'Create from a local ISO, IMG, RAW or QCOW2 image with a terminal review.',
                           'Use lumen-vm --help for the full management CLI.'])
         if cmd == 'remote':
@@ -702,10 +704,10 @@ def main(args):
         if args[0] == 'chat' and not as_json and len(args) <= 2 and sys.stdin.isatty() and sys.stdout.isatty():
             from console_tui import run
             return run(args[1] if len(args) == 2 else '')
-        if len(args) > 1 and args[0] == 'vm' and args[1] in ('create', 'download'):
-            from console_vm import apply, create_review
+        if len(args) > 1 and args[0] == 'vm' and args[1] in ('create', 'download', 'sandbox', 'keep', 'discard'):
+            from console_vm import apply, command_review
             if as_json or not sys.stdin.isatty() or not sys.stdout.isatty():
-                raise ValueError('Creating a virtual machine requires an interactive terminal review.')
+                raise ValueError('Changing a virtual machine requires an interactive terminal review.')
 
             def check_desktop():
                 if os.getenv('LUMEN_DESKTOP') or os.getenv('LUMEN_INSTALLED'):
@@ -715,7 +717,7 @@ def main(args):
                         raise PermissionError('Check screen sharing and desktop access.')
 
             check_desktop()
-            operation = create_review(args[1:])
+            operation = command_review(args[1:])
             emit({'lines': operation.review_lines()}, False)
             if input('Continue? [y/N] ').lower() not in ('y', 'yes'):
                 return 1

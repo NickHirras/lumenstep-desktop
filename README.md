@@ -220,7 +220,7 @@ Try [`/find type:note`](docs/console-find.md) to find a note and press **Ctrl+O*
 
 ### Virtual Machines
 
-[Virtual Machines](virtual-machines/README.md) runs a local ISO or disk image in a window, or downloads and verifies a compatible installer. The app works from a private copy and starts offline. On a matching local desktop build, run `sudo apt install ./lumenstep-virtual-machines_*.deb` from the package directory to add it. The desktop and Lumen console leave it optional. Once installed, try `/vm` in Lumen or [use the JSON command API](virtual-machines/cli.md).
+[Virtual Machines](virtual-machines/README.md) runs a local ISO or disk image in a window, or downloads and verifies a compatible installer. The app works from a private copy and starts offline. Open several machines side by side, take guest screenshots, or try changes in a sandbox you can keep or discard. On a matching local desktop build, run `sudo apt install ./lumenstep-virtual-machines_*.deb` from the package directory to add it. The desktop and Lumen console leave it optional. Once installed, try `/vm` in Lumen or [use the JSON command API](virtual-machines/cli.md).
 
 ### Developer tools
 

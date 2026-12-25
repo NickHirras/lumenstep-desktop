@@ -20,6 +20,12 @@ static void Replace(id *slot, id value) {
     *slot = value;
 }
 
+static NSString *VMFingerprint(struct stat st) {
+    return [NSString stringWithFormat:@"%llu:%llu:%lld:%lld:%lld",
+        (unsigned long long)st.st_dev,(unsigned long long)st.st_ino,(long long)st.st_size,
+        st.st_mtim.tv_sec*1000000000LL+st.st_mtim.tv_nsec,st.st_ctim.tv_sec*1000000000LL+st.st_ctim.tv_nsec];
+}
+
 static BOOL Live(NSDictionary *m) {
     return [[m objectForKey:@"state"] isEqual:@"running"] || [[m objectForKey:@"state"] isEqual:@"paused"];
 }
@@ -28,6 +34,7 @@ static NSString *VMCopyTitle(NSString *verb) {
     if ([verb isEqual:@"download"]) return @"Downloading and verifying the installer";
     if ([verb isEqual:@"create"]) return @"Preparing your machine";
     if ([verb isEqual:@"save-point"]) return @"Saving a restore point";
+    if ([verb isEqual:@"sandbox"]) return @"Preparing an offline sandbox";
     if ([verb isEqual:@"duplicate"]) return @"Making a new virtual machine";
     if ([verb isEqual:@"restore-point"]) return @"Restoring a virtual machine";
     return nil;
@@ -64,17 +71,42 @@ static NSArray *ImageTypes(void) {
     NSTextField *pointTitle, *pointMachine, *pointNote, *pointEmpty;
     LMBarButton *pointBack, *pointCreate, *pointRestore, *pointBranch, *pointDelete;
     NSMenuItem *fullItem;
-    VMDisplay *display;
+    VMDisplay *display, *preview;
+    // Only the library owns screen controllers. A screen's machine ID never
+    // changes, even when the user browses the library or another screen.
+    VMController *owner;
+    NSMutableDictionary *screens;
+    NSMutableArray *commands;
+    NSString *previewBoot;
+    BOOL installingMenu, soundOn, resizeOn, closing;
+    LMBarButton *transferStop, *soundButton, *shotButton;
+    NSString *transferVerb, *transferText;
+    NSData *input;
+    NSString *noticeText;
     NSDictionary *snapshot, *selected, *reviewed, *reply, *queryReply;
     NSString *source, *fingerprint, *pendingOpen, *problem, *displayStatus, *shutdownID;
     NSString *pointID, *reviewPointID, *reviewPointVerb, *pointStatus;
     LMHelper *query, *job;
-    LMActivity *activity;
+    LMActivity *activity, *captureActivity;
     NSArray *keyOrder;
     NSMutableDictionary *guests;
     BOOL inTrash, detailPage, showingPoints, viewing, canceling, layoutBusy, quitting, loadingFailed;
 }
 - (void)layout;
+- (void)selectMachine:(NSDictionary *)machine open:(BOOL)open;
+- (void)syncPreview;
+- (void)syncScreens:(NSDictionary *)result;
+- (void)connectScreen;
+- (void)saveScreenshot:(id)sender;
+- (void)sandbox:(id)sender;
+- (void)keep:(id)sender;
+- (void)sendFile:(id)sender;
+- (void)sendText:(id)sender;
+- (void)receiveText:(id)sender;
+- (void)stopTransfer:(id)sender;
+- (void)toggleSound:(id)sender;
+- (void)toggleResize:(id)sender;
+- (void)sharingHelp:(id)sender;
 - (void)refresh;
 - (void)presentTarget:(NSString *)path;
 - (void)showLibrary:(id)sender;
@@ -108,7 +140,7 @@ static NSArray *ImageTypes(void) {
 - (BOOL)allows:(SEL)action;
 @end
 
-@interface VMWindow : LMUtilityWindow
+@interface VMWindow : LMUtilityWindow { @public VMController *controller; }
 @end
 @implementation VMWindow
 - (NSString *)lumenDocumentTitle { return [self title]; }
@@ -120,7 +152,8 @@ static NSArray *ImageTypes(void) {
 @implementation VMApplication
 - (void)sendEvent:(NSEvent *)event {
     if (([event type] == NSKeyDown || [event type] == NSKeyUp || [event type] == NSFlagsChanged)
-        && [(VMController *)[self delegate] key:event]) return;
+        && [[self keyWindow] isKindOfClass:[VMWindow class]]
+        && [((VMWindow *)[self keyWindow])->controller key:event]) return;
     [super sendEvent:event];
 }
 @end
@@ -138,7 +171,8 @@ static NSArray *ImageTypes(void) {
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     [super resizeSubviewsWithOldSize:old];
-    [(VMController *)[NSApp delegate] layout];
+    VMWindow *host = (VMWindow *)[self window];
+    if (host) [host->controller layout];
 }
 - (NSString *)image:(id<NSDraggingInfo>)drag {
     NSArray *paths = [[drag draggingPasteboard] propertyListForType:NSFilenamesPboardType];
@@ -173,6 +207,7 @@ static NSArray *ImageTypes(void) {
 - (NSMenuItem *)menu:(NSMenu *)menu title:(NSString *)name action:(SEL)action key:(NSString *)key {
     id item = [menu addItemWithTitle:name action:action keyEquivalent:key];
     [item setTarget:self];
+    if (installingMenu) [commands addObject:item];
     return item;
 }
 - (void)installMenu {
@@ -190,6 +225,8 @@ static NSArray *ImageTypes(void) {
     [self menu:machines title:@"Create Restore Point…" action:@selector(createPoint:) key:@""];
     [self menu:machines title:@"Restore Points" action:@selector(showRestorePoints:) key:@""];
     [self menu:machines title:@"Duplicate…" action:@selector(duplicateMachine:) key:@""];
+    [self menu:machines title:@"Create Sandbox…" action:@selector(sandbox:) key:@"b"];
+    [self menu:machines title:@"Keep Sandbox…" action:@selector(keep:) key:@""];
     [machines addItem:[NSMenuItem separatorItem]];
     [self menu:machines title:@"Installation Finished…" action:@selector(finishInstall:) key:@""];
     [self menu:machines title:@"Eject or Insert Disc" action:@selector(changeMedia:) key:@"e"];
@@ -204,32 +241,20 @@ static NSArray *ImageTypes(void) {
     [fullItem setKeyEquivalentModifierMask:0];
     [self menu:view title:@"Release Keyboard" action:@selector(releaseKeyboard:) key:@"g"].keyEquivalentModifierMask =
         NSCommandKeyMask | NSAlternateKeyMask;
+    [self menu:view title:@"Save Guest Screenshot" action:@selector(saveScreenshot:) key:@"s"];
+    [self menu:view title:@"Play Guest Sound" action:@selector(toggleSound:) key:@""];
+    [self menu:view title:@"Match Window Size" action:@selector(toggleResize:) key:@""];
+    NSMenu *share = LMSubmenu([NSApp mainMenu],@"Share");
+    [self menu:share title:@"Send Clipboard Text…" action:@selector(sendText:) key:@""];
+    [self menu:share title:@"Get Guest Text…" action:@selector(receiveText:) key:@""];
+    [self menu:share title:@"Send File…" action:@selector(sendFile:) key:@""];
+    [self menu:share title:@"About Sharing…" action:@selector(sharingHelp:) key:@""];
     [self menu:view title:@"Send Ctrl+Alt+Delete" action:@selector(sendCAD:) key:@""];
     [self menu:[NSApp windowsMenu] title:@"Activity" action:@selector(showWindow:) key:@""];
     [self menu:LMSubmenu([NSApp mainMenu],@"Help") title:@"Startup Help" action:@selector(bootHelp:) key:@""];
     [self menu:LMSubmenu([NSApp mainMenu],@"Help") title:@"Using Virtual Machines" action:@selector(help:) key:@""];
 }
-- (void)applicationDidFinishLaunching:(NSNotification *)note {
-    NSString *theme = [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"];
-    GSTheme *style = [theme length] ? [GSTheme loadThemeNamed:theme] : nil;
-    if (style) [GSTheme setTheme:style];
-    [self installMenu];
-    [[LMLifetime shared] handleTerminationOnMainThread];
-    guests = [NSMutableDictionary new];
-    NSRect rect = NSMakeRect(0,0,LMLayoutSetupWidth,LMLayoutSetupHeight+LMSizeHeader);
-    window = [[VMWindow alloc] initWithContentRect:rect
-        styleMask:NSTitledWindowMask | NSResizableWindowMask | NSMiniaturizableWindowMask | NSClosableWindowMask
-        backing:NSBackingStoreBuffered defer:NO];
-    [window setReleasedWhenClosed:NO];
-    [window setTitle:AppTitle];
-    [window setAcceptsMouseMovedEvents:YES];
-    surface = [[[VMRoot alloc] initWithFrame:rect] autorelease];
-    [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
-    [window setContentView:surface];
-    if (LMHeaderClass()) {
-        [LMHeaderClass() attachTo:surface title:AppTitle];
-        header = [[surface subviews] firstObject];
-    }
+- (void)makeLibrary {
     [surface registerForDraggedTypes:[NSArray arrayWithObject:NSFilenamesPboardType]];
     sidebar = [[[VMSidebar alloc] initWithFrame:NSZeroRect] autorelease];
     [surface addSubview:sidebar];
@@ -243,6 +268,10 @@ static NSArray *ImageTypes(void) {
     detailsScroll = VMScroller(surface,details);
     art = [[[VMLandscape alloc] initWithFrame:NSZeroRect] autorelease];
     [details addSubview:art];
+    preview = [[[VMDisplay alloc] initWithFrame:NSZeroRect] autorelease];
+    [preview setPreviewOnly:YES];
+    [preview setHidden:YES];
+    [art addSubview:preview];
     title = VMLabel(details,LMTypeTitleSize,YES);
     subtitle = VMLabel(details,LMTypeBodySize,NO);
     hint = VMLabel(details,LMTypeLabelSize,NO);
@@ -274,6 +303,8 @@ static NSArray *ImageTypes(void) {
     pointRestore = VMButton(pointsPage,self,@selector(restorePoint:));
     pointBranch = VMButton(pointsPage,self,@selector(duplicatePoint:));
     pointDelete = VMButton(pointsPage,self,@selector(deletePoint:));
+}
+- (void)makeScreen {
     display = [[[VMDisplay alloc] initWithFrame:NSZeroRect] autorelease];
     [display setDelegate:self];
     [surface addSubview:display];
@@ -286,13 +317,60 @@ static NSArray *ImageTypes(void) {
     pause = VMButton(surface,self,@selector(power:));
     tools = VMButton(surface,self,@selector(options:));
     retry = VMButton(surface,self,@selector(retry:));
-    [window setContentMinSize:NSMakeSize(LMLayoutCompactMin,LMSizeSheet)];
-    [window restoreUtilityGeometry:[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"Geometry"]];
+    transferStop = VMButton(surface,self,@selector(stopTransfer:));
+    soundButton = VMButton(surface,self,@selector(toggleSound:));
+    shotButton = VMButton(surface,self,@selector(saveScreenshot:));
+}
+- (void)makeWindow {
+    NSRect rect = NSMakeRect(0,0,LMLayoutSetupWidth,LMLayoutSetupHeight+LMSizeHeader);
+    window = [[VMWindow alloc] initWithContentRect:rect
+        styleMask:NSTitledWindowMask | NSResizableWindowMask | NSMiniaturizableWindowMask | NSClosableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
+    [window setReleasedWhenClosed:NO];
+    [window setTitle:AppTitle];
+    [window setAcceptsMouseMovedEvents:YES];
+    surface = [[[VMRoot alloc] initWithFrame:rect] autorelease];
+    [surface setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
+    [window setContentView:surface];
+    if (LMHeaderClass()) {
+        [LMHeaderClass() attachTo:surface title:AppTitle];
+        header = [[surface subviews] firstObject];
+    }
+    ((VMWindow *)window)->controller = self;
+    if (viewing) [self makeScreen];
+    else [self makeLibrary];
+    [window setContentMinSize:NSMakeSize(viewing ? LMSizeSheet : LMLayoutCompactMin,LMSizeSheet)];
+    [window restoreUtilityGeometry:[[NSUserDefaults standardUserDefaults] dictionaryForKey:viewing ? @"ScreenGeometry" : @"Geometry"]];
     [window center];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(changed:) name:@"LumenToplevelStateDidChange" object:window];
     [center addObserver:self selector:@selector(changed:) name:LMAppearanceDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(closed:) name:NSWindowWillCloseNotification object:window];
+    [center addObserver:self selector:@selector(becameKey:) name:NSWindowDidBecomeKeyNotification object:window];
+    [center addObserver:self selector:@selector(resignedKey:) name:NSWindowDidResignKeyNotification object:window];
+    [center addObserver:self selector:@selector(changed:) name:NSWindowDidMiniaturizeNotification object:window];
+    [center addObserver:self selector:@selector(changed:) name:NSWindowDidDeminiaturizeNotification object:window];
+}
+- (void)becameKey:(NSNotification *)note {
+    VMController *root = owner ?: self;
+    for (NSMenuItem *item in root->commands) [item setTarget:self];
+    [self layout];
+}
+- (void)resignedKey:(NSNotification *)note {
+    if (viewing && !closing && [window firstResponder] == display) [self releaseKeyboard:nil];
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    NSString *theme = [[NSUserDefaults standardUserDefaults] stringForKey:@"GSTheme"];
+    GSTheme *style = [theme length] ? [GSTheme loadThemeNamed:theme] : nil;
+    if (style) [GSTheme setTheme:style];
+    commands = [NSMutableArray new];
+    installingMenu = YES;
+    [self installMenu];
+    installingMenu = NO;
+    screens = [NSMutableDictionary new];
+    [[LMLifetime shared] handleTerminationOnMainThread];
+    guests = [NSMutableDictionary new];
+    [self makeWindow];
     NSArray *args = [[NSProcessInfo processInfo] arguments];
     for (NSUInteger i=1; i<[args count]; i++) {
         NSString *arg = [args objectAtIndex:i];
@@ -307,12 +385,22 @@ static NSArray *ImageTypes(void) {
 }
 - (void)changed:(NSNotification *)note { [self layout]; }
 - (void)tick:(NSTimer *)timer {
-    if (![window isMiniaturized] && ([window isVisible] || [guests count])) [self refresh];
+    if ([guests count] || [screens count] || ([window isVisible] && ![window isMiniaturized])) [self refresh];
+    [self syncPreview];
 }
 - (BOOL)lumenActivateWithOptions:(NSDictionary *)options { [self showWindow:nil]; return YES; }
 - (BOOL)lumenOpenURLs:(NSArray *)urls action:(NSString *)action options:(NSDictionary *)options {
     [self showWindow:nil];
-    if ([urls count]) [self presentTarget:[urls firstObject]];
+    if ([urls count]) {
+        // A launcher may have just started the guest from another process.
+        // Resolve its ID in a fresh snapshot, never a cached power state.
+        NSString *target = [urls firstObject];
+        if ([target hasPrefix:@"lumen-vm:"]) {
+            Replace(&pendingOpen,target);
+            [query abandon:YES]; Replace(&query,nil); Replace(&queryReply,nil);
+            [self refresh];
+        } else [self presentTarget:target];
+    }
     return YES;
 }
 - (void)showWindow:(id)sender {
@@ -327,11 +415,43 @@ static NSArray *ImageTypes(void) {
 }
 - (void)saveGeometry {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    if (!LMWindowIsFullScreen(window)) [defaults setObject:[window utilityGeometry] forKey:@"Geometry"];
+    if (!LMWindowIsFullScreen(window)) [defaults setObject:[window utilityGeometry]
+        forKey:viewing ? @"ScreenGeometry" : @"Geometry"];
+    if (viewing) return;
     if (selected && !inTrash) [defaults setObject:[selected objectForKey:@"id"] forKey:@"Selected"];
     [defaults synchronize];
 }
-- (void)closed:(NSNotification *)note { [self saveGeometry]; [self closeGuest]; }
+- (void)closed:(NSNotification *)note {
+    [self saveGeometry];
+    if (!viewing) {
+        [preview disconnect];
+        Replace(&previewBoot,nil);
+        return;
+    }
+    // The window can close during an outstanding guest operation. Its
+    // controller must outlive this notification and any delayed callbacks.
+    [[self retain] autorelease];
+    closing = YES;
+    for (NSMenuItem *item in owner->commands) if ([item target] == self) [item setTarget:owner];
+    [LMReview cancelActiveIn:window];
+    [display setDelegate:nil];
+    [display disconnect];
+    [job abandon:transferVerb != nil];
+    [activity finish];
+    [owner->screens removeObjectForKey:[selected objectForKey:@"id"]];
+    [owner refresh];
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (window) ((VMWindow *)window)->controller = nil;
+    [window release];
+    [keyOrder release]; [selected release]; [reviewed release]; [snapshot release];
+    [problem release]; [displayStatus release]; [shutdownID release];
+    [source release]; [fingerprint release]; [transferVerb release]; [transferText release];
+    [input release]; [noticeText release]; [job release]; [reply release];
+    [screens release]; [commands release]; [guests release]; [previewBoot release];
+    [super dealloc];
+}
 // LMLifetime ends the app after the last window and activity have gone.
 // GNUstep's utility default would also quit during a background import.
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)sender { return NO; }
@@ -345,7 +465,11 @@ static NSArray *ImageTypes(void) {
 }
 - (void)applicationWillTerminate:(NSNotification *)note {
     [self saveGeometry];
-    [display disconnect];
+    for (VMController *screen in [screens allValues]) {
+        [screen->display disconnect];
+        [screen->job abandon:screen->transferVerb != nil];
+    }
+    [preview disconnect];
     [query abandon:YES];
 }
 - (CGFloat)inset { return header && !LMWindowIsFullScreen(window) ? LMSizeHeader : 0; }
@@ -373,8 +497,18 @@ static NSArray *ImageTypes(void) {
 }
 - (void)showLibrary:(id)sender {
     if ([LMReview activeIn:window] || VMCopyTitle([job name])) return;
+    if (viewing) {
+        [display releaseInput];
+        [owner showWindow:nil];
+        if ([owner canOpen] && !owner->catalogFlow) {
+            owner->inTrash = NO;
+            owner->showingPoints = NO;
+            owner->detailPage = YES;
+            [owner selectMachine:selected open:NO];
+        }
+        return;
+    }
     if (catalogFlow) { [self closeCatalog]; return; }
-    [self closeGuest];
     showingPoints = NO;
     if (sender != back && inTrash) { [self toggleTrash:nil]; return; }
     detailPage = NO;
@@ -383,7 +517,6 @@ static NSArray *ImageTypes(void) {
 }
 - (void)toggleTrash:(id)sender {
     if (job || [LMReview activeIn:window]) return;
-    [self closeGuest];
     showingPoints = NO;
     inTrash = !inTrash;
     detailPage = NO;
@@ -472,7 +605,7 @@ static NSArray *ImageTypes(void) {
         sub = inTrash ? [NSString stringWithFormat:@"Moved to Trash on %@", [NSDateFormatter
             localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"trashed"] doubleValue]]
             dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle]] : VMState(selected);
-        if (live) {
+        if (live && ![[selected objectForKey:@"sandbox"] boolValue]) {
             NSString *acceleration = [selected objectForKey:@"acceleration"];
             if ([acceleration isEqual:@"kvm"]) sub = [sub stringByAppendingString:@" · Hardware acceleration"];
             if ([acceleration isEqual:@"tcg"]) sub = [sub stringByAppendingString:@" · Software emulation"];
@@ -481,6 +614,10 @@ static NSArray *ImageTypes(void) {
         icon = !available ? LMIconRefresh : inTrash ? LMIconUndo : live ? LMIconComputer : LMIconPlay;
         note = !available ? @"Check that your virtual machine files are available, then refresh." :
             inTrash ? @"Restore here or in Files. Emptying Trash permanently deletes this machine, its virtual disk and restore points." :
+            [[selected objectForKey:@"sandbox"] boolValue] ?
+                ([[selected objectForKey:@"guest_commands"] boolValue] ?
+                @"Guest commands are on. Shut down and open Settings to turn them off." :
+                @"Offline copy. Use More Actions to keep it or move it to Trash.") :
             live ? @"Closing the screen leaves this machine on. Shut it down before logging out." :
             inserted ? @"The installer can only see this machine’s virtual disk." :
             @"Changes stay on this machine’s private disk.";
@@ -536,7 +673,7 @@ static NSArray *ImageTypes(void) {
         CGFloat x = floor((viewport.width-col)/2), y = 0, center = floor(viewport.width/2);
         BOOL rtl = LMViewIsRTL(surface);
         if (![art isHidden]) {
-            CGFloat w = firstRun ? LMLayoutNavigationInitial : LMSizeTabMin;
+            CGFloat w = live ? MIN(col,LMLayoutNavigationInitial) : firstRun ? LMLayoutNavigationInitial : LMSizeTabMin;
             CGFloat h = round(w*2/3);
             [art setFrame:NSMakeRect(center-w/2,y,w,h)];
             y += h+LMSpace4;
@@ -752,6 +889,25 @@ static NSArray *ImageTypes(void) {
         [guestFinish setFrame:LMLogicalRect(area,NSMakeRect(trailing,y,installWidth,LMSizeTarget),rtl)];
         [guestFinish setEnabled:!job];
     }
+    // Preserve the release hint and full-screen escape route at every width.
+    // The same actions remain in the menu when there is no room here.
+    CGFloat reserve = lw+5*gap+LMStableTextWidth(focused ? @"Ctrl+Alt+G releases the keyboard" :
+        @"Click the screen to type",LMTypeLabelSize,LMTypeBoldWeight);
+    CGFloat soundWidth = VMStyle(soundButton,soundOn ? @"Mute" : @"Unmute",LMIconAudio,NO);
+    CGFloat shotWidth = VMStyle(shotButton,@"Save Guest Screenshot",LMIconImage,YES);
+    [soundButton setHidden:trailing < reserve+soundWidth];
+    if (![soundButton isHidden]) {
+        trailing -= soundWidth+gap;
+        [soundButton setFrame:LMLogicalRect(area,NSMakeRect(trailing,y,soundWidth,LMSizeTarget),rtl)];
+        [soundButton setEnabled:!job];
+    }
+    [shotButton setHidden:trailing < reserve+shotWidth];
+    if (![shotButton isHidden]) {
+        trailing -= shotWidth+gap;
+        [shotButton setFrame:LMLogicalRect(area,NSMakeRect(trailing,y,shotWidth,LMSizeTarget),rtl)];
+        [shotButton setEnabled:!job && !captureActivity && [display isConnected]];
+        [shotButton setToolTip:@"Save Guest Screenshot (Ctrl+S)"];
+    }
     CGFloat labelWidth = trailing-lw-4*gap;
     NSString *status = paused ? @"Paused" : focused ? @"Ctrl+Alt+G releases the keyboard" :
         [shutdownID isEqual:[selected objectForKey:@"id"]] ? @"Shutdown requested" : @"Click the screen to type";
@@ -764,23 +920,40 @@ static NSArray *ImageTypes(void) {
     [guestLabel setTextColor:LMColorMuted()];
     [guestLabel setFrame:LMLogicalRect(area,NSMakeRect(lw+2*gap,y+LMSpace1,MAX(1,labelWidth),LMTypeBodyHeight),rtl)];
     NSRect screen = NSMakeRect(0,NSMinY(area)+LMSizeHeader,w,NSHeight(area)-LMSizeHeader);
-    [display setFrame:screen];
+    BOOL transferring = transferVerb && job;
+    NSRect pixels = screen;
+    if (transferring) {
+        pixels.origin.y += LMSizeTarget+gap;
+        pixels.size.height -= LMSizeTarget+gap;
+    }
+    [display setFrame:pixels];
     [display setHidden:displayStatus != nil];
-    [connection setHidden:!displayStatus && !problem];
+    [transferStop setHidden:!transferring];
+    [connection setHidden:!displayStatus && !problem && !transferring && !noticeText];
     [retry setHidden:!displayStatus || [displayStatus isEqual:@"Connecting…"]];
     if (![connection isHidden]) {
-        [connection setStringValue:problem ?: displayStatus];
+        NSString *message = displayStatus ?: problem ?: noticeText;
+        if (transferring) {
+            message = canceling ? @"Canceling…" : [transferVerb isEqual:@"send-text"] ? @"Paste in the guest now" :
+                [transferVerb isEqual:@"receive-text"] ? @"Copy text in the guest now" : @"Sending file to the guest…";
+            CGFloat stopWidth = VMStyle(transferStop,@"Cancel",-1,NO);
+            [transferStop setEnabled:!canceling];
+            [transferStop setFrame:LMLogicalRect(area,NSMakeRect(w-stopWidth-gap,NSMinY(screen),stopWidth,LMSizeTarget),rtl)];
+        }
+        [connection setStringValue:message ?: @""];
         [connection setTextColor:LMColorInk()];
         [connection setDrawsBackground:YES];
         [connection setBackgroundColor:LMColorWindowBg()];
-        CGFloat width = MIN(w-2*LMSpace4,LMSizeSheet);
-        LMPlaceLabel(connection,(w-width)/2,displayStatus ? NSMidY(screen)-LMSpace9 : NSMinY(screen),width,LMTypeBodyHeight,nil);
+        CGFloat available = transferring ? w-NSWidth([transferStop frame])-2*gap : w;
+        CGFloat width = MIN(available-2*gap,LMSizeSheet);
+        CGFloat start = (available-width)/2+(rtl ? w-available : 0);
+        LMPlaceLabel(connection,start,displayStatus && !transferring ? NSMidY(screen)-LMSpace9 : NSMinY(screen),width,LMTypeBodyHeight,nil);
         CGFloat rw = VMStyle(retry,@"Reconnect",LMIconRefresh,NO);
         [retry setFrame:NSMakeRect((w-rw)/2,NSMaxY([connection frame])+LMSpace4,rw,LMSizeTarget)];
     }
 }
 - (void)layout {
-    if (!retry || layoutBusy) return;
+    if ((!retry && !pointDelete) || layoutBusy || closing) return;
     layoutBusy = YES;
     NSRect area = [surface bounds];
     BOOL fs = LMWindowIsFullScreen(window);
@@ -791,8 +964,11 @@ static NSArray *ImageTypes(void) {
     BOOL focused = viewing && [window firstResponder] == display;
     NSString *caption = !viewing ? AppTitle : [NSString stringWithFormat:@"%@  —  %@",
         focused ? @"Ctrl+Alt+G releases keyboard" : AppTitle, VMName([self items],selected)];
+    if (viewing && [[selected objectForKey:@"sandbox"] boolValue])
+        caption = [caption stringByAppendingString:[[selected objectForKey:@"guest_commands"] boolValue] ?
+            @"  ·  Sandbox · Guest commands on" : @"  ·  Sandbox"];
     if (![[window title] isEqual:caption]) [window setTitle:caption];
-    [fullItem setTitle:fs ? @"Leave Full Screen" : @"Enter Full Screen"];
+    if ([window isKeyWindow]) [(owner ?: self)->fullItem setTitle:fs ? @"Leave Full Screen" : @"Enter Full Screen"];
     for (NSView *v in [NSArray arrayWithObjects:display,library,guestFinish,keyboard,full,tools,pause,guestLabel,connection,retry,nil])
         [v setHidden:!viewing];
     [back setAction:@selector(showLibrary:)];
@@ -813,7 +989,7 @@ static NSArray *ImageTypes(void) {
             [catalogFlow buttonFor:LMSetupActionPrimary],nil]];
     } else if (viewing) {
         [self arrangeGuest:area];
-        [order addObjectsFromArray:[NSArray arrayWithObjects:library,guestFinish,keyboard,pause,tools,full,retry,nil]];
+        [order addObjectsFromArray:[NSArray arrayWithObjects:library,shotButton,soundButton,guestFinish,keyboard,pause,tools,full,retry,transferStop,nil]];
     } else if (timeline) {
         [self arrangePoints:area keyOrder:order];
     } else {
@@ -857,6 +1033,7 @@ static NSArray *ImageTypes(void) {
     id focus = [window firstResponder];
     if (![LMReview activeIn:window] && [focus isKindOfClass:[NSView class]] && [focus isHiddenOrHasHiddenAncestor])
         [window makeFirstResponder:first];
+    if (!viewing) [self syncPreview];
     [surface setNeedsDisplay:YES];
     layoutBusy = NO;
 }
@@ -867,15 +1044,17 @@ static NSArray *ImageTypes(void) {
     NSArray *command = [LMHelper commandFromEnvironment:"LUMEN_VM_CLI"
         standard:[NSArray arrayWithObject:@"/usr/bin/lumen-vm"] action:@"--json"];
     command = [[command arrayByAddingObject:[task name]] arrayByAddingObjectsFromArray:args];
-    return [task launch:command input:nil mergeReports:VMCopyTitle([task name]) != nil];
+    return [task launch:command input:task == job ? input : nil
+        mergeReports:VMCopyTitle([task name]) != nil || [[task name] isEqual:@"send-file"]];
 }
 - (void)refresh {
-    if (query || job || quitting || [LMReview activeIn:window]) return;
+    if (owner) { [owner refresh]; return; }
+    if (query || quitting || ((job || [LMReview activeIn:window]) && ![screens count])) return;
     query = [[LMHelper alloc] initWithName:@"library" delegate:self];
     if (![self launch:query arguments:[NSArray array]]) [self task:query finished:1];
 }
 - (void)run:(NSString *)verb machine:(NSDictionary *)machine extra:(NSArray *)options {
-    if (job || [LMReview activeIn:window]) return;
+    if (job || [LMReview activeIn:window] || closing) return;
     [query abandon:YES];
     Replace(&query,nil); Replace(&queryReply,nil);
     Replace(&problem,nil);
@@ -889,8 +1068,8 @@ static NSArray *ImageTypes(void) {
     if (options) [args addObjectsFromArray:options];
     job = [[LMHelper alloc] initWithName:verb delegate:self];
     NSString *copyTitle = VMCopyTitle(verb);
-    activity = [LMActivity begin:copyTitle ?: @"Updating a virtual machine"
-        owner:self show:@selector(showWindow:) stop:copyTitle ? @selector(cancelCopy:) : NULL];
+    activity = [LMActivity begin:copyTitle ?: (transferVerb ? @"Sharing with a virtual machine" : @"Updating a virtual machine")
+        owner:self show:@selector(showWindow:) stop:copyTitle ? @selector(cancelCopy:) : transferVerb ? @selector(stopTransfer:) : NULL];
     [activity setAppIdentifier:@"org.lumenstep.virtual-machines"];
     [activity setStatusText:[verb isEqual:@"download"] ? [profile objectForKey:@"name"] : machine ? [machine objectForKey:@"name"] : [source lastPathComponent]];
     if (copyTitle) {
@@ -953,7 +1132,6 @@ static NSArray *ImageTypes(void) {
         // Follow the selected machine when Files restores it.
         if (inTrash && Find([snapshot objectForKey:@"machines"],identifier)) inTrash = NO;
         NSDictionary *match = Find([self items],identifier);
-        if (viewing && !Live(match)) [self closeGuest];
         if (!match && !initial) {
             if (showingPoints) Replace(&problem,@"This machine is no longer in the library.");
             detailPage = NO;
@@ -991,7 +1169,7 @@ static NSArray *ImageTypes(void) {
     NSMutableDictionary *updated = [NSMutableDictionary dictionaryWithDictionary:snapshot];
     [updated setObject:machines forKey:@"machines"];
     Replace(&snapshot,updated);
-    if ([verb isEqual:@"duplicate"]) {
+    if ([verb isEqual:@"duplicate"] || [verb isEqual:@"sandbox"]) {
         showingPoints = NO;
         Replace(&pointID,nil);
         [detailsScroll resetScroll];
@@ -1011,6 +1189,8 @@ static NSArray *ImageTypes(void) {
     NSDictionary *point = [self selectedPoint];
     if (point) [pointList lumenAccessibilityFocusAtIndex:[[self points] indexOfObjectIdenticalTo:point]];
 }
+#include "GuestActions.inc"
+
 - (void)task:(LMHelper *)task finished:(int)status {
     NSString *verb = [[[task name] retain] autorelease];
     NSString *fallback = @"Couldn’t reach the virtual machine service. Check that lumen-vm is installed, then try again.";
@@ -1018,8 +1198,10 @@ static NSArray *ImageTypes(void) {
         NSDictionary *result = [queryReply autorelease];
         queryReply = nil;
         Replace(&query,nil);
-        if ([LMReview activeIn:window]) return;
-        if (!status && [result objectForKey:@"machines"]) [self receivedLibrary:result];
+        if (!status && [result objectForKey:@"machines"]) {
+            [self syncScreens:result];
+            if (!job && ![LMReview activeIn:window]) [self receivedLibrary:result];
+        } else if (job || [LMReview activeIn:window]) return;
         else if (!loadingFailed) {
             loadingFailed = YES;
             [self showProblem:[result objectForKey:@"error"] ?: fallback];
@@ -1030,6 +1212,8 @@ static NSArray *ImageTypes(void) {
     NSDictionary *result = [reply autorelease];
     reply = nil;
     Replace(&job,nil);
+    // A refresh started during this operation can predate its result.
+    [query abandon:YES]; Replace(&query,nil); Replace(&queryReply,nil);
     [activity finish]; activity = nil;
     BOOL imported = [verb isEqual:@"create"] || [verb isEqual:@"download"];
     if (imported) { Replace(&source,nil); Replace(&profile,nil); }
@@ -1039,6 +1223,10 @@ static NSArray *ImageTypes(void) {
         [progress setActive:NO];
     }
     if (quitting) { [NSApp replyToApplicationShouldTerminate:YES]; return; }
+    if (transferVerb) {
+        [self transferFinished:result success:!status && [[result objectForKey:@"id"] isEqual:[selected objectForKey:@"id"]]];
+        return;
+    }
     BOOL cancellationRequested = canceling;
     canceling = NO;
     if ([verb isEqual:@"inspect"]) {
@@ -1081,6 +1269,8 @@ static NSArray *ImageTypes(void) {
     if ([verb isEqual:@"delete-point"]) notice = @"Restore point deleted.";
     if ([verb isEqual:@"restore-point"]) notice = @"Restored. You can return to the previous state with the new “Before restore” point.";
     if ([verb isEqual:@"duplicate"]) notice = @"New machine ready. Its network is offline.";
+    if ([verb isEqual:@"sandbox"]) notice = @"Sandbox ready. Its network, sharing and guest commands are off.";
+    if ([verb isEqual:@"keep"]) notice = @"Machine kept. Guest commands are off.";
     if (notice) {
         [self publishPointJobResult:result verb:verb];
         Replace(&pointStatus,showingPoints ? notice : nil);
@@ -1104,12 +1294,15 @@ static NSArray *ImageTypes(void) {
         [self trackGuest:result];
         if ([window isVisible]) [self showGuest];
     }
-    if (!Live(selected) && viewing) [self closeGuest];
+    if (!Live(selected) && viewing) {
+        [self closeGuest];
+        return;
+    }
     [self layout];
     if (notice && [window isVisible]) {
         LMAnnounce(surface,notice);
         if (showingPoints && [window isKeyWindow]) [self focusPoints];
-        else if ([verb isEqual:@"duplicate"]) {
+        else if ([verb isEqual:@"duplicate"] || [verb isEqual:@"sandbox"]) {
             [list scrollRectToVisible:[list rectForRow:[[self items] indexOfObjectIdenticalTo:selected]]];
             if ([window isKeyWindow]) [window makeFirstResponder:primary];
         }
@@ -1223,6 +1416,7 @@ static NSArray *ImageTypes(void) {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     [panel setTitle:@"Choose an Installer or Disk Image"];
     [panel setPrompt:@"Image"];
+    [panel setResolvesAliases:NO];
     NSString *downloads = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
     [panel setDirectory:[[NSFileManager defaultManager] fileExistsAtPath:downloads] ? downloads : NSHomeDirectory()];
     [panel setCanChooseDirectories:NO];
@@ -1235,7 +1429,6 @@ static NSArray *ImageTypes(void) {
         Replace(&pendingOpen,path);
         return;
     }
-    [self closeGuest];
     [self closeCatalog];
     Replace(&problem,nil);
     if ([path hasPrefix:@"lumen-vm:"]) {
@@ -1255,11 +1448,16 @@ static NSArray *ImageTypes(void) {
         [self showProblem:@"Choose a local ISO, IMG, RAW or QCOW2 file. Links and devices can’t be used."];
         return;
     }
-    Replace(&fingerprint,[NSString stringWithFormat:@"%llu:%llu:%lld:%lld:%lld",
-        (unsigned long long)st.st_dev,(unsigned long long)st.st_ino,(long long)st.st_size,
-        st.st_mtim.tv_sec*1000000000LL+st.st_mtim.tv_nsec,st.st_ctim.tv_sec*1000000000LL+st.st_ctim.tv_nsec]);
+    Replace(&fingerprint,VMFingerprint(st));
     Replace(&source,path);
     [self run:@"inspect" machine:nil extra:[NSArray arrayWithObjects:path,@"--if-source",fingerprint,nil]];
+}
+- (void)addSwitch:(NSString *)key label:(NSString *)label to:(LMFormSheet *)sheet help:(NSString *)help {
+    LMChoice *choice = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+    [choice addItemsWithTitles:[NSArray arrayWithObjects:@"Off",@"On",nil]];
+    [choice selectItemAtIndex:[[reviewed objectForKey:key] boolValue]];
+    [choice setToolTip:label];
+    [sheet addControl:key label:label control:choice help:help];
 }
 - (void)edit:(id)sender {
     if (![self canOpen]) return;
@@ -1293,13 +1491,30 @@ static NSArray *ImageTypes(void) {
     }
     [sheet addField:@"name" label:@"Name" required:YES value:name help:suggestion
         remedy:@"Use 1 to 80 characters on one line."];
+    BOOL sandboxed = [[reviewed objectForKey:@"sandbox"] boolValue];
     LMChoice *net = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     [net addItemsWithTitles:[NSArray arrayWithObjects:@"Offline",@"Share this computer’s connection",nil]];
     [net selectItemAtIndex:[[reviewed objectForKey:@"network"] isEqual:@"nat"]];
     [net setToolTip:@"Network"];
+    [net setEnabled:!sandboxed];
     [sheet addControl:@"network" label:@"Network" control:net
-        help:@"Sharing lets the machine reach the internet, your local network and services on this computer."];
-    if (creating) [sheet addDetailsDisclosure:@"Customize hardware"];
+        help:sandboxed ? @"Sandboxes stay offline. Keep this machine to enable networking." :
+            @"Sharing lets the machine reach the internet, your local network and services on this computer."];
+    if (!creating) {
+        if (sandboxed) {
+            [self addSwitch:@"guest_commands" label:@"Guest commands" to:sheet
+                help:@"Allow approved tools to run programs and read their output in this copy. They can use administrator privileges inside it. Requires the QEMU guest agent."];
+        } else {
+            [self addSwitch:@"clipboard" label:@"Share text" to:sheet
+                help:@"Send or receive plain text once at a time. The clipboard never syncs automatically. Requires spice-vdagent in the guest."];
+            [self addSwitch:@"files" label:@"Send files" to:sheet
+                help:@"Choose and confirm one file at a time. No folders are shared. Requires spice-vdagent in the guest."];
+        }
+        [self addSwitch:@"sound" label:@"Play sound" to:sheet help:@"Only while the screen is open. The microphone stays private."];
+        [self addSwitch:@"auto_resize" label:@"Match window size" to:sheet
+            help:@"Ask the guest to change resolution. Other screens scale to fit."];
+    }
+    [sheet addDetailsDisclosure:@"Customize hardware"];
     [sheet addField:@"memory" label:@"Memory (MiB)" required:YES value:[[reviewed objectForKey:@"memory"] stringValue]
         help:@"1,024 MiB is 1 GiB." remedy:@"Enter a whole number from 256 to 65536."];
     [sheet addField:@"cpus" label:@"Processors" required:YES value:[[reviewed objectForKey:@"cpus"] stringValue]
@@ -1343,6 +1558,12 @@ static NSArray *ImageTypes(void) {
         [args addObject:[(LMChoice *)[sheet controlForKey:@"network"] indexOfSelectedItem] ? @"--network=nat" : @"--network=off"];
         [args addObject:[(LMChoice *)[sheet controlForKey:@"firmware"] indexOfSelectedItem] ? @"--firmware=bios" : @"--firmware=uefi"];
         if (source || downloading) showingPoints = NO;
+        else for (NSString *key in [NSArray arrayWithObjects:@"guest_commands",@"clipboard",@"files",@"sound",@"auto_resize",nil]) {
+            LMChoice *choice = (LMChoice *)[sheet controlForKey:key];
+            if (!choice) continue;
+            [args addObject:[NSString stringWithFormat:@"--%@=%@",[key stringByReplacingOccurrencesOfString:@"_" withString:@"-"],
+                [choice indexOfSelectedItem] ? @"on" : @"off"]];
+        }
         [self run:downloading ? @"download" : source ? @"create" : @"configure"
             machine:source || downloading ? nil : reviewed extra:args];
     }
@@ -1433,6 +1654,30 @@ static NSArray *ImageTypes(void) {
         VMName([self items],selected)];
     [self namePointCommand:@"save-point" point:nil title:@"Create Restore Point" explanation:message confirm:@"Create" name:@""];
 }
+- (void)sandbox:(id)sender {
+    if (![self allows:_cmd]) return;
+    NSDictionary *point = showingPoints ? [self selectedPoint] : nil;
+    NSString *machine = VMName([self items],selected);
+    NSString *from = point ? [NSString stringWithFormat:@"“%@” on “%@”",VMPointName([self points],point),machine] :
+        [NSString stringWithFormat:@"“%@”",machine];
+    NSString *message = [NSString stringWithFormat:@"Try changes in a separate copy of %@. It includes the files and accounts on that disk. The original stays untouched.\n\nThe copy starts offline with sharing and guest commands off. Keep it or move it to Trash when you’re done.",from];
+    NSString *name = [@"Sandbox of " stringByAppendingString:[selected objectForKey:@"name"]];
+    [self namePointCommand:@"sandbox" point:point title:@"Create Sandbox" explanation:message
+        confirm:@"Create Sandbox" name:[name length] <= 80 ? name : @"Sandbox"];
+}
+- (void)keep:(id)sender {
+    if (![self allows:_cmd]) return;
+    Replace(&reviewed,selected);
+    LMReview *sheet = [LMReview presentIn:window header:[self inset]
+        title:[NSString stringWithFormat:@"Keep “%@”?",VMName([self items],reviewed)]
+        explanation:@"This copy becomes a regular virtual machine. Guest commands turn off. The network and sharing stay off until you enable them."
+        confirm:@"Keep Machine" target:self action:@selector(confirmSandbox:)];
+    [sheet setConstructive:YES];
+}
+- (void)confirmSandbox:(LMReview *)sheet {
+    if ([sheet confirmed]) [self run:@"keep" machine:reviewed extra:[NSArray arrayWithObject:@"--yes"]];
+    Replace(&reviewed,nil);
+}
 - (void)nameDuplicate:(NSDictionary *)point {
     NSString *machine = VMName([self items],selected);
     NSString *message = point ? [NSString stringWithFormat:@"Use “%@” from %@ on “%@” to make an independent machine. The new machine stays shut down, with its network offline.",
@@ -1472,14 +1717,20 @@ static NSArray *ImageTypes(void) {
 - (BOOL)allows:(SEL)action {
     if ([LMReview activeIn:window]) return NO;
     if (sel_isEqual(action,@selector(showWindow:))) return YES;
+    if (sel_isEqual(action,@selector(releaseKeyboard:))) return viewing && [window firstResponder] == display;
+    if (sel_isEqual(action,@selector(toggleFullScreen:))) return viewing && LMWindowSupportsFullScreen();
     if (job) return NO;
     BOOL running = [[selected objectForKey:@"state"] isEqual:@"running"];
     BOOL stopped = [[selected objectForKey:@"state"] isEqual:@"stopped"];
     if (sel_isEqual(action,@selector(help:)) || sel_isEqual(action,@selector(showLibrary:))) return YES;
     if (catalogFlow) return sel_isEqual(action,@selector(choose:));
     if (sel_isEqual(action,@selector(openCatalog:))) return [self canOpen];
-    if (sel_isEqual(action,@selector(toggleFullScreen:))) return viewing && LMWindowSupportsFullScreen();
-    if (sel_isEqual(action,@selector(releaseKeyboard:))) return [window firstResponder] == display;
+    if (sel_isEqual(action,@selector(saveScreenshot:))) return viewing && [display isConnected] && !captureActivity;
+    if (sel_isEqual(action,@selector(toggleSound:)) || sel_isEqual(action,@selector(toggleResize:))) return viewing;
+    if (sel_isEqual(action,@selector(sharingHelp:))) return viewing && ![[selected objectForKey:@"sandbox"] boolValue];
+    if (sel_isEqual(action,@selector(sendFile:))) return viewing && running && [[selected objectForKey:@"files"] boolValue];
+    if (sel_isEqual(action,@selector(sendText:)) || sel_isEqual(action,@selector(receiveText:)))
+        return viewing && running && [[selected objectForKey:@"clipboard"] boolValue];
     if (sel_isEqual(action,@selector(sendCAD:)) || sel_isEqual(action,@selector(sendF11:)) ||
         sel_isEqual(action,@selector(sendEscape:))) return viewing && running && [display isConnected];
     if (sel_isEqual(action,@selector(choose:))) return [self canOpen];
@@ -1489,6 +1740,8 @@ static NSArray *ImageTypes(void) {
     if (inTrash) return NO;
     if (sel_isEqual(action,@selector(showRestorePoints:)) || sel_isEqual(action,@selector(duplicateMachine:)))
         return stopped && !viewing;
+    if (sel_isEqual(action,@selector(sandbox:))) return [self canChangePoints] && (!showingPoints || [self selectedPoint]);
+    if (sel_isEqual(action,@selector(keep:))) return [self canChangePoints] && !showingPoints && [[selected objectForKey:@"sandbox"] boolValue];
     if (sel_isEqual(action,@selector(createPoint:))) return [self canAddPoint];
     if (sel_isEqual(action,@selector(restorePoint:)))
         return [self canUseSelectedPoint] && [self canAddPoint];
@@ -1518,6 +1771,8 @@ static NSArray *ImageTypes(void) {
 - (BOOL)validateMenuItem:(id)item {
     SEL action = [item action];
     if (sel_isEqual(action,@selector(dispatchOption:))) action = [self optionAction:item];
+    if (action && sel_isEqual(action,@selector(toggleSound:))) [item setState:viewing && soundOn ? NSOnState : NSOffState];
+    if (action && sel_isEqual(action,@selector(toggleResize:))) [item setState:viewing && resizeOn ? NSOnState : NSOffState];
     return action && [self allows:action];
 }
 - (void)primary:(id)sender {
@@ -1574,6 +1829,7 @@ static NSArray *ImageTypes(void) {
 }
 - (void)options:(LMBarButton *)sender {
     [display releaseInput];
+    Replace(&problem,nil);
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Machine"] autorelease];
     if (!inTrash && [[selected objectForKey:@"media"] length]) {
         [self menu:menu title:@"Installation Finished…" action:@selector(finishInstall:) key:@""];
@@ -1583,6 +1839,20 @@ static NSArray *ImageTypes(void) {
     if (inTrash) [self menu:menu title:@"Delete Permanently…" action:@selector(destructiveTrash:) key:@""];
     else if (Live(selected)) {
         if (viewing) {
+            [self menu:menu title:@"Save Guest Screenshot" action:@selector(saveScreenshot:) key:@""];
+            [self menu:menu title:@"Play Guest Sound" action:@selector(toggleSound:) key:@""];
+            [self menu:menu title:@"Match Window Size" action:@selector(toggleResize:) key:@""];
+            [menu addItem:[NSMenuItem separatorItem]];
+            if (![[selected objectForKey:@"sandbox"] boolValue]) {
+                if ([[selected objectForKey:@"clipboard"] boolValue]) {
+                    [self menu:menu title:@"Send Clipboard Text…" action:@selector(sendText:) key:@""];
+                    [self menu:menu title:@"Get Guest Text…" action:@selector(receiveText:) key:@""];
+                }
+                if ([[selected objectForKey:@"files"] boolValue])
+                    [self menu:menu title:@"Send File…" action:@selector(sendFile:) key:@""];
+                [self menu:menu title:@"About Sharing…" action:@selector(sharingHelp:) key:@""];
+                [menu addItem:[NSMenuItem separatorItem]];
+            }
             [self menu:menu title:@"Send Ctrl+Alt+Delete" action:@selector(sendCAD:) key:@""];
             [self menu:menu title:@"Send F11" action:@selector(sendF11:) key:@""];
             [self menu:menu title:@"Send Escape" action:@selector(sendEscape:) key:@""];
@@ -1596,8 +1866,11 @@ static NSArray *ImageTypes(void) {
         [self menu:menu title:@"Create Restore Point…" action:@selector(createPoint:) key:@""];
         [self menu:menu title:@"Restore Points" action:@selector(showRestorePoints:) key:@""];
         [self menu:menu title:@"Duplicate…" action:@selector(duplicateMachine:) key:@""];
+        [self menu:menu title:@"Create Sandbox…" action:@selector(sandbox:) key:@""];
+        BOOL sandboxed = [[selected objectForKey:@"sandbox"] boolValue];
+        if (sandboxed) [self menu:menu title:@"Keep Sandbox…" action:@selector(keep:) key:@""];
         [menu addItem:[NSMenuItem separatorItem]];
-        [self menu:menu title:@"Move to Trash" action:@selector(moveToTrash:) key:@""];
+        [self menu:menu title:sandboxed ? @"Discard Sandbox to Trash" : @"Move to Trash" action:@selector(moveToTrash:) key:@""];
     }
     [menu addItem:[NSMenuItem separatorItem]];
     if (!inTrash) [self menu:menu title:@"Startup Help" action:@selector(bootHelp:) key:@""];
@@ -1615,21 +1888,60 @@ static NSArray *ImageTypes(void) {
 
 // Guest input belongs to the visible, focused screen only
 
+- (void)syncPreview {
+    NSString *boot = [window isVisible] && ![window isMiniaturized] && Live(selected) &&
+        ![art isHiddenOrHasHiddenAncestor] ? [selected objectForKey:@"boot_id"] : nil;
+    [preview setFrame:[art bounds]];
+    [preview setHidden:!boot];
+    if (boot == previewBoot || [boot isEqual:previewBoot]) return;
+    Replace(&previewBoot,boot);
+    [preview disconnect];
+    if (boot) [preview connectToSocket:[selected objectForKey:@"vnc"]];
+}
+- (void)syncScreens:(NSDictionary *)result {
+    for (VMController *screen in [screens allValues]) {
+        NSDictionary *machine = Find([result objectForKey:@"machines"],[screen->selected objectForKey:@"id"]);
+        if (!Live(machine) || ![([machine objectForKey:@"boot_id"] ?: @"")
+                isEqual:([screen->selected objectForKey:@"boot_id"] ?: @"")]) {
+            [screen closeGuest];
+        } else if (!screen->job && ![LMReview activeIn:screen->window]) {
+            Replace(&screen->snapshot,result);
+            Replace(&screen->selected,machine);
+            [screen layout];
+        }
+    }
+}
 - (void)showGuest {
     if (!Live(selected)) return;
-    viewing = YES;
+    if (viewing) { [self connectScreen]; return; }
+    NSString *key = [selected objectForKey:@"id"];
+    VMController *screen = [screens objectForKey:key];
+    if (!screen) {
+        screen = [[[VMController alloc] init] autorelease];
+        screen->owner = self;
+        screen->viewing = YES;
+        screen->soundOn = [[selected objectForKey:@"sound"] boolValue];
+        screen->resizeOn = [[selected objectForKey:@"auto_resize"] boolValue];
+        Replace(&screen->snapshot,snapshot);
+        Replace(&screen->selected,selected);
+        [screens setObject:screen forKey:key];
+        [screen makeWindow];
+        [screen layout];
+        [screen connectScreen];
+    }
+    if ([screen->window isMiniaturized]) [screen->window deminiaturize:nil];
+    [screen->window makeKeyAndOrderFront:nil];
+}
+- (void)connectScreen {
     Replace(&problem,nil);
     [display setInputEnabled:[[selected objectForKey:@"state"] isEqual:@"running"]];
+    [display setSoundEnabled:soundOn];
+    [display setAutomaticResize:resizeOn];
     [display connectToSocket:[selected objectForKey:@"vnc"]];
     [window makeFirstResponder:library];
 }
 - (void)closeGuest {
-    if (!viewing) return;
-    viewing = NO;
-    LMWindowSetFullScreen(window,NO);
-    [display disconnect];
-    Replace(&displayStatus,nil);
-    [self layout];
+    if (viewing && !closing) [window close];
 }
 - (void)display:(VMDisplay *)view status:(NSString *)message {
     Replace(&displayStatus,message);
@@ -1678,7 +1990,8 @@ static NSArray *ImageTypes(void) {
     }
     if (!down) return NO;
     if (key == 27) {
-        if (VMCopyTitle([job name])) [self cancelCopy:nil];
+        if (transferVerb && job) [self stopTransfer:nil];
+        else if (VMCopyTitle([job name])) [self cancelCopy:nil];
         else if (catalogFlow) [self closeCatalog];
         else if (LMWindowIsFullScreen(window)) [self toggleFullScreen:nil];
         else if (showingPoints) [self closePoints:nil];
@@ -1707,8 +2020,13 @@ static NSArray *ImageTypes(void) {
             return YES;
         }
     }
-    if (control && key == 'o') { [self choose:nil]; return YES; }
-    if (control && (key == 'n' || key == 'd')) { [self openCatalog:nil]; return YES; }
+    if (viewing && control && key == 'p') { [self power:nil]; return YES; }
+    if (viewing && control && key == 's') { [self saveScreenshot:nil]; return YES; }
+    if (!viewing && control && key == 'b') { [self sandbox:nil]; return YES; }
+    if (!viewing && control && key == ',') { [self edit:nil]; return YES; }
+    if (control && key == 'l') { [self showLibrary:nil]; return YES; }
+    if (!viewing && control && key == 'o') { [self choose:nil]; return YES; }
+    if (!viewing && control && (key == 'n' || key == 'd')) { [self openCatalog:nil]; return YES; }
     if (key == NSTabCharacter || key == NSBackTabCharacter) {
         NSUInteger n = [keyOrder count];
         if (!n) return YES;

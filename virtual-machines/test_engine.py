@@ -590,6 +590,79 @@ class Machines(unittest.TestCase):
             (runtime / name).unlink(missing_ok=True)
         runtime.rmdir()
 
+    def test_exchange_permissions_and_review(self):
+        row = self.vm("create", self.img, "--memory", "512")
+        ident = row["id"]
+        self.assertEqual((row["clipboard"], row["files"]), (False, False))
+        live = self.vm("start", ident)
+        channel = Path(live["vnc"]).with_name("exchange")
+        self.assertFalse(channel.exists())
+        receive = ("receive-text", ident)
+        disabled = self.vm(*receive, "--yes", "--if-revision", live["revision"], rejected=True)
+        self.assertIn("turn on sharing", disabled["error"])
+        self.vm("configure", ident, "--clipboard", "on", rejected=True)
+
+        self.vm("force-off", ident, "--yes")
+        row = self.vm("configure", ident, "--clipboard", "on")
+        self.assertEqual((row["clipboard"], row["files"]), (True, False))
+        live = self.vm("start", ident)
+        channel = Path(live["vnc"]).with_name("exchange")
+        self.assertTrue(channel.is_socket())
+        self.assertEqual(channel.parent.stat().st_mode & 0o077, 0)
+        monitor = Monitor(channel.with_name("qmp"), ident)
+        try:
+            self.assertIn("exchange", {device["label"] for device in monitor.call("query-chardev")})
+        finally:
+            monitor.close()
+        for confirmation in (("--yes",), ("--if-revision", live["revision"])):
+            unreviewed = self.vm(*receive, *confirmation, rejected=True)
+            self.assertIn("Confirm this transfer", unreviewed["error"])
+        file_disabled = self.vm("send-file", ident, "--path", self.img, "--if-source", "unused",
+                                "--yes", "--if-revision", live["revision"], rejected=True)
+        self.assertIn("turn on sharing", file_disabled["error"])
+        absent = self.vm(*receive, "--yes", "--if-revision", live["revision"], rejected=True)
+        self.assertIn("spice-vdagent", absent["error"])
+
+        self.vm("force-off", ident, "--yes")
+        restarted = self.vm("start", ident)
+        self.assertNotEqual(restarted["revision"], live["revision"])
+        stale = self.vm(*receive, "--yes", "--if-revision", live["revision"], rejected=True)
+        self.assertIn("Review the transfer again", stale["error"])
+
+    def test_exchange_releases_machine_lock(self):
+        row = self.vm("create", self.img, "--memory", "512", "--clipboard", "on")
+        ident = row["id"]
+        live = self.vm("start", ident)
+        runtime = Path(live["vnc"]).parent
+        command = [CLI, "--json", "receive-text", ident, "--yes", "--if-revision", live["revision"]]
+        with subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as job:
+            directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    self.assertIsNone(job.poll())
+                    try:
+                        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        break
+                    fcntl.flock(directory, fcntl.LOCK_UN)
+                    time.sleep(0.01)
+                else:
+                    self.fail("the approved exchange never connected")
+            finally:
+                os.close(directory)
+
+            duplicate = self.vm("receive-text", ident, "--yes", "--if-revision", live["revision"], rejected=True)
+            self.assertIn("already in progress", duplicate["error"])
+            current = self.vm("show", ident)
+            self.assertEqual(current["state"], "running")
+            self.assertEqual(self.vm("force-off", ident, "--yes")["state"], "stopped")
+            stdout, stderr = job.communicate(timeout=5)
+            self.assertEqual(job.returncode, 1)
+            self.assertEqual(stderr, b"")
+            self.assertIn("spice-vdagent", json.loads(stdout)["error"])
+
+
     @unittest.skipUnless(platform.machine() == "x86_64", "The boot sector fixture uses BIOS")
     def test_boot_input_races_and_lifecycle(self):
         with self.img.open("ab") as image:

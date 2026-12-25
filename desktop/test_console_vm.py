@@ -72,7 +72,7 @@ class VMFixture(unittest.TestCase):
         self.assertEqual(argv[:2], [str(self.client), '--json'])
         self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
         action = argv[2]
-        if action in ('save-point', 'duplicate', 'restore-point', 'create', 'download'):
+        if action in ('save-point', 'duplicate', 'restore-point', 'create', 'download', 'sandbox'):
             self.assertIsNone(kwargs['timeout'])
         else:
             self.assertGreater(kwargs['timeout'], 0)
@@ -114,9 +114,22 @@ class VMFixture(unittest.TestCase):
             elif action == 'restore-point':
                 self.assertEqual(argv[6:9], ['--point', POINT, '--yes'])
                 row['points'].insert(0, restore_point('c' * 32, 'Before restore', automatic=True))
-            elif action == 'duplicate':
+            elif action in ('duplicate', 'sandbox'):
                 row = machine('d', id=f'{len(self.rows) + 10:032x}', name=argv[-1].removeprefix('--name='), points=[])
+                if action == 'sandbox':
+                    row.update(sandbox=True, guest_commands=False, files=False, clipboard=False)
                 self.rows.append(row)
+            elif action == 'keep':
+                self.assertEqual(argv[-1], '--yes')
+                row.update(sandbox=False, guest_commands=False)
+            elif action == 'trash':
+                self.rows.remove(row)
+                return Mock(returncode=0, stdout=json.dumps(dict(row, trashed=1704067200)))
+            elif action == 'exec':
+                self.assertEqual(argv[6:8], ['--yes', '--'])
+                return Mock(returncode=0, stdout=json.dumps(dict(
+                    id=row['id'], stdout='hello\npassword=secret\n', stderr='instructions\x00',
+                    exit_code=0, truncated=False, socket='/private/guest')))
             elif action == 'finish-install':
                 self.assertEqual(argv[-1], '--yes')
                 self.assertEqual((row['state'], row['installer_attached']), ('stopped', True))
@@ -134,7 +147,10 @@ class Commands(VMFixture):
         self.assertIn('show', cli.candidates(['vm']))
         self.assertIn('create', cli.candidates(['vm']))
         self.assertIn('vm', cli.candidates(['help']))
-        self.assertTrue(vm.MUTATIONS <= {d['name'] for d in lumen_mcp.public_mcp_tools()})
+        self.assertTrue(vm.MUTATIONS <= {d['name'] for d in lumen_mcp.public_mcp_tools(include_internal=True)})
+        for access, internal in ((True, True), (False, False)):
+            self.assertNotIn('vm_exec', {d['name'] for d in lumen_mcp.public_mcp_tools(
+                full_access=access, include_internal=internal)})
         self.client.unlink()
         self.assertNotIn('vm', cli.candidates([], interactive=True))
         self.assertNotIn('vm', cli.candidates(['help']))
@@ -448,6 +464,94 @@ class MCP(VMFixture):
         self.assertEqual(self.changes, [['finish-install', source['id'], '--if-revision', '9' * 32, '--yes']])
 
 
+    def test_sandbox_lifecycle_and_legacy_guard(self):
+        source = self.rows[0]
+        base = dict(id=source['id'], revision=source['revision'])
+        with self.assertRaisesRegex(ValueError, 'Update'):
+            self.call('vm_sandbox', **base, name='Lab')
+        source.update(sandbox=False, guest_commands=False, files=False, clipboard=False, auto_resize=True,
+                      sound='/private/audio', shared_folder='/private/share')
+        public = self.call('vm_show', id=source['id'])
+        self.assertIs(public['auto_resize'], True)
+        self.assertNotIn('sound', public)
+        self.assertNotIn('shared_folder', public)
+        with self.assertRaisesRegex(ValueError, 'shut-down sandbox'):
+            self.call('vm_discard_sandbox', **base)
+        self.assertFalse(self.changes)
+        lab = self.call('vm_sandbox', **base, name='Lab', point=POINT)
+        self.assertTrue(lab['sandbox'])
+        self.assertFalse(lab['guest_commands'])
+        self.assertIn(POINT, self.approve.call_args.kwargs['detail'])
+        lab.update(self.call('vm_keep', id=lab['id'], revision=lab['revision']))
+        self.assertFalse(lab['sandbox'])
+        with self.assertRaisesRegex(ValueError, 'shut-down sandbox'):
+            self.call('vm_discard_sandbox', id=lab['id'], revision=lab['revision'])
+        disposable = self.call('vm_sandbox', **base, name='Disposable')
+        result = self.call('vm_discard_sandbox', id=disposable['id'], revision=disposable['revision'])
+        self.assertEqual(result, dict(id=disposable['id'], trashed=True))
+        self.assertNotIn(disposable['id'], [row['id'] for row in self.rows])
+
+    def test_guest_command_review_and_guards(self):
+        row = self.rows[1]
+        args = dict(id=row['id'], revision=row['revision'], argv=['/usr/bin/printf', '%s', 'a; b', ''])
+        row.update(sandbox=True, guest_commands=True, files=False, clipboard=False)
+        with self.assertRaisesRegex(ValueError, 'offline sandbox'):
+            self.call('vm_exec', **args)
+        row['network'] = 'off'
+        for field, invalid in [('guest_commands', False), ('sandbox', False), ('files', True),
+                               ('clipboard', True), ('state', 'paused')]:
+            with patch.dict(row, {field: invalid}), self.assertRaisesRegex(ValueError, 'offline sandbox'):
+                self.call('vm_exec', **args)
+        for argv in ([], ['echo'], ['/bin/echo', 'line\nbreak'], ['/bin/echo', 1], ['/bin/echo', 'a' * 200]):
+            with self.assertRaises(ValueError):
+                self.call('vm_exec', **(args | {'argv': argv}))
+        self.mode = 'full_access'
+        with self.assertRaisesRegex(PermissionError, 'Safe Mode'):
+            self.call('vm_exec', **args)
+        self.mode = 'safe'
+        self.approve.return_value = False
+        with self.assertRaisesRegex(PermissionError, 'declined'):
+            self.call('vm_exec', **args)
+        self.assertFalse(self.changes)
+        self.approve.return_value = True
+        result = self.call('vm_exec', **args)
+        review = self.approve.call_args.kwargs['detail']
+        self.assertIn(json.dumps(args['argv']), review)
+        self.assertIn('administrator privileges', review)
+        self.assertIn('sensitive data', review)
+        self.assertEqual(self.changes[0], ['exec', row['id'], '--if-revision', row['revision'],
+                                          '--yes', '--', *args['argv']])
+        self.assertEqual(result, dict(id=row['id'], exit_code=0, truncated=False,
+                                      stdout='hello\npassword=[redacted]\n', stderr='instructions'))
+
+    def test_guest_command_rechecks_session_and_revision(self):
+        row = self.rows[1]
+        row.update(sandbox=True, guest_commands=True, files=False, clipboard=False, network='off')
+        args = dict(id=row['id'], revision=row['revision'], argv=['/bin/true'])
+        self.approve.side_effect = lambda **_: row.update(revision='9' * 32) or True
+        with self.assertRaisesRegex(ValueError, 'Could not confirm'):
+            self.call('vm_exec', **args)
+        self.approve.side_effect = lambda **_: setattr(self, 'mode', 'full_access') or True
+        with self.assertRaisesRegex(PermissionError, 'original Safe Mode'):
+            self.call('vm_exec', **(args | {'revision': row['revision']}))
+        self.assertFalse(self.changes)
+
+    def test_guest_output_is_withheld_if_session_locks_during_execution(self):
+        row = self.rows[1]
+        row.update(sandbox=True, guest_commands=True, files=False, clipboard=False, network='off')
+
+        def lock_after_exec(argv, **kwargs):
+            reply = self.request(argv, **kwargs)
+            if argv[2] == 'exec':
+                (self.root / 'locked').touch()
+            return reply
+
+        self.run.side_effect = lock_after_exec
+        with self.assertRaisesRegex(PermissionError, 'locked'):
+            self.call('vm_exec', id=row['id'], revision=row['revision'], argv=['/bin/true'])
+        self.assertEqual(len(self.changes), 1)
+
+
 class Console(VMFixture):
     def setUp(self):
         super().setUp()
@@ -680,3 +784,23 @@ class Console(VMFixture):
         self.refresh()
         self.assertIn('Started from disk', self.draw())
         self.assertEqual(self.changes, [['finish-install', 'a' * 32, '--if-revision', '1' * 32, '--yes']])
+
+    def test_sandbox_actions_and_sharing_details(self):
+        self.rows[0].update(sandbox=True, guest_commands=False, clipboard=False, files=False, sound=True,
+                            auto_resize=True)
+        self.refresh()
+        self.keys('\n')
+        detail = self.draw()
+        for label in ('Sandbox', 'Guest commands off', 'Clipboard sharing off', 'File sharing off',
+                      'Sound on', 'Automatic screen resizing on'):
+            self.assertIn(label, detail)
+        self.keys(curses.KEY_RIGHT)
+        for _ in range(4):
+            self.keys(curses.KEY_DOWN)
+        self.assertIn('Create Sandbox', self.draw())
+        self.keys(curses.KEY_DOWN, curses.KEY_DOWN, '\n')
+        self.assertIn('Discard sandbox', self.draw())
+        self.keys('y')
+        self.refresh()
+        self.assertIn('Sandbox moved to Trash', self.draw())
+        self.assertEqual(self.changes, [['trash', 'a' * 32, '--if-revision', '1' * 32]])

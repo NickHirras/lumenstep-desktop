@@ -173,7 +173,7 @@ Nested windows cannot secure the host. Use your host’s screen lock. `./lumen p
 
 The desktop depends on the session, the [boot theme](#startup-and-shutdown), PAM and systemd login integration, D-Bus user sessions, polkit with a standalone MATE authentication agent, XDG tools, standard user directories, shared MIME data and the GTK desktop portal. The shell and Online Accounts depend on the desktop keyring and on the module that opens it with your sign-in password, so widget keys and account passwords have somewhere to go from the first sign-in and nothing asks you to set a keyring up. An account that signs in without typing a password has no Login keyring; the first key it saves asks for a keyring password instead. Standard directories are initialized inside the personal profile. The minimal session retains its own smaller set of requirements.
 
-[Virtual Machines](../virtual-machines/README.md) is a separate, optional package. It depends on the matching runtime, Bubblewrap, Python, CA certificates for verified installer downloads, QEMU utilities, and either QEMU x86 with OVMF on amd64 or QEMU Arm with AAVMF on arm64. Installing it enables the VM commands in Lumen and Desktop MCP. The desktop metapackage leaves QEMU out.
+[Virtual Machines](../virtual-machines/README.md) is a separate, optional package. It depends on the matching runtime, Bubblewrap, Python, CA certificates for verified installer downloads, the PulseAudio client library for guest playback, QEMU utilities, and either QEMU x86 with OVMF on amd64 or QEMU Arm with AAVMF on arm64. Installing it enables the VM commands in Lumen and Desktop MCP. The desktop metapackage leaves QEMU out.
 
 With APT’s default settings the [recommendations](recommends) also cover the following groups.
 

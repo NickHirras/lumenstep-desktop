@@ -29,6 +29,7 @@ from urllib.parse import quote_from_bytes, unquote_to_bytes
 _here = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path("/usr/lib/lumenstep/work/virtual-machines") if _here == Path("/usr/bin") else _here))
 import vm_catalog
+import vm_guest
 from vm_identify import identify
 
 MiB, GiB = 1 << 20, 1 << 30
@@ -44,6 +45,8 @@ FIRMWARE = {
 }
 BOUNDS = {"memory": (256, 65536), "cpus": (1, 32), "disk": (1, 2048)}
 EDITABLE = ("name", "memory", "cpus", "network", "firmware")
+FEATURES = dict(sound=True, auto_resize=True, clipboard=False, files=False)
+EXCHANGE = ("send-file", "send-text", "receive-text")
 
 
 def require(condition, message):
@@ -125,6 +128,15 @@ def validate(config):
                 f"Choose a value between {low} and {high} for {field}.")
     require(config["arch"] == ARCH, "This machine was created for another kind of processor.")
     require(config["network"] in ("off", "nat"), "Choose Off or NAT for networking.")
+    for key, default in FEATURES.items():
+        require(type(config.get(key, default)) is bool, "Check this machine’s display and sharing settings.")
+    sandbox = config.get("sandbox", False)
+    guest_commands = config.get("guest_commands", False)
+    require(type(sandbox) is bool and type(guest_commands) is bool, "Invalid disposable environment settings.")
+    require(sandbox or not guest_commands, "Guest commands are available only in disposable environments.")
+    require(not sandbox or (config["network"] == "off" and not config.get("clipboard", False)
+                            and not config.get("files", False)),
+            "Disposable environments keep networking, clipboard and file sharing off.")
     require(config["firmware"] == "uefi" or (config["firmware"] == "bios" and ARCH == "amd64"),
             "Choose UEFI for this processor.")
 
@@ -160,7 +172,7 @@ def sync(folder):
 
 def sandbox():
     # Only the selected VM's files will be mounted. No HOME, session bus,
-    # display server, host /proc, shared clipboard, guest agent or host drives.
+    # display server, host /proc, desktop sound server or host drives.
     return ["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--new-session",
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
             "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--tmpfs", "/tmp",
@@ -210,13 +222,13 @@ def source_id(info):
     return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
 
-def open_image(path, expected):
+def open_image(path, expected, *, allow_empty=False):
     stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
     try:
         info = os.fstat(stream.fileno())
         require(expected is None or source_id(info) == expected, "The image changed. Choose it again.")
         require(stat.S_ISREG(info.st_mode), "Choose a regular image file.")
-        require(0 < info.st_size <= 2048 * GiB, "Choose a nonempty image up to 2 TiB.")
+        require((allow_empty or info.st_size > 0) and info.st_size <= 2048 * GiB, "Choose a nonempty image up to 2 TiB.")
         return stream
     except BaseException:
         stream.close()
@@ -324,6 +336,8 @@ def create(args):
     for key in (*EDITABLE, "disk"):
         override = getattr(args, key)
         config[key] = profile[key] if override is None else override
+    for key, default in FEATURES.items():
+        config[key] = default if getattr(args, key, None) is None else getattr(args, key) == "on"
     validate(config)
     folder = LIBRARY / uuid.uuid4().hex
     with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".import-") as temp:
@@ -367,7 +381,8 @@ class Monitor:
         self.sock.settimeout(1.5)
         try:
             self.sock.connect(str(path))
-            _, uid, _ = struct.unpack("3i", self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            self.peer = self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            _, uid, _ = struct.unpack("3i", self.peer)
             require(uid == os.getuid(), "Cannot verify the owner of this virtual machine.")
             self.stream = self.sock.makefile("rb")
             require("QMP" in self.read(), "Cannot recognize this virtual machine.")
@@ -435,9 +450,9 @@ def command(folder, config, lease, kvm):
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-machine", "virt" if arm else "q35", "-accel", "kvm" if kvm else "tcg",
             "-cpu", "host" if kvm else "max", "-m", str(config["memory"]), "-smp", str(config["cpus"]),
-            "-display", "none", "-vnc", "unix:/control/vnc,share=force-shared",
+            "-display", "none", "-vnc", "unix:/control/vnc,share=force-shared,audiodev=guest",
             "-qmp", "unix:/control/qmp,server=on,wait=off",
-            "-device", "virtio-gpu-pci" if arm else "VGA", "-device", "qemu-xhci",
+            "-device", "virtio-gpu-pci" if arm else "virtio-vga", "-device", "qemu-xhci",
             "-device", "usb-tablet", "-device", "virtio-rng-pci",
             "-nic", "none" if config["network"] == "off" else
             ("user,model=virtio-net-pci" if arm else "user,model=e1000e")]
@@ -471,6 +486,19 @@ def command(folder, config, lease, kvm):
             qemu += ["-device", "virtio-scsi-pci"]
         qemu += ["-drive", "if=none,id=optical,media=cdrom,readonly=on,format=raw,file=/disc", "-device",
                  ("scsi-cd" if arm else "ide-cd,bus=ide.1") + ",drive=optical,id=cdrom,bootindex=2"]
+    # Only output samples travel over the private display connection. QEMU
+    # has no access to the desktop sound server, microphone or clipboard.
+    qemu += ["-audiodev", "none,id=guest", "-device", "intel-hda",
+             "-device", "hda-output,audiodev=guest"]
+    sharing = config.get("clipboard") or config.get("files")
+    if sharing or config.get("guest_commands"):
+        qemu += ["-device", "virtio-serial-pci,id=ports"]
+    if sharing:
+        qemu += ["-chardev", "socket,id=exchange,path=/control/exchange,server=on,wait=off",
+                 "-device", "virtserialport,bus=ports.0,chardev=exchange,name=com.redhat.spice.0"]
+    if config.get("guest_commands", False):
+        qemu += ["-chardev", "socket,id=qga,path=/control/qga,server=on,wait=off",
+                 "-device", "virtserialport,bus=ports.0,chardev=qga,name=org.qemu.guest_agent.0"]
     return bind + ["--"] + qemu
 
 
@@ -491,6 +519,7 @@ def start(folder, config):
             "There is too little free memory. Close another app or lower this machine’s memory.")
     check_space(folder)
     runtime = controls(folder, config, create=True)
+    config["boot_id"] = uuid.uuid4().hex
     accelerators = [False]
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
         accelerators.insert(0, True)
@@ -501,7 +530,7 @@ def start(folder, config):
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             # A failed launch can leave stale sockets. Remove them only after
             # obtaining the independent worker lease, never on a QMP error.
-            for path in (runtime / "vnc", runtime / "qmp"):
+            for path in (runtime / "vnc", runtime / "qmp", runtime / "qga", runtime / "exchange"):
                 if path.is_socket():
                     path.unlink()
             worker = subprocess.Popen(command(folder, config, lease.fileno(), kvm),
@@ -529,7 +558,7 @@ def start(folder, config):
 MAX_POINTS = 64
 MAX_CONFIG = 256 * 1024
 POINT_SETTINGS = ("memory", "cpus", "firmware", "media")
-COPY_COMMANDS = ("create", "download", "duplicate", "save-point", "restore-point")
+COPY_COMMANDS = ("create", "download", "duplicate", "sandbox", "save-point", "restore-point")
 
 
 def slot_files(slot):
@@ -659,13 +688,15 @@ def point_action(folder, config, args):
         commit_slot(folder, updated, source, files)
         return record(folder, updated, "stopped")
 
-    if verb == "duplicate":
+    if verb in ("duplicate", "sandbox"):
         # Never copy a running session, network permission, controls or history.
         updated = {key: config[key] for key in ("arch", "disk", "format", "iso", "trashed")}
         for key in ("os", "disk_bytes"):
             if key in config:
                 updated[key] = config[key]
         updated.update(name=args.name, network="off", **{k: (point or config)[k] for k in POINT_SETTINGS})
+        if verb == "sandbox":
+            updated["sandbox"] = True
         validate(updated)
         target = LIBRARY / uuid.uuid4().hex
         with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".duplicate-") as tmp:
@@ -785,7 +816,12 @@ def boot_tips(item):
 
 def record(folder, config, state, trash_stamp=None):
     identity = config["id"] if trash_stamp else folder.name
-    item = dict(config, id=identity, state=state, vnc="")
+    item = dict(config, id=identity, state=state, vnc="", sandbox=config.get("sandbox", False),
+                guest_commands=config.get("guest_commands", False))
+    for key, default in FEATURES.items():
+        item.setdefault(key, default)
+    if state == "stopped":
+        item.pop("boot_id", None)
     item.setdefault("disk_bytes", config["disk"] * GiB)
     if state in ("running", "paused"):
         item["vnc"] = str(controls(folder, config) / "vnc")
@@ -1055,12 +1091,24 @@ def action(folder, config, args, lease, monitor):
                 raise
         if verb == "start":
             return start(folder, config)
-        if verb in ("save-point", "duplicate", "restore-point", "delete-point"):
+        if verb in ("save-point", "duplicate", "sandbox", "restore-point", "delete-point"):
+            if verb == "sandbox":
+                require(args.if_revision, "Review the source machine first. Use --if-revision to confirm.")
             return point_action(folder, config, args)
         if verb == "configure":
+            for key in FEATURES:
+                if getattr(args, key) is not None:
+                    config[key] = getattr(args, key) == "on"
             for key in EDITABLE:
                 if getattr(args, key) is not None:
                     config[key] = getattr(args, key)
+            if args.guest_commands is not None:
+                require(config.get("sandbox", False), "Guest commands are available only in disposable environments.")
+                config["guest_commands"] = args.guest_commands == "on"
+        elif verb == "keep":
+            require(args.yes and args.if_revision, "Review the environment first. Confirm with --yes and --if-revision.")
+            require(config.get("sandbox", False), "This machine is already a regular virtual machine.")
+            config.update(sandbox=False, guest_commands=False)
         elif verb == "insert":
             require(config["iso"] and not config["media"], "There is no ejected disc to insert.")
             config["media"] = config["iso"]
@@ -1072,7 +1120,8 @@ def action(folder, config, args, lease, monitor):
     return record(folder, config, state)
 
 
-def machine(folder, args):
+@contextlib.contextmanager
+def locked_machine(folder):
     require(ID.fullmatch(folder.name) and folder.parent == LIBRARY and folder.exists(),
             "Cannot find this virtual machine. Refresh the library or check the ID.")
     with contextlib.ExitStack() as stack:
@@ -1086,7 +1135,88 @@ def machine(folder, args):
         monitor = None
         if running(lease):
             monitor = stack.enter_context(contextlib.closing(Monitor(controls(folder, config) / "qmp", folder.name)))
+        yield config, lease, monitor
+
+
+def exchange(folder, args):
+    """Open the reviewed guest's channel before unlocking, then let power
+    actions and library refreshes proceed even if the guest stops responding."""
+    import vm_exchange
+    def cancel(*_):
+        raise vm_exchange.ExchangeCancelled("Transfer stopped. Check the guest before retrying.")
+
+    signal.signal(signal.SIGTERM, cancel)
+    signal.signal(signal.SIGINT, cancel)
+    verb = args.command
+    require(args.yes and args.if_revision, "Confirm this transfer with --yes and --if-revision.")
+    if verb == "receive-text" and not args.json:
+        require(not sys.stdout.isatty(), "Use --json or redirect the text to a file.")
+    if verb == "send-text":
+        data = sys.stdin.buffer.read(vm_exchange.MAX_TEXT + 1)
+        require(0 < len(data) <= vm_exchange.MAX_TEXT, "Choose up to 64 KiB of plain text.")
+        text = data.decode("utf-8")
+    with locked_machine(folder) as (config, lease, monitor):
+        require(not config["trashed"] and monitor and monitor.state() == "running",
+                "Start or resume this machine first.")
+        require(config.get("files" if verb == "send-file" else "clipboard") and not config.get("sandbox"),
+                "Shut down the machine and turn on sharing in its settings first.")
+        require(args.if_revision == record(folder, config, "running")["revision"],
+                "This machine has changed. Review the transfer again.")
+        channel = vm_exchange.connect(controls(folder, config) / "exchange", monitor.peer)
+    result = dict(id=folder.name)
+    with contextlib.closing(channel):
+        if verb == "send-text":
+            vm_exchange.send_text(channel, text)
+        elif verb == "receive-text":
+            result["text"] = vm_exchange.receive_text(channel)
+        else:
+            last_report = 0
+
+            def progress(done, total):
+                nonlocal last_report
+                if args.progress and (done == total or time.monotonic() - last_report >= .1):
+                    print(json.dumps(dict(done=done, total=total)), file=sys.stderr, flush=True)
+                    last_report = time.monotonic()
+
+            info = args.path.lstat()
+            require(stat.S_ISREG(info.st_mode) and source_id(info) == args.if_source,
+                    "The file changed. Choose it again.")
+            require(info.st_size <= vm_exchange.MAX_FILE, "Choose a file up to 512 MiB.")
+            with open_image(args.path, args.if_source, allow_empty=True) as stream:
+                vm_exchange.send_file(channel, stream, args.path.name, info.st_size, progress)
+    return result
+
+
+def machine(folder, args):
+    if args.command in EXCHANGE:
+        return exchange(folder, args)
+    with locked_machine(folder) as (config, lease, monitor):
         return action(folder, config, args, lease, monitor)
+
+
+def review_guest_command(folder, config, monitor, args):
+    state = monitor.state() if monitor else "stopped"
+    item = record(folder, config, state)
+    require(args.if_revision == item["revision"], "This machine has changed. Review it again before continuing.")
+    require(not config["trashed"] and config.get("sandbox", False) and config.get("guest_commands", False),
+            "Enable guest commands on this disposable environment while it is shut down.")
+    require(state == "running", "Start or resume this disposable environment before running a guest command.")
+
+
+def guest_exec(folder, args):
+    require(args.yes and args.if_revision, "Review the guest command first. Confirm with --yes and --if-revision.")
+    data = vm_guest.exec_request(args.program)
+    with contextlib.ExitStack() as stack:
+        with locked_machine(folder) as (config, _, monitor):
+            review_guest_command(folder, config, monitor, args)
+            agent = vm_guest.GuestAgent(controls(folder, config) / "qga", monitor.peer)
+            stack.callback(agent.close)
+        agent.synchronize()
+        with locked_machine(folder) as (config, _, monitor):
+            review_guest_command(folder, config, monitor, args)
+            require(monitor.peer == agent.peer, "The running machine changed. Review it again before continuing.")
+            agent.start(data)
+        return dict(id=folder.name, **agent.result())
 
 
 def library(args):
@@ -1099,7 +1229,7 @@ def library(args):
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             # One lost monitor or damaged settings file must not hide other VMs.
             item = dict(defaults(), id=folder.name, name="Unavailable machine", state="unavailable",
-                        media="", iso="", revision="", vnc="", trashed=0)
+                        media="", iso="", revision="", vnc="", trashed=0, sandbox=False, guest_commands=False)
         (trash if item["trashed"] else machines).append(item)
     if args.command != "list" or args.trash:
         for ident, folder in trash_entries():
@@ -1139,12 +1269,19 @@ def parse():
         ("trash", "move a stopped machine to Trash"), ("restore", "restore from Trash"),
         ("purge", "permanently delete a machine in Trash, including its disk and restore points"),
         ("points", "list the restore points of a machine"),
+        ("send-file", "send one reviewed file to a running guest"),
+        ("send-text", "offer plain text from standard input for one guest paste"),
+        ("receive-text", "receive a single guest copy as plain text"),
         ("save-point", "save the disk and settings of a shut-down machine"),
         ("duplicate", "make an independent, offline copy of a machine or restore point"),
+        ("sandbox", "make an independent, offline disposable environment"),
+        ("keep", "turn a shut-down disposable environment into a regular machine"),
+        ("exec", "run an approved command inside a running disposable environment"),
         ("restore-point", "restore a point, keeping the current state as a new point"),
         ("delete-point", "permanently delete one restore point"),
     ):
-        cmd = commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        usage = "%(prog)s ID --if-revision REV --yes -- PROGRAM [ARG ...]" if verb == "exec" else None
+        cmd = commands.add_parser(verb, help=help_text, usage=usage, allow_abbrev=False)
         if verb == "download":
             cmd.add_argument("slug", help="ID from catalog")
             cmd.add_argument("--if-digest", help="require this exact catalog checksum")
@@ -1156,22 +1293,42 @@ def parse():
         else:
             cmd.add_argument("id", help="full machine ID from list")
             if verb not in ("show", "points"):
-                cmd.add_argument("--if-revision", help="require this exact observed revision")
+                cmd.add_argument("--if-revision", required=verb in ("sandbox", "keep", "exec"),
+                                 help="require this exact observed revision")
+        if verb in EXCHANGE:
+            cmd.add_argument("--yes", action="store_true", help="confirm this one transfer")
+        if verb == "send-file":
+            cmd.add_argument("--path", required=True, type=Path)
+            cmd.add_argument("--if-source", required=True, help="DEV:INO:SIZE:MTIME_NS:CTIME_NS from lstat")
+            cmd.add_argument("--progress", action="store_true")
         if verb in COPY_COMMANDS:
             cmd.add_argument("--progress", action="store_true", help="report JSON copy progress on stderr")
-        if verb in ("save-point", "duplicate"):
+        if verb in ("save-point", "duplicate", "sandbox"):
             cmd.add_argument("--name", required=True)
-        if verb in ("restore-point", "delete-point", "duplicate"):
-            cmd.add_argument("--point", required=verb != "duplicate", help="full restore point ID from points")
-        if verb in ("force-off", "purge", "delete-point", "restore-point", "finish-install"):
+        if verb in ("restore-point", "delete-point", "duplicate", "sandbox"):
+            cmd.add_argument("--point", required=verb in ("restore-point", "delete-point"),
+                             help="full restore point ID from points")
+        if verb in ("force-off", "purge", "delete-point", "restore-point", "finish-install", "keep", "exec"):
             cmd.add_argument("--yes", action="store_true", help="confirm the reviewed action")
         if verb in ("create", "download", "configure"):
             cmd.add_argument("--name")
             cmd.add_argument("--memory", type=int, help="memory in MiB")
             cmd.add_argument("--cpus", type=int)
             cmd.add_argument("--firmware", choices=("uefi", "bios"))
+            for key in FEATURES:
+                cmd.add_argument("--" + key.replace("_", "-"), choices=("on", "off"))
             cmd.add_argument("--network", choices=("off", "nat"), help="NAT allows host and network access")
-    return parser.parse_args()
+        if verb == "configure":
+            cmd.add_argument("--guest-commands", choices=("off", "on"), help="allow commands in a disposable guest")
+    argv = sys.argv[1:]
+    if next((arg for arg in argv if arg != "--json"), None) != "exec":
+        return parser.parse_args(argv)
+    # Separate guest arguments before argparse can interpret them as host flags.
+    separator = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:separator])
+    args.program = argv[separator + 1:]
+    require(args.program, "Use -- followed by the absolute guest program path and arguments.")
+    return args
 
 
 def byte_size(size):
@@ -1204,7 +1361,9 @@ def main():
         else:
             require(ID.fullmatch(args.id), "Use the full virtual machine ID from lumen-vm list.")
             folder = LIBRARY / args.id
-            if args.command in ("show", "restore", "purge") and (args.command != "show" or not folder.exists()):
+            if args.command == "exec":
+                result = guest_exec(folder, args)
+            elif args.command in ("show", "restore", "purge") and (args.command != "show" or not folder.exists()):
                 matches = [f for ident, f in trash_entries() if ident == args.id]
                 require(len(matches) <= 1, "More than one machine has this ID. Check Trash in Files.")
                 result = trashed_machine(matches[0], args.id, args) if matches else machine(folder, args)
@@ -1212,7 +1371,7 @@ def main():
                 result = machine(folder, args)
     if args.command == "points":
         result = result["points"]
-    if args.json:
+    if args.json or args.command == "exec":
         print(json.dumps(result))
     elif args.command == "catalog":
         for entry in result:
@@ -1231,6 +1390,11 @@ def main():
     elif args.command == "defaults":
         print(f'{ARCH}   {result["cpus"]} CPUs   {result["memory"]} MiB   {result["disk"]} GiB   '
               f'{result["firmware"]}   Network {result["network"]}')
+    elif args.command in EXCHANGE:
+        if args.command == "receive-text":
+            sys.stdout.write(result["text"])
+        else:
+            print("Sent to", args.id)
     elif args.command == "purge":
         print("Deleted", args.id)
     else:
@@ -1241,6 +1405,10 @@ def main():
         for row in rows:
             print(row["id"], "Trash" if row["trashed"] else row["state"], row["name"], sep="   ")
             if args.command == "show":
+                if row.get("sandbox"):
+                    print("Sandbox   Guest commands", "on" if row.get("guest_commands") else "off")
+                print("Share text", "on" if row.get("clipboard") else "off",
+                      "  Send files", "on" if row.get("files") else "off")
                 print(f'{row["cpus"]} CPUs   {row["memory"]} MiB   {row["disk"]} GiB   '
                       f'{row["firmware"]}   Network {row["network"]}   Disc {row["media"] or "none"}')
                 print(f'On this computer: {byte_size(row["storage_bytes"])} including '

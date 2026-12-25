@@ -113,7 +113,13 @@ int main(int argc, const char **argv) {
         target:harness action:@selector(sheetDone:)];
     [sheet2 addField:@"name" label:@"Destination" required:YES value:@"/tmp/Studio"
         help:nil remedy:@"Choose a folder."];
+    for (int i=0; i<4; i++)
+        [sheet2 addField:[NSString stringWithFormat:@"extra%d",i] label:@"Folder" required:NO
+            value:@"" help:nil remedy:@"Choose a folder."];
     NSButton *details = [sheet2 addDetailsDisclosure:@"More options"];
+    NSView *page = [details superview];
+    assert(NSMaxY([details frame]) > NSHeight([page visibleRect]));
+    assert(NSMinY([page visibleRect]) == 0);
     NSTextField *optional = [sheet2 addField:@"option" label:@"Option" required:YES
         value:@"Draft" help:nil remedy:@"Enter a value."];
     assert([optional isHidden]);

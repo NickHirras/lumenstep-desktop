@@ -16,6 +16,9 @@
     VMGuestLink *link;
     NSBitmapImageRep *bitmap;
     BOOL held[256], inputDisabled;
+    BOOL automaticResize, soundEnabled, previewOnly;
+    BOOL resizeSupported, resizePending, resizeUnavailable, soundSupported, soundActive;
+    NSSize requestedSize;
     unsigned char buttons;
     int pointerX, pointerY;
     CGFloat wheel;
@@ -25,6 +28,12 @@
 - (void)disconnect;
 - (BOOL)isConnected;
 - (void)setInputEnabled:(BOOL)enabled;
+// A preview suppresses input and playback and limits framebuffer requests.
+- (void)setPreviewOnly:(BOOL)enabled;
+- (void)setAutomaticResize:(BOOL)enabled;
+- (void)setSoundEnabled:(BOOL)enabled;
+// A copy of the last displayed guest pixels in their original dimensions.
+- (NSBitmapImageRep *)snapshot;
 - (void)releaseInput;
 - (BOOL)handleKeyEvent:(NSEvent *)event;
 - (void)sendCtrlAltDelete;

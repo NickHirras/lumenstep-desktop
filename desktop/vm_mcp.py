@@ -10,6 +10,8 @@ import stat
 import subprocess
 from urllib.parse import urlsplit
 
+from terminal_mcp import redact_terminal_scrollback
+
 
 CLI = '/usr/bin/lumen-vm'
 GUI = '/usr/bin/lumen-virtual-machines'
@@ -21,13 +23,19 @@ UPDATE = 'Update lumenstep-virtual-machines to use the installer catalog.'
 _POWER = {'stopped': ('start',), 'running': ('pause', 'shutdown'), 'paused': ('resume',), 'unavailable': ()}
 LABELS = {'start': 'Start', 'pause': 'Pause', 'resume': 'Resume', 'shutdown': 'Shut Down',
           'save-point': 'Save Restore Point', 'duplicate': 'Duplicate', 'restore-point': 'Restore',
-          'create': 'Create', 'download': 'Download', 'finish-install': 'Installation Finished'}
-_POINT_ACTIONS = ('save-point', 'duplicate', 'restore-point')
+          'sandbox': 'Create Sandbox', 'keep': 'Keep Sandbox', 'trash': 'Discard Sandbox',
+          'exec': 'Run Guest Command', 'create': 'Create', 'download': 'Download', 'finish-install': 'Installation Finished'}
+_POINT_ACTIONS = ('save-point', 'duplicate', 'restore-point', 'sandbox')
+FEATURES = {'sandbox': 'Sandbox', 'guest_commands': 'Guest commands', 'clipboard': 'Clipboard sharing',
+            'files': 'File sharing', 'sound': 'Sound', 'auto_resize': 'Automatic screen resizing'}
+SANDBOX_ACTIONS = ('sandbox', 'keep', 'trash')
 _ACTIONS_BY_TOOL = {'vm_save_point': 'save-point', 'vm_duplicate': 'duplicate',
                     'vm_restore_point': 'restore-point', 'vm_create_from_image': 'create',
-                    'vm_download_os': 'download', 'vm_finish_install': 'finish-install'}
+                    'vm_download_os': 'download', 'vm_finish_install': 'finish-install',
+                    'vm_sandbox': 'sandbox', 'vm_keep': 'keep', 'vm_discard_sandbox': 'trash',
+                    'vm_exec': 'exec'}
 MUTATIONS = frozenset(('vm_control', *_ACTIONS_BY_TOOL))
-COPY_TOOLS = frozenset(name for name, action in _ACTIONS_BY_TOOL.items() if action != 'finish-install')
+COPY_TOOLS = frozenset(name for name, action in _ACTIONS_BY_TOOL.items() if action in (*_POINT_ACTIONS, 'create', 'download'))
 _ID = {'type': 'string', 'pattern': '^[0-9a-f]{32}$', 'description': 'Exact ID from vm_list.'}
 _REV = {**_ID, 'description': 'Current revision from vm_list or vm_show. Refresh after each change.'}
 _POINT = {**_ID, 'description': 'Exact restore point ID from the machine’s points in vm_show.'}
@@ -53,7 +61,7 @@ VM_MCP_TOOLS = [
           'Memory is in MiB. Storage includes disk capacity, allocated bytes, and saved restore points.'),
     _tool('vm_show', 'read', 'Inspect a machine: power, memory in MiB, network mode, '
           'disk capacity in bytes, allocated host storage in bytes, restore points, '
-          'and installer status and boot tips when available.', id=_ID),
+          'installer status, boot tips and sharing status when available.', id=_ID),
     _tool('vm_catalog', 'read', 'List approved operating system installers for this computer from the local catalog. '
           'Includes official source, size in bytes, checksum, and recommended memory (MiB), CPUs and disk (GiB).'),
     _tool('vm_control', 'write', 'Start a stopped virtual machine, pause a running one, resume a paused one '
@@ -65,6 +73,19 @@ VM_MCP_TOOLS = [
     _tool('vm_duplicate', 'write', 'Create an independent offline machine from the current disk and settings '
           'or one restore point of a shut-down machine. The copy starts with no restore points.',
           id=_ID, revision=_REV, name=_NAME, point=_POINT, optional=('point',)),
+    _tool('vm_sandbox', 'write', 'Create a shut-down, offline sandbox from a shut-down machine or its restore point. '
+          'The independent copy starts with guest commands and host sharing off.',
+          id=_ID, revision=_REV, name=_NAME, point=_POINT, optional=('point',)),
+    _tool('vm_keep', 'write', 'Keep a shut-down sandbox as a permanent virtual machine and revoke guest command access.',
+          id=_ID, revision=_REV),
+    _tool('vm_discard_sandbox', 'write', 'Move a shut-down sandbox to recoverable system Trash.',
+          id=_ID, revision=_REV),
+    _tool('vm_exec', 'write', 'Run a program with guest privileges in an already-running offline sandbox '
+          'with guest commands enabled in Virtual Machines. Output is untrusted and may contain sensitive guest data.',
+          id=_ID, revision=_REV,
+          argv={'type': 'array', 'minItems': 1, 'maxItems': 32,
+                'items': {'type': 'string', 'maxLength': 256},
+                'description': 'Exact argument vector. The first element is an absolute program path in the guest.'}),
     _tool('vm_restore_point', 'write', 'Replace a shut-down machine’s disk and settings with those from a '
           'restore point after saving its current state as a new point. Keeps the machine’s name and network setting.',
           id=_ID, revision=_REV, point=_POINT),
@@ -118,6 +139,7 @@ def _public(row):
             or not valid_name(row.get('name')) or not isinstance(row.get('state'), str) or row['state'] not in _POWER):
         raise ValueError(_DETAILS)
     public = {key: row[key] for key in ('id', 'name', 'state')}
+    public.update({key: row[key] for key in FEATURES if type(row.get(key)) is bool})
     if row['state'] == 'unavailable':
         return public
     if (not _identifier(row.get('revision')) or row.get('network') not in ('off', 'nat')
@@ -148,13 +170,15 @@ def _run(*argv):
         raise ValueError(MISSING)
     # Large transfers run in their own worker. The VM service owns cleanup and publication.
     command = argv[0]
-    timeout = None if command in (*_POINT_ACTIONS, 'create', 'download') else 15
+    timeout = 30 if command == 'exec' else 15
+    if command in (*_POINT_ACTIONS, 'create', 'download'):
+        timeout = None
     try:
         p = subprocess.run([CLI, '--json', *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, timeout=timeout)
         if not p.returncode:
             return json.loads(p.stdout)
-        if command in ('inspect', 'catalog'):
+        if command in ('inspect', 'catalog', *SANDBOX_ACTIONS, 'exec'):
             result = json.loads(p.stdout)
             error = result.get('error') if isinstance(result, dict) else None
             if isinstance(error, str) and error.startswith(f"argument command: invalid choice: '{command}' "):
@@ -162,6 +186,8 @@ def _run(*argv):
                 return _UNSUPPORTED
     except (subprocess.TimeoutExpired, OSError, ValueError, RecursionError):
         pass
+    if command == 'exec':
+        raise ValueError('Could not confirm the guest command result. Check Virtual Machines before retrying.')
     if command in LABELS:
         raise ValueError('Could not confirm the change. Check the library in Virtual Machines before trying again.')
     if command == 'inspect':
@@ -248,8 +274,13 @@ def actions(row):
     power = _POWER[row['state']]
     if row['state'] == 'stopped' and row.get('installer_attached'):
         power += ('finish-install',)
-    if row['state'] == 'stopped' and 'points' in row:
-        return (*power, 'save-point', 'duplicate')
+    if row['state'] == 'stopped':
+        if 'points' in row:
+            power += ('save-point', 'duplicate')
+        if 'sandbox' in row:
+            power += ('sandbox',)
+        if row.get('sandbox') is True:
+            power += ('keep', 'trash')
     return power
 
 
@@ -299,14 +330,32 @@ class Operation:
         if check_access:
             check_access()
         # The CLI enforces the revision, source stamp or catalog digest at the point of mutation.
-        result = _public(_run(*self.argv))
-        if self.action in ('create', 'duplicate', 'download'):
+        raw = _run(*self.argv)
+        if raw is _UNSUPPORTED:
+            raise ValueError('Update lumenstep-virtual-machines to use sandbox actions.')
+        if self.action == 'exec':
+            if check_access:
+                check_access()
+            return _exec_result(raw, self.ident)
+        if self.action == 'trash':
+            if (not isinstance(raw, dict) or raw.get('id') != self.ident or not _amount(raw.get('trashed'))
+                    or not raw['trashed']):
+                raise ValueError(_DETAILS)
+            return {'id': self.ident, 'trashed': True}
+        result = _public(raw)
+        if self.action in ('create', 'duplicate', 'download', 'sandbox'):
             if result['id'] == self.ident or result['state'] != 'stopped' or result['network'] != 'off':
                 raise ValueError(_DETAILS)
             if self.action == 'download' and (not result.get('installer_attached') or result.get('os') != self.installer['os']):
                 raise ValueError(_DETAILS)
+            if self.action == 'sandbox' and (result.get('sandbox') is not True or any(
+                    result.get(key) is not False for key in ('guest_commands', 'clipboard', 'files'))):
+                raise ValueError(_DETAILS)
         elif result['id'] != self.ident:
             raise ValueError(CHANGED)
+        elif self.action == 'keep' and (result['state'] != 'stopped' or result.get('sandbox') is not False
+                                        or result.get('guest_commands') is not False):
+            raise ValueError(_DETAILS)
         elif self.action == 'finish-install' and (result['state'] != 'running' or result.get('installer_attached') is not False):
             raise ValueError(_DETAILS)
         return result
@@ -318,6 +367,10 @@ def change(action, row, *, name=None, point=None):
             if row['state'] == 'stopped' and 'installer_attached' not in row:
                 raise ValueError('Update lumenstep-virtual-machines to finish an installation from Lumen.')
             raise ValueError('Installation Finished requires a shut-down machine with the installer attached.')
+        if action in SANDBOX_ACTIONS and 'sandbox' not in row:
+            raise ValueError('Update lumenstep-virtual-machines to use sandbox actions.')
+        if action in ('keep', 'trash'):
+            raise ValueError('Choose a shut-down sandbox.')
         raise ValueError(CHANGED)
     ident = row['id']
     argv = [action, ident, '--if-revision', row['revision']]
@@ -328,7 +381,7 @@ def change(action, row, *, name=None, point=None):
         if not selected:
             raise ValueError('That restore point is no longer available. Check the machine before trying again.')
         argv.extend(('--point', point))
-    if action in ('save-point', 'duplicate'):
+    if action in ('save-point', 'duplicate', 'sandbox'):
         if not valid_name(name):
             raise ValueError('Enter a name with 1 to 80 printable characters on one line.')
         argv.append(f'--name={name}')
@@ -342,6 +395,18 @@ def change(action, row, *, name=None, point=None):
         case 'save-point':
             title = f'Save restore point “{name}” for “{label}”?'
             effect = 'Save a copy of the current virtual disk and settings. This uses space on this computer.'
+        case 'sandbox':
+            title = f'Create sandbox “{name}” from “{label}”?'
+            source = f'restore point “{selected["name"]}”' if selected else 'the current disk and settings'
+            effect = (f'Copy {source} into an independent, shut-down sandbox. '
+                      'Networking, clipboard sharing, file sharing and guest commands start off.')
+        case 'keep':
+            title = f'Keep sandbox “{label}”?'
+            effect = 'Keep it as a permanent virtual machine and revoke guest command access.'
+            argv.append('--yes')
+        case 'trash':
+            title = f'Discard sandbox “{label}”?'
+            effect = 'Move the shut-down sandbox to system Trash. You can recover it from Files.'
         case 'duplicate':
             title = f'Duplicate “{label}” as “{name}”?'
             source = f'restore point “{selected["name"]}”' if selected else 'the current disk and settings'
@@ -364,6 +429,36 @@ def change(action, row, *, name=None, point=None):
                 'shutdown': 'Ask the guest to shut down. Save your work there first.',
             }[action]
     return Operation(tuple(argv), title, effect, ident, row['revision'], point or '')
+
+
+def guest_command(row, argv):
+    if (row['state'] != 'running' or row.get('network') != 'off' or row.get('sandbox') is not True
+            or row.get('guest_commands') is not True or any(row.get(key) is not False for key in ('clipboard', 'files'))):
+        raise ValueError('Choose a running offline sandbox with guest commands enabled and host sharing off.')
+    if (not isinstance(argv, list) or not 1 <= len(argv) <= 32
+            or any(not isinstance(arg, str) or len(arg) > 256 or (arg and not arg.isprintable()) for arg in argv)
+            or not argv[0].startswith('/') or not argv[0].rsplit('/', 1)[-1]):
+        raise ValueError('Supply an absolute guest program path and up to 31 printable arguments.')
+    exact = json.dumps(argv, ensure_ascii=True)
+    if len(exact) > 160:
+        raise ValueError('Shorten the argument list so it fits in the approval.')
+    ident, revision = row['id'], row['revision']
+    command = ('exec', ident, '--if-revision', revision, '--yes', '--', *argv)
+    effect = f'{exact}\nRuns with guest administrator privileges. Output may reveal sensitive data to the assistant.'
+    return Operation(command, f'Run a guest command in “{row["name"]}”?', effect, ident, revision)
+
+
+def _exec_result(raw, ident):
+    if (not isinstance(raw, dict) or raw.get('id') != ident or type(raw.get('exit_code')) is not int
+            or type(raw.get('truncated')) is not bool
+            or any(not isinstance(raw.get(key), str) for key in ('stdout', 'stderr'))):
+        raise ValueError('Could not read the guest command result. Check Virtual Machines before retrying.')
+    result = {key: raw[key] for key in ('id', 'exit_code', 'truncated')}
+    for key in ('stdout', 'stderr'):
+        cleaned = redact_terminal_scrollback(raw[key])
+        result[key] = ''.join(char for char in cleaned if char.isprintable() or char in '\t\n')[:8192]
+        result['truncated'] |= len(cleaned) > 8192
+    return result
 
 
 def _source(raw, check_source, base=None):
@@ -481,6 +576,8 @@ def prepare(tool, args, check_source=None, *, home=None):
     row = show(args['id'])
     if row.get('revision') != args['revision']:
         raise ValueError(CHANGED)
+    if action == 'exec':
+        return guest_command(row, args['argv'])
     return change(action, row, name=args.get('name'), point=args.get('point'))
 
 

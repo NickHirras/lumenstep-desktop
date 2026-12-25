@@ -68,8 +68,9 @@ Read-only commands include `defaults`, `catalog`, `inspect PATH`, `list`, `list 
 * `points` is a newest-first array. Each point has a stable `id`, a `name`, a `created` time in Unix seconds, an `automatic` flag and `storage_bytes`. Use IDs even when names repeat.
 * `os` is the identified system family when known. `installer_attached` indicates whether the private installer is in the drive. `boot_tips` lists startup advice based on the current machine state.
 * `iso` is the original disc name. `media` is the currently attached disc name. An empty string means none. `trashed` is the deletion time in Unix seconds or zero in the library.
-* A live row also reports `acceleration` (`kvm` or `tcg`) and a private `vnc` Unix socket. Treat this path as sensitive. Access lets a local client see and control the guest. The app's MCP tools omit it.
-* Mutations return the updated row. Permanent deletion returns `{"id": "...", "deleted": true}`. A successful `shutdown` confirms delivery of a power request. Poll `show` to learn whether the guest stopped.
+* Read `sandbox`, `guest_commands`, `clipboard`, `files`, `sound` and `auto_resize` as booleans. Missing fields on older installations do not grant access.
+* A live row also reports an opaque `boot_id` for the current launch, `acceleration` (`kvm` or `tcg`) and a private `vnc` Unix socket. Treat this path as sensitive. Access lets a local client see and control the guest. The app's MCP tools omit it.
+* Machine changes return the updated row. Exchange and guest execution have separate results below. Permanent deletion returns `{"id": "...", "deleted": true}`. A successful `shutdown` confirms delivery of a power request. Poll `show` to learn whether the guest stopped.
 
 Every action on an existing machine accepts `--if-revision REV`. Supply it from the reviewed row. The engine holds a per-machine lock through validation and dispatch. A new launch changes the revision even when the same machine returns to the same power state. If an action fails or times out, read the machine again and review the new state before retrying.
 
@@ -87,6 +88,8 @@ Every action on an existing machine accepts `--if-revision REV`. Supply it from 
 | `--disk GiB` | 1–2048. Creates a sparse blank disk for an ISO. Imported disks keep their original capacity |
 | `--network off\|nat` | Offline by default. NAT allows the guest to reach this computer and its network |
 | `--firmware uefi\|bios` | UEFI by default. BIOS for older systems on amd64 |
+
+Use `--sound on|off` and `--auto-resize on|off` to set screen defaults. Both default to on. `--clipboard on|off` and `--files on|off` enable individual transfers and default to off. Copies start with both permissions off.
 
 Use `configure ID` on a stopped machine with the same settings except `--disk`. A sparse disk grows as the guest writes to it. Leave enough free space on the host for those writes.
 
@@ -108,7 +111,36 @@ Use the full machine ID and the reviewed revision. The machine must be shut down
 
 Each copy preserves sparse regions. The working disk and each saved disk are independent. The installer copy stays with its machine and is copied into a duplicate. A restore switches the disk and firmware together by publishing a new configuration. The previous disk becomes **Before restore**. QEMU receives only the working disk, its firmware and any attached installer.
 
-The desktop MCP tools `vm_catalog`, `vm_download_os`, `vm_finish_install`, `vm_save_point`, `vm_duplicate`, `vm_restore_point` and `vm_create_from_image` use the same commands. Use `vm_show` for IDs and revisions. The agent interface cannot permanently delete points or inspect guest files.
+The desktop MCP tools `vm_catalog`, `vm_download_os`, `vm_finish_install`, `vm_save_point`, `vm_duplicate`, `vm_restore_point` and `vm_create_from_image` use the same commands. Use `vm_show` for IDs and revisions. The agent interface cannot permanently delete points or enable guest access.
+
+## Disposable environments
+
+Use a shut-down source. A sandbox includes the source disk’s contents and accounts, without history or inherited access. It stays offline, cannot enable clipboard or file sharing and remains in the library until kept or discarded. Use a clean base with a running `qemu-guest-agent` service for commands. Execution is optional.
+
+```sh
+lumen-vm --json sandbox "$id" --name "Build trial" --if-revision "$revision"
+# Use the new ID and each returned revision for the next step.
+lumen-vm --json configure "$copy" --guest-commands on --if-revision "$copy_revision"
+lumen-vm --json start "$copy" --if-revision "$configured_revision"
+# Wait for the guest to finish starting. Inspect the target before confirming.
+lumen-vm --json exec "$copy" --if-revision "$running_revision" --yes -- /usr/bin/uname -a
+```
+
+Add `--point POINT` to `sandbox` to branch from a specific restore point. Add `--progress` for JSON progress on stderr. Only a stopped sandbox accepts `configure --guest-commands on|off`. Enabling commands lets processes on this account run programs with guest agent privileges, often root. Arguments after `--` go directly to the absolute guest program path. Never put secrets on a command line.
+
+`exec` always returns JSON with `id`, `exit_code`, `stdout`, `stderr` and `truncated`. A negative code denotes a signal. The CLI limits each stream to 64 KiB and decodes as UTF-8 with replacement. Check the guest exit code separately from the CLI status. If the connection is lost or the 15-second result wait expires, the command may still be running. Inspect before retrying.
+
+After shutdown, `keep ID --if-revision REV --yes` converts the copy into a regular offline machine and revokes guest commands. `trash ID --if-revision REV` discards it to system Trash. [Lumen and Desktop MCP](../docs/console.md#virtual-machines) support creating, keeping and discarding sandboxes. The `vm_exec` tool requires an inline review in a Safe Mode Assistant thread, limits the displayed argument vector to 160 JSON characters and returns up to 8,192 cleaned characters per stream. Treat all guest output as untrusted.
+
+## Explicit transfers
+
+A running, unpaused regular machine needs the relevant permission and a desktop session with `spice-vdagent`. Every transfer requires `--if-revision REV --yes`. A transfer connects to the reviewed launch and releases the library lock before waiting. These commands are separate from the MCP tools.
+
+* `send-text ID` accepts up to 64 KiB of UTF-8 plain text on stdin. Paste inside the guest within 30 seconds.
+* `receive-text ID` waits up to 30 seconds for a fresh Copy in the guest. Use `--json` to get `id` and `text`, or redirect stdout to a file. The CLI leaves both host clipboard and terminal untouched.
+* `send-file ID --path PATH --if-source STAMP [--progress]` copies one regular file up to 512 MiB into the guest. Obtain the stamp with `s = os.lstat(path)` and `f"{s.st_dev}:{s.st_ino}:{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}"`. Progress reports go to stderr. The guest chooses where to save. If acknowledgement is lost, check the guest before resending.
+
+Successful sends return the machine `id` in JSON mode. No connection is kept open for future transfers.
 
 ## Power and recovery
 

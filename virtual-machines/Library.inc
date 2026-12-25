@@ -66,10 +66,9 @@ static NSImage *VMSystemImage(NSString *system) {
 
 static NSString *VMState(NSDictionary *machine) {
     NSString *state = [machine objectForKey:@"state"];
-    if ([state isEqual:@"running"]) return @"Running";
-    if ([state isEqual:@"paused"]) return @"Paused";
-    if ([state isEqual:@"stopped"]) return @"Shut down";
-    return @"Unavailable";
+    NSString *label = [state isEqual:@"running"] ? @"Running" : [state isEqual:@"paused"] ? @"Paused" :
+        [state isEqual:@"stopped"] ? @"Shut down" : @"Unavailable";
+    return [[machine objectForKey:@"sandbox"] boolValue] ? [@"Sandbox · " stringByAppendingString:label] : label;
 }
 
 // Names can repeat after a second import. Make the same distinction as
