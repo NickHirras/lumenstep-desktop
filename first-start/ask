@@ -1,0 +1,183 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""What the first-start flow asks for, answered as JSON lines.
+
+  ask status           Is first start still due?
+  ask network status   Is this computer connected, and can it use Wi-Fi?
+  ask network scan     Nearby Wi-Fi networks.
+  ask network join     Join one. {"ssid": …, "password": …} arrives on stdin.
+  ask zone             The time zone this connection appears to be in, as an
+                       estimate for the person to confirm.
+  ask finish           Make the account and sign its owner in.
+                       {"name": …, "login": …, "password": …, "timezone": …}
+                       arrives on stdin.
+
+This runs as the first-start account, inside its session. The root helper
+does the work (see helper and README.md beside this file). A password only
+ever arrives on standard input, and is never printed, logged or kept.
+
+"finish" answers twice. {"event": "finished", …} says the account exists.
+Then the owner is signed in through the sign-in service with the password
+just typed, exactly as the sign-in screen would, which also opens their
+keyring: {"event": "signed-in"}. After that line the flow must exit, because
+the sign-in service starts the desktop when its greeter has gone. If signing
+in fails the line is {"event": "failed", "code": "sign-in"} and the flow
+exits all the same: the account exists, and the ordinary sign-in screen
+comes up with it.
+"""
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+
+HELPER = '/run/lumenstep-first-start/helper.sock'
+# The shell's network program for setup flows (desktop/setup-network).
+NETWORK = '/usr/lib/lumenstep/setup-network'
+# As the sign-in screen starts it: login/greeter/LumenGreeter.m.
+SESSION = ['/usr/bin/lumenstep-session']
+SESSION_ENVIRONMENT = ['XDG_SESSION_TYPE=wayland', 'XDG_CURRENT_DESKTOP=LumenStep']
+ANSWER_LIMIT = 1 << 20
+
+
+def say(**report):
+    print(json.dumps(report), flush=True)
+
+
+def fail(code):
+    say(event='failed', code=code)
+    sys.exit(1)
+
+
+def typed(*keys):
+    """The request on standard input: an object whose answers are all text."""
+    try:
+        request = json.load(sys.stdin)
+        answers = {key: request[key] for key in keys}
+        if not all(isinstance(value, str) for value in answers.values()):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        fail('bad-request')
+    return answers
+
+
+def helper(seconds, **request):
+    """One request to the root helper, and its one answer."""
+    try:
+        with socket.socket(socket.AF_UNIX) as channel:
+            channel.settimeout(seconds)
+            channel.connect(HELPER)
+            channel.sendall(json.dumps(request).encode() + b'\n')
+            data = b''
+            while not data.endswith(b'\n') and len(data) < ANSWER_LIMIT:
+                part = channel.recv(65536)
+                if not part:
+                    break
+                data += part
+        answer = json.loads(data.decode('utf-8'))
+        if not isinstance(answer, dict) or not isinstance(answer.get('event'), str):
+            raise ValueError
+        return answer
+    except (OSError, ValueError):
+        # No helper: the marker is gone, or this is not the first-start account.
+        return {'event': 'failed', 'code': 'unavailable'}
+
+
+def estimate():
+    """Where this connection appears to be. It needs no rights, so it is asked
+    as this account and not through the root helper."""
+    try:
+        done = subprocess.run([NETWORK, 'zone'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, timeout=30)
+        answer = json.loads(done.stdout.strip().splitlines()[-1])
+        if not isinstance(answer, dict) or not isinstance(answer.get('event'), str):
+            raise ValueError
+        return answer
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return {'event': 'failed', 'code': 'unavailable'}
+
+
+def relay(answer):
+    say(**answer)
+    if answer['event'] == 'failed':
+        sys.exit(1)
+
+
+def receive(channel, size):
+    data = b''
+    while len(data) < size:
+        part = channel.recv(size - len(data))
+        if not part:
+            raise OSError('closed')
+        data += part
+    return data
+
+
+def greeter(channel, **message):
+    data = json.dumps(message).encode()
+    channel.sendall(struct.pack('=I', len(data)) + data)
+    size = struct.unpack('=I', receive(channel, 4))[0]
+    if size > ANSWER_LIMIT:
+        raise OSError('too long')
+    return json.loads(receive(channel, size))
+
+
+def sign_in(login, password):
+    """Signs the new owner in as a client of the sign-in service, which asks
+    the system's own sign-in rules. Nothing here decides whether to let them in."""
+    try:
+        with socket.socket(socket.AF_UNIX) as channel:
+            channel.settimeout(60)
+            channel.connect(os.environ['GREETD_SOCK'])
+            reply = greeter(channel, type='create_session', username=login)
+            asked = 0
+            while reply.get('type') == 'auth_message':
+                # The password answers the one question that hides its answer.
+                # Anything else is a notice, and is passed over.
+                secret = reply.get('auth_message_type') == 'secret'
+                asked += secret
+                if asked > 1:
+                    break
+                reply = greeter(channel, type='post_auth_message_response',
+                                response=password if secret else None)
+            if reply.get('type') == 'success':
+                reply = greeter(channel, type='start_session', cmd=SESSION, env=SESSION_ENVIRONMENT)
+                if reply.get('type') == 'success':
+                    return True
+            greeter(channel, type='cancel_session')
+    except (OSError, KeyError, ValueError, struct.error):
+        pass
+    return False
+
+
+def main():
+    action = sys.argv[1:]
+    if action == ['status']:
+        relay(helper(30, action='status'))
+    elif action in (['network', 'status'], ['network', 'scan']):
+        relay(helper(100, action='network', do=action[1]))
+    elif action == ['network', 'join']:
+        try:
+            request = json.load(sys.stdin)
+            name, password = request['ssid'], request.get('password')
+            if not isinstance(name, str) or not (password is None or isinstance(password, str)):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            fail('bad-request')
+        relay(helper(120, action='network', do='join', ssid=name, password=password))
+    elif action == ['zone']:
+        relay(estimate())
+    elif action == ['finish']:
+        answers = typed('name', 'login', 'password', 'timezone')
+        answer = helper(900, action='finish', **answers)
+        relay(answer)
+        if not sign_in(answer.get('login', answers['login']), answers['password']):
+            fail('sign-in')
+        say(event='signed-in')
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main()

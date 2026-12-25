@@ -1,0 +1,6 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The account rules as a program for the root helper. See rules.m.
+set -eu
+gcc $(gnustep-config --objc-flags) -std=gnu11 -Wno-unused-function -o /opt/lumen/first-start-rules \
+    first-start/rules.m $(gnustep-config --base-libs)

@@ -1,0 +1,61 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The first-start session: the flow alone in its own compositor, as the
+# first-start account. greetd starts this where it would start the sign-in
+# screen (see greetd and greetd.toml beside this file). The compositor is set
+# up as login/greeter/start sets up the sign-in screen's.
+set -euo pipefail
+umask 077
+ulimit -c 0
+root=/usr/lib/lumenstep
+here=$root/first-start
+[[ $(id -un) == _lumenstep-first-start && -S ${GREETD_SOCK:-} ]]
+[[ -n ${XDG_RUNTIME_DIR:-} && -O $XDG_RUNTIME_DIR ]]
+if [[ ${1:-} == --app ]]; then
+    unset LD_LIBRARY_PATH
+    if [[ -n ${LUMEN_GREETER_BACKGROUND:-} ]]; then
+        swaybg -i "$LUMEN_GREETER_BACKGROUND" -m fill &
+    fi
+    /usr/bin/python3 -IB "$root/greeter/display_default.py" || :
+    export GNUSTEP_CONFIG_FILE="$root/runtime.conf"
+    "$root/opt/lumen/gpbs" --no-fork &
+    cd "$HOME"
+    # The first-start app plugs in here. Until it exists, a stand-in asks the
+    # same questions so the path underneath can be driven. Whatever runs here
+    # talks to the rest of the system only through "$here/ask", and exits
+    # when that says the owner is signed in.
+    app=$root/opt/LumenFirstStart.app/LumenFirstStart
+    if [[ -x $app ]]; then
+        exec "$app" -GSBackend libgnustep-wayland -GSTheme "$root/work/build/Lumen.theme" -GSSuppressAppIcon YES
+    fi
+    exec env GDK_BACKEND=wayland /usr/bin/python3 -IB "$here/stand-in"
+fi
+# This computer has an account, or was never set up for someone else. Leaving
+# without a session makes greetd stop, and systemd starts it again with the
+# sign-in screen (see greetd beside this file).
+"$here/helper" armed || exit 1
+runtime=$(mktemp -d "$XDG_RUNTIME_DIR/lumen-first-start.XXXXXXXX")
+trap 'rm -rf -- "$runtime"' EXIT
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+export HOME="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data"
+export XDG_SESSION_TYPE=wayland
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+cp "$root/greeter/rc.xml" "$runtime/"
+# The keyboard the installer set. Read only its identifiers, never source shell code.
+layout=$(sed -nE 's/^XKBLAYOUT="([a-zA-Z0-9_,+-]+)"$/\1/p' /etc/default/keyboard 2>/dev/null | head -1 || :)
+export XKB_DEFAULT_LAYOUT="${layout:-us}"
+variant=$(sed -nE 's/^XKBVARIANT="([a-zA-Z0-9_,+-]+)"$/\1/p' /etc/default/keyboard 2>/dev/null | head -1 || :)
+export XKB_DEFAULT_VARIANT="$variant"
+export LUMEN_GREETER_BACKGROUND="$root/opt/LumenGreeter.app/Resources/Dusk.png"
+status=0
+LD_LIBRARY_PATH="$root/opt/lumen" "$root/opt/lumen/labwc-native" \
+    -C "$runtime" -S "$here/start --app" || status=$?
+# If the flow stopped with first start still due, greetd starts it again.
+# systemd gives up on a service that restarts five times in thirty seconds,
+# which would leave no way in at all, so a flow that keeps failing comes back
+# no faster than that allows.
+if "$here/helper" armed; then
+    while (( SECONDS < 8 )); do sleep 1; done
+    exit 1
+fi
+exit "$status"

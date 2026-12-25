@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for the root helper's socket, for the session test:
+fake-helper ACCOUNT RECORD.
+
+It answers status, and one Finish: the request is written to RECORD, an
+account line is added and the marker removed, as the real helper leaves
+things. The real helper is covered by first-start/package-test.
+"""
+import grp
+import json
+import os
+import socket
+import sys
+
+account, record = sys.argv[1:]
+path = '/run/lumenstep-first-start/helper.sock'
+os.makedirs(os.path.dirname(path), exist_ok=True)
+if os.path.exists(path):
+    os.unlink(path)
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind(path)
+    os.chown(path, 0, grp.getgrnam(account).gr_gid)
+    os.chmod(path, 0o660)
+    server.listen(4)
+    while True:
+        channel, _ = server.accept()
+        with channel, channel.makefile('rw') as stream:
+            request = json.loads(stream.readline())
+            due = os.path.exists('/var/lib/lumenstep-first-start/pending')
+            if not due:
+                answer = {'event': 'failed', 'code': 'refused'}
+            elif request.get('action') == 'finish':
+                with open(record, 'w') as file:
+                    json.dump(request, file)
+                with open('/etc/passwd', 'a') as table:
+                    table.write(f'{request["login"]}:x:1000:1000:{request["name"]}:/home/{request["login"]}:/bin/bash\n')
+                os.unlink('/var/lib/lumenstep-first-start/pending')
+                answer = {'event': 'finished', 'login': request['login'], 'home': 'new', 'copy': 'none'}
+            else:
+                answer = {'event': 'status', 'armed': True}
+            stream.write(json.dumps(answer) + '\n')
+            stream.flush()

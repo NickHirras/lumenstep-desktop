@@ -158,7 +158,7 @@ The network page was checked by hand against a real NetworkManager, in the sessi
 
 ## Not done yet
 
-- **Setting a computer up for someone else**, who then makes the account at first start.
+- **Setting a computer up for someone else**, who then makes the account at first start. What is underneath is built: the session that takes the sign-in screen's place and the root helper that makes the one account, in [first-start/README.md](../first-start/README.md). Still to come are its pages and the installer's choice that leaves the marker. Until the installer writes one, no computer is affected.
 - **A fingerprint and a PIN.**
 - **A camera that is plugged in while Welcome is open.** The picture page offers a photo when Welcome starts with a camera present.
 - **Translations.** The app picks up any `.lproj` it is given.

@@ -78,6 +78,7 @@ launch_task clipboard bash desktop/build-clipboard
 launch_task clip bash desktop/clip/build
 launch_task media-helpers task_media_helpers
 launch_task greeter bash login/greeter/build
+launch_task first-start bash first-start/build
 launch_task shell bash desktop/build-shell
 launch_task now-playing bash desktop/build-now-playing
 launch_task accessibility bash desktop/build-accessibility

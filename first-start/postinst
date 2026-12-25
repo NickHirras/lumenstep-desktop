@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+[ "$1" = configure ] || exit 0
+# The account the first-start flow runs as: no password, no shell, no home,
+# and the only one allowed to reach the helper's socket. It is made here and
+# not when a computer is set up for someone else, so that nothing has to make
+# an account as root at that moment except the account being asked for.
+if ! getent passwd _lumenstep-first-start >/dev/null; then
+    adduser --quiet --system --group --no-create-home --home /nonexistent \
+        --shell /usr/sbin/nologin _lumenstep-first-start
+fi
+# Where the installer leaves its marker. Only root can write here.
+install -d -m 755 -o root -g root /var/lib/lumenstep-first-start
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi

@@ -166,6 +166,18 @@ class RestoreTest(unittest.TestCase):
             (5, 'named', 'Before the new printer')])
         self.assertEqual(report['copies'][0]['date'], '2026-12-23T13:33:02')
 
+    def test_words_the_copies_from_installing_and_from_first_start(self):
+        # A computer set up for someone else has both: the second is the first with an account in it.
+        made = [{'number': 1, 'type': 'single', 'date': '2026-12-20 10:00:00', 'description': 'installed'},
+                {'number': 2, 'type': 'single', 'date': '2026-12-24 17:30:00', 'description': 'set up'}]
+        with mock.patch.dict(SNAPPER, root=made):
+            status, (report,) = self.call('list')
+        self.assertEqual(status, 0)
+        self.assertEqual([(copy['number'], copy['kind'], copy['label']) for copy in report['copies']], [
+            (2, 'installed', 'When this computer was set up'), (1, 'installed', 'When LumenStep was installed')])
+        # Both were made for a reason, so the startup menu offers both.
+        self.assertEqual([copy['number'] for copy in restore.offered(report['copies'])], [2, 1])
+
     def test_knows_the_copy_it_started_from(self):
         self.use(Machine(root='/@snapshots/4/snapshot'))
         self.assertEqual(self.call('list')[1][0]['started'], 4)

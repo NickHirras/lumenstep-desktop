@@ -66,6 +66,12 @@ if [[ ${1:-} == --first ]]; then
     snapper --no-dbus -c root create --description installed --cleanup-algorithm number \
         --userdata important=yes
 fi
+# On a computer set up for someone else, first start asks for a copy once its
+# owner has an account: the first copy that can be gone back to and signed in to.
+if [[ ${1:-} == --set-up ]]; then
+    snapper --no-dbus -c root create --description 'set up' --cleanup-algorithm number \
+        --userdata important=yes
+fi
 
 # The copies offered when the computer starts.
 if [[ -f /boot/grub/grub.cfg ]]; then

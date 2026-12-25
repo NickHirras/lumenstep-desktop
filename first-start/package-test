@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Install the package on a bare Debian with systemd running, and make accounts
+# for made-up people with the real account tools: every refusal, Finish, an
+# interruption at each step, a home folder that is already there, and the
+# units that guard the helper. See test/checks.py. Needs the network for
+# Debian's packages. Nothing here touches this computer's own accounts.
+#
+# The desktop's own packages are not needed to make an account, so the package
+# is installed without what it depends on. login/test-defaults and the ISO
+# build cover the dependencies.
+set -euo pipefail
+needs='systemd systemd-sysv dbus procps adduser passwd python3 tzdata pamtester libpam-modules libgnustep-base1.31 greetd'
+if [[ ${1:-} == start ]]; then
+    # The container's first program: fetch what is missing, then become systemd.
+    test -e /run/.containerenv
+    export DEBIAN_FRONTEND=noninteractive
+    # No service starts because a package was installed.
+    printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d
+    if ! dpkg-query -W $needs >/dev/null 2>&1; then
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends $needs >/dev/null
+    fi
+    systemctl disable greetd.service >/dev/null 2>&1 || :
+    exec /sbin/init
+fi
+deb=$(realpath "${1:?usage: first-start/package-test PATH/lumenstep-first-start_*.deb}")
+cd "$(dirname "$0")/.."
+name=lumenstep-first-start-test-$$
+# The container goes away however this ends, also when a time limit stops it.
+trap 'podman rm -f "$name" >/dev/null 2>&1 || :' EXIT
+trap 'exit 1' TERM INT HUP
+podman run -d --name "$name" --systemd=always --cpus=4 -v "$deb:/tmp/first-start.deb:ro" -v "$PWD:/src:ro" \
+    "${LUMEN_TEST_IMAGE:-docker.io/library/debian:trixie}" bash /src/first-start/package-test start >/dev/null
+for _ in {1..300}; do
+    state=$(podman exec "$name" systemctl is-system-running 2>/dev/null || :)
+    [[ $state == running || $state == degraded ]] && break
+    [[ $(podman inspect -f '{{.State.Running}}' "$name") == true ]] || { podman logs "$name" >&2; exit 1; }
+    sleep 1
+done
+[[ $state == running || $state == degraded ]] || { echo 'The container did not start' >&2; exit 1; }
+podman exec "$name" timeout 600 python3 -IB /src/first-start/test/checks.py

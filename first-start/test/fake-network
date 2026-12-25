@@ -1,0 +1,32 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for the shell's setup-network. It writes down how it was called,
+so the test can see that a password arrived on standard input and nowhere else."""
+import hashlib
+import json
+import os
+import sys
+
+# The network's password, by its digest: the test looks for the password itself in every file.
+RIGHT = '26e5616ea8bbda264070929660d6cd0fed161b5f3bf1c2546859ac634e8f3192'
+
+request = sys.stdin.read() if sys.argv[1:2] == ['join'] else ''
+if sys.argv[1:] == ['zone']:
+    # Asked without rights, so it says who asked in the answer itself.
+    print(json.dumps({'event': 'zone', 'zone': 'America/Chicago', 'uid': os.geteuid()}))
+    sys.exit(0)
+with open('/run/fake-network.json', 'w') as file:
+    json.dump({'argv': sys.argv[1:], 'environment': dict(os.environ), 'input': request, 'uid': os.geteuid()}, file)
+if sys.argv[1:] == ['status']:
+    print(json.dumps({'event': 'status', 'online': False, 'wifi': True, 'connection': '', 'kind': ''}))
+elif sys.argv[1:] == ['scan']:
+    print('not a report')
+    print(json.dumps({'event': 'networks', 'networks': [{'ssid': 'Lumen Studio', 'signal': 80, 'bars': 4, 'mode': 'password'}]}))
+elif sys.argv[1:] == ['join', '--as', 'system']:
+    if hashlib.sha256(str(json.loads(request).get('password')).encode()).hexdigest() == RIGHT:
+        print(json.dumps({'event': 'joined'}))
+    else:
+        print(json.dumps({'event': 'failed', 'code': 'password'}))
+        sys.exit(1)
+else:
+    sys.exit(2)

@@ -1,0 +1,117 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for the first-start app, until that app exists.
+
+It is not a design: one plain window with the answers Finish needs, so that
+the session, the root helper and the sign-in underneath can be driven by
+keyboard in tests. It does what the app will do: ask, hand the answers to
+"ask finish" on its standard input, and exit when that says the owner is
+signed in. Tab moves between the fields and Return finishes.
+
+Tests read where it has got to from $XDG_RUNTIME_DIR/lumenstep-first-start.page:
+"ask" once the window is on the screen, then "working", "failed CODE" or
+"signed-in".
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+
+import gi
+
+gi.require_version('Gtk', '3.0')
+from gi.repository import GLib, Gtk  # noqa: E402
+
+ASK = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'ask')
+PAGE = os.path.join(os.environ.get('XDG_RUNTIME_DIR', '/tmp'), 'lumenstep-first-start.page')
+
+
+def page(text):
+    with open(PAGE + '.new', 'w') as file:
+        file.write(text + '\n')
+    os.rename(PAGE + '.new', PAGE)
+
+
+def current_zone():
+    try:
+        return os.readlink('/etc/localtime').split('/zoneinfo/', 1)[1]
+    except (OSError, IndexError):
+        return 'Etc/UTC'
+
+
+class StandIn(Gtk.Window):
+    def __init__(self):
+        super().__init__(title='LumenStep')
+        self.connect('destroy', Gtk.main_quit)
+        grid = Gtk.Grid(row_spacing=12, column_spacing=12, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.add(grid)
+        grid.attach(Gtk.Label(label='First start (stand-in)'), 0, 0, 2, 1)
+        self.fields = {}
+        rows = (('name', 'Your name', ''), ('login', 'Sign-in name', ''), ('password', 'Password', ''),
+                ('again', 'Password again', ''), ('timezone', 'Time zone', current_zone()))
+        for row, (key, title, value) in enumerate(rows, 1):
+            field = Gtk.Entry(text=value, width_chars=32)
+            # Return in any field finishes.
+            field.connect('activate', self.asked)
+            if key in ('password', 'again'):
+                field.set_visibility(False)
+            grid.attach(Gtk.Label(label=title, halign=Gtk.Align.END), 0, row, 1, 1)
+            grid.attach(field, 1, row, 1, 1)
+            self.fields[key] = field
+        self.finish = Gtk.Button(label='Finish')
+        self.finish.connect('clicked', self.asked)
+        grid.attach(self.finish, 1, len(rows) + 1, 1, 1)
+        self.said = Gtk.Label(label='')
+        grid.attach(self.said, 0, len(rows) + 2, 2, 1)
+        self.fields['name'].grab_focus()
+        # Not before the window is on the screen: what is typed earlier goes nowhere.
+        self.connect('map-event', lambda *_: page('ask'))
+
+    def asked(self, _widget):
+        if not self.finish.get_sensitive():
+            return   # Already working on it.
+        answers = {key: field.get_text() for key, field in self.fields.items()}
+        if answers.pop('again') != answers['password']:
+            return self.failed('mismatch')
+        self.finish.set_sensitive(False)
+        self.said.set_text('Setting up…')
+        page('working')
+        threading.Thread(target=self.work, args=(json.dumps(answers),), daemon=True).start()
+
+    def work(self, request):
+        """Runs the one program the flow talks to, and reads its lines."""
+        code = 'failed'
+        try:
+            asking = subprocess.Popen([ASK, 'finish'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True)
+            asking.stdin.write(request)
+            asking.stdin.close()
+            for line in asking.stdout:
+                report = json.loads(line)
+                if report.get('event') == 'signed-in':
+                    return GLib.idle_add(self.leave, 'signed-in')
+                if report.get('event') == 'failed':
+                    code = str(report.get('code'))
+            asking.wait()
+        except (OSError, ValueError):
+            pass
+        # Once the account exists there is nothing more to ask here: the
+        # ordinary sign-in screen takes over.
+        gone = subprocess.run([ASK, 'status'], stdout=subprocess.DEVNULL).returncode != 0
+        GLib.idle_add(self.leave if code == 'sign-in' or (gone and code != 'unavailable') else self.failed,
+                      f'failed {code}' if code == 'sign-in' or gone else code)
+
+    def failed(self, code):
+        self.finish.set_sensitive(True)
+        self.said.set_text(f'That did not work ({code}).')
+        page(code if code.startswith('failed ') else f'failed {code}')
+
+    def leave(self, said):
+        page(said)
+        Gtk.main_quit()
+
+
+StandIn().show_all()
+Gtk.main()
+sys.exit(0)

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Used only while a computer set up for someone else has no account: the
+# first-start flow takes the sign-in screen's place. It is the default session
+# and not an initial one, so the sign-in service brings it back if it stops.
+[terminal]
+vt = 7
+
+[default_session]
+command = "/usr/lib/lumenstep/first-start/start"
+user = "_lumenstep-first-start"

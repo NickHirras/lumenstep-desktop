@@ -1,0 +1,68 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A stand-in for greetd's socket, for one sign-in: fake-greetd SOCKET RECORD [PASSWORD].
+
+It speaks greetd's protocol and asks the real sign-in rules (PAM's greetd
+service, through pamtester) whether the password is right. Given a password,
+it accepts that one and asks nobody, for a test with no real account. What it
+was asked to start is written to RECORD. The real greetd is met in the
+virtual machine.
+"""
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+
+path, record, *accepted = sys.argv[1:]
+
+
+def receive(channel, size):
+    data = b''
+    while len(data) < size:
+        part = channel.recv(size - len(data))
+        if not part:
+            sys.exit(0)
+        data += part
+    return data
+
+
+def send(channel, **message):
+    data = json.dumps(message).encode()
+    channel.sendall(struct.pack('=I', len(data)) + data)
+
+
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind(path)
+    os.chmod(path, 0o666)
+    server.listen(1)
+    channel, _ = server.accept()
+    user, said = None, []
+    while True:
+        message = json.loads(receive(channel, struct.unpack('=I', receive(channel, 4))[0]))
+        kind = message.get('type')
+        said.append(kind)
+        if kind == 'create_session':
+            user = message['username']
+            send(channel, type='auth_message', auth_message_type='secret', auth_message='Password:')
+        elif kind == 'post_auth_message_response':
+            if accepted:
+                right = message['response'] == accepted[0]
+            else:
+                right = subprocess.run(['pamtester', 'greetd', user, 'authenticate'],
+                                       input=f'{message["response"]}\n', text=True, capture_output=True).returncode == 0
+            if right:
+                send(channel, type='success')
+            else:
+                send(channel, type='error', error_type='auth_error', description='no')
+        elif kind == 'start_session':
+            with open(record, 'w') as file:
+                json.dump({'user': user, 'cmd': message.get('cmd'), 'env': message.get('env'), 'said': said}, file)
+            send(channel, type='success')
+            break
+        else:
+            with open(record, 'w') as file:
+                json.dump({'user': user, 'said': said}, file)
+            send(channel, type='success')
+            break

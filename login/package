@@ -428,6 +428,22 @@ install -m644 welcome/pictures/README.md "$doc/pictures.md"
 install -m644 docs/welcome.md "$doc/README.md"
 finish 'A welcome at the first sign-in: a picture, accounts, the assistant and a hardware report' runtime shell
 
+# The first start of a computer that was set up for someone else: its session
+# in place of the sign-in screen, and the root helper that makes the account.
+# The USB drive carries it, as it carries everything built here. The desktop
+# does not depend on it, so a Debian that added the desktop has no such
+# helper, and without the installer's marker it does nothing anywhere.
+begin first-start
+install -Dm755 /opt/lumen/first-start-rules "$root/first-start/rules"
+install -m755 first-start/{helper,ask,greetd,start,stand-in} "$root/first-start/"
+install -m644 first-start/greetd.toml "$root/first-start/"
+install -Dm644 -t "$dest/usr/lib/systemd/system" first-start/systemd/lumenstep-first-start*
+install -Dm644 first-start/systemd/z-lumenstep-first-start.conf \
+    "$dest/usr/lib/systemd/system/greetd.service.d/z-lumenstep-first-start.conf"
+install -m644 first-start/README.md "$doc/README.md"
+install -m755 first-start/{postinst,postrm} "$dest/DEBIAN/"
+finish 'The first start of a computer set up for someone else' greeter shell
+
 if [[ ${LUMEN_INSTALLER:-} == 1 ]]; then
     # Live session and installer, for the USB drive only: the installer removes
     # this package from the system it installs. The archive carries it so that

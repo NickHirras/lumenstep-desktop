@@ -79,6 +79,7 @@ COPY desktop/lumen-mcp /usr/bin/lumen-mcp
 COPY desktop/capture_cli.py /usr/lib/lumenstep/desktop/capture_cli.py
 COPY login/show-capture /usr/lib/lumenstep/show-capture
 COPY login/greeter login/greeter/
+COPY first-start/rules.m first-start/build first-start/
 COPY login/lumen-power-helper.c login/lumen-power-helper.c
 COPY login/org.lumenstep.power.policy /usr/share/polkit-1/actions/org.lumenstep.power.policy
 COPY docs/hig/tokens.json /opt/lumen/tokens.json

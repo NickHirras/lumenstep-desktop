@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+if [ "$1" = purge ]; then
+    rm -rf /var/lib/lumenstep-first-start
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi

@@ -1,0 +1,157 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Which session the sign-in service starts, with the packaged chooser and
+# session on a headless seat: a marker and no account starts the first-start
+# flow, and anything else starts the sign-in screen as before. Then the
+# stand-in is driven by keyboard to Finish against stand-ins for the root
+# helper and greetd. login/greeter/test runs this after packaging. The real
+# helper is covered by first-start/package-test and the real greetd by
+# first-start/vm-test.py.
+set -euo pipefail
+if [[ ${1:-} != container ]]; then
+    cd "$(dirname "$0")/.."
+    exec podman run --rm --init --network=none -v "$PWD:/src:ro" \
+        "${LUMEN_GREETER_IMAGE:-localhost/lumen-desktop}" timeout 300 bash /src/first-start/session-test container
+fi
+test -f /run/.containerenv
+for name in theme runtime compositor greeter first-start; do
+    dpkg-deb -x /src/build/packages/lumenstep-${name}_*.deb /
+done
+who=_lumenstep-first-start
+here=/usr/lib/lumenstep/first-start
+state=/var/lib/lumenstep-first-start
+ordinary=/usr/lib/lumenstep/greeter/greetd.toml
+useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$who"
+page() { cat "${run:-/nonexistent}/lumenstep-first-start.page" 2>/dev/null || :; }
+# Nothing below waits without a limit, and a failure says where things stood.
+fail() {
+    echo "FAILED: $*" >&2
+    echo "  the flow's page: '$(page)'; running: $(ps -eo user:24,args | grep -E 'first-start|labwc|fake-' | grep -v grep | cut -c1-110 | paste -sd';')" >&2
+    exit 1
+}
+# Nobody has an account, or one person has.
+accounts() {
+    awk -F: '!($3 >= 1000 && $3 < 65534)' /etc/passwd >/etc/passwd.new
+    if [[ $1 == one ]]; then echo 'maya:x:1000:1000:Maya Okafor:/home/maya:/bin/bash' >>/etc/passwd.new; fi
+    cat /etc/passwd.new >/etc/passwd
+}
+marker() {
+    rm -rf "$state" && install -d -m755 "$state"
+    case $1 in
+        none) ;;
+        installer) printf 'lumenstep-first-start 1\n' >"$state/pending"; chmod 644 "$state/pending" ;;
+        forged) printf 'lumenstep-first-start 1\n' >"$state/pending"; chmod 666 "$state/pending" ;;
+    esac
+}
+
+# The chooser hands greetd one settings file. A stand-in for greetd says which.
+printf '#!/bin/sh\necho "$2" >/run/greetd-settings\n' >/usr/sbin/greetd && chmod 755 /usr/sbin/greetd
+chosen() { rm -f /run/greetd-settings; "$here/greetd"; cat /run/greetd-settings; }
+python3 -IB - "$here/greetd.toml" "$ordinary" <<'PYTHON'
+import sys
+import tomllib
+
+first, ordinary = (tomllib.load(open(path, 'rb')) for path in sys.argv[1:])
+# The same console as the sign-in screen, and never a session that starts by itself.
+assert first['terminal'] == ordinary['terminal']
+assert set(first) == {'terminal', 'default_session'}, 'first start must be the default session and nothing else'
+assert first['default_session'] == {'command': '/usr/lib/lumenstep/first-start/start', 'user': '_lumenstep-first-start'}
+PYTHON
+for case in 'none one' 'none nobody' 'installer one' 'forged nobody'; do
+    read -r mark people <<<"$case"
+    marker "$mark"; accounts "$people"
+    [[ $(chosen) == "$ordinary" ]] || fail "marker $mark with $people: not the sign-in screen"
+    ! "$here/helper" armed || fail "marker $mark with $people: first start is due"
+done
+marker installer; accounts nobody
+[[ $(chosen) == "$here/greetd.toml" ]] || fail 'a marker and no account: not first start'
+# Without its helper the chooser still starts the sign-in screen.
+mv "$here/helper" "$here/helper.away"
+[[ $(chosen 2>/dev/null) == "$ordinary" ]] || fail 'a chooser that cannot ask did not fall back to the sign-in screen'
+mv "$here/helper.away" "$here/helper"
+
+run=$(mktemp -d)
+chown "$who" "$run" && chmod 700 "$run"
+install -m755 /src/first-start/test/fake-greetd /src/first-start/test/fake-helper /opt/
+await() {  # SECONDS COMMAND…
+    local limit=$(( $1 * 5 )) i
+    shift
+    for (( i = 0; i < limit; i++ )); do
+        if "$@" >/dev/null 2>&1; then return 0; fi
+        sleep .2
+    done
+    return 1
+}
+on_page() { [[ $(page) == "$1" ]]; }
+ended() { ! kill -0 "$1" 2>/dev/null; }
+# The status of a flow in the background, which must end within the limit.
+finished() {  # SECONDS PID WHAT
+    await "$1" ended "$2" || fail "$3: still running after $1 seconds"
+    wait "$2"
+}
+# As greetd starts it. A session that never ends is stopped after two minutes.
+session() {
+    timeout 120 runuser -u "$who" -- env GREETD_SOCK="$run/greetd.sock" XDG_RUNTIME_DIR="$run" \
+        WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 "$here/start"
+}
+# This seat has no keyboard until wtype brings one. The window is given it
+# then, so the typing waits a moment after the keyboard appears. wtype makes a
+# keyboard of only the keys it is asked for, and GTK 3 does not act on the
+# last key of a keyboard (it types it, but Return there presses nothing). So
+# every keyboard ends in a key that is never needed.
+type_in() { XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY=wayland-0 wtype -s 1500 -d 30 "$@" -s 100 -k Shift_L; }
+greetd_stand_in() {
+    rm -f "$run/greetd.sock" "$run/greetd.json" "$run/lumenstep-first-start.page"
+    python3 -IB /opt/fake-greetd "$run/greetd.sock" "$run/greetd.json" 'tide pool 42' &
+    await 10 test -S "$run/greetd.sock" || fail 'the stand-in for greetd did not start'
+}
+
+# Not due: the session leaves at once and draws nothing, so greetd stops and
+# comes back through the chooser with the sign-in screen.
+greetd_stand_in
+for case in 'none nobody' 'installer one'; do
+    read -r mark people <<<"$case"
+    marker "$mark"; accounts "$people"
+    SECONDS=0
+    ! session || fail "marker $mark with $people: the first-start session stayed"
+    (( SECONDS < 4 )) && [[ -z $(page) ]] || fail "marker $mark with $people: the flow was shown"
+done
+
+# Due: the flow comes up. Typed answers reach the helper as they were typed,
+# the owner is signed in, and the session ends so greetd can start the desktop.
+marker installer; accounts nobody
+python3 -IB /opt/fake-helper "$who" "$run/request.json" &
+await 10 test -S /run/lumenstep-first-start/helper.sock || fail 'the stand-in for the helper did not start'
+session &
+flow=$!
+await 40 on_page ask || fail 'a marker and no account did not start the flow'
+sleep 1
+type_in 'Sam Example' -k Tab sam -k Tab 'tide pool 42' -k Tab 'tide pool 42' -k Return
+await 30 on_page signed-in || fail 'the typed answers did not sign the owner in'
+finished 20 "$flow" 'the session after signing in' || fail 'the session did not end cleanly after signing in'
+python3 -IB - "$run" <<'PYTHON'
+import json
+import sys
+
+asked = json.load(open(sys.argv[1] + '/request.json'))
+zone = asked.pop('timezone')
+assert asked == {'action': 'finish', 'name': 'Sam Example', 'login': 'sam', 'password': 'tide pool 42'}, asked
+assert zone, 'no time zone was sent'
+started = json.load(open(sys.argv[1] + '/greetd.json'))
+assert started['user'] == 'sam' and started['cmd'] == ['/usr/bin/lumenstep-session'], started
+PYTHON
+! "$here/helper" armed || fail 'first start is still due after Finish'
+
+# A flow that stops while first start is due comes back, but never faster
+# than systemd's limit on restarts allows.
+marker installer; accounts nobody
+greetd_stand_in
+SECONDS=0
+session &
+flow=$!
+await 40 on_page ask || fail 'the flow did not come up a second time'
+pkill -u "$who" -f first-start/stand-in
+! finished 30 "$flow" 'the session after its flow died' || fail 'a flow that died reported success'
+(( SECONDS >= 8 )) || fail "a flow that died came back after only $SECONDS seconds"
+kill %% 2>/dev/null || :
+echo 'Verified which session greetd starts, the first-start flow by keyboard and its return after a failure'

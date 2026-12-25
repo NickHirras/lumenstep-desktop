@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Requests from the first start of a computer set up for someone else
+# Without the installer's marker nothing listens.
+ConditionPathExists=/var/lib/lumenstep-first-start/pending
+
+[Socket]
+ListenStream=/run/lumenstep-first-start/helper.sock
+# Only the first-start account may ask. The helper checks who is asking again.
+SocketUser=root
+SocketGroup=_lumenstep-first-start
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+# One short request per connection, each in a helper of its own.
+Accept=yes
+MaxConnections=8

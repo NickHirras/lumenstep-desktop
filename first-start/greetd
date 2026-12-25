@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Started in place of greetd on a system that has lumenstep-first-start. On a
+# computer set up for someone else, the first start is their setup and not a
+# sign-in screen that nobody could pass. Everywhere else this is the sign-in
+# screen as before.
+set -u
+here=/usr/lib/lumenstep/first-start
+config=/usr/lib/lumenstep/greeter/greetd.toml
+# A Finish that was interrupted is completed or undone before anyone is asked
+# anything. Without one this does nothing.
+"$here/helper" recover || :
+# The marker stands and nobody has an account. Any failure to find that out
+# means the sign-in screen.
+if "$here/helper" armed; then
+    config=$here/greetd.toml
+fi
+exec /usr/sbin/greetd -c "$config"

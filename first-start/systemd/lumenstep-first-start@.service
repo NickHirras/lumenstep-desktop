@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=One request from the first start of a computer set up for someone else
+# Checked for every request, so a helper never starts once the marker is gone.
+ConditionPathExists=/var/lib/lumenstep-first-start/pending
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/lib/lumenstep/first-start/helper serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=lumenstep-first-start
+# A request holds a password. Never leave one in a core file.
+LimitCORE=0
+# The helper makes an account, sets the time zone and saves a copy of the
+# system, so it keeps the run of /etc, /home and the drive. What it never
+# needs is turned off.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native

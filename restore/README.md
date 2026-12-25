@@ -16,6 +16,8 @@ Nothing here arranges a drive itself. Three existing tools do the work, and this
 
 `setup` turns copies on, with the same snapper settings as the maintainer's own machine. It runs when the package is configured and when the installer finishes, and only where `/` is the `@rootfs` subvolume and `/.snapshots` is `@snapshots` on the same Btrfs drive. Anywhere else it changes nothing, and the app says copies are not available. An existing snapper `root` configuration is left exactly as it is.
 
+`setup --first` saves the copy "When LumenStep was installed". On a computer set up for someone else that copy has no account in it, so [first start](../first-start/README.md#going-back-to-an-earlier-copy) asks for a second one with `setup --set-up` once the owner has theirs: "When this computer was set up".
+
 ## From the desktop
 
 **Restore LumenStep** in the app menu lists the copies by when and why each was saved. Choosing one asks once, takes an administrator's password, and restores. `restore apply` first saves the system as it is now, so going back is itself reversible. The restored copy starts at the next restart.

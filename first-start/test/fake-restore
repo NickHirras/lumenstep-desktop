@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A stand-in for Restore's "restore ready" and "setup --set-up". It writes down
+# what was there when a copy was asked for: a copy must hold neither the
+# marker nor a journal.
+state=/var/lib/lumenstep-first-start
+case "${0##*/} $*" in
+    'restore ready') exit 0 ;;
+    'setup --set-up')
+        {
+            [[ -e $state/pending ]] && echo marker
+            [[ -e $state/journal ]] && echo journal
+            echo "copy $(awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' /etc/passwd | paste -sd,)"
+        } >>/run/fake-restore.log
+        [[ ! -e /run/fake-restore.fails ]] ;;
+    *) exit 2 ;;
+esac

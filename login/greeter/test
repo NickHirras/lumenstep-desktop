@@ -50,3 +50,5 @@ export LUMEN_GREETER_BACKGROUND="$ROOT/opt/LumenGreeter.app/Resources/Dusk.png"
 LD_LIBRARY_PATH="$ROOT/opt/lumen" timeout 150 dbus-run-session -- "$ROOT/opt/lumen/labwc-native" \
     -C "$ROOT/greeter" -S 'env -u LD_LIBRARY_PATH python3 -IB /src/login/greeter/mock.py'
 test -e "$HOME/passed"
+# The session that takes the sign-in screen's place on a computer set up for someone else.
+timeout 300 env -i PATH="$PATH" bash /src/first-start/session-test container

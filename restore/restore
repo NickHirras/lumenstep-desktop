@@ -100,6 +100,7 @@ LABELS = {
     ('single', 'boot'): ('startup', 'When the computer started'),
     ('single', 'timeline'): ('automatic', 'Saved automatically'),
     ('single', 'installed'): ('installed', 'When LumenStep was installed'),
+    ('single', 'set up'): ('installed', 'When this computer was set up'),
     ('single', 'Before restoring'): ('before-restore', 'Before going back to an earlier copy'),
 }
 

@@ -1,0 +1,575 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The root side of first start, on a computer that was set up for someone else.
+
+  helper armed     Is first start due? Exit status 0 when the installer's
+                   marker stands and this computer has no account yet. Anyone
+                   may ask.
+  helper recover   As root, before the sign-in service starts: finish or undo
+                   a Finish that was interrupted.
+  helper serve     As root, started by systemd for one connection to
+                   /run/lumenstep-first-start/helper.sock. One request arrives
+                   as a line of JSON, one line of JSON answers it.
+
+Every request is refused unless first start is due and the one asking is the
+first-start account. A password arrives in the request and goes to the
+system's own tools on their standard input. It is never put in a command
+line, the environment, a file, a log or an answer. See README.md beside this
+file for the requests, the guards and why each is there.
+"""
+import fcntl
+import grp
+import json
+import os
+import pwd
+import re
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+
+HERE = '/usr/lib/lumenstep/first-start'
+STATE = '/var/lib/lumenstep-first-start'
+MARKER = STATE + '/pending'
+JOURNAL = STATE + '/journal'
+# All the marker holds: which arrangement this is. Anything else is not ours.
+MARK = b'lumenstep-first-start 1\n'
+ACCOUNT = '_lumenstep-first-start'
+SOCKET_UNIT = 'lumenstep-first-start.socket'
+# The kit's rules for a name, a sign-in name and a password, built from the
+# same source the pages use (kit/LumenAccount.inc).
+RULES = HERE + '/rules'
+# Status, scan and join through NetworkManager: the shell's helper for setup
+# flows (desktop/setup-network), which every flow that asks about networks uses.
+NETWORK = '/usr/lib/lumenstep/setup-network'
+# The shell's script for the formats of a place: dates, the clock, numbers
+# and money, from the time zone (desktop/region_formats.py). The installer's
+# last step runs the same one.
+FORMATS = '/usr/lib/lumenstep/region-formats'
+RESTORE = '/usr/lib/lumenstep/restore'
+# What the installer gives its account: installer/engine/calamares/modules/users.conf.
+# first-start/test/checks.py fails when the two lists differ.
+GROUPS = ('cdrom', 'floppy', 'sudo', 'audio', 'dip', 'video', 'plugdev', 'netdev', 'lpadmin', 'scanner',
+          'bluetooth')
+SHELL = '/bin/bash'
+HOMES = '/home'
+# The accounts the sign-in screen can offer: login/greeter/LumenGreeter.m.
+PEOPLE = range(1000, 65534)
+ZONES = '/usr/share/zoneinfo'
+ZONE = re.compile(r'[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}')
+# What the account tools' own inputs can carry: "name:password" on one line
+# for chpasswd, a folder name under /home, an argument that is not an option.
+# Whether a name is a good one is the kit's question (see checked), not this.
+CARRIED = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
+TOOLS = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C.UTF-8'}
+REQUEST_LIMIT = 16384
+REQUEST_SECONDS = 15
+# The steps of Finish, in order. The journal names the last one completed.
+STEPS = ('begin', 'account', 'password', 'timezone', 'formats')
+
+
+class Refused(Exception):
+    """A request that is not carried out. The code is all the asker learns."""
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def note(text):
+    """A line for the system log. Never anything that was typed."""
+    print(f'first-start: {text}', file=sys.stderr, flush=True)
+
+
+def marker_stands():
+    """The marker is a plain file of root's with exactly the expected line, in
+    a folder only root can change. A link, another owner or other contents
+    mean something else wrote it, and it is not followed."""
+    try:
+        folder, mark = os.lstat(STATE), os.lstat(MARKER)
+        if not stat.S_ISDIR(folder.st_mode) or not stat.S_ISREG(mark.st_mode):
+            return False
+        if any(found.st_uid != 0 or found.st_mode & 0o022 for found in (folder, mark)):
+            return False
+        with open(MARKER, 'rb') as file:
+            return file.read(len(MARK) + 1) == MARK
+    except OSError:
+        return False
+
+
+def people():
+    """The sign-in names of this computer's accounts for people: every line of
+    /etc/passwd the sign-in screen could list, whatever its shell."""
+    found = []
+    with open('/etc/passwd', encoding='utf-8', errors='replace') as table:
+        for line in table:
+            fields = line.rstrip('\n').split(':')
+            if len(fields) == 7 and fields[2].isdigit() and int(fields[2]) in PEOPLE:
+                found.append(fields[0])
+    return found
+
+
+def armed():
+    """First start is due: the marker stands and nobody has an account. An
+    account table that cannot be read counts as accounts."""
+    try:
+        return marker_stands() and not people()
+    except OSError:
+        return False
+
+
+def tool(*command, send=None, seconds=120, **options):
+    """Runs one of the system's own tools and says whether it succeeded. What
+    it prints is dropped: it may repeat what it was given."""
+    try:
+        return subprocess.run(command, input=send, text=True, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=seconds, env=TOOLS, cwd='/',
+                              **options).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def synced(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def read_journal():
+    """What an interrupted Finish wrote down, or None. A journal that cannot
+    be read says nothing about any account, so nothing is done for it."""
+    try:
+        found = os.lstat(JOURNAL)
+        if not stat.S_ISREG(found.st_mode) or found.st_uid != 0:
+            return {}
+        with open(JOURNAL, encoding='utf-8') as file:
+            journal = json.load(file)
+        login, zone = journal.get('login'), journal.get('timezone')
+        if isinstance(login, str) and isinstance(zone, str) and journal.get('step') in STEPS:
+            return journal
+        return {}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def write_journal(journal, step):
+    """Records a completed step before the next begins. The journal holds the
+    sign-in name and the time zone, never the password."""
+    journal['step'] = step
+    draft = JOURNAL + '.new'
+    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
+        json.dump(journal, file)
+        file.flush()
+        os.fsync(file.fileno())
+    os.rename(draft, JOURNAL)
+    synced(STATE)
+    # Tests stop the helper here, as a power cut would: see first-start/test.
+    if os.environ.get('LUMEN_FIRST_START_STOP_AFTER') == step:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+def forget_journal():
+    for path in (JOURNAL, JOURNAL + '.new'):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+    synced(STATE)
+
+
+def account(login):
+    try:
+        return pwd.getpwnam(login)
+    except KeyError:
+        return None
+
+
+def has_password(login):
+    """The account has a password that can be typed: neither none nor locked."""
+    with open('/etc/shadow', encoding='utf-8', errors='replace') as table:
+        for line in table:
+            fields = line.split(':')
+            if len(fields) > 1 and fields[0] == login:
+                return bool(fields[1]) and fields[1][0] not in '!*'
+    return False
+
+
+def zone_exists(name):
+    if not ZONE.fullmatch(name) or name.split('/')[0] in ('posix', 'right'):
+        return False
+    path = os.path.join(ZONES, name)
+    try:
+        with open(path, 'rb') as file:
+            return os.path.isfile(path) and file.read(4) == b'TZif'
+    except OSError:
+        return False
+
+
+def checked(name, login, password):
+    """The name as the account record holds it, after the kit's own rules
+    accepted all three. They run as nobody, since they read what was typed."""
+    try:
+        answer = subprocess.run([RULES], input=json.dumps({'name': name, 'login': login, 'password': password}),
+                                text=True, capture_output=True, timeout=20, cwd='/',
+                                env=dict(TOOLS, HOME='/nonexistent'),
+                                user='nobody', group='nogroup', extra_groups=[])
+        verdict = json.loads(answer.stdout)
+        problem, plain = verdict['problem'], verdict['name']
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        raise Refused('rules')
+    if problem in ('name', 'login', 'taken', 'password'):
+        raise Refused(problem)
+    if problem != '' or not isinstance(plain, str) or not plain:
+        raise Refused('rules')
+    # Whatever the rules said, nothing reaches a tool that its input cannot carry.
+    if not CARRIED.fullmatch(login):
+        raise Refused('login')
+    if not password or any(mark in password for mark in '\n\r\0'):
+        raise Refused('password')
+    if len(plain) > 200 or ':' in plain or any(ord(mark) < 32 or ord(mark) == 127 for mark in plain):
+        raise Refused('name')
+    return plain
+
+
+def home_for(login):
+    """Where the account lives, and who owns a folder that is already there.
+
+    A system restored to a copy from before first start has no account but
+    still has the home folders, which are never part of a copy. The same
+    sign-in name gets its folder back as it is, under the number that owns it.
+    Anything else in that place is not a home folder to take over."""
+    path = os.path.join(HOMES, login)
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return path, None
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid not in PEOPLE or taken(found.st_uid):
+        raise Refused('home')
+    return path, found.st_uid
+
+
+def group_exists(name):
+    try:
+        grp.getgrnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def taken(number):
+    try:
+        pwd.getpwuid(number)
+        return True
+    except KeyError:
+        return False
+
+
+def spare_number():
+    """The first number for a person that no account has and no folder in
+    /home belongs to, so a new name never comes to own somebody else's files."""
+    owners = set()
+    try:
+        with os.scandir(HOMES) as folders:
+            owners = {folder.stat(follow_symlinks=False).st_uid for folder in folders}
+    except OSError:
+        pass
+    for number in range(PEOPLE.start, 60000):
+        if number not in owners and not taken(number):
+            return number
+    raise Refused('account')
+
+
+def make_account(journal, password):
+    """One administrator, made locked and given its password at once. Until
+    the password is in place nobody can sign in to it, and a start that finds
+    it that way removes it again (see recover)."""
+    login = journal['login']
+    kept = journal['number'] if journal['home'] == 'kept' else None
+    groups = ','.join(group for group in GROUPS if group_exists(group))
+    command = ['useradd', '--user-group', '--shell', SHELL, '--comment', journal['name'],
+               '--home-dir', os.path.join(HOMES, login), '--uid', str(kept or spare_number()),
+               '--no-create-home' if kept else '--create-home']
+    if groups:
+        command += ['--groups', groups]
+    if not tool(*command, '--', login):
+        raise Refused('account')
+    write_journal(journal, 'account')
+    # chpasswd reads "name:password" and nothing else, so the password must be one line.
+    if not tool('chpasswd', send=f'{login}:{password}\n') or not has_password(login):
+        raise Refused('account')
+    write_journal(journal, 'password')
+
+
+def set_timezone(name):
+    """The time zone, as Debian records it and as the installer writes it."""
+    draft = '/etc/localtime.lumenstep'
+    try:
+        os.unlink(draft)
+    except FileNotFoundError:
+        pass
+    os.symlink(os.path.join(ZONES, name), draft)
+    os.rename(draft, '/etc/localtime')
+    draft = '/etc/timezone.lumenstep'
+    with open(draft, 'w', encoding='utf-8') as file:
+        file.write(name + '\n')
+        os.fchmod(file.fileno(), 0o644)
+    os.rename(draft, '/etc/timezone')
+
+
+def complete(journal):
+    """Everything after the password is in place. Each step can be done again,
+    and the journal says which are done, so an interrupted Finish continues
+    here at the next start without the password. Removing the marker ends it:
+    from then on this computer is somebody's, and every guard above refuses."""
+    done = STEPS.index(journal['step'])
+    if done < STEPS.index('timezone'):
+        if zone_exists(journal['timezone']):
+            set_timezone(journal['timezone'])
+        else:
+            note('the time zone was left as it is')
+        write_journal(journal, 'timezone')
+    if done < STEPS.index('formats'):
+        # Dates, numbers and money as the place writes them. A place it does
+        # not know, or a desktop without the script, leaves them as they are.
+        if not os.access(FORMATS, os.X_OK) or not tool(FORMATS, 'apply', '--zone', journal['timezone'], seconds=300):
+            note('the formats were left as the language has them')
+        write_journal(journal, 'formats')
+    # Everything above must be on the drive before the marker goes.
+    os.sync()
+    os.unlink(MARKER)
+    forget_journal()
+    note('first start is over')
+    return save_copy()
+
+
+def save_copy():
+    """A saved copy of the system as set up. It comes after the marker and the
+    journal are gone, because it must hold neither: going back to it later
+    must find a computer with an account and nothing left to finish. An
+    interruption here costs this one copy and nothing else."""
+    # Only where Restore is installed and the drive is arranged for copies.
+    if not os.access(RESTORE + '/setup', os.X_OK) or not tool(RESTORE + '/restore', 'ready'):
+        return 'none'
+    if tool(RESTORE + '/setup', '--set-up', seconds=600):
+        return 'saved'
+    note('no copy of the system as set up was saved')
+    return 'failed'
+
+
+def recover():
+    """Finishes or undoes a Finish that was interrupted. Called with the lock held.
+
+    The password was only ever in memory, so an account without one cannot be
+    completed: it is removed, and first start begins again. An account with
+    its password is whole, and the remaining steps are carried out. Either
+    way no home folder is touched.
+
+    Without the marker this computer is not first start's to change, so a
+    journal found then is dropped and any account is left as it is."""
+    journal = read_journal()
+    if journal is None:
+        return
+    if not journal:
+        note('a journal that could not be read was dropped')
+        forget_journal()
+        return
+    login = journal['login']
+    if not marker_stands():
+        # The usual case: Finish removed the marker and was cut off before the journal.
+        if os.path.lexists(MARKER):
+            note('the marker is not as the installer writes it: nothing was done for an interrupted first start')
+        forget_journal()
+        return
+    made = account(login)
+    # Only an account this journal describes, and only while it is the one account here.
+    ours = made is not None and made.pw_uid in PEOPLE and people() == [login]
+    if ours and has_password(login):
+        note('completing an interrupted first start')
+        complete(journal)
+        stop_listening()
+    elif ours:
+        note('undoing an interrupted first start')
+        # Never --remove: the folder may be one that was adopted.
+        if not tool('userdel', '--', login):
+            note('the unfinished account could not be removed')
+            return
+        # The removal must be on the drive before the journal that asks for it goes.
+        os.sync()
+        forget_journal()
+    else:
+        note('the journal of an interrupted first start describes no account here, and was dropped')
+        forget_journal()
+
+
+def stop_listening():
+    """Nothing is left to ask for once the marker is gone. The socket stops
+    now, not at the next start."""
+    tool('systemctl', 'stop', '--no-block', SOCKET_UNIT, seconds=10)
+
+
+def finish(request):
+    name, login, password, zone = (request.get(key) for key in ('name', 'login', 'password', 'timezone'))
+    if not all(isinstance(value, str) for value in (name, login, password, zone)):
+        raise Refused('bad-request')
+    # Checked again here, as root, whatever the pages checked.
+    plain = checked(name, login, password)
+    if account(login) is not None or group_exists(login):
+        raise Refused('taken')
+    if not zone_exists(zone):
+        raise Refused('timezone')
+    _path, owner = home_for(login)
+    journal = {'login': login, 'name': plain, 'timezone': zone, 'home': 'kept' if owner else 'new',
+               'number': owner}
+    write_journal(journal, 'begin')
+    try:
+        make_account(journal, password)
+        copy = complete(journal)
+    except Exception:
+        # Nothing may stay half made: an account without a password is
+        # removed, one with its password is completed.
+        try:
+            recover()
+        except Exception as problem:
+            note(f'an interrupted first start was left for the next start ({type(problem).__name__})')
+        raise
+    return {'event': 'finished', 'login': login, 'home': journal['home'], 'copy': copy}
+
+
+def network(request):
+    """Wi-Fi before anyone has an account: the first-start account has no
+    rights of its own with NetworkManager. A joined network is saved for
+    every account."""
+    wanted = request.get('do')
+    if wanted not in ('status', 'scan', 'join'):
+        raise Refused('bad-request')
+    if not os.access(NETWORK, os.X_OK):
+        raise Refused('unavailable')
+    command, send = [NETWORK, wanted], None
+    if wanted == 'join':
+        name, password = request.get('ssid'), request.get('password')
+        if not isinstance(name, str) or not (password is None or isinstance(password, str)):
+            raise Refused('bad-request')
+        # As root and for every account. The shared program checks the name
+        # and the password itself, and hands the password to nmcli on its
+        # standard input. It takes nothing from the environment as root.
+        command += ['--as', 'system']
+        send = json.dumps({'ssid': name, 'password': password})
+    try:
+        answer = subprocess.run(command, input=send, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=90, env=TOOLS, cwd='/')
+        report = json.loads(answer.stdout.strip().splitlines()[-1])
+        if not isinstance(report, dict) or not isinstance(report.get('event'), str):
+            raise ValueError
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        raise Refused('unavailable')
+    return report
+
+
+def asked_by_first_start():
+    """The other end of the connection is the first-start account, as the
+    kernel reports it. The socket's own permissions already say so. This says
+    it again for a socket somebody opened up."""
+    try:
+        with socket.socket(fileno=os.dup(0)) as channel:
+            _pid, number, _group = struct.unpack('3i', channel.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
+        return number == pwd.getpwnam(ACCOUNT).pw_uid
+    except (OSError, KeyError):
+        return False
+
+
+def read_request():
+    signal.alarm(REQUEST_SECONDS)
+    data = b''
+    while b'\n' not in data and len(data) <= REQUEST_LIMIT:
+        part = os.read(0, 4096)
+        if not part:
+            break
+        data += part
+    signal.alarm(0)
+    if len(data) > REQUEST_LIMIT:
+        raise Refused('bad-request')
+    try:
+        request = json.loads(data.decode('utf-8'))
+    except ValueError:
+        raise Refused('bad-request')
+    if not isinstance(request, dict):
+        raise Refused('bad-request')
+    return request
+
+
+def locked():
+    """One Finish or recovery at a time. The lock is the state folder itself."""
+    descriptor = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    return descriptor
+
+
+def answer(request):
+    action = request.get('action')
+    if action not in ('status', 'network', 'finish'):
+        raise Refused('bad-request')
+    # One at a time. A request that arrives during a Finish waits for it, and
+    # is then refused like any other on a computer that has an account.
+    lock = locked()
+    try:
+        recover()
+        if not armed():
+            raise Refused('refused')
+        if action == 'finish':
+            return finish(request)
+    finally:
+        os.close(lock)
+    if action == 'network':
+        return network(request)
+    return {'event': 'status', 'armed': True}
+
+
+def serve():
+    try:
+        if not asked_by_first_start():
+            raise Refused('refused')
+        report = answer(read_request())
+    except Refused as refusal:
+        report = {'event': 'failed', 'code': refusal.code}
+    except Exception as problem:   # The reason goes to the log by its kind alone.
+        note(f'a request failed ({type(problem).__name__})')
+        report = {'event': 'failed', 'code': 'failed'}
+    if report.get('event') == 'failed':
+        note(f'a request was turned down ({report["code"]})')
+    try:
+        os.write(1, (json.dumps(report) + '\n').encode())
+    except OSError:
+        pass   # The asker has gone. What was done stays done.
+    if report.get('event') == 'finished':
+        stop_listening()
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) == 2 else ''
+    if action == 'armed':
+        sys.exit(0 if armed() else 1)
+    if action not in ('recover', 'serve'):
+        sys.exit(__doc__)
+    if os.geteuid() != 0:
+        sys.exit('first-start: this runs as root')
+    os.umask(0o022)
+    if action == 'serve':
+        serve()
+        return
+    if os.path.isdir(STATE):
+        lock = locked()
+        try:
+            recover()
+        finally:
+            os.close(lock)
+
+
+if __name__ == '__main__':
+    main()
