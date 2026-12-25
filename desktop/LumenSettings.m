@@ -208,7 +208,7 @@ static const Destination destinations[]={
     {6,@"suspend",@"Suspend",@"sleep"},
     {2,@"idle",@"Lock after",@"idle timeout delay automatic never"},
     {2,@"lock",@"Lock now",@"manual"},
-    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma ai inference llama gguf unload gpu npu openvino"},
+    {17,@"assistant.models",@"Local Models",@"on device download offline local qwen gemma ai inference llama gguf unload gpu npu openvino ryzen xdna fastflowlm"},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
     {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect"},
     {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok acp subscription model effort"},
@@ -3563,12 +3563,14 @@ enum { PrinterRowCompact = 440 };
         for (NSDictionary *model in field(info,@"models")) {
             if (![text(model,@"id") isEqual:itemID]) continue;
             BOOL active=[itemID isEqual:text(info,@"active")];
-            NSString *command=active ? @"cancel" : secondary ? @"remove"
+            BOOL companion=number(model,@"companion");
+            NSString *command=active ? @"cancel" : (secondary || (companion && number(model,@"installed"))) ? @"remove"
                 : number(model,@"installed") ? @"optimize" : @"install";
             NSArray *args=[NSArray arrayWithObjects:command,itemID,nil];
             if ([command isEqual:@"remove"]) {
                 [self review:[NSString stringWithFormat:@"Remove %@?",text(model,@"name")]
-                      reason:@"Delete the downloaded model data from this account. Your conversations will stay on this computer."
+                      reason:companion ? @"Delete the extra NPU files from this account. The original model and your conversations will stay on this computer."
+                                       : @"Delete the downloaded model data from this account. Your conversations will stay on this computer."
                      confirm:@"Remove" request:[NSArray arrayWithObjects:@"assistant.model",args,nil]];
             } else if ([command isEqual:@"install"] && [text(model,@"terms") length]) {
                 [self review:[NSString stringWithFormat:@"Download %@?",text(model,@"name")]
@@ -5167,6 +5169,34 @@ enum { PrinterRowCompact = 440 };
         subtitle,@"summarySubtitle",badge,@"badge",badge,@"statusLabel",[NSNumber numberWithBool:ready],@"ready",nil];
     [self assistantRow:row primary:main secondary:other];
 }
+- (void)localModelRow:(NSDictionary *)model info:(NSDictionary *)info {
+    BOOL available=number(info,@"available"), busy=number(info,@"busy"), companion=number(model,@"companion");
+    NSString *active=text(info,@"active");
+    BOOL installed=number(model,@"installed"), partial=number(model,@"partial");
+    BOOL working=[text(model,@"id") isEqual:active], terms=[text(model,@"terms") length]>0;
+    NSString *label=working ? @"Cancel" : installed ? (companion ? @"Remove…" : @"Optimize") : partial ? (terms ? @"Resume…" : @"Resume")
+        : terms ? @"Download…" : @"Download";
+    NSButton *main=[self modelButton:label item:model secondary:NO];
+    [main setEnabled:working || (![active length] && !(installed && busy) &&
+        ((companion && installed) || (available && !number(model,@"unavailable"))))];
+    NSButton *remove=nil;
+    if (((installed && !companion) || partial) && !working) {
+        remove=[self modelButton:@"Remove…" item:model secondary:YES];
+        [remove setEnabled:!busy && ![active length]];
+    }
+    NSString *subtitle=[NSString stringWithFormat:@"%@ · %@",text(model,@"size"),text(model,@"detail")];
+    NSString *badge=installed ? @"Installed" : partial ? @"Paused" : number(model,@"recommended") ? @"Recommended" : @"";
+    NSUInteger progress=MIN(100,MAX(0,floor([field(info,@"progress") doubleValue]*100)));
+    if (working) badge=installed && !companion ? @"Optimizing…" : pct(progress);
+    [self modelRow:model detail:subtitle badge:badge ready:installed primary:main secondary:remove];
+    if (working) {
+        LMProgress *bar=[controls objectForKey:@"modelProgress"];
+        if (!bar) bar=[[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+        [nextControls setObject:bar forKey:@"modelProgress"];
+        [bar setCompleted:progress total:100 label:text(model,@"name")];
+        [form addRow:nil controls:[NSArray arrayWithObject:bar]]->height=LMSizeProgressHeight;
+    }
+}
 - (void)localModelsPage:(NSDictionary *)info {
     if (!info) return;
     [self heading:@"On-Device Models"];
@@ -5175,11 +5205,12 @@ enum { PrinterRowCompact = 440 };
         return;
     }
     BOOL available=number(info,@"available"), busy=number(info,@"busy"), hasTerms=NO;
-    NSString *active=text(info,@"active"), *loaded=text(info,@"loaded");
+    NSString *loaded=text(info,@"loaded");
     [self help:available ? @"Download a text model from Hugging Face, then choose On This Device in Assistant. Your conversations stay on this computer."
         : @"Install lumenstep-inference through APT to run models on this computer."];
     NSMutableArray *models=[NSMutableArray array];
-    for (NSDictionary *item in field(info,@"models")) if (number(item,@"installed")) [models addObject:item];
+    for (NSDictionary *item in field(info,@"models"))
+        if (number(item,@"installed") && !number(item,@"companion")) [models addObject:item];
     if ([models count]>1) {
         NSArray *ids=[models valueForKey:@"id"];
         NSUInteger preferred=[ids indexOfObject:text(info,@"defaultModel")];
@@ -5194,37 +5225,25 @@ enum { PrinterRowCompact = 440 };
         [unload setEnabled:!busy];
         [form addRow:summary controls:[NSArray arrayWithObject:unload]];
     }
+    NSMutableArray *companions=[NSMutableArray array];
     for (NSDictionary *model in field(info,@"models")) {
-        BOOL installed=number(model,@"installed"), partial=number(model,@"partial");
-        BOOL working=[text(model,@"id") isEqual:active], terms=[text(model,@"terms") length]>0;
-        hasTerms|=terms;
-        NSString *label=working ? @"Cancel" : installed ? @"Optimize" : partial ? (terms ? @"Resume…" : @"Resume")
-            : terms ? @"Download…" : @"Download";
-        NSButton *main=[self modelButton:label item:model secondary:NO];
-        [main setEnabled:working || (available && ![active length] && !(installed && busy))];
-        NSButton *remove=nil;
-        if ((installed || partial) && !working) {
-            remove=[self modelButton:@"Remove…" item:model secondary:YES];
-            [remove setEnabled:!busy && ![active length]];
+        if (number(model,@"companion")) {
+            [companions addObject:model];
+            continue;
         }
-        NSString *subtitle=[NSString stringWithFormat:@"%@ · %@",text(model,@"size"),text(model,@"detail")];
-        NSString *badge=installed ? @"Installed" : partial ? @"Paused" : number(model,@"recommended") ? @"Recommended" : @"";
-        NSUInteger progress=MIN(100,MAX(0,floor([field(info,@"progress") doubleValue]*100)));
-        if (working) badge=installed ? @"Optimizing…" : pct(progress);
-        [self modelRow:model detail:subtitle badge:badge ready:installed primary:main secondary:remove];
-        if (working) {
-            LMProgress *bar=[controls objectForKey:@"modelProgress"];
-            if (!bar) bar=[[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-            [nextControls setObject:bar forKey:@"modelProgress"];
-            [bar setCompleted:progress total:100 label:text(model,@"name")];
-            [form addRow:nil controls:[NSArray arrayWithObject:bar]]->height=LMSizeProgressHeight;
-        }
+        hasTerms|=[text(model,@"terms") length]>0;
+        [self localModelRow:model info:info];
     }
     if ([models count] && available)
         [self help:@"Models unload automatically when idle. Optimize compares processors and can take several minutes. Local requests wait until it finishes."];
     if (hasTerms)
         [self buttons:[NSArray arrayWithObject:[self button:@"Read Gemma Terms of Use…" key:@"model.terms"]]];
 
+    if ([companions count]) {
+        [self heading:@"Ryzen AI Acceleration"];
+        [self help:@"Download extra files from Hugging Face for this account. Then choose Optimize on the original model above to compare the NPU, GPU and CPU."];
+        for (NSDictionary *model in companions) [self localModelRow:model info:info];
+    }
     if (![field(info,@"services") count]) return;
     [self heading:@"Other Model Services"];
     [self help:@"Connect a service already running on this computer. It may send messages online. Disconnecting leaves the service running."];

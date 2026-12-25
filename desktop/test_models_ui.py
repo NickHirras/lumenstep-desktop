@@ -12,16 +12,20 @@ from settings_ui_driver import Atspi, Driver, appearance, page
 QWEN = 'qwen3-4b'
 NAME = 'Qwen 3 · 4B'
 GEMMA = 'gemma3-1b'
+RYZEN = 'ryzen-' + QWEN
 TERMS = 'https://ai.google.dev/gemma/terms'
 
 
-def push(d, installed=False, paused=False, connected=False, multiple=False, extra=None, **kw):
+def push(d, installed=False, paused=False, connected=False, multiple=False, ryzen=None, extra=None, **kw):
     models = [dict(id=key, name=name, detail='ggml-org · Gemma terms' if key.startswith('gemma') else 'Qwen · Apache 2.0',
                    size=size, installed=(installed and key == QWEN) or (multiple and key == GEMMA), partial=paused and key == QWEN,
                    recommended=key == QWEN, terms=TERMS if key.startswith('gemma') else '') for key, name, size in (
         (QWEN, NAME, '2.50 GB'), ('qwen3-0.6b', 'Qwen 3 · 0.6B', '0.64 GB'),
         ('qwen3-1.7b', 'Qwen 3 · 1.7B', '1.83 GB'), (GEMMA, 'Gemma 3 · 1B', '0.81 GB'),
         ('gemma3-4b', 'Gemma 3 · 4B', '2.49 GB'))]
+    if ryzen is not None:
+        models.append(dict(id=RYZEN, name='Ryzen AI · ' + NAME, installed=ryzen, companion=True,
+                           size='3.30 GB', detail='FastFlowLM · Apache 2.0'))
     services = [dict(id=key, name=name, connected=connected and key == 'ollama',
                      detail=f'127.0.0.1:{port} · May use online services') for key, name, port in (
         ('ollama', 'Ollama', 11434), ('snap-gemma3', 'Gemma 3 (Snap)', 8328), ('snap-qwen3', 'Qwen 3 (Snap)', 8338))]
@@ -108,12 +112,26 @@ def check(d):
     action(d, 'connect', 'ollama')
     d.key('shift+Tab')
     action(d, 'disconnect', 'ollama')
+    push(d, installed=True, ryzen=False)
+    d.goto('ryzen')
+    d.key(*(['Tab'] * 7))
+    d.focused('Download Ryzen AI · ' + NAME)
+    d.shot('ryzen-download')
+    action(d, 'install', RYZEN)
+    push(d, installed=True, ryzen=False, active=RYZEN, progress=.35)
+    d.focused('Cancel Ryzen AI · ' + NAME)
+    action(d, 'cancel', RYZEN)
+    push(d, installed=True, ryzen=True, loaded=NAME, device='Ryzen AI · NPU')
+    d.focused('Remove Ryzen AI · ' + NAME)
+    assert 'Default Local Model' not in d.names()
+    assert commands(d.press('space', 'Escape')) == []
+    assert commands(d.press('space', 'Tab', 'space')) == [['assistant.model', ['remove', RYZEN]]]
     appearance('dark')
     push(d, installed=True, multiple=True, defaultModel=QWEN, loaded=NAME, device='Radeon RX 6500M')
     d.goto('default local')
     d.focused('Default Local Model, ' + NAME)
     assert commands(d.press('space', 'Down', 'Return')) == [['assistant.defaultModel', GEMMA]], d.last
-    push(d, installed=True, multiple=True, defaultModel=GEMMA, loaded=NAME, device='Radeon RX 6500M')
+    push(d, installed=True, multiple=True, defaultModel=GEMMA, loaded=NAME, device='Ryzen AI · NPU', ryzen=True)
     d.focused('Default Local Model, Gemma 3 · 1B')
     d.key('ctrl+f', 'ctrl+a', 'BackSpace')
     d.shot('models-dark')

@@ -118,6 +118,8 @@ RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
     cp LICENSE /inference/llama.cpp-LICENSE && cp -r licenses /inference/
 COPY desktop/build-openvino /tmp/build-openvino
 RUN bash /tmp/build-openvino
+COPY desktop/build-ryzen /tmp/build-ryzen
+RUN bash /tmp/build-ryzen
 
 FROM localhost/lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
@@ -151,6 +153,7 @@ COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
 COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whisper-stream
 COPY --from=inference /inference /opt/inference
 COPY --from=inference /inference-openvino /opt/inference-openvino
+COPY --from=inference /inference-ryzen /opt/inference-ryzen
 COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
 RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
     chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE /opt/lumen/whisper.cpp-LICENSE

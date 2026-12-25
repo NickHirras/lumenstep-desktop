@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The portable upstream build carries a matched XRT loader and XDNA plugin.
+set -euo pipefail
+mkdir /inference-ryzen
+[[ $(dpkg --print-architecture) == amd64 ]] || exit 0
+curl -fsSL --retry 3 https://github.com/ROCm/FastFlowLM/releases/download/v1.0.17/fastflowlm_1.0.17_linux.tar.gz -o fastflowlm.tar.gz
+echo '476fb9b4c6ad3c24f318424fb8769ba1fac0da155e4239d31928c1c013b27045  fastflowlm.tar.gz' | sha256sum -c -
+# All model engines are linked by the executable. Only ship kernels for
+# supported tags. Do not install a CLI, public service or global libraries.
+tar -xzf fastflowlm.tar.gz -C /inference-ryzen flm-real lib share model_list.json model_info.json \
+    THIRD_PARTY_NOTICES.txt xclbins/Qwen3-{0.6B,1.7B,4B}-NPU2

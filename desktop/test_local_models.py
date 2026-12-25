@@ -71,6 +71,34 @@ class CatalogTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertEqual(models.providers(), [])
 
+    def test_ryzen_files_are_explicit_resumable_and_never_an_assistant_identity(self):
+        bundle = ('Tiny', 'rev', tuple((name, len(BODY), sha256(BODY).hexdigest())
+                                       for name in ('config.json', 'model.q4nx')))
+        self.enterContext(patch.dict(models.ryzen.BUNDLES, {KEY: bundle}))
+        supported = self.enterContext(patch.object(local_runtime, 'supports_ryzen', return_value=True))
+        item = 'ryzen-' + KEY
+        self.assertEqual(len(models.snapshot()['models']), 1)
+        state = self.run_job()
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertEqual(state['models'][-1]['id'], item)
+        self.fetch.side_effect = [Response(), Response(BODY[:10])]
+        self.assertTrue(self.run_job('install', item)['models'][-1]['partial'])
+        self.fetch.side_effect = [Response(offset=10)]
+        self.assertTrue(self.run_job('install', item)['models'][-1]['installed'])
+        self.assertEqual(self.fetch.call_args.args[0].get_header('Range'), 'bytes=10-')
+        self.assertEqual(self.fetch.call_count, 4)
+        self.assertEqual([row['id'] for row in models.providers()[0]['models']], [KEY])
+        models.action('default', item)
+        self.assertEqual(models.snapshot()['defaultModel'], KEY)
+        supported.return_value = False
+        self.assertTrue(models.snapshot()['models'][-1]['unavailable'])
+        models.action('remove', item)
+        self.assertTrue(self.path.is_file())
+        self.assertEqual(len(models.snapshot()['models']), 1)
+        models.action('install', item)
+        self.assertFalse(models._active)
+        self.assertEqual(self.fetch.call_count, 4)
+
     def test_default_only_selects_installed_weights(self):
         self.run_job()
         with patch.dict(models.CATALOG, {'second': models.CATALOG[KEY]}):

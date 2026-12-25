@@ -22,6 +22,7 @@ import time
 import urllib.request
 
 import local_runtime
+import local_ryzen as ryzen
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,31 @@ def _fingerprint(path):
 def _installed(key):
     info = _fingerprint(_file(key))
     return bool(info and info[0] == CATALOG[key].size)
+
+
+def _companion(item):
+    key = item.removeprefix('ryzen-')
+    return key if key != item and key in ryzen.BUNDLES and key in CATALOG else ''
+
+
+def _title(item):
+    base = _companion(item)
+    return 'Ryzen AI · ' + CATALOG[base].name if base else CATALOG[item].name
+
+
+def _companion_row(key, installed):
+    files = list(ryzen.files(_root(), key))
+    usable = installed and local_runtime.supports_ryzen(key)
+    # Keep orphaned and partial files removable after a hardware or package change.
+    present = any(p.exists() or p.with_suffix('.part').exists() for p, *_ in files)
+    if not usable and not present:
+        return None
+    complete = all((info := _fingerprint(p)) and info[0] == size for p, _, _, size, _ in files)
+    item = 'ryzen-' + key
+    return dict(id=item, name=_title(item), terms='', recommended=False, companion=True,
+                unavailable=not usable, installed=complete, partial=present and not complete,
+                detail='FastFlowLM · Apache 2.0' if usable else 'Needs the base model and Ryzen AI runtime',
+                size=f'{sum(f[3] for f in files) / 1e9:.2f} GB')
 
 
 def _recommendation():
@@ -187,6 +213,12 @@ def snapshot():
                            detail='ggml-org · Gemma terms' if spec.terms else 'Qwen · Apache 2.0',
                            size=f'{spec.size / 1e9:.2f} GB', installed=installed, partial=partial))
     models.sort(key=lambda row: not row['recommended'])
+    if allowed:
+        for model in models.copy():
+            if model['id'] in ryzen.BUNDLES:
+                companion = _companion_row(model['id'], model['installed'])
+                if companion:
+                    models.append(companion)
     connected = _services() if allowed else {}
     loaded = next((spec.name for key, spec in CATALOG.items() if key + '.gguf' == runtime.get('loaded')), '')
     with _lock:
@@ -253,11 +285,9 @@ def _no_follow(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
 
 
-def _download(key, stopped, changed):
+def _download_file(path, spec, stopped, changed, prior, total):
     global _progress, _status
-    spec = CATALOG[key]
-    root = _ensure_root()
-    path = _file(key)
+    root = path.parent
     partial = path.with_suffix('.part')
     if path.is_symlink() or path.exists():
         raise ValueError('Remove the existing file before downloading again.')
@@ -268,7 +298,7 @@ def _download(key, stopped, changed):
     if offset > spec.size:
         partial.unlink()
         offset = 0
-    if shutil.disk_usage(root).free < spec.size - offset + (64 << 20):
+    if shutil.disk_usage(root).free < total - prior - offset + (64 << 20):
         raise ValueError('Free up storage and try downloading again.')
     if stopped.is_set():
         raise _Paused
@@ -298,13 +328,13 @@ def _download(key, stopped, changed):
                     now = time.monotonic()
                     if now - last_update >= 1:
                         with _lock:
-                            _progress = offset / spec.size
+                            _progress = (prior + offset) / total
                         changed()
                         last_update = now
                 dest.flush()
                 os.fsync(dest.fileno())
     with _lock:
-        _progress, _status = 1.0, f'Verifying {spec.name}…'
+        _progress, _status = (prior + spec.size) / total, f'Verifying {spec.name}…'
     changed()
     if not _verify(partial, spec, stopped.is_set):
         partial.unlink(missing_ok=True)
@@ -313,7 +343,28 @@ def _download(key, stopped, changed):
         if stopped.is_set():
             raise _Paused
         partial.replace(path)
-        _status = f'{spec.name} is ready in Assistant.'
+
+
+def _download(key, stopped, changed):
+    global _status
+    root = _ensure_root()
+    base = _companion(key)
+    if base:
+        entries = [(path, Model(_title(key), source, size, digest))
+                   for path, _, source, size, digest in ryzen.files(root, base)]
+        total = sum(spec.size for _, spec in entries)
+        prior = 0
+        for path, spec in entries:
+            if not _verify(path, spec, stopped.is_set):
+                with _lock:
+                    _status = f'Downloading {spec.name}…'
+                _download_file(path, spec, stopped, changed, prior, total)
+            prior += spec.size
+    else:
+        _download_file(_file(key), CATALOG[key], stopped, changed, 0, CATALOG[key].size)
+    with _lock:
+        _status = (f'Ryzen AI files are ready. Choose Optimize for {CATALOG[base].name}.' if base
+                   else f'{_title(key)} is ready in Assistant.')
 
 
 def _discover(key):
@@ -394,6 +445,9 @@ def action(command, item_id, changed=lambda: None):
                 raise ValueError('Models are available in a personal session.')
             if not isinstance(item_id, str):
                 raise ValueError('Choose a model or service.')
+            base = _companion(item_id)
+            if base and command not in ('install', 'cancel', 'remove'):
+                raise ValueError('Choose the original model to optimize or set a default.')
             if command in ('connect', 'disconnect') and item_id in SERVICES:
                 if item_id in _connecting:
                     raise ValueError('Wait for the service check to finish.')
@@ -408,7 +462,7 @@ def action(command, item_id, changed=lambda: None):
             elif command == 'unload':
                 monitor(item_id)
                 _status = 'Model unloaded.'
-            elif item_id not in CATALOG:
+            elif not base and item_id not in CATALOG:
                 raise ValueError('Choose a model.')
             elif command == 'default':
                 if not _installed(item_id):
@@ -426,22 +480,27 @@ def action(command, item_id, changed=lambda: None):
                     raise ValueError('Finish or stop the current job first.')
                 if not local_runtime.status()['available']:
                     raise ValueError('Install the LumenStep inference runtime first.')
+                if base and not (_installed(base) and local_runtime.supports_ryzen(base)):
+                    raise ValueError('Install the original model and the Ryzen AI runtime on a compatible PC.')
                 if command == 'optimize' and not _installed(item_id):
                     raise ValueError('Download the model first.')
                 _active, _progress, _stop = item_id, 0.0, threading.Event()
-                _status = ('Optimizing ' if command == 'optimize' else 'Downloading ') + CATALOG[item_id].name + '…'
+                _status = ('Optimizing ' if command == 'optimize' else 'Downloading ') + _title(item_id) + '…'
             elif command == 'remove':
-                path = _file(item_id)
-                if item_id == _active or item_id in _in_use:
+                key = base or item_id
+                path = _file(key)
+                if key in (_active, _companion(_active)) or key in _in_use:
                     raise ValueError('Stop the current job before removing the model.')
                 runtime = local_runtime.status()
                 if runtime['loaded'] == path.name and not local_runtime.unload(expected=runtime['instance']):
                     raise ValueError('Wait for the current response before removing the model.')
                 _ensure_root()
-                path.unlink(missing_ok=True)
-                path.with_suffix('.part').unlink(missing_ok=True)
-                _verified.pop(path, None)
-                _status = f'{CATALOG[item_id].name} removed.'
+                targets = [p for p, *_ in ryzen.files(_root(), base)] if base else [path]
+                for target in targets:
+                    target.unlink(missing_ok=True)
+                    target.with_suffix('.part').unlink(missing_ok=True)
+                    _verified.pop(target, None)
+                _status = f'{_title(item_id)} removed.'
             else:
                 raise ValueError('The model or service changed. Check its status.')
             if command in ('install', 'connect', 'optimize'):
@@ -476,7 +535,7 @@ def update_activity(desktop):
 
     activities.set_local('model-download', app_key='org.lumenstep.settings.desktop',
                          app_id='org.lumenstep.settings', app_name='System Settings', icon_key='LumenSettings',
-                         label=CATALOG[key].name, status=status, completed=round(progress * 100), total=100,
+                         label=_title(key), status=status, completed=round(progress * 100), total=100,
                          can_stop=True, stopping=stopped.is_set(), command=control)
 
 

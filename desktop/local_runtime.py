@@ -15,6 +15,7 @@ from threading import Event, Lock, Thread
 import time
 
 import local_backends as backends
+import local_ryzen as ryzen
 
 _RUNTIME = Path('/usr/lib/lumenstep/inference')
 if not _RUNTIME.exists() and Path(__file__).parent == Path('/desktop'):
@@ -51,6 +52,10 @@ def _free_ram():
     return None
 
 
+def supports_ryzen(key):
+    return any(d.available() for d in backends.ryzen_devices(_RUNTIME, key))
+
+
 def _devices(path):
     return backends.discover(_RUNTIME, path)
 
@@ -69,7 +74,6 @@ def _command(path, directory, device):
             '--ro-bind-try', '/usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev',
             '--tmpfs', '/tmp', '--chdir', '/tmp', '--setenv', 'HOME', '/tmp',
             '--setenv', 'LD_LIBRARY_PATH', '/runtime:/plugin' if device.plugin else '/runtime',
-            '--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf',
             '--bind', directory, '/ipc']
     if device.plugin:
         args.extend(['--ro-bind', str(device.plugin.parent), '/plugin',
@@ -80,6 +84,9 @@ def _command(path, directory, device):
         args.extend(['--ro-bind-try', str(resource), str(resource)])
     for name, value in device.env:
         args.extend(['--setenv', name, value])
+    if device.fastflow:
+        return args + ryzen.sandbox(path, device.runtime)
+    args.extend(['--ro-bind', str(device.runtime), '/runtime', '--ro-bind', str(path), '/model.gguf'])
     threads = str(max(1, min(6, len(os.sched_getaffinity(0)) // 2)))
     args.extend(['/runtime/' + backends.SERVER, '--model', '/model.gguf', '--host', '/ipc/ai.sock',
                  '--offline', '--no-ui', '--parallel', '1', '--ctx-size', '4096',
@@ -145,6 +152,7 @@ def read_stream(response, on_text, cancelled, limit=1024):
 class _Worker:
     def __init__(self, path, device, cancelled):
         self.path, self.device = path, device
+        self.grammar_only = False
         self.directory = tempfile.TemporaryDirectory(dir=os.environ['XDG_RUNTIME_DIR'], prefix='lm-')
         self.socket = self.directory.name + '/ai.sock'
         self.last = time.monotonic()
@@ -198,10 +206,13 @@ class _Worker:
         while not self.dead.wait(.1):
             conn = _Connection(self.socket, 2)
             try:
-                conn.request('GET', '/health')
-                if conn.getresponse().status == 200:
-                    return True
-            except (OSError, HTTPException):
+                conn.request('GET', '/api/ps' if self.device.fastflow else '/health')
+                response = conn.getresponse()
+                if response.status == 200:
+                    if not self.device.fastflow:
+                        return True
+                    return ryzen.resident(json.loads(response.read(65536)), self.path.stem)
+            except (OSError, HTTPException, ValueError):
                 pass
             finally:
                 conn.close()
@@ -210,9 +221,14 @@ class _Worker:
     def complete(self, messages, on_text, limit=1024, grammar=None):
         conn = _Connection(self.socket, 120)
         try:
-            body = json.dumps(dict(messages=messages, stream=True, max_tokens=limit,
-                                   temperature=0.3, cache_prompt=False,
-                                   **({'grammar': grammar} if grammar else {}))).encode()
+            options = dict(messages=messages, stream=True, max_tokens=limit, temperature=0.3)
+            if self.device.fastflow:
+                options.update(model=ryzen.tag(self.path.stem), chat_template_kwargs={'enable_thinking': False})
+            else:
+                options['cache_prompt'] = False
+                if grammar:
+                    options['grammar'] = grammar
+            body = json.dumps(options).encode()
             conn.request('POST', '/v1/chat/completions', body, {'Content-Type': 'application/json'})
             response = conn.getresponse()
             if response.status in (400, 413):
@@ -307,6 +323,10 @@ def _start(path, device, cancelled):
     free = _free_ram()
     if free is not None and free < path.stat().st_size // _MIB + 1024:
         raise RuntimeError('Too little memory. Close other apps or choose a smaller model.')
+    if device.fastflow and free is not None:
+        size = sum(entry[1] for entry in ryzen.BUNDLES[path.stem][2])
+        if free < size // _MIB + 1024:
+            return False
     _worker = _Worker(path, device, cancelled)
     if _worker.ready():
         return True
@@ -318,15 +338,22 @@ def _start(path, device, cancelled):
 def generate(model_path, messages, on_text, cancelled, *, grammar=None):
     with _turn(model_path, cancelled):
         if not (_worker and _worker.path == model_path and not _worker.dead.is_set()
-                and not _worker.stop.is_set()):
+                and not _worker.stop.is_set() and not (grammar and _worker.device.fastflow)
+                and not (_worker.grammar_only and not grammar)):
             devices = _devices(model_path)
             saved = _read(_profile(model_path, devices))
             # An untested NPU can take minutes to compile. Only use it after
             # Optimize has completed a real trial and chosen it for this model.
             devices = [d for d in devices if not d.requires_optimization or d.id == saved]
+            # Keep llama.cpp's constrained decoding for console plans. Never
+            # silently drop a requested grammar or keep its fallback for chat.
+            grammar_only = bool(grammar and any(d.fastflow for d in devices))
+            if grammar_only:
+                devices = [d for d in devices if not d.fastflow]
             devices.sort(key=lambda device: device.id != saved)
             if not any(_start(model_path, device, cancelled) for device in devices):
                 raise RuntimeError('Could not start the isolated model. Check Bubblewrap and graphics drivers.')
+            _worker.grammar_only = grammar_only
         _worker.deadline = time.monotonic() + 300
         _worker.cancelled = cancelled
         while True:
@@ -383,4 +410,7 @@ def optimize(path, progress, cancelled):
             progress(1.0)
             return f'{choice.label} was fastest. Could not save the result.'
         progress(1.0)
-        return f'Optimized for {choice.label}.'
+        result = f'Optimized for {choice.label}.'
+        if any(d.fastflow for d in devices) and not any(d.fastflow for _, d in scores):
+            result += ' Ryzen AI could not finish the test. Check the driver and model files.'
+        return result

@@ -32,8 +32,9 @@ def exercise(path, model, all_devices, require_npu):
     assert not local_runtime.status()['loaded']
     assert local_models._verify(path, local_models.CATALOG[model], lambda: False)
     devices = local_runtime._devices(path)
-    if require_npu and not any(d.id.startswith('openvino:') for d in devices):
-        raise SystemExit('No compatible Intel NPU found. Check the model, drivers and device permissions.')
+    if require_npu and not any(d.id.startswith(require_npu + ':') for d in devices):
+        name = 'AMD Ryzen AI' if require_npu == 'ryzen' else 'Intel'
+        raise SystemExit(f'No compatible {name} NPU found. Check the model, drivers and device permissions.')
     profile = local_runtime._profile(path, devices)
     prompt = user('Reply with just the word Emerald.')
     if all_devices or require_npu:
@@ -94,7 +95,10 @@ def main():
     parser.add_argument('gguf', type=Path)
     parser.add_argument('--all-devices', action='store_true',
                         help='Require each discovered processor to answer before calibration')
-    parser.add_argument('--openvino-package', type=Path, metavar='DEB',
+    addons = parser.add_mutually_exclusive_group()
+    addons.add_argument('--ryzen-package', type=Path, metavar='DEB',
+                        help='Require a Ryzen AI NPU and matching downloaded companion files beside the GGUF')
+    addons.add_argument('--openvino-package', type=Path, metavar='DEB',
                         help='Unpack the optional backend and require an actual Intel NPU response')
     args = parser.parse_args()
     with TemporaryDirectory() as home:
@@ -105,14 +109,23 @@ def main():
         if args.model_id not in local_models.CATALOG:
             parser.error('Choose one of ' + ', '.join(local_models.CATALOG))
         subprocess.run(['dpkg-deb', '-x', args.package.resolve(), home], check=True)
-        if args.openvino_package:
-            subprocess.run(['dpkg-deb', '-x', args.openvino_package.resolve(), home], check=True)
+        addon = args.openvino_package or args.ryzen_package
+        if addon:
+            subprocess.run(['dpkg-deb', '-x', addon.resolve(), home], check=True)
         local_runtime._RUNTIME = Path(home)/'usr/lib/lumenstep/inference'
         destination = local_models._ensure_root()/(args.model_id + '.gguf')
         subprocess.run(['cp', '--reflink=auto', args.gguf.resolve(), destination], check=True)
         destination.chmod(0o600)
+        if args.ryzen_package:
+            import local_ryzen
+            if args.model_id not in local_ryzen.BUNDLES:
+                parser.error('Choose a supported Qwen 3 model.')
+            for path, *_ in local_ryzen.files(destination.parent, args.model_id):
+                subprocess.run(['cp', '--reflink=auto', args.gguf.parent/path.name, path], check=True)
+                path.chmod(0o600)
         try:
-            exercise(destination, args.model_id, args.all_devices, bool(args.openvino_package))
+            required = 'ryzen' if args.ryzen_package else 'openvino' if args.openvino_package else ''
+            exercise(destination, args.model_id, args.all_devices, required)
         finally:
             local_runtime.shutdown()
 

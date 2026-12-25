@@ -120,6 +120,44 @@ class Backends(unittest.TestCase):
         (self.root/'libopenvino_intel_npu_compiler_loader.so').touch()
         self.assertEqual(len(list(backends.intel_npu(base, self.model))), 1)
 
+    def test_ryzen_discovery_requires_xdna2_engine_and_complete_bundle(self):
+        key = 'qwen3-0.6b'
+        model = self.root/(key + '.gguf')
+        base = self.root/'inference'
+        engine = self.root/'inference-ryzen'
+        (engine/'xclbins'/'Tiny').mkdir(parents=True)
+        (engine/'flm-real').touch(mode=0o700)
+        sys = self.root/'accel2/device'
+        sys.mkdir(parents=True)
+        (sys/'vendor').write_text('0x1022')
+        (sys/'device').write_text('0x1502')
+        (self.root/'amdxdna').mkdir()
+        (sys/'driver').symlink_to(self.root/'amdxdna')
+        self.enterContext(patch.object(backends, '_ACCEL', self.root))
+        self.enterContext(patch.object(backends.os, 'uname')).return_value.machine = 'x86_64'
+        self.enterContext(patch.dict(backends.ryzen.BUNDLES, {key: ('Tiny', 'v1', (('model.q4nx', 2, 'hash'),))}))
+        supports = self.enterContext(patch.object(backends, '_has_avx512', return_value=True))
+        self.assertFalse(list(backends.ryzen_devices(base, key)))
+        (sys/'device').write_text('0x17f0')
+        supports.return_value = False
+        self.assertFalse(list(backends.ryzen_devices(base, key)))
+        supports.return_value = True
+        self.assertEqual(len(list(backends.ryzen_devices(base, key))), 1)
+        self.assertFalse(list(backends.amd_npu(base, model)))
+        payload = next(backends.ryzen.files(self.root, key))[0]
+        payload.write_bytes(b'ok')
+        device, = backends.amd_npu(base, model)
+        self.assertTrue(device.requires_optimization)
+        args = runtime._command(model, '/ipc', device)
+        self.assertEqual(args.count('--dev-bind'), 1)
+        self.assertIn('/dev/accel/accel2', args)
+        self.assertIn('/flm/models/Tiny/model.q4nx', args)
+        self.assertNotIn('/model.gguf', args)
+        self.assertIn('--unshare-all', args)
+        payload.unlink()
+        payload.symlink_to(self.server)
+        self.assertFalse(list(backends.amd_npu(base, model)))
+
     def test_failed_probes_and_missing_packages_keep_cpu(self):
         def unavailable(runtime_path, model_path):
             yield replace(self.cpu, id='missing', runtime=self.root/'missing')

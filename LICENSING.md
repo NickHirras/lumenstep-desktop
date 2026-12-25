@@ -12,7 +12,9 @@ The [Terminal](terminal/README.md) session engine and terminal view use LGPL-2.1
 
 The compositor package includes [swaylock](https://github.com/swaywm/swaylock) 1.8.6 with a LumenStep indicator. Both use the MIT license. The package includes the upstream notice in `swaylock.copyright`.
 
-The inference packages build [llama.cpp v1.2.0](https://github.com/ggml-org/llama.cpp/tree/v1.2.0) under its MIT license. The optional amd64 OpenVINO package also contains the runtime and Intel NPU plug-in from the [Apache-2.0 OpenVINO 2026.5.1 wheel](https://pypi.org/project/openvino/2026.5.1/). Its license and third-party notices are installed under `/usr/share/doc/lumenstep-inference-openvino/openvino/`. The package uses Debian's TBB and OpenCL loader. Intel's drivers, firmware and compiler are separate.
+The base and OpenVINO inference packages build [llama.cpp v1.2.0](https://github.com/ggml-org/llama.cpp/tree/v1.2.0) under its MIT license. The optional amd64 OpenVINO package also contains the runtime and Intel NPU plug-in from the [Apache-2.0 OpenVINO 2026.5.1 wheel](https://pypi.org/project/openvino/2026.5.1/). Its license and third-party notices are installed under `/usr/share/doc/lumenstep-inference-openvino/openvino/`. The package uses Debian's TBB and OpenCL loader. Intel's drivers, firmware and compiler are separate.
+
+The optional amd64 Ryzen AI package includes the [FastFlowLM 1.0.17 portable runtime](https://github.com/ROCm/FastFlowLM/releases/tag/v1.0.17), its Qwen 3 NPU kernels and private XRT libraries. The FastFlowLM MIT license and bundled third-party notices are installed in `/usr/share/doc/lumenstep-inference-ryzen/THIRD_PARTY_NOTICES.txt`. The [Qwen 3 companion files](desktop/local_ryzen.py) are separate Apache-2.0 downloads from FastFlowLM on Hugging Face.
 
 The shell package includes a privately built Vulkan-enabled `whisper-cli` binary from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 under the MIT license, with its upstream notice installed in `/usr/share/doc/lumenstep-shell/whisper.cpp.copyright`.
 

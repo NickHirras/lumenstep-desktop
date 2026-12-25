@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the real worker boundary without a model download or GPU."""
 import os
+from hashlib import sha256
 from pathlib import Path
 import shutil
 import tempfile
@@ -13,6 +14,7 @@ import testenv
 testenv.isolate()
 import local_backends as backends
 import local_runtime as runtime
+import local_ryzen as ryzen
 
 # Same socket and protocol as the bundled binary. The assertions run *inside*
 # the sandbox, before it can report ready.
@@ -56,6 +58,44 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b'data: {"choices":[{"delta":{"content":"1 2 3"}}]}\n\ndata: [DONE]\n\n')
 
 socketserver.UnixStreamServer('/ipc/ai.sock', Handler).serve_forever()
+'''
+
+FASTFLOW_SERVER = r'''#!/usr/bin/python3 -I
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+assert not Path('/model.gguf').exists()
+assert sys.argv[1:3] == ['serve', 'qwen3:0.6b']
+assert os.environ['FLM_DISABLE_UPDATE_CHECK'] == '1'
+assert not Path('/home').exists()
+assert 'DBUS_SESSION_BUS_ADDRESS' not in os.environ
+assert len(Path('/proc/net/route').read_text().splitlines()) == 1
+payload = Path('/flm/models/Qwen3-0.6B-NPU2/model.q4nx')
+assert payload.read_bytes() == b'data'
+try:
+    payload.open('ab')
+except OSError:
+    pass
+else:
+    sys.exit(1)
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path == '/api/ps'
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"models":[{"model":"qwen3:0.6b","details":{"device":"DEVICE"}}]}')
+
+    def do_POST(self):
+        assert self.path == '/v1/chat/completions'
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert body['model'] == 'qwen3:0.6b' and not body['chat_template_kwargs']['enable_thinking']
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'data: {"choices":[{"delta":{"content":"Ryzen 1 2 3"}}]}\n\ndata: [DONE]\n\n')
+
+HTTPServer(('127.0.0.1', 52625), Handler).serve_forever()
 '''
 
 
@@ -194,6 +234,59 @@ assert os.environ['LD_LIBRARY_PATH'] == '/runtime:/plugin'
         with patch.object(runtime, '_start', wraps=runtime._start) as start:
             self.assertEqual(self.ask(), 'wrong')
         self.assertEqual([call.args[1].id for call in start.call_args_list], ['fixture:0', 'cpu'])
+        self.assertEqual(runtime.status()['device_id'], 'cpu')
+
+    def ryzen_fixture(self, reported='npu'):
+        key = 'qwen3-0.6b'
+        self.path = self.path.rename(self.root/(key + '.gguf'))
+        bundle = ('Qwen3-0.6B-NPU2', 'revision', (('model.q4nx', 4, sha256(b'data').hexdigest()),))
+        self.enterContext(patch.dict(ryzen.BUNDLES, {key: bundle}))
+        payload = next(ryzen.files(self.root, key))[0]
+        payload.write_bytes(b'data')
+        # Use the real isolated entry point with a four-byte test manifest.
+        worker = self.root/'worker.py'
+        worker.write_text(Path(ryzen.__file__).read_text().replace(
+            "if __name__ == '__main__':", f"BUNDLES = {{'{key}': {bundle!r}}}\nif __name__ == '__main__':"))
+        self.enterContext(patch.object(ryzen, '__file__', str(worker)))
+        server = FASTFLOW_SERVER.replace('DEVICE', reported)
+        engine = self.package('fastflow', server)
+        (engine/backends.SERVER).rename(engine/'flm-real')
+        device = backends.Device('ryzen:test', 'Ryzen AI · NPU', engine, (), fastflow=True, requires_optimization=True)
+        self.enterContext(patch.object(backends, 'ACCELERATORS', (lambda *_: (device,),)))
+        profile = runtime._profile(self.path, runtime._devices(self.path))
+        profile.parent.mkdir(parents=True)
+        profile.write_text(device.id)
+        return payload
+
+    def test_ryzen_private_stream_grammar_and_return_to_chat(self):
+        self.ryzen_fixture()
+        self.assertEqual(self.ask(), 'Ryzen 1 2 3')
+        self.assertEqual(runtime.status()['device_id'], 'ryzen:test')
+        self.assertEqual(runtime.generate(self.path, [dict(role='user', content='plan')],
+                                          lambda _: None, lambda: False, grammar='root ::= "1"'), '1 2 3')
+        self.assertEqual(runtime.status()['device_id'], 'cpu')
+        self.assertEqual(self.ask(), 'Ryzen 1 2 3')
+        self.assertTrue(runtime.unload())
+
+    def test_ryzen_rejects_wrong_device_before_sending(self):
+        self.ryzen_fixture('gpu')
+        self.assertEqual(self.ask(), '1 2 3')
+        self.assertEqual(runtime.status()['device_id'], 'cpu')
+
+        result = runtime.optimize(self.path, lambda _: None, lambda: False)
+        self.assertIn('Optimized for CPU. Ryzen AI could not finish', result)
+
+    def test_ryzen_releases_relay_and_server_on_battery_saver(self):
+        self.ryzen_fixture()
+        self.addCleanup(runtime.set_power, on_ac=True, saver=False)
+        runtime.set_power(on_ac=False, saver=True)
+        self.assertEqual(self.ask(), 'Ryzen 1 2 3')
+        self.assertTrue(runtime._worker.dead.wait(3))
+        self.assertFalse(runtime.status()['loaded'])
+
+    def test_ryzen_rechecks_bound_files_before_running(self):
+        self.ryzen_fixture().write_bytes(b'bad!')
+        self.assertEqual(self.ask(), '1 2 3')
         self.assertEqual(runtime.status()['device_id'], 'cpu')
 
     def test_slow_accelerator_does_not_prevent_cpu_calibration(self):
