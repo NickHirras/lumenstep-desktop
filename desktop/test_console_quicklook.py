@@ -3,6 +3,7 @@
 import curses
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -168,3 +169,183 @@ class QuickLookTests(unittest.TestCase):
         path.write_bytes(b'invalid')
         with self.assertRaises(ValueError):
             QuickLook(path)
+
+    def pdf(self, second='Map'):
+        import cairo
+
+        path = self.home/'Route guide.PDF'
+        surface = cairo.PDFSurface(str(path), 240, 320)
+        context = cairo.Context(surface)
+        for rgb, title in [((1, 0, 0), 'Trails'), ((0, 0, 1), second)]:
+            context.set_source_rgb(*rgb)
+            context.paint()
+            context.set_source_rgb(1, 1, 1)
+            context.move_to(20, 40)
+            context.show_text(title)
+            context.show_page()
+        surface.finish()
+        return path
+
+    def test_pdf_is_preview_only_and_picker_guards_the_original_row(self):
+        path = self.pdf()
+        self.assertTrue(attachments.previewable(path))
+        for drop in (str(path), path.as_uri()):
+            self.assertIsNone(attachments.dropped_path(drop))
+        with patch('builtins.open', side_effect=AssertionError):
+            for image in (False, True):
+                with self.assertRaises(ValueError):
+                    attachments.review(path, image=image)
+        with patch('console_preview_worker.render', side_effect=AssertionError):
+            picker = Picker(self.view, files=True)
+            picker.paste('route')
+            self.assertEqual(picker.key(self.view, ' '), ('quicklook', str(path)))
+            self.view.chat = Mock()
+            chat = Picker(self.view, files=True)
+            self.assertNotIn(path.name, chat.catalog)
+            old = picker.identities['files', str(path)]
+            path.write_bytes(b'%PDF-1.7')
+            for key in (' ', '\n'):
+                self.assertIsNone(picker.key(self.view, key))
+                self.assertIn('changed', picker.note)
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                QuickLook(path, expected=old)
+
+    def test_pdf_renders_the_selected_page_and_rechecks_before_turning(self):
+        path = self.pdf()
+        look = QuickLook(path)
+        self.assertEqual((look.kind, look.number, look.pages), ('PDF', 1, 2))
+        self.assertEqual(look.image.image.getpixel((5, 5)), (255, 0, 0))
+        self.assertTrue(any('Page 1/2' in text for _, text in self.draw(look)))
+        self.assertIn('240×320 pt', look.metadata)
+        self.assertEqual(look.actions, [('Reveal in Files', 'r'), ('Copy path', 'c')])
+        for key in 'ea':
+            self.assertIsNone(look.key(key))
+            self.assertTrue(look.note)
+        with patch('console_preview_worker.render', side_effect=AssertionError):
+            look.key(curses.KEY_PPAGE)
+            look.key('+')
+            self.draw(look)
+            look.key(curses.KEY_RIGHT)
+            self.assertEqual(look.number, 1)
+        look.key(curses.KEY_NPAGE)
+        self.assertEqual((look.number, look.image.zoom), (2, 1))
+        self.assertEqual(look.image.image.getpixel((5, 5)), (0, 0, 255))
+        self.assertTrue(any('2/2' in text for _, text in self.draw(look, 12, 24)))
+        for key, page in [(curses.KEY_LEFT, 1), (curses.KEY_END, 2), (curses.KEY_HOME, 1),
+                          (curses.KEY_RIGHT, 2), (curses.KEY_NPAGE, 2)]:
+            look.key(key)
+            self.assertEqual(look.number, page)
+        replacement = self.home/'copy.pdf'
+        replacement.write_bytes(path.read_bytes())
+        replacement.replace(path)
+        with patch('console_preview_worker.render', side_effect=AssertionError):
+            for key in (curses.KEY_PPAGE, 'r', 'c'):
+                with self.assertRaisesRegex(ValueError, 'changed'):
+                    look.key(key)
+        self.assertEqual(look.key(' '), 'back')
+
+    def test_pdf_guard_checks_rendered_page_and_rejects_mid_render_changes(self):
+        import console_preview_worker as worker
+
+        path = self.pdf(second='password=sample')
+        look = QuickLook(path)
+        with self.assertRaisesRegex(ValueError, 'credentials'):
+            look.key(curses.KEY_NPAGE)
+        self.assertEqual(look.number, 1)
+
+        render = worker.render
+
+        def replace(*args):
+            result = render(*args)
+            path.unlink()
+            path.write_bytes(b'replacement')
+            return result
+
+        with patch.object(worker, 'render', side_effect=replace), self.assertRaisesRegex(ValueError, 'changed'):
+            QuickLook(path)
+
+    def test_malformed_oversized_or_unavailable_renderer_fails_closed(self):
+        import console_preview_worker as worker
+
+        path = self.home/'file.pdf'
+        with path.open('wb') as stream:
+            stream.truncate(16 * 1024 * 1024 + 1)
+        with patch('builtins.open', side_effect=AssertionError), self.assertRaisesRegex(ValueError, '16 MiB'):
+            QuickLook(path)
+        path.write_bytes(b'%PDF-1.7\ninvalid')
+        with self.assertRaises(ValueError):
+            QuickLook(path)
+        for failure in (OSError(), subprocess.TimeoutExpired('bwrap', 3), None):
+            with patch('console_preview_worker.subprocess.run', side_effect=failure) as launch:
+                with self.assertRaises(ValueError):
+                    QuickLook(path)
+                args, kwargs = launch.call_args
+                self.assertEqual(args[0][0], '/usr/bin/bwrap')
+                self.assertIn('--unshare-all', args[0])
+                self.assertNotIn(str(path), args[0])
+                self.assertNotIn('HOME', kwargs['env'])
+                self.assertEqual(kwargs['input'], path.read_bytes())
+                self.assertEqual(kwargs['timeout'], 3)
+                launch.assert_called_once()
+        for header in ((100000, 100000, 10, 10, 1), (1, 1, 10, 10, 4097), (2, 2, 10, 10, 1)):
+            def malformed(*args, **kwargs):
+                kwargs['stdout'].write(worker._HEADER.pack(*header) + b'RGB')
+            with self.subTest(header=header), patch.object(subprocess, 'run', side_effect=malformed):
+                with self.assertRaises(ValueError):
+                    QuickLook(path)
+
+    def test_zoom_thumbnail_original_metadata_and_no_exif_or_ocr(self):
+        from PIL import Image
+
+        path = self.home/'Cabin.jpg'
+        exif = Image.Exif()
+        exif[274] = 6
+        exif[270] = 'Location label'
+        Image.new('RGB', (2000, 800), 'green').save(path, exif=exif)
+        with patch('console_attachments._ocr', side_effect=AssertionError):
+            look = QuickLook(path)
+        self.assertEqual(look.kind, 'JPEG')
+        self.assertIn('800×2000 px', look.metadata)
+        self.assertIn('KiB', look.metadata)
+        self.assertEqual(max(look.image.image.size), 1568)
+        look.key('+')
+        with patch('console_preview_worker.render', side_effect=AssertionError):
+            rows = self.draw(look)
+            self.assertIn(('title', 'Overview'), rows)
+            self.assertIn(('accent', '⊕'), rows)
+            self.assertNotIn('Location label', str(rows))
+            compact = self.draw(look, 12, 24)
+            self.assertNotIn(('title', 'Overview'), compact)
+            self.assertIn(('muted', '800×2000 px'), compact)
+            look.key('0')
+            self.assertNotIn(('title', 'Overview'), self.draw(look))
+
+    def test_reject_animated_oversized_or_disguised_images(self):
+        from PIL import Image
+
+        path = self.home/'Map.png'
+        image = Image.new('RGB', (200, 200))
+        image.save(path, save_all=True, append_images=[Image.new('RGB', image.size, 'red')])
+        with self.assertRaises(ValueError):
+            QuickLook(path)
+        image.save(path, 'JPEG')
+        with self.assertRaises(ValueError):
+            QuickLook(path)
+        image.save(path)
+        with patch('capture.SCROLL_MAX_PIXELS', 100), self.assertRaises(ValueError):
+            QuickLook(path)
+
+    def test_source_line_numbers_and_wrapping_keep_all_code_inert(self):
+        path = self.home/'sample.rs'
+        path.write_text('pub fn draw() {\n    let title = "遠い星"; // a long comment\n}')
+        look = QuickLook(path)
+        rows = self.draw(look)
+        self.assertIn(('title', 'fn'), rows)
+        self.assertIn(('muted', '// a long comment'), rows)
+        self.assertIn(('muted', '2 │ '), rows)
+        self.draw(look, 12, 24)
+        self.assertIn('┊', ''.join(row for _, row in look.rows))
+        self.assertEqual(''.join(row[4:] for _, row in look.rows), path.read_text().replace('\n', ''))
+        path = self.home/'main.m'
+        path.write_text('#include <stdio.h>\nint main() { return 0; }')
+        self.assertIn(('title', 'int'), self.draw(QuickLook(path)))

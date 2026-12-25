@@ -235,11 +235,11 @@ class PickerTests(unittest.TestCase):
         (self.root/'Floor plan.pdf').touch()
         v.key('\x0f')
         v.picker.paste('floor')
-        self.assertNotIn('Quick Look', self.draw())
+        self.assertIn('Quick Look', self.draw())
         with patch('curses.getmouse', return_value=(0, 4, 5, 0, curses.BUTTON3_CLICKED)):
             v.key(curses.KEY_MOUSE)
         self.assertIn('Fill path', self.draw())
-        self.assertNotIn('Quick Look', self.draw())
+        self.assertIn('Quick Look', self.draw())
         v.key('\x1b')
         self.assertIsNotNone(v.picker)
         self.assertFalse(v.line)

@@ -64,11 +64,23 @@ _SQL = set("""
     true union update values where
 """.split())
 _SQL_TAGS = ('sql', 'sqlite', 'postgresql')
+_C_TAGS = ('c', 'h', 'cc', 'cpp', 'hpp', 'm', 'mm', 'cs', 'java')
+_EXTRA = {
+    **dict.fromkeys(_C_TAGS, set("""
+        auto bool char double extern float inline int long namespace new override protected
+        short signed sizeof template typedef typename union unsigned using virtual void volatile
+        implementation end property synthesize
+    """.split())),
+    **dict.fromkeys(('rs', 'rust'), set('fn impl mod move mut pub ref self trait type use where'.split())),
+    **dict.fromkeys(('ts', 'tsx', 'typescript'), set('type keyof readonly extends implements'.split())),
+    **dict.fromkeys(('py', 'pyi', 'python'), set('and del global in is lambda nonlocal not or'.split())),
+}
 _COMMENTS = {
-    **dict.fromkeys(_SQL_TAGS, ('--',)),
-    **dict.fromkeys(('python', 'py', 'bash', 'sh', 'zsh', 'yaml', 'yml'), ('#',)),
-    **dict.fromkeys(('js', 'javascript', 'ts', 'typescript', 'c', 'cpp', 'go', 'rust'), ('//',)),
-    'json': (),
+    **dict.fromkeys((*_SQL_TAGS, 'lua'), ('--',)),
+    **dict.fromkeys(('python', 'py', 'pyi', 'bash', 'sh', 'zsh', 'yaml', 'yml', 'toml', 'rb'), ('#',)),
+    **dict.fromkeys((*_C_TAGS, 'js', 'mjs', 'jsx', 'javascript', 'ts', 'tsx', 'typescript',
+                     'go', 'rust', 'rs', 'kt', 'swift'), ('//',)),
+    **dict.fromkeys(('json', 'css', 'html', 'xml'), ()),
 }
 _JSON_KEY = re.compile(r'\s*:')
 _LEXER = re.compile(
@@ -92,7 +104,7 @@ def _tokens(line, lang):
             yield 'muted', line[token.start():]
             return
         if kind == 'word':
-            if value.lower() in keywords:
+            if value.lower() in keywords or value in _EXTRA.get(lang, ()):
                 role = 'title'
             elif line.startswith('(', token.end()):
                 role = 'accent'
@@ -160,7 +172,7 @@ def _diff(lines):
         i += 1
 
 
-def code_rows(lines, cells, language):
+def code_rows(lines, cells, language, *, numbered=False):
     """Share a single presentation between the chat transcript and Ctrl+W."""
     lang = (language.split(maxsplit=1) or [''])[0].lower()
     lines = [clean(line.expandtabs(4)) for line in lines]
@@ -169,14 +181,15 @@ def code_rows(lines, cells, language):
             yield 'accent', '  │ ' + line
         return
     rows = _diff(lines) if lang in ('diff', 'patch', 'udiff') else (_tokens(line, lang) for line in lines)
-    for tokens in rows:
-        yield from _code(tokens, cells)
+    digits = len(str(len(lines)))
+    for number, tokens in enumerate(rows, 1):
+        yield from _code(tokens, cells, str(number).rjust(digits) if numbered else ' ')
 
 
-def _code(tokens, cells):
+def _code(tokens, cells, gutter):
     """Keep indentation and all characters, carrying token colors across wraps."""
-    parts = [('muted', '  │ ')]
-    left = cells - 4
+    parts = [('muted', gutter + ' │ ')]
+    left = cells - len(gutter) - 3
     for role, token in tokens:
         start = 0
         for i, char in enumerate(token):
@@ -185,8 +198,8 @@ def _code(tokens, cells):
                 if start < i:
                     parts.append((role, token[start:i]))
                 yield tuple(parts), ''.join(text for _, text in parts)
-                parts = [('muted', '  ┊ ')]
-                left = cells - 4
+                parts = [('muted', ' ' * len(gutter) + ' ┊ ')]
+                left = cells - len(gutter) - 3
                 start = i
             left -= size
         if token[start:]:

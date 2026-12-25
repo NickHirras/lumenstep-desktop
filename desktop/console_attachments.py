@@ -31,6 +31,11 @@ _INVALID = 'Choose a UTF-8 text document or a PNG or JPEG image.'
 
 def previewable(path):
     """Check format only. Opening a file still requires the usual safety and size checks."""
+    return Path(path).suffix.lower() == '.pdf' or attachable(path)
+
+
+def attachable(path):
+    """A local preview alone never makes a new format eligible for chat."""
     ext = Path(path).suffix.lower()
     return ext in _TEXT or ext in _IMAGES
 
@@ -50,7 +55,7 @@ def dropped_path(text):
                 return None
             value = unquote(uri.path, errors='strict')
         if (value.startswith(('/', '~/')) and value.isprintable()
-                and previewable(value)):
+                and attachable(value)):
             return value
     except ValueError:
         pass
@@ -99,19 +104,19 @@ def _pinned(path):
         raise ValueError(_UNAVAILABLE) from None
 
 
-def _identity(info):
-    return info.st_dev, info.st_ino, info.st_ctime_ns
+def file_identity(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size, info.st_mtime_ns
 
 
 def check_identity(path, identity):
     with _pinned(path) as (_, info):
-        if _identity(info) != identity:
+        if file_identity(info) != identity:
             raise ValueError('File changed. Preview it again.')
 
 
-def _read(path, *, preview=False):
+def _read(path, *, preview=False, expected=None):
     ext = path.suffix.lower()
-    if ext in _IMAGES:
+    if ext in _IMAGES or (preview and ext == '.pdf'):
         from capture import INSPECT_MAX_IMAGE_BYTES
         limit = INSPECT_MAX_IMAGE_BYTES
     elif ext in _TEXT:
@@ -119,33 +124,28 @@ def _read(path, *, preview=False):
     else:
         raise ValueError(_INVALID)
     with _pinned(path) as (fd, info):
+        identity = file_identity(info)
+        if expected is not None and expected not in (identity, identity[:3]):
+            raise ValueError('File changed. Preview it again.')
         if not 0 < info.st_size <= limit:
+            if ext == '.pdf':
+                raise ValueError('Choose a nonempty PDF up to 16 MiB.')
             size = (_PREVIEW_LIMIT if preview else _TEXT_LIMIT) // 1024
             raise ValueError(f'Choose a nonempty document up to {size} KiB or an image up to 16 MiB.')
         with open(f'/proc/self/fd/{fd}', 'rb') as source:
             raw = source.read(limit + 1)
-        if len(raw) != info.st_size or info.st_ctime_ns != os.fstat(fd).st_ctime_ns:
+        if len(raw) != info.st_size or identity != file_identity(os.fstat(fd)):
             raise ValueError('File changed. Review it again.')
-        return raw, _identity(info)
-
-
-def _validate_image(image):
-    from capture import SCROLL_MAX_HEIGHT, SCROLL_MAX_PIXELS
-    if (max(image.size) > SCROLL_MAX_HEIGHT or image.width * image.height > SCROLL_MAX_PIXELS
-            or getattr(image, 'is_animated', False)):
-        raise ValueError('Choose a still image up to 24 megapixels and 16,000 pixels per side.')
+        return raw, identity
 
 
 def _image(raw, ext):
-    from PIL import Image, ImageOps
+    from PIL import Image
+    from capture import SCROLL_MAX_HEIGHT, SCROLL_MAX_PIXELS
+    from console_preview_worker import still
 
     try:
-        with Image.open(BytesIO(raw), formats=[_IMAGES[ext]]) as image:
-            _validate_image(image)
-            image.thumbnail((1568, 1568), Image.Resampling.LANCZOS)
-            rgba = ImageOps.exif_transpose(image).convert('RGBA')
-        clean = Image.new('RGB', rgba.size, 'white')
-        clean.paste(rgba, mask=rgba.getchannel('A'))
+        clean, _ = still(raw, _IMAGES[ext], SCROLL_MAX_HEIGHT, SCROLL_MAX_PIXELS)
         output = BytesIO()
         clean.save(output, 'JPEG', quality=90)
         from console_image import MAX_BYTES
@@ -161,12 +161,13 @@ def _image(raw, ext):
 
 def _ocr(raw, ext):
     from PIL import Image
-    from capture import extract_ocr_text
+    from capture import extract_ocr_text, SCROLL_MAX_HEIGHT, SCROLL_MAX_PIXELS
+    from console_preview_worker import validate_image
 
     try:
         with Image.open(BytesIO(raw), formats=[_IMAGES[ext]]) as image:
             # OCR adds a border. Limit both dimensions for very thin inputs.
-            _validate_image(image)
+            validate_image(image, SCROLL_MAX_HEIGHT, SCROLL_MAX_PIXELS)
             image.verify()
         # OCR operates on the pinned bytes, never a second lookup of the source path.
         with tempfile.TemporaryDirectory() as tmp:
@@ -194,13 +195,22 @@ def _document(raw):
     return text.expandtabs(4)
 
 
-def preview(path):
+def preview(path, *, number=1, expected=None):
     """Return local display data only. Sending still requires a fresh attachment review."""
-    raw, identity = _read(path, preview=True)
+    raw, identity = _read(path, preview=True, expected=expected)
     ext = path.suffix.lower()
-    if ext in _IMAGES:
-        return _image(raw, ext), identity
-    return dict(kind='text', text=_document(raw), size=len(raw)), identity
+    if ext in _IMAGES or ext == '.pdf':
+        from console_preview_worker import render
+        fmt = _IMAGES.get(ext, 'PDF')
+        image, original, count, text = render(raw, fmt, number)
+        if text:
+            _document(text)
+        item = dict(kind='pdf' if ext == '.pdf' else 'image', format=fmt, image=image,
+                    original=original, pages=count, size=len(raw))
+    else:
+        item = dict(kind='text', text=_document(raw), size=len(raw))
+    check_identity(path, identity)
+    return item, identity
 
 
 def _validate(text):

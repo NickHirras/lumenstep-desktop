@@ -98,13 +98,11 @@ def thumbnail(pixels, columns=64):
         return _render(image, _fit(image, columns, 10, _aspect()))
 
 
-class ImageView:
-    def __init__(self, item):
-        from PIL import Image
+class ImageViewport:
+    """Pan and zoom an already decoded image in terminal cells."""
 
-        with Image.open(BytesIO(item['pixels']), formats=['JPEG']) as image:
-            self.image = image.copy()
-        self.name = item['name']
+    def __init__(self, image):
+        self.image = image
         self.zoom = 1
         self.center = (.5, .5)
         self.span = (1, 1)
@@ -150,6 +148,15 @@ class ImageView:
         box = left*width, top*height, (left+dx)*width, (top+dy)*height
         size = max(1, round(dx*width*scale)), max(1, round(dy*height*scale/aspect))
         return box, size
+
+
+class ImageView(ImageViewport):
+    def __init__(self, item):
+        from PIL import Image
+
+        with Image.open(BytesIO(item['pixels']), formats=['JPEG']) as image:
+            super().__init__(image.copy())
+        self.name = item['name']
 
     def draw(self, view, put, h, w, age=None):
         palette = view.palette

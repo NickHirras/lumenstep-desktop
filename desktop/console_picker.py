@@ -5,9 +5,10 @@ from itertools import islice
 import os
 from pathlib import Path
 import shlex
+import stat
 
 from console_art import glow
-from console_attachments import dropped_path, previewable
+from console_attachments import check_identity, dropped_path, file_identity, previewable
 from console_composer import matches
 from console_lists import Collection, Item
 from console_quicklook import breadcrumbs, safe_path
@@ -42,6 +43,7 @@ class FilePicker:
     def load(self, folder, select=None, query=''):
         self.folder = folder
         self.catalog = {}
+        self.identities = {}
         self.note = ''
         self.query = query
         try:
@@ -58,6 +60,13 @@ class FilePicker:
                             self.catalog[entry.name] = ('', 'Folder')
                         elif (entry.is_file(follow_symlinks=False)
                               and (not self.attachment or dropped_path(str(path)))):
+                            try:
+                                info = entry.stat(follow_symlinks=False)
+                            except OSError:
+                                continue
+                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                                continue
+                            self.identities['files', str(path)] = file_identity(info)
                             self.catalog[entry.name] = ('', 'File')
                     if next(entries, None):
                         self.note = 'Large folder · only the first 4096 entries shown'
@@ -76,11 +85,21 @@ class FilePicker:
         self.query = (self.query + text)[:128]
         self.filter()
 
+    def current(self, path):
+        try:
+            check_identity(path, self.identities['files', str(path)])
+            return True
+        except ValueError:
+            self.note = 'File changed or unavailable. Reopen the folder.'
+            return False
+
     def choose(self, here=False):
         path = self.folder if here else self.folder / self.items[self.index][0]
         if not here and self.items[self.index][1] == 'Folder':
             self.parents.append(self.query)
             self.load(path)
+            return
+        if not here and not self.current(path):
             return
         if self.attachment:
             return 'draft', str(path)
@@ -128,8 +147,9 @@ class FilePicker:
         elif key == curses.KEY_LEFT:
             self.load(self.folder.parent, self.folder.name, self.parents.pop() if self.parents else '')
         elif key == ' ' and self.items and self.items[self.index][1] == 'File':
-            if previewable(self.items[self.index][0]):
-                return 'quicklook', str(self.folder / self.items[self.index][0])
+            path = self.folder / self.items[self.index][0]
+            if previewable(path) and self.current(path):
+                return 'quicklook', str(path)
         elif not self.attachment and key == '\x0f':
             return self.choose(here=True)
         elif self.items and key in ('\r', '\n', '\t', curses.KEY_ENTER, curses.KEY_RIGHT):
@@ -180,6 +200,8 @@ class FilePicker:
             word, desc = self.items[self.index]
             hint = ('Return opens this folder.' if desc == 'Folder' else
                     'Space opens Quick Look. Return fills the path.' if preview else 'Return fills the path.')
+            if preview and word.lower().endswith('.pdf'):
+                hint = 'Space previews this PDF. Use PgUp and PgDn to turn pages.'
             lines = [(desc, 'accent'), (word, 'title'), ('', 'text'), (hint, 'muted')]
             y = start
             for text, style in lines:
