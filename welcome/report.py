@@ -217,9 +217,12 @@ class _Reader:
             properties = re.search(r'^B: PROP=(\w+)', block, flags=re.M)
             if not identity or not properties or identity.group(1).lower() not in INTERNAL_BUSES:
                 continue
-            # A pointer that is a pad you touch, and not a pointing stick.
+            # A pointer that is a pad you touch: it reports where the finger is, which a mouse on the same
+            # bus does not, and it is not a pointing stick.
             bits = int(properties.group(1), 16)
-            if bits & 1 and not bits & 0x20 and re.search(r'^H: Handlers=.*\bmouse\d', block, flags=re.M):
+            place = re.search(r'^B: ABS=(?:\w+ )*(\w+)$', block, flags=re.M)
+            if (bits & 1 and not bits & 0x20 and place and int(place.group(1), 16) & 3 == 3
+                    and re.search(r'^H: Handlers=.*\bmouse\d', block, flags=re.M)):
                 found.append(f'[{identity.group(2).lower()}:{identity.group(3).lower()}], works')
         return '; '.join(dict.fromkeys(found)) if found else 'none found'
 
@@ -228,6 +231,9 @@ class _Reader:
             return 'not available'
         try:
             state = (self.sys / SECURE_BOOT).read_bytes()
+        except FileNotFoundError:
+            # Firmware built without Secure Boot has its other variables and not this one.
+            return 'not supported' if any((self.sys / SECURE_BOOT).parent.glob('*-*')) else 'unknown'
         except OSError:
             return 'unknown'
         return 'on' if len(state) >= 5 and state[4] == 1 else 'off'

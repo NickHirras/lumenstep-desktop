@@ -110,12 +110,17 @@ class Computer:
 
         put(self.proc / 'bus/input/devices', '\n\n'.join((
             'I: Bus=0018 Vendor=04f3 Product=3195 Version=0100\nN: Name="ELAN0676:00 04F3:3195 Touchpad"\n'
-            'H: Handlers=mouse1 event7\nB: PROP=5\nB: EV=1b',
-            # A pointing stick, and someone's own trackpad paired over Bluetooth.
+            'H: Handlers=mouse1 event7\nB: PROP=5\nB: EV=1b\nB: KEY=e520 10000 0 0 0 0\nB: ABS=2e0800000000003',
+            # The same pad seen as a mouse, a mouse on the keyboard port, a pointing stick, and someone's own
+            # trackpad paired over Bluetooth.
+            'I: Bus=0018 Vendor=04f3 Product=3195 Version=0100\nN: Name="ELAN0676:00 04F3:3195 Mouse"\n'
+            'H: Handlers=mouse0 event6\nB: PROP=0\nB: EV=17\nB: REL=3',
+            'I: Bus=0011 Vendor=0002 Product=0013 Version=0006\nN: Name="VirtualPS/2 VMware VMMouse"\n'
+            'H: Handlers=mouse4 event5\nB: PROP=1\nB: EV=7\nB: KEY=70000 0 0 0 0\nB: REL=3',
             'I: Bus=0011 Vendor=0002 Product=000a Version=0000\nN: Name="TPPS/2 Elan TrackPoint"\n'
             'H: Handlers=mouse2 event8\nB: PROP=21\nB: EV=7',
             'I: Bus=0005 Vendor=004c Product=0265 Version=0100\nN: Name="Alex Rivera\'s Trackpad"\n'
-            'U: Uniq=a4:c3:f0:11:22:33\nH: Handlers=mouse3 event9\nB: PROP=5\nB: EV=1b')) + '\n')
+            'U: Uniq=a4:c3:f0:11:22:33\nH: Handlers=mouse3 event9\nB: PROP=5\nB: EV=1b\nB: ABS=2608000 3')) + '\n')
         (self.sys / 'firmware/efi/efivars').mkdir(parents=True)
         (self.sys / report.SECURE_BOOT).write_bytes(bytes((6, 0, 0, 0, 1)))
 
@@ -163,6 +168,26 @@ Kernel: 6.12.122+deb13-amd64
         text = self.computer.report()
         self.assertIn('; Broadcom Inc. BCM4387 Wireless [14e4:4433], no driver\n', text)
         self.assertIn('; [0bda:5411], no driver\n', text)
+
+    def test_a_mouse_alone_is_not_a_touchpad(self):
+        put(self.computer.proc / 'bus/input/devices',
+            'I: Bus=0011 Vendor=0002 Product=0013 Version=0006\nN: Name="VirtualPS/2 VMware VMMouse"\n'
+            'H: Handlers=mouse0 event2\nB: PROP=1\nB: EV=7\nB: KEY=70000 0 0 0 0\nB: REL=3\n\n'
+            'I: Bus=0011 Vendor=0002 Product=0013 Version=0006\nN: Name="VirtualPS/2 VMware VMMouse"\n'
+            'H: Handlers=mouse1 event3\nB: PROP=0\nB: EV=b\nB: KEY=70000 0 0 0 0\nB: ABS=3\n')
+        self.assertIn('Touchpad: none found\n', self.computer.report())
+
+    def test_secure_boot_says_what_the_firmware_offers(self):
+        variables = (self.computer.sys / report.SECURE_BOOT).parent
+        variables.mkdir(parents=True)
+        # Nothing to read yet, as when the variables are not mounted.
+        self.assertIn('Secure Boot: unknown\n', self.computer.report())
+        (variables / 'Boot0000-8be4df61-93ca-11d2-aa0d-00e098032b8c').write_bytes(bytes(8))
+        self.assertIn('Secure Boot: not supported\n', self.computer.report())
+        (variables / Path(report.SECURE_BOOT).name).write_bytes(bytes((6, 0, 0, 0, 0)))
+        self.assertIn('Secure Boot: off\n', self.computer.report())
+        (variables / Path(report.SECURE_BOOT).name).write_bytes(bytes((6, 0, 0, 0, 1)))
+        self.assertIn('Secure Boot: on\n', self.computer.report())
 
     def test_basic_display_is_not_accelerated(self):
         device = self.computer.sys / 'devices/platform/simple-framebuffer.0'
