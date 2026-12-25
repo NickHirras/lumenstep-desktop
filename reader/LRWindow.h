@@ -13,6 +13,7 @@
 #import "../kit/LumenProgress.h"
 #import "../kit/LumenRowList.h"
 #import "../kit/LumenPrint.h"
+#import "../mail/LMSummary.h"
 
 typedef enum {
     LRGlyphNone = 0,
@@ -32,7 +33,7 @@ typedef enum {
 @end
 
 @class LRRows, LRTypePopover, LMRevealView, LMTransition;
-@interface LRReaderController : NSObject <LRFeedFetcherDelegate, LMFormDelegate> {
+@interface LRReaderController : NSObject <LRFeedFetcherDelegate, LMFormDelegate, LMSummaryCardDelegate> {
     LRStore *store;
     LRFeedFetcher *fetcher;
     LMUtilityWindow *window;
@@ -43,12 +44,14 @@ typedef enum {
     NSTextView *articleTextView;
     LMBarField *searchField;
     LRBarButton *subscribe, *refresh, *mark, *focus, *more, *folders, *back;
-    LRBarButton *filters[3], *prev, *next, *read, *favorite, *type, *open, *copyLink;
+    LRBarButton *filters[3], *prev, *next, *read, *favorite, *type, *open, *summarize, *copyLink;
     LRBarButton *importButton, *exportButton, *statusAction;
     LMBarMark *filterMark;
     NSTextField *status;
     LMForm *form, *departingForm;
     LRTypePopover *typePopover;
+    LMSummaryCard *summaryCard;
+    NSArray *summaryKey;  // The article and scope the card belongs to.
     LMTransition *readingTransition, *formTransition;
     LMProgress *progress;
     LMLoadingIndicator *feedLoader;
@@ -121,6 +124,10 @@ typedef enum {
 - (void)copySelectedLink:(id)sender;
 - (void)openSelectedLink:(id)sender;
 - (void)printSelectedArticle:(id)sender;
+- (void)summarizeArticle:(id)sender;
+- (void)endSummary;
+- (NSArray *)articleKey;
+- (LMPalette)summaryPalette;
 - (void)showAboutPanel:(id)sender;
 - (void)dismissBanner:(id)sender;
 - (void)showType:(id)sender;

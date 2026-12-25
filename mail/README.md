@@ -16,6 +16,17 @@ Choose an attachment to save it to Downloads, or use **Message → Save Attachme
 
 **File → Keep on Desktop** places a [desktop widget](../docs/hig/widgets.md) with the selected message's sender, subject and a plain-text excerpt. It is unavailable for drafts and restricted messages. In Local Mail the widget follows replies in the same mailbox. A message from an online account keeps the text it had when pinned. **Reply Draft** opens an unsent message. Drop files on the widget to copy them into a new entry in **Unsent Drafts**, with the same limits as **Attach**. Nothing is sent from the desktop.
 
+## Summarize on this device
+
+Press **Ctrl+Shift+S**, choose **Message → Summarize** or use **Summarize** beside Mark Read. A card above the message shows three or four points and names the model that wrote them. **Copy Summary** copies plain text. **Dismiss** or Escape removes the card. In a narrow window that has no room for the button, use the menu or the shortcut.
+
+* **Private.** Only an installed **On This Device** model runs, in a sandbox without network access. Mail never uses a cloud model, a subscription command or a local model server for this. Message text goes to [local_summarize.py](../desktop/local_summarize.py) through a pipe, never as an argument or a file.
+* **Short-lived.** The summary stays in memory. It goes away, and any work stops, when you choose another message or folder, lock the screen, close the window or quit.
+* **Without a model.** The card offers **Set Up On-Device Models…** and **Ask Assistant…**, which puts the message in an unsent Assistant draft. Nothing is sent until you review and send it there.
+* **Unavailable** for unsent drafts, restricted messages, encrypted text, messages that have not loaded and while the screen is locked. A long message is summarized in parts, and very long text is cut off first.
+
+[LMSummary.h](LMSummary.h) is the card. Reader uses the same one.
+
 ## Opening one message
 
 `mail/start -SelectMessage <id or subject>` opens that message in a new or already running Mail. An id is one of:
@@ -56,6 +67,7 @@ Run these commands from the repository root.
 
 - `bash calendar/test-deep-links` opens exact messages, local and online, on native Wayland.
 - `./lumen mail-test` builds and exercises the offline preview.
+- `bash mail/summary-test` drives summaries by keyboard and AT-SPI with a stand-in for the model: every state, privacy, locking, cancellation, text size, right to left, narrow windows and dark appearance. It uses `localhost/lumen-desktop`, builds no image and writes screenshots to `build/mail-summary/`. `/usr/bin/python3 -m unittest desktop/test_local_summarize.py` with `PYTHONPATH=desktop` covers the helper.
 - After [building the account test image](../docs/connected-apps.md#repeat-the-isolated-checks), run `bash mail/online-test` for LumenMail with synthetic accounts. Use `LUMEN_TEST_APPEARANCE=dark bash mail/online-test` for dark mode.
 - `bash google/connected-test` exercises the packaged apps on a private Wayland desktop. Run `LUMEN_MAIL_NOTIFICATIONS_TEST=1 bash google/connected-test` to verify grouping and activation with a synthetic burst.
 - For native keyboard, live appearance, AT-SPI, Orca focus and clean exit, build the theme and run `bash mail/native-test` with `LUMEN_TEST_IMAGE` set to the image described in [desktop/accessibility-test](../desktop/accessibility-test). The test runs a private labwc seat and a fake account service with external networking disabled.

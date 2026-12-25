@@ -158,6 +158,7 @@
     if (saveFailed && ![self saveLibrary]) return NO;
     [[NSUserDefaults standardUserDefaults] setObject:[window utilityGeometry] forKey:@"ReaderWindow"];
     [self cancelRefresh:nil];
+    [self endSummary];
     return YES;
 }
 - (NSApplicationTerminateReply)prepareToQuit {

@@ -14,6 +14,8 @@
 #import "../kit/LumenSelection.inc"
 #import "../kit/LumenRowList.inc"
 #import "../kit/LumenIcons.h"
+#import "../kit/LumenHelper.inc"
+#import "../mail/LMSummary.inc"
 
 @interface LRReaderController (Private) <LMTransitionLayout>
 - (void)layoutAll;
@@ -1017,6 +1019,7 @@ static NSString *lrFullDateString(NSDate *date) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     [self dismissTypePopover:NO];
+    [summaryCard release]; [summaryKey release];
     [readingTransition setLayoutDelegate:nil];
     [readingTransition stop];
     [readingTransition release];
@@ -1101,6 +1104,8 @@ static NSString *lrFullDateString(NSDate *date) {
     [articleTextView setHorizontallyResizable:NO]; [articleTextView setVerticallyResizable:YES];
     [[articleTextView textContainer] setWidthTracksTextView:YES];
     articleScroll = [self scrollIn:surface document:articleTextView];
+    summaryCard = [[LMSummaryCard alloc] initWithDelegate:self];
+    [surface addSubview:summaryCard];
 
     subscribe = [self button:@"Subscribe…" action:@selector(showSubscribePanel:)];
     refresh = [self button:@"Refresh" action:@selector(refreshAllFeeds:)];
@@ -1130,6 +1135,7 @@ static NSString *lrFullDateString(NSDate *date) {
     [type setGlyph:LRGlyphText];
     copyLink = [self button:@"Copy Link" action:@selector(copySelectedLink:)];
     open = [self button:@"Open" action:@selector(openSelectedLink:)];
+    summarize = [self button:@"Summarize" action:@selector(summarizeArticle:)];
     status = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     [status setEditable:NO]; [status setSelectable:NO]; [status setDrawsBackground:NO];
     [status setBordered:NO]; [status setBezeled:NO]; [surface addSubview:status];
@@ -1227,7 +1233,7 @@ static NSString *lrFullDateString(NSDate *date) {
         [formTransition stop];
         formProgress = form ? 1.0 : 0.0;
     }
-    if ([window firstResponder] == articleTextView) page = LMDetail;
+    if ([window firstResponder] == articleTextView || [summaryCard hasFocus]) page = LMDetail;
     if ([window firstResponder] == list || [searchField currentEditor]) page = LMList;
     if ([window firstResponder] == sidebar) page = LMNavigation;
     [self layoutAll];

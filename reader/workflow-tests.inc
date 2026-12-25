@@ -4,6 +4,7 @@
 @interface LRReaderController (Private)
 - (void)reload;
 - (BOOL)saveLibrary;
+- (BOOL)available:(SEL)action;
 - (BOOL)windowShouldClose:(id)sender;
 - (BOOL)moveToLink:(BOOL)reverse;
 - (BOOL)textView:(NSTextView *)text clickedOnLink:(id)link atIndex:(NSUInteger)index;

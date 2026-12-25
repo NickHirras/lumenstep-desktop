@@ -18,31 +18,35 @@ if [[ ! -d build/Lumen.theme ]]; then
 fi
 
 echo "==> 1. Building Lumen Reader & test runner inside isolated Podman (-j2)"
-podman run --rm --network=none \
+isolated=(--rm --init --network=none --cpus=2 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000)
+nice -n 15 podman run "${isolated[@]}" \
     -v "$PWD/reader:/work/reader:ro" \
+    -v "$PWD/mail:/work/mail:ro" \
     -v "$PWD/kit:/work/kit:ro" \
     -v "$PWD/build/reader:/work/build/reader" \
     "$base_image" bash reader/build.sh --tests
 
 
 echo "==> 2. Running headless unit, security (XXE/HTML), OPML, persistence & async HTTP tests"
-podman run --rm --network=none \
+nice -n 15 podman run "${isolated[@]}" -e HOME=/tmp/home \
     -v "$PWD/reader:/work/reader:ro" \
+    -v "$PWD/desktop:/work/desktop:ro" \
     -v "$PWD/build/reader:/work/build/reader" \
     "$base_image" bash -eo pipefail -c '
         python3 -u reader/server.py 18765 &
         srv_pid=$!
         trap "kill $srv_pid 2>/dev/null || true" EXIT
         sleep 0.4
+        export LUMEN_RUN=/tmp/run LUMEN_LOCAL_SUMMARIZE_FIXTURE=/tmp/run/summary.json PYTHONDONTWRITEBYTECODE=1
+        mkdir -p -m 700 "$HOME" "$LUMEN_RUN"
         LUMEN_READER_TEST_HTTP="http://127.0.0.1:18765" \
-            timeout 45 xvfb-run -a -s "-screen 0 1024x768x24" \
+            timeout 45 xvfb-run -a -s "-screen 0 1440x960x24" \
             stdbuf -oL /work/build/reader/lumen-reader-tests /work/reader/fixtures | tee /work/build/reader/unit-tests.log
     '
 
 echo "==> 3. Running native Wayland verification (labwc-native, LumenHeader, DBusMenu, screenshots)"
-podman run --rm --init \
-    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
-    --network=none --tz=local \
+nice -n 15 podman run "${isolated[@]}" \
+    --tz=local \
     --security-opt mask=/usr/bin/Xwayland \
     -e HOME=/home/lumen \
     -e LUMEN_READER_APP=/out/LumenReader.app/LumenReader \

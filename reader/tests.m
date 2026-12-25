@@ -29,6 +29,7 @@ static void check(BOOL cond, NSString *name) {
 @end
 
 #import "workflow-tests.inc"
+#import "summary-tests.inc"
 
 @implementation LRTestAsyncCollector
 - (id)init {
@@ -421,6 +422,7 @@ int main(int argc, const char *argv[]) {
             setenv("LUMEN_READER_DATA_DIR",[profile fileSystemRepresentation],1);
             LRReaderController *reader = [LRReaderController new];
             [reader exercise:base];
+            [reader exerciseSummaries];
             [[NSFileManager defaultManager] removeItemAtPath:profile error:NULL];
         }
     }

@@ -13,6 +13,7 @@ Reader features the unified 48-unit header, an interruptible Reading Mode spring
 * **Ctrl+F** or **/** searches downloaded titles, authors, feed names and text. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** select All, Unread and Favorites within the current scope. Escape clears search after leaving detail. Clearing returns to the previous article and position.
 * Use **J** and **K** for next and previous, **M** for read status and **F** for favorites. Browsing marks articles read except in Unread, where **M** removes the current article from the results. **Ctrl+Shift+A** marks only visible results read. **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo explicit marker changes.
 * **R** or **Ctrl+Shift+R** enters Focus. Use **Aa** (**T** or **Ctrl+Shift+T**) for type size, serif and paper choices. **Ctrl++**, **Ctrl+−** and **Ctrl+0** adjust or reset size. System follows the live desktop palette. In the article use **Tab** and **Shift+Tab** for links, then Return. **Ctrl+O** opens the original article, **Ctrl+Shift+L** copies its address, and **Ctrl+P** (**Article → Print Article…**) opens the Print sheet with **Editorial Serif** or **Sans-Serif** paper typography.
+* **Ctrl+Shift+S**, **Article → Summarize** or **Summarize** in the article bar shows three or four points in a card above the article. The card names the on-device model and follows the reading theme. **Copy Summary** copies plain text. **Dismiss** or Escape removes the card.
 * **Ctrl+R** refreshes subscriptions. Reader checks up to two feeds at once, with conditional requests for unchanged feeds. The status area shows progress, Cancel and Retry. Closing stops outstanding reads. Completed articles stay available. The offline switch disables feed requests.
 * **Ctrl+I** imports OPML, skipping existing addresses. **Ctrl+E** exports active subscriptions to an OPML file. **Reader → Import Classic Grr Library…** also imports saved articles from a Grr Database.plist. Large libraries can take time to import or save.
 * **File → Keep on Desktop**, also in a feed's context menu, places a [desktop widget](../docs/hig/widgets.md) for the selected feed or the feed of the selected article. It shows the unread count and newest headlines, and follows Reader's saved library without fetching. **Open Reader** opens the newest article. The widget never keeps or shows the feed address.
@@ -24,6 +25,7 @@ Reader keeps a private, unencrypted XML property list at `~/GNUstep/Library/Lume
 
 ## Security Hardening
 
+- **Summaries Stay on This Device**: Only an installed **On This Device** model runs, in a sandbox without network access. Reader never uses a cloud model, a subscription command or a local model server for this. Article text goes to [local_summarize.py](../desktop/local_summarize.py) through a pipe, never as an argument or a file. The summary stays in memory and goes away, with any work in progress, when you change article, feed, folder or filter, lock the screen, close the window or quit. Without a model, **Ask Assistant…** puts the article in an unsent draft for you to review.
 - **Zero Untrusted Markup Execution**: Never embeds a web view or JavaScript engine. Evolves Grr's non-executing HTML-to-`NSAttributedString` approach (`LRHTMLRenderer`), completely discarding `<script>`, `<style>`, `<iframe>`, `<object>`, `<embed>`, `<applet>`, `<svg>`, `<math>`, `<form>`, and `<template>` subtrees, stripping unsafe link schemes (`javascript:`, `data:`, `file:`, `vbscript:`), and never auto-fetching remote images/tracking pixels.
 - **Strict XXE & XML Bomb Blocking**: Both `LRFeedParser` and `LROPMLCodec` reject XML payloads > 4 MiB or containing `<!DOCTYPE`, `<!ENTITY`, `<!ELEMENT`, or `<!ATTLIST` declarations before parsing, AND disable `[NSXMLParser setShouldResolveExternalEntities:NO]` with aborting entity delegate callbacks as defense in depth.
 - **Hardened HTTP/HTTPS Transport**: `LRFeedFetcher` allows only `http://` and `https://` URLs, invokes `/usr/bin/curl` with `--proto =http,https --proto-redir =http,https`, `--max-redirs 5`, `--connect-timeout 8`, `--max-time 18`, and `--max-filesize 4194304`.
@@ -38,11 +40,13 @@ No additional Debian packages are required beyond `localhost/lumen-desktop:lates
 - `libgnustep-base-dev` (Foundation, `NSXMLParser`, `NSPropertyListSerialization`, `NSTask`)
 - `libgnustep-gui-dev` (AppKit)
 - `kit/LumenKit.h` (local repository header)
+- `mail/LMSummary.h` and `mail/LMSummary.inc` (the summary card shared with Mail)
 
 ### Runtime Dependencies
 - `libgnustep-base1.31`, `libgnustep-gui0.32`, `gnustep-back0.32-cairo`
 - `libgnustep-wayland` bundle (`/usr/local/lib/GNUstep/Bundles/libgnustep-wayland-032.bundle`)
 - `curl` (`/usr/bin/curl`, for async HTTP/HTTPS feed fetching)
+- `desktop/local_summarize.py`, installed in `/usr/lib/lumenstep/desktop`, for summaries. Set `LUMEN_LOCAL_SUMMARIZE_HELPER` to use another copy.
 - `fonts-inter`, `fonts-dejavu-core` (UI & serif/monospace reading typography)
 - `build/Lumen.theme` (LumenStep theme)
 - Optional LumenStep desktop bundles: `/opt/LumenHeader.bundle`, `/opt/LumenMenus.bundle`
@@ -77,6 +81,6 @@ bash reader/start -ReadingMode YES -Theme Sepia -Serif YES
 
 Build the theme with `./lumen build` and have a desktop test image available. Run `bash reader/test.sh`. Set `LUMEN_READER_TEST_IMAGE` to a desktop image containing Orca and the AT-SPI Python bindings to include the assistive client checks. Only the Orca keymap uses Xvfb in the native session.
 
-The tests mount this checkout’s Reader and LumenKit, build the application and run isolated parser, storage and AppKit workflow checks. The server listens only on container loopback. Fixtures include HTTP 304, 503 followed by recovery, delayed responses and malformed input. The native session checks the new executable, global menu, keyboard, pointer, appearance, restart and exit.
+The tests mount this checkout’s Reader and LumenKit, build the application and run isolated parser, storage and AppKit workflow checks. The server listens only on container loopback. Fixtures include HTTP 304, 503 followed by recovery, delayed responses and malformed input. Summaries run against a stand-in for the model and cover every card state, cancellation, locking and closing. The native session checks the new executable, global menu, keyboard, pointer, appearance, restart and exit.
 
 Inspect `build/reader/unit-tests.log`, `labwc.log`, `reader-*.png` and, with Orca, `atspi.log` and `focus.log`. For a manual regression check, select text midway through a long article. Change size and theme, narrow and widen the window, refresh, search for a different item and clear the query. Verify that the selection and reading position return. Repeat with reduced motion and RTL.

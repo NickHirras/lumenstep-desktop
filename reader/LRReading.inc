@@ -376,6 +376,46 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
         [[[feed articles] firstObject] title] ?: @"", @"latest_title", nil]);
     [self setBanner:LMWidgetSendMessage(result) isError:result == LMWidgetSendFailed];
 }
+// --- Summary ---
+- (NSArray *)articleKey {
+    return selectedArticleId ? [[self visitKey] arrayByAddingObject:selectedArticleId] : nil;
+}
+// The reading theme covers the desktop's, so the card takes its colors from the paper.
+- (LMPalette)summaryPalette {
+    if (readerTheme == LRThemeAuto) return LMPaletteCurrent();
+    LRReaderPalette paper = [LRHTMLRenderer paletteForTheme:readerTheme];
+    LMAppearance appearance = LMAppearanceCurrent();
+    appearance.dark = readerTheme == LRThemeDark;
+    LMPalette p = LMPaletteForAppearance(appearance);
+    p.canvas = paper.paper;
+    p.controlBg = LMMixHex(paper.paper,paper.codeBg,.5);
+    p.ink = paper.ink;
+    p.muted = p.mutedStrong = paper.muted;
+    p.outline = LMMixHex(paper.hair,paper.muted,.45);
+    p.accentText = paper.link;
+    return p;
+}
+- (void)summarizeArticle:(id)sender {
+    LRArticle *a = [self selectedArticle];
+    if (!a || form || ![summaryCard isAvailable]) return;
+    [summarize acknowledgePress];
+    if ([self isTypePopoverOpen]) [self dismissTypePopover:NO];
+    NSString *text = [a plainText];
+    // The helper reads less than this. It is a bound on what crosses the pipe.
+    BOOL clipped = [text length] > 80000;
+    if (clipped) text = [text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:80000].location];
+    [summaryKey release]; summaryKey = [[self articleKey] copy];
+    if (NSIsEmptyRect(layout.detail)) { page = LMDetail; [self layoutAll]; }
+    [summaryCard summarize:[NSDictionary dictionaryWithObjectsAndKeys:@"article",@"kind",
+        [a title] ?: @"",@"title", [a author] ?: @"",@"author", lrFullDateString([a publishedAt]) ?: @"",@"date",
+        text,@"body", [NSNumber numberWithBool:clipped],@"truncated", nil]];
+}
+- (void)endSummary {
+    [summaryKey release]; summaryKey = nil;
+    [summaryCard clear];
+}
+- (void)summaryCardDidChange:(LMSummaryCard *)card { [self layoutAll]; }
+- (NSView *)summaryCardReturnView:(LMSummaryCard *)card { return articleTextView; }
 - (BOOL)available:(SEL)action {
     if (form || [LMReview activeIn:window] || [LMPrintSheet activeIn:window]) return NO;
     if ([store libraryUnreadable] && (sel_isEqual(action,@selector(showSubscribePanel:)) ||
@@ -392,6 +432,7 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
     if (sel_isEqual(action,@selector(selectPreviousArticle:))) return a && [self index]>0;
     if (sel_isEqual(action,@selector(toggleSelectedRead:)) || sel_isEqual(action,@selector(toggleSelectedFavorite:)) ||
         sel_isEqual(action,@selector(printSelectedArticle:))) return a!=nil;
+    if (sel_isEqual(action,@selector(summarizeArticle:))) return a && [summaryCard isAvailable];
     if (sel_isEqual(action,@selector(toggleReadingMode:))) return readingMode || a;
     if (sel_isEqual(action,@selector(openSelectedLink:)) || sel_isEqual(action,@selector(copySelectedLink:)))
         return [LRStore isSafeWebURL:[a link]];
@@ -491,6 +532,7 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
             [pop dismissAnimated:YES restoreFocus:YES];
             [self layoutAll];
         } else if (form) [self cancelForm:nil];
+        else if ([summaryCard isShown] && ![summaryCard isHidden] && ![searchField currentEditor]) [self endSummary];
         else if (readingMode || responder==articleTextView || [listScroll isHiddenOrHasHiddenAncestor]) [self showList:self];
         else if ([searchField currentEditor] || [searchQuery length]) [self clearSearch:nil];
         else return NO;
@@ -534,6 +576,7 @@ static NSAttributedString *lrBuildPrintableArticle(LRArticle *a, LRFeed *feed, B
         case 'p': if (!shift) action = @selector(printSelectedArticle:); break;
         case 't': if (shift) action = @selector(showType:); break;
         case 'l': if (shift) action = @selector(copySelectedLink:); break;
+        case 's': if (shift) action = @selector(summarizeArticle:); break;
         case 'a': if (shift) action = @selector(markAllReadAction:); break;
         case 'i': action = @selector(importOPMLAction:); break;
         case 'e': action = @selector(exportOPMLAction:); break;

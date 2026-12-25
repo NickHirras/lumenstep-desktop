@@ -131,6 +131,9 @@
     [self addItemTo:artMenu title:@"Mark Visible Articles Read" action:@selector(markAllReadAction:) target:controller
       keyEquivalent:@"A" modifierMask:cmdShift];
     [artMenu addItem:[NSMenuItem separatorItem]];
+    [self addItemTo:artMenu title:@"Summarize" action:@selector(summarizeArticle:) target:controller
+      keyEquivalent:@"S" modifierMask:cmdShift];
+    [artMenu addItem:[NSMenuItem separatorItem]];
     [self addItemTo:artMenu title:@"Copy Article Link" action:@selector(copySelectedLink:) target:controller
       keyEquivalent:@"L" modifierMask:cmdShift];
     [self addItemTo:artMenu title:@"Open Article Link" action:@selector(openSelectedLink:) target:controller
@@ -278,6 +281,8 @@ static NSString *LRDecodeLocalPath(NSString *entry) {
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(id)app { return [controller prepareToQuit]; }
 
+- (void)applicationWillTerminate:(NSNotification *)note { [controller endSummary]; }
+
 - (BOOL)applicationShouldHandleReopen:(id)app hasVisibleWindows:(BOOL)visible {
     if (!visible) [controller reopen:nil];
     return YES;
@@ -286,6 +291,7 @@ static NSString *LRDecodeLocalPath(NSString *entry) {
 @end
 
 int main(int argc, const char *argv[]) {
+    signal(SIGPIPE, SIG_IGN); // A cancelled summary may close its input during a write.
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     [[NSUserDefaults standardUserDefaults] registerDefaults:
         [NSDictionary dictionaryWithObject:@"YES" forKey:@"GSSuppressAppIcon"]];

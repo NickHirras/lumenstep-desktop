@@ -18,6 +18,8 @@
 #import "../kit/LumenProgress.inc"
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
+#import "../kit/LumenHelper.inc"
+#import "LMSummary.inc"
 #import "../kit/AccountClient.h"
 #import "../kit/GoogleView.h"
 #import "LMailCore.h"
@@ -109,7 +111,8 @@ static CGFloat LMTextWidth(NSString *s, CGFloat size, BOOL bold) {
 typedef enum {
     LMGNone = 0, LMGInbox, LMGSent, LMGDrafts, LMGArchive, LMGTrash, LMGFolder, LMGStar, LMGStarFilled,
     LMGCompose, LMGReply, LMGForward, LMGRefresh, LMGBack, LMGSidebar, LMGClip, LMGMail, LMGDownload,
-    LMGGear, LMGWarning, LMGLock, LMGPrev, LMGNext, LMGCheck, LMGEdit, LMGExternal
+    LMGGear, LMGWarning, LMGLock, LMGPrev, LMGNext, LMGCheck, LMGEdit, LMGExternal,
+    LMGSummary
 } LMGlyph;
 
 static void LMDrawGlyphColor(LMGlyph g, CGFloat x, CGFloat y, NSColor *color, CGFloat width) {
@@ -213,6 +216,10 @@ static void LMDrawGlyphColor(LMGlyph g, CGFloat x, CGFloat y, NSColor *color, CG
         case LMGExternal:
             M(7,3); L(2,3); L(2,14); L(13,14); L(13,9);
             M(7,9); L(14,2); M(9,2); L(14,2); L(14,7);
+            break;
+        case LMGSummary:
+            O(2.4, 3.4, 1.2, 1.2); O(2.4, 7.4, 1.2, 1.2); O(2.4, 11.4, 1.2, 1.2);
+            M(6.4, 4); L(13.6, 4); M(6.4, 8); L(13.6, 8); M(6.4, 12); L(10.8, 12);
             break;
         case LMGCheck:
             M(3, 8.4); L(6.4, 11.8); L(13, 4.4);
@@ -424,7 +431,7 @@ typedef enum { LMPageMailboxes = 0, LMPageMessages, LMPageMessage } LMPage;
 static NSString *const LMOutboxSource = @"local:outbox";
 static NSString *const LMDraftsSource = @"local:drafts";
 
-@interface LMMailController : NSObject <LMSplitButtonMenuProvider> {
+@interface LMMailController : NSObject <LMSplitButtonMenuProvider, LMSummaryCardDelegate> {
     LMAccountClient *client;
     LMailMboxStore *localStore;
     BOOL demoLoggedInitial;
@@ -453,8 +460,11 @@ static NSString *const LMDraftsSource = @"local:drafts";
     NSScrollView *sidebarScroll, *listScroll, *bodyScroll;
     NSSearchField *searchField;
     LMPill *composeBtn, *refreshBtn, *mailboxesBtn, *backBtn, *readBtn, *starBtn,
-           *prevBtn, *nextBtn, *localBtn, *accountsBtn, *emptyBtn, *bannerBtn, *bannerDismiss, *editDraftBtn, *discardDraftBtn;
+           *prevBtn, *nextBtn, *localBtn, *accountsBtn, *emptyBtn, *bannerBtn, *bannerDismiss, *editDraftBtn, *discardDraftBtn,
+           *summarizeBtn;
     LMSplitButton *replySplit;
+    LMSummaryCard *summaryCard;
+    NSString *summaryKey;  // The message the card belongs to.
 
     NSRect sidebarRect, listRect, readerRect;
     BOOL showSidebar, showList, showReader;
@@ -560,6 +570,10 @@ static NSString *const LMDraftsSource = @"local:drafts";
 - (void)toggleRead:(id)sender;
 - (void)toggleStar:(id)sender;
 - (void)keepOnDesktop:(id)sender;
+- (void)summarizeMessage:(id)sender;
+- (void)endSummary;
+- (NSString *)messageKey;
+- (BOOL)canSummarize;
 - (void)selectNextMessage:(id)sender;
 - (void)selectPreviousMessage:(id)sender;
 - (void)refreshMail:(id)sender;
@@ -2749,6 +2763,7 @@ static LMGlyph LMGlyphForKind(NSString *kind) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [client invalidate]; [client release];
     [localStore release];
+    [summaryCard release]; [summaryKey release];
     [pulse setWorkingDelayed:NO];
     [listProgress setWorkingDelayed:NO];
     [layouts cancelAllOperations]; [layouts release]; [layoutJob release];
@@ -3070,6 +3085,8 @@ static NSString *LMResolveSeedDirectory(void) {
     [surface addSubview:listProgress];
     bodyScroll = [self scrollViewWithDocument:bodyText];
     [[bodyScroll contentView] setCopiesOnScroll:NO];
+    summaryCard = [[LMSummaryCard alloc] initWithDelegate:self];
+    [surface addSubview:summaryCard];
 
     searchField = [[[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, 300, 28)] autorelease];
     [searchField setFont:LMFont(12.5, NO)];
@@ -3094,6 +3111,8 @@ static NSString *LMResolveSeedDirectory(void) {
     [surface addSubview:replySplit];
     readBtn = [self pill:@"Mark Unread" style:LMPillSecondary glyph:LMGMail action:@selector(toggleRead:)];
     starBtn = [self pill:@"Star" style:LMPillSecondary glyph:LMGStar action:@selector(toggleStar:)];
+    summarizeBtn = [self pill:@"Summarize" style:LMPillSecondary glyph:LMGSummary action:@selector(summarizeMessage:)];
+    [summarizeBtn setToolTip:@"Summarize on This Device"];
     prevBtn = [self pill:@"" style:LMPillGhost glyph:LMGPrev action:@selector(selectPreviousMessage:)];
     nextBtn = [self pill:@"" style:LMPillGhost glyph:LMGNext action:@selector(selectNextMessage:)];
     editDraftBtn = [self pill:@"Edit Draft" style:LMPillPrimary glyph:LMGEdit action:@selector(editDraft:)];
@@ -3211,6 +3230,7 @@ static NSString *LMResolveSeedDirectory(void) {
     [pulse setWorkingDelayed:NO];
     [listProgress setWorkingDelayed:NO];
     [layoutJob cancel];
+    [self endSummary];
     for (LMComposer *c in [NSArray arrayWithArray:composers]) [c saveDraftNow];
 }
 
@@ -3248,6 +3268,8 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
 
 - (void)layoutAll {
     if (!surface) return;
+    // Every change of message, mailbox or account ends in a new layout.
+    if ([summaryCard isShown] && ![summaryKey isEqual:[self messageKey]]) { [self endSummary]; return; }
     NSRect b = [surface bounds];
     CGFloat w = NSWidth(b), h = NSHeight(b), hdrH = LMHeaderHeight();
     CGFloat scale = MailScale();
@@ -3392,7 +3414,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     // Reader
     BOOL showMessage = showReader && selectedRow != nil;
     BOOL draftView = [self isDraftView];
-    NSArray *toolbar = [NSArray arrayWithObjects:backBtn, replySplit, readBtn, starBtn, prevBtn, nextBtn, editDraftBtn, discardDraftBtn, nil];
+    NSArray *toolbar = [NSArray arrayWithObjects:backBtn, replySplit, summarizeBtn, readBtn, starBtn, prevBtn, nextBtn, editDraftBtn, discardDraftBtn, nil];
     BOOL waiting = showMessage && (bodyLoading || (layoutJob && ![selectedRow objectForKey:@"layoutReady"]));
     if (waiting != waitingForBody) {
         waitingForBody = waiting;
@@ -3402,6 +3424,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         for (NSView *v in toolbar) LMPlace(v, NSZeroRect, NO);
         LMPlace(headerScroll, NSZeroRect, NO);
         LMPlace(bodyScroll, NSZeroRect, NO);
+        LMPlace(summaryCard, NSZeroRect, NO);
     } else {
         CGFloat rx = NSMinX(readerRect), rw = NSWidth(readerRect), ty = topY + (kToolbarH - LMSizeControl) / 2.0;
         BOOL titles = rw >= 600;
@@ -3443,7 +3466,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [readBtn setTitle:titles ? (unread ? @"Mark Read" : @"Mark Unread") : @""];
             [readBtn setGlyph:unread ? LMGCheck : LMGMail];
             if (right - sw >= left) { LMPlace(starBtn, NSMakeRect(right - sw, ty, sw, LMSizeControl), YES); right -= sw + 8; }
-            if (right - rdw >= left) LMPlace(readBtn, NSMakeRect(right - rdw, ty, rdw, LMSizeControl), YES);
+            if (right - rdw >= left) { LMPlace(readBtn, NSMakeRect(right - rdw, ty, rdw, LMSizeControl), YES); right -= rdw + 8; }
+            CGFloat smw = right - left >= 118 && titles ? 118 : 34;
+            [summarizeBtn setTitle:smw > 34 ? @"Summarize" : @""];
+            if (right - smw >= left) LMPlace(summarizeBtn, NSMakeRect(right - smw, ty, smw, LMSizeControl), YES);
+            [summarizeBtn setEnabled:[self canSummarize]];
             BOOL canWrite = ![self sourceReadonly] && !LMailBool([selectedRow objectForKey:@"restricted"]);
             [starBtn setEnabled:canWrite];
             [readBtn setEnabled:canWrite];
@@ -3461,16 +3488,27 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         rx += margin; rw -= 2*margin;
         CGFloat hy = topY + kToolbarH;
         CGFloat full = [readerHeader relayoutForWidth:rw];
-        CGFloat hh = MIN(full, floor((bodyH-kToolbarH)*.56));
+        BOOL summary = [summaryCard isShown];
+        CGFloat hh = MIN(full, floor((bodyH-kToolbarH)*(summary ? .35 : .56)));
         [headerScroll setHasVerticalScroller:full > hh];
         LMPlace(headerScroll, NSMakeRect(rx,hy,rw,hh), YES);
         CGFloat headerWidth = [headerScroll contentSize].width;
         if (headerWidth != rw) full = [readerHeader relayoutForWidth:headerWidth];
         [readerHeader setFrameSize:NSMakeSize(headerWidth,full)];
         [readerHeader setNeedsDisplay:YES];
+        CGFloat by = hy + hh, below = topY + bodyH - by;
+        if (summary) {
+            [summaryCard setPalette:LMPaletteCurrent() textScale:scale
+                      controlHeight:MAX(LMSizeControl, ceil(LMTypeActionHeight * scale) + LMSpace3) rightToLeft:rtl];
+            CGFloat inset = rw < LMLayoutDetailMin ? LMSpace3 : LMSpace6;  // The body text starts at 24.
+            CGFloat cardH = [summaryCard layoutForWidth:rw - 2 * inset limit:floor(below * .62)];
+            LMPlace(summaryCard, NSMakeRect(rx + inset, by + LMSpace3, rw - 2 * inset, cardH), YES);
+            by += LMSpace3 + cardH;
+            if ([bodyScroll documentView] == documentView) by += LMSpace3;  // Its page has no margin of its own.
+        } else LMPlace(summaryCard, NSZeroRect, NO);
         if (waiting) [pulse setFrame:NSMakeRect(round(rx + (rw - LMSizeLoadingContainer) * 0.5),
-                                                hy + hh + 24, LMSizeLoadingContainer, LMSizeLoadingContainer)];
-        LMPlace(bodyScroll, NSMakeRect(rx, hy + hh, rw, MAX(40, topY + bodyH - hy - hh)), !waiting);
+                                                by + 24, LMSizeLoadingContainer, LMSizeLoadingContainer)];
+        LMPlace(bodyScroll, NSMakeRect(rx, by, rw, MAX(40, topY + bodyH - by)), !waiting);
         if ([bodyScroll documentView] == documentView) {
             CGFloat width = MAX(1, [bodyScroll contentSize].width);
             [documentView fitWidth:width];
@@ -3481,10 +3519,56 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
             [bodyText setMinSize:NSMakeSize(1, 0)];
             [bodyText setFrameSize:NSMakeSize(MAX(1, [bodyScroll contentSize].width), NSHeight([bodyText frame]))];
         }
+        NSView *body = [bodyScroll documentView];
+        [summaryCard joinTabOrderFrom:listView to:body];
+        if (summary) [body setNextKeyView:listView];
         [self updateSelectionState];
     }
     [surface setNeedsDisplay:YES];
 }
+
+// ---- Summary ------------------------------------------------------------------
+
+- (NSString *)messageKey {
+    return selectedId ? [NSString stringWithFormat:@"%@\n%@", [self selectedSourceId], selectedId] : nil;
+}
+
+// Plain text of the open message, or nil when there is nothing that may be read.
+- (NSString *)summaryText {
+    if (phase != LMPhaseReady || !selectedRow || [self isDraftView] || bodyLoading || bodyError ||
+        LMailBool([selectedRow objectForKey:@"restricted"])) return nil;
+    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *text = [LMailString([selectedRow objectForKey:@"detail"]) stringByTrimmingCharactersInSet:space];
+    if (![text length]) text = [[documentView string] stringByTrimmingCharactersInSet:space];
+    if ([text hasPrefix:@"-----BEGIN PGP MESSAGE-----"]) return nil;
+    return [text length] ? text : nil;
+}
+- (BOOL)canSummarize { return [self summaryText] && [summaryCard isAvailable]; }
+
+- (void)summarizeMessage:(id)sender {
+    NSString *text = [self summaryText];
+    if (!text || ![summaryCard isAvailable]) return;
+    // The helper reads less than this. It is a bound on what crosses the pipe.
+    BOOL clipped = [text length] > 80000 || LMailBool([selectedRow objectForKey:@"truncated"]);
+    if ([text length] > 80000) text = [text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:80000].location];
+    [summaryKey release]; summaryKey = [[self messageKey] copy];
+    if (mode == 2 && page != LMPageMessage) { page = LMPageMessage; [self layoutAll]; }
+    [summaryCard summarize:[NSDictionary dictionaryWithObjectsAndKeys:@"mail", @"kind",
+        LMailString([selectedRow objectForKey:@"title"]), @"title",
+        LMailString([selectedRow objectForKey:@"subtitle"]), @"author",
+        LMailString([selectedRow objectForKey:@"date"]), @"date",
+        text, @"body", [NSNumber numberWithBool:clipped], @"truncated", nil]];
+}
+- (void)endSummary {
+    [summaryKey release]; summaryKey = nil;
+    [summaryCard clear];
+}
+- (void)summaryCardDidChange:(LMSummaryCard *)card {
+    NSString *names[] = {@"cleared", @"working", @"ready", @"not installed", @"failed"};
+    LMTrace(@"Mail summary: %@", names[[card state]]);
+    [self layoutAll];
+}
+- (NSView *)summaryCardReturnView:(LMSummaryCard *)card { return [bodyScroll documentView]; }
 
 - (void)updateSelectionState {
     NSUInteger i = NSNotFound, n = [rows count];
@@ -5221,6 +5305,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         }
         if ([chars isEqual:@"\033"] && [searchField currentEditor]) { [self clearSearch:nil]; return YES; }
         if ([chars isEqual:@"\033"] && page == LMPageMailboxes) { [self showMessages:nil]; return YES; }
+        if ([chars isEqual:@"\033"] && [summaryCard isShown] && ![summaryCard isHidden]) { [self endSummary]; return YES; }
         if ([chars isEqual:@"\033"] && [window firstResponder] == [bodyScroll documentView]) { [self showMessages:nil]; return YES; }
         if ([chars isEqual:@"w"] && ([event modifierFlags] & (NSControlKeyMask|NSCommandKeyMask))) {
             [window performClose:nil]; return YES;
@@ -5287,6 +5372,7 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     if (sel_isEqual(a,@selector(toggleRead:)) || sel_isEqual(a,@selector(toggleStar:)))
         return message && ![self sourceReadonly] && !LMailBool([selectedRow objectForKey:@"restricted"]);
     if (sel_isEqual(a,@selector(keepOnDesktop:))) return message && !LMailBool([selectedRow objectForKey:@"restricted"]);
+    if (sel_isEqual(a,@selector(summarizeMessage:))) return [self canSummarize];
     if (sel_isEqual(a,@selector(selectNextMessage:))) return ready && ([nextBtn isEnabled] || hasMore);
     if (sel_isEqual(a,@selector(selectPreviousMessage:))) return ready && [prevBtn isEnabled];
     if (sel_isEqual(a,@selector(focusSearch:))) return ready;
@@ -5413,6 +5499,8 @@ static void LMQuitSignal(int sig) {
     [self item:@"Mark Read or Unread" in:msg action:@selector(toggleRead:) target:controller key:@"U" mask:cmdShift];
     [self item:@"Star or Unstar" in:msg action:@selector(toggleStar:) target:controller key:@"L" mask:cmdShift];
     [msg addItem:[NSMenuItem separatorItem]];
+    [self item:@"Summarize" in:msg action:@selector(summarizeMessage:) target:controller key:@"S" mask:cmdShift];
+    [msg addItem:[NSMenuItem separatorItem]];
     [self item:@"Next Message" in:msg action:@selector(selectNextMessage:) target:controller key:@"]" mask:cmd];
     [self item:@"Previous Message" in:msg action:@selector(selectPreviousMessage:) target:controller key:@"[" mask:cmd];
 
@@ -5496,6 +5584,8 @@ static void LMQuitSignal(int sig) {
     if (![controller prepareQuit]) return NSTerminateCancel;
     return NSTerminateNow;
 }
+
+- (void)applicationWillTerminate:(NSNotification *)note { [controller endSummary]; }
 @end
 
 // With LUMEN_MAIL_TRACE set, a crash prints a backtrace for the test logs.

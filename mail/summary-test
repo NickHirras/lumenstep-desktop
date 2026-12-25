@@ -1,0 +1,43 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Builds Mail and drives private summaries by keyboard and AT-SPI against a
+# stand-in for the model. No model, account or network is used. Output and
+# screenshots go to ignored build/mail-summary/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -f build/Lumen.theme/Lumen || { echo "Build the Lumen theme first with ./lumen build" >&2; exit 1; }
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
+out=$PWD/build/mail-summary
+mkdir -p "$out" build/mail
+rm -f "${out:?}"/{*.png,*.log,*.passed}
+
+run() {
+    nice -n 15 podman run --pull=never --rm --init --network=none --cpus=2 \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+        -v "$PWD/mail:/work/mail:ro" -v "$PWD/kit:/work/kit:ro" -v "$PWD/desktop:/work/desktop:ro" \
+        -v "$PWD/build:/work/build" -w /work "$image" "$@"
+}
+app=build/mail/LumenMail.app/LumenMail
+if [[ ! -e $app || -n $(find mail kit -newer "$app" \( -name '*.[mh]' -o -name '*.inc' -o -name build.sh \) -print -quit) ]]; then
+    run bash mail/build.sh
+fi
+# The parts share nothing, so they run side by side within the two processors.
+run bash -c '
+    part() {
+        export LUMEN_RUN=/tmp/run-$1 XDG_RUNTIME_DIR=/tmp/run-$1 HOME=/tmp/home-$1 NO_AT_BRIDGE=0
+        export LUMEN_LOCAL_SUMMARIZE_FIXTURE=$LUMEN_RUN/fixture.json
+        mkdir -p -m 700 "$LUMEN_RUN" "$HOME"
+        echo "light 4263eb 0" >"$LUMEN_RUN/lumen-appearance"
+        timeout 150 xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- \
+            python3 -Bu mail/summary_check.py build/mail-summary "$1" >"build/mail-summary/$1-check.log" 2>&1 &&
+            touch "build/mail-summary/$1.passed"
+    }
+    part local & part sizes & part online & wait' || true
+status=0
+for part in local sizes online; do
+    echo "== $part"
+    cat "$out/$part-check.log"
+    [[ -e $out/$part.passed ]] || status=1
+done
+if grep -Ei 'uncaught exception|unrecognized selector' "$out"/*.log; then status=1; fi
+exit "$status"

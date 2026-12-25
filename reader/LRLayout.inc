@@ -46,6 +46,8 @@
 }
 - (void)layoutAll {
     if (layingOut || !more) return;
+    // Every change of article, feed, folder or filter ends in a new layout.
+    if ([summaryCard isShown] && ![summaryKey isEqual:[self articleKey]]) { [self endSummary]; return; }
     layingOut = YES;
     LMTextCapture(articleTextView,&anchor);
     NSRect b = [surface bounds];
@@ -193,15 +195,19 @@
     LRArticle *a = [self selectedArticle];
     CGFloat width = LMReadingWidth(MAX(1,NSWidth(detail)-2*LMPageInset(NSWidth(detail))),
         LMFont(readerFontSize*scale,NO),@"The morning tide uncovered a long stretch of sand at the foot of the cliffs.");
-    CGFloat toolWidth = MIN(NSWidth(detail)-2*gap,MAX(width,LMLayoutDetailMin)*scale);
+    // The bar follows the text column and grows past it where every action fits.
+    CGFloat sizes[] = {target,target,target,LMSpace9*scale,(LMSizeDockSlot+gap)*scale,120*scale,96*scale,96*scale};
+    CGFloat toolWidth = 7*gap;
+    for (int i=0;i<8;i++) toolWidth += sizes[i];
+    toolWidth = MIN(NSWidth(detail)-2*gap,MAX(toolWidth,MAX(width,LMLayoutDetailMin)*scale));
     NSRect line = NSMakeRect(round(NSMidX(detail)-toolWidth/2),top+gap,toolWidth,target);
     CGFloat x = NSMinX(line);
-    LRBarButton *actions[] = {prev,next,favorite,type,open,read,copyLink};
+    LRBarButton *actions[] = {prev,next,favorite,type,open,read,summarize,copyLink};
     NSString *titles[] = {@"‹",@"›",[a isFavorite] ? @"★" : @"☆",
-        @"Aa", @"Open", [a isRead] ? @"Mark Unread" : @"Mark Read", @"Copy Link"};
+        @"Aa", @"Open", [a isRead] ? @"Mark Unread" : @"Mark Read", @"Summarize", @"Copy Link"};
     BOOL typeOpen = [self isTypePopoverOpen];
-    for (int i=0;i<7;i++) {
-        CGFloat size = i<3 ? target : (i == 3 ? LMSpace9 : i == 4 ? LMSizeDockSlot+gap : i == 5 ? 120 : 96)*scale;
+    for (int i=0;i<8;i++) {
+        CGFloat size = sizes[i];
         BOOL show = !detailHidden && !formOpaque && x+size <= NSMaxX(line);
         BOOL sel = (i == 2 && [a isFavorite]) || (i == 3 && typeOpen);
         [self place:actions[i] rect:show ? LMLogicalRect(line,NSMakeRect(x,top+gap,size,target),rtl) : NSZeroRect
@@ -210,7 +216,17 @@
         if (show) x += size+gap;
     }
     if (!detailHidden && !formOpaque) {
-        [articleScroll setFrame:NSMakeRect(NSMinX(detail),top+barHeight,NSWidth(detail),MAX(1,NSHeight(detail)-barHeight))];
+        CGFloat paperTop = top+barHeight, paperHeight = NSHeight(detail)-barHeight, card = 0;
+        if ([summaryCard isShown]) {
+            // Beside the article's scroller the card lines up with the text column.
+            CGFloat bar = NSWidth(detail) > LMLayoutDetailMin*scale ? [NSScroller scrollerWidth] : 0;
+            CGFloat cardWidth = MIN(NSWidth(detail)-bar-2*LMSpace3,MAX(width,LMLayoutDetailMin));
+            [summaryCard setPalette:[self summaryPalette] textScale:scale controlHeight:target rightToLeft:rtl];
+            CGFloat cardHeight = [summaryCard layoutForWidth:cardWidth limit:floor(paperHeight*.6)];
+            [summaryCard setFrame:NSMakeRect(round(NSMidX(detail)-(cardWidth+bar)/2),paperTop+LMSpace3,cardWidth,cardHeight)];
+            card = LMSpace3+cardHeight;
+        }
+        [articleScroll setFrame:NSMakeRect(NSMinX(detail),paperTop+card,NSWidth(detail),MAX(1,paperHeight-card))];
         NSSize area = [articleScroll contentSize];
         [articleTextView setTextContainerInset:NSMakeSize(MAX(gap,floor((area.width-width)/2)),LMSpace6)];
         [articleTextView setMinSize:NSMakeSize(0,area.height)];
@@ -218,6 +234,8 @@
         [articleTextView sizeToFit];
         LMTextRestore(articleTextView,&anchor);
     }
+
+    [summaryCard setHidden:detailHidden || formOpaque || ![summaryCard isShown]];
 
     CGFloat fullFormH = MAX(1, NSHeight(b) - LMSizeHeader);
     LMForm *visibleForm = form ?: departingForm;
