@@ -66,6 +66,13 @@ static NSString *volumeName(NSString *path)
     return nil;
 }
 
+// The image file a volume was opened from, or nil for a real drive.
+static NSString *volumeImage(NSString *label)
+{
+    NSString *image=[[volumeRoots objectForKey:label] objectForKey:@"image"];
+    return [image isKindOfClass:[NSString class]] && [image length] ? image : nil;
+}
+
 // Arguments for gio(1), or nil when the shell described no supported release.
 static NSArray *volumeReleaseArguments(NSString *label)
 {

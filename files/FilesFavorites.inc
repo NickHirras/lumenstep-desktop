@@ -362,7 +362,7 @@
             [self drawDropOutline:pill radius:7];
         }
 
-        LMIcon icon = [path isEqual:FilesRecents] ? LMIconHistory : volume ? LMIconDrive : [path isEqual:documentsRoot()] ? LMIconHome :
+        LMIcon icon = [path isEqual:FilesRecents] ? LMIconHistory : volume ? (volumeImage(name) ? LMIconArchive : LMIconDrive) : [path isEqual:documentsRoot()] ? LMIconHome :
             [name isEqual:@"Pictures"] || [name isEqual:@"Assets"] ? LMIconImage :
             [name isEqual:@"Notes"] || [name isEqual:@"Documents"] ? LMIconDocument :
             [name isEqual:@"Archive"] || [name isEqual:@"File System"] ? LMIconArchive :

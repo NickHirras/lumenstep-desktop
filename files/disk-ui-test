@@ -1,0 +1,150 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Open Image, Write Image to Drive and Create Disk Image in Files by keyboard.
+# A stand-in for UDisks hands out ordinary files, so no real drive is touched.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${LUMEN_TEST_APPEARANCE:-light}
+case $mode in light) out=build/disk-ui ;; dark) out=build/disk-ui-dark ;; *) exit 2 ;; esac
+mkdir -p "$out"
+podman run -e LUMEN_TEST_APPEARANCE="$mode" --init -i --rm -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" --network=none -v "$PWD:/source:ro" -v "$PWD/$out:/out" \
+ "${LUMEN_TEST_IMAGE:-localhost/lumen-files}" xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- bash -e <<'TEST'
+cd /work
+cp -r /source/{files,kit} .
+if [[ -x /source/build/files/LumenFiles.app/LumenFiles ]]; then cp -r /source/build/files/LumenFiles.app /opt/
+else bash files/compile; cp -r build/files/LumenFiles.app /opt/; fi
+rm -f /out/*
+export LUMEN_FILES_TEST=1 LUMEN_DESKTOP=1 LUMEN_INSTALLED=1 LUMEN_PERSONAL=1 LUMEN_RUN=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) HOME=/home/sam
+export DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
+echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+mkdir -p "$HOME"/{Documents,Downloads} /media/sam/{Recorder,Live}
+cd "$HOME"
+echo 'Interview, take two' > /media/sam/Recorder/'Field notes.txt'
+echo 'Welcome' > /media/sam/Live/README.txt
+mkdir /tmp/tree
+head -c 30000000 /dev/urandom > /tmp/tree/system
+xorriso -as mkisofs -quiet -V LIVE -o Downloads/lumenstep-live.iso /tmp/tree 2>/dev/null
+truncate -s 1200M Downloads/studio.img
+truncate -s 2G /tmp/stick
+truncate -s 268435456 /tmp/small
+echo 'old data' | dd of=/tmp/stick bs=1 seek=100000000 conv=notrunc status=none
+state() { cat > /tmp/new.json; mv /tmp/new.json /tmp/state.json; }
+stick='{"name":"Ultra","vendor":"SanDisk","size":2147483648,"file":"/tmp/stick","volumes":{"Field Recorder":"/media/sam/Recorder"}}'
+images='"images":{"/home/sam/Downloads/lumenstep-live.iso":"/media/sam/Live"}'
+echo "{\"drives\":[],$images}" | state
+python3 -B /work/files/fake-udisks.py /tmp/state.json /tmp/requests >/tmp/ready 2>/out/udisks.log &
+until [[ -s /tmp/ready ]]; do sleep .1; done
+echo '{"Field Recorder":{"path":"/media/sam/Recorder","action":"stop","device":"/dev/sdv"}}' > "$LUMEN_RUN/volumes.json"
+bash /work/files/start "$HOME/Downloads" >/out/files.log 2>&1 &
+win=$(timeout 15 xdotool search --sync --onlyvisible --name '^Files' | head -1)
+test -n "$win"
+xdotool windowfocus "$win"
+logged() { for _ in {1..60}; do grep -Fq -- "$1" /out/files.log && return; sleep .1; done; echo "missing: $1" >&2; tail -30 /out/files.log >&2; import -window root /out/failed.png; exit 1; }
+shot() { sleep .5; import -window "$win" "/out/$1.png"; }
+key() { for k; do xdotool key "$k"; sleep .15; done; }
+logged 'Files: Downloads, 2 items'
+sleep .6
+key Home
+write() { key shift+F10; for _ in {1..9}; do xdotool key Down; done; sleep .1; [[ -z ${1:-} ]] || shot "$1"; key Return; }
+
+# Nothing to write to, and why.
+write menu
+sleep .4
+shot no-drive
+key Escape
+echo "{\"drives\":[{\"name\":\"Mini\",\"size\":16000000,\"file\":\"/tmp/small\"},$stick,{\"name\":\"Backup Plus\",\"vendor\":\"Seagate\",\"size\":268435456,\"file\":\"/tmp/small\"}],$images}" | state
+
+# Cancel is the default of both sheets, so Enter alone never erases anything.
+write
+logged 'FilesImage: write sheet SanDisk Ultra'
+shot write-form
+key Tab Tab Return
+logged 'FilesImage: review /dev/sdw'
+shot write-review
+key Return
+sleep .5
+test ! -e /tmp/requests || ! grep -q OpenDevice /tmp/requests
+test "$(dd if=/tmp/stick bs=1 skip=100000000 count=8 status=none)" = 'old data'
+
+# Choose, look at what is lost, then Tab and Space to erase and write.
+confirm() { key Tab Tab Return; logged "FilesImage: review $1"; key Tab; shot "${2:-reviewed}"; key space; }
+write
+sleep .5
+confirm /dev/sdw write-confirm
+logged '1 complete, 0 failed, 0 skipped, 0 pending'
+shot written
+cmp -n "$(stat -c %s Downloads/lumenstep-live.iso)" Downloads/lumenstep-live.iso /tmp/stick
+grep -Fxq 'OpenDevice sdw' /tmp/requests
+
+# A longer one, stopped from the footer.
+key End
+write
+sleep .5
+key Tab Tab Return
+sleep .3
+key Tab space ctrl+shift+a
+import -window root /out/activity.png
+xdotool windowfocus "$win" sleep .2 mousemove --window "$win" 1065 651 mousedown 1 sleep .1 mouseup 1
+logged 'Write Image   ·   0 complete, 1 failed'
+sleep .5
+import -window root /out/canceled.png
+# No window manager puts File Activity behind again here.
+xdotool search --name '^File Activity' windowmove 1430 950
+xdotool windowfocus "$win" sleep .3
+
+# A drive's own menu makes an image of it. The name is checked as it is typed.
+touch /tmp/state.json       # plugged in again, with its volume open
+printf 'new data' | dd of=/tmp/stick bs=1 seek=100000000 conv=notrunc status=none
+xdotool mousemove --window "$win" 90 320 click 3
+shot volume-menu
+xdotool mousemove --window "$win" 182 596 click 1
+xdotool windowfocus "$win"
+logged 'create sheet SanDisk Ultra'
+shot create-form
+xdotool mousemove --window "$win" 560 336 click 1 sleep .2
+key ctrl+a
+xdotool type --delay 40 'studio.img'
+key Tab
+shot create-taken
+key shift+Tab ctrl+a
+xdotool type --delay 40 'Recorder backup.img'
+key Return
+logged 'FilesActivity: Create Image   ·   1 complete, 0 failed, 0 skipped, 0 pending'
+shot created
+cmp /tmp/stick "$(find "$HOME" -name 'Recorder backup.img')"
+
+# Enter opens an image, and its volume closes like any other.
+xdotool mousemove --window "$win" 350 170 click 1 sleep .3
+key Return
+logged 'opened /home/sam/Downloads/lumenstep-live.iso at /media/sam/Live'
+cat > /usr/bin/gio <<'GIO'
+#!/bin/bash
+echo "$*" > /tmp/gio.log
+echo '{}' > "$LUMEN_RUN/volumes.json"
+GIO
+chmod +x /usr/bin/gio
+echo '{"LIVE":{"path":"/media/sam/Live","action":"unmount","image":"/home/sam/Downloads/lumenstep-live.iso"}}' > "$LUMEN_RUN/volumes.json"
+sleep 3.3
+shot opened
+key ctrl+e
+sleep .6
+shot closed
+grep -Fx 'mount --unmount file:///media/sam/Live/' /tmp/gio.log
+
+# The same sheets fit the smallest window.
+kill %2; wait %2 || true
+export LUMEN_APP_ID=org.lumenstep.files.compact
+bash /work/files/start "$HOME/Downloads" >/out/compact.log 2>&1 &
+win=$(timeout 15 xdotool search --sync --onlyvisible --name '^Files' | head -1)
+xdotool windowsize "$win" 480 600 sleep .5 windowfocus "$win" sleep .5
+cp /out/files.log /tmp/first.log
+xdotool key Home sleep .2 key Down sleep .2
+write
+sleep .6
+shot compact-form
+key Tab Tab Return
+sleep .5
+shot compact-review
+key Escape
+! grep -Ei 'uncaught|exception' /out/files.log /out/compact.log
+TEST

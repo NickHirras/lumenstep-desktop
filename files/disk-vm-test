@@ -1,0 +1,147 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Disk images with the real kernel and the real UDisks, in a disposable virtual
+# machine with a virtual USB stick and a virtual CD. Needs KVM and
+# qemu-system-x86_64. No drive of this computer is passed in.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=$PWD/build/disk-vm
+image=localhost/lumen-disk-vm
+mkdir -p "$out"
+podman build -q -f files/Containerfile.disk-vm -t "$image" files >/dev/null
+id=$(podman image inspect -f '{{.Id}}' "$image")
+fresh=1
+[[ -f $out/disk.raw && $(cat "$out/image" 2>/dev/null) == "$id" ]] && fresh=0
+rm -f "$out/log"
+podman run -i --rm --init --network=none -e fresh="$fresh" -v "$PWD:/src:ro" -v "$out:/out" "$image" bash -s <<'PACK'
+set -euo pipefail
+if ((fresh)); then
+    mkdir /tmp/guest
+    tar -C / --one-file-system --exclude=./tmp --exclude=./usr/share/doc --exclude=./usr/share/locale --exclude=./src --exclude=./out \
+        --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./run --exclude=./etc/hosts --exclude=./etc/hostname \
+        --exclude=./etc/resolv.conf -cf - . | tar -C /tmp/guest -xf -
+    cd /tmp/guest
+    rm -f etc/machine-id var/lib/dbus/machine-id
+    mkdir -p dev proc sys run mnt etc/polkit-1/rules.d etc/systemd/system/multi-user.target.wants
+    mkdir -m1777 tmp
+    touch etc/machine-id
+    echo diskvm > etc/hostname
+    echo '127.0.0.1 localhost diskvm' > etc/hosts
+    echo '/dev/vdb /mnt ext4 ro 0 0' > etc/fstab
+    printf '%s\n' '[Unit]' 'RequiresMountsFor=/mnt' 'After=dbus.service systemd-udev-settle.service' \
+        'Wants=systemd-udev-settle.service' '[Service]' 'ExecStart=/bin/bash /mnt/guest' 'StandardOutput=tty' \
+        'StandardError=tty' 'TTYPath=/dev/ttyS0' 'ExecStopPost=/bin/systemctl poweroff -ff' > etc/systemd/system/check.service
+    ln -s ../check.service etc/systemd/system/multi-user.target.wants/
+    # Stands in for typing the password. Only this machine's test account has it.
+    echo 'polkit.addRule(function(a,s){if(a.id.indexOf("org.freedesktop.udisks2.")==0&&s.user=="tester")return polkit.Result.YES;});' \
+        > etc/polkit-1/rules.d/10-test.rules
+    chroot . useradd -m -u 1500 -G cdrom tester
+    cp boot/vmlinuz-* /out/vmlinuz
+    cp boot/initrd.img-* /out/initrd
+    rm -f /out/disk.raw
+    truncate -s 6G /out/disk.raw
+    mkfs.ext4 -q -F -O ^has_journal -d /tmp/guest /out/disk.raw
+fi
+mkdir /tmp/in /tmp/tree /tmp/root
+cd /tmp/in
+gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -I/src/files -I/src/kit \
+    -o disk-test /src/files/disk-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0 libarchive)
+echo hello > /tmp/tree/readme.txt
+cp /tmp/tree/readme.txt /tmp/root/
+truncate -s 2M /tmp/efi
+mkfs.vfat -n EFI /tmp/efi >/dev/null
+xorriso -as mkisofs -quiet -V PLAIN -o plain.iso /tmp/tree 2>/dev/null
+xorriso -as mkisofs -quiet -V HYBRID -partition_offset 16 -append_partition 2 0xef /tmp/efi -o hybrid.iso /tmp/tree 2>/dev/null
+truncate -s 40M disk.img
+printf 'label: dos\nstart=2048,size=32768,type=c\nstart=34816,type=83\n' | sfdisk -q disk.img
+mkfs.vfat -n BOOT --offset 2048 disk.img 16384 >/dev/null 2>&1
+mkfs.ext4 -q -L ROOT -d /tmp/root -E offset=17825792 disk.img 23M
+head -c 1M /dev/urandom > junk.img
+cp disk.img /out/stick.raw
+cp hybrid.iso /out/cd.iso
+cat > guest <<'GUEST'
+install -d -o tester -m700 /run/t
+runuser -u tester -- env HOME=/home/tester XDG_RUNTIME_DIR=/run/t LUMEN_INSTALLED=1 dbus-run-session -- bash /mnt/check && echo ALL-PASSED
+GUEST
+cat > check <<'CHECK'
+set -eEu
+trap 'echo "FAILED at line $LINENO"; losetup -a; lsblk' ERR
+cd ~
+disks() { /mnt/disk-test "$@" 2>/tmp/errors; }
+says() {
+    local want=$1 got; shift
+    got=$(disks "$@") || true
+    [[ $got == *"$want"* ]] || { echo "wanted [$want], got [$got]"; cat /tmp/errors; return 1; }
+    echo "ok: ${got//$'\n'/ ; }"
+}
+loops() { losetup -a | grep -c "$1" || true; }
+ready() { for _ in {1..50}; do udisksctl info -b "$1" 2>/dev/null | grep -q "IdType: *$2" && return; sleep .1; done; return 1; }
+at() { findmnt -no TARGET "$1"; }
+
+# The stick and the disc are offered. The system's own drives are not.
+udevadm settle
+says /dev/sda list
+says /dev/sr0 list
+test "$(disks list | wc -l)" = 2
+
+# A plain, a hybrid and a partitioned image open. Opening one twice reuses it,
+# and it is let go when its volume closes.
+says /media/tester/PLAIN open /mnt/plain.iso
+says /media/tester/PLAIN open /mnt/plain.iso
+test "$(loops plain.iso)" = 1
+grep -q hello /media/tester/PLAIN/readme.txt
+udisksctl unmount -b "$(findmnt -no SOURCE /media/tester/PLAIN)"
+sleep 1
+test "$(loops plain.iso)" = 0
+says /media/tester/HYBRID open /mnt/hybrid.iso
+says /media/tester/ROOT open /mnt/disk.img
+says 'no files that can be shown' open /mnt/junk.img
+test "$(loops junk.img)" = 0
+
+# Exact images of the disc and of the stick, which opens again afterwards.
+disks image /dev/sr0 ~/cd.iso
+cmp cd.iso /mnt/hybrid.iso
+ready /dev/sda1 vfat
+udisksctl mount -b /dev/sda1
+echo note > "$(at /dev/sda1)/note.txt"
+sync
+disks image /dev/sda ~/stick.img
+test -n "$(at /dev/sda1)"
+
+# A file held open refuses the write and leaves the stick as it was.
+exec 9<"$(at /dev/sda1)/note.txt"
+says 'is in use' write /dev/sda /mnt/hybrid.iso
+exec 9<&-
+grep -q note "$(at /dev/sda1)/note.txt"
+
+# Written, and read back by the kernel as the volume it now holds.
+disks write /dev/sda /mnt/hybrid.iso
+ready /dev/sda1 iso9660
+udisksctl mount -b /dev/sda1
+grep -q hello "$(at /dev/sda1)/readme.txt"
+udisksctl unmount -b /dev/sda1
+disks image /dev/sda ~/after.img
+cmp -n "$(stat -c %s /mnt/hybrid.iso)" after.img /mnt/hybrid.iso
+
+# The first image puts the stick back.
+disks write /dev/sda ~/stick.img
+ready /dev/sda1 vfat
+udisksctl mount -b /dev/sda1
+grep -q note "$(at /dev/sda1)/note.txt"
+CHECK
+chmod -R a+rX .
+rm -f /out/in.raw
+truncate -s 96M /out/in.raw
+mkfs.ext4 -q -F -d . /out/in.raw
+PACK
+echo "$id" > "$out/image"
+cd "$out"
+timeout 90 qemu-system-x86_64 -accel kvm -cpu host -m 2048 -smp 4 -nodefaults -no-reboot -kernel vmlinuz -initrd initrd \
+    -append "root=/dev/vda rw console=ttyS0 systemd.mask=serial-getty@ttyS0.service noresume quiet loglevel=3 panic=1" \
+    -drive file=disk.raw,format=raw,if=virtio,snapshot=on -drive file=in.raw,format=raw,if=virtio,readonly=on \
+    -device qemu-xhci -drive file=stick.raw,format=raw,if=none,id=stick \
+    -device usb-storage,drive=stick,removable=on,serial=LUMENTEST1 -device ahci,id=ahci \
+    -drive file=cd.iso,format=raw,if=none,id=cd,media=cdrom,readonly=on -device ide-cd,drive=cd,bus=ahci.0 \
+    -display none -nic none -serial file:log </dev/null
+tr -d '\r' <log | grep -aE '^ok|FAILED|wanted|Error|PASSED' || true
+grep -aq ALL-PASSED log

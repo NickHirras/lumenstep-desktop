@@ -182,7 +182,8 @@
     BOOL browsingArc = [self isBrowsingArchive];
     BOOL showReveal = [self inRecents] && selection;
     BOOL selectedDiskArc = (!showReveal && !browsingArc && selection && [selection isArchive]);
-    BOOL showArchiveBtn = browsingArc || selectedDiskArc;
+    BOOL selectedImage = !showReveal && [self writableDiskImage] != nil;
+    BOOL showArchiveBtn = browsingArc || selectedDiskArc || selectedImage;
     NSString *pinTarget = [self pinnableFolderPath];
     BOOL showPin = (!selection || [selection isDirectory]) && pinTarget != nil;
     NSString *defAppName = nil;
@@ -230,6 +231,9 @@
         if (browsingArc) {
             arcLabel = selection ? @"Extract Selected" : @"Extract All";
             arcTip = selection ? @"Extract Selected Entry from Archive" : @"Extract Entire Archive";
+        } else if (selectedImage) {
+            arcLabel = @"Write to Drive…";
+            arcTip = @"Write This Image to a USB Drive or Disc";
         } else {
             NSString *parentDir = [[[selection path] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
             BOOL writable = [self isWritableExtractionDirectory:parentDir];
@@ -238,7 +242,7 @@
         }
         [inspectorArchiveButton setPrimary:browsingArc];
         [inspectorArchiveButton setOutlined:!browsingArc];
-        [inspectorArchiveButton setIcon:LMIconArchive];
+        [inspectorArchiveButton setIcon:selectedImage ? LMIconDrive : LMIconArchive];
         [inspectorArchiveButton setFrame:NSMakeRect(bx, startY, bw, 32)];
         [inspectorArchiveButton configure:arcTip label:arcLabel selected:NO palette:p];
         startY += 38;
@@ -807,6 +811,9 @@
             continue;
         }
 
+        // Show the image in its folder, then step into it once it is open.
+        if (!revealMode && !isDir && installedSession() && [[LMFSNode nodeWithPath:resolved] isDiskImage])
+            [self openDiskImageAtPath:resolved];
         NSString *containerDir = nil;
         NSString *selectPath = nil;
         if (!revealMode && isDir) {

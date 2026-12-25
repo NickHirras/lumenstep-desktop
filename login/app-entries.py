@@ -9,12 +9,13 @@ APPS = {
     'files': (
         'Files',
         'System;FileTools;FileManager',
-        'folders;documents;directory;archives;zip;tar;7z;compress;extract',
+        'folders;documents;directory;archives;zip;tar;7z;compress;extract;ISO;disk image;burn;USB drive;DVD',
         'inode/directory;application/zip;application/x-tar;application/gzip;'
         'application/x-compressed-tar;application/x-bzip2;application/x-bzip-compressed-tar;'
         'application/x-xz;application/x-xz-compressed-tar;application/zstd;'
         'application/x-zstd-compressed-tar;application/x-7z-compressed;'
-        'application/vnd.rar;application/x-rar;application/x-cpio',
+        'application/vnd.rar;application/x-rar;application/x-cpio;'
+        'application/vnd.efi.iso;application/x-cd-image;application/vnd.efi.img;application/x-raw-disk-image',
     ),
     'calendar': ('Calendar', 'Office;Calendar', 'agenda;events;ics', 'text/calendar'),
     'contacts': ('Contacts', 'Office;ContactManagement', 'address book;vcard;vcf', 'text/vcard;text/x-vcard'),

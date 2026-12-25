@@ -38,6 +38,9 @@ if [[ $mode == test ]]; then
             -o /tmp/transfer-test files/transfer-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0 libarchive)
         HOME=/tmp LUMEN_INSTALLED=1 /tmp/transfer-test
         gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
+            -o /tmp/disk-test files/disk-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0 libarchive)
+        bash files/disk-test /tmp/disk-test
+        gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \
             -o /tmp/associations-test files/associations-test.m $(gnustep-config --gui-libs) $(pkg-config --cflags --libs gio-2.0 libarchive)
         /tmp/associations-test
         gcc $(gnustep-config --objc-flags) -MF /dev/null -Wno-unused-function -std=gnu11 -Ifiles -Ikit \

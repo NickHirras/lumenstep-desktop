@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <gio/gio.h>
+#import "FilesDisk.inc"
 
 static NSString *fileStamp(NSString *path, BOOL identityOnly)
 {
@@ -107,8 +108,13 @@ typedef enum {
     FilesRestore,
     FilesDelete,
     FilesCompress,
-    FilesExtract
+    FilesExtract,
+    FilesWriteImage,    // source is the image, the drive has no file name
+    FilesReadImage      // source is the drive's device, target the new image
 } FilesOperation;
+
+// Where a disk job is. Each one measures its own part of the work.
+typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDiskChecking, FilesDiskFinishing } FilesDiskStage;
 
 @interface NSObject (FilesActivityNotify)
 + (id)shared;
@@ -128,6 +134,8 @@ typedef enum {
     NSString *archiveEntryPath;
     BOOL explicitTargetPath;
     BOOL navigateToExtractedOnSuccess;
+    FilesDrive *drive;
+    volatile FilesDiskStage diskStage;
     volatile int archiveCancelFlag;
     volatile unsigned long long subCompleted;
     volatile unsigned long long subTotal;
@@ -141,6 +149,8 @@ typedef enum {
                          entry:(NSString *)innerPath
                             to:(NSString *)destination
                 explicitTarget:(BOOL)isExplicit;
++ (instancetype)writeImage:(NSString *)image toDrive:(FilesDrive *)picked;
++ (instancetype)imageOfDrive:(FilesDrive *)picked to:(NSString *)destination;
 - (void)progressed;
 - (NSString *)displayLabel;
 - (NSString *)incomingDescription;
@@ -249,6 +259,20 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     item->cancel = g_cancellable_new();
     return item;
 }
++ (instancetype)writeImage:(NSString *)image toDrive:(FilesDrive *)picked
+{
+    FilesTransfer *item = [self from:image to:nil operation:FilesWriteImage];
+    item->protectedSource = NO;
+    item->drive = [picked retain];
+    return item;
+}
++ (instancetype)imageOfDrive:(FilesDrive *)picked to:(NSString *)destination
+{
+    FilesTransfer *item = [self from:picked->device to:destination operation:FilesReadImage];
+    item->protectedSource = NO;
+    item->drive = [picked retain];
+    return item;
+}
 // From the worker. The window hears at most about sixteen times a second.
 - (void)progressed
 {
@@ -274,10 +298,12 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
         return [NSString stringWithFormat:@"%@ (from %@)",
             [archiveEntryPath lastPathComponent], [source lastPathComponent]];
     }
+    if (operation == FilesReadImage) return drive->title;
     return [source lastPathComponent];
 }
 - (NSString *)incomingDescription
 {
+    if (operation == FilesReadImage) return [NSString stringWithFormat:@"Image of %@",[drive label]];
     if (operation == FilesExtract && [archiveEntryPath length]) {
         LMFSNode *vn = [LMFSNode nodeWithPath:LMArchiveVirtualPath(source, archiveEntryPath)];
         if (vn && [vn isValid]) {
@@ -302,8 +328,17 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
         { @"Restore to", @"Restoring to", @"Restored to" },
         { @"Delete permanently", @"Deleting", @"Deleted" },
         { @"Compress into", @"Compressing into", @"Compressed into" },
-        { @"Extract to", @"Extracting to", @"Extracted to" } };
+        { @"Extract to", @"Extracting to", @"Extracted to" },
+        { @"Write to", @"Writing to", @"Written to" },
+        { @"Create image in", @"Creating image in", @"Image created in" } };
     NSString *verb = verbs[operation][tense];
+    if (operation == FilesWriteImage) {
+        if (tense == 1 && diskStage != FilesDiskCopying)
+            verb = diskStage == FilesDiskChecking ? @"Checking" : diskStage == FilesDiskErasing ? @"Erasing" :
+                diskStage == FilesDiskFinishing ? @"Finishing" : @"Preparing";
+        if (tense == 2 && !drive->optical) verb = @"Written and checked on";
+        return [NSString stringWithFormat:@"%@ “%@”",verb,drive->title];
+    }
     if (operation == FilesTrash || operation == FilesDelete || ![target length]) return verb;
     NSString *folder = [target stringByDeletingLastPathComponent];
     return [NSString stringWithFormat:@"%@ “%@”",verb,[folder isEqual:@"/"] ? @"File System" : [folder lastPathComponent]];
@@ -313,6 +348,13 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 {
     unsigned long long done = subCompleted, total = subTotal;
     if (!total) return nil;
+    if (drive) {
+        // Checking reads the whole image again, so it counts as a second half.
+        if (diskStage != FilesDiskCopying && diskStage != FilesDiskChecking) return nil;
+        unsigned long long whole = operation == FilesWriteImage && !drive->optical ? total / 2 : total;
+        if (diskStage == FilesDiskChecking) done -= MIN(done,whole);
+        return [NSString stringWithFormat:@"%@ of %@",diskSize(MIN(done,whole)),diskSize(whole)];
+    }
     if (subBytes) return [NSString stringWithFormat:@"%@ of %@",formatByteSize(MIN(done,total)),formatByteSize(total)];
     return [NSString stringWithFormat:@"%llu of %llu items",MIN(done,total),total];
 }
@@ -333,19 +375,20 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 {
     [source release]; [target release]; [revision release]; [destinationID release];
     [committed release]; [reason release]; [reviewedStamp release]; [alternative release];
-    [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release];
+    [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release]; [drive release];
     g_object_unref(cancel);
     [super dealloc];
 }
 - (BOOL)canRetry
 {
-    return !uncertain && !complete && !skipped && reason && operation != FilesDelete;
+    // Writing again needs a new review: the drive may hold something else by then.
+    return !uncertain && !complete && !skipped && reason && operation != FilesDelete && operation != FilesWriteImage;
 }
 - (FilesTransfer *)inverse
 {
-    if (!complete || !committed || operation == FilesDelete || cloud) return nil;
+    if (!complete || !committed || operation == FilesDelete || operation == FilesWriteImage || cloud) return nil;
     BOOL trash = (operation == FilesCopy || operation == FilesRestore ||
-                  operation == FilesCompress || operation == FilesExtract);
+                  operation == FilesCompress || operation == FilesExtract || operation == FilesReadImage);
     FilesTransfer *back = [FilesTransfer from:target to:trash ? nil : source
         operation:trash ? FilesTrash : operation == FilesTrash ? FilesRestore : FilesMove];
     back->originalOperation = originalOperation;
@@ -519,12 +562,16 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     return res.errorMessage ?: @"Could not extract archive.";
 }
 
+#import "FilesDiskJobs.inc"
+
 - (NSString *)execute
 {
     collision = NO;
     if (g_cancellable_is_cancelled(cancel)) return @"Canceled";
     if (operation == FilesCompress) return [self executeArchiveCompress];
     if (operation == FilesExtract) return [self executeArchiveExtract];
+    if (operation == FilesWriteImage) return drive->optical ? [self executeWriteDisc] : [self executeWriteDrive];
+    if (operation == FilesReadImage) return [self executeReadImage];
     if (committed) return [self removeOriginal];
     if (![revision isEqual:fileStamp(source,NO)] || !plainPath(source))
         return @"Source changed or unavailable. Select it again.";

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Synthetic accounts, service routing and mount filtering. No credentials."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -11,7 +12,8 @@ import profiles
 from eds import Goa, contact_vcard, sources
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop"))
-from drives import locations, volumes
+import drives
+from drives import image_file, locations, volumes
 
 
 class Routing(unittest.TestCase):
@@ -50,11 +52,24 @@ class Routing(unittest.TestCase):
         self.assertEqual([item["path"] for item in result.values()], [path, path + "2"])
 
     def test_volumes(self):
-        def mount(name, path, scheme="file", eject=False, stop=False, unmount=True, shadowed=False, device="/dev/sdz"):
+        def mount(name, path, scheme="file", eject=False, stop=False, unmount=True, shadowed=False, device="/dev/sdz", node=None):
             root = NS(get_path=lambda: path, has_uri_scheme=lambda s: s == scheme)
             drive = NS(can_stop=lambda: stop, get_identifier=lambda kind: device)
-            return NS(get_root=lambda: root, get_name=lambda: name, is_shadowed=lambda: shadowed,
+            volume = NS(get_identifier=lambda kind: node) if node else None
+            return NS(get_root=lambda: root, get_name=lambda: name, is_shadowed=lambda: shadowed, get_volume=lambda: volume,
                       can_eject=lambda: eject, can_unmount=lambda: unmount, get_drive=lambda: drive if device else None)
+        with patch.object(drives, "image_file", {"/dev/loop3p1": "/home/me/live.iso", "/dev/sdz1": None}.get):
+            self.assertEqual(volumes([mount("Live", "/media/me/Live", device=None, node="/dev/loop3p1"),
+                                      mount("Stick", "/media/me/Stick", eject=True, node="/dev/sdz1")]), {
+                "Live": dict(path="/media/me/Live", action="unmount", image="/home/me/live.iso"),
+                "Stick": dict(path="/media/me/Stick", action="eject")})
+        with tempfile.TemporaryDirectory() as folder:
+            backing = Path(folder) / "loop3/loop/backing_file"
+            backing.parent.mkdir(parents=True)
+            backing.write_text("/home/me/live.iso\n")
+            for device, image in (("/dev/loop3", "/home/me/live.iso"), ("/dev/loop3p12", "/home/me/live.iso"),
+                                  ("/dev/loop4", None), ("/dev/sda1", None), (None, None)):
+                self.assertEqual(image_file(device, Path(folder)), image)
         result = volumes([
             mount("Stick", "/media/me/Stick", stop=True), mount("Disc", "/media/me/Disc", eject=True, stop=True),
             mount("Share", "/media/me/Share", device=None), mount("Trash", "/media/me/Trash"),

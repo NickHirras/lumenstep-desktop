@@ -2,6 +2,7 @@
 """Publish GVfs, rclone and attached-volume mount points to the native Files sidebar, without credentials."""
 import json
 import os
+import re
 from pathlib import Path
 from gi.repository import Gio, GLib
 
@@ -29,6 +30,17 @@ def locations(mounts, fuse):
 BUILT_IN = ("Home", "Documents", "Pictures", "Downloads", "File System", "Devices", "Mounts", "Network", "Trash")
 
 
+def image_file(device, sysfs=Path("/sys/block")):
+    """The disk image behind a loop device or one of its partitions."""
+    loop = re.fullmatch(r"/dev/(loop\d+)(?:p\d+)?", device or "")
+    if not loop:
+        return None
+    try:
+        return (sysfs / loop[1] / "loop/backing_file").read_text().rstrip("\n") or None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def volumes(mounts, taken=()):
     """Local volumes a person attached, each with the way to release it."""
     result = {}
@@ -48,13 +60,16 @@ def volumes(mounts, taken=()):
             action = "unmount"
         else:
             continue
+        volume = mount.get_volume()
+        image = image_file(volume.get_identifier("unix-device")) if volume else None
         name = mount.get_name() or Path(path).name
         label = name
         index = 1
         while label in result or label in taken or label in BUILT_IN:
             index += 1
             label = f"{name} ({index})"
-        result[label] = dict(path=path, action=action, **({"device": device} if action == "stop" else {}))
+        result[label] = dict(path=path, action=action, **({"device": device} if action == "stop" else {}),
+                             **({"image": image} if image else {}))
     return result
 
 

@@ -324,11 +324,13 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
 
 - (BOOL)formSheet:(LMFormSheet *)sheet acceptsValue:(NSString *)value forKey:(NSString *)key
 {
+    if (sheet == imageSheet) return [self imageFormErrorForKey:key value:value] == nil;
     return [self archiveFormErrorForSheet:sheet key:key value:value] == nil;
 }
 
 - (NSString *)formSheet:(LMFormSheet *)sheet remedyForKey:(NSString *)key value:(NSString *)value
 {
+    if (sheet == imageSheet) return [self imageFormErrorForKey:key value:value];
     return [self archiveFormErrorForSheet:sheet key:key value:value];
 }
 
@@ -732,6 +734,10 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
         } else {
             [self extractAllFromCurrentArchive:sender];
         }
+        return;
+    }
+    if ([self writableDiskImage]) {
+        [self writeSelectedImage:sender];
         return;
     }
     if ([[self extractableSelectedArchiveFiles] count] > 0) {

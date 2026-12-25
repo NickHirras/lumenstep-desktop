@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The disposable machine files/disk-vm-test starts, and the tools that pack it.
+FROM localhost/lumen-goa-test:latest
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends linux-image-amd64 udev kmod \
+    e2fsprogs dosfstools mtools fdisk udisks2 polkitd xorriso libpam-systemd && rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Disk image jobs against a stand-in for UDisks, inside a container made by
+# files/run or google/check. Ordinary files play the drives and the disc.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+if [[ ${1:-} != bus ]]; then
+    exec dbus-run-session -- bash "$0" bus "$@"
+fi
+export DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
+LUMEN_DISK_TEST=$(mktemp -d)
+export LUMEN_DISK_TEST LUMEN_INSTALLED=1 HOME=$LUMEN_DISK_TEST
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$LUMEN_DISK_TEST"' EXIT
+cat >"$LUMEN_DISK_TEST/writer" <<'WRITER'
+#!/bin/bash
+# xorriso itself, with a file where the disc would be.
+args=()
+for arg; do case $arg in dev=*) arg=dev=stdio:${arg#dev=} ;; -eject) continue ;; esac; args+=("$arg"); done
+if [[ -n ${LUMEN_DISC_SLOW:-} ]]; then args=("${args[@]:0:3}" speed=12 "${args[@]:3}"); fi
+exec /usr/bin/xorriso "${args[@]}"
+WRITER
+chmod +x "$LUMEN_DISK_TEST/writer"
+export LUMEN_DISC_WRITER=$LUMEN_DISK_TEST/writer
+echo '{"drives":[]}' >"$LUMEN_DISK_TEST/state.json"
+python3 -B "$here/fake-udisks.py" "$LUMEN_DISK_TEST/state.json" "$LUMEN_DISK_TEST/log" >"$LUMEN_DISK_TEST/ready" &
+until [[ -s $LUMEN_DISK_TEST/ready ]]; do sleep .05; done
+"${2:-build/files/disk-test}"

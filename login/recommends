@@ -14,6 +14,8 @@ desktop=cups, ipp-usb, python3-cups, cups-pk-helper, avahi-daemon, libnss-mdns
 desktop=printer-driver-cups-pdf, printer-driver-all
 desktop=udisks2, udiskie, gvfs, gvfs-backends, gvfs-fuse
 desktop=desktop-base, fonts-noto-core
+# Opening and writing disk images, and writing discs
+files=udisks2, xorriso
 files=gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa
 kit-dev=libarchive-dev
 tv=gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa

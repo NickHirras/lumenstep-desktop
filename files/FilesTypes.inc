@@ -183,6 +183,8 @@ static NSString *kind(FSNode *node)
         @"Markdown", @"mdown",
         @"Markdown", @"mkd",
         @"Debian package", @"deb",
+        @"Disc image", @"iso",
+        @"Disk image", @"img",
         @"Archive", @"tar",
         @"Archive", @"gz",
         @"Archive", @"zip",
@@ -229,7 +231,7 @@ static Glyph nodeGlyph(FSNode *node)
     if (isVideoExtension(ext)) return Video;
     if (isAudioExtension(ext)) return Audio;
     if ([ext isEqual:@"deb"]) return Package;
-    if (LMArchiveIsFilename(displayNodeName(node))) return Archive;
+    if (LMArchiveIsFilename(displayNodeName(node)) || [node isDiskImage]) return Archive;
     return Document;
 }
 

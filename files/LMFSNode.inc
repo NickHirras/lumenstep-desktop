@@ -259,6 +259,13 @@ static NSString *lmFormatFSNodeDate(NSDate *date)
     return valid && !virtualArchiveNode && S_ISREG(stMode) && LMArchiveIsFilename(name);
 }
 
+// An image of a disc or drive that Files can open, write or make.
+- (BOOL)isDiskImage
+{
+    NSString *ext = [[name pathExtension] lowercaseString];
+    return valid && !virtualArchiveNode && S_ISREG(stMode) && ([ext isEqual:@"iso"] || [ext isEqual:@"img"]);
+}
+
 - (BOOL)isVirtualArchiveEntry
 {
     return virtualArchiveNode;

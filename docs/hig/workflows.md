@@ -2,7 +2,7 @@
 
 Part of the [LumenStep HIG](README.md). Use the same rules for an ordinary file copy, a long render and a queued invitation. Keep [controls](controls.md) consistent across apps. Apply [sheets and feedback](README.md#3-dialogs-and-feedback) at the smallest scope that can handle the decision.
 
-[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Time zone](#time-zone) · [Device continuity](#continue-on-another-device)
+[Jobs](#jobs-and-partial-completion) · [Review](#review-a-changing-target) · [File commands](#open-save-and-export) · [Conflicts](#collisions-and-moves) · [Archives](#archives) · [Disk images](#disk-images) · [Print](#print) · [Accounts](#accounts-and-permissions) · [Delivery](#outbox-and-delivery) · [Project inputs](#project-inputs) · [Setup flows](#setup-flows) · [Time zone](#time-zone) · [Device continuity](#continue-on-another-device)
 
 Follow [Protect the work](safety.md) for Undo, Trash, version history and offline changes. A notification can offer a shortcut to recovery. The owning app keeps the recovery command available.
 
@@ -89,6 +89,21 @@ For an unrelated existing destination, keep the current sheet and replace its bo
 **Acceptance.** Select a folder and two files in **Files**, run one-click **Compress** (`Archive.zip`), undo and redo with `Ctrl+Z` / `Ctrl+Shift+Z`, then create `.tar.gz` and `.7z` archives via **Create Archive…** verifying extension synchronization and `Escape` cancellation. Double-click the archive to browse its hierarchy across List, Icons and Columns, preview an inner Markdown document and PNG image with `Space` Quick Look without writing into the parent folder, copy and drag one inner file out into another folder, then trigger **Extract All**: verify a multi-root archive extracts into `<Stem>/`, a single-folder archive extracts without `<Stem>/<Folder>/` double nesting, a name collision presents **Keep Both** without overwriting, and zip-slip (`../escape`), symlink-escape, password-protected and truncated archives fail cleanly with plain-language reasons and zero leftover files.
 
 **Rejected** — Opening a separate utility window to inspect a `.zip` breaks spatial continuity, and dumping dozens of loose root entries directly into `~/Downloads` forces tedious manual cleanup.
+
+## Disk images
+
+**Open an image like a drive, and make the one step that erases a drive impossible to take by accident.**
+
+* **Open in place.** Opening an `.iso` or `.img` file shows it as a read-only [volume](files-sidebar.md#an-attached-volume-has-its-own-row) with the archive symbol. Eject closes it.
+* **Offer only what can be taken away.** List USB drives, memory cards and discs by maker, size and the names of the volumes on them. Never list an internal drive or one the system runs from. Give the reason beside the list when an attached drive can't be used, such as one that is too small.
+* **Two steps, then no more questions.** Choose the drive in a form, then [review](#review-a-changing-target) the drive, the volumes that will be lost and the image. Cancel is the default and **Erase and Write** is the destructive confirm. A blank disc loses nothing, so **Write Disc** is an ordinary primary button.
+* **The reviewed drive or none.** Fix the drive, its medium and the image at the review. Compare them again after any password prompt and before the first byte. If one changed, write nothing and ask again. Never close a volume that is in use by force.
+* **Ready means checked.** Read a written drive back and compare it before reporting success. Say so when a stopped or failed write leaves the drive incomplete. Offer neither Undo nor Retry for a write, because each needs a new review.
+* **A copy leaves the drive as it was.** An image of a drive is exact, is published only when complete and is undone like any other new file.
+
+**Acceptance.** With no drive attached, **Write Image to Drive…** says what to connect. Attach one that is too small and two that fit: the small one is explained and the others can be chosen. Press Enter through both sheets and check that nothing is erased. Repeat with Tab and Space on **Erase and Write**, and compare the drive with the image. Swap the drive while the review is open, keep a file on it open, and stop a write half way. The first two change nothing and the last says the drive is incomplete. Create an image of a drive, compare it, and undo it. Run `bash files/disk-ui-test` in both appearances and `bash files/disk-vm-test`.
+
+**Rejected** — Asking for the drive's name to be typed trains people to copy text without reading it. Listing internal drives behind a warning turns one wrong click into a lost system.
 
 ## Print
 

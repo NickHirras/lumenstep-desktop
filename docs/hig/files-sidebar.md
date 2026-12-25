@@ -29,10 +29,10 @@ Help people return to a document even when they have forgotten its name or locat
 
 ## An attached volume has its own row
 
-A person who plugs in a USB stick looks for its name. List each attached volume under **Locations** by that name, with a drive symbol and a trailing eject button that is always visible. Keep the row selected while any folder inside the volume is open. A volume is a local filesystem, so it accepts drops and transfers like any other Location.
+A person who plugs in a USB stick looks for its name. List each attached volume under **Locations** by that name, with a drive symbol and a trailing eject button that is always visible. An opened [disk image](workflows.md#disk-images) is a volume too, with the archive symbol. Keep the row selected while any folder inside the volume is open. A volume is a local filesystem, so it accepts drops and transfers like any other Location.
 
 * Eject from the row button, the row's context menu or **File → Eject** (Ctrl+E) for the volume that holds the open folder. All three do the same thing. The button acts on release over itself.
-* Leave the volume before releasing it. Say **Ejecting Name…** while the request runs and dim the button. Say **Name can be removed** only after the system confirms. Remove the row when the volume is gone, in every window.
+* Leave the volume before releasing it. Say **Ejecting Name…** while the request runs and dim the button. Say **Name can be removed** only after the system confirms, or **Name is closed** for an image, which has nothing to unplug. Remove the row when the volume is gone, in every window.
 * If the volume is busy, keep the row and say what to do: **Name is in use. Close its files and try again.** Never force a release.
 * A window showing a volume that disappears, by eject or by pulling the plug, returns to Home.
 

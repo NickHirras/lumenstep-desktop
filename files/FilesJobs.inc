@@ -82,7 +82,11 @@
         [self syncSelection];
         [self revealFocus];
     }
-    [self showStatus:job->summary];
+    FilesTransfer *only = [job->batch count] == 1 ? [job->batch firstObject] : nil;
+    BOOL wrote = only && only->operation == FilesWriteImage && only->complete;
+    [self showStatus:wrote ? [NSString stringWithFormat:@"“%@” is ready on “%@”",
+        [only->source lastPathComponent],only->drive->title] : job->summary];
+    if (only && only->drive) [self checkDrives:nil];
     if (getenv("LUMEN_FILES_TEST")) NSLog(@"FilesActivity: %@",job->summary);
     if (failed) [job show:self];
 }
@@ -325,14 +329,17 @@
     }
     if ([failure length]) {
         item->reason = [failure copy];
-        item->skipped = job->stopping && !item->committed;
+        // A drive that was being written is left half done. That is no skip.
+        BOOL halfWritten = item->operation == FilesWriteImage && item->diskStage != FilesDiskPreparing;
+        item->skipped = job->stopping && !item->committed && !halfWritten;
     } else {
         item->complete = YES;
         if (!item->committed) item->committed = [fileStamp(item->target,NO) copy];
         FilesTransfer *inverse = [item inverse];
         if (inverse) [job->inverses addObject:inverse];
         if (item->target) [job->created addObject:item->target];
-        if (item->operation != FilesCopy && item->operation != FilesCompress && item->operation != FilesExtract) {
+        if (item->operation == FilesMove || item->operation == FilesTrash ||
+            item->operation == FilesRestore || item->operation == FilesDelete) {
             NSUInteger idx = [favoritePaths indexOfObject:item->source];
             if (idx != NSNotFound) {
                 if (item->operation == FilesMove) [favoritePaths replaceObjectAtIndex:idx withObject:item->target];

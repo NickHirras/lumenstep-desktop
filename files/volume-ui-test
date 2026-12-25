@@ -40,29 +40,29 @@ test -n "$win"
 xdotool windowfocus "$win" sleep .6
 import -window "$win" /out/listed.png
 # Open the volume from its row, then release it from the row's button.
-xdotool mousemove --window "$win" 90 320 click 1 sleep .7
+xdotool mousemove --window "$win" 90 354 click 1 sleep .7
 grep -F 'Files: stick, 3 items' /out/files.log
 import -window "$win" /out/open.png
-xdotool mousemove --window "$win" 165 320 click 1 sleep .8
+xdotool mousemove --window "$win" 165 354 click 1 sleep .8
 import -window "$win" /out/busy.png
 grep -Fx 'mount --stop /dev/sdz' /out/gio.log
 grep -F 'eject Field Recorder failed' /out/files.log
 # Leaving the volume is part of the request, even when the release then fails.
 grep 'items, query' /out/files.log | tail -1 | grep -F 'Files: root,'
-xdotool mousemove --window "$win" 165 320 click 1 sleep .4
+xdotool mousemove --window "$win" 165 354 click 1 sleep .4
 import -window "$win" /out/ejecting.png
 sleep 4.5
 import -window "$win" /out/released.png
 test "$(grep -c . /out/gio.log)" = 2
 # Keyboard: Ctrl+E releases the volume that holds the open folder.
-xdotool mousemove --window "$win" 90 286 click 1 sleep .7
+xdotool mousemove --window "$win" 90 320 click 1 sleep .7
 grep -F 'Files: backup, 0 items' /out/files.log
 xdotool key ctrl+e sleep .8
 grep -Fx 'mount --unmount file:///tmp/backup/' /out/gio.log
 # A press that ends elsewhere does nothing.
 echo "$both" > "$LUMEN_RUN/volumes.json"
 sleep 3.4
-xdotool mousemove --window "$win" 165 320 mousedown 1 sleep .2 mousemove --window "$win" 600 400 mouseup 1 sleep .5
+xdotool mousemove --window "$win" 165 354 mousedown 1 sleep .2 mousemove --window "$win" 600 400 mouseup 1 sleep .5
 test "$(grep -c . /out/gio.log)" = 3
 import -window "$win" /out/relisted.png
 ! grep -Ei 'uncaught|exception' /out/files.log

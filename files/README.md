@@ -81,6 +81,22 @@ Plug in a USB stick, card or disk and it appears under **Locations** by its own 
 
 **Devices** still opens `/media` for mounts that have no volume entry. Run `bash files/volume-ui-test` to exercise the rows and eject with sample data. It never touches a real device.
 
+## Disk images
+
+Open an `.iso` or `.img` file to browse it. It appears under **Locations** as a read-only volume, and ejecting it closes the image. If you give these files to another app with **Open With**, Enter follows that choice and **Open Image** stays in the context menu.
+
+To write an image to a USB stick, a memory card or a blank or rewritable disc, select it and choose **File → Write Image to Drive…**, or use the context menu or the Inspector. Pick the drive, then check what will be erased. Only drives you can unplug and discs you can take out are offered, never an internal drive or the one LumenStep runs from. Cancel is the default. Your administrator password may be needed. Files writes the image, reads it back from the drive and compares every byte before it says the drive is ready. Stopping half way leaves the drive unusable until you write or format it again. A write can't be undone.
+
+To copy a whole drive or data disc into one file, choose **File → Create Disk Image…**, or **Create Disk Image…** in the context menu of its row. A drive becomes an `.img` and a disc an `.iso`. The file is as large as the drive, but empty space takes no room where the filesystem allows it. The drive closes while it is copied and opens again afterwards.
+
+Extract a compressed image such as `.img.xz` first. An image without a partition table is made for discs, and a computer may not start from it on a USB stick. Windows installers need Microsoft's own tool. Audio discs can't be copied to an image. Written discs are not read back. A long write holds later copies in the same queue.
+
+UDisks finds the drives and opens them, and `xorriso` writes discs. Files itself never runs as root. Three checks cover this, and none of them touches a real drive:
+
+- `./lumen files-test` runs every job against a stand-in for UDisks with files for drives.
+- `bash files/disk-ui-test` drives the sheets by keyboard. Set `LUMEN_TEST_APPEARANCE=dark` for dark mode.
+- `bash files/disk-vm-test` uses the real UDisks with a virtual USB stick and CD. It needs KVM and `qemu-system-x86_64`.
+
 ## Google Drive
 
 In an installed personal session, enable **Drive** for a Google account in **System Settings → Online Accounts**. A second browser sign-in authorizes rclone. Use the address shown on the account card. Each Drive appears separately in Locations with its email address. The desktop manages the mounts, so you can leave personal rclone configurations alone.

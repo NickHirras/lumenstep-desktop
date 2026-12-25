@@ -58,6 +58,7 @@
 - (BOOL)isPackage;
 - (BOOL)isApplication;
 - (BOOL)isArchive;
+- (BOOL)isDiskImage;
 - (BOOL)isVirtualArchiveEntry;
 - (NSString *)virtualArchiveFilePath;
 - (NSString *)virtualArchiveInnerPath;

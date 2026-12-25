@@ -1054,6 +1054,14 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSString *pendingExtractArchiveFile;
     NSArray *pendingExtractInnerPaths;
 
+    // The open Write or Create sheet and what its menus stand for.
+    LMFormSheet *imageSheet;
+    LMChoice *imageDriveChoice, *imageFolderChoice;
+    NSArray *imageDrives, *imageFolders;
+    NSString *imagePath;
+    FilesTransfer *reviewedImage;
+    BOOL findingDrives, openingImage;
+
     LMProgress *directoryProgress;
     LMProgress *transferProgress;
     NSRect transferStatusRect;
@@ -1286,6 +1294,17 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (void)presentExtractSelectedDestinationSheet:(id)sender;
 - (void)inspectorArchiveAction:(id)sender;
 - (void)clearArchiveSheetContext;
+- (NSString *)selectedDiskImage;
+- (NSString *)writableDiskImage;
+- (BOOL)opensDiskImage:(FSNode *)node;
+- (void)openDiskImageAtPath:(NSString *)path;
+- (void)openSelectedImage:(id)sender;
+- (void)writeSelectedImage:(id)sender;
+- (void)createDiskImage:(id)sender;
+- (void)createContextDiskImage:(id)sender;
+- (NSString *)imageFormErrorForKey:(NSString *)key value:(NSString *)value;
+- (void)clearImageSheet;
+- (void)checkDrives:(NSTimer *)timer;
 @end
 
 @implementation FilesLocationButton
@@ -1718,6 +1737,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 
 #import "FilesRecents.inc"
 #import "FilesArchive.inc"
+#import "FilesImages.inc"
 #import "FilesWindows.inc"
 
 - (CGFloat)contentTop
@@ -2433,6 +2453,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [reviewedDeletion release]; [renameStamp release];
     [contextTargetPath release];
     [self clearArchiveSheetContext];
+    [self clearImageSheet];
+    [reviewedImage release];
     [previewWindow close];
     [previewWindow release];
     lumenCleanupQuickLookTempDir();
@@ -2706,7 +2728,8 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     [ejecting removeObjectForKey:name];
     FilesDemo *view = [FilesDemo bestWindow];
     if ([task terminationStatus] == 0) {
-        [view showStatus:[NSString stringWithFormat:@"%@ can be removed", name]];
+        // An image has nothing to unplug.
+        [view showStatus:[NSString stringWithFormat:volumeImage(name) ? @"%@ is closed" : @"%@ can be removed", name]];
     } else {
         NSData *bytes = [[[task standardError] fileHandleForReading] availableData];
         NSString *reason = [[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] autorelease];
@@ -3966,6 +3989,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
         return;
     }
     if ([node isLink] || !isStrictlyInsideRoot(path)) return;
+    if (sender != nil && [self opensDiskImage:node]) { [self openDiskImageAtPath:path]; return; }
     NSString *ext = [[path pathExtension] lowercaseString];
     if (sender != nil && [ext isEqual:@"lumenwidget"]) {
         int result = LMWidgetImportBundlePreview(path);
@@ -5504,6 +5528,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 [self addContextSeparatorTo:entries];
                 [self addContextItemTo:entries title:@"Eject" shortcut:@"" action:@selector(ejectContextVolume:)
                     enabled:![ejecting objectForKey:volume] checked:NO destructive:NO];
+                if (!volumeImage(volume))
+                    [self addContextItemTo:entries title:@"Create Disk Image…" shortcut:@"" action:@selector(createContextDiskImage:)
+                        enabled:![FilesActivity shared]->registration checked:NO destructive:NO];
             }
             [self addContextSeparatorTo:entries];
             NSUInteger i = [favoritePaths indexOfObject:path];
@@ -5600,7 +5627,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         BOOL audioBatch = !inTrash && filesAreBatchAudioNodes(sel);
         if (single || audioBatch) {
             NSString *openTitle = audioBatch ? [NSString stringWithFormat:@"Open %lu Items", (unsigned long)selCount]
-                : (singleArchive ? @"Browse Archive" : ((inArchive && !singleDir) ? @"Quick Look" : @"Open"));
+                : (singleArchive ? @"Browse Archive" : single && [self opensDiskImage:lead] ? @"Open Image" : ((inArchive && !singleDir) ? @"Quick Look" : @"Open"));
             [self addContextItemTo:entries title:openTitle shortcut:(inArchive && !singleDir) ? @"Space" : @"Enter"
                             action:@selector(openSelected:) enabled:YES checked:NO destructive:NO];
             if (!singleDir && !inArchive) {
@@ -5677,6 +5704,15 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
                 : [NSString stringWithFormat:@"Compress %lu Items", (unsigned long)selCount];
             [self addContextItemTo:entries title:compTitle shortcut:@"Ctrl+M" action:@selector(compressSelected:) enabled:YES checked:NO destructive:NO];
             [self addContextItemTo:entries title:@"Create Archive…" shortcut:@"Ctrl+Shift+M" action:@selector(presentCreateArchiveSheet:) enabled:YES checked:NO destructive:NO];
+        }
+
+        if ([self selectedDiskImage]) {
+            [self addContextSeparatorTo:entries];
+            // Enter belongs to another app here, so keep this way in.
+            if (![self opensDiskImage:lead])
+                [self addContextItemTo:entries title:@"Open Image" shortcut:@"" action:@selector(openSelectedImage:) enabled:YES checked:NO destructive:NO];
+            [self addContextItemTo:entries title:@"Write Image to Drive…" shortcut:@"" action:@selector(writeSelectedImage:)
+                enabled:[self writableDiskImage] && ![FilesActivity shared]->registration checked:NO destructive:NO];
         }
 
         if (single) {
@@ -7686,6 +7722,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             FilesOperation op = ((FilesTransfer *)[batch firstObject])->originalOperation;
             NSString *verb = op == FilesCopy ? @"Copy" : op == FilesMove ? @"Move"
                 : op == FilesCompress ? @"Compress" : op == FilesExtract ? @"Extract"
+                : op == FilesReadImage ? @"Create Image of"
                 : op == FilesTrash ? @"Trash" : @"Restore";
             for (FilesTransfer *tItem in batch)
                 if (tItem->originalOperation != op) { verb = @"Transfer"; break; }
@@ -7754,6 +7791,9 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         if (inArchive) return ![FilesActivity shared]->registration;
         return [[self extractableSelectedArchiveFiles] count] > 0 && ![FilesActivity shared]->registration;
     }
+
+    if (sel_isEqual(action, @selector(writeSelectedImage:))) return [self writableDiskImage] && ![FilesActivity shared]->registration;
+    if (sel_isEqual(action, @selector(createDiskImage:))) return installedSession() && ![FilesActivity shared]->registration;
 
     if (sel_isEqual(action, @selector(retryNavigation:))) return failedPath != nil;
     if (sel_isEqual(action,@selector(raiseCurrentFavorite:)) || sel_isEqual(action,@selector(lowerCurrentFavorite:))) {
@@ -7893,6 +7933,9 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Create Archive…" action:@selector(presentCreateArchiveSheet:) keyEquivalent:@"M"];
             [menu addItemWithTitle:@"Extract Here" action:@selector(extractSelectedHere:) keyEquivalent:@"u"];
             [menu addItemWithTitle:@"Extract to Folder…" action:@selector(presentExtractDestinationSheet:) keyEquivalent:@"U"];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItemWithTitle:@"Write Image to Drive…" action:@selector(writeSelectedImage:) keyEquivalent:@""];
+            [menu addItemWithTitle:@"Create Disk Image…" action:@selector(createDiskImage:) keyEquivalent:@""];
             [menu addItem:[NSMenuItem separatorItem]];
             [menu addItemWithTitle:@"Remove from Recents" action:@selector(forgetRecents:) keyEquivalent:@""];
             [menu addItemWithTitle:@"Move to Trash" action:@selector(trashSelected:) keyEquivalent:@""];
