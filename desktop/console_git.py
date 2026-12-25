@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Interactive local Git browser and review panels for /dev."""
 import curses
+import os
 import re
 from dataclasses import dataclass
 from itertools import zip_longest
@@ -69,7 +70,7 @@ class Git:
 
     def __init__(self, view, args):
         self.view = view
-        self.repo = Repo(view.project_root or Path.cwd())
+        self.repo = Repo(view.project_root or os.getenv('LUMEN_SOURCE') or Path.cwd())
         self.stack = []
         self.points = {}
         self.note = ''

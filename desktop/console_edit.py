@@ -7,7 +7,9 @@ import shlex
 
 # get_wch can return either an extended terminfo key or a raw escape sequence.
 LEFT, RIGHT, LAST = '\x1b[1;5D', '\x1b[1;5C', '\x1b.'
-ESCAPES = {LEFT[1:]: LEFT, RIGHT[1:]: RIGHT, '.': LAST,
+BACK, FORWARD = '\x1b[1;3D', '\x1b[1;3C'
+ESCAPES = {BACK[1:]: BACK, FORWARD[1:]: FORWARD,
+           LEFT[1:]: LEFT, RIGHT[1:]: RIGHT, '.': LAST,
            '[46;3u': LAST, '[27;3;46~': LAST,
            '[95;5u': '\x1f', '[27;5;95~': '\x1f', '[95;6u': '\x1f', '[27;6;95~': '\x1f',
            '[13;2u': '\x0e', '[27;2;13~': '\x0e'}
@@ -15,7 +17,7 @@ ESCAPES = {LEFT[1:]: LEFT, RIGHT[1:]: RIGHT, '.': LAST,
 
 def normalize(key):
     if isinstance(key, int) and key > curses.KEY_MAX:
-        return {b'kLFT5': LEFT, b'kRIT5': RIGHT}.get(curses.keyname(key), key)
+        return {b'kLFT3': BACK, b'kRIT3': FORWARD, b'kLFT5': LEFT, b'kRIT5': RIGHT}.get(curses.keyname(key), key)
     return key
 
 

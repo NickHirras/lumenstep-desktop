@@ -87,6 +87,17 @@ class _Pane:
             else:
                 self.selected.clear()
 
+    def location(self):
+        return self.folder, self.folder_id, self.current.path if self.current else None, self.query, self.first
+
+    @classmethod
+    def reopen(cls, location):
+        folder, identity, selected, query, first = location
+        pane = cls(folder)
+        pane._load(folder, selected, identity, query)
+        pane.first = min(first, pane.index)
+        return pane
+
     def _items(self):
         if self.selected:
             return tuple(row for row in self.rows if row in self.selected)
@@ -132,7 +143,7 @@ class _Pane:
 
 
 class Explorer:
-    def __init__(self, view, args):
+    def __init__(self, view, args, *, restore=None):
         args = list(args)
         if args[:1] == ['browse']:
             args = args[1:]
@@ -147,7 +158,14 @@ class Explorer:
         self.saved = None
         self.page = 1
         self.close()
-        self.refresh()
+        if restore is None:
+            self.refresh()
+        elif self._allowed():
+            active, other, self.right = restore
+            self.pane = _Pane.reopen(active)
+            self.other = _Pane.reopen(other) if other else None
+            self.hidden = False
+            self.next_tick = time.monotonic() + 1
 
     def collection(self):
         # Own the menu so privacy changes revoke it along with any review.
@@ -193,6 +211,13 @@ class Explorer:
                 self._load(self.folder)
             except ValueError as exc:
                 self.note = str(exc)
+
+    def location(self):
+        if (self.field or self.review or self.menu or self.conflict or self.report or self.saved
+                or self.selected or not self.pane.folder_id
+                or self.other and (self.other.selected or not self.other.folder_id)):
+            return
+        return self.pane.location(), self.other.location() if self.other else None, self.right
 
     def _load(self, folder, select=None):
         self.pane._load(folder, select)

@@ -23,6 +23,14 @@ import console_diagnose
 import console_requests
 import console_activity
 import console_desk
+import console_navigation
+import console_developer
+import console_center
+import console_archives
+import console_file_requests
+import console_git
+import console_delivery
+import console_queue
 import console_explorer
 import console_followup
 from console_find import Find
@@ -50,7 +58,8 @@ from console_chat import Chat
 from console_art import FRAME_MS, WIDE_COLUMNS, PICTURE_WIDTH, Light, Palette, glow
 
 ERRORS = (OSError, RuntimeError, ValueError)
-PRIVATE_PANELS = (console_tabs.Check, console_requests.Request, console_followup.Review,
+DEV_PANELS = (console_developer.Developer, console_git.Git, console_delivery.Delivery, console_queue.Queue)
+PRIVATE_PANELS = (console_archives.Archives, console_tabs.Check, console_requests.Request, console_followup.Review,
                   console_desk.Desk, console_activity.Activity, console_explorer.Explorer,
                   console_troubleshoot.Troubleshoot)
 PRIVATE = ('chat', 'ask', 'notify', 'logs', 'assistant', 'files', 'network', 'bluetooth')
@@ -83,6 +92,14 @@ def local_recall(argv):
     if any('/' in word for word in argv[1:]):
         return False
     match argv:
+        case ['center' | 'dev'] | ['center', 'compact' | 'customize']:
+            return True
+        case ['dev', tool] if tool in console_developer.TOOLS:
+            return True
+        case ['dev', 'git', 'status' | 'branches' | 'worktrees' | 'log' | 'commit']:
+            return True
+        case ['dev', 'queue', task]:
+            return task in console_queue.TASKS
         case ['home' | 'health' | 'preferences' | 'board' | 'chats' | 'agents' | 'commands'
               | 'comparisons' | 'schedule' | 'recipe' | 'network' | 'bluetooth' | 'clipboard'
               | 'project' | 'git' | 'build' | 'test' | 'release' | 'undo' | 'layout' | 'tabs' | 'split']:
@@ -179,6 +196,9 @@ class Shortcuts:
             yield 'Ctrl+R', 'Refresh the conversation'
         else:
             yield '', 'Command prompt'
+            yield '/center', 'Live system and desktop overview'
+            yield '/dev', 'Git, builds, packages and CI'
+            yield 'Alt+← / →', 'Previous or next view · /back and /forward'
             yield '/tabs', 'List tabs or save and reopen a layout'
             yield 'Space', 'Quick Look in the file picker'
             yield '/layout', 'Arrange windows on a map'
@@ -193,15 +213,16 @@ class Shortcuts:
             yield 'Ctrl+T', 'Browse command output at an empty prompt'
             yield 'Ctrl+L', 'Clear the screen'
             yield 'Ctrl+D', 'Close an empty prompt, or use /exit or /quit'
-            yield '', 'Lists'
-            yield '↑ ↓', 'Select · Home/End jump to either end'
-            yield 'Enter', 'Open the selection or review the action'
-            yield '→', 'Show actions for the selected item'
-            yield '← / Esc', 'Go back'
-            yield 'Type', 'Filter · / or Ctrl+F before a shortcut letter'
             yield '', 'Empty prompt'
             for i, action in enumerate(view.prefs['shortcuts'], 2):
                 yield f'F{i}', action or 'Off'
+            yield '', 'Lists'
+            yield '↑ ↓', 'Select · Home/End jump to either end'
+            yield 'Enter', 'Open the selection or review the action'
+            yield '→', 'Show actions · Type to search'
+            yield 'Ctrl+Space', 'Mark an app or window · Ctrl+A marks all'
+            yield '← / Esc', 'Go back'
+            yield 'Type', 'Filter · / or Ctrl+F before a shortcut letter'
             yield '', 'Workspaces and files'
             yield '/desk', 'Save or restore a workspace'
             yield '/activity', 'Review recent changes and undo'
@@ -289,7 +310,8 @@ class Console:
         self.sessions = Sessions()
         self.last = self.last_result = None
         self.panel = self.picker = self.project_root = self.browser = None
-        self.matches = None
+        self.navigation = console_navigation.Trail()
+        self.matches = self.file_context = None
         self.remotes = None
         self.dashboard = self.search = self.diagnosis = None
         self.hide_suggestions = self.check_sharing = False
@@ -367,7 +389,11 @@ class Console:
                 self.restore_draft()
         self.hide_suggestions = bool(hidden)
         if hidden:
-            self.matches = None
+            self.forget_context()
+
+    def forget_context(self):
+        self.navigation.clear()
+        self.matches = self.file_context = None
 
     def refresh_completion_privacy(self):
         if self.check_sharing and time.monotonic() >= self.check_at:
@@ -621,7 +647,9 @@ class Console:
         state = f'REC  {self.record} · {len(self.steps)}' if self.record else self.session
         if self.sessions.name and not self.record:
             state = 'Saving · ' + self.sessions.name
-        if self.record or self.sessions.name:
+        if not self.record and (queue := console_queue.status(self)):
+            state = queue
+        if self.record or self.sessions.name or console_queue.busy(self):
             state = clip(state, w-11)
             label = clip(label, max(5, w-width(state)-6))
         put(0, 2, label, 'muted')
@@ -631,6 +659,17 @@ class Console:
             put(0, w-width(state)-4, '●', 'warning' if self.record else
                 'muted' if self.session == 'Offline' else 'good')
             put(0, w-width(state)-2, state, 'warning' if self.record else 'muted')
+        if not (self.line or reviewing or self.chat or self.live or self.browsing):
+            x = width(label) + 4
+            for stack, arrow, key in ((self.navigation.past, '‹', console_edit.BACK),
+                                      (self.navigation.future, '›', console_edit.FORWARD)):
+                if stack:
+                    title = arrow + ' ' + stack[-1].name
+                    if x + width(title) < w-width(state)-5:
+                        put(0, x, title, 'accent')
+                        for col in range(x, x + width(title)):
+                            self.footer_keys[col, 0] = key
+                        x += width(title) + 2
         put(1, 1, '─' * (w-3), 'rule')
         if self.chat and not reviewing and self.chat.state['running']:
             palette.stream(put, w, self.chat.next_tick, self.sweep.enabled and not self.offset)
@@ -764,8 +803,10 @@ class Console:
             cursor += cx
             placeholder = 'Message Assistant · @ to reference' if self.chat else 'Describe a task · / commands · @ targets'
             if self.matches and not self.chat:
-                index = self.matches.index + 1
-                placeholder = f'Find · {index}/{len(self.matches.rows)} · Try “open it” or “open the first one”'
+                placeholder = self.matches.hint
+            elif self.file_context and not self.chat:
+                placeholder = ('Folder ready · Try “Compress that folder”' if self.file_context.folder
+                               else f'{len(self.file_context.items)} selected · Try “Move them into a new folder called Screenshots”')
             if self.chat and self.chat.path_draft is not None:
                 placeholder = 'Path to a document or screenshot'
             if self.browsing:
@@ -944,7 +985,7 @@ class Console:
             self.last = self.last_result = None
             self.plan_undo = []
             self.activity = []
-            self.matches = None
+            self.forget_context()
         self.append(data['lines'])
         self.actions = data['actions']
         if data.get('confirm'):
@@ -967,27 +1008,42 @@ class Console:
 
     def refresh_dashboard(self):
         self.dashboard.refresh()
+        if self.dashboard.data.get('redacted'):
+            self.dashboard.remembered_filter = False
+            self.browser = None
+            self.forget_context()
         if self.dashboard.topic in ('apps', 'workspace') and not self.browser:
             if spec := self.dashboard.collection():
                 self.browser = lists.Browser(spec, root=True)
         self.status(self.dashboard.status)
         self.next_tick = time.monotonic() + 1
 
-    def dashboard_key(self, key):
+    def dashboard_key(self, key, browser=None):
         panel = self.dashboard
         if key == curses.KEY_LEFT and panel.monitor:
             key = '\x1b'
-        if key == '\x1b' and panel.back():
-            return
+        if key == '\x1b' and panel.monitor:
+            console_followup.remember_results(self, panel)
+            if panel.back():
+                return
         command = None
+        if key not in lists.BACK:
+            panel.remembered_filter = False
         if key not in ('\x1b', '\x03', '\x04', '\t', '/', '@', '\x12'):
             command = panel.key(key)
+            if isinstance(command, lists.Browser):
+                self.browser = command
+                return
             if not command:
                 return
+        if not browser and not getattr(panel, 'remembered_filter', False):
+            self.navigation.remember(self)
+        if panel.topic in ('apps', 'windows') and not getattr(panel, 'remembered_filter', False):
+            console_followup.remember_results(self, panel, browser)
         self.dashboard = None
         if not panel.data.get('redacted'):
             data = panel.data
-            if panel.topic in ('apps', 'workspace'):
+            if panel.topic in ('apps', 'windows', 'workspace'):
                 data = dict(data, lines=[f'{len(panel.items)} results'])
             self.result([panel.topic], data)
         if key == '\x04':
@@ -1081,6 +1137,9 @@ class Console:
         raw = self.line.strip()
         self.output.begin()
         self.diagnosis = None
+        if console_file_requests.route(self, raw):
+            return
+        self.file_context = None
         if console_followup.route(self, raw):
             return
         self.matches = None
@@ -1139,6 +1198,30 @@ class Console:
 
     def _submit_command(self, raw, argv):
         verb, *args = argv
+        if verb in ('back', 'forward'):
+            if args or self.record:
+                raise ValueError('Use /back or /forward outside a recording.')
+            self.set_line('')
+            return self.navigation.travel(self, verb == 'forward', execute)
+        self.navigation.future.clear()
+        if verb == 'center' or verb == 'dev' and (not args or args[0] in console_developer.TOOLS):
+            if self.record:
+                raise ValueError('Finish recording before opening this view.')
+            if verb == 'center':
+                self.panel = console_center.Center(self, args)
+            elif not args:
+                self.panel = console_developer.Developer(self)
+            elif args[0] == 'git':
+                self.panel = console_git.Git(self, args[1:])
+            elif args[0] == 'queue':
+                self.panel = console_queue.Queue(self, args[1:])
+            else:
+                self.panel = console_delivery.Delivery(self, ['packages' if args[0] == 'debs' else 'ci', *args[1:]])
+            self.actions = []
+            self.last = self.last_result = None
+            self.set_line('')
+            self.sweep.trigger()
+            return
         if verb == 'desk':
             return console_desk.open_desk(self, args)
         if verb == 'activity' or (verb == 'files' and (not args or args[0] == 'browse')):
@@ -1309,6 +1392,7 @@ class Console:
             self.set_line('')
             return True
         if verb == 'clear':
+            self.forget_context()
             self.output.clear()
             self.status()
             self.sweep.trigger()
@@ -1409,7 +1493,7 @@ class Console:
         self.refresh()
 
     def stop(self):
-        self.matches = None
+        self.forget_context()
         self.quicklook = None
         self.browser = self.picker = None
         if self.panel:
@@ -1480,6 +1564,7 @@ class Console:
     def sensitive(self):
         return (getattr(self.chat, 'handoff', False)
                 or isinstance(self.panel, PRIVATE_PANELS)
+                or self.check_sharing and isinstance(self.panel, DEV_PANELS)
                 or getattr(self.planner, 'private', False)
                 or getattr(self.chat, 'planning', False) is True)
 
@@ -1543,7 +1628,7 @@ class Console:
         except ERRORS as exc:
             preview.note = str(exc)
 
-    def panel_key(self, key):
+    def panel_key(self, key, origin=None):
         panel = self.picker or self.panel
         if self.picker:
             before = panel.index, panel.folder, panel.query
@@ -1552,8 +1637,9 @@ class Console:
             self.sweep.trigger()
         if not result:
             return
-        if isinstance(panel, Find) and result == 'back':
-            console_followup.remember(self, panel)
+        if result == 'back':
+            console_followup.remember_panel(self, panel)
+            self.navigation.remember(self, origin)
         if result == 'actions':
             return self.key(curses.KEY_RIGHT)
         run = False
@@ -1570,6 +1656,8 @@ class Console:
                     except ERRORS as exc:
                         panel.note = str(exc)
                 return
+            if action in ('run', 'draft'):
+                self.navigation.remember(self, origin)
             if action == 'run':
                 saved = None
                 if isinstance(panel, Find):
@@ -1587,7 +1675,7 @@ class Console:
                 return
             if action == 'chat':
                 self.open_chat('new')
-                self.chat.handoff = isinstance(panel, (console_transcript.Transcript, console_troubleshoot.Troubleshoot))
+                self.chat.handoff = isinstance(panel, (console_transcript.Transcript, console_troubleshoot.Troubleshoot, console_git.Git))
                 self.set_line(value)
             elif action == 'draft':
                 self.set_line(value)
@@ -1653,19 +1741,41 @@ class Console:
         browser = self.browser
         if browser:
             browser.update(spec)
+            leaving_filter = (key in lists.BACK and browser.query and not browser.stack and not browser.marked)
+            if owner is self.dashboard and leaving_filter:
+                self.navigation.remember(self)
+                console_followup.remember_results(self, owner, browser)
+                owner.remembered_filter = True
+            elif owner is self.dashboard and key not in lists.BACK:
+                owner.remembered_filter = False
             result = browser.key(key)
             self.sweep.trigger()
             if result is None:
                 return
+            origin = console_navigation.capture(self)
+            if (owner is self.dashboard and not getattr(owner, 'remembered_filter', False)
+                    or owner is self.panel and isinstance(result, lists.Command)):
+                self.navigation.remember(self, origin)
+            if isinstance(result, lists.Review):
+                self.propose(result.commands, source=result.source, private=True)
+                self.dashboard = self.browser = self.picker = None
+                return
             self.browser = None
             if result == 'back':
                 if browser.root:
-                    self.dashboard_key('\x1b')
+                    self.dashboard_key('\x1b', browser)
                 return
             if isinstance(result, lists.Command):
+                if owner is self.panel:
+                    owner.close()
+                    self.panel = None
                 return self.choose_command(result)
             index = browser.positions[browser.selected]
             spec.focus(owner, index)
+            if owner is self.panel:
+                return self.panel_key(result, origin)
+            if owner is self.dashboard:
+                return self.dashboard_key(result, browser)
             if owner is self and result == '\t':
                 self.set_line(self.actions[index][0] + ' ')
                 return
@@ -1703,7 +1813,7 @@ class Console:
 
     def key(self, key):
         if self.masked and self.sensitive():
-            if isinstance(self.panel, PRIVATE_PANELS) and key in ('\x1b', '\x03'):
+            if isinstance(self.panel, PRIVATE_PANELS + DEV_PANELS) and key in ('\x1b', '\x03'):
                 if getattr(self.panel, 'running', False):
                     self.panel.key(self, key)
                 else:
@@ -1721,6 +1831,14 @@ class Console:
         if self.quicklook:
             return self.preview_key(key)
         owner = self.list_owner()
+        key = console_edit.normalize(key)
+        if key in (console_edit.BACK, console_edit.FORWARD):
+            if not (self.line or self.pending or self.record or self.live or self.shortcuts or self.chat
+                    or self.browsing or self.search is not None or self.image_view or self.picker
+                    or self.browser and (self.browser.stack or self.browser.marked)
+                    or owner and owner is not self.panel and owner is not self.dashboard):
+                return self.navigation.travel(self, key == console_edit.FORWARD, execute)
+            return
         if self.picker and not self.browser and key != curses.KEY_RIGHT:
             return self.dispatch(key)
         if owner and (spec := owner.collection()) is not None:
@@ -1908,7 +2026,7 @@ class Console:
         self.corrections = []
         prompt = self.command_prompt
         if prompt:
-            change = self.edits.apply(console_edit.normalize(key), self.line, self.pos, self.history)
+            change = self.edits.apply(key, self.line, self.pos, self.history)
             if change is not None:
                 if change[0] != self.line:
                     self.selected = 0
@@ -2085,13 +2203,22 @@ class Console:
             delay = 50
         if visible and (self.sweep.start is not None or self.focus.start is not None):
             delay = FRAME_MS if delay < 0 else min(delay, FRAME_MS)
-        if self.prompt_active and self.check_sharing and not self.hide_suggestions and (
-                self.history_ghost or self.options or self.recall or self.matches):
+        if self.check_sharing and not self.hide_suggestions and self.needs_privacy_check():
             check = max(1, round(1000 * (self.check_at-time.monotonic())))
             delay = check if delay < 0 else min(delay, check)
         return delay
 
+    def needs_privacy_check(self):
+        return self.prompt_active and (self.history_ghost or self.options or self.recall or self.matches
+                                       or self.file_context or self.navigation.past or self.navigation.future)
+
     def advance(self):
+        if self.file_context and time.monotonic() >= self.file_context.expires:
+            self.file_context = None
+            if isinstance(self.panel, console_file_requests.FileRequest):
+                self.panel.close()
+                self.panel = None
+                self.append(['Selection expired. Find the screenshots again.'], 'muted')
         if self.matches and time.monotonic() >= self.matches.expires:
             self.matches = None
             if isinstance(self.panel, console_followup.Review):
@@ -2101,14 +2228,16 @@ class Console:
         if self.sensitive() and time.monotonic() >= self.private_check:
             self.masked = not self.private_desktop()
             self.private_check = time.monotonic() + .75
-            if self.masked and isinstance(self.panel, (console_requests.Request, console_followup.Review)):
-                self.matches = None
+            if self.masked:
+                self.forget_context()
+            if self.masked and isinstance(self.panel, (console_requests.Request, console_followup.Review,
+                                                       console_file_requests.FileRequest)):
                 self.panel.close()
                 self.panel = None
                 self.append(['Request cleared. Check screen sharing and desktop access.'], 'muted')
             if self.masked and self.chat:
                 self.chat.review = None
-        if self.prompt_active and (self.history_ghost or self.options or self.recall or self.matches):
+        if self.needs_privacy_check():
             self.refresh_completion_privacy()
         if self.planner:
             phase = self.planner.phase, self.planner.index

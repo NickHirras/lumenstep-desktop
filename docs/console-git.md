@@ -1,6 +1,6 @@
 # Local Git tools in Lumen
 
-Select a trusted checkout root with `/project PATH`, then open **`/dev git`** in the [interactive console](console.md). Without a selected project, start the console at the checkout root. A registered linked worktree works too. The existing `/git` queries remain read-only.
+Select a trusted checkout root with `/project PATH`, then open **`/dev git`** in the [interactive console](console.md). Without a selected project, Lumen uses `LUMEN_SOURCE` or the folder where you started the console. A registered linked worktree works too. The existing `/git` queries remain read-only.
 
 | Open | From Changes | What to do |
 | --- | --- | --- |

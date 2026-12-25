@@ -25,11 +25,19 @@ The [`lumenstep-shell` package](../login/README.md#install-local-builds-on-debia
 
 ## Pick up where you left off
 
+Open [**/center**](console-center.md) for live charts, windows, workspaces, jobs, agents, Calendar and Activity. Press **Return** to open a section, **m** to switch layouts or **c** to choose what to show. Try `/split center` to keep it beside your prompt.
+
+Use **Alt+←** and **Alt+→** to revisit lists, or type `/back` and `/forward` at the prompt. You can also click the view names beside the desktop name. Try filtering `/apps`, selecting an app and pressing **Esc** twice. Open `/dev` and press **Alt+←** to return to the same filter and selection.
+
+Each pane keeps up to 24 destinations in each direction in memory. Lumen reloads the list and looks for the selected item by ID. Browsing history never runs an action, restores marks or accepts a review. Opening another view starts a new path. Use `/clear` to forget these views. Changing sessions or losing desktop privacy clears them too.
+
 The landscape on the welcome screen sits above a summary of your desktop. Enter [**/home**](console-home.md) to browse recent projects, saved tab layouts, appointments, chats, requests from agents, scheduled workflows, pins and SSH favorites. Press **c** to choose and reorder sections. The live view refreshes every two seconds. The welcome screen takes a snapshot and stays idle.
 
 Press **Ctrl+P** to [search commands, apps, windows and files](console-palette.md). Try `editor` to find Editor alongside matching windows and files. Type `hlth` to find `/health`, then press **Ctrl+E** to edit an example. **Tab** fills the prompt. **→** opens actions. Press **Esc** to return to your draft.
 
 Open [**/files**](console-explorer.md) to browse files and folders. Press **→** to expand a folder, **Space** to preview a file and **x** to mark files for copying or moving. Use `/files browse ~/Downloads` to start in Downloads. The shorter `/files ~/Downloads` opens the desktop Files app.
+
+Press **p** for two folders, **F6** to switch sides and **C** or **M** to review a copy or move. Mark two files and press **=** to compare them. Press **d** for duplicates or **n** to rename. **a** browses an archive and **A** creates one. For a [guided file task](console-archives.md), ask “Find my screenshots from last week”, press **Esc** and try “Move them into a new folder called Demos”.
 
 Press **Ctrl+O** at the prompt to choose a path. Type to filter, **Ctrl+U** to clear, **Return** to enter a folder and **←** to go up. Choose a file to fill `/files` or press **Ctrl+O** again for the current folder. Press **Space** on a supported document or image for [Quick Look](console-quicklook.md). Read Markdown or numbered source code, zoom in on a PNG or JPEG, or page through a PDF. You can attach text and images to an unsent Assistant draft. PDFs stay in Quick Look. A checkout fills `/project`. The picker starts in your selected project or home folder. It skips hidden entries and links and scans up to 4,096 directory entries. You can also type the full path yourself.
 
@@ -56,6 +64,10 @@ Choose **Ask about this…** to draft a question about a result. You can also as
 The transcript uses the last 600 lines of prompt output in memory. **Ctrl+L**, `/clear` and changing sessions clear it. Search terms for `/find` and `/transcript` stay out of command history. Both views hide results during screen sharing or when Lumen cannot confirm desktop privacy.
 
 ## Choosing from a list
+
+For [group actions](console-lists.md), use **Ctrl+Space** to mark apps or windows, then **→** to search actions. Try marking two windows and typing `top` in the action menu. Check both window IDs before applying the layout.
+
+You can also ask “Show me my open windows”, press **Esc**, then ask “Move the second one to the left”. [Follow-up requests](console-find.md#ask-about-a-result) use the visible order and expire after five minutes.
 
 Try `/apps`, type `edit` and press **Enter** to open the highlighted app. For windows, enter `/windows` and type part of the app name or title. If two names match, use the ID shown alongside the selection.
 
@@ -585,7 +597,11 @@ Recall excludes prompts, Assistant searches, notification text, log queries, con
 
 ## Developer tools
 
-Use [**/project PATH**](console-project.md) to choose a checkout. Browse local branches and patches with `/git`, prepare a code review with `/review` or check for uncommitted changes and CI results with `/release`. In a trusted LumenStep checkout, `/build` and `/test` show the exact command before starting and keep a scrollable log. The selected project lasts until you quit. It does not change the folder used by `/dev`.
+Use [**/project PATH**](console-project.md) to choose a checkout. Browse local branches and patches with `/git`, prepare a code review with `/review` or check for uncommitted changes and CI results with `/release`. In a trusted LumenStep checkout, `/build` and `/test` show the exact command before starting and keep a scrollable log. The selected project lasts until you quit.
+
+Type **/dev** and press **Return** to open Developer tools. Choose [Git](console-git.md) for history, diffs, staging and commit preparation, [Builds and tests](console-queue.md) for the background queue, or [Debian packages and GitHub Actions](console-delivery.md) for local builds and CI. The shortcuts are `/dev git`, `/dev queue`, `/dev debs` and `/dev ci`. These views use the selected project, then `LUMEN_SOURCE`, then the current folder. CI asks before contacting GitHub.
+
+Foreground tasks such as `/dev packages` still use `LUMEN_SOURCE` or the current folder, independent of `/project`. Selecting a foreground task fills the prompt so you can edit it.
 
 Run `./lumen console` at the source root, or use `LUMEN_SOURCE=/path/to/trusted/checkout lumen` with an installed client. Type `/dev` followed by a space to browse tasks. Lumen shows the checkout and exact command before running its code in the foreground. Only use a checkout you trust.
 

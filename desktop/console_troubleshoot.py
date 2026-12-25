@@ -121,6 +121,7 @@ class Troubleshoot:
         try:
             if self.topic == 'memory':
                 self.report, rows = diagnose.memory(self.personal)
+                self.process_rows = tuple(rows)
                 self.facts = self.report['lines'][:-1]
                 self.processes = [f'{monitor.size(p.memory):>10}   {p.name}' for p in rows]
                 self.details = [f'PID {p.identity[0]} · {p.name} · {monitor.size(p.memory)}' for p in rows]
@@ -146,6 +147,7 @@ class Troubleshoot:
         return result
 
     def close(self):
+        self.process_rows = ()
         self.next_tick = None
         self.report = {}
         self.processes, self.facts, self.details = [], [], []

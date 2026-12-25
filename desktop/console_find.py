@@ -369,7 +369,7 @@ class Find:
             return 'back'
         if self.hidden:
             return
-        if isinstance(key, str) and key.isprintable():
+        if not b.stack and isinstance(key, str) and key.isprintable():
             self.paste(key)
             return
         if not b.stack and key in ('\x15', '\x7f', '\b', curses.KEY_BACKSPACE):

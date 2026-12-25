@@ -12,12 +12,13 @@ import subprocess
 import sys
 import time
 
+import console_queue
 import console_storage as storage
 from console_cli import clean, CHOICES
 from console_rich import clip, width
 
 MAX_TABS = 8
-VIEWS = ('prompt', 'status', 'windows', 'apps', 'jobs', 'power', 'network', 'workspace', 'audio', 'layout')
+VIEWS = ('prompt', 'center', 'status', 'windows', 'apps', 'jobs', 'power', 'network', 'workspace', 'audio', 'layout')
 KEYS = {curses.KEY_F7: 'new', curses.KEY_F8: 'next', curses.KEY_F9: 'split',
         curses.KEY_F10: 'zoom', curses.KEY_F12: 'close'}
 _NAME = re.compile(r'[\w-][\w -]{0,39}')
@@ -70,8 +71,8 @@ def saved(action, name, layout=None):
 def topic(view):
     if view.dashboard and view.dashboard.topic in VIEWS:
         return view.dashboard.topic
-    if getattr(view.panel, 'layout_name', None) == 'layout':
-        return 'layout'
+    if getattr(view.panel, 'layout_name', None) in VIEWS:
+        return view.panel.layout_name
     return 'prompt'
 
 
@@ -197,6 +198,9 @@ class Workspace:
             self.notice = 'Finish or cancel the current work before closing.'
             return
         if len(self.tabs) == len(tab.panes) == 1:
+            if console_queue.busy(view):
+                self.notice = 'Cancel jobs in /dev queue before quitting.'
+                return
             return True
         view.stop()
         tab.panes.pop(tab.focus)
@@ -299,11 +303,14 @@ class Workspace:
             if i == tab.focus:
                 cursor = self.root.getyx()
         hint = ('F8 Next  F9 Pane  F12 Close' if w >= 78 else 'F8 Next')
+        if queue := console_queue.status(tab.current):
+            hint = queue + '   ' + hint if w >= 92 else queue
         if len(tab.panes) == 2:
             hint = f'Pane {tab.focus+1}/2  ' + hint
         if self.notice:
             self.root.addstr(0, 1, clip(clean(self.notice), w-3), palette.styles['warning'])
         else:
+            hint = clip(hint, w-17)
             available = w-width(hint)-4 if w >= 48 else w-2
             size = max(11, min(21, available//len(self.tabs)))
             start = max(0, self.index-available//size+1)
@@ -389,9 +396,11 @@ class Workspace:
         while True:
             view = self.tab.current
             try:
+                console_queue.advance(view)
                 self.draw_frame()
                 panes = list(self.participants())
                 delays = [p.delay(visible=self.visible(p)) for p in panes]
+                delays.append(console_queue.delay(view))
                 streams = [p.stream for p in panes if p.stream]
                 delay = min((ms for ms in delays if ms >= 0), default=-1)
                 # Keep curses in charge of buffered keys, resize and mouse input.
@@ -419,8 +428,10 @@ class Workspace:
                     return 0
                 # A desk creates its tabs before applying the scene. Refresh
                 # the foreground prompt on focus, without polling idle tabs.
-                if self.tab.current is not view and topic(self.tab.current) == 'prompt':
-                    self.tab.current.status()
+                if self.tab.current is not view:
+                    view.file_context = None
+                    if topic(self.tab.current) == 'prompt':
+                        self.tab.current.status()
                 for pane in list(self.participants()):
                     try:
                         pane.advance()
@@ -432,6 +443,7 @@ class Workspace:
                 view.error(exc)
 
     def stop(self):
+        console_queue.stop(self.tab.current)
         for pane in self.views():
             pane.stop()
 

@@ -41,6 +41,7 @@ class PlanGuard(unittest.TestCase):
         desks = [dict(name='Desk', id=1, index=0), dict(name='1', id=2, index=1)]
         self.ws = Mock(workspaces=desks, active=0, active_id=1, last_switch=dict(seq=4))
         self.server = ConsoleServer.__new__(ConsoleServer)
+        self.server.local_plans = {}
         self.server.programs = {'Editor': object()}
         self.desktop = self.server.desktop = NS(
             settings=settings, workspaces=self.ws, notifications=self.store, launcher=Mock(),

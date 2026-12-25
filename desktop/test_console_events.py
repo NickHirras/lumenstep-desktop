@@ -19,6 +19,7 @@ from console_server import ConsoleServer
 class Streams(unittest.TestCase):
     def setUp(self):
         self.server = s = ConsoleServer.__new__(ConsoleServer)
+        s.local_plans = {}
         s.desktop = Mock()
         s.desktop.capture.locked.return_value = False
         s.desktop.file_manager._session_modal_blocking.return_value = False

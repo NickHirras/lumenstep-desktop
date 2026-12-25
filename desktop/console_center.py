@@ -10,17 +10,11 @@ from console_dashboard import Samples
 from console_home import _count, _fetch, _fit, _hidden, _plural, _private, _threads
 import console_lists as lists
 from console_monitor import BLOCKS, directory, reading, trace
+from console_queue import summary as jobs_summary
 from console_rich import clip, width
 import console_start as start
 import console_storage as storage
 from demo_mode import private_window
-
-try:
-    from console_queue import summary as jobs_summary
-except ModuleNotFoundError as exc:
-    if exc.name != 'console_queue':
-        raise
-    jobs_summary = None
 
 
 _SECTIONS = {'status': 'System', 'windows': 'Windows', 'workspace': 'Workspaces',
@@ -117,6 +111,8 @@ _EMPTY = {'windows': 'No windows open', 'workspace': 'No workspaces', 'jobs': 'N
 
 
 class Center:
+    layout_name = 'center'
+
     def __init__(self, view, args):
         if args and args not in (['customize'], ['compact']):
             raise ValueError('Use /center, /center compact or /center customize.')

@@ -66,7 +66,7 @@ HELP = {
     'packages': ('[FILTER]', 'Inspect installed LumenStep packages'),
     'logs': ('[list|NAME] [--lines N] [--find TEXT]', 'Inspect the latest session logs'),
     'recover': ('[report]', 'Inspect the session or prepare a shareable report'),
-    'dev': ('[list|TASK]', 'Run tools from a trusted checkout'),
+    'dev': ('[list|debs|ci|TASK]', 'Inspect packages and CI or run trusted checkout tools'),
     'workflow': ('[list|show NAME|rename NAME NEW|insert NAME INDEX ACTION…|delete NAME INDEX|move NAME FROM TO|remove NAME] [--dry-run]', 'Manage recorded workflows'),
     'trigger': ('TOPIC NAME [--dry-run]', 'Review and arm a workflow until Esc or Ctrl+C'),
     'run': ('[NAME [--dry-run]]', 'Run a saved workflow'),
@@ -87,6 +87,9 @@ def _optional_commands():
 
 _optional_commands()
 INTERACTIVE = {
+    'center': ('', 'Open the live command center'),
+    'back': ('', 'Return to the previous view'),
+    'forward': ('', 'Return to the next view'),
     'desk': ('[NAME|list|save NAME|remove NAME]', 'Save or restore a workspace'),
     'activity': ('[SEARCH]', 'Review recent activity and undo changes'),
     'tabs': ('[new [VIEW]|next|prev|N|zoom|close|save NAME|open NAME|list|remove NAME]', 'Manage tabs and saved layouts'),
@@ -319,8 +322,21 @@ def candidates(words, fetch=rpc, interactive=False, reference=False):
             if args[2] == 'document' and reference:
                 return console_refs.paths(documents=True)
             return SCENE_FIELDS.get(args[2], ())
+    if cmd == 'center' and interactive and not args:
+        return ('compact', 'customize')
     if cmd == 'dev' and not args:
-        return {key: ('', label) for key, label in console_local.DEV_TASKS.items()}
+        tools = dict(console_local.DEV_TASKS, debs='Inspect Debian packages', ci='Review CI access')
+        if interactive:
+            tools.update(git='Browse changes and history', queue='Manage background builds and tests')
+        return {key: ('', label) for key, label in tools.items()}
+    if cmd == 'dev' and interactive:
+        if args == ['git']:
+            return ('status', 'log', 'branches', 'worktrees', 'diff', 'commit')
+        if args == ['queue']:
+            from console_queue import TASKS
+            return TASKS
+        if args == ['debs']:
+            return ('review',)
     if cmd == 'chat' and not args:
         return {'new': ('', 'New Safe Mode conversation'),
                 **{t['id']: ('', t['title']) for t in fetch(['assistant', 'list'])['threads']}}
@@ -397,6 +413,8 @@ def usage(args):
         lines = [f'lumen {cmd} {syntax}'.rstrip(), purpose]
         if cmd in ('doctor', 'explain', 'watch', 'events', 'dev'):
             lines.append(' · '.join(CHOICES[cmd]))
+        if cmd == 'dev':
+            lines.append('In Lumen, /dev opens developer tools. Try /dev git, /dev queue, /dev debs or /dev ci.')
         if cmd == 'files':
             lines.append('In Lumen, /files opens the explorer. Use /files browse PATH to start in a folder.')
         if cmd in PROJECT_COMMANDS:
@@ -503,6 +521,9 @@ def piped_text():
 
 def execute(argv, *, interactive=False):
     verb, *args = argv
+    if verb == 'dev' and args and args[0] in ('debs', 'ci'):
+        import console_delivery
+        return console_delivery.handle(['packages' if args[0] == 'debs' else 'ci', *args[1:]])
     if verb in PROJECT_COMMANDS:
         import console_project
         return console_project.handle(verb, args)

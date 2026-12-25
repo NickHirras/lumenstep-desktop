@@ -26,7 +26,7 @@ fi
 
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
-opts=(--rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000)
+opts=(-v "$PWD/login/local_install.py:/login/local_install.py:ro" --rm --init --network=none --cpus=4 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000)
 if [[ -z ${LUMEN_TEST_IMAGE:-} ]]; then
     # Match the source-mounted shell with this checkout's client. A cached
     # desktop can predate changes to the native toolchain and its build inputs.
@@ -38,6 +38,7 @@ if [[ -z ${LUMEN_TEST_IMAGE:-} ]]; then
            -v "$PWD/build/terminal/LumenTerminal.app:/opt/LumenTerminal.app:ro"
            -v "$PWD/desktop/lumen:/usr/bin/lumen:ro"
            -v "$PWD/desktop:/usr/lib/lumenstep/desktop:ro"
+           -v "$PWD/login/local_install.py:/usr/lib/lumenstep/login/local_install.py:ro"
            -v "$PWD/docs/hig/tokens.json:/opt/lumen/tokens.json:ro")
 fi
 if [[ ! -f build/Lumen.theme/Lumen ]]; then
@@ -48,7 +49,9 @@ podman run "${opts[@]}" -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
     -v "$PWD/desktop:/desktop:ro" -w /desktop "$image" nice -n 15 bash -ec '
         mkdir -m700 "$XDG_RUNTIME_DIR"
         /usr/bin/lumen help dev
-        python3 -B -m unittest test_console_cli test_console_examples test_console_requests test_console_followup test_console_intents test_console_plan_targets test_console_plan_guard test_console_plans \
+        python3 -B -m unittest test_console_navigation test_console_archives test_console_center test_console_delivery test_console_file_requests \
+            test_console_git test_console_queue test_console_references test_console_selection \
+            test_console_cli test_console_examples test_console_requests test_console_followup test_console_intents test_console_plan_targets test_console_plan_guard test_console_plans \
             test_console_art test_console_welcome test_console_composer test_console_dashboard test_console_diagnose test_console_troubleshoot test_console_sessions \
             test_console_transcript test_console_edit test_console_find test_console_explorer test_console_recovery test_console_completion \
             test_console_window_map test_console_quicklook test_console_handoff test_console_tabs test_console_desk test_console_activity \

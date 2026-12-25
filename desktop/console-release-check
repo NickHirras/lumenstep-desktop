@@ -12,6 +12,7 @@ fi
 cd "$(dirname "$0")/.."
 exec nice -n 15 podman run --rm -i --pull=never --network=none --cpus=2 \
     -v "$PWD/desktop:/source/desktop:ro" -v "$PWD/login/package:/source/login/package:ro" \
+    -v "$PWD/login/local_install.py:/source/login/local_install.py:ro" \
     -v "$PWD/login/dependencies:/source/login/dependencies:ro" \
     -v "$PWD/docs/hig/tokens.json:/source/docs/hig/tokens.json:ro" -w /source "${mounts[@]}" \
     "${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}" nice -n 15 bash -seuo pipefail <<'CONTAINER'
@@ -47,6 +48,7 @@ shared = 'capture_cli capture demo_mode lumen_mcp project_studio system_mcp term
 expected = {modules / path.name: path for path in desktop.glob('console_*.py')}
 expected.update({modules / f'{name}.py': desktop / f'{name}.py' for name in shared.split()})
 expected.update({
+    modules / 'local_install.py': Path('login/local_install.py'),
     Path('/usr/bin/lumen'): desktop / 'lumen',
     Path('/usr/bin/lumen-capture'): desktop / 'lumen-capture',
     Path('/usr/share/bash-completion/completions/lumen'): desktop / 'lumen.bash',
@@ -57,7 +59,7 @@ for line in (desktop / 'Containerfile').read_text().replace('\\\n', ' ').splitli
     if line.startswith('COPY ') and not line.startswith('COPY --from='):
         _, *patterns, dest = line.split()
         for pattern in patterns:
-            if pattern.startswith(('desktop/', 'docs/')):
+            if pattern.startswith(('desktop/', 'docs/', 'login/')):
                 for source in Path().glob(pattern):
                     target = Path(dest) / source.name if dest.endswith('/') else Path(dest)
                     copies[target] = source
@@ -68,7 +70,7 @@ IMAGE
 fi
 
 # Compare against this checkout before exposing anything from the package.
-for file in desktop/console_*.py desktop/{clock_calendar,clock_format,capture_cli,capture,demo_mode,media,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,reference_mcp,vm_mcp,assistant_playbooks,assistant_mentions,recall,focus_session,captions,assistant_drivers,assistant_broker}.py \
+for file in login/local_install.py desktop/console_*.py desktop/{clock_calendar,clock_format,capture_cli,capture,demo_mode,media,lumen_mcp,project_studio,system_mcp,terminal_mcp,camera_mcp,reference_mcp,vm_mcp,assistant_playbooks,assistant_mentions,recall,focus_session,captions,assistant_drivers,assistant_broker}.py \
             desktop/{settings,privacy,status_controls,bluetooth}.py; do
     cmp "$file" "$dest$modules/${file##*/}"
 done
