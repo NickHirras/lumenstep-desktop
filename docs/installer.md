@@ -80,7 +80,7 @@ The engine's reports are `probe`, `started`, `progress`, `failed` and `done`. A 
 | A newer installer | Shown only when the computer is online and LumenStep's archive holds a newer installer that fits this USB drive: update it now, or not now. | Update Installer |
 | Name | Full name. The sign-in name is proposed and can be changed. | |
 | Password | Twice | |
-| Time zone | Online, one page asks whether the estimated time zone is right, and shows the time there when the clock has been set from the network. Offline, or after **Change Time Zone**, a search page lists the country's time zones and finds any town. See [Time zone](#time-zone). | The estimate. Offline, the keyboard's country when it keeps one time |
+| Time zone | Online, one page asks whether the estimated time zone is right, and shows the time there when the clock has been set from the network. Offline, or after **Change Time Zone**, a search page lists the country's time zones and finds any town. See [Time zone](#time-zone). The country the zone belongs to also decides the [formats](#formats), without a question. | The estimate. Offline, the keyboard's country when it keeps one time |
 | Drive | Which drive, described by brand, size and what is on it | The only usable drive |
 | Keep what's there? | Shown when the drive holds another system: keep it and install beside it, or replace it | Keep it |
 | Share the drive | How the space the other system isn't using is divided: evenly, more for LumenStep, or more for the other system. Skipped when there is room for only one of them. | Evenly |
@@ -152,6 +152,33 @@ The pages' words stay in each app's own catalog. A shared page is given them by 
 **The helper's home.** It is a short program around the shell's Wi-Fi code (`desktop/wifi.py`), which is why it belongs to `lumenstep-shell` and not to a package of its own: the shell already owns that code and what it depends on, Welcome already depends on the shell at the same version, and a package for one script would add one more pair of versions to keep in step. The caller says how to join. The installer joins with `--as usb`: as root or through `sudo -n`, saved for every account so the network can be carried to the new system.
 
 **The installer's own copy.** `lumenstep-installer` installs the same file again as `/usr/lib/lumenstep/installer/network` and runs that one, for the same reason it carries its own table of towns: an installer that [updated itself](#updating-the-installer) may sit on a USB desktop from before the shell had the helper. The copy still uses the Wi-Fi code of that older desktop, so the helper keeps to what `desktop/wifi.py` offered in the release named in `installer/base`. Both copies come from one source file, and `desktop/setup-network-test` checks it.
+
+### Formats
+
+The installer asks nothing about formats. The installed system starts with the formats of the country its time zone belongs to, and the language stays English: in Britain that is 25/12/26, a 24-hour clock, a week that starts on Monday, A4 paper and pounds, in the same English words as everywhere else. Before this every installation had the United States' formats, wherever it was.
+
+- **Which country.** The installer's last step (`installer/engine/finish`) hands the confirmed time zone to `/usr/lib/lumenstep/region-formats apply --zone …` inside the new system. The country is the one whose towns keep that zone in [places.tsv](../desktop/places.tsv), then the one tzdata's own table gives it. A zone under an older or a newer name is the zone it links to.
+- **Which formats.** [formats.tsv](../desktop/formats.tsv) has one line for each of the 249 countries with a town, written by [formats.py](../desktop/formats.py) from CLDR (through ICU) and the locales of Debian's glibc. `python3 desktop/formats.py --why` prints how each line was decided and where the two sources disagree.
+
+  | Kind of country | Dates and times (`LC_TIME`) | Numbers (`LC_NUMERIC`) | Paper, units and money | Telephone and address |
+  | --- | --- | --- | --- | --- |
+  | The United States | `en_US` | `en_US` | `en_US` | `en_US` |
+  | Has an English locale of its own: Britain, Ireland, India, Australia, New Zealand, Canada, South Africa, Singapore and 10 more | Its own, such as `en_GB` | Its own. `en_US` for Denmark, whose `en_DK` writes a decimal comma | Its own | Its own |
+  | Day first on a 24-hour clock: Germany, France, Italy, Spain, Poland, Russia and most of Europe and Africa | `en_GB`, or `en_IL` where the week starts on Sunday, as in Brazil and Portugal | `en_US` | The country's own, such as `de_DE` | The country's own |
+  | Day first on a 12-hour clock: Mexico, Colombia, Egypt, Saudi Arabia, Pakistan and others | `en_IN` | `en_US` | The country's own | The country's own |
+  | Year first: Japan, China, Sweden, Hungary and others on a 24-hour clock, South Korea and Taiwan on a 12-hour one | `en_DK`, or `en_CA` for 12 hours | `en_US` | The country's own | The country's own |
+  | Month first: Panama, Puerto Rico | `en_US` | `en_US` | The country's own | The country's own |
+  | A territory with no locale that shares a currency: Monaco, Guam, Jersey and 33 more (`ALIKE` in `formats.py`) | By the same rule | `en_US` | The sharing country's, such as `fr_FR` | `en_US` |
+  | Any other country glibc has no locale for, from Jamaica to Antarctica | By the same rule | `en_US` | Paper and units from `en_GB` (A4, metric) or `en_US`, as CLDR has them. Money `en_US` | `en_US` |
+
+- **Day and month names stay English** because dates and times always come from an English locale. A country without one of its own gets the English locale that writes dates its way: the order of day, month and year first, then the clock, then the first day of the week. What its way is comes from CLDR. glibc has no English locale that starts the week on Saturday, or on Monday with a 12-hour clock, so those weeks start on Sunday.
+- **Numbers are always 1,234.56.** A decimal comma among English words reads as a thousands separator, and it breaks numbers pasted from a page or a spreadsheet. So numbers follow the language, except where the country's own English locale keeps the point: India groups as 12,34,567.89. Money is the country's own, with its own separators: 1.234,56 € in Germany.
+- **Offline.** `region-formats` turns the locales it needs on in `/etc/locale.gen`, has Debian's `locale-gen --keep-existing` make them from the data the `locales` package installed, and has `update-locale` write `/etc/locale.conf`. That is two or three locales and about two seconds. Nothing is written before every locale it needs can be used. `LANG` is never touched.
+- **The clock.** Panel, Date & Clock, widgets and GTK apps show 12 or 24 hours as `LC_TIME` has it, unless **Clock format** in System Settings says otherwise ([clock_format.py](../desktop/clock_format.py)). glibc writes Australia, New Zealand and Singapore on a 24-hour clock, and CLDR and the people there do not, so an English locale of such a place is read as 12 hours. `formats.py` refuses to write the table when the two disagree and the desktop would not follow CLDR.
+- **When nothing is known.** A zone no table places, a country not in the table, a USB drive whose desktop predates the step and a step that fails all leave the formats as the language has them, which is what every installation had before. None of them fails the installation.
+- **Changing them later.** `sudo /usr/lib/lumenstep/region-formats apply --country GB` does it, and the next sign-in has them. The step is part of `lumenstep-shell`, so it stays on the installed system and can be run again: see [Formats](../login/README.md#formats). System Settings has no row for it yet. Changing the time zone never changes the formats.
+
+What follows them today, and what does not, is listed in [Formats](../login/README.md#formats).
 
 ### Safety rules and where they are enforced
 
@@ -258,6 +285,7 @@ Only image files below `build/` are ever attached to a machine. `iso/vm.py` refu
 - **Sharing with more.** A drive is shared with one other system, Windows on NTFS or Linux on ext4. Two systems already on a drive, Linux on Btrfs or XFS, a drive with a BIOS-era layout and another Debian-family system that starts under Debian's name all stop the flow. After a shared installation fails part way, trying again makes room again instead of reusing the room already made.
 - **The rest of the welcome at first sign-in.** [Welcome](welcome.md) now asks for a picture, online accounts and the assistant after the first sign-in, and every step can be skipped and done later from System Settings. It also offers to send a report of the hardware and what LumenStep recognized, shown in full first and never sent unasked. Still to come there: setting a computer up for someone else, who would then make the account themselves at first start, and a fingerprint.
 - **Encryption**, including TPM-backed unlocking.
-- **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one.
+- **Translations.** The app picks up any `.lproj` it is given and shows the language page when there is more than one. The [formats](#formats) table is for English: with another language, dates and numbers follow that language and only paper, units, money, telephone and address follow the country.
+- **Formats in System Settings.** Nothing there shows or changes the place whose formats are in use. A row beside **Time zone** would name the country with one example line and open the same kind of choice sheet, through systemd's `org.freedesktop.locale1`, which asks for an administrator and makes missing locales on Debian.
 - **Installer releases between desktop releases.** Left out for now by choice: a newer installer reaches USB drives with each published release, and there is no separate, faster channel.
 - **arm64**, legacy BIOS, and building the ISO in CI.

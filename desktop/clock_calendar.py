@@ -44,7 +44,7 @@ def format_header(now: datetime | None = None) -> tuple[str, str]:
         local = now.astimezone()
     else:
         local = now
-    full_date = f"{local.strftime('%A, %B')} {local.day}, {local.year}"
+    full_date = clock_format.format_date(local, weekday=True, long=True, year=True)
     offset = local.utcoffset()
     tzname = (local.tzname() or '').strip()
     if offset is None or offset == timedelta(0):
@@ -60,10 +60,10 @@ def format_header(now: datetime | None = None) -> tuple[str, str]:
 
 
 def month_bounds(year: int, month: int) -> tuple[date, date]:
-    """Return inclusive (grid_start, grid_end) covering a Sunday-first 6x7 month grid."""
+    """Return inclusive (grid_start, grid_end) covering a 6x7 month grid that starts on the locale's first weekday."""
     first = date(year, month, 1)
-    # Python weekday(): Mon=0 .. Sun=6; convert to Sunday-first offset Sun=0 .. Sat=6.
-    offset = (first.weekday() + 1) % 7
+    # Python weekday(): Mon=0 .. Sun=6. first_weekday(): Sun=0 .. Sat=6.
+    offset = (first.weekday() + 1 - clock_format.first_weekday()) % 7
     grid_start = first - timedelta(days=offset)
     return grid_start, grid_start + timedelta(days=41)
 
@@ -86,7 +86,7 @@ def build_month_grid(
     selected_day: date,
     event_days: set[str] | frozenset[str] | tuple[str, ...] = (),
 ) -> dict:
-    """Build a steady 6x7 Sunday-first month matrix for the calendar popover."""
+    """Build a steady 6x7 month matrix for the calendar popover, from the locale's first weekday."""
     event_set = set(event_days)
     start, _ = month_bounds(year, month)
     cells = []
@@ -105,7 +105,7 @@ def build_month_grid(
         'year': year,
         'month': month,
         'monthTitle': f"{date(year, month, 1).strftime('%B')} {year}",
-        'weekdays': list(_WEEKDAYS_SHORT),
+        'weekdays': [_WEEKDAYS_SHORT[(clock_format.first_weekday() + column) % 7] for column in range(7)],
         'cells': cells,
     }
 
@@ -605,7 +605,7 @@ def group_events_by_day(events: list[dict], range_start: date, range_end: date) 
 
 
 def _format_day_heading(selected_day: date, today: date) -> str:
-    short = f"{selected_day.strftime('%a, %b')} {selected_day.day}"
+    short = clock_format.format_date(selected_day, weekday=True)
     if selected_day == today:
         return f'Today \u00b7 {short}'
     if selected_day == today + timedelta(days=1):

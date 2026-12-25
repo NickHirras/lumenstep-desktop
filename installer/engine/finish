@@ -39,6 +39,17 @@ inside update-grub
 ln -sfn "/usr/share/zoneinfo/$zone" "$root/etc/localtime"
 echo "$zone" >"$root/etc/timezone"
 
+# The formats of the place: which of day and month comes first, the clock,
+# paper, units and money. The time zone says which country, and the language
+# stays as chosen. The step belongs to the installed system, which can run it
+# again later. A place it does not know, a desktop from before it existed and
+# a failure all leave the formats as the language has them, and the
+# installation goes on.
+formats=/usr/lib/lumenstep/region-formats
+if [[ -x $root$formats ]]; then
+    inside "$formats" apply --zone "$zone" || echo "finish: the formats were left as the language has them" >&2
+fi
+
 # The computer's own clock, which keeps time while it is off. LumenStep reads
 # it as UTC. Windows reads it as local time, so on a computer that keeps
 # Windows the new system is told to read it the Windows way, or each would

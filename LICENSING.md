@@ -22,6 +22,8 @@ The shell package includes a privately built Vulkan-enabled `whisper-cli` binary
 
 The [screenshot shutter](desktop/shutter.wav) is adapted from horsthorstensen’s recording in the freedesktop sound theme under CC BY-SA 3.0. See the [attribution and edits](desktop/shutter.copyright). The [speaker channel voiceover prompts](desktop/speaker-voices.oga) are synthesized with the open-weights Kokoro-82M v1.0 model under Apache-2.0. See the [attribution notice](desktop/speaker-voices.copyright).
 
+The [table of each country's formats](desktop/formats.tsv) is written by [formats.py](desktop/formats.py). It holds only names of locales of the GNU C Library, chosen by comparing those locales with the Unicode CLDR data that Debian's ICU carries. Neither source is copied into it. The table and the script are GPL-2.0-or-later.
+
 The [table of towns and their time zones](desktop/places.tsv) is written by [places.py](desktop/places.py) from the `Locations.xml` of Debian's [libgweather](https://sources.debian.org/src/libgweather4/) (GPL-2.0-or-later, the GNOME Project) and from tzdata's zone table, which is in the public domain. The table is GPL-2.0-or-later and says so in its first lines. [LumenPlaces](kit/LumenPlaces.h) reads it as data and stays LGPL-2.1-or-later.
 
 ## What we build

@@ -70,8 +70,14 @@ class ClockCalendarTests(unittest.TestCase):
 
     def test_format_header_offsets_and_real_minus(self):
         cst = timezone(timedelta(hours=-6), name='CST')
-        full_date, tz_label = clock_calendar.format_header(datetime(2026, 12, 19, 9, 15, tzinfo=cst))
+        with patch.object(clock_calendar.clock_format, 'date_order', return_value='MDY'):
+            full_date, tz_label = clock_calendar.format_header(datetime(2026, 12, 19, 9, 15, tzinfo=cst))
         self.assertEqual(full_date, 'Saturday, December 19, 2026')
+        with patch.object(clock_calendar.clock_format, 'date_order', return_value='DMY'):
+            self.assertEqual(clock_calendar.format_header(datetime(2026, 12, 19, 9, 15, tzinfo=cst))[0],
+                             'Saturday, 19 December 2026')
+            self.assertEqual(clock_calendar._format_day_heading(date(2026, 12, 19), date(2026, 12, 19)),
+                             'Today \u00b7 Sat 19 Dec')
         self.assertEqual(tz_label, 'CST \u00b7 UTC\u221206:00')
 
         cet = timezone(timedelta(hours=1), name='CET')
@@ -81,7 +87,20 @@ class ClockCalendarTests(unittest.TestCase):
         _, tz_utc = clock_calendar.format_header(datetime(2026, 12, 19, 9, 15, tzinfo=timezone.utc))
         self.assertEqual(tz_utc, 'UTC')
 
-    def test_month_grid_steady_42_cells_and_stepping(self):
+    def test_month_grid_starts_on_the_first_weekday_of_the_place(self):
+        with patch.object(clock_calendar.clock_format, 'first_weekday', return_value=1):       # Britain, Germany
+            grid = clock_calendar.build_month_grid(2026, 12, date(2026, 12, 19), date(2026, 12, 21))
+            bounds = clock_calendar.month_bounds(2026, 12)
+        self.assertEqual(grid['weekdays'], ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'])
+        # Dec 1, 2026 is a Tuesday, so Monday Nov 30 is cell 0
+        self.assertEqual([grid['cells'][index]['date'] for index in (0, 1, 41)], ['2026-11-30', '2026-12-01', '2027-01-10'])
+        self.assertEqual(bounds, (date(2026, 11, 30), date(2027, 1, 10)))
+        with patch.object(clock_calendar.clock_format, 'first_weekday', return_value=6):       # Egypt
+            grid = clock_calendar.build_month_grid(2026, 12, date(2026, 12, 19), date(2026, 12, 21))
+        self.assertEqual((grid['weekdays'][0], grid['cells'][0]['date']), ('Sa', '2026-11-28'))
+
+    @patch.object(clock_calendar.clock_format, 'first_weekday', return_value=0)
+    def test_month_grid_steady_42_cells_and_stepping(self, _sunday):
         grid = clock_calendar.build_month_grid(
             2026, 12, date(2026, 12, 19), date(2026, 12, 21), {'2026-12-21', '2026-12-25'}
         )

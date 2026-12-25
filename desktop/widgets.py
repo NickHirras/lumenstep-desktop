@@ -436,7 +436,7 @@ def compute_solar_sky(city_query: str, now_utc: datetime | None = None, *,
     return {
         'city': city_name,
         'clock': clock_format.format_time(local_dt, mode=_time_mode(time_format)),
-        'day_date': local_dt.strftime('%a, %b %-d'),
+        'day_date': clock_format.format_date(local_dt, weekday=True),
         'phase': phase,
         'symbol': symbol,
         'tone': tone,
@@ -5230,7 +5230,7 @@ class WidgetBroker:
                 t_raw = eff_settings.get('target_date') or eff_settings.get('kickoff') or sample.get('target_iso') or ''
                 sample.update({
                     'clock': clock_format.format_time(now_local, mode=_time_mode(eff_settings.get('time_format'))),
-                    'day_date': now_local.strftime('%a, %b %-d'),
+                    'day_date': clock_format.format_date(now_local, weekday=True),
                     'target_iso': str(t_raw),
                     'date_subtitle': f"{str(t_raw)[:10]} · Local",
                 })
@@ -5564,7 +5564,7 @@ class WidgetBroker:
         # Within a day, an appointment with a time leads an all-day banner, whose midnight start sorts first.
         upcoming.sort(key=lambda t: t[:3])
         day, all_day, first_dt, title, location = upcoming[0]
-        day_name = {0: 'Today', 1: 'Tomorrow'}.get((day - today_d).days) or f'{day:%b} {day.day}'
+        day_name = {0: 'Today', 1: 'Tomorrow'}.get((day - today_d).days) or clock_format.format_date(day)
         start_iso = first_dt.isoformat()
         mode = clock_format.effective_clock_format()
         if all_day:

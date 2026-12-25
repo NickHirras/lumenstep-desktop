@@ -89,9 +89,68 @@ class ClockFormatTest(unittest.TestCase):
         for other in ('2026-12-23', 'Tokyo', '25:00', '13:00 PM', '', None, True, float('nan'), 1e30, [1]):
             self.assertEqual(both(other), [None, None], other)
 
-    def test_panel_clock(self):
+    @patch.object(clock_format, 'date_order', return_value='MDY')
+    def test_panel_clock(self, _united_states):
         self.assertEqual(clock_format.format_panel_clock(EVENING, mode='12h'), ('Wed  Dec 23     5:15 PM', '5:15 PM'))
         self.assertEqual(clock_format.format_panel_clock(EVENING, mode='24h'), ('Wed  Dec 23     17:15', '17:15'))
+
+    def test_an_english_place_with_a_12_hour_clock_keeps_it_whatever_glibc_writes(self):
+        def glibc(name):                # glibc gives every one of these a 24-hour clock
+            return '%T'
+        for name, day in (('en_AU.UTF-8', False), ('en_NZ.UTF-8', False), ('en_SG.UTF-8', False), ('en_AG', False),
+                          ('en_GB.UTF-8', True), ('en_IE.UTF-8', True), ('en_ZA.UTF-8', True), ('en_DK.UTF-8', True),
+                          ('ar_EG.UTF-8', True), ('ms_MY.UTF-8', True)):     # another language is read as written
+            self.assertEqual(clock_format.prefers_24h(name, glibc), day, name)
+        self.assertFalse(clock_format.prefers_24h('ar_EG.UTF-8', lambda name: '%Z %I:%M:%S %p'))
+        self.assertFalse(clock_format.prefers_24h('ms_MY.UTF-8', lambda name: ''))     # named but not installed
+
+    def dates(self, pattern, origin=19971130, first=1):
+        """Read dates as a locale with this D_FMT would. Sunday starts the week unless told otherwise."""
+        def items(name, read):
+            import ctypes
+            day = ctypes.create_string_buffer(bytes([first]))
+            libc = Mock()
+            libc.nl_langinfo_l.side_effect = lambda item, handle: (
+                origin if item == clock_format._WEEK_1STDAY else ctypes.addressof(day))
+            return read(ctypes, libc, None)
+        for cached in (clock_format._name_order, clock_format._name_first_weekday):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+        self.enterContext(patch.object(clock_format, '_locale_text', return_value=pattern))
+        self.enterContext(patch.object(clock_format, '_locale_items', side_effect=items))
+
+    def test_dates_are_written_in_the_order_of_the_place(self):
+        day = datetime(2026, 12, 25, 14, 5)
+        self.dates('%d/%m/%y', first=2)                                         # en_GB
+        self.assertEqual((clock_format.date_order(), clock_format.first_weekday()), ('DMY', 1))
+        self.assertEqual(clock_format.format_date(day), '25 Dec')
+        self.assertEqual(clock_format.format_date(day, weekday=True), 'Fri 25 Dec')
+        self.assertEqual(clock_format.format_date(day, weekday=True, long=True, year=True), 'Friday, 25 December 2026')
+        self.assertEqual(clock_format.format_panel_clock(day, mode='24h')[0], 'Fri  25 Dec     14:05')
+
+    def test_a_place_that_writes_the_year_first_keeps_the_month_before_the_day(self):
+        self.dates('%Y-%m-%d', first=2)                                         # en_DK
+        self.assertEqual((clock_format.date_order(), clock_format.first_weekday()), ('YMD', 1))
+        self.assertEqual(clock_format.format_date(datetime(2026, 12, 25), weekday=True), 'Fri, Dec 25')
+
+    def test_the_united_states_and_a_session_without_a_locale_keep_month_first(self):
+        day = datetime(2026, 12, 25)
+        self.dates('%m/%d/%Y')
+        self.assertEqual((clock_format.date_order(), clock_format.first_weekday()), ('MDY', 0))
+        self.assertEqual(clock_format.format_date(day, weekday=True, long=True, year=True), 'Friday, December 25, 2026')
+        self.assertEqual(clock_format.format_date(day, long=True, year=True), 'December 25, 2026')
+        for name in ('C.UTF-8', 'POSIX', 'xx_XX.UTF-8'):
+            with patch.object(clock_format, '_locale_text', return_value=''):
+                self.assertEqual((clock_format.date_order({'LANG': name}), clock_format.first_weekday({'LANG': 'C'})),
+                                 ('MDY', 0), name)
+
+    def test_the_week_starts_where_the_place_starts_it(self):
+        # glibc counts from a day that starts a week: a Sunday for most locales, a Monday for a few.
+        for origin, first, wanted in ((19971130, 1, 0), (19971130, 2, 1), (19971201, 1, 1), (19971130, 7, 6)):
+            self.dates('%d/%m/%y', origin, first)
+            self.assertEqual(clock_format.first_weekday({'LC_TIME': 'en_GB.UTF-8'}), wanted, (origin, first))
+        self.dates('%d/%m/%y', 0, 1)                                            # a locale that does not say
+        self.assertEqual(clock_format.first_weekday({'LC_TIME': 'en_GB.UTF-8'}), 0)
 
     def test_gsettings_sync_never_raises(self):
         from gi.repository import Gio

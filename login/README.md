@@ -141,6 +141,33 @@ Nothing needs signing out. The shell watches `/etc/localtime`, so a change made 
 
 A preview or nested desktop cannot change the host's time zone: the row is shown without **Change…** and says to use the host computer. `bash desktop/time-zone-ui-test` drives the page and a whole headless session against a stand-in for the time service.
 
+## Formats
+
+Dates, the clock, the first day of the week, numbers, paper, units and money follow the place the computer is in, and the language stays English. The installer sets them from the country of the time zone, without asking: see [Formats](../docs/installer.md#formats) for the table and how it is decided. A system installed before this, or with `docs/install.sh`, keeps what it has.
+
+One step does it, and it stays on the installed system in `lumenstep-shell`:
+
+```bash
+sudo /usr/lib/lumenstep/region-formats apply --country GB        # or --zone Europe/London
+/usr/lib/lumenstep/region-formats show                           # what is in effect, and whose
+/usr/lib/lumenstep/region-formats show --country JP              # what a place would get
+```
+
+`apply` takes a time zone or a two-letter country, needs root and no network, and changes nothing but `/etc/locale.gen`, the locales made from it and seven variables in `/etc/locale.conf`: `LC_TIME`, `LC_NUMERIC`, `LC_PAPER`, `LC_MEASUREMENT`, `LC_MONETARY`, `LC_TELEPHONE` and `LC_ADDRESS`. `LANG` is left alone. Running it again with the same place changes nothing, and nothing is written unless every locale it needs can be used. It exits 0 when the formats are the place's, 3 when the place is not known and nothing was changed, 1 when it failed and 2 when it was asked wrongly, and prints the variables as `NAME=value` lines. The formats reach a session when it signs in, so sign out after changing them. Changing the time zone never changes them.
+
+What follows them:
+
+| | Follows the place | Does not yet |
+| --- | --- | --- |
+| Panel, Date & Clock, notifications, widgets | Day or month first, 12 or 24 hours, and the day the month grid starts on, through [clock_format.py](../desktop/clock_format.py). The Weather widget's degrees follow `LC_MEASUREMENT`. | Dates in Assistant's answers, the dock's stacks, the console and **About This Computer** are still month first. |
+| Print sheet | The paper it starts with is the one the C library records for `LC_PAPER`: Letter in the United States, Canada, Mexico, Chile and the others that use it, A4 elsewhere. | |
+| LumenStep apps | Dates an app writes with Foundation's own formats (`NSShortDateFormatString`, `NSTimeFormatString`) follow `LC_TIME`. | `NSLocale`, and so `NSDateFormatter`, `NSNumberFormatter` and `NSCalendar`'s first weekday, follow `LANG` and stay on United States formats: file dates in Files, message dates in Mail. Calendar's week and month views and the kit's date picker start on Sunday. Many apps also write dates with fixed patterns. Foundation reads a `Locale` default, which would be the one place to set this. |
+| GTK apps | Dates through the C library, and the clock through the desktop's setting. | |
+| Qt and ICU apps, browsers | They go by the locale's name and CLDR, which agrees with the table everywhere but `en_DK`: where the desktop and Terminal show 2026-12-25 (Japan, China, Sweden), these show 25/12/2026. | |
+| Terminal | `date`, `ls` and every other program follow all seven variables. | |
+
+`python3 -B -m unittest desktop/test_region_formats.py` checks the table and what is written. `bash desktop/formats-test` applies countries with Debian's real tools in a disposable container with no network and reads back a date, a time, a number, the paper and the money, then applies every country in the table.
+
 ## Network, audio and locking
 
 Use the top-panel **Media Controls** popover or **System Settings → Sound** to choose the default output, microphone and webcam devices, adjust output volume (`0–100%`) and microphone input gain (`0–150%`, with a `100%` unity mark) and mute/unmute separately. Switching to a different unmuted output or changing output volume plays a brief confirmation chime pinned to that output. Playback monitors are excluded from microphone choices. Webcam enumeration reads V4L2 sysfs passively without opening `/dev/video*` hardware, filters out infrared biometric interfaces (including composite UVC cameras), persists personal selections to `~/.config/lumenstep-media.json` and requests WirePlumber's default video source when available. Some applications keep their own device selection.

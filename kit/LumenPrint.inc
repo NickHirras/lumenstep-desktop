@@ -17,8 +17,10 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <langinfo.h>
 #include <locale.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -56,6 +58,21 @@ const LMPaperSpec *LMPaperSpecForID(NSString *paperID) {
     return &list[0];
 }
 
+// The paper of the place, as the C library records it for LC_PAPER: every
+// locale gives its sheet in millimetres, and Letter is the one 279 tall. nil
+// for a locale that is named but not installed.
+static NSString *LMLocalePaperID(void) {
+#ifdef __GLIBC__
+    locale_t place = newlocale(1 << 7 /* LC_PAPER_MASK */, "", (locale_t)0);
+    if (!place) return nil;
+    long height = (long)(intptr_t)nl_langinfo_l(0x70000 /* _NL_PAPER_HEIGHT */, place);
+    freelocale(place);
+    if (height == 279) return @"letter";
+    if (height == 297) return @"a4";
+#endif
+    return nil;
+}
+
 NSString *LMDefaultPaperID(void) {
     const char *envPaper = getenv("LUMEN_DEFAULT_PAPER");
     if (envPaper && *envPaper) {
@@ -83,6 +100,9 @@ NSString *LMDefaultPaperID(void) {
         if ([upper isEqualToString:@"C"] || [upper hasPrefix:@"C."] || [upper isEqualToString:@"POSIX"]) {
             return @"letter";
         }
+        // Chile, Colombia and others print on Letter too. Their locales say so; a name alone does not.
+        NSString *recorded = LMLocalePaperID();
+        if (recorded) return recorded;
         if ([upper rangeOfString:@"_US"].location != NSNotFound ||
             [upper rangeOfString:@"_CA"].location != NSNotFound ||
             [upper rangeOfString:@"_MX"].location != NSNotFound ||

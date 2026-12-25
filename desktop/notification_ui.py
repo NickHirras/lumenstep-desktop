@@ -17,6 +17,7 @@ for _ns, _ver in (('Atk', '1.0'), ('Gdk', '3.0'), ('Gtk', '3.0'),
 from gi.repository import Atk, Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer, Pango, PangoCairo
 
 import appearance
+import clock_format
 from notifications import Store, POWER, PRINTERS, FOCUS, UNKNOWN, POLICY, TOKENS
 import power
 from switcher import APP_ID_TO_DESKTOP, rounded_rect
@@ -2126,8 +2127,8 @@ class History:
 
 
 def stamp(moment):
-    now = datetime.now()
-    return moment.strftime('%-I:%M %p' if moment.date() == now.date() else '%b %-d · %-I:%M %p')
+    clock = clock_format.format_time(moment)
+    return clock if moment.date() == datetime.now().date() else f'{clock_format.format_date(moment)} · {clock}'
 
 
 def tag(text, style='muted'):
