@@ -202,6 +202,7 @@ class LumenMCPUnitTests(unittest.TestCase):
         self.assertTrue(is_protected_credential_path(secret_key, home=self.home))
         self.assertTrue(is_protected_credential_path(self.home / '.gnupg/secring.gpg', home=self.home))
         self.assertTrue(is_protected_credential_path(self.home / '.claude/.credentials.json', home=self.home))
+        self.assertTrue(is_protected_credential_path(self.home / '.copilot/config.json', home=self.home))
         self.assertFalse(is_protected_credential_path(self.project / 'notes.md', home=self.home))
 
         note = self.project / 'notes.md'

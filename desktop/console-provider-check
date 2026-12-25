@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mounts=()
-for tool in codex claude agy grok; do
+for tool in codex claude agy grok copilot; do
     if path=$(type -P "$tool"); then
         binary=$(realpath -- "$path")
         [[ -f $binary && -x $binary ]] || exit 1
@@ -94,6 +94,22 @@ def check(tool, binary, work):
         else:
             raise AssertionError('Antigravity accepted a signed-out request')
         return 'ACP initialized, ' + ('image input advertised, sign-in checked' if image else 'image input refused')
+    if tool == 'copilot':
+        reply = handshake(drivers.build_acp_command(binary, req, is_agy=False, is_copilot=True),
+                          dict(protocolVersion=1,
+                               clientCapabilities={'_meta': {'github.com/copilot': {'interactive': True}}},
+                               clientInfo=client))
+        assert reply['protocolVersion'] == 1
+        image = reply['agentCapabilities'].get('promptCapabilities', {}).get('image') is True
+        try:
+            drivers.run_acp_turn(binary, req, drivers.TurnCallbacks(), drivers.BaseTurnHandle(),
+                                 is_agy=False, is_copilot=True)
+        except RuntimeError as exc:
+            assert 'authentication required' in str(exc).lower() or (not image and 'does not accept images' in str(exc))
+        else:
+            raise AssertionError('Copilot accepted a signed-out request')
+        provider_roundtrip.check(tool, work, req.image)
+        return 'ACP initialized, loopback image, resume and authorization rejection passed'
     if tool == 'claude':
         cfg = work/'empty.json'
         cfg.write_text('{"mcpServers":{}}')

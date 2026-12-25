@@ -59,7 +59,7 @@ SKIP_DIRS = frozenset({
     'assistant-checkpoints', 'lumen-assistant-checkpoints',
 })
 # Beyond the shared credential shield: agent sign-ins, and files that hold a token.
-_AUTH_DIRS = ('.claude', '.codex', '.grok', '.gemini', '.config/gh', '.config/gcloud')
+_AUTH_DIRS = ('.claude', '.codex', '.grok', '.copilot', '.gemini', '.config/gh', '.config/gcloud')
 _SECRET_NAMES = frozenset({
     '.git-credentials', '.npmrc', '.pypirc', '.pgpass', '.xauthority', '.iceauthority',
     'antigravity-oauth-token',

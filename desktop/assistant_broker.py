@@ -3945,6 +3945,7 @@ class AssistantBroker(CheckpointActions):
             self.home_dir / '.claude',
             self.home_dir / '.codex',
             self.home_dir / '.grok',
+            self.home_dir / '.copilot',
             self.home_dir / '.gemini',
             self.home_dir / '.gemini/antigravity-cli',
             self.home_dir / '.config/antigravity',
@@ -3964,7 +3965,7 @@ class AssistantBroker(CheckpointActions):
             return
         name = file_obj.get_basename() if file_obj is not None else ''
         if name and (
-            name in ('claude', 'codex', 'agy', 'grok', 'auth.json', '.credentials.json', 'antigravity-oauth-token', 'credential-user-scope', 'models_cache.json', 'settings.json', 'config.toml')
+            name in ('claude', 'codex', 'agy', 'grok', 'copilot', 'auth.json', '.credentials.json', 'antigravity-oauth-token', 'credential-user-scope', 'models_cache.json', 'settings.json', 'config.json', 'config.toml')
             or name.startswith('.claude')
         ):
             if self._auth_refresh_timer:

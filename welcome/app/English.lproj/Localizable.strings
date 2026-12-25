@@ -111,7 +111,7 @@
 "accounts.problem" = "The sign-in window couldn't open. You can add accounts later in System Settings → Online Accounts.";
 
 "assistant.title" = "Do you use an AI assistant?";
-"assistant.message" = "Assistant can answer questions and do things on this computer. It works through a Claude, ChatGPT, Gemini or Grok subscription you already pay for.";
+"assistant.message" = "Assistant can answer questions and do things on this computer. It works through a Claude, ChatGPT, Gemini, Grok or GitHub Copilot subscription you already pay for.";
 "assistant.list" = "Set up Assistant";
 "assistant.no" = "Not now";
 "assistant.yes" = "Yes, set it up";

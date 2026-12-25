@@ -598,9 +598,10 @@ class ActivityDetectionTests(unittest.TestCase):
         self.process(10, 'claude')
         self.process(11, 'node', 'node', '/usr/lib/node_modules/@openai/codex/bin/codex.js')
         self.process(12, 'antigravity-acp')
+        self.process(15, 'copilot')
         self.process(13, 'bash', 'bash', '-c', 'echo claude')
         self.process(14, 'node', 'node', '/srv/app/server.js', 'claude')
-        self.assertEqual(self.agents(), ['Claude Code', 'Codex', 'Antigravity'])
+        self.assertEqual(self.agents(), ['Claude Code', 'Codex', 'Antigravity', 'GitHub Copilot'])
 
     def test_other_users_zombies_and_helpers_are_ignored(self):
         self.process(10, 'claude', uid=self.UID + 1)

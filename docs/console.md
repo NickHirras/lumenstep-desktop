@@ -224,7 +224,7 @@ Use quotes around names with spaces or choose a completion. Lists such as `/widg
 
 Use an installed personal LumenStep session for this step. The disposable demo is offline. LumenStep uses your existing subscription and the provider’s own command-line tool, which is not bundled.
 
-1. Open **System Settings → Actions & AI → AI Accounts**. Choose **Install…** if you need the official tool for Claude Code, OpenAI Codex, Google Antigravity or Grok Build. It runs that tool's own installer in Terminal for your account.
+1. Open **System Settings → Actions & AI → AI Accounts**. Choose **Install…** if you need the official tool for Claude Code, OpenAI Codex, Google Antigravity, Grok Build or GitHub Copilot. It runs that tool's own installer in Terminal for your account.
 2. Choose **Sign In…** and follow the provider’s instructions in Terminal and your browser. Once the account shows **Connected**, select it under **Default Assistant**. Keep passwords, API keys and sign-in codes out of chat.
 3. At an empty Lumen prompt, press **F4** or enter `/chat new`. The new conversation starts in Safe Mode with its own scratch folder. Try `Suggest three titles for a field journal.` and press **Return**.
 4. Review the exact message, provider, model, folder access and Desktop MCP status. Press **Esc** to edit or **y** to send. The provider may retain what you send and count it against your quota. Sending from the console does not enable Desktop MCP.
@@ -671,9 +671,9 @@ Run `./lumen console-test` to exercise the checkout’s client and shell in a di
 
 Run `bash desktop/console-provider-check` from the checkout with a local desktop image. It mounts the installed provider executables read-only in a disposable container with a clean home and networking disabled. Standalone executables are required. Package-manager wrappers may rely on files outside the executable. Missing CLIs are skipped.
 
-The check reads the Codex app server’s turn schema and Antigravity’s ACP image capability. It also checks how Claude, Antigravity and Grok handle a signed-out request.
+The check reads the Codex app server’s turn schema and Antigravity and GitHub Copilot’s ACP image capabilities. It also checks how Claude, Antigravity, Grok and GitHub Copilot handle a signed-out request.
 
-For Codex and Claude, the real command-line tools connect to temporary servers on the container’s loopback interface. The test checks that the text and JPEG arrive intact, the streamed answer reaches Lumen, a second turn resumes the same conversation and a rejected credential fails the turn. It uses disposable tokens and predetermined answers. Provider sign-in, subscription access and cloud responses remain outside this test.
+For Codex, Claude and GitHub Copilot, the real command-line tools connect to temporary servers on the container’s loopback interface. The test checks that the text and JPEG arrive intact, the streamed answer reaches Lumen, a second turn resumes the same conversation and a rejected credential fails the turn. It uses disposable tokens and predetermined answers. Provider sign-in, subscription access and cloud responses remain outside this test.
 
 ### Check the installed console
 

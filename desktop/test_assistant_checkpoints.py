@@ -211,13 +211,14 @@ class StoreTests(CheckpointCase):
     def test_credentials_are_never_touched(self):
         secrets = [self.home / '.ssh/config', self.home / '.gnupg/x', self.home / '.local/share/keyrings/k',
                    self.home / '.password-store/p.gpg', self.home / '.codex/auth.json', self.home / '.claude/settings.json',
+                   self.home / '.copilot/config.json',
                    self.project / '.env', self.project / '.env.local', self.project / '.aws/credentials',
                    self.project / 'deploy/id_ed25519', self.project / '.npmrc', self.project / '.kube/config']
         for path in secrets:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('TOKEN-BEFORE\n')
         self.write('ok.txt', 'ok\n')
-        roots = [self.home, self.project, *{p.parent for p in secrets[:6]}]  # attached directly as well
+        roots = [self.home, self.project, *{p.parent for p in secrets[:7]}]  # attached directly as well
         self.store.begin('t-1', 'm-1', roots)
         for path in secrets:
             path.write_text('TOKEN-AFTER\n')

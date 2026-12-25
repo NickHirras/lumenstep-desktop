@@ -107,10 +107,25 @@ request_max_retries = 0
 stream_max_retries = 0
 ''')
             env = dict(CODEX_HOME=str(config), LUMEN_SAMPLE_TOKEN=server.token)
+        elif tool == 'copilot':
+            model, protocol = 'gpt-5.3-codex', 'acp'
+            config = work/'copilot'
+            config.mkdir()
+            env = dict(
+                COPILOT_HOME=str(config),
+                COPILOT_PROVIDER_BASE_URL=f'{url}/v1',
+                COPILOT_PROVIDER_TYPE='openai',
+                COPILOT_PROVIDER_WIRE_API='responses',
+                COPILOT_PROVIDER_API_KEY=server.token,
+                COPILOT_PROVIDER_VISION='true',
+                COPILOT_MODEL=model,
+                COPILOT_OFFLINE='true',
+                COPILOT_AUTO_UPDATE='false',
+            )
         else:
             model, protocol = 'claude-sonnet-4-6', 'claude_stream'
             env = dict(ANTHROPIC_BASE_URL=url, ANTHROPIC_AUTH_TOKEN=server.token)
-        spec = dict(binary=tool, protocol=protocol)
+        spec = dict(id=tool, binary=tool, protocol=protocol)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:

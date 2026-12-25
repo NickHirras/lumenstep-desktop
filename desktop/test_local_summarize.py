@@ -141,7 +141,7 @@ class SummarizeTest(unittest.TestCase):
 
     def test_the_module_names_no_other_provider_or_transport(self):
         source = Path(local_summarize.__file__).read_text().split('"""', 2)[2].lower()
-        for name in ('ollama', 'snap-', 'claude', 'codex', 'agy', 'grok', '127.0.0.1', 'http', 'urllib'):
+        for name in ('ollama', 'snap-', 'claude', 'codex', 'agy', 'grok', 'copilot', '127.0.0.1', 'http', 'urllib'):
             self.assertNotIn(name, source)
 
     # Summaries

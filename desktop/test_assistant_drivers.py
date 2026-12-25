@@ -73,7 +73,7 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertEqual(st0['installCommand'], 'curl -fsSL https://claude.ai/install.sh | bash')
         # Every built-in agent has its vendor's installer. A custom agent has none to run.
         for spec in BUILTIN_PROVIDERS:
-            self.assertRegex(assistant_drivers.provider_install_command(spec), r'^curl -fsSL https://\S+/install\.sh \| (ba)?sh$')
+            self.assertRegex(assistant_drivers.provider_install_command(spec), r'^curl -fsSL https://\S+ \| (ba)?sh$')
         custom = {'id': 'custom:mine', 'name': 'Mine', 'command': 'mine-agent', 'install_hint': 'curl https://example.invalid | sh'}
         self.assertEqual(probe_provider_status(custom, home=self.home, env=env)['installCommand'], '')
 
@@ -140,6 +140,51 @@ class AssistantDriversUnitTests(unittest.TestCase):
             'lumen-mcp · screen_inspect_ocr',
         )
 
+        # 6. GitHub Copilot: installer, config.json / COPILOT_GITHUB_TOKEN auth, settings & help config model discovery
+        cp_spec = next(s for s in BUILTIN_PROVIDERS if s['id'] == 'copilot')
+        st_cp0 = probe_provider_status(cp_spec, home=self.home, env=env)
+        self.assertFalse(st_cp0['installed'])
+        self.assertEqual(st_cp0['authState'], 'not_installed')
+        self.assertEqual(st_cp0['installCommand'], 'curl -fsSL https://gh.io/copilot-install | bash')
+
+        self._make_fake_cli(
+            'copilot',
+            'import sys\n'
+            'if "--version" in sys.argv: print("GitHub Copilot CLI 1.0.129.\\nRun update.")\n'
+            'elif sys.argv[1:3] == ["help", "config"]:\n'
+            '    print("  `model`: AI model to use\\n    - \\"claude-sonnet-5.5\\"\\n    - \\"gpt-6.3-astra\\"\\n    - \\"gemini-4-neon\\"\\n\\n  `theme`: dark")\n',
+        )
+        assistant_drivers._COPILOT_MODELS_CACHE.clear()
+        st_cp1 = probe_provider_status(cp_spec, home=self.home, env=env)
+        self.assertTrue(st_cp1['installed'])
+        self.assertEqual(st_cp1['authState'], 'needs_login')
+        self.assertIn('1.0.129', st_cp1['version'])
+
+        # Logged-in account in ~/.copilot/config.json + user default model/effort in settings.json
+        cp_dir = self.home / '.copilot'
+        cp_dir.mkdir(parents=True, exist_ok=True)
+        (cp_dir / 'config.json').write_text(
+            json.dumps({'logged_in_users': [{'host': 'https://github.com', 'login': 'octocat'}]}),
+            encoding='utf-8',
+        )
+        (cp_dir / 'settings.json').write_text(
+            json.dumps({'model': 'gpt-6.3-astra', 'effortLevel': 'high'}),
+            encoding='utf-8',
+        )
+        assistant_drivers._COPILOT_MODELS_CACHE.clear()
+        st_cp2 = probe_provider_status(cp_spec, home=self.home, env=env)
+        self.assertEqual(st_cp2['authState'], 'signed_in')
+        self.assertEqual(st_cp2['statusLabel'], 'Connected')
+        self.assertEqual(st_cp2['defaultModel'], 'gpt-6.3-astra')
+        self.assertEqual(st_cp2['defaultEffort'], 'high')
+        self.assertIn('auto', [m['id'] for m in st_cp2['models']])
+        self.assertEqual(next(m for m in st_cp2['models'] if m['id'] == 'auto')['efforts'], [])
+
+        # Also recognizes COPILOT_GITHUB_TOKEN without config.json
+        (cp_dir / 'config.json').unlink()
+        st_cp3 = probe_provider_status(cp_spec, home=self.home, env={**env, 'COPILOT_GITHUB_TOKEN': 'github_pat_test'})
+        self.assertEqual(st_cp3['authState'], 'signed_in')
+
     def test_command_builders_safe_vs_full_access(self):
         req_safe = TurnRequest(
             prompt='Summarize notes',
@@ -166,6 +211,21 @@ class AssistantDriversUnitTests(unittest.TestCase):
         self.assertEqual(a_safe[:3], ['/bin/agy', 'acp', '--stdio'])
         self.assertNotIn('--dangerously-skip-permissions', a_safe)
 
+        cp_safe = build_acp_command('/bin/copilot', req_safe, is_agy=False, is_copilot=True)
+        self.assertEqual(cp_safe[:2], ['/bin/copilot', '--acp'])
+        self.assertIn('--model', cp_safe)
+        self.assertIn('claude-fable-5-2', cp_safe)
+        self.assertIn('--reasoning-effort', cp_safe)
+        self.assertIn('xhigh', cp_safe)
+        self.assertIn('--add-dir', cp_safe)
+        self.assertNotIn('--allow-all', cp_safe)
+        self.assertNotIn('--disable-builtin-mcps', cp_safe)
+
+        req_no_mcp = TurnRequest(prompt='Hi', cwd=str(self.home), model='auto', effort='high', mcp_command='')
+        cp_no_mcp = build_acp_command('/bin/copilot', req_no_mcp, is_agy=False, is_copilot=True)
+        self.assertIn('--disable-builtin-mcps', cp_no_mcp)
+        self.assertNotIn('--reasoning-effort', cp_no_mcp)
+
         cx_cmd = build_codex_command('/bin/codex', req_safe)
         self.assertEqual(cx_cmd[:2], ['/bin/codex', 'app-server'])
         self.assertTrue(any('mcp_servers.lumenstep.command=' in x for x in cx_cmd))
@@ -188,6 +248,9 @@ class AssistantDriversUnitTests(unittest.TestCase):
 
         a_full = build_acp_command('/bin/agy', req_full, is_agy=True)
         self.assertIn('--dangerously-skip-permissions', a_full)
+
+        cp_full = build_acp_command('/bin/copilot', req_full, is_agy=False, is_copilot=True)
+        self.assertIn('--allow-all', cp_full)
 
         g_full = build_grok_command('/bin/grok', req_full)
         self.assertIn('--always-approve', g_full)
@@ -257,6 +320,132 @@ for line in sys.stdin:
             denied = run_acp_turn(str(fake_acp), req, TurnCallbacks(on_permission_request=callback),
                                   BaseTurnHandle(), is_agy=False)
             self.assertEqual(denied, 'ACP outcome=deny')
+
+    def test_copilot_acp_interactive_resume_effort_and_usage(self):
+        capture = self.base / 'copilot-acp-log.jsonl'
+        fake_cp = self._make_fake_cli(
+            'mock-copilot',
+            f'''import json, sys
+log = open({str(capture)!r}, "a", encoding="utf-8")
+for line in sys.stdin:
+    msg = json.loads(line)
+    log.write(json.dumps(msg) + "\\n")
+    log.flush()
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{
+            "protocolVersion": 1,
+            "agentCapabilities": {{"loadSession": True, "promptCapabilities": {{"image": True}}}},
+        }}}}), flush=True)
+    elif method == "session/load":
+        # Copilot replays prior history before answering session/load; must not duplicate into reply.
+        print(json.dumps({{"jsonrpc": "2.0", "method": "session/update", "params": {{
+            "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "OLD REPLAY"}}}}
+        }}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{
+            "models": {{"availableModels": [{{"modelId": "gpt-6.3-astra"}}], "currentModelId": "gpt-6.3-astra"}},
+            "configOptions": [{{"id": "reasoning_effort", "currentValue": "medium", "options": [{{"value": "medium"}}, {{"value": "high"}}]}}],
+        }}}}), flush=True)
+    elif method == "session/set_config_option":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({{"jsonrpc": "2.0", "method": "session/update", "params": {{
+            "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "Fresh Copilot reply"}}}}
+        }}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{
+            "stopReason": "end_turn",
+            "usage": {{"inputTokens": 42, "outputTokens": 7}},
+        }}}}), flush=True)
+        break
+''',
+        )
+        # 1. Resumed turn: ignores replayed history, sets reasoning_effort via config option, omits cumulative usage
+        deltas, usages = [], []
+        req_resume = TurnRequest(
+            prompt='Follow up',
+            cwd=str(self.home),
+            model='gpt-6.3-astra',
+            effort='high',
+            remote_session_id='cp-sess-77',
+            mcp_command='/usr/bin/lumen-mcp',
+        )
+        out = run_acp_turn(
+            str(fake_cp),
+            req_resume,
+            TurnCallbacks(on_text_delta=deltas.append, on_usage=usages.append),
+            BaseTurnHandle(),
+            is_agy=False,
+            is_copilot=True,
+        )
+        self.assertEqual(out, 'Fresh Copilot reply')
+        self.assertEqual(deltas, ['Fresh Copilot reply'])
+        self.assertEqual(usages, [])
+        sent = [json.loads(x) for x in capture.read_text(encoding='utf-8').splitlines()]
+        init_req = next(m for m in sent if m.get('method') == 'initialize')
+        self.assertEqual(
+            init_req['params']['clientCapabilities'],
+            {'_meta': {'github.com/copilot': {'interactive': True}}},
+        )
+        cfg_req = next(m for m in sent if m.get('method') == 'session/set_config_option')
+        self.assertEqual(cfg_req['params'], {'sessionId': 'cp-sess-77', 'configId': 'reasoning_effort', 'value': 'high'})
+
+        # 2. First turn (session/new): reports token usage cleanly
+        fake_cp_new = self._make_fake_cli(
+            'mock-copilot-new',
+            '''import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True}}}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "cp-new-1", "models": {"currentModelId": "gpt-6.3-astra"}}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hi"}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 15, "outputTokens": 3}}}), flush=True)
+        break
+''',
+        )
+        first_usages = []
+        req_first = TurnRequest(prompt='Hello', cwd=str(self.home), model='gpt-6.3-astra', mcp_command='/usr/bin/lumen-mcp')
+        out_first = run_acp_turn(
+            str(fake_cp_new),
+            req_first,
+            TurnCallbacks(on_usage=first_usages.append),
+            BaseTurnHandle(),
+            is_agy=False,
+            is_copilot=True,
+        )
+        self.assertEqual(out_first, 'Hi')
+        self.assertEqual(first_usages, [{'input_tokens': 15, 'output_tokens': 3}])
+
+        # 3. Synthetic Copilot error chunk (no messageId, no usage) raises RuntimeError
+        fake_cp_err = self._make_fake_cli(
+            'mock-copilot-err',
+            '''import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "cp-err-1"}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Error: Authentication failed (HTTP 401)."}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+        break
+''',
+        )
+        with self.assertRaisesRegex(RuntimeError, 'Authentication failed'):
+            run_acp_turn(
+                str(fake_cp_err),
+                TurnRequest(prompt='Hi', cwd=str(self.home), mcp_command='/usr/bin/lumen-mcp'),
+                TurnCallbacks(),
+                BaseTurnHandle(),
+                is_agy=False,
+                is_copilot=True,
+            )
 
     def test_no_acp_permission_without_an_unambiguous_one_time_choice(self):
         req = TurnRequest(prompt='Help', cwd=str(self.home))
@@ -905,6 +1094,22 @@ for line in sys.stdin:
         # Sign In hands the resolved CLI to Terminal with its login arguments.
         self.assertTrue(broker.launch_provider_login('grok'))
         self.assertEqual(opened[1], f"{self.bin_dir / 'grok'} login")
+
+        # GitHub Copilot also installs with its official vendor script and signs in via `copilot login`.
+        with patch('assistant_broker.shutil.which', lambda name, **_kw: '/usr/bin/' + name):
+            self.assertTrue(broker.launch_provider_install('copilot'))
+        self.assertIn('if curl -fsSL https://gh.io/copilot-install | bash; then', opened[2])
+        self.assertEqual(broker.snapshot()['note'], 'Opened the GitHub Copilot installer in Terminal.')
+        self._make_fake_cli('copilot', 'import sys\nif "--version" in sys.argv: print("GitHub Copilot CLI 1.0.129.")\n')
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            cp_row = next(p for p in broker.providers_snapshot() if p['id'] == 'copilot')
+            if cp_row['installed']:
+                break
+            time.sleep(0.05)
+        self.assertEqual((cp_row['installed'], cp_row['authState']), (True, 'needs_login'))
+        self.assertTrue(broker.launch_provider_login('copilot'))
+        self.assertEqual(opened[3], f"{self.bin_dir / 'copilot'} login")
 
     def _wait_idle(self, broker: AssistantBroker, tid: str) -> dict:
         deadline = time.monotonic() + 8

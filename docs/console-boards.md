@@ -17,7 +17,7 @@ Use **a** for an independent task. **e** edits the selected unsent task. **t** c
 
 Enter `/board` to browse saved boards or press **n** to start another one. Use `/board Trails` to return directly. Select a submitted task and press **Return** to reopen the original [team replies](console-teams.md). Press **Return** on a member to continue the conversation or answer a pending question. **Esc** from an empty chat draft returns to the team. Opening a submitted task never starts a new request.
 
-Press **v** on a submitted task to preview fenced code and tables from the original answers. Lumen displays these as text. The view also reports character and tool counts. For first turns, a provider may return input and output token counts (Claude Code and Codex) or a USD amount (Claude Code). Lumen shows the reported figures when available. It does not estimate a subscription charge.
+Press **v** on a submitted task to preview fenced code and tables from the original answers. Lumen displays these as text. The view also reports character and tool counts. For first turns, a provider may return input and output token counts (Claude Code, Codex and GitHub Copilot) or a USD amount (Claude Code). Lumen shows the reported figures when available. It does not estimate a subscription charge.
 
 **If submission was interrupted**, check `/agents` before sending anything else. A task marked **Check /agents** may have reached some or all of the models. Lumen keeps the task and blocks automatic retries. Return to an existing conversation to finish the work. If a conversation was deleted from Assistant, its link on the board can no longer open it.
 

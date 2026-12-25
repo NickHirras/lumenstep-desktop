@@ -4,6 +4,7 @@
 Supported protocols:
 1. Agent Client Protocol (ACP) JSON-RPC 2.0 over stdio:
    - Google Antigravity (`agy acp --stdio`)
+   - GitHub Copilot (`copilot --acp`)
    - User-defined Custom ACP Agents (`opencode`, `gemini`, etc.)
 2. Claude Code Streaming JSON (`claude -p --input-format stream-json --output-format stream-json`)
 3. OpenAI Codex App Server JSON-RPC 2.0 over stdio (`codex app-server`)
@@ -67,6 +68,15 @@ BUILTIN_PROVIDERS: tuple[dict, ...] = (
         'login_cmd': ['grok', 'login'],
         'install_hint': 'curl -fsSL https://x.ai/cli/install.sh | bash',
         'docs_url': 'https://x.ai',
+    },
+    {
+        'id': 'copilot',
+        'name': 'GitHub Copilot',
+        'binary': 'copilot',
+        'protocol': 'acp',
+        'login_cmd': ['copilot', 'login'],
+        'install_hint': 'curl -fsSL https://gh.io/copilot-install | bash',
+        'docs_url': 'https://docs.github.com/copilot/how-tos/copilot-cli',
     },
 )
 
@@ -222,6 +232,19 @@ def _grok_family_group(model_id: str) -> tuple[int, str]:
     return (4, 'Other')
 
 
+def _copilot_family_group(model_id: str) -> tuple[int, str]:
+    low = (model_id or '').lower()
+    if low == 'auto':
+        return (0, 'Auto')
+    if low.startswith('claude-'):
+        return (1, 'Claude')
+    if low.startswith('gpt-'):
+        return (2, 'GPT')
+    if low.startswith('gemini-'):
+        return (3, 'Gemini')
+    return (4, 'Other')
+
+
 def _pretty_claude_model_label(model_id: str) -> str:
     s = (model_id or '').strip()
     low = s.lower()
@@ -248,6 +271,8 @@ def _pretty_claude_model_label(model_id: str) -> str:
 def _pretty_generic_model_label(model_id: str) -> str:
     s = (model_id or '').strip()
     low = s.lower()
+    if low == 'auto':
+        return 'Auto'
     if low.startswith('claude-'):
         return _pretty_claude_model_label(s)
     if low.startswith('gpt-'):
@@ -260,6 +285,12 @@ def _pretty_generic_model_label(model_id: str) -> str:
         return ' '.join(p.capitalize() for p in parts)
     if low.startswith('composer-'):
         return 'Composer ' + s[9:]
+    if low.startswith('mai-'):
+        parts = s.split('-')
+        return 'MAI ' + ' '.join(p.capitalize() if not p[0].isdigit() else p for p in parts[1:])
+    if low.startswith('kimi-'):
+        parts = s.split('-')
+        return 'Kimi ' + ' '.join(p.upper() if p.startswith('k') and any(c.isdigit() for c in p) else p.capitalize() for p in parts[1:])
     return s
 
 
@@ -284,6 +315,36 @@ def _parse_simple_toml_kv(path: Path) -> dict[str, str]:
 
 _GROK_MODELS_CACHE: dict[str, tuple[float, list[str], str]] = {}
 _AGY_MODELS_CACHE: dict[str, tuple[float, list[tuple[str, str]]]] = {}
+_COPILOT_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
+
+
+def _copilot_home_dir(home_dir: Path, env: dict | None = None) -> Path:
+    base_env = os.environ if env is None else env
+    override = (base_env.get('COPILOT_HOME') or '').strip()
+    return Path(override).expanduser() if override else (home_dir / '.copilot')
+
+
+def _parse_copilot_help_models(text: str) -> list[str]:
+    """Extract quoted model IDs listed under the `model` key in `copilot help config`."""
+    found: list[str] = []
+    in_model = False
+    for raw in (text or '').splitlines():
+        s = raw.strip()
+        if not in_model:
+            if s.startswith('`model`:'):
+                in_model = True
+            continue
+        if not s:
+            if found:
+                break
+            continue
+        if s.startswith('- "') and s.endswith('"'):
+            mid = s[3:-1].strip()
+            if mid and mid not in found:
+                found.append(mid)
+        elif s.startswith('`'):
+            break
+    return found
 
 
 def _parse_agy_models_into_catalog(pairs: list[tuple[str, str]]) -> tuple[list[dict], str, str]:
@@ -633,6 +694,111 @@ def discover_provider_models(
         ]
         return models, 'gemini-4-neon', 'high'
 
+    if pid == 'copilot':
+        efforts = ['low', 'medium', 'high', 'xhigh']
+        copilot_home = _copilot_home_dir(home_dir, env)
+        cfg_model = ''
+        cfg_effort = ''
+        for fname in ('settings.json', 'config.json'):
+            p = copilot_home / fname
+            if p.is_file():
+                try:
+                    data = json.loads(p.read_text(encoding='utf-8'))
+                    if isinstance(data, dict):
+                        if not cfg_model and isinstance(data.get('model'), str) and data['model'].strip():
+                            cfg_model = data['model'].strip()
+                        if not cfg_effort:
+                            raw_eff = data.get('effortLevel') or data.get('reasoning_effort') or ''
+                            if isinstance(raw_eff, str) and raw_eff.strip().lower() in ('low', 'medium', 'high', 'xhigh', 'max'):
+                                cfg_effort = raw_eff.strip().lower()
+                except (OSError, ValueError):
+                    pass
+
+        raw_ids: list[str] = []
+        if bin_path:
+            now = time.monotonic()
+            cached = _COPILOT_MODELS_CACHE.get(bin_path)
+            if cached and (now - cached[0]) < 120.0:
+                raw_ids = list(cached[1])
+            else:
+                try:
+                    proc = run_fn(
+                        [bin_path, 'help', 'config'],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.5,
+                        check=False,
+                        env=env,
+                    )
+                    parsed = _parse_copilot_help_models(proc.stdout or '')
+                    if parsed:
+                        raw_ids = parsed
+                        _COPILOT_MODELS_CACHE[bin_path] = (now, list(parsed))
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        if not raw_ids:
+            raw_ids = [
+                'claude-sonnet-5.5',
+                'claude-opus-5.5',
+                'claude-fable-5.2',
+                'gpt-6.3-astra',
+                'gpt-6.2-sol',
+                'gemini-4-neon',
+            ]
+        if 'auto' not in raw_ids:
+            raw_ids = ['auto', *raw_ids]
+        if cfg_model and cfg_model not in raw_ids:
+            raw_ids.append(cfg_model)
+
+        def_id = cfg_model if cfg_model in raw_ids else (
+            'claude-sonnet-5.5' if 'claude-sonnet-5.5' in raw_ids else raw_ids[0]
+        )
+        by_fam_cp: dict[int, list[str]] = {}
+        fam_names_cp: dict[int, str] = {}
+        for mid in raw_ids:
+            gr, gn = _copilot_family_group(mid)
+            fam_names_cp[gr] = gn
+            by_fam_cp.setdefault(gr, []).append(mid)
+
+        models = []
+        for gr in sorted(by_fam_cp.keys()):
+            gn = fam_names_cp[gr]
+            members = by_fam_cp[gr]
+            if gr == 0:
+                kept = members[:1]
+            else:
+                ordered_m = sorted(
+                    members,
+                    key=lambda m: (tuple(-v for v in _extract_version_tuple(m)), m),
+                )
+                kept = ordered_m[:3]
+                if def_id in ordered_m and def_id not in kept:
+                    kept.append(def_id)
+            for mid in kept:
+                if mid.lower() == 'auto':
+                    models.append({
+                        'id': mid,
+                        'label': 'Auto',
+                        'group': gn,
+                        'efforts': [],
+                        'defaultEffort': '',
+                    })
+                else:
+                    m_efforts = list(efforts)
+                    if cfg_effort == 'max' and 'max' not in m_efforts:
+                        m_efforts.append('max')
+                    m_def_eff = cfg_effort if cfg_effort in m_efforts else 'medium'
+                    lbl = ('Claude ' + _pretty_claude_model_label(mid)) if mid.lower().startswith('claude-') else _pretty_generic_model_label(mid)
+                    models.append({
+                        'id': mid,
+                        'label': lbl,
+                        'group': gn,
+                        'efforts': m_efforts,
+                        'defaultEffort': m_def_eff,
+                    })
+        chosen_cp = next((m for m in models if m['id'] == def_id), models[0])
+        return models, def_id, str(chosen_cp.get('defaultEffort') or '')
+
     return [{'id': 'default', 'label': 'Agent Default', 'group': '', 'efforts': [], 'defaultEffort': ''}], 'default', ''
 
 
@@ -667,6 +833,16 @@ def _fixture_models_for_provider(pid: str) -> tuple[list[dict], str, str]:
             ],
             'gemini-4-neon',
             'high',
+        )
+    if pid == 'copilot':
+        return (
+            [
+                {'id': 'auto', 'label': 'Auto', 'group': 'Auto', 'efforts': [], 'defaultEffort': ''},
+                {'id': 'claude-sonnet-5.5', 'label': 'Claude Sonnet 5.5', 'group': 'Claude', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+                {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'group': 'GPT', 'efforts': ['low', 'medium', 'high', 'xhigh'], 'defaultEffort': 'medium'},
+            ],
+            'claude-sonnet-5.5',
+            'medium',
         )
     return (
         [{'id': 'grok-4.7', 'label': 'Grok 4.7', 'efforts': ['low', 'medium', 'high'], 'defaultEffort': 'high'}],
@@ -808,6 +984,25 @@ def probe_provider_status(
                 auth_state = 'needs_login'
     elif pid == 'grok':
         auth_state = 'signed_in' if (home_dir / '.grok/auth.json').is_file() else 'needs_login'
+    elif pid == 'copilot':
+        base_env = os.environ if env is None else env
+        copilot_home = _copilot_home_dir(home_dir, env)
+        has_cp_auth = bool((base_env.get('COPILOT_GITHUB_TOKEN') or '').strip())
+        if not has_cp_auth and (copilot_home / 'config.json').is_file():
+            try:
+                cfg = json.loads((copilot_home / 'config.json').read_text(encoding='utf-8'))
+                if isinstance(cfg, dict):
+                    users = cfg.get('logged_in_users')
+                    last_u = cfg.get('last_logged_in_user')
+                    tokens = cfg.get('copilot_tokens')
+                    has_cp_auth = (
+                        (isinstance(users, list) and len(users) > 0)
+                        or (isinstance(last_u, dict) and bool(last_u.get('login')))
+                        or (isinstance(tokens, dict) and len(tokens) > 0)
+                    )
+            except (OSError, ValueError):
+                has_cp_auth = False
+        auth_state = 'signed_in' if has_cp_auth else 'needs_login'
     else:
         auth_state = 'signed_in'
 
@@ -1139,9 +1334,11 @@ def _content(req: TurnRequest, protocol: str, *, supports_acp_image: bool = True
     return blocks
 
 
-def _child_env(req: TurnRequest, *, is_agy: bool = False) -> dict[str, str]:
+def _child_env(req: TurnRequest, *, is_agy: bool = False, is_copilot: bool = False) -> dict[str, str]:
     env = _clean_agy_env(os.environ) if is_agy else os.environ.copy()
     env['PATH'] = _augmented_search_path(env)
+    if is_copilot:
+        env.setdefault('COPILOT_DISABLE_DESKTOP_NOTIFICATIONS', '1')
     if req.mcp_session_token:
         env['LUMEN_MCP_SESSION_TOKEN'] = req.mcp_session_token
     if req.mcp_socket_path:
@@ -1190,8 +1387,22 @@ def build_acp_command(
     extra_args: list[str] | None = None,
     *,
     is_agy: bool = True,
+    is_copilot: bool = False,
 ) -> list[str]:
     cmd = [binary]
+    if is_copilot:
+        cmd.append('--acp')
+        if req.model and req.model != 'default':
+            cmd.extend(['--model', req.model])
+        if req.effort and req.model != 'auto':
+            cmd.extend(['--reasoning-effort', req.effort])
+        for folder in req.attached_folders:
+            cmd.extend(['--add-dir', str(folder)])
+        if req.full_access:
+            cmd.append('--allow-all')
+        elif not req.mcp_command:
+            cmd.append('--disable-builtin-mcps')
+        return cmd
     if is_agy:
         cmd.extend(['acp', '--stdio'])
         for folder in req.attached_folders:
@@ -1462,10 +1673,11 @@ def run_acp_turn(
     handle: BaseTurnHandle,
     *,
     is_agy: bool = True,
+    is_copilot: bool = False,
     extra_args: list[str] | None = None,
 ) -> str:
     """Execute one streaming turn over Agent Client Protocol (ACP) JSON-RPC 2.0 stdio."""
-    cmd = build_acp_command(binary, req, extra_args=extra_args, is_agy=is_agy)
+    cmd = build_acp_command(binary, req, extra_args=extra_args, is_agy=is_agy, is_copilot=is_copilot)
     proc = subprocess.Popen(
         cmd,
         cwd=req.cwd,
@@ -1473,7 +1685,7 @@ def run_acp_turn(
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL if req.image else subprocess.PIPE,
         text=True,
-        env=_child_env(req, is_agy=is_agy),
+        env=_child_env(req, is_agy=is_agy, is_copilot=is_copilot),
     )
     with handle._lock:
         handle._proc = proc
@@ -1483,6 +1695,8 @@ def run_acp_turn(
     next_id = 1
     pending: dict[int, tuple[threading.Event, dict]] = {}
     collected: list[str] = []
+    accepting_updates = False
+    saw_message_id = False
 
     def _send(obj: dict) -> None:
         with write_lock:
@@ -1507,6 +1721,7 @@ def run_acp_turn(
         return box.get('result') if isinstance(box.get('result'), dict) else {}
 
     def _reader() -> None:
+        nonlocal saw_message_id
         for line in proc.stdout:
             raw = line.strip()
             if not raw:
@@ -1531,10 +1746,14 @@ def run_acp_turn(
             method = msg.get('method')
             params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
             if method == 'session/update':
+                if not accepting_updates:
+                    continue
                 upd = params.get('update') if isinstance(params.get('update'), dict) else params
                 kind = upd.get('sessionUpdate') or upd.get('type')
                 content = upd.get('content') if isinstance(upd.get('content'), dict) else {}
                 if kind == 'agent_message_chunk':
+                    if upd.get('messageId'):
+                        saw_message_id = True
                     txt = content.get('text') if isinstance(content.get('text'), str) else str(upd.get('text') or '')
                     if txt:
                         collected.append(txt)
@@ -1567,21 +1786,37 @@ def run_acp_turn(
     reader_thread = threading.Thread(target=_reader, daemon=True)
     reader_thread.start()
     try:
+        client_caps = {'_meta': {'github.com/copilot': {'interactive': True}}} if is_copilot else {}
         hello = _rpc(
             'initialize',
             {
                 'protocolVersion': 1,
-                'clientCapabilities': {},
+                'clientCapabilities': client_caps,
                 'clientInfo': {'name': 'LumenAssistant', 'version': '0.10.0'},
             },
             timeout=20.0,
         )
-        supports_acp_image = bool(hello.get('agentCapabilities', {}).get('promptCapabilities', {}).get('image'))
+        agent_caps = hello.get('agentCapabilities') if isinstance(hello.get('agentCapabilities'), dict) else {}
+        supports_acp_image = bool((agent_caps.get('promptCapabilities') or {}).get('image'))
         if req.image and not supports_acp_image:
             raise RuntimeError('The connected ACP agent does not accept images.')
         mcp_servers = build_acp_mcp_servers(req)
-        sess_res = _rpc('session/new', {'cwd': req.cwd, 'mcpServers': mcp_servers}, timeout=20.0)
-        session_id = str(sess_res.get('sessionId') or '')
+        session_id = ''
+        sess_res: dict = {}
+        if req.remote_session_id and agent_caps.get('loadSession'):
+            try:
+                sess_res = _rpc(
+                    'session/load',
+                    {'sessionId': req.remote_session_id, 'cwd': req.cwd, 'mcpServers': mcp_servers},
+                    timeout=20.0,
+                )
+                session_id = req.remote_session_id
+            except RuntimeError:
+                session_id = ''
+                sess_res = {}
+        if not session_id:
+            sess_res = _rpc('session/new', {'cwd': req.cwd, 'mcpServers': mcp_servers}, timeout=20.0)
+            session_id = str(sess_res.get('sessionId') or '')
         if not session_id:
             raise RuntimeError('The ACP agent did not create a session.')
         if callable(cb.on_remote_session):
@@ -1597,6 +1832,23 @@ def run_acp_turn(
             # Never route the reviewed question to an unapproved fallback model.
             if (sess_res.get('models') or {}).get('currentModelId') != target_mid:
                 _rpc('session/set_model', {'sessionId': session_id, 'modelId': target_mid}, timeout=10.0)
+        if req.effort and req.model != 'auto':
+            for opt in sess_res.get('configOptions') or ():
+                if not isinstance(opt, dict) or opt.get('id') != 'reasoning_effort':
+                    continue
+                valid_vals = {
+                    str(c.get('value'))
+                    for c in (opt.get('options') or ())
+                    if isinstance(c, dict) and c.get('value')
+                }
+                if req.effort in valid_vals and opt.get('currentValue') != req.effort:
+                    _rpc(
+                        'session/set_config_option',
+                        {'sessionId': session_id, 'configId': 'reasoning_effort', 'value': req.effort},
+                        timeout=10.0,
+                    )
+                break
+        accepting_updates = True
         result = _rpc(
             'session/prompt',
             {'sessionId': session_id, 'prompt': _content(req, 'acp', supports_acp_image=supports_acp_image)},
@@ -1604,7 +1856,12 @@ def run_acp_turn(
         )
         if result.get('stopReason') in ('cancelled', 'max_tokens', 'max_turn_requests', 'refusal'):
             raise RuntimeError('The ACP agent stopped before finishing the request.')
-        return ''.join(collected)
+        full_text = ''.join(collected)
+        if is_copilot and not saw_message_id and not result.get('usage') and full_text.lstrip().startswith('Error:'):
+            raise RuntimeError(full_text.strip())
+        if not req.remote_session_id:
+            _report_usage(cb, result.get('usage'))
+        return full_text
     finally:
         _finish_driver(proc, reader_thread)
 
@@ -2102,4 +2359,5 @@ def execute_provider_turn(
         return run_grok_turn(binary, req, cb, handle)
     extra_args = shlex.split(str(provider_spec.get('args') or '')) if provider_spec.get('args') else None
     is_agy = (provider_spec.get('id') == 'antigravity')
-    return run_acp_turn(binary, req, cb, handle, is_agy=is_agy, extra_args=extra_args)
+    is_copilot = (provider_spec.get('id') == 'copilot')
+    return run_acp_turn(binary, req, cb, handle, is_agy=is_agy, is_copilot=is_copilot, extra_args=extra_args)

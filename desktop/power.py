@@ -537,12 +537,13 @@ AGENT_COMMANDS = {
     'claude': 'Claude Code', 'claude-code': 'Claude Code',
     'codex': 'Codex',
     'antigravity-acp': 'Antigravity', 'agy': 'Antigravity',
+    'copilot': 'GitHub Copilot',
     'aider': 'Aider',
     'opencode': 'OpenCode',
     'goose': 'Goose',
     'gemini-cli': 'Gemini CLI', 'gemini': 'Gemini CLI',
 }
-AGENT_PACKAGES = {'claude-code', 'codex', 'gemini-cli', 'opencode-ai', 'aider'}
+AGENT_PACKAGES = {'claude-code', 'codex', 'copilot', 'gemini-cli', 'opencode-ai', 'aider'}
 # Node 22 and later name the main thread instead of the program.
 AGENT_RUNTIMES = ('node', 'nodejs', 'MainThread', 'bun', 'deno', 'python')
 # The browser extension keeps this helper running without an agent.

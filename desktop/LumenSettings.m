@@ -74,7 +74,7 @@ static const SettingsPage settingsPages[] = {
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
     {17, System, @"Actions & AI", @"Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)",
-     @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok acp install sign in subscription full access unsupervised yolo external cli terminal ide"},
+     @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok copilot github copilot acp install sign in subscription full access unsupervised yolo external cli terminal ide"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
     {19, System, @"Privacy", @"Manage file history and what to show in recordings",
@@ -202,7 +202,7 @@ static const Destination destinations[]={
     {8,@"defaults.filter",@"File Types",@"mime extension protocol scheme open with"},
     {6,@"powerProfile",@"Power mode",@"performance balanced power saver profile energy"},
     {6,@"stayAwake",@"Stay awake",@"keep awake unlocked caffeine prevent sleep presentation agent"},
-    {6,@"agentKeepAwake",@"Keep awake for AI agents",@"assistant mcp claude codex t3 live activity background"},
+    {6,@"agentKeepAwake",@"Keep awake for AI agents",@"assistant mcp claude codex copilot t3 live activity background"},
     {6,@"sshKeepAwake",@"Keep awake for SSH on AC power",@"remote ssh terminal server plugged in"},
     {6,@"chargeLimit",@"Limit battery charge to 80%",@"battery health lifespan threshold 80 optimize charging"},
     {6,@"batterySaver",@"Battery Saver",@"low power mode energy dim"},
@@ -222,7 +222,7 @@ static const Destination destinations[]={
     {17,@"localPerformance",@"Local Model Performance",@"on device model automatic best performance balanced battery gpu calibration processor"},
     {17,@"assistant.defaultModel",@"Default Local Model",@"on device model offline writing tools console"},
     {17,@"assistant.services",@"Other Model Services",@"ollama snap gemma qwen local services connect"},
-    {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok acp subscription model effort"},
+    {17,@"assistant.defaultProvider",@"Default Assistant",@"assistant ai agent claude codex antigravity grok copilot github copilot acp subscription model effort"},
     {17,@"assistant.open",@"Open Assistant (Super+A)",@"assistant super a chat threads"},
     {17,@"mcp.enabled",@"Work with open apps & windows",@"mcp lumen-mcp desktop tools server assistant access"},
     {17,@"mcp.tierRead",@"Read open windows, notes & screen text",@"mcp read inspect ocr windows files calendar mail contacts"},
@@ -5439,7 +5439,7 @@ enum { PrinterRowCompact = 440 };
 
     NSArray *provNames=[field(asst,@"providerNames") count]
         ? field(asst,@"providerNames")
-        : words(@"Claude Code|OpenAI Codex|Google Antigravity|Grok Build");
+        : words(@"Claude Code|OpenAI Codex|Google Antigravity|Grok Build|GitHub Copilot");
     int defProvIdx=number(asst,@"defaultProviderIndex");
     if (defProvIdx<0 || defProvIdx>=(int)[provNames count]) defProvIdx=0;
     NSPopUpButton *defaults=[self choice:@"Default Assistant" key:@"assistant.defaultProvider" items:provNames index:defProvIdx];
@@ -5551,7 +5551,7 @@ enum { PrinterRowCompact = 440 };
 
     [self heading:@"External MCP Servers"];
     [self help:number(state,@"personal")
-        ? @"Configure external stdio MCP servers once and attach enabled servers automatically across Claude Code, OpenAI Codex, Google Antigravity, Custom ACP agents and Terminal /chat."
+        ? @"Configure external stdio MCP servers once and attach enabled servers automatically across Claude Code, OpenAI Codex, Google Antigravity, GitHub Copilot, Custom ACP agents and Terminal /chat."
         : @"Preview sessions keep external MCP servers paused so demo turns stay isolated."];
     NSArray *extServers=field(asst,@"externalMcpServers");
     for (NSDictionary *srv in extServers) {

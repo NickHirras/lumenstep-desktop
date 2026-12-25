@@ -97,6 +97,7 @@ _PROTECTED_REL_PREFIXES: tuple[str, ...] = (
     '.codex/auth.json',
     '.grok/auth.json',
     '.grok/credentials.json',
+    '.copilot/config.json',
 )
 
 _SAFE_SETTINGS_KEYS = frozenset({
