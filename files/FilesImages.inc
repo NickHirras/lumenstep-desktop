@@ -23,6 +23,10 @@
     NSArray *drives = attachedDrives(&failure);
     if (drives) [request setObject:drives forKey:@"drives"];
     if (failure) [request setObject:failure forKey:@"failure"];
+    if ([[request objectForKey:@"next"] isEqual:@"presentWriteImage:"] && [drives count]) {
+        FilesInstaller *installer = installerInImage([request objectForKey:@"path"]);
+        if (installer) [request setObject:installer forKey:@"installer"];
+    }
     [self performSelectorOnMainThread:NSSelectorFromString([request objectForKey:@"next"]) withObject:request waitUntilDone:NO];
     [pool drain];
 }
@@ -43,6 +47,7 @@
     [imageDrives release]; imageDrives = nil;
     [imageFolders release]; imageFolders = nil;
     [imagePath release]; imagePath = nil;
+    [imageInstaller release]; imageInstaller = nil;
 }
 
 - (BOOL)canPresentImageSheet { return [self window] && ![LMReview activeIn:[self window]] && ![FilesActivity shared]->registration; }
@@ -71,7 +76,7 @@
 - (void)openDiskImageWorker:(NSString *)path
 {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
-    NSString *failure = nil, *folder = openDiskImage(path,&failure);
+    NSString *failure = nil, *folder = openDiskImage(path,NULL,&failure);
     [self performSelectorOnMainThread:@selector(diskImageOpened:) withObject:[NSDictionary dictionaryWithObjectsAndKeys:
         path,@"path",folder ?: @"",@"folder",failure ?: @"",@"failure",nil] waitUntilDone:NO];
     [pool drain];
@@ -127,10 +132,11 @@
     findingDrives = NO;
     if (![self canPresentImageSheet]) return;
     NSString *image = [found objectForKey:@"path"], *name = [image lastPathComponent];
+    FilesInstaller *installer = [found objectForKey:@"installer"];
     NSMutableArray *usable = [NSMutableArray array], *refused = [NSMutableArray array];
     for (FilesDrive *drive in [found objectForKey:@"drives"]) {
-        NSString *why = [drive refusalForImage:image];
-        if (why) [refused addObject:why]; else [usable addObject:drive];
+        NSString *why = [drive refusalForImage:image installer:installer];
+        if (!why) [usable addObject:drive]; else if (![refused containsObject:why]) [refused addObject:why];
     }
     NSString *reasons = [refused componentsJoinedByString:@"\n"];
     if (![usable count]) {
@@ -144,13 +150,14 @@
     struct stat st;
     unsigned long long size = stat([image fileSystemRepresentation],&st) ? 0 : st.st_size;
     NSString *message = [NSString stringWithFormat:@"The image takes %@. You can check what will be erased before anything is written.%@%@",
-        diskSize(size),[refused count] ? @"\n\n" : @"",reasons];
+        diskSize(installer ? installer->needs : size),[refused count] ? @"\n\n" : @"",reasons];
     LMFormSheet *sheet = [LMFormSheet presentFormIn:[self window] header:[self reviewHeaderHeight]
         title:[NSString stringWithFormat:@"Write “%@” to a drive",name] explanation:message
         confirm:@"Continue" target:self action:@selector(writeImageChosen:)];
     if (!sheet) return;
     imageSheet = sheet;
     imagePath = [image copy];
+    imageInstaller = [installer retain];
     imageDrives = [usable copy];
     imageDriveChoice = [self imageChoice:[usable valueForKey:@"label"] selected:0];
     [sheet addControl:@"drive" label:@"Write to" control:imageDriveChoice help:nil];
@@ -162,12 +169,13 @@
 - (void)writeImageChosen:(LMFormSheet *)sheet
 {
     FilesDrive *drive = [[[self chosenImageDrive] retain] autorelease];
+    FilesInstaller *installer = [[imageInstaller retain] autorelease];
     NSString *image = [[imagePath retain] autorelease], *name = [image lastPathComponent];
     [self clearImageSheet];
     if (![sheet confirmed] || !drive) return;
     [reviewedImage release];
     // Both ends are fixed here. The review and the job use this same item.
-    reviewedImage = [[FilesTransfer writeImage:image toDrive:drive] retain];
+    reviewedImage = [[FilesTransfer writeImage:image toDrive:drive installer:installer] retain];
     BOOL erases = !drive->blank;
     NSMutableString *message = [NSMutableString string];
     if (!erases) [message appendFormat:@"The blank %@ will be filled with this image.",drive->media];
@@ -177,10 +185,12 @@
     else [message appendFormat:@"Everything on %@ will be lost. This can’t be undone.",drive->optical ? @"the disc" : @"this drive"];
     [message appendFormat:@"\n\nDrive\n%@\n%@\n\nImage\n%@",[drive label],drive->device,image];
     FilesImageTraits traits = imageTraitsAtPath(image);
-    if (!drive->optical && traits.disc && !traits.startsFromDrive)
-        [message appendString:@"\n\nThis image is made for a disc. A computer may not start from it on a USB drive. "
-            "Windows installers need Microsoft’s own tool."];
-    if (!drive->optical) [message appendString:@"\n\nYou may be asked for your password."];
+    if (reviewedImage->installer)
+        [message appendString:@"\n\nThis is a Windows installer. Its files are set up so that a PC can start from the drive. "
+            "PCs without UEFI, mostly from before 2012, can’t."];
+    else if (!drive->optical && traits.disc && !traits.startsFromDrive)
+        [message appendString:@"\n\nThis image is made for a disc. A computer may not start from it on a USB drive."];
+    if (!drive->optical && !reviewedImage->installer) [message appendString:@"\n\nYou may be asked for your password."];
     LMReview *review = [LMReview presentIn:[self window] header:[self reviewHeaderHeight]
         title:erases ? [NSString stringWithFormat:@"Erase “%@” and write “%@”?",drive->title,name]
             : [NSString stringWithFormat:@"Write “%@” to the disc?",name]

@@ -135,6 +135,7 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
     BOOL explicitTargetPath;
     BOOL navigateToExtractedOnSuccess;
     FilesDrive *drive;
+    FilesInstaller *installer;      // set when its files are copied instead of the image
     volatile FilesDiskStage diskStage;
     volatile int archiveCancelFlag;
     volatile unsigned long long subCompleted;
@@ -149,7 +150,7 @@ typedef enum { FilesDiskPreparing, FilesDiskErasing, FilesDiskCopying, FilesDisk
                          entry:(NSString *)innerPath
                             to:(NSString *)destination
                 explicitTarget:(BOOL)isExplicit;
-+ (instancetype)writeImage:(NSString *)image toDrive:(FilesDrive *)picked;
++ (instancetype)writeImage:(NSString *)image toDrive:(FilesDrive *)picked installer:(FilesInstaller *)found;
 + (instancetype)imageOfDrive:(FilesDrive *)picked to:(NSString *)destination;
 - (void)progressed;
 - (NSString *)displayLabel;
@@ -259,11 +260,12 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     item->cancel = g_cancellable_new();
     return item;
 }
-+ (instancetype)writeImage:(NSString *)image toDrive:(FilesDrive *)picked
++ (instancetype)writeImage:(NSString *)image toDrive:(FilesDrive *)picked installer:(FilesInstaller *)found
 {
     FilesTransfer *item = [self from:image to:nil operation:FilesWriteImage];
     item->protectedSource = NO;
     item->drive = [picked retain];
+    if (!picked->optical) item->installer = [found retain];
     return item;
 }
 + (instancetype)imageOfDrive:(FilesDrive *)picked to:(NSString *)destination
@@ -375,7 +377,7 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
 {
     [source release]; [target release]; [revision release]; [destinationID release];
     [committed release]; [reason release]; [reviewedStamp release]; [alternative release];
-    [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release]; [drive release];
+    [archiveSources release]; [archiveSourceStamps release]; [archiveEntryPath release]; [drive release]; [installer release];
     g_object_unref(cancel);
     [super dealloc];
 }
@@ -570,7 +572,8 @@ static void filesCopyProgress(goffset current, goffset total, gpointer data)
     if (g_cancellable_is_cancelled(cancel)) return @"Canceled";
     if (operation == FilesCompress) return [self executeArchiveCompress];
     if (operation == FilesExtract) return [self executeArchiveExtract];
-    if (operation == FilesWriteImage) return drive->optical ? [self executeWriteDisc] : [self executeWriteDrive];
+    if (operation == FilesWriteImage) return drive->optical ? [self executeWriteDisc] :
+        installer ? [self executeWriteInstaller] : [self executeWriteDrive];
     if (operation == FilesReadImage) return [self executeReadImage];
     if (committed) return [self removeOriginal];
     if (![revision isEqual:fileStamp(source,NO)] || !plainPath(source))

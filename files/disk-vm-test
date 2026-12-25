@@ -52,11 +52,19 @@ truncate -s 2M /tmp/efi
 mkfs.vfat -n EFI /tmp/efi >/dev/null
 xorriso -as mkisofs -quiet -V PLAIN -o plain.iso /tmp/tree 2>/dev/null
 xorriso -as mkisofs -quiet -V HYBRID -partition_offset 16 -append_partition 2 0xef /tmp/efi -o hybrid.iso /tmp/tree 2>/dev/null
-truncate -s 40M disk.img
+truncate -s 128M disk.img
 printf 'label: dos\nstart=2048,size=32768,type=c\nstart=34816,type=83\n' | sfdisk -q disk.img
 mkfs.vfat -n BOOT --offset 2048 disk.img 16384 >/dev/null 2>&1
 mkfs.ext4 -q -L ROOT -d /tmp/root -E offset=17825792 disk.img 23M
 head -c 1M /dev/urandom > junk.img
+# The layout of a Windows installer, with an install.wim over the limit below.
+mkdir -p /tmp/win/{sources,efi/boot} /tmp/wim
+head -c 9M /dev/urandom > /tmp/wim/a
+head -c 9M /dev/urandom > /tmp/wim/b
+wimlib-imagex capture /tmp/wim /tmp/win/sources/install.wim >/dev/null 2>&1
+head -c 3M /dev/urandom > /tmp/win/sources/boot.wim
+echo efi > /tmp/win/efi/boot/bootx64.efi
+genisoimage -quiet -udf -iso-level 3 -V WINSETUP -o windows.iso /tmp/win 2>/dev/null
 cp disk.img /out/stick.raw
 cp hybrid.iso /out/cd.iso
 cat > guest <<'GUEST'
@@ -77,6 +85,7 @@ says() {
 loops() { losetup -a | grep -c "$1" || true; }
 ready() { for _ in {1..50}; do udisksctl info -b "$1" 2>/dev/null | grep -q "IdType: *$2" && return; sleep .1; done; return 1; }
 at() { findmnt -no TARGET "$1"; }
+shut() { ! findmnt "$1" >/dev/null; }
 
 # The stick and the disc are offered. The system's own drives are not.
 udevadm settle
@@ -128,10 +137,24 @@ disks write /dev/sda ~/stick.img
 ready /dev/sda1 vfat
 udisksctl mount -b /dev/sda1
 grep -q note "$(at /dev/sda1)/note.txt"
+
+# A Windows installer turns into a FAT volume with its files and a split
+# install.wim, and both the stick and the image are closed again.
+export LUMEN_FAT_LIMIT=8000000
+says installer write /dev/sda /mnt/windows.iso
+ready /dev/sda1 vfat
+shut /dev/sda1
+test "$(loops windows.iso)" = 0
+udisksctl mount -b /dev/sda1
+cd "$(at /dev/sda1)"
+test -f efi/boot/bootx64.efi
+test -f sources/install2.swm
+test ! -e sources/install.wim
+wimlib-imagex verify sources/install.swm --ref='sources/install*.swm' >/dev/null 2>&1
 CHECK
 chmod -R a+rX .
 rm -f /out/in.raw
-truncate -s 96M /out/in.raw
+truncate -s 256M /out/in.raw
 mkfs.ext4 -q -F -d . /out/in.raw
 PACK
 echo "$id" > "$out/image"

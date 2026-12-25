@@ -1059,6 +1059,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     LMChoice *imageDriveChoice, *imageFolderChoice;
     NSArray *imageDrives, *imageFolders;
     NSString *imagePath;
+    FilesInstaller *imageInstaller;
     FilesTransfer *reviewedImage;
     BOOL findingDrives, openingImage;
 

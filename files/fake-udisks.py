@@ -6,8 +6,10 @@
 
 STATE is a JSON file, read again for every request so a test can pull a drive
 out or change a disc: {"drives": [{"name", "file", "size", ...}], "deny": bool,
-"images": {"image path": "folder to show"}}. Each request is appended to LOG.
+"images": {"image path": "folder to show"}}. A drive with a "format" folder shows
+that once it is formatted. Each request is appended to LOG.
 """
+import itertools
 import json
 import os
 import sys
@@ -21,8 +23,13 @@ XML = '''<node><interface name="org.freedesktop.DBus.ObjectManager">
 <method name="GetManagedObjects"><arg direction="out" type="a{oa{sa{sv}}}"/></method></interface>
 <interface name="org.freedesktop.UDisks2.Manager"><method name="LoopSetup"><arg direction="in" type="h"/>
 <arg direction="in" type="a{sv}"/><arg direction="out" type="o"/></method></interface>
-<interface name="org.freedesktop.UDisks2.Block"><method name="OpenDevice"><arg direction="in" type="s"/>
+<interface name="org.freedesktop.UDisks2.Block"><method name="Format"><arg direction="in" type="s"/><arg direction="in" type="a{sv}"/></method>
+<method name="OpenDevice"><arg direction="in" type="s"/>
 <arg direction="in" type="a{sv}"/><arg direction="out" type="h"/></method></interface>
+<interface name="org.freedesktop.UDisks2.PartitionTable"><method name="CreatePartitionAndFormat">
+<arg direction="in" type="t"/><arg direction="in" type="t"/><arg direction="in" type="s"/><arg direction="in" type="s"/>
+<arg direction="in" type="a{sv}"/><arg direction="in" type="s"/><arg direction="in" type="a{sv}"/>
+<arg direction="out" type="o"/></method></interface>
 <interface name="org.freedesktop.UDisks2.Filesystem">
 <method name="Mount"><arg direction="in" type="a{sv}"/><arg direction="out" type="s"/></method>
 <method name="Unmount"><arg direction="in" type="a{sv}"/></method></interface>
@@ -31,7 +38,8 @@ XML = '''<node><interface name="org.freedesktop.DBus.ObjectManager">
 <method name="Delete"><arg direction="in" type="a{sv}"/></method></interface></node>'''
 state_path, log_path = map(Path, sys.argv[1:])
 interfaces = {i.name: i for i in Gio.DBusNodeInfo.new_for_xml(XML).interfaces}
-closed, loops, exported = {}, {}, set()
+numbers = itertools.count()
+closed, loops, exported, formatted = {}, {}, set(), {}
 
 
 def state():
@@ -74,11 +82,16 @@ def objects():
         whole = block(name, 900 + 16 * index)
         whole['Device'] = raw(drive.get('path', device))
         result[f'{ROOT}/block_devices/{name}'] = {NAME + '.Block': whole}
-        for part, (label, mount) in enumerate(drive.get('volumes', {}).items(), 1):
+        volumes = drive.get('volumes', {})
+        path = f'{ROOT}/block_devices/{name}'
+        if formatted.get(path) == state_path.stat().st_mtime_ns:
+            volumes = {'WINDOWS': drive['format']}
+        for part, (label, mount) in enumerate(volumes.items(), 1):
             node = f'{name}{part}'
             path = f'{ROOT}/block_devices/{node}'
+            number = os.stat(mount).st_dev if mount == drive.get('format') else 900 + 16 * index + part
             result[path] = {
-                NAME + '.Block': block(node, 900 + 16 * index + part, label),
+                NAME + '.Block': block(node, number, label),
                 NAME + '.Partition': {'Table': ('o', f'{ROOT}/block_devices/{name}')},
                 NAME + '.Filesystem': {'MountPoints': ('aay', [] if is_closed(path) else [os.fsencode(mount) + b'\0'])}}
     for path, (image, folder, mounted) in loops.items():
@@ -122,12 +135,21 @@ def call(bus, sender, path, interface, method, arguments, invocation):
             handle = fds.append(fd)
             os.close(fd)
             invocation.return_value_with_unix_fd_list(GLib.Variant('(h)', (handle,)), fds)
+        elif method in ('Format', 'CreatePartitionAndFormat'):
+            if now.get('deny'):
+                return fail('NotAuthorized', 'Not authorized to perform operation')
+            formatted[path] = state_path.stat().st_mtime_ns
+            closed[path + '1'] = formatted[path]
+            if method == 'Format':
+                return invocation.return_value(None)
+            export(path + '1')
+            invocation.return_value(GLib.Variant('(o)', (path + '1',)))
         elif method == 'LoopSetup':
             fds = invocation.get_message().get_unix_fd_list()
             fd = fds.get(arguments[0])
             image = os.readlink(f'/proc/self/fd/{fd}')
             os.close(fd)
-            made = f'{ROOT}/block_devices/loop{len(loops)}'
+            made = f'{ROOT}/block_devices/loop{next(numbers)}'
             loops[made] = [image, now.get('images', {}).get(image), False]
             export(made)
             invocation.return_value(GLib.Variant('(o)', (made,)))
@@ -136,10 +158,12 @@ def call(bus, sender, path, interface, method, arguments, invocation):
                 loops[path][2] = True
                 return invocation.return_value(GLib.Variant('(s)', (loops[path][1],)))
             closed.pop(path, None)
-            invocation.return_value(GLib.Variant('(s)', ('/media/again',)))
+            mounts = objects()[path][NAME + '.Filesystem']['MountPoints']
+            invocation.return_value(GLib.Variant('(s)', (os.fsdecode(bytes(mounts[0]).rstrip(b'\0')),)))
         elif method == 'Unmount':
             if now.get('busy'):
                 return fail('DeviceBusy', 'target is busy')
+            loops.pop(path, None)       # as if set to clear itself
             closed[path] = state_path.stat().st_mtime_ns
             invocation.return_value(None)
         else:
@@ -155,7 +179,7 @@ def export(path):
         return
     exported.add(path)
     wanted = {ROOT: ['org.freedesktop.DBus.ObjectManager'], ROOT + '/Manager': [NAME + '.Manager']}.get(
-        path, [NAME + '.Block', NAME + '.Filesystem', NAME + '.Loop'] if '/block_devices/' in path else [])
+        path, [NAME + '.Block', NAME + '.PartitionTable', NAME + '.Filesystem', NAME + '.Loop'] if '/block_devices/' in path else [])
     for interface in wanted:
         connection.register_object(path, interfaces[interface], call, None, None)
 

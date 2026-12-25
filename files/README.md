@@ -89,13 +89,15 @@ To write an image to a USB stick, a memory card or a blank or rewritable disc, s
 
 To copy a whole drive or data disc into one file, choose **File → Create Disk Image…**, or **Create Disk Image…** in the context menu of its row. A drive becomes an `.img` and a disc an `.iso`. The file is as large as the drive, but empty space takes no room where the filesystem allows it. The drive closes while it is copied and opens again afterwards.
 
-Extract a compressed image such as `.img.xz` first. An image without a partition table is made for discs, and a computer may not start from it on a USB stick. Windows installers need Microsoft's own tool. Audio discs can't be copied to an image. Written discs are not read back. A long write holds later copies in the same queue.
+A Windows installer needs more than a copy, because PCs only start a USB drive from a FAT volume, whose files stop at 4 GB. Files recognizes one by its contents, erases the drive, gives it one FAT32 volume and copies the installer's files there. An `install.wim` over the limit is split into `install.swm` parts, as in [Microsoft's own steps](https://learn.microsoft.com/windows-hardware/manufacture/desktop/install-windows-from-a-usb-flash-drive), and Windows Setup finds them by itself. Every file is compared afterwards, and the parts are checked against the checksums inside them. The PC has to start by UEFI, as most made since 2012 do. An installer with an `install.esd` over 4 GB can't be split, and Files says so before anything is erased.
 
-UDisks finds the drives and opens them, and `xorriso` writes discs. Files itself never runs as root. Three checks cover this, and none of them touches a real drive:
+Extract a compressed image such as `.img.xz` first. An image without a partition table is made for discs, and a computer may not start from it on a USB stick. Audio discs can't be copied to an image. Written discs are not read back. A long write holds later copies in the same queue.
+
+UDisks finds, opens and formats the drives, `xorriso` writes discs and `wimlib-imagex` from `wimtools` splits `install.wim`. Files itself never runs as root. Three checks cover this, and none of them touches a real drive:
 
 - `./lumen files-test` runs every job against a stand-in for UDisks with files for drives.
 - `bash files/disk-ui-test` drives the sheets by keyboard. Set `LUMEN_TEST_APPEARANCE=dark` for dark mode.
-- `bash files/disk-vm-test` uses the real UDisks with a virtual USB stick and CD. It needs KVM and `qemu-system-x86_64`.
+- `bash files/disk-vm-test` uses the real UDisks with a virtual USB stick and CD, and makes a small stand-in for a Windows installer. It needs KVM and `qemu-system-x86_64`.
 
 ## Google Drive
 

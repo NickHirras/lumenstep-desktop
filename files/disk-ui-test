@@ -25,17 +25,23 @@ mkdir /tmp/tree
 head -c 30000000 /dev/urandom > /tmp/tree/system
 xorriso -as mkisofs -quiet -V LIVE -o Downloads/lumenstep-live.iso /tmp/tree 2>/dev/null
 truncate -s 1200M Downloads/studio.img
+mkdir -p /tmp/windows/{sources,efi/boot} /media/sam/WINDOWS
+head -c 40000000 /dev/urandom > /tmp/windows/sources/boot.wim
+head -c 60000000 /dev/urandom > /tmp/windows/sources/install.wim
+echo efi > /tmp/windows/efi/boot/bootx64.efi
+xorriso -as mkisofs -quiet -V WINSETUP -o Documents/windows-11.iso /tmp/windows 2>/dev/null
 truncate -s 2G /tmp/stick
 truncate -s 268435456 /tmp/small
 echo 'old data' | dd of=/tmp/stick bs=1 seek=100000000 conv=notrunc status=none
 state() { cat > /tmp/new.json; mv /tmp/new.json /tmp/state.json; }
-stick='{"name":"Ultra","vendor":"SanDisk","size":2147483648,"file":"/tmp/stick","volumes":{"Field Recorder":"/media/sam/Recorder"}}'
-images='"images":{"/home/sam/Downloads/lumenstep-live.iso":"/media/sam/Live"}'
+stick='{"name":"Ultra","vendor":"SanDisk","size":2147483648,"file":"/tmp/stick","format":"/media/sam/WINDOWS","volumes":{"Field Recorder":"/media/sam/Recorder"}}'
+images='"images":{"/home/sam/Downloads/lumenstep-live.iso":"/media/sam/Live","/home/sam/Documents/windows-11.iso":"/tmp/windows"}'
 echo "{\"drives\":[],$images}" | state
 python3 -B /work/files/fake-udisks.py /tmp/state.json /tmp/requests >/tmp/ready 2>/out/udisks.log &
 until [[ -s /tmp/ready ]]; do sleep .1; done
 echo '{"Field Recorder":{"path":"/media/sam/Recorder","action":"stop","device":"/dev/sdv"}}' > "$LUMEN_RUN/volumes.json"
 bash /work/files/start "$HOME/Downloads" >/out/files.log 2>&1 &
+app=$!
 win=$(timeout 15 xdotool search --sync --onlyvisible --name '^Files' | head -1)
 test -n "$win"
 xdotool windowfocus "$win"
@@ -131,13 +137,33 @@ sleep .6
 shot closed
 grep -Fx 'mount --unmount file:///media/sam/Live/' /tmp/gio.log
 
+# A Windows installer is recognized, and its files are set up on the drive.
+kill $app; wait $app || true
+touch /tmp/state.json
+cp /out/files.log /out/images.log
+bash /work/files/start "$HOME/Documents" >/out/files.log 2>&1 &
+app=$!
+win=$(timeout 15 xdotool search --sync --onlyvisible --name '^Files' | head -1)
+xdotool windowfocus "$win"
+logged 'Files: Documents, 1 items'
+sleep .6
+key Home
+write
+logged 'write sheet SanDisk Ultra'
+sleep .4
+confirm /dev/sdw windows-review
+logged '1 complete, 0 failed, 0 skipped, 0 pending'
+shot windows-written
+diff -r /tmp/windows /media/sam/WINDOWS
+grep -Fxq 'CreatePartitionAndFormat sdw' /tmp/requests
+
 # The same sheets fit the smallest window.
-kill %2; wait %2 || true
+kill $app; wait $app || true
 export LUMEN_APP_ID=org.lumenstep.files.compact
 bash /work/files/start "$HOME/Downloads" >/out/compact.log 2>&1 &
+app=$!
 win=$(timeout 15 xdotool search --sync --onlyvisible --name '^Files' | head -1)
 xdotool windowsize "$win" 480 600 sleep .5 windowfocus "$win" sleep .5
-cp /out/files.log /tmp/first.log
 xdotool key Home sleep .2 key Down sleep .2
 write
 sleep .6
@@ -146,5 +172,5 @@ key Tab Tab Return
 sleep .5
 shot compact-review
 key Escape
-! grep -Ei 'uncaught|exception' /out/files.log /out/compact.log
+! grep -Ei 'uncaught|exception' /out/images.log /out/files.log /out/compact.log
 TEST

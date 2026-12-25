@@ -15,6 +15,7 @@
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <fts.h>
 
 #define UDISKS "org.freedesktop.UDisks2"
 #define UDISKS_PATH "/org/freedesktop/UDisks2"
@@ -146,6 +147,23 @@ static NSArray *diskMountPoints(GVariant *object)
     return paths;
 }
 
+// A Windows installer, which a PC only starts from a FAT32 volume. FAT files
+// stay under 4 GB, so a larger install.wim is split the way Windows Setup reads.
+static unsigned long long fatFileLimit = 0xffffffffULL;
+static unsigned splitPartSize = 3800;       // MiB, as Microsoft's own steps use
+#define WIM_TOOL "/usr/bin/wimlib-imagex"
+
+@interface FilesInstaller : NSObject {
+@public
+    unsigned long long bytes, needs;        // in files, and with room for a volume around them
+    BOOL split;
+    NSString *obstacle;                     // why a drive can't be made from it
+}
+@end
+@implementation FilesInstaller
+- (void)dealloc { [obstacle release]; [super dealloc]; }
+@end
+
 @interface FilesDrive : NSObject {
 @public
     NSString *object, *device, *title, *media, *identity;
@@ -159,7 +177,7 @@ static NSArray *diskMountPoints(GVariant *object)
 }
 - (NSString *)label;
 - (BOOL)holds:(NSString *)path;
-- (NSString *)refusalForImage:(NSString *)path;
+- (NSString *)refusalForImage:(NSString *)path installer:(FilesInstaller *)installer;
 - (NSString *)refusalAsSource;
 @end
 
@@ -229,7 +247,7 @@ static NSString *discWriter(void)
         if ([path isEqual:mount] || [path hasPrefix:[mount stringByAppendingString:@"/"]]) return YES;
     return NO;
 }
-- (NSString *)refusalForImage:(NSString *)path
+- (NSString *)refusalForImage:(NSString *)path installer:(FilesInstaller *)installer
 {
     struct stat st;
     if (stat([path fileSystemRepresentation],&st) || !S_ISREG(st.st_mode) || !st.st_size) return @"The image is empty or unavailable.";
@@ -241,8 +259,13 @@ static NSString *discWriter(void)
         return nil;
     }
     if (readOnly) return [NSString stringWithFormat:@"“%@” is write-protected.",title];
-    if (size < (unsigned long long)st.st_size)
-        return [NSString stringWithFormat:@"“%@” holds %@. The image needs %@.",title,diskSize(size),diskSize(st.st_size)];
+    if (installer) {
+        if (installer->obstacle) return installer->obstacle;
+        if (access("/usr/sbin/mkfs.vfat",X_OK)) return @"Install the dosfstools package to write a Windows installer to a drive.";
+        if (installer->split && access(WIM_TOOL,X_OK)) return @"Install the wimtools package to write this Windows installer to a drive.";
+    }
+    unsigned long long needs = installer ? installer->needs : (unsigned long long)st.st_size;
+    if (size < needs) return [NSString stringWithFormat:@"“%@” holds %@. The image needs %@.",title,diskSize(size),diskSize(needs)];
     return nil;
 }
 - (NSString *)refusalAsSource
@@ -443,9 +466,56 @@ static int openDrive(FilesDrive *drive, BOOL writing, GCancellable *cancel, NSSt
     return fd;
 }
 
+// Open one volume and return its folder.
+static NSString *openVolume(NSString *object, NSString *name, NSString **failure)
+{
+    NSString *place = nil;
+    GError *error = NULL;
+    GVariant *reply = diskCall(object,UDISKS ".Filesystem","Mount",diskOptions(),NULL,NULL,G_MAXINT,NULL,&error);
+    if (reply) {
+        const char *where = NULL;
+        g_variant_get(reply,"(&s)",&where);
+        place = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:where length:strlen(where)];
+        g_variant_unref(reply);
+        return place;
+    }
+    // The desktop's automounter may have been first.
+    GVariant *objects = diskObjects(NULL);
+    GVariant *item = objects ? g_variant_lookup_value(objects,[object UTF8String],NULL) : NULL;
+    place = [diskMountPoints(item) firstObject];
+    if (item) g_variant_unref(item);
+    if (objects) g_variant_unref(objects);
+    if (!place) *failure = diskFailure(error,name);
+    g_clear_error(&error);
+    return place;
+}
+// Close the volume open at a folder. A thumbnailer can hold it for a moment.
+static BOOL closeVolumeAt(NSString *folder)
+{
+    for (int tries = 0; tries < 10; tries++) {
+        if (tries) g_usleep(300000);
+        NSString *object = nil;
+        GVariant *objects = diskObjects(NULL), *item;
+        if (!objects) return NO;
+        GVariantIter iter;
+        const char *key;
+        g_variant_iter_init(&iter,objects);
+        while (g_variant_iter_next(&iter,"{&o@a{sa{sv}}}",&key,&item)) {
+            if ([diskMountPoints(item) containsObject:folder]) object = [NSString stringWithUTF8String:key];
+            g_variant_unref(item);
+        }
+        g_variant_unref(objects);
+        if (!object) return YES;
+        GVariant *reply = diskCall(object,UDISKS ".Filesystem","Unmount",diskOptions(),NULL,NULL,30000,NULL,NULL);
+        if (reply) { g_variant_unref(reply); return YES; }
+    }
+    return NO;
+}
+
 // Open an image as a read-only drive and return the folder to show. The
 // system lets go of the image by itself once its last volume is closed.
-static NSString *openDiskImage(NSString *path, NSString **failure)
+// opened says whether this call opened it, so a borrower knows to close it.
+static NSString *openDiskImage(NSString *path, BOOL *opened, NSString **failure)
 {
     NSString *name = [path lastPathComponent];
     GError *error = NULL;
@@ -528,30 +598,114 @@ static NSString *openDiskImage(NSString *path, NSString **failure)
     NSString *folder = nil;
     unsigned long long largest = 0;
     for (NSString *object in [[found allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
-        NSString *place = nil;
-        reply = diskCall(object,UDISKS ".Filesystem","Mount",diskOptions(),NULL,NULL,G_MAXINT,NULL,&error);
-        if (reply) {
-            const char *where = NULL;
-            g_variant_get(reply,"(&s)",&where);
-            place = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:where length:strlen(where)];
-            g_variant_unref(reply);
-        } else {
-            // The desktop's automounter may have been first.
-            objects = diskObjects(NULL);
-            GVariant *item = objects ? g_variant_lookup_value(objects,[object UTF8String],NULL) : NULL;
-            place = [diskMountPoints(item) firstObject];
-            if (item) g_variant_unref(item);
-            if (objects) g_variant_unref(objects);
-            if (!place) *failure = diskFailure(error,name);
-            g_clear_error(&error);
-        }
+        NSString *place = openVolume(object,name,failure);
         unsigned long long size = [[found objectForKey:object] unsignedLongLongValue];
         if (place && (!folder || size > largest)) { folder = place; largest = size; }
     }
     if (folder) reply = diskCall(loop,UDISKS ".Loop","SetAutoclear",g_variant_new("(ba{sv})",TRUE,NULL),NULL,NULL,10000,NULL,NULL);
     else reply = ours ? diskCall(loop,UDISKS ".Loop","Delete",diskOptions(),NULL,NULL,10000,NULL,NULL) : NULL;
     if (reply) g_variant_unref(reply);
+    if (opened) *opened = ours && folder;
     if (folder) *failure = nil;
     else if (![found count]) *failure = [NSString stringWithFormat:@"“%@” has no files that can be shown.",name];
     return folder;
+}
+
+// The regular files and folders below a folder, each folder before its files.
+static NSArray *installerFiles(NSString *folder)
+{
+    NSMutableArray *found = [NSMutableArray array];
+    char *roots[] = { (char *)[folder fileSystemRepresentation], NULL };
+    size_t skip = strlen(roots[0]) + 1;
+    FTS *walk = fts_open(roots,FTS_PHYSICAL|FTS_NOCHDIR,NULL);
+    if (!walk) return nil;
+    BOOL failed = NO;
+    for (FTSENT *entry; (entry = fts_read(walk));) {
+        if (entry->fts_info == FTS_DNR || entry->fts_info == FTS_ERR || entry->fts_info == FTS_NS) failed = YES;
+        if (!entry->fts_level || (entry->fts_info != FTS_D && entry->fts_info != FTS_F)) continue;
+        NSString *path = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:entry->fts_path + skip
+            length:strlen(entry->fts_path + skip)];
+        [found addObject:[NSArray arrayWithObjects:path,[NSNumber numberWithBool:entry->fts_info == FTS_D],
+            [NSNumber numberWithUnsignedLongLong:entry->fts_info == FTS_D ? 0 : entry->fts_statp->st_size],nil]];
+    }
+    fts_close(walk);
+    return failed ? nil : found;
+}
+static BOOL isInstallWim(NSString *path) { return [[path lowercaseString] isEqual:@"sources/install.wim"]; }
+
+// What a folder holds if it is a Windows installer that PCs start by UEFI.
+static FilesInstaller *windowsInstaller(NSString *folder)
+{
+    NSArray *files = installerFiles(folder);
+    NSMutableSet *names = [NSMutableSet set];
+    FilesInstaller *installer = [[FilesInstaller new] autorelease];
+    BOOL starts = NO;
+    for (NSArray *file in files) {
+        NSString *path = [file objectAtIndex:0], *name = [path lowercaseString];
+        unsigned long long size = [[file objectAtIndex:2] unsignedLongLongValue];
+        [names addObject:name];
+        if ([name hasPrefix:@"efi/boot/boot"] && [name hasSuffix:@".efi"]) starts = YES;
+        installer->bytes += size;
+        installer->needs += (size + 0xffff) & ~0xffffULL;       // the largest FAT32 cluster
+        if (size <= fatFileLimit) continue;
+        if (isInstallWim(path)) installer->split = YES;
+        else if (!installer->obstacle) installer->obstacle = [[NSString alloc] initWithFormat:
+            @"This Windows installer has a file of %@, “%@”, that a drive PCs can start from can’t hold.",diskSize(size),[path lastPathComponent]];
+    }
+    if (!starts || ![names containsObject:@"sources/boot.wim"] || !([names containsObject:@"sources/install.wim"] ||
+        [names containsObject:@"sources/install.esd"] || [names containsObject:@"sources/install.swm"])) return nil;
+    installer->needs += installer->needs / 100 + (64 << 20);    // tables, and a little air
+    return installer;
+}
+// Open an image just long enough to see whether it is one. An image that
+// starts from a drive as it is needs no look.
+static FilesInstaller *installerInImage(NSString *path)
+{
+    FilesImageTraits traits = imageTraitsAtPath(path);
+    if (!traits.disc || traits.startsFromDrive) return nil;
+    NSString *failure = nil;
+    BOOL opened = NO;
+    NSString *folder = openDiskImage(path,&opened,&failure);
+    if (!folder) return nil;
+    FilesInstaller *installer = windowsInstaller(folder);
+    if (opened) closeVolumeAt(folder);
+    return installer;
+}
+
+// Erase a drive and give it one FAT32 volume. erased says whether that began.
+static NSString *formatDrive(FilesDrive *drive, NSString *label, BOOL *erased, GCancellable *cancel, NSString **failure)
+{
+    GError *error = NULL;
+    GVariant *reply = diskCall(drive->object,UDISKS ".Block","Format",g_variant_new("(sa{sv})","dos",NULL),NULL,NULL,G_MAXINT,cancel,&error);
+    if (reply) {
+        *erased = YES;
+        g_variant_unref(reply);
+        GVariantBuilder options;
+        g_variant_builder_init(&options,G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&options,"{sv}","label",g_variant_new_string([label UTF8String]));
+        // Zero takes the whole drive. This kind of table ends at 2 TB.
+        guint64 size = drive->size > 2000000000000ULL ? 2000000000000ULL : 0;
+        reply = diskCall(drive->object,UDISKS ".PartitionTable","CreatePartitionAndFormat",
+            g_variant_new("(ttssa{sv}sa{sv})",(guint64)1 << 20,size,"0x0c","",NULL,"vfat",&options),NULL,NULL,G_MAXINT,cancel,&error);
+    }
+    NSString *object = nil;
+    if (reply) {
+        const char *made = NULL;
+        g_variant_get(reply,"(&o)",&made);
+        object = [NSString stringWithUTF8String:made];
+        g_variant_unref(reply);
+    } else *failure = diskFailure(error,drive->title);
+    g_clear_error(&error);
+    return object;
+}
+static unsigned long long volumeNumber(NSString *object)
+{
+    GVariant *objects = diskObjects(NULL);
+    GVariant *item = objects ? g_variant_lookup_value(objects,[object UTF8String],NULL) : NULL;
+    GVariant *block = diskInterface(item,UDISKS ".Block");
+    unsigned long long number = diskNumber(block,"DeviceNumber");
+    if (block) g_variant_unref(block);
+    if (item) g_variant_unref(item);
+    if (objects) g_variant_unref(objects);
+    return number;
 }
