@@ -2,7 +2,8 @@
 """Foreground desktop dashboards. Only refresh samples the system or polls the shell."""
 from collections import deque
 import curses
-from console_lists import Collection, Command, Item
+from console_lists import Browser, Collection, Command, Item, Review
+from console_plans import MAX_STEPS
 from pathlib import Path
 import shutil
 import textwrap
@@ -221,9 +222,12 @@ class Dashboard:
             self.items = [dict(d, id=d['target'], kind=kind)
                           for kind in ('outputs', 'inputs') for d in data.get(kind, ())]
         elif self.topic == 'windows':
-            self.items = sorted(data.get('windows', ()), key=lambda w: w['workspace'])
+            windows = sorted(data.get('windows', ()), key=lambda w: w['workspace'])
+            if windows != self.items:
+                self.cells.clear()
+            self.items = windows
         elif self.topic == 'apps':
-            self.items = data.get('apps', [])
+            self.items = list(data.get('apps', ()))
         elif self.topic == 'workspace':
             self.items = data.get('workspaces', [])
         elif self.topic == 'power':
@@ -262,9 +266,10 @@ class Dashboard:
         topic = self.topic
         if topic == 'windows':
             rows = [Item(r['id'], r['app'] + ' · ' + r['title'],
-                         f"Desk {r['workspace']} · {r['placement']} · @{r['id']}") for r in self.items]
+                         f"Desk {r['workspace']} · {r['placement']} · @{r['id']}",
+                         identity=(r.get('app_id'), r['app'])) for r in self.items]
         elif topic == 'apps':
-            rows = [Item(r['id'], r['name'], r['id']) for r in self.items]
+            rows = [Item(r['id'], r['name'], r['id'], identity=r['name']) for r in self.items]
         elif topic == 'workspace':
             rows = [Item(r['id'], f"{r['number']}  {r['name']}",
                          ('Current · ' if r['active'] else '') + f"{r['windows']} open") for r in self.items]
@@ -279,7 +284,38 @@ class Dashboard:
             return
         shortcuts = {'audio': 'm+-', 'power': 'as+-'}.get(topic, '')
         return Collection('Workspaces' if topic == 'workspace' else topic.capitalize(),
-                          rows, self.index, self.actions, shortcuts)
+                          rows, self.index, self.actions, shortcuts,
+                          group=self.group_actions if topic in ('apps', 'windows') else None)
+
+    def group_actions(self, targets):
+        by_id = {item['id']: item for item in self.items}
+        count = len(targets)
+        choices = []
+        if self.topic == 'apps':
+            if count <= MAX_STEPS:
+                commands = [['open', '@' + app] for app in targets]
+                choices.append((f'Review launch ({count})', Review(commands, 'Marked apps')))
+            drafts = [(f"{by_id[app]['name']} · {app}", Command(('open', '@' + app), True))
+                      for app in targets]
+            choices.append(('Draft one launch', drafts))
+            return choices
+
+        if count == 2:
+            first, second = ('@' + str(wid) for wid in targets)
+            for a, b in (('left', 'right'), ('top', 'bottom')):
+                commands = [['windows', 'tile', first, a, second, b]]
+                choices.append((f'Review {a}/{b}', Review(commands, 'Marked windows')))
+        # Workspace moves lack a batch guard. Offer one editable command at
+        # a time, with an explicit window ID and destination.
+        windows = []
+        for wid in targets:
+            row, target = by_id[wid], '@' + str(wid)
+            drafts = [('Draft focus', Command(('windows', 'focus', target), True))]
+            drafts.extend(('Draft move to ' + d['name'], Command(('windows', 'move', target, str(d['number'])), True))
+                          for d in self.data['workspaces'] if d['number'] != row['workspace'])
+            windows.append((f"{target}  {row['app']} · {row['title']}", drafts))
+        choices.append(('Inspect windows', windows))
+        return choices
 
     def actions(self, i):
         row = self.items[i]
@@ -336,9 +372,21 @@ class Dashboard:
             return
         if self.topic in ('audio', 'power'):
             key = {'+': curses.KEY_RIGHT, '-': curses.KEY_LEFT}.get(key, key)
+        windows = self.topic == 'windows' and self.items and not self.data.get('redacted')
+        if windows and key in ('\x00', '\x01', curses.KEY_SR, curses.KEY_SF):
+            browser = Browser(self.collection())
+            browser.key(key)
+            return browser
         if key == curses.KEY_MOUSE:
             _, _, y, _, event = curses.getmouse()
-            if event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED) and y in self.cells:
+            primary = event & (curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED)
+            if windows and y in self.cells and (event & curses.BUTTON3_CLICKED or
+                                               primary and event & (curses.BUTTON_SHIFT | curses.BUTTON_CTRL)):
+                browser = Browser(self.collection())
+                browser.click(self.cells[y], event)
+                self.index = browser.index
+                return browser
+            if primary and y in self.cells:
                 self.index = self.cells[y]
                 if event & curses.BUTTON1_DOUBLE_CLICKED:
                     return self.key('\n')
@@ -620,9 +668,11 @@ class Dashboard:
         put(h-2, 1, self.note or self._controls(w), 'warning' if self.note else 'accent')
         actions = self.topic in ('status', 'network', 'audio') or self.items
         hint = 'Tab Commands  ' if actions and not data.get('redacted') else ''
-        if self.items and w >= 48 and self.topic != 'windows':
+        if self.items and self.topic == 'windows':
+            hint = 'Ctrl+Space Mark   ' + hint if w >= 48 else 'Ctrl+Space Mark  '
+        elif self.items and w >= 48:
             hint = '→ Actions   Ctrl+F Filter   ' + hint
-        hint += 'Esc Back'
+        hint += 'Esc' if self.topic == 'windows' and w < 30 else 'Esc Back'
         if len(rows) > space and w >= len(hint)+21:
             hint += '   PgUp/PgDn Scroll'
         elif len(rows) > space and not self.items:
