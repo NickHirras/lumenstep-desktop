@@ -695,6 +695,7 @@ static void assistantSendWidgetBrokerOp(NSDictionary *opDict, NSString *fallback
     CGFloat bodyTopCodePad;
     CGFloat bodyBottomCodePad;
     CGFloat headerReserve; // width of the Branch and Copy buttons beside the title
+    CGFloat captionHeight; // the provenance line below the title
     NSString *title;
     NSString *body;
     NSString *errorText;
@@ -1376,7 +1377,7 @@ static NSRect assistantMarkdownBlockRect(AssistantFeedCard *c, NSRange charRange
                         drawInRect:NSMakeRect(x + tW, y + 4.0, maxHeadW - tW, 18.0)
                         withAttributes:metaAttrs];
                 }
-                y += 24.0;
+                y += 24.0 + c->captionHeight;
             }
             for (NSDictionary *tl in c->tools) {
                 NSString *tLabel = dictStr(tl, @"label");
@@ -2467,10 +2468,11 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     if ([LMReview activeIn:window]) return;
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Attach"] autorelease];
     [[menu addItemWithTitle:@"Attach File…" action:@selector(attachFileDialog:) keyEquivalent:@"o"] setTarget:self];
-    if (![dictStr([self providerForID:dictStr([self currentThread], @"provider")], @"protocol") isEqual:@"inference"]) {
+    // On This Device reads folders with Safe Mode tools. A connected service never gets them.
+    NSDictionary *prov = [self providerForID:dictStr([self currentThread], @"provider")];
+    if (![dictStr(prov, @"protocol") isEqual:@"inference"] || [dictStr(prov, @"id") isEqual:@"local"])
         [[menu addItemWithTitle:@"Attach Folder…" action:@selector(attachFolderDialog:) keyEquivalent:@"O"] setTarget:self];
-        [[menu addItemWithTitle:@"Paste Image" action:@selector(pasteImage:) keyEquivalent:@""] setTarget:self];
-    }
+    [[menu addItemWithTitle:@"Paste Image" action:@selector(pasteImage:) keyEquivalent:@""] setTarget:self];
     [attachBtn showMenu:menu];
 }
 
@@ -2594,16 +2596,31 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
 }
 
+// Connected services, and On This Device before it has a model, only need the Models page.
+- (BOOL)chipManagesModels:(NSDictionary *)prov {
+    return [dictStr(prov, @"protocol") isEqual:@"inference"] &&
+        !([dictStr(prov, @"id") isEqual:@"local"] && [dictStr(prov, @"authState") isEqual:@"signed_in"]);
+}
+
+- (void)enableMCP:(id)sender {
+    [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"enable_mcp" forKey:@"op"]];
+}
+
+- (void)manageModels:(id)sender {
+    [(AssistantAppDelegate *)[NSApp delegate] openSettingsActions:sender];
+}
+
 - (void)mcpChipClicked:(id)sender {
-    if ([dictStr([self providerForID:dictStr([self currentThread], @"provider")], @"protocol") isEqual:@"inference"]) {
-        [(AssistantAppDelegate *)[NSApp delegate] openSettingsActions:sender];
-        return;
-    }
-    BOOL enabled = dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled");
-    if (!enabled) {
-        [[AssistantBrokerClient shared] sendOp:[NSDictionary dictionaryWithObject:@"enable_mcp" forKey:@"op"]];
+    NSDictionary *prov = [self providerForID:dictStr([self currentThread], @"provider")];
+    if ([self chipManagesModels:prov] || dictBool([AssistantBrokerClient shared]->state, @"mcp_enabled")) {
+        [self manageModels:sender];
+    } else if ([dictStr(prov, @"id") isEqual:@"local"]) {
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"On This Device"] autorelease];
+        [[menu addItemWithTitle:@"Enable Desktop MCP" action:@selector(enableMCP:) keyEquivalent:@""] setTarget:self];
+        [[menu addItemWithTitle:@"Manage Models…" action:@selector(manageModels:) keyEquivalent:@""] setTarget:self];
+        [mcpStatusBtn showMenu:menu];
     } else {
-        [(AssistantAppDelegate *)[NSApp delegate] openSettingsActions:sender];
+        [self enableMCP:sender];
     }
 }
 
@@ -3433,6 +3450,25 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     }
 }
 
+// A quiet line on how attachments were read. A text field, so assistive technology can read it.
+- (CGFloat)placeProvenance:(NSDictionary *)message at:(NSPoint)origin width:(CGFloat)width {
+    NSString *text = dictStr(message, @"provenance");
+    if (![text length]) return 0.0;
+    NSTextField *line = [[[NSTextField alloc] initWithFrame:NSMakeRect(origin.x, origin.y, width, 18.0)] autorelease];
+    [line setEditable:NO];
+    [line setSelectable:NO];
+    [line setBezeled:NO];
+    [line setDrawsBackground:NO];
+    [line setFont:LMFont(LMTypeCaptionSize, NO)];
+    [line setTextColor:LMRawColor(LMPaletteCurrent().mutedStrong)];
+    [[line cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+    [line setStringValue:text];
+    [line setToolTip:text];
+    [feedDoc addSubview:line];
+    [previewViews addObject:line];
+    return 20.0;
+}
+
 - (void)rebuildFeedFromThread:(NSDictionary *)t {
     LMPalette p = LMPaletteCurrent();
     NSRange prevSelection = feedDoc->selRange;
@@ -3471,8 +3507,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
             feedDoc->emptyHeading = [(available ? (offline ? @"Ask a question on this device" : @"Ask an external service")
                 : (offline ? @"Set up a model on this device" : @"Reconnect this service")) copy];
             feedDoc->emptySubtitle = [(!available ? @"Choose Models to open System Settings → Actions & AI."
-                : offline ? @"Messages and attached text stay on this computer. This model cannot use desktop tools or read folders."
-                : @"This service may send messages and attached text online. Desktop tools and folders are unavailable.") copy];
+                : offline ? @"Messages, recognized image text, long documents and Safe Mode desktop tools run privately on this computer."
+                : @"This service may send messages, attached text and recognized image text online. Desktop tools and folders are unavailable.") copy];
         } else if ([atts count] > 0) {
             NSDictionary *firstAtt = [atts objectAtIndex:0];
             NSString *attKind = dictStr(firstAtt, @"kind");
@@ -3607,7 +3643,9 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                 card->body = [txt copy];
                 NSSize bodySz = [card layoutBody:txt width:(maxBubbleW - 28.0) markdown:YES caption:NO];
                 NSInteger attCount = dictInt(m, @"attached_count");
-                CGFloat badgeH = attCount > 0 ? 18.0 : 0.0;
+                NSString *origin = dictStr(m, @"provenance");
+                CGFloat badgeH = (attCount > 0 ? 18.0 : 0.0) + ([origin length] ? 20.0 : 0.0);
+                if ([origin length]) bodySz.width = MAX(bodySz.width, MIN(maxBubbleW - 28.0, 260.0));
                 CGFloat bw = MIN(maxBubbleW, MAX(120.0, bodySz.width + 28.0));
                 if (bw < maxBubbleW && [txt length]) {
                     bodySz = [card layoutBody:txt width:(bw - 28.0) markdown:YES caption:NO];
@@ -3622,6 +3660,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                 card->frame = NSMakeRect(bx, y, bw, bh);
                 card->bodyRect = NSMakeRect(bx + 14.0, y + 10.0 + badgeH + topPad, bw - 28.0, MAX(18.0, bodySz.height));
                 [feedDoc->cards addObject:card];
+                [self placeProvenance:m at:NSMakePoint(bx + 14.0, y + 8.0 + (attCount > 0 ? 18.0 : 0.0)) width:bw - 28.0];
                 y += bh + 16.0;
             } else {
                 NSDictionary *mProv = [self providerForID:dictStr(m, @"provider")];
@@ -3649,7 +3688,8 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
                 card->tools = [tools retain];
 
                 CGFloat cardTop = y;
-                CGFloat bodyTopOffset = 24.0 + (CGFloat)[tools count] * 28.0;
+                card->captionHeight = [self placeProvenance:m at:NSMakePoint(laneX, y + 22.0) width:laneW];
+                CGFloat bodyTopOffset = 24.0 + card->captionHeight + (CGFloat)[tools count] * 28.0;
                 CGFloat innerH = bodyTopOffset;
                 if ([txt length]) {
                     NSSize bodySz = [card layoutBody:txt width:laneW markdown:YES caption:NO];
@@ -4063,11 +4103,14 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
 
     // Update MCP Chip & Safety Mode Button
     BOOL mcpEnabled = dictBool(state, @"mcp_enabled");
-    [mcpStatusBtn setPrimary:!inference && !mcpEnabled];
-    [mcpStatusBtn setOutlined:inference || mcpEnabled];
-    [mcpStatusBtn setTonal:inference || mcpEnabled];
-    [mcpStatusBtn configure:inference ? @"Manage models and services" : mcpEnabled ? @"Open Desktop MCP settings" : @"Enable Desktop MCP"
-                      label:inference ? @"Models…" : mcpEnabled ? @"MCP · Ready" : @"Enable MCP"
+    BOOL offline = [dictStr(selProv, @"id") isEqual:@"local"];
+    BOOL modelsChip = [self chipManagesModels:selProv];
+    [mcpStatusBtn setPrimary:!modelsChip && !mcpEnabled];
+    [mcpStatusBtn setOutlined:modelsChip || mcpEnabled];
+    [mcpStatusBtn setTonal:modelsChip || mcpEnabled];
+    [mcpStatusBtn configure:modelsChip ? @"Manage models and services" : !mcpEnabled ? @"Enable Desktop MCP"
+                                   : offline ? @"Open Desktop MCP and model settings" : @"Open Desktop MCP settings"
+                      label:modelsChip ? @"Models…" : mcpEnabled ? @"MCP · Ready" : @"Enable MCP"
                    selected:NO
                     palette:p];
 
@@ -4085,7 +4128,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
     for (NSButton *b in folderButtons) [b removeFromSuperview];
     [folderButtons removeAllObjects];
     NSArray *folders = dictArr(cur, @"attached_folders");
-    if (![folders count] && !fullAcc && !inference) {
+    if (![folders count] && !fullAcc && (!inference || offline)) {
         LMBarButton *scratchChip = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
         [scratchChip setIcon:LMIconFolder];
         [scratchChip setOutlined:YES];
@@ -4614,6 +4657,7 @@ static NSAttributedString *assistantDiffText(NSString *diff) {
         dictArr(pendingQ, @"options"), @"pending_question_options",
         dictArr(t, @"starters"), @"starter_prompts",
         outcomeLabels, @"last_outcome_labels",
+        dictStr([msgs lastObject], @"provenance"), @"last_provenance",
         (c ? [c checkpointContext] : [NSDictionary dictionary]), @"checkpoint",
         (c && c->sendStopBtn ? ([c->sendStopBtn title] ?: @"") : @""), @"send_button_label",
         (c && c->composerText ? ([c->composerText string] ?: @"") : @""), @"composer_text",

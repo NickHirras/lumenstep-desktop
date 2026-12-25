@@ -96,6 +96,11 @@ MAX_TEXT_BYTES = 128 * 1024
 MAX_HISTORY_BYTES = 48 * 1024
 
 
+def _local_mcp_capable() -> bool:
+    """Whether the drivers can run Desktop MCP tools for the managed offline model."""
+    return (Path(__file__).resolve().parent / 'local_agent.py').is_file()
+
+
 def _has_control_chars(text: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in text)
 
@@ -419,6 +424,9 @@ def starter_prompts_for_thread(
     folders = [str(f).strip() for f in (thread.get('attached_folders') or ()) if str(f).strip()] if isinstance(thread, dict) else []
 
     if isinstance(thread, dict) and thread.get('provider') in INFERENCE_PROVIDERS:
+        if atts and isinstance(atts[0], dict) and atts[0].get('kind') == 'image':
+            return ['Extract and summarize text from this image', 'List key details, dates and codes',
+                    'Explain what this capture says']
         if atts:
             return ['Summarize the attached text', 'List key details and action items',
                     'Explain this in plain language']
@@ -1711,7 +1719,14 @@ class AssistantBroker(CheckpointActions):
         attachment: dict | None = None,
         scratch: bool = False,
         initial: dict | None = None,
+        tools: bool = False,
     ) -> dict:
+        """Add a thread. A `scratch` thread starts outside the Assistant window.
+
+        Terminal comparisons create those after promising `No tools or folders` for every text
+        model, so On This Device gets no tools in one unless the caller passes `tools`, or until
+        the user writes in it from Assistant.
+        """
         tid = f't-{uuid.uuid4().hex[:8]}'
         prov = provider or self.config.default_provider or 'claude'
         inference = prov in INFERENCE_PROVIDERS
@@ -1748,6 +1763,8 @@ class AssistantBroker(CheckpointActions):
             for key in ('model', 'model_label', 'effort', 'messages', 'branch_parent'):
                 if key in initial:
                     t[key] = initial[key]
+        if scratch and inference and not tools:
+            t['text_only'] = True
         self.threads.insert(0, t)
         if not scratch:
             self.active_thread_id = tid
@@ -1868,7 +1885,7 @@ class AssistantBroker(CheckpointActions):
             for message in messages[:end + 1]:
                 item = {k: message[k] for k in (
                     'role', 'text', 'provider', 'model', 'model_label', 'effort', 'effort_label', 'error',
-                    'stopped', 'attached_count', 'attached_image', 'attached_titles') if k in message}
+                    'stopped', 'attached_count', 'attached_image', 'attached_titles', 'provenance') if k in message}
                 item['id'] = f'm-{uuid.uuid4().hex[:8]}'
                 item['tools'] = [{'id': f'tc-{n}', 'label': t.get('label', ''), 'state': t.get('state', '')}
                                  for n, t in enumerate(message.get('tools') or ())]
@@ -1876,7 +1893,7 @@ class AssistantBroker(CheckpointActions):
                     item['copied'] = True
                 copied.append(item)
             branch = self._create_thread_locked(
-                title=f'{source["title"]} (Branch)', provider=source['provider'], scratch=True,
+                title=f'{source["title"]} (Branch)', provider=source['provider'], scratch=True, tools=True,
                 initial={k: source[k] for k in ('model', 'model_label', 'effort') if k in source}
                 | {'messages': copied, 'branch_parent': source['id']})
             folders = list(source.get('attached_folders') or ())
@@ -1921,6 +1938,8 @@ class AssistantBroker(CheckpointActions):
                     out.append(f'*Attached items: {message["attached_count"]}*')
             else:
                 out += ['## Assistant', f'*{agent(message)}*']
+            if message.get('provenance'):
+                out.append(f'*{one_line(message["provenance"])}*')
             if text:
                 out.append(text)
             words = {'done': 'done', 'error': 'failed', 'cancelled': 'stopped'}
@@ -1977,7 +1996,13 @@ class AssistantBroker(CheckpointActions):
                 and (thread['provider'] in INFERENCE_PROVIDERS or provider in INFERENCE_PROVIDERS)):
             raise ValueError('Start a new conversation to change providers without sharing this history.')
         if provider in INFERENCE_PROVIDERS:
-            thread.update(mode='safe', attached_folders=[], cwd=str(self._scratch_root() / thread['id']))
+            folders = list(thread.get('attached_folders') or ()) if provider == 'local' else []
+            if thread.get('mode') == 'full_access':
+                # Full Access added the Home folder on its own. Safe Mode needs a fresh grant.
+                folders = [f for f in folders if f != str(self.home_dir)]
+            cwd = thread.get('cwd') if thread.get('cwd') in folders else (
+                folders[0] if folders else str(self._scratch_root() / thread['id']))
+            thread.update(mode='safe', attached_folders=folders, cwd=cwd)
         model, label, effort = self._resolve_model_and_effort_locked(provider)
         thread.update(provider=provider, model=model, model_label=label, effort=effort,
                       remote_session_id='', status='')
@@ -1999,6 +2024,12 @@ class AssistantBroker(CheckpointActions):
                 break
             history.append(pair)
         return [m for pair in reversed(history) for m in pair]
+
+    @staticmethod
+    def _local_tools(thread, mcp) -> bool:
+        """Whether On This Device can reach Desktop MCP and this thread's folders."""
+        return (thread['provider'] == 'local' and not thread.get('text_only') and _local_mcp_capable()
+                and isinstance(getattr(mcp, 'socket_path', None), (str, Path)))
 
     def _console_scope_locked(self, thread):
         """Bind a terminal review to this exact thread, provider, context and grants."""
@@ -2023,6 +2054,12 @@ class AssistantBroker(CheckpointActions):
         inference = provider in INFERENCE_PROVIDERS
         if inference and not problem and not any(m['id'] == model for m in status.get('models', [])):
             problem = 'Choose an installed model.'
+        tools = not inference or self._local_tools(thread, mcp)
+        mcp_on = bool(tools and mcp and mcp.config.enabled)
+        if not inference or mcp_on:
+            folders = self._get_thread_allowed_folders(thread['id'])
+        else:  # without tools nothing reads a folder, but a grant is still disclosed
+            folders = list(thread.get('attached_folders') or ()) if provider == 'local' else []
         ext_mcp = [] if inference else self.active_external_mcp_servers()
         ext_names = [s['name'] for s in ext_mcp]
         ext_ids = [s['id'] for s in ext_mcp]
@@ -2030,8 +2067,8 @@ class AssistantBroker(CheckpointActions):
                      name=spec['name'] if spec.get('id') == provider else provider,
                      model=model, label=label, effort=effort, mode=thread.get('mode'),
                      vision=spec.get('protocol') in ('claude_stream', 'codex_app_server', 'acp'),
-                     folders=[] if inference else self._get_thread_allowed_folders(thread['id']),
-                     mcp=bool(not inference and mcp and mcp.config.enabled),
+                     folders=folders,
+                     mcp=mcp_on,
                      external_mcp_count=len(ext_mcp),
                      external_mcp_names=ext_names,
                      external_mcp_ids=ext_ids,
@@ -2057,10 +2094,10 @@ class AssistantBroker(CheckpointActions):
                     if not self._console_has_model(catalog, pid, model, effort):
                         raise ValueError('Preferred model unavailable. Update /preferences before starting a chat.')
                     _, label, _ = self._resolve_model_and_effort_locked(pid, model, effort)
-                    thread = self._create_thread_locked(scratch=True, provider=pid, initial=dict(
+                    thread = self._create_thread_locked(scratch=True, tools=True, provider=pid, initial=dict(
                         model=model, model_label=label, effort=effort))
                 else:
-                    thread = self._create_thread_locked(scratch=True)
+                    thread = self._create_thread_locked(scratch=True, tools=True)
             else:
                 thread = self._find_thread_locked(target or self.active_thread_id)
             if thread is None:
@@ -2092,7 +2129,8 @@ class AssistantBroker(CheckpointActions):
                     break
             # Provider tool labels and status strings may contain raw arguments.
             status = thread.get('status')
-            if status not in ('Starting…', 'Responding…', 'Working…', 'Question skipped'):
+            if (status not in ('Starting…', 'Responding…', 'Working…', 'Question skipped')
+                    and not str(status).startswith('Summarizing section ')):
                 status = 'Working…' if thread['running'] else ''
             view.update(messages=rows[::-1], older=len(rows) < len(thread['messages']),
                         running=thread['running'], status=status, parent=thread.get('branch_parent', ''),
@@ -2278,6 +2316,86 @@ class AssistantBroker(CheckpointActions):
         self._broadcast_state()
         return dict(ok=True)
 
+    def _require_model_locked(self, thread: dict) -> None:
+        status = self._provider_status_locked(thread['provider'])
+        if (not self.personal or status.get('authState') != 'signed_in'
+                or not any(m['id'] == thread.get('model') for m in status.get('models', []))):
+            raise ValueError('Model unavailable. Choose an installed model in System Settings → Actions & AI.')
+
+    def _recognize_images(self, thread_id: str, target) -> dict[str, str]:
+        """Read text and codes from the images staged for a text model, keyed by staged path.
+
+        Recognition can take seconds, so it runs before the turn and without the lock.
+        """
+        with self._lock:
+            thread = self._find_thread_locked(thread_id)
+            if (thread is None or thread['provider'] not in INFERENCE_PROVIDERS or thread.get('running')
+                    or (target is not None and target != [thread['provider'], thread.get('model', '')])):
+                return {}  # send_prompt reports why
+            if thread.get('_recognizing'):
+                raise RuntimeError('Still reading the attached image. Send again when it is done.')
+            pending = [str(a['image_path']) for a in thread.get('attachments') or ()
+                       if isinstance(a, dict) and a.get('kind') == 'image' and a.get('image_path')
+                       and not str(a.get('text') or '').strip()]
+            if not pending:
+                return {}
+            self._require_model_locked(thread)
+            thread['_recognizing'] = True
+            thread['status'] = 'Reading text in the image on this device…'
+        self._broadcast_state()
+        found = {}
+        try:
+            import camera_mcp
+            for path in pending:
+                try:
+                    result = camera_mcp.extract_photo_text_and_codes(Path(path), home_dir=self.home_dir)
+                except FileNotFoundError as exc:
+                    raise ValueError('The attached image is no longer available. Remove it and attach it again.') from exc
+                codes = '\n'.join(f"{c['type']}: {c['data']}" for c in result.get('codes') or ())
+                found[path] = '\n\n'.join(filter(None, (str(result.get('text') or '').strip(), codes)))
+                if not found[path] and not result.get('ocr_available', True):
+                    raise RuntimeError('Text recognition needs the tesseract-ocr package.')
+        finally:
+            with self._lock:
+                thread.pop('_recognizing', None)
+                thread['status'] = ''
+        return found
+
+    def _inference_sources(self, attachments: list, recognized: dict[str, str], *, asked: bool) -> tuple[list, bool]:
+        """Return attachments as text for a text model, and whether any of it was read from an image."""
+        from local_context import Source
+
+        sources, from_image, empty = [], False, False
+        for att in attachments:
+            if not isinstance(att, dict):
+                continue
+            kind, text = str(att.get('kind') or '').strip().lower(), str(att.get('text') or '')
+            title = str(att.get('title') or '')
+            if kind == 'image':
+                path = str(att.get('image_path') or '').strip()
+                if not text.strip() and not path:
+                    raise ValueError('This model accepts text only. Remove the image and attach text instead.')
+                if not text.strip() and path not in recognized:
+                    raise ValueError('The attached images changed. Review them and send again.')
+                text = text.strip() or recognized[path]
+                from_image = from_image or bool(text)
+                empty = empty or not text
+                sources.append(Source(
+                    'attached_image', title or 'Image',
+                    text or '[No recognizable text or barcodes were found in this image on this device.]',
+                    'image', {'name': title or 'Image', 'recognized': 'on-device'}))
+            elif kind == 'file':
+                file_kind = str(att.get('file_kind') or 'text')
+                sources.append(Source('attached_file', title or 'File', self._read_staged_text(att), file_kind,
+                                      {'name': title or 'File', 'kind': file_kind}))
+            elif text:
+                label = title or kind or 'Context'
+                sources.append(Source('attached_context', label, text, kind, {'title': label}))
+        if empty and not asked and not from_image and all(s.tag == 'attached_image' for s in sources):
+            raise ValueError('No recognizable text or codes were found in the attached image. '
+                             'Add a prompt or choose a vision-capable agent.')
+        return sources, from_image
+
     def send_prompt(self, thread_id: str, prompt_text: str, *, console_revision=None,
                     console_attachment=None, console_image=None, target=None) -> dict:
         if console_image is not None and (console_revision is None or console_attachment is not None):
@@ -2285,6 +2403,8 @@ class AssistantBroker(CheckpointActions):
         if self.lock_path.exists():
             raise RuntimeError('Session is locked.')
         mcp = getattr(self.desktop, 'mcp', None) if self.desktop is not None else None
+        # A terminal message carries at most one text attachment of its own.
+        recognized = self._recognize_images(thread_id, target) if console_revision is None else {}
         with self._lock:
             thread = self._find_thread_locked(thread_id)
             if console_revision is not None:
@@ -2319,23 +2439,28 @@ class AssistantBroker(CheckpointActions):
             if prov_spec['id'] != thread['provider']:
                 raise ValueError('Provider unavailable. Nothing sent.')
             inference = thread['provider'] in INFERENCE_PROVIDERS
+            asked = bool(clean_prompt) and not _only_mentions(clean_prompt, attachments)
             full_prompt_parts = []
             messages = []
+            sources: list = []
+            from_image = False
             if inference:
-                status = self._provider_status_locked(thread['provider'])
-                if (not self.personal or status.get('authState') != 'signed_in'
-                        or not any(m['id'] == thread.get('model') for m in status.get('models', []))):
-                    raise ValueError('Model unavailable. Choose an installed model in System Settings → Actions & AI.')
-                mcp = None
-                messages = self._inference_history(thread['messages'])
-                if console_image or any(a.get('kind') == 'image' for a in attachments):
+                self._require_model_locked(thread)
+                if console_image:
                     raise ValueError('This model accepts text only. Remove the image and attach text instead.')
+                messages = self._inference_history(thread['messages'])
+                sources, from_image = self._inference_sources(attachments, recognized, asked=asked)
+                full_prompt_parts = [_tagged(s.tag, s.text, **s.attrs) for s in sources]
+                if console_revision is None:
+                    thread.pop('text_only', None)
+                if not self._local_tools(thread, mcp):
+                    mcp = None
             elif thread.get('carry_history') and not thread.get('remote_session_id'):
                 history = self._history_block(thread['messages'])
                 if history:
                     full_prompt_parts.append(history)
             image_paths: list[str] = []
-            for att in attachments:
+            for att in () if inference else attachments:
                 if not isinstance(att, dict):
                     continue
                 att_kind = str(att.get('kind') or '').strip().lower()
@@ -2367,8 +2492,10 @@ class AssistantBroker(CheckpointActions):
                 elif att.get('text'):
                     label = str(att.get('title') or att.get('kind') or 'Context')
                     full_prompt_parts.append(f'<attached_context title="{label}">\n{att["text"]}\n</attached_context>')
-            if clean_prompt and not _only_mentions(clean_prompt, attachments):
+            if asked:
                 full_prompt_parts.append(_plain_mentions(clean_prompt, attachments))
+            elif from_image:
+                full_prompt_parts.append('Review the attached image text and help with what it says.')
             elif image_paths:
                 full_prompt_parts.append('Inspect the attached image and help with what is shown.')
             elif any(isinstance(a, dict) and a.get('file_kind') in ('window', 'event', 'recording')
@@ -2376,6 +2503,8 @@ class AssistantBroker(CheckpointActions):
                 full_prompt_parts.append('Review the attached context and help with what it contains.')
             elif any(isinstance(a, dict) and a.get('kind') == 'file' for a in attachments):
                 full_prompt_parts.append('Review the attached file and help with what it contains.')
+            elif inference:
+                full_prompt_parts.append('Review the attached context and help with what it contains.')
             full_prompt = '\n\n'.join(full_prompt_parts)
             prov_name = prov_spec.get('name', 'Assistant')
             limit = prompt_byte_limit(str(prov_spec.get('protocol') or ''))
@@ -2411,7 +2540,8 @@ class AssistantBroker(CheckpointActions):
                     'role': 'user',
                     'text': clean_prompt or fallback_user_label,
                     'attached_count': len(attachments) + int(bool(console_image)),
-                    'attached_image': bool(console_image or image_paths),
+                    'attached_image': bool(console_image or image_paths or any(
+                        s.tag == 'attached_image' for s in sources)),
                     'attached_titles': [str(a.get('title') or 'Context') for a in attachments if isinstance(a, dict)],
                     'tools': [],
                 }
@@ -2438,6 +2568,9 @@ class AssistantBroker(CheckpointActions):
                 'outcomes': [],
                 'error': '',
             }
+            if from_image:
+                import local_context
+                asst_msg['provenance'] = local_context.provenance(recognized=True)
             thread['messages'].append(asst_msg)
             # Retain only the composer draft for a possible size rejection.
             # Console attachments have a separate lifetime and review flow.
@@ -2488,14 +2621,17 @@ class AssistantBroker(CheckpointActions):
             ext_servers = [] if inference else self.active_external_mcp_servers()
             if ext_servers:
                 asst_msg['external_mcp_ids'] = [s['id'] for s in ext_servers]
+            extra = {}
+            if 'open_app_ids' in TurnRequest.__dataclass_fields__:
+                extra['open_app_ids'] = self._open_desktop_app_ids()
             turn_req = TurnRequest(
                 prompt=full_prompt,
                 image=console_image or b'',
                 cwd=cwd,
                 history=messages,
-                attached_folders=[] if inference else attached_dirs,
+                attached_folders=attached_dirs if not inference or thread['provider'] == 'local' else [],
                 full_access=full_acc,
-                mcp_command='' if inference else resolve_lumen_mcp_command(),
+                mcp_command='' if inference and not mcp_token else resolve_lumen_mcp_command(),
                 mcp_session_token=mcp_token,
                 mcp_socket_path=mcp_sock,
                 remote_session_id=str(thread.get('remote_session_id') or ''),
@@ -2503,12 +2639,15 @@ class AssistantBroker(CheckpointActions):
                 effort=eff,
                 image_paths=image_paths,
                 external_mcp_servers=ext_servers,
+                **extra,
             )
+            # Text models get the attachments again as sources, to fit them into a small context.
+            fit = dict(sources=sources, request=full_prompt_parts[-1]) if inference else {}
             self._save_threads_locked()
 
         self.activities.upsert(tid, f'{prov_name} · {thread_title}', 'Working…')
         self._broadcast_state()
-        self._pool.submit(self._run_turn_worker, tid, prov_spec, turn_req, handle, asst_msg['id'])
+        self._pool.submit(self._run_turn_worker, tid, prov_spec, turn_req, handle, asst_msg['id'], **fit)
         return {'ok': True, 'thread_id': tid}
 
     def _get_thread_mode(self, thread_id: str) -> str:
@@ -3279,6 +3418,62 @@ class AssistantBroker(CheckpointActions):
             return True
         return False
 
+    def _fit_inference_turn(self, thread_id: str, prov_spec: dict, turn_req: TurnRequest, handle: BaseTurnHandle,
+                            msg_id: str, sources: list, request: str) -> None:
+        """Rewrite the prompt and history of `turn_req` to fit a 4K context.
+
+        Summarizing a long attachment asks the model for notes on each section first.
+        A stopped turn returns early, and the caller sends nothing more.
+        """
+        import local_context
+        import local_models
+
+        offline = prov_spec['id'] == 'local'
+        tools = bool(turn_req.mcp_session_token)
+        plan = local_context.plan_turn(sources, request, turn_req.history, _tagged, tools=tools)
+
+        def show(status: str, *, stamp: bool = False) -> None:
+            with self._lock:
+                t = self._find_thread_locked(thread_id)
+                if t is None:
+                    return
+                t['status'] = status
+                self.activities.upsert(thread_id, f'{prov_spec["name"]} · {t["title"]}', status)
+                message = next((m for m in t['messages'] if m['id'] == msg_id), None)
+                if stamp and message is not None:  # send_prompt already noted recognized images
+                    message['provenance'] = local_context.provenance(
+                        plan, recognized=bool(message.get('provenance')), offline=offline)
+            self._broadcast_state()
+
+        if plan.mode == 'summary':
+            notes = []
+            count = len(plan.sections)
+            for number, section in enumerate(plan.sections, 1):
+                if handle._cancel_event.is_set():
+                    return
+                show(f'Summarizing section {number} of {count}' + (' · On this device…' if offline else '…'))
+                heard: list[str] = []
+                try:
+                    note = local_models.generate(
+                        prov_spec['id'], turn_req.model,
+                        local_context.section_messages(section, number, count, request),
+                        heard.append, handle._cancel_event.is_set)
+                except RuntimeError:
+                    # A small model can write notes up to its output limit. What it wrote is still useful.
+                    note = ''.join(heard).strip()
+                    if not note or handle._cancel_event.is_set():
+                        raise
+                    note += ' … [cut]'
+                notes.append(note or '')
+            if handle._cancel_event.is_set():
+                return
+            turn_req.prompt, turn_req.history = local_context.synthesis_turn(
+                notes, plan, request, _tagged, tools=tools)
+        else:
+            turn_req.prompt, turn_req.history = plan.prompt, plan.history
+        if plan.mode != 'full':
+            show('Responding…', stamp=True)
+
     def _run_turn_worker(
         self,
         thread_id: str,
@@ -3286,6 +3481,9 @@ class AssistantBroker(CheckpointActions):
         turn_req: TurnRequest,
         handle: BaseTurnHandle,
         msg_id: str,
+        *,
+        sources: list | None = None,
+        request: str = '',
     ) -> None:
         prov_name = prov_spec.get('name', 'Assistant')
         last_bcast = [0.0]
@@ -3365,7 +3563,10 @@ class AssistantBroker(CheckpointActions):
         too_long = False
         self._begin_checkpoint(thread_id, msg_id)
         try:
-            execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)
+            if sources is not None:
+                self._fit_inference_turn(thread_id, prov_spec, turn_req, handle, msg_id, sources, request)
+            if sources is None or not handle._cancel_event.is_set():
+                execute_provider_turn(prov_spec, turn_req, cb, handle, self.runtime_dir)
         except Exception as exc:
             if not handle._cancel_event.is_set():
                 if prov_spec['id'] == 'local':
@@ -3665,6 +3866,8 @@ class AssistantBroker(CheckpointActions):
             threads_out = []
             for t in self.threads:
                 pub_t = {k: v for k, v in t.items() if not str(k).startswith('_')}
+                if t.get('_recognizing'):
+                    pub_t['draft_text'] = ''  # already sent, so the emptied composer must not refill
                 pub_t['starters'] = starter_prompts_for_thread(pub_t, open_apps, home_dir=self.home_dir)
                 pub_t['messages'] = [public_message(m) for m in t['messages']]
                 names = [] if t.get('provider') in INFERENCE_PROVIDERS else list(ext_names)
@@ -3923,7 +4126,7 @@ class AssistantBroker(CheckpointActions):
                 if os.path.isdir(resolved):
                     with self._lock:
                         t = self._find_thread_locked(tid)
-                        if t is not None and t['provider'] in INFERENCE_PROVIDERS:
+                        if t is not None and t['provider'] in INFERENCE_PROVIDERS and t['provider'] != 'local':
                             t['status'] = 'Attach a text file instead. This model cannot read folders.'
                         elif t is not None and resolved not in t['attached_folders']:
                             t['attached_folders'].append(resolved)
