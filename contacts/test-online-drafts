@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sourced by test-online in a disposable home, against the stand-in for the
+# accounts. An unsaved contact survives every way of leaving it, comes back in
+# the editor, and reaches the account only through Create.
+export HOME=/tmp/home-drafts LUMEN_RUN=/tmp/run-drafts XDG_RUNTIME_DIR=/tmp/xdg-drafts
+mkdir -p "$HOME" "$LUMEN_RUN/out" "$XDG_RUNTIME_DIR"
+echo "$LUMEN_TEST_APPEARANCE 4263eb 0" > "$XDG_RUNTIME_DIR/lumen-appearance"
+/opt/contacts-seed
+
+accounts() {
+    rm -f "$LUMEN_RUN/server.ready"
+    python3 /source/contacts/online-hub.py "$1" >>/out/server-drafts.log 2>&1 &
+    srv_pid=$!
+    for _ in $(seq 1 30); do [[ -f "$LUMEN_RUN/server.ready" ]] && break; sleep .1; done
+}
+no_accounts() {
+    kill "$srv_pid"
+    wait "$srv_pid" 2>/dev/null || true
+}
+open_contacts() {
+    log=/out/drafts-$1.log
+    launch_contacts "$log"
+}
+new_contact() {
+    click 90 426
+    wait_log "$log" 'Online contact detail loaded: Aara Abbott'
+    sleep .3
+    click 1034 50
+    sleep .3
+    click 760 168
+}
+draft_back() {
+    wait_log "$log" 'Recovered contact draft, unknown 0'
+    wait_log "$log" 'Draft status: Draft kept on this computer\. Not in your account yet\.'
+    draft_holds "$1"
+    sleep .3
+}
+draft_waits() {
+    wait_log "$log" 'Contact draft waits for avery@northshore\.example'
+    sleep .4
+    if grep -q 'Recovered contact draft' "$log"; then return 1; fi
+    draft_holds "$1"
+}
+no_draft() {
+    sleep .6
+    if grep -q 'Recovered contact draft\|Contact draft waits' "$log" || draft_holds avery@northshore.example; then return 1; fi
+}
+
+accounts full
+
+# A new contact with nothing typed: nothing kept and nothing asked.
+open_contacts untouched
+wait_log "$log" 'Online sources loaded: 3'
+new_contact
+close_contacts
+open_contacts untouched-reopened
+wait_log "$log" 'Online sources loaded: 3'
+no_draft
+
+# With text typed, another contact, a second new contact and another book all
+# leave the editor where it is.
+new_contact
+xdotool type --delay 25 'Qu'
+line=$(wc -l <"$log")
+click 325 250
+xdotool key ctrl+n
+click 90 469
+click 90 136
+sleep .3
+if tail -n "+$((line+1))" "$log" | grep -q 'selected\|detail loaded\|Contacts view'; then exit 1; fi
+click 760 168
+xdotool type --delay 25 'inn'
+sleep .2
+import -window "$win" /out/drafts-01-typed.png
+
+# Quit.
+xdotool key ctrl+q
+left_contacts
+open_contacts after-quit
+draft_back Quinn
+import -window "$win" /out/drafts-02-reopened.png
+# The line is whole in a narrow window too.
+eval "$(xdotool getwindowgeometry --shell "$win" | grep -E '^(WIDTH|HEIGHT)=')"
+xdotool windowsize "$win" 400 640 sleep .6
+import -window "$win" /out/drafts-02-reopened-compact.png
+xdotool windowsize "$win" "$WIDTH" "$HEIGHT" sleep .6
+
+# The session ending, with more typed where the caret was left.
+xdotool windowfocus "$win" type --delay 25 'a'
+sleep .2
+kill -TERM "$app_pid"
+left_contacts
+open_contacts after-session-end
+draft_back Quinna
+
+# The window's Close button.
+xdotool type --delay 25 'b'
+sleep .2
+ask_to_close
+left_contacts
+
+# The account is away at the next opening. No editor can open for it, so the
+# status line says the draft is kept and Review shows what was typed.
+no_accounts
+accounts empty
+open_contacts account-away
+wait_log "$log" 'Online sources loaded: 0'
+draft_waits Quinnab
+import -window "$win" /out/drafts-03-account-away.png
+click 1045 704
+wait_log "$log" 'Waiting contact draft reviewed'
+sleep .4
+import -window "$win" /out/drafts-04-waiting-draft.png
+xdotool key Escape sleep .4
+draft_holds Quinnab
+close_contacts
+
+# The same with the accounts service not running at all.
+no_accounts
+rm -f "$LUMEN_RUN/library.sock"
+open_contacts service-away
+draft_waits Quinnab
+close_contacts
+
+# The account is back: the draft opens in the editor again.
+accounts full
+open_contacts account-back
+draft_back Quinnab
+
+# Cancel is the deliberate way to discard it. The book's contacts return.
+line=$(wc -l <"$log")
+click 571 692
+wait_log "$log" 'Online contacts view: 100 loaded' "$((line+1))"
+if draft_holds Quinn; then exit 1; fi
+close_contacts
+open_contacts discarded
+wait_log "$log" 'Online sources loaded: 3'
+no_draft
+
+# A draft whose account stays away can be discarded from Review.
+new_contact
+xdotool type --delay 25 'Wade'
+sleep .2
+close_contacts
+no_accounts
+accounts empty
+open_contacts discard-waiting
+draft_waits Wade
+click 1045 704
+wait_log "$log" 'Waiting contact draft reviewed'
+xdotool sleep .3 key Tab sleep .12 key Tab sleep .12 key space sleep .4
+wait_log "$log" 'Waiting contact draft discarded'
+if draft_holds Wade; then exit 1; fi
+import -window "$win" /out/drafts-05-waiting-discarded.png
+close_contacts
+no_accounts
+
+# None of it reached the account.
+if grep -q '"op": "write"' "$LUMEN_RUN/server-requests.jsonl"; then exit 1; fi
+echo 'Unsaved online contacts kept across Close, Quit, the session ending and an account that is away'

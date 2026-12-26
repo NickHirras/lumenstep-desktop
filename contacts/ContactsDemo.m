@@ -809,7 +809,8 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     NSString *deletingSource, *deletingId;
     LMContactBarButton *addWork;
     NSString *notice;
-    BOOL noticeIsError, noticeIsPositive;
+    BOOL noticeIsError, noticeIsPositive, saidDraftWaits;
+    CGFloat statusRows;
 
     // Online accounts state
     LMAccountClient *accountClient;
@@ -868,6 +869,10 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 - (void)beginMerge:(id)sender;
 - (void)goBack:(id)sender;
 - (void)updateStatus;
+- (NSString *)statusText;
+- (CGFloat)editStatusRows;
+- (CGFloat)editFooterHeight;
+- (BOOL)draftWaits;
 - (void)showPage:(LMPane)destination;
 - (void)advanceFocus:(BOOL)reverse;
 - (void)focusControl:(NSView *)control;
@@ -2188,6 +2193,12 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
             return;
         }
         NSUInteger count = [onlineRows count];
+        if (!count && editingOnline && ![onlineListSource length]) {
+            // A draft brought back at launch opens before the book is read.
+            drawWrappedSemanticLabel(@"The contacts in this book come back when you save or cancel this draft.",
+                NSMakeRect(19, 18, MAX(20, width - 38), 80), 13.5, NO, LMRawColor(pal.mutedStrong), 4, rtl);
+            return;
+        }
         if (!count) {
             NSString *q = [[search currentValue] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             NSString *empty = [q length] ? [NSString stringWithFormat:@"No matches for “%@”", q] : @"No contacts in this book";
@@ -2677,7 +2688,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
 }
 
 - (NSString *)onlineListCountText {
-    if (editingOnline && ![onlineListSource length]) return @"Recovered draft";
+    if (editingOnline && ![onlineListSource length]) return @"Unsaved draft";
     if (onlineLoading && ![onlineRows count]) return @"Loading…";
     if ([onlineError length] && ![onlineRows count]) return @"Unavailable";
     NSUInteger loaded = [onlineRows count];
@@ -2761,9 +2772,7 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
             NSRectFill(NSMakeRect(detDividerX, workTop, LMStrokeRule, NSHeight(detRect)));
         }
         if (editing || merging) {
-            CGFloat ctrlH = MAX([self isTouchInput] ? LMSizeTouchTarget : LMSizeControl,
-                                ceil(LMTypeActionHeight * [self textScale]) + LMSpace3);
-            CGFloat footerTop = height - (ctrlH + 32);
+            CGFloat footerTop = height - [self editFooterHeight];
             [LMRawColor(pal.border) setFill];
             NSRectFill(NSMakeRect(NSMinX(detRect), footerTop, NSWidth(detRect), LMStrokeRule));
         }
@@ -2831,6 +2840,8 @@ static LMContactBarButton *contactBarButton(NSView *parent, NSString *name, NSSt
     noticeIsError = err;
     noticeIsPositive = pos;
     [self updateStatus];
+    // Longer or shorter words can move the line to or from its own row.
+    if (!restoring && (merging || [fields count]) && statusRows != [self editStatusRows]) [self layoutControls];
     [card setNeedsDisplay:YES];
     [self setNeedsDisplay:YES];
 }

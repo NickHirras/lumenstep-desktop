@@ -527,54 +527,89 @@
     return y+LMSpace4;
 }
 
-- (void)updateStatus {
-    LMPalette p = LMPaletteCurrent();
-    BOOL rtl = LMViewIsRTL(self);
+- (NSString *)statusText {
+    if (!editing && !merging && [recovery objectForKey:@"deletion"]) return @"Deletion unconfirmed. Check the account.";
     NSString *text = notice;
     if (![text length] && merging) text = @"Duplicate moves to Trash · Undo with Ctrl+Z.";
     if (![text length] && editing) text = onlineWriting ? @"Saving…" :
         editingOnline ? @"Enter a name, email or mobile number." : @"Enter a name or company.";
+    if (![text length] && [self draftWaits]) text = jsonBool([recovery objectForKey:@"online"],@"unknown") ?
+        @"Save unconfirmed. Its account is not available." : @"Draft kept on this computer. Its account is not available.";
     if (![text length] && activeOnlineSource) text = onlineError ?: onlineStatus;
-    [feedback setStringValue:text ?: @""];
+    return text ?: @"";
+}
+
+- (BOOL)statusOffersRemedy {
+    return (editingOnline && (uncertain || noticeIsError || disconnected)) ||
+        (!editing && !merging && ([recovery objectForKey:@"deletion"] || [self draftWaits]));
+}
+
+- (CGFloat)controlHeight {
+    return MAX([self isTouchInput] ? LMSizeTouchTarget : LMSizeControl,
+               ceil(LMTypeActionHeight * [self textScale]) + LMSpace3);
+}
+
+- (CGFloat)editFormWidth {
+    CGFloat dw = NSWidth(panes.detail);
+    return LMFormWidth(dw, dw < 460 ? LMLayoutCompactInset : LMSpace8);
+}
+
+// An edit's status line sits between Cancel and Save where its words fit, and
+// on rows of its own above the buttons where they do not, so it is never cut.
+- (CGFloat)editStatusSpan {
+    CGFloat scale = [self textScale];
+    CGFloat span = [self editFormWidth] - ceil(228 * scale);
+    return [self statusOffersRemedy] ? span - ceil(102 * scale) - LMSpace2 : span;
+}
+
+// The height of those rows, or 0 where the line fits between the buttons.
+- (CGFloat)editStatusRows {
+    if (!editing && !merging) return 0;
+    NSString *text = [self statusText];
+    NSDictionary *attributes = [NSDictionary dictionaryWithObject:[feedback font] forKey:NSFontAttributeName];
+    if (ceil([text sizeWithAttributes:attributes].width) + LMSpace2 <= [self editStatusSpan]) return 0;
+    return MAX(20, LMTextHeight(text, [feedback font], [self editFormWidth]) + LMSpace1);
+}
+
+- (CGFloat)editFooterHeight {
+    CGFloat rows = [self editStatusRows];
+    return [self controlHeight] + 32 + (rows ? rows + LMSpace1 : 0);
+}
+
+- (void)updateStatus {
+    LMPalette p = LMPaletteCurrent();
+    BOOL rtl = LMViewIsRTL(self);
+    NSString *text = [self statusText];
+    [feedback setStringValue:text];
     [feedback setToolTip:text];
     [feedback setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
     [feedback setTextColor:LMRawColor(noticeIsError ? p.critical : noticeIsPositive ? p.success : p.mutedStrong)];
-    BOOL check = (editingOnline && (uncertain || noticeIsError || disconnected)) ||
-        (!editing && !merging && ([recovery objectForKey:@"deletion"] || [recovery objectForKey:@"online"]));
+    BOOL check = [self statusOffersRemedy];
     [remedy setHidden:!check];
+    CGFloat scale = [self textScale], ctrlH = [self controlHeight];
+    CGFloat dx = NSMinX(panes.detail), dw = NSWidth(panes.detail), height = NSHeight([self bounds]);
+    NSRect detailBand = NSMakeRect(dx, 0, dw, height);
+    CGFloat remW = ceil(102 * scale), nudge = round(warningNudge.value);
     if (check) {
-        CGFloat scale = [self textScale];
-        CGFloat ctrlH = MAX([self isTouchInput] ? LMSizeTouchTarget : LMSizeControl,
-                            ceil(LMTypeActionHeight * scale) + LMSpace3);
-        CGFloat dx = NSMinX(panes.detail), dw = NSWidth(panes.detail), height = NSHeight([self bounds]);
         NSString *remTitle = uncertain || !editing ? @"Review" : @"Account";
-        [remedy configure:uncertain || !editing ? @"Review the unconfirmed change" : @"Check Online Accounts"
+        [remedy configure:uncertain || (!editing && [recovery objectForKey:@"deletion"]) ? @"Review the unconfirmed change" :
+                !editing ? @"Review the draft" : @"Check Online Accounts"
                     label:remTitle selected:NO palette:p];
-        NSRect detailBand = NSMakeRect(dx, 0, dw, height);
-        CGFloat remW = ceil(102 * scale);
-        if (editing || merging) {
-            CGFloat formW = LMFormWidth(dw, dw < 460 ? LMLayoutCompactInset : LMSpace8);
-            CGFloat formLead = floor((dw - formW) / 2.0);
-            CGFloat btnY = height - ctrlH - 18;
-            CGFloat remX = dx + formLead + formW - ceil(116 * scale) - LMSpace2 - remW;
-            [remedy setFrame:LMLogicalRect(detailBand, NSMakeRect(remX, btnY, remW, ctrlH), rtl)];
-            CGFloat fbStart = dx + formLead + ceil(92 * scale) + LMSpace3;
-            CGFloat fbWidth = remX - LMSpace2 - fbStart;
-            if (fbWidth >= 120) {
-                [feedback setFrame:LMLogicalRect(detailBand,
-                    NSMakeRect(fbStart + round(warningNudge.value), btnY + 4, fbWidth, ctrlH - 4), rtl)];
-            } else {
-                [feedback setFrame:LMLogicalRect(detailBand,
-                    NSMakeRect(dx + 16 + round(warningNudge.value), btnY - 22, MAX(1, dw - 32), 20), rtl)];
-            }
-        } else {
-            CGFloat remY = height - ctrlH - 6;
-            [remedy setFrame:LMLogicalRect(detailBand, NSMakeRect(dx + dw - remW - 20, remY, remW, ctrlH), rtl)];
-            [feedback setFrame:LMLogicalRect(detailBand,
-                NSMakeRect(dx + 20 + round(warningNudge.value), height - 34, MAX(1, dw - remW - 48), 24), rtl)];
-        }
-        if (!editing && [recovery objectForKey:@"deletion"])
-            [feedback setStringValue:@"Deletion unconfirmed. Check the account."];
+    }
+    if (editing || merging) {
+        CGFloat formW = [self editFormWidth], formLead = floor((dw - formW) / 2.0);
+        CGFloat btnY = height - ctrlH - 18;
+        [remedy setFrame:LMLogicalRect(detailBand, NSMakeRect(
+            dx + formLead + formW - ceil(116 * scale) - LMSpace2 - remW, btnY, remW, ctrlH), rtl)];
+        CGFloat rows = [self editStatusRows];
+        NSRect line = rows ? NSMakeRect(dx + formLead + nudge, btnY - 10 - rows, formW, rows) :
+            NSMakeRect(dx + formLead + ceil(104 * scale) + nudge, btnY + 6, MAX(1, [self editStatusSpan]), 24);
+        [feedback setFrame:LMLogicalRect(detailBand, line, rtl)];
+    } else if (check) {
+        CGFloat remY = height - ctrlH - 6;
+        [remedy setFrame:LMLogicalRect(detailBand, NSMakeRect(dx + dw - remW - 20, remY, remW, ctrlH), rtl)];
+        [feedback setFrame:LMLogicalRect(detailBand,
+            NSMakeRect(dx + 20 + nudge, height - 34, MAX(1, dw - remW - 48), 24), rtl)];
     }
     [self syncProgressIndicator];
 }
@@ -769,14 +804,15 @@
     }
     if (detail) {
         NSRect detailBand = NSMakeRect(dx, 0, dw, height);
-        CGFloat formW = LMFormWidth(dw, dw < 460 ? LMLayoutCompactInset : LMSpace8);
+        CGFloat formW = [self editFormWidth];
         CGFloat formLead = floor((dw - formW) / 2.0);
         CGFloat btnY = height - ctrlH - 18;
         [cancel setFrame:LMLogicalRect(detailBand, NSMakeRect(dx + formLead, btnY, ceil(92 * scale), ctrlH), rtl)];
         [done setFrame:LMLogicalRect(detailBand, NSMakeRect(dx + formLead + formW - ceil(116 * scale), btnY, ceil(116 * scale), ctrlH), rtl)];
 
         CGFloat cardTop = (compact && inDraftOrMerge) ? LMSizeHeader : workTop;
-        CGFloat footerH = inDraftOrMerge ? (ctrlH + 32) : 44;
+        statusRows = [self editStatusRows];
+        CGFloat footerH = inDraftOrMerge ? [self editFooterHeight] : 44;
         CGFloat avail = MAX(1, height - cardTop - footerH);
         [cardScroll setFrame:NSMakeRect(dx + ((!rtl && (rows || nav)) ? 1 : 0), cardTop,
                                         MAX(1, dw - ((rows || nav) ? 1 : 0)), avail)];
@@ -789,20 +825,9 @@
             doc = [self layoutCard:[cardScroll contentSize].width];
         }
         [card setFrameSize:NSMakeSize([cardScroll contentSize].width, MAX(doc, avail))];
-        CGFloat fbY = inDraftOrMerge ? (cardTop - 36 >= LMSizeHeader ? cardTop - 36 : height - footerH - 22)
-                                     : (height - 34);
-        if (inDraftOrMerge) {
-            // Place status message cleanly between Cancel and Save when wide, or above footer when narrow.
-            CGFloat midSpan = formW - ceil(228 * scale);
-            if (midSpan >= 160) {
-                [feedback setFrame:LMLogicalRect(detailBand,
-                    NSMakeRect(dx + formLead + ceil(104 * scale) + round(warningNudge.value),
-                               btnY + 6, midSpan, 24), rtl)];
-            } else {
-                [feedback setFrame:LMLogicalRect(detailBand,
-                    NSMakeRect(dx + 16 + round(warningNudge.value), btnY - 22, MAX(1, dw - 32), 20), rtl)];
-            }
-        } else {
+        CGFloat fbY = height - 34;
+        // updateStatus places an edit's status line.
+        if (!inDraftOrMerge) {
             CGFloat side = ![busyLoader isHidden] ? round(LMSizeLoading * scale) : 0;
             if (side > 0) {
                 [busyLoader setFrame:LMLogicalRect(detailBand,

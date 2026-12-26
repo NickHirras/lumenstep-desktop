@@ -101,8 +101,22 @@ wait "$pid"
 if grep -q 'Contacts close deferred' more.log; then exit 1; fi
 open_contacts
 shot mid-edit-restored
+test "$(grep -c 'Draft status: Draft kept on this computer. Not saved yet.' more.log)" -eq 2
 xdotool key ctrl+s sleep .3
 grep -q 'Contact saved: MidClose Morgan' more.log
+# A new contact closed before saving comes back the same way when the session
+# ends, and Cancel discards it.
+xdotool key ctrl+n sleep .4 type --delay 40 NewClose
+sleep .3
+kill -TERM "$pid"
+timeout 5 tail --pid="$pid" -f /dev/null
+wait "$pid"
+grep -aq NewClose "$path"
+open_contacts
+shot new-contact-restored
+test "$(grep -c 'Draft status: Draft kept on this computer. Not saved yet.' more.log)" -eq 3
+xdotool key Escape sleep .4
+if grep -aq NewClose "$path"; then exit 1; fi
 # Frictionless close mid-new-list saves list draft silently and restores on relaunch.
 click 90 700
 xdotool type --delay 45 'DraftList'

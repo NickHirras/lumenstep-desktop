@@ -28,10 +28,35 @@ wait_log() {
     return 1
 }
 
-close_contacts() {
-    xdotool windowfocus "$win" key ctrl+w
+# Contacts has left, and without an error.
+left_contacts() {
     timeout 5 tail --pid="$app_pid" -f /dev/null
     wait "$app_pid"
+}
+
+close_contacts() {
+    xdotool windowfocus "$win" key ctrl+w
+    left_contacts
+}
+
+# What a window's Close button asks of the app.
+ask_to_close() {
+    python3 - "$win" <<'PY'
+import sys
+from Xlib import X, display, protocol
+d = display.Display()
+window = d.create_resource_object("window", int(sys.argv[1]))
+event = protocol.event.ClientMessage(window=window, client_type=d.intern_atom("WM_PROTOCOLS"),
+    data=(32, [d.intern_atom("WM_DELETE_WINDOW"), X.CurrentTime, 0, 0, 0]))
+window.send_event(event)
+d.sync()
+PY
+}
+
+# The typed text an unsaved contact is kept as, private to the account.
+draft_holds() {
+    local file=$HOME/.local/state/lumenstep/contacts/recovery.plist
+    [[ -f $file && $(stat -c %a "$file") == 600 && $(stat -c %a "${file%/*}") == 700 ]] && grep -aq -- "$1" "$file"
 }
 
 launch_contacts() {
@@ -150,11 +175,23 @@ import -window "$win" /out/07-online-edit-saved.png
 click 1034 50
 sleep .3
 click 760 168
-xdotool type --delay 25 'Soren'
-# Close must preserve unsaved text in the currently focused field.
-xdotool key ctrl+w sleep .3
-kill -0 "$app_pid"
-import -window "$win" /out/08-close-with-edits.png
+xdotool type --delay 25 'Sor'
+sleep .2
+import -window "$win" /out/08-new-typed.png
+# Closing asks nothing, sends nothing to the account and keeps what was typed
+# on this computer, including the field still being typed in.
+close_contacts
+draft_holds Sor
+test "$(grep -c '"op": "write"' "$LUMEN_RUN/server-requests.jsonl")" = 1
+# Opening Contacts again brings the draft back in the editor, says that it is
+# not in the account yet, and leaves the caret where it was.
+log=/out/reopened-app.log
+launch_contacts "$log"
+wait_log "$log" 'Recovered contact draft, unknown 0'
+wait_log "$log" 'Draft status: Draft kept on this computer\. Not in your account yet\.'
+sleep .35
+import -window "$win" /out/08-draft-reopened.png
+xdotool type --delay 25 'en'
 click 760 238
 xdotool type --delay 25 'Lindqvist'
 click 760 306
@@ -171,26 +208,29 @@ import -window "$win" /out/08-online-work.png
 click 1020 696
 click 1020 696
 import -window "$win" /out/08-online-saving.png
-wait_log /out/full-app.log 'Online contact write accepted \(create\): Contact created'
+wait_log "$log" 'Online contact write accepted \(create\): Contact created'
 sleep .25
+# Saved to the account, so the kept draft is gone.
+if draft_holds Soren; then exit 1; fi
 
 # 8. Test live accountsChanged refresh (retains selection & updates Aara Abbott's job/notes)
+line=$(wc -l <"$log")
 touch "$LUMEN_RUN/mutate.trigger"
-wait_log /out/full-app.log 'Online accounts changed: refreshing'
+wait_log "$log" 'Online accounts changed: refreshing' "$((line+1))"
 sleep .8
 
 # 9. Delete from the refreshed online contact card via LMReview confirmation.
 click 936 114
 xdotool sleep .25 key Tab sleep .12 key space sleep .3
-wait_log /out/full-app.log 'Online contact write accepted \(delete\): Contact deleted'
-wait_log /out/full-app.log 'Online contacts view: 100 loaded \(total 9999, more 1\)'
+wait_log "$log" 'Online contact write accepted \(delete\): Contact deleted'
+wait_log "$log" 'Online contacts view: 100 loaded \(total 9999, more 1\)'
 sleep .25
 import -window "$win" /out/08-online-deleted.png
 
 # 10. Click read-only book "Studio Directory" (winY ~469)
 click 90 469
-wait_log /out/full-app.log 'Online source selected: Studio Directory'
-wait_log /out/full-app.log 'Online contact detail loaded: Amara Okafor'
+wait_log "$log" 'Online source selected: Studio Directory'
+wait_log "$log" 'Online contact detail loaded: Amara Okafor'
 sleep .35
 import -window "$win" /out/09-online-readonly.png
 
@@ -210,14 +250,14 @@ grep -q 'amara.okafor@northshore.example' /out/amara-okafor.vcf
 
 # 11. Click empty online book "Project Leads" (winY ~538)
 click 90 538
-wait_log /out/full-app.log 'Online source selected: Project Leads'
-wait_log /out/full-app.log 'Online contacts view: 0 loaded \(total 0, more 0\)'
+wait_log "$log" 'Online source selected: Project Leads'
+wait_log "$log" 'Online contacts view: 0 loaded \(total 0, more 0\)'
 sleep .35
 import -window "$win" /out/10-online-empty-book.png
 
 # Click "Online Accounts…" button in empty state (x = 486 + 180 + 70 = 736, y = 292)
 click 736 292
-wait_log /out/full-app.log 'Online accounts settings opened'
+wait_log "$log" 'Online accounts settings opened'
 grep -qx 'accounts' "$LUMEN_RUN/out/show-settings"
 
 # Copy server request log for inspection
@@ -266,9 +306,14 @@ kill "$srv_pid"
 wait "$srv_pid" 2>/dev/null || true
 
 # =====================================================================
+# SUITE 3: Every way of leaving an unsaved contact keeps what was typed
+# =====================================================================
+source /source/contacts/test-online-drafts
+
+# =====================================================================
 # Protocol & Error Assertions
 # =====================================================================
-if grep -Ei 'exception|unrecognized selector' /out/full-app.log /out/dark-app.log /out/empty-app.log; then
+if grep -Ei 'exception|unrecognized selector' /out/full-app.log /out/reopened-app.log /out/dark-app.log /out/empty-app.log /out/drafts-*.log; then
     echo "FOUND OBJECTIVE-C EXCEPTION IN LOGS!" >&2
     exit 1
 fi

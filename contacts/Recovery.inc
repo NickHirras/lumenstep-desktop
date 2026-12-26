@@ -228,8 +228,14 @@
     [self layoutControls];
 }
 
+// A draft for an online book that Contacts cannot open now, because its account
+// has answered without that book or cannot answer at all.
+- (BOOL)draftWaits {
+    return !editing && !merging && [recovery objectForKey:@"online"] && (onlineSourcesLoaded || !onlineAvailable);
+}
+
 - (void)restoreDraft {
-    if (editing || merging || onlineWriting || creatingGroup) return;
+    if (editing || merging || onlineWriting || creatingGroup || [LMReview activeIn:[self window]]) return;
     NSDictionary *draft = [recovery objectForKey:@"local"] ?: [recovery objectForKey:@"online"];
     if (![draft isKindOfClass:[NSDictionary class]]) {
         NSString *groupDraft = [recovery objectForKey:@"groupDraft"];
@@ -260,7 +266,12 @@
             if ([source isEqual:jsonString(bookInfo,@"source")] &&
                 [jsonString(draft,@"account") isEqual:jsonString(bookInfo,@"account")]) match = bookInfo;
         if (!match) {
-            [self showNotice:@"Online draft paused. Check the original account." isError:YES isPositive:NO];
+            // The status line and Review speak for it until the account returns.
+            if ([self draftWaits] && !saidDraftWaits) {
+                saidDraftWaits = YES;
+                LMAnnounce(self,[self statusText]);
+                ContactLog(@"Contact draft waits for %@",jsonString(draft,@"account"));
+            }
             return;
         }
         [activeOnlineSource release]; activeOnlineSource = [match retain];
@@ -268,6 +279,7 @@
         [selectedOnlineDetail release]; selectedOnlineDetail = [base copy];
         [selectedOnlineRow release]; selectedOnlineRow = nil;
         [onlineRows removeAllObjects]; [onlineRowIds removeAllObjects];
+        [onlineListSource release]; onlineListSource = nil;
         if (base) {
             [onlineRows addObject:base];
             [onlineRowIds addObject:selectedOnlineId];
@@ -326,26 +338,46 @@
         [[field currentEditor] setSelectedRange:focusRange];
     restoring = NO;
     [self showNotice:uncertain ? @"Save unconfirmed. Check the account before discarding." :
-        @"Recovered draft on this device. Review before saving." isError:uncertain isPositive:NO];
-    if (!uncertain && [self workFieldsBlocked]) [self showNotice:@"Work fields unavailable. Copy your draft or check account access." isError:YES isPositive:NO];
+        online ? @"Draft kept on this computer. Not in your account yet." :
+        @"Draft kept on this computer. Not saved yet." isError:uncertain isPositive:NO];
     ContactLog(@"Recovered contact draft, unknown %d",uncertain);
+    ContactLog(@"Draft status: %@",notice);
+    if (!uncertain && [self workFieldsBlocked]) [self showNotice:@"Work fields unavailable. Copy your draft or check account access." isError:YES isPositive:NO];
 }
 
 - (void)reviewStatus:(id)sender {
     [remedy acknowledgePress];
-    if (uncertain || (!editing && [recovery objectForKey:@"deletion"])) {
-        NSDictionary *entry = [recovery objectForKey:uncertain ? @"online" : @"deletion"];
-        NSString *name = uncertain ? [[entry objectForKey:@"values"] componentsJoinedByString:@"\n"] :
+    NSDictionary *waiting = [self draftWaits] ? [recovery objectForKey:@"online"] : nil;
+    BOOL deletion = !editing && [recovery objectForKey:@"deletion"];
+    // A save that was sent and never answered stays unconfirmed while its account is away.
+    BOOL unconfirmed = uncertain || (!deletion && jsonBool(waiting,@"unknown"));
+    if (unconfirmed || deletion) {
+        NSDictionary *entry = [recovery objectForKey:unconfirmed ? @"online" : @"deletion"];
+        NSString *name = unconfirmed ? [[entry objectForKey:@"values"] componentsJoinedByString:@"\n"] :
             jsonString(entry,@"name");
         NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nCheck the original account independently. "
             @"Discard removes this local recovery copy only. It cannot reverse a change already received by the service.",
             jsonString(entry,@"account"),name];
         LMReview *review = [LMReview presentIn:[self window] header:LMSizeHeader
-            title:uncertain ? @"Save unconfirmed" : @"Deletion unconfirmed" explanation:message
+            title:unconfirmed ? @"Save unconfirmed" : @"Deletion unconfirmed" explanation:message
             confirm:@"Discard Copy" target:self action:@selector(finishReview:)];
         [review offerSave:@"Accounts…"];
         [self styleReview:review];
-    } else if (editingOnline || [recovery objectForKey:@"online"]) {
+    } else if (waiting) {
+        // Show what was typed, since no editor can open without the account.
+        NSDictionary *entry = waiting;
+        NSMutableArray *typed = [NSMutableArray array];
+        for (NSString *value in [entry objectForKey:@"values"]) if ([value length]) [typed addObject:value];
+        NSString *message = [NSString stringWithFormat:@"%@\n%@\n\nThis draft is kept on this computer and is not in "
+            @"the account yet. When the account is available again, Contacts opens the draft so you can finish it.",
+            jsonString(entry,@"account"),[typed componentsJoinedByString:@"\n"]];
+        LMReview *review = [LMReview presentIn:[self window] header:LMSizeHeader
+            title:@"Draft waiting for its account" explanation:message
+            confirm:@"Discard Draft" target:self action:@selector(finishReview:)];
+        [review offerSave:@"Accounts…"];
+        [self styleReview:review];
+        ContactLog(@"Waiting contact draft reviewed");
+    } else if (editingOnline) {
         [self openOnlineSettings:sender];
     } else if (editing) [self commitEdits:sender];
     else [self requestOnlineSources];
@@ -354,8 +386,10 @@
 - (void)finishReview:(LMReview *)review {
     if ([review choseSave]) { [self openOnlineSettings:nil]; return; }
     if (![review confirmed]) return;
-    NSString *key = uncertain ? @"online" : @"deletion";
+    // The sheet was about a save, open or waiting for its account, else about the unconfirmed deletion.
+    NSString *key = uncertain || ![recovery objectForKey:@"deletion"] ? @"online" : @"deletion";
     NSDictionary *entry = [[[recovery objectForKey:key] retain] autorelease];
+    BOOL waiting = !uncertain && [key isEqual:@"online"] && !jsonBool(entry,@"unknown");
     [recovery removeObjectForKey:key];
     if (![store flush:recovery]) {
         [recovery setObject:entry forKey:key];
@@ -363,7 +397,8 @@
         return;
     }
     if (uncertain) [self closeEditForm];
-    [self showNotice:@"Local recovery copy discarded"];
+    [self showNotice:waiting ? @"Draft discarded" : @"Local recovery copy discarded"];
+    if (waiting) ContactLog(@"Waiting contact draft discarded");
     [self layoutControls];
 }
 
