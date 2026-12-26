@@ -86,6 +86,10 @@ def set_dark(runtime, dark):
         reload_compositor()
 
 
+# The one answer of change() that means nothing was saved.
+REFUSED = 'Choose a different primary layout first.'
+
+
 class Profile:
     def __init__(self, runtime, home, system=None):
         self.config = runtime / 'input-config'
@@ -165,7 +169,7 @@ class Profile:
             raise ValueError()
         new = dict(self.values, **{key:value})
         if key == 'second' and value and (not new.get('layout') or new['layout'] == value):
-            return 'Choose a different primary layout first.'
+            return REFUSED
         if key == 'layout' and (not value or new.get('second') == value):
             new['second'] = ''
         write(self.path, json.dumps(new).encode())
