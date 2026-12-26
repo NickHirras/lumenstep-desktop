@@ -555,7 +555,7 @@ if __name__ == "__main__":
             result = {"error": str(exc)}
         except Exception as exc:
             report("settings", exc)
-            result = {"error": "Check account settings and unlock your keyring."}
+            result = {"error": "That didn't work. Unlock your saved passwords if asked, then try again."}
         print(json.dumps(result))
     else:
         private(ROOT)

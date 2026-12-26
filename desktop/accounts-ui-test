@@ -11,7 +11,7 @@ podman run -e LUMEN_TEST_APPEARANCE="$mode" --pull=never --rm --init --network=n
     -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" -v "$PWD/$out:/out" \
     "${LUMEN_TEST_IMAGE:-localhost/lumen-goa-test}" bash -ec '
     rm -rf /tmp/build-ui && mkdir /tmp/build-ui && cd /tmp/build-ui
-    cp -r /source/desktop /source/kit . && mkdir -p /out/LumenSettings.app
+    cp -r /source/desktop /source/kit /source/google . && mkdir -p /out/LumenSettings.app
     bash desktop/build-settings /out/LumenSettings.app
     export HOME=$PWD/home XDG_RUNTIME_DIR=$PWD/run && mkdir -m700 "$HOME" "$XDG_RUNTIME_DIR"
     echo "$LUMEN_TEST_APPEARANCE 1766D8 0" > "$XDG_RUNTIME_DIR/lumen-appearance"

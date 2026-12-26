@@ -11,6 +11,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -20,26 +22,37 @@ SERVICES = ('mail', 'calendar', 'contacts', 'files')
 LIST_TIMEOUT, WRITE_TIMEOUT, ADD_TIMEOUT = 20, 30, 90
 UNAVAILABLE = 'Online Accounts is not installed. Install the lumenstep-accounts package.'
 FAILED = 'The account service did not answer. Try again in a moment.'
+# Shown from the moment Drive is switched on until the browser sign-in is over, in the order it happens.
+# The page has two lines for it, at any width.
+DRIVE_SIGN_IN = 'Google asks once more in your browser, to show Drive in Files. Choose the same account.'
+# What the hub says for the log: a fixed word for the part, then why, in words of its own choosing.
+LOG_LINE = re.compile(r'Online Accounts [a-z]+ [\w .,:-]{1,160}')
 
 
 def hub_call(request, timeout, hub=HUB):
     """Run one control request and return its reply dictionary.
 
     Never include the request or the service's diagnostics in a result. Either
-    can carry a password or an address the person typed.
+    can carry a password or an address the person typed. The log gets only the
+    lines the hub wrote for it, which say why something failed and carry neither.
     """
     if not os.path.isfile(hub):
         return {'error': UNAVAILABLE}
-    try:
-        done = subprocess.run(
-            ['/usr/bin/python3', '-B', '-E', '-s', hub, 'control'],
-            input=json.dumps(request).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=timeout, cwd='/', check=False)
-        reply = json.loads(done.stdout.decode('utf-8', 'replace'))
-    except subprocess.TimeoutExpired:
-        return {'error': FAILED}
-    except (OSError, ValueError):
-        return {'error': FAILED}
+    # A file, not a pipe: nothing the hub starts can hold it open and keep the reply waiting.
+    with tempfile.TemporaryFile() as said:
+        try:
+            done = subprocess.run(
+                ['/usr/bin/python3', '-B', '-E', '-s', hub, 'control'],
+                input=json.dumps(request).encode(), stdout=subprocess.PIPE, stderr=said,
+                timeout=timeout, cwd='/', check=False)
+            reply = json.loads(done.stdout.decode('utf-8', 'replace'))
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            reply = {'error': FAILED}
+        finally:
+            said.seek(0)
+            for line in said.read(16384).decode('utf-8', 'replace').splitlines()[:8]:
+                if LOG_LINE.fullmatch(line):
+                    print(line, file=sys.stderr, flush=True)
     return reply if isinstance(reply, dict) else {'error': FAILED}
 
 
@@ -199,7 +212,7 @@ class OnlineAccounts:
         self.note, self.problem = '', ''
         consent = service == 'files' and on
         if consent:
-            self.note = 'Finish rclone sign-in for Google Drive in your browser. Choose the same account.'
+            self.note = DRIVE_SIGN_IN
         # Move the switch immediately. The service reply settles it.
         account['enabled'] = [s for s in SERVICES if s == service and on or
                               s != service and s in account['enabled']]

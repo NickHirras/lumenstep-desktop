@@ -92,7 +92,7 @@ def keyring():
     import secretstorage
     collection = secretstorage.get_default_collection(secretstorage.dbus_init())
     if collection.is_locked() and collection.unlock():
-        raise Notice("Unlock your keyring to continue.")
+        raise Notice("Your saved passwords are locked. Unlock them with your password to continue.")
     return collection
 
 
@@ -193,5 +193,5 @@ def control(req):
                     item.update(attention=True, status=failures[key])
                     continue
                 mount = mounted.get("Google Drive · " + item["email"])
-                item["status"] = mount.get("status", "Drive mounted") if mount else "Connecting Drive…"
+                item["status"] = mount.get("status", "Drive is in Files") if mount else "Getting Drive ready…"
         return {"accounts": [item for item, _ in found.values()]}

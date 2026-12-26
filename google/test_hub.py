@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Offline library invariants. All stores, credentials and transports are synthetic."""
+import contextlib
+import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -26,6 +29,7 @@ class LibraryTests(unittest.TestCase):
             patcher = patch.object(module, "ROOT", self.root)
             patcher.start()
             self.addCleanup(patcher.stop)
+        drive_mount.log.last = None
         self.library = hub.Library(self.root)
         self.backend = Mock()
         self.item = dict(email="one@example.invalid", attention=False, enabled=["mail"])
@@ -474,8 +478,102 @@ class LibraryTests(unittest.TestCase):
         response.status = 200
         response.read.return_value = b'{"user":{"emailAddress":"one@example.invalid"}}'
         drive_mount.check_identity(path, "one@example.invalid")
-        with self.assertRaises(Notice):
+        said = io.StringIO()
+        with self.assertRaises(Notice) as refused, contextlib.redirect_stderr(said):
             drive_mount.check_identity(path, "two@example.invalid")
+        # The person is told which account to choose. The log is told why, and names nobody.
+        self.assertEqual(str(refused.exception), drive_mount.DIFFERENT.format(email="two@example.invalid"))
+        self.assertEqual(said.getvalue(), "Online Accounts drive signed in as another account\n")
+        response.status = 403
+        with self.assertRaises(Notice) as refused, contextlib.redirect_stderr(said):
+            drive_mount.check_identity(path, "one@example.invalid")
+        self.assertEqual(str(refused.exception), drive_mount.UNCONFIRMED)
+
+    @patch.object(drive_mount, "keyring")
+    @patch.object(drive_mount, "check_identity")
+    @patch.object(drive_mount.subprocess, "run")
+    def test_a_drive_sign_in_that_fails_says_what_to_do_and_logs_why(self, run, check, ring):
+        def attempt():
+            said = io.StringIO()
+            with self.assertRaises(Notice) as refused, contextlib.redirect_stderr(said), \
+                    patch.dict(os.environ, HOME=str(self.root), LUMEN_RUN=str(self.root)), \
+                    patch.object(drive_mount, "PACKAGED_CLIENT", self.root / "absent.json"):
+                drive_mount.authorize("sample", "user@example.test")
+            return str(refused.exception), said.getvalue()
+
+        # The page in the browser was closed, refused or left too long.
+        for error in (subprocess.CalledProcessError(1, "rclone"), subprocess.TimeoutExpired("rclone", 165)):
+            run.side_effect = error
+            self.assertEqual(attempt(), (drive_mount.UNFINISHED, "Online Accounts drive rclone config did not finish "
+                                         "the browser sign-in " + type(error).__name__ + "\n"))
+        # No page was ever shown.
+        run.side_effect = FileNotFoundError()
+        self.assertEqual(attempt()[0], drive_mount.NOT_SET_UP)
+        # The page was finished, and what came of it could not be checked or kept.
+        run.side_effect = None
+        check.side_effect = OSError("unreachable user@example.test")
+        message, logged = attempt()
+        self.assertEqual(message, drive_mount.UNSAVED)
+        self.assertEqual(logged, "Online Accounts drive identity check or keyring item failed after the browser "
+                                 "sign-in OSError\n")
+        check.side_effect = None
+        ring.return_value.create_item.side_effect = RuntimeError()
+        self.assertEqual(attempt()[0], drive_mount.UNSAVED)
+        ring.side_effect = Notice("Your saved passwords are locked.")
+        self.assertEqual(attempt()[0], "Your saved passwords are locked.")
+
+    @patch.object(drive_mount, "keyring")
+    @patch.object(drive_mount.subprocess, "Popen")
+    def test_a_drive_that_cannot_open_says_what_to_do_and_logs_why(self, launch, keyring):
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)):
+            mounts = drive_mount.Mounts(self.root / "login")
+        mounts.manifest.parent.mkdir()
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            # Nothing saved for this account to sign in with.
+            keyring.return_value.search_items.return_value = []
+            mounts.update(dict(a="alex@work.example"))
+            self.assertEqual(mounts.errors, dict(a=drive_mount.SIGN_IN_AGAIN))
+            # Tried again, it says the same to the person and nothing more to the log.
+            mounts.retry.clear()
+            mounts.update(dict(a="alex@work.example"))
+            self.assertEqual(mounts.errors, dict(a=drive_mount.SIGN_IN_AGAIN))
+            # The part that shows Drive could not be started.
+            mounts.retry.clear()
+            keyring.return_value.search_items.return_value = [Mock(get_secret=lambda: b"config")]
+            launch.side_effect = FileNotFoundError("/usr/bin/rclone")
+            mounts.update(dict(a="alex@work.example"))
+            self.assertEqual(mounts.errors, dict(a=drive_mount.NOT_OPENED))
+            # It started, then stopped.
+            mounts.retry.clear()
+            launch.side_effect = lambda *a, **kw: Mock(poll=Mock(return_value=None), returncode=None)
+            with patch.object(Path, "is_mount", return_value=True):
+                mounts.update(dict(a="alex@work.example"))
+                self.assertEqual(mounts.errors, {})
+                entry = json.loads(mounts.manifest.read_bytes())["Google Drive · alex@work.example"]
+                self.assertEqual(entry["status"], drive_mount.READY)
+                process = mounts.active["a"][0]
+                process.poll.return_value, process.returncode = 1, 1
+                with patch.object(drive_mount.subprocess, "run"):
+                    mounts.update(dict(a="alex@work.example"))
+            self.assertEqual(mounts.errors, dict(a=drive_mount.STOPPED))
+            self.assertEqual(json.loads(mounts.error_file.read_bytes()), dict(a=drive_mount.STOPPED))
+        self.assertEqual(said.getvalue().splitlines(), [
+            "Online Accounts drive no rclone configuration in the keyring",
+            "Online Accounts drive could not start rclone mount: check the keyring, rclone and FUSE FileNotFoundError",
+            "Online Accounts drive rclone mount exited with status 1"])
+        self.assertNotIn("alex@work.example", said.getvalue())
+
+    def test_what_a_person_reads_about_drive_names_no_machinery(self):
+        said = [getattr(drive_mount, name) for name in (
+            "DIFFERENT", "UNCONFIRMED", "UNFINISHED", "UNSAVED", "NOT_SET_UP", "SIGN_IN_AGAIN", "ELSEWHERE",
+            "STOPPED", "NOT_OPENED", "READY")]
+        for sentence in said:
+            for word in ("rclone", "mount", "remote", "oauth", "token", "consent", "daemon", "config", "fuse",
+                         "keyring", "/", "error"):
+                self.assertNotIn(word, sentence.casefold(), sentence)
+            # The account's row has room for 160 characters.
+            self.assertLessEqual(len(sentence.format(email="a" * 40)), 160, sentence)
 
 
 if __name__ == "__main__":

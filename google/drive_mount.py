@@ -9,11 +9,39 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 from profiles import ROOT, Notice, keyring, private, save
+
+
+# What the person reads says what it means for them and what to do next. Why it
+# happened, in the words of the parts that do the work, goes to the log. The
+# first five are shown under the page, which has two lines for them.
+DIFFERENT = "That was a different Google account. Turn on Drive again and choose {email}."
+UNCONFIRMED = "Google didn't say which account that was. Turn on Drive to try again."
+UNFINISHED = "The Google page wasn't finished. Turn on Drive to try again."
+UNSAVED = "Drive couldn't be turned on. Check that you're online, then turn on Drive again."
+NOT_SET_UP = "Drive isn't set up correctly on this computer. Mail, calendar and contacts still work."
+SIGN_IN_AGAIN = "Drive needs you to sign in again. Turn Drive off, then on."
+ELSEWHERE = "Drive is open in another session of this account on this computer. Log out there to use it here."
+STOPPED = "Drive stopped and is trying again. If this stays, check that you're online, or turn Drive off, then on."
+NOT_OPENED = "Drive couldn't open and is trying again. If this stays, turn Drive off, then on."
+READY = "Drive is in Files · Changes upload on their own"
+
+
+def log(reason, error=None):
+    # Never log server replies, request data, identities, tokens or exception text.
+    line = " ".join(["Online Accounts drive", reason, *([type(error).__name__] if error else [])])
+    # A Drive that cannot open is tried again every minute and a half. Say why once, not each time.
+    if line != log.last:
+        log.last = line
+        print(line, file=sys.stderr, flush=True)
+
+
+log.last = None
 
 
 def attributes(key):
@@ -35,10 +63,12 @@ def check_identity(path, email):
                            headers={"Authorization": "Bearer " + token})
         response = connection.getresponse()
         if response.status != 200:
-            raise Notice("Drive could not confirm the signed-in account.")
+            log("identity check answered %s" % response.status)
+            raise Notice(UNCONFIRMED)
         identity = json.loads(response.read(16384))["user"]["emailAddress"]
         if identity.casefold() != email.casefold():
-            raise Notice("Sign in to Drive with the same Google account you selected in Settings.")
+            log("signed in as another account")
+            raise Notice(DIFFERENT.format(email=email))
     finally:
         connection.close()
 
@@ -77,20 +107,30 @@ def authorize(key, email):
         path = Path(work) / "rclone.conf"
         try:
             registered = configure_client(path)
-        except (KeyError, ValueError, TypeError, OSError, RecursionError):
-            raise Notice("Check the Google Desktop client file and its permissions.") from None
+        except (KeyError, ValueError, TypeError, OSError, RecursionError) as error:
+            log("client registration file unusable: check google-client.json and its permissions", error)
+            raise Notice(NOT_SET_UP) from None
         action = ["update", "lumen"] if registered else ["create", "lumen", "drive"]
         try:
             subprocess.run(["/usr/bin/rclone", "--config", str(path), "config", *action,
                             "scope", "drive", "config_is_local", "true"],
                            env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=165, check=True)
+        except OSError as error:
+            log("could not run rclone", error)
+            raise Notice(NOT_SET_UP) from None
+        except Exception as error:
+            # Closed, refused, left too long, or no browser to show it in: the page was not finished.
+            log("rclone config did not finish the browser sign-in", error)
+            raise Notice(UNFINISHED) from None
+        try:
             check_identity(path, email)
             keyring().create_item("LumenStep Drive", attributes(key), path.read_bytes(), replace=True)
         except Notice:
             raise
-        except Exception:
-            raise Notice("Drive sign-in was not completed. Check the browser and keyring.") from None
+        except Exception as error:
+            log("identity check or keyring item failed after the browser sign-in", error)
+            raise Notice(UNSAVED) from None
 
 
 def forget(key):
@@ -115,7 +155,8 @@ class Mounts:
     def start(self, key):
         secret = next(iter(keyring().search_items(attributes(key))), None)
         if not secret:
-            raise Notice("Reconnect Drive in Online Accounts.")
+            log("no rclone configuration in the keyring")
+            raise Notice(SIGN_IN_AGAIN)
         directory = self.root / key
         private(directory)
         mount = directory / "files"
@@ -129,7 +170,8 @@ class Mounts:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             lock.close()
-            raise Notice("Drive is in use by another login.") from None
+            log("transfer cache locked by another login")
+            raise Notice(ELSEWHERE) from None
         config = directory / "rclone.conf"
         try:
             config.write_bytes(secret.get_secret())
@@ -160,7 +202,8 @@ class Mounts:
                     process.kill()
                     process.wait()
             elif key in desired:
-                self.errors[key] = "Drive stopped. Check sign-in and the connection."
+                log("rclone mount exited with status %s" % process.returncode)
+                self.errors[key] = STOPPED
             if mount.is_mount():
                 with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                     subprocess.run(["/usr/bin/fusermount3", "-u", str(mount)], timeout=5,
@@ -181,14 +224,15 @@ class Mounts:
                     self.errors.pop(key, None)
                 except Notice as exc:
                     self.errors[key] = str(exc)
-                except Exception:
-                    self.errors[key] = "Could not mount Drive. Check the keyring and FUSE."
+                except Exception as error:
+                    log("could not start rclone mount: check the keyring, rclone and FUSE", error)
+                    self.errors[key] = NOT_OPENED
         entries = {}
         for key, (_, mount, _, _) in self.active.items():
             if mount.is_mount():
                 label = "Google Drive · " + desired[key]
                 entries[label] = dict(path=str(mount), uri=mount.as_uri(), provider="rclone",
-                                      status="Drive mounted · Saves upload in the background")
+                                      status=READY)
         if not self.manifest.parent.exists():
             return
         if self.errors != self.last_errors:

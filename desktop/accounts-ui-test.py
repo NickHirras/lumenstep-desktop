@@ -12,6 +12,11 @@ import subprocess
 import sys
 import time
 
+# The sentences a person reads about Drive, from where the shell and the account service keep them.
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.abspath(__file__)) + '/../google']
+import drive_mount
+import online_accounts
+
 APP, THEME, OUT = sys.argv[1:4]
 GOOGLE, IMAP, POP, DAV = 'google-1', 'imap-1', 'pop-1', 'dav-1'
 ACCOUNTS = [
@@ -106,6 +111,45 @@ def expect(messages, key, value=None):
     raise AssertionError(f'{key} {value} not in {messages}')
 
 
+def check_drive(d):
+    """Turning Drive on for a Google account: what the page says from the switch to the files in Files."""
+    def google(**changes):
+        return [dict(ACCOUNTS[0], enabled=['mail', 'calendar', 'contacts', 'files'], **changes), *ACCOUNTS[1:]]
+    switch = f'accounts.toggle.files.{GOOGLE}'
+    address = ACCOUNTS[0]['email']
+    d.messages(.1)
+    d.click_key(switch)
+    expect(d.messages(), 'accounts.toggle', [GOOGLE, 'files', True])
+    # Google asks in the browser. Until that is over the page says what is happening and holds still.
+    waiting = state(accounts=google(), busy=True, note=online_accounts.DRIVE_SIGN_IN)
+    d.send(waiting)
+    d.shot('accounts-drive-signing-in')
+    d.click_key(switch)
+    assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'a switch must wait for the sign-in'
+    print('Verified the Drive switch asks for Drive and waits for the browser')
+    d.send(state(accounts=google(status='Getting Drive ready…')))
+    d.shot('accounts-drive-getting-ready')
+    d.send(state(accounts=google(status=drive_mount.READY)))
+    d.shot('accounts-drive-ready')
+    d.send(state(accounts=google(attention=True, status=drive_mount.STOPPED)))
+    d.shot('accounts-drive-stopped')
+    # The sign-in went wrong: Drive is off again, and the page says what to do.
+    for name, sentence in (('different-account', drive_mount.DIFFERENT.format(email=address)),
+                           ('not-finished', drive_mount.UNFINISHED), ('not-set-up', drive_mount.NOT_SET_UP)):
+        d.send(state(error=sentence))
+        d.shot(f'accounts-drive-{name}')
+    d.xdo('windowsize', d.window, '320', '560', 'sleep', '.4')
+    d.send(waiting)
+    d.shot('accounts-drive-signing-in-compact')
+    d.send(state(error=drive_mount.UNFINISHED))
+    d.shot('accounts-drive-not-finished-compact')
+    d.xdo('windowsize', d.window, '825', '1000', 'sleep', '.6')
+    d.send(state())
+    time.sleep(.3)
+    d.messages(.1)
+    print('Captured Drive signing in, getting ready, ready, stopped and three ways the sign-in fails')
+
+
 def check_preferences(d):
     delivery = dict(chime=True, apps=[dict(id='org.example.Mail', name='Mail', mode='panel')])
     d.send(dict(state(), page=12, notifications=delivery, canUndo=True, canRedo=True))
@@ -152,8 +196,9 @@ def main():
         d.send(state())
         time.sleep(.8)
         d.shot('accounts-default-size')
-        # Tall enough to show the whole page without scrolling.
-        d.xdo('windowsize', d.window, '825', '1000', 'sleep', '.6')
+        # Tall enough to show the whole page without scrolling, and all of it on the screen,
+        # so that a capture has the line under the page as well.
+        d.xdo('windowmove', d.window, '10', '10', 'windowsize', d.window, '825', '1000', 'sleep', '.6')
         d.send(state(loaded=False, accounts=[]))
         time.sleep(.8)
         expect(d.messages(), 'accounts.refresh')
@@ -181,6 +226,7 @@ def main():
         d.key('Home')
         d.key('Return')
         print('Verified an unavailable service cannot be switched')
+        check_drive(d)
         d.click_key(f'accounts.remove.{GOOGLE}')
         time.sleep(.6)
         subprocess.run(['import', '-window', 'root', f'{OUT}/accounts-disconnect-confirm.png'], check=True)

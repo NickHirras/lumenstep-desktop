@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run with /usr/bin/python3 desktop/test_online_accounts.py. Uses a stand-in hub and no real account."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -84,6 +86,32 @@ class HubTests(Fixture):
         slow.write_text('import time; time.sleep(5)')
         self.assertEqual(O.hub_call(dict(op='list'), .3, str(slow))['error'], O.FAILED)
 
+    def test_only_the_hubs_own_log_lines_reach_the_log(self):
+        noisy = Path(self.tmp.name) / 'noisy.py'
+        noisy.write_text('import sys\n'
+                         'print("Online Accounts drive could not start rclone mount: check FUSE OSError", file=sys.stderr)\n'
+                         'print("Online Accounts settings KeyError", file=sys.stderr)\n'
+                         'print("Online Accounts drive failed for robin@example.invalid", file=sys.stderr)\n'
+                         'print("Traceback: password hunter2-unique", file=sys.stderr)\n'
+                         'print("{\\"error\\": \\"Drive stays off.\\"}")\n')
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            reply = O.hub_call(dict(op='toggle'), 5, str(noisy))
+        # The person reads the hub's sentence. The log reads why, and nothing that names anyone.
+        self.assertEqual(reply, dict(error='Drive stays off.'))
+        self.assertEqual(said.getvalue().splitlines(), [
+            'Online Accounts drive could not start rclone mount: check FUSE OSError',
+            'Online Accounts settings KeyError'])
+        # A hub that never answers still leaves its reason behind.
+        slow = Path(self.tmp.name) / 'slow-and-said.py'
+        slow.write_text('import sys, time\n'
+                        'print("Online Accounts drive waiting for the browser", file=sys.stderr, flush=True)\n'
+                        'time.sleep(5)\n')
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.assertEqual(O.hub_call(dict(op='toggle'), .5, str(slow))['error'], O.FAILED)
+        self.assertEqual(said.getvalue(), 'Online Accounts drive waiting for the browser\n')
+
     def test_password_stays_off_argv_and_environment(self):
         spy = Path(self.tmp.name) / 'spy.py'
         spy.write_text('import json, os, sys\nraw = sys.stdin.read()\n'
@@ -140,6 +168,21 @@ class ModelTests(Fixture):
         model.action('toggle', [ACCOUNT['id'], 'calendar', 0])
         self.settle(model)
         self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail'])
+        # Drive has a sign-in of its own in the browser. Until it is over the page says what is
+        # happening and what to do, in the order it happens.
+        model.action('toggle', [ACCOUNT['id'], 'files', True])
+        waiting = model.snapshot()
+        self.assertEqual(waiting['note'], 'Google asks once more in your browser, to show Drive in Files. '
+                         'Choose the same account.')
+        self.assertTrue(waiting['busy'])
+        self.assertNotIn('rclone', waiting['note'])
+        self.settle(model)
+        self.assertEqual((model.snapshot()['note'], model.snapshot()['error']), ('', ''))
+        self.assertIn('files', model.snapshot()['accounts'][0]['enabled'])
+        # Switching Drive off asks nothing of anyone.
+        model.action('toggle', [ACCOUNT['id'], 'files', False])
+        self.assertEqual(model.snapshot()['note'], '')
+        self.settle(model)
         for bad in ([ACCOUNT['id'], 'weather', True], ['other', 'mail', True], [ACCOUNT['id'], 'mail', 'yes']):
             with self.assertRaises(ValueError):
                 model.action('toggle', bad)
