@@ -1,0 +1,540 @@
+{
+  "widget": 1,
+  "id": "utilities-pack",
+  "name": "Utilities Pack",
+  "description": "Offline calculator, dictionary lookup, and quick phrase translator in one Dashboard card.",
+  "category": "utilities_ai",
+  "order": 19,
+  "keywords": ["utilities", "calculator", "calc", "math", "dictionary", "define", "translate", "language", "dashboard"],
+  "prompt_card": "Use an offline calculator, dictionary lookup, and quick phrase translator",
+  "sizes": ["medium", "large"],
+  "preferred_size": "large",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "event"
+  },
+  "source": {
+    "type": "utilities.dashboard_pack"
+  },
+  "grants": {},
+  "settings": {
+    "default_lang": {
+      "type": "choice",
+      "label": "Default language",
+      "choices": ["ES", "FR", "DE", "JA"],
+      "default": "ES"
+    }
+  },
+  "sample": {
+    "calc_expr_line": "12 × (4 + 3) =",
+    "calc_result": "84",
+    "calc_history_line": "Recent: 12*(4+3) = 84 · 45/9 = 5",
+    "calc_error": "",
+    "calc_has_error": false,
+    "calc_no_error": true,
+    "dict_badge": "Word of the day · noun",
+    "dict_header": "serendipity · noun",
+    "dict_word": "serendipity",
+    "dict_pos_phonetic": "/ˌsɛr.ənˈdɪp.ɪ.ti/ · noun",
+    "dict_definition": "Finding something valuable or pleasant when you are not looking for it.",
+    "dict_example": "“Stumbling on that quiet bookshop was pure serendipity.”",
+    "dict_error": "",
+    "dict_has_error": false,
+    "trans_lang_code": "ES",
+    "trans_lang_btn": "Target: ES · Cycle",
+    "trans_pair_label": "EN → ES · Spanish",
+    "trans_source_label": "Source: Thank you",
+    "trans_output": "Gracias",
+    "trans_note": "Offline phrasebook · ES / FR / DE / JA",
+    "trans_error": "",
+    "trans_has_error": false,
+    "trans_quick_list": [
+      {"title": "Hello", "detail": "Hola"},
+      {"title": "Thank you", "detail": "Gracias"}
+    ]
+  },
+  "empty": "Utilities ready",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Calc",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "number",
+                      "value": "$calc_result",
+                      "role": "title",
+                      "tone": "ink",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$calc_expr_line",
+                      "role": "caption",
+                      "tone": "secondary",
+                      "showIf": "$calc_no_error",
+                      "keep": 1
+                    },
+                    {
+                      "type": "text",
+                      "text": "$calc_error",
+                      "role": "caption",
+                      "tone": "danger",
+                      "showIf": "$calc_has_error",
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$calc_history_line",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "icon": "clock",
+                  "keep": 2
+                },
+                {
+                  "type": "textInput",
+                  "stateKey": "calc_input",
+                  "placeholder": "Type expression, e.g. (12 + 8) * 3",
+                  "submitLabel": "=",
+                  "action": "utilpack.calc_eval",
+                  "maxLength": 64,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "text",
+                  "text": "$calc_history_line",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "icon": "clock",
+                  "keep": 3
+                },
+                {
+                  "type": "text",
+                  "text": "$calc_expr_line",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "showIf": "$calc_no_error",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$calc_error",
+                  "role": "caption",
+                  "tone": "danger",
+                  "showIf": "$calc_has_error",
+                  "keep": 1
+                },
+                {
+                  "type": "number",
+                  "value": "$calc_result",
+                  "role": "title",
+                  "tone": "ink",
+                  "keep": 1
+                },
+                {
+                  "type": "textInput",
+                  "stateKey": "calc_input",
+                  "placeholder": "Expression, e.g. (12 + 8) * 3",
+                  "submitLabel": "=",
+                  "action": "utilpack.calc_eval",
+                  "maxLength": 64,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "grid",
+                      "columns": 4,
+                      "gap": 6,
+                      "children": [
+                        {"type": "button", "label": "C", "style": "outlined", "action": "utilpack.calc_key", "args": {"key": "C"}, "keep": 1},
+                        {"type": "button", "label": "(", "style": "tonal", "action": "utilpack.calc_key", "args": {"key": "("}, "keep": 1},
+                        {"type": "button", "label": ")", "style": "tonal", "action": "utilpack.calc_key", "args": {"key": ")"}, "keep": 1},
+                        {"type": "button", "label": "÷", "style": "tonal", "action": "utilpack.calc_key", "args": {"key": "/"}, "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "grid",
+                      "columns": 4,
+                      "gap": 6,
+                      "children": [
+                        {"type": "button", "label": "7", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "7"}, "keep": 1},
+                        {"type": "button", "label": "8", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "8"}, "keep": 1},
+                        {"type": "button", "label": "9", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "9"}, "keep": 1},
+                        {"type": "button", "label": "×", "style": "tonal", "action": "utilpack.calc_key", "args": {"key": "*"}, "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "grid",
+                      "columns": 4,
+                      "gap": 6,
+                      "children": [
+                        {"type": "button", "label": "4", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "4"}, "keep": 1},
+                        {"type": "button", "label": "5", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "5"}, "keep": 1},
+                        {"type": "button", "label": "6", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "6"}, "keep": 1},
+                        {"type": "button", "label": "−", "style": "tonal", "action": "utilpack.calc_key", "args": {"key": "-"}, "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "grid",
+                      "columns": 4,
+                      "gap": 6,
+                      "children": [
+                        {"type": "button", "label": "1", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "1"}, "keep": 1},
+                        {"type": "button", "label": "2", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "2"}, "keep": 1},
+                        {"type": "button", "label": "3", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "3"}, "keep": 1},
+                        {"type": "button", "label": "+", "style": "tonal", "action": "utilpack.calc_key", "args": {"key": "+"}, "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "grid",
+                      "columns": 4,
+                      "gap": 6,
+                      "children": [
+                        {"type": "button", "label": "0", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "0"}, "keep": 1},
+                        {"type": "button", "label": ".", "style": "subtle", "action": "utilpack.calc_key", "args": {"key": "."}, "keep": 1},
+                        {"type": "button", "label": "%", "style": "tonal", "action": "utilpack.calc_key", "args": {"key": "%"}, "keep": 1},
+                        {"type": "button", "label": "=", "style": "primary", "action": "utilpack.calc_key", "args": {"key": "="}, "keep": 1}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Dict",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "textInput",
+                      "stateKey": "dict_query",
+                      "placeholder": "Define word (e.g. lucid)",
+                      "submitLabel": "Go",
+                      "action": "utilpack.define",
+                      "maxLength": 40,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {
+                      "type": "button",
+                      "label": "Random",
+                      "style": "tonal",
+                      "action": "utilpack.dict_sample",
+                      "keep": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$dict_header",
+                  "role": "medium",
+                  "tone": "accent",
+                  "icon": "bookmark",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$dict_definition",
+                  "role": "caption",
+                  "tone": "ink",
+                  "maxLines": 2,
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "textInput",
+                  "stateKey": "dict_query",
+                  "placeholder": "Search offline dictionary…",
+                  "submitLabel": "Define",
+                  "action": "utilpack.define",
+                  "maxLength": 40,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "$dict_badge",
+                      "role": "caption",
+                      "tone": "accent",
+                      "icon": "bookmark",
+                      "keep": 1
+                    },
+                    {
+                      "type": "button",
+                      "label": "Random",
+                      "style": "tonal",
+                      "action": "utilpack.dict_sample",
+                      "keep": 1
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$dict_word",
+                  "role": "title",
+                  "tone": "ink",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$dict_pos_phonetic",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$dict_definition",
+                  "role": "label",
+                  "tone": "ink",
+                  "maxLines": 3,
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$dict_example",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "maxLines": 2,
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$dict_error",
+                  "role": "caption",
+                  "tone": "warning",
+                  "showIf": "$dict_has_error",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "Quick lookup",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 3
+                },
+                {
+                  "type": "grid",
+                  "columns": 3,
+                  "gap": 6,
+                  "keep": 3,
+                  "children": [
+                    {"type": "button", "label": "lucid", "style": "outlined", "action": "utilpack.define", "args": {"text": "lucid"}, "keep": 3},
+                    {"type": "button", "label": "entropy", "style": "outlined", "action": "utilpack.define", "args": {"text": "entropy"}, "keep": 3},
+                    {"type": "button", "label": "concise", "style": "outlined", "action": "utilpack.define", "args": {"text": "concise"}, "keep": 3}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Translate",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "textInput",
+                      "stateKey": "trans_input",
+                      "placeholder": "Phrase…",
+                      "submitLabel": "Go",
+                      "action": "utilpack.translate",
+                      "maxLength": 80,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {
+                      "type": "button",
+                      "label": "$trans_lang_code",
+                      "style": "tonal",
+                      "action": "utilpack.cycle_lang",
+                      "keep": 1
+                    },
+                    {
+                      "type": "button",
+                      "label": "Sample",
+                      "style": "outlined",
+                      "action": "utilpack.translate_sample",
+                      "keep": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$trans_pair_label",
+                  "role": "caption",
+                  "tone": "accent",
+                  "icon": "sparkle",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$trans_output",
+                  "role": "label",
+                  "tone": "ink",
+                  "maxLines": 2,
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "textInput",
+                  "stateKey": "trans_input",
+                  "placeholder": "Enter phrase to translate…",
+                  "submitLabel": "Translate",
+                  "action": "utilpack.translate",
+                  "maxLength": 80,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "grid",
+                  "columns": 2,
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$trans_lang_btn", "style": "tonal", "action": "utilpack.cycle_lang", "keep": 1},
+                    {"type": "button", "label": "Sample phrase", "style": "outlined", "action": "utilpack.translate_sample", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "$trans_pair_label",
+                  "role": "caption",
+                  "tone": "accent",
+                  "icon": "sparkle",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$trans_source_label",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "maxLines": 1,
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$trans_output",
+                  "role": "heading",
+                  "tone": "ink",
+                  "maxLines": 2,
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "$trans_note",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "maxLines": 1,
+                  "keep": 2
+                },
+                {
+                  "type": "text",
+                  "text": "$trans_error",
+                  "role": "caption",
+                  "tone": "danger",
+                  "showIf": "$trans_has_error",
+                  "keep": 1
+                },
+                {
+                  "type": "text",
+                  "text": "Common phrases",
+                  "role": "caption",
+                  "tone": "secondary",
+                  "keep": 3
+                },
+                {
+                  "type": "list",
+                  "items": "$trans_quick_list",
+                  "max": 2,
+                  "emptyText": "No phrases",
+                  "keep": 3
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
