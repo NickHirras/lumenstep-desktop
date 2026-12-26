@@ -16,25 +16,26 @@ import sys
 
 sys.path.insert(0, '/usr/lib/lumenstep/clone')
 import disk
+import personal
 import system_tree
 
 BASE = Path('/var/lib/lumenstep-clone')
 SNAPSHOT = BASE / 'snapshot'
+HOME_SNAPSHOT = BASE / 'home-snapshot'
 WORK = BASE / 'work'
 
 
 def cleanup():
-    if SNAPSHOT.exists():
-        subprocess.run(['btrfs', 'subvolume', 'delete', SNAPSHOT], stdout=subprocess.DEVNULL, check=True)
-    if WORK.exists():
-        subprocess.run(['btrfs', 'subvolume', 'delete', WORK], check=True, stdout=subprocess.DEVNULL)
+    for path in (HOME_SNAPSHOT, SNAPSHOT, WORK):
+        if path.exists():
+            subprocess.run(['btrfs', 'subvolume', 'delete', path], stdout=subprocess.DEVNULL, check=True)
 
 
-def stream(image):
-    size = disk.DISK * disk.MIB
+def stream(image, size):
     with image.open('rb', buffering=0) as src:
         if os.fstat(src.fileno()).st_size != size:
             raise ValueError('Could not verify the virtual disk.')
+        sys.stdout.buffer.write(struct.pack('>QQ', size, 0))
         end = 0
         while end < size:
             try:
@@ -56,7 +57,7 @@ def stream(image):
 
 
 @contextlib.contextmanager
-def snapshot():
+def snapshot(include_home):
     with contextlib.ExitStack() as locks:
         for name in ('lock-frontend', 'lock'):
             handle = locks.enter_context(open('/var/lib/dpkg/' + name, 'r+'))
@@ -66,9 +67,14 @@ def snapshot():
                 raise ValueError('Wait for software installation to finish and try again.')
         subprocess.run(['btrfs', 'subvolume', 'snapshot', '-r', '/', SNAPSHOT],
                        check=True, stdout=subprocess.DEVNULL)
+        if include_home:
+            subprocess.run(['btrfs', 'subvolume', 'snapshot', '-r', '/home', HOME_SNAPSHOT],
+                           check=True, stdout=subprocess.DEVNULL)
     try:
         yield SNAPSHOT
     finally:
+        if include_home:
+            subprocess.run(['btrfs', 'subvolume', 'delete', HOME_SNAPSHOT], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(['btrfs', 'subvolume', 'delete', SNAPSHOT], check=True, stdout=subprocess.DEVNULL)
 
 
@@ -80,8 +86,9 @@ def check_client():
 
 
 def main():
-    if os.geteuid() or sys.argv[1:] not in ([], ['--cleanup']):
+    if os.geteuid() or sys.argv[1:] not in ([], ['--cleanup'], ['--personal']):
         raise ValueError('Use Virtual Machines to request administrator approval.')
+    uid = os.environ.get('PKEXEC_UID')
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LANG='C.UTF-8', HOME='/root')
     os.chdir('/')
@@ -98,8 +105,12 @@ def main():
     except BlockingIOError:
         raise ValueError('Another system copy is in progress. Wait for it to finish.')
     cleanup()
-    if sys.argv[1:]:
+    if sys.argv[1:] == ['--cleanup']:
         return
+    user = personal.caller(uid) if sys.argv[1:] == ['--personal'] else None
+    if user and subprocess.check_output(['findmnt', '-n', '-o', 'FSTYPE,FSROOT', '/home'],
+                                        text=True).strip() != 'btrfs /@home':
+        raise ValueError('Including your files needs the Btrfs home layout from the LumenStep installer.')
     if not stat.S_ISFIFO(os.fstat(1).st_mode):
         raise ValueError('Use Virtual Machines to receive the system copy.')
     prefs = json.loads(sys.stdin.buffer.readline(256))
@@ -113,14 +124,20 @@ def main():
     try:
         root = WORK / 'root'
         root.mkdir()
-        with snapshot() as source:
-            needed = system_tree.assemble(source, root, dict(size=prefs['size'], dodge=prefs.get('dodge') is True))
+        with snapshot(user is not None) as source:
+            if user:
+                needed = system_tree.assemble(source, root, None, user.pw_name)
+                needed += personal.copy_home(HOME_SNAPSHOT, root, user, disk.MAX_CONTENT - needed, check_client)
+            else:
+                options = dict(size=prefs['size'], dodge=prefs.get('dodge') is True)
+                needed = system_tree.assemble(source, root, options)
         check_client()
         if shutil.disk_usage(WORK).free < needed + 3 * system_tree.GIB:
             raise ValueError('Free more space on the system drive before cloning.')
         image = WORK / 'image'
-        disk.build(root, image)
-        stream(image)
+        size = disk.capacity(needed) if user else 32 * disk.GIB
+        disk.build(root, image, size)
+        stream(image, size)
     finally:
         cleanup()
 

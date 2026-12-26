@@ -1689,11 +1689,17 @@ static NSArray *ImageTypes(void) {
     NSString *name = @"LumenStep Clone";
     LMFormSheet *sheet = [LMFormSheet presentFormIn:window header:[self inset]
         title:@"Clone This Computer"
-        explanation:@"Copy system apps and your Dock size and hiding preferences into an offline sandbox. Home folders and login credentials stay here. Apps may contain private data.\n\nThe clone signs in automatically with administrator access inside the sandbox. Cloning requires administrator approval, Btrfs and KVM on an amd64 LumenStep computer."
+        explanation:@"Copy system apps and your Dock preferences into an offline sandbox. It signs in automatically with administrator access. Cloning requires approval, Btrfs and KVM on amd64."
         confirm:@"Clone and Start" target:self action:@selector(confirmClone:)];
     [sheet setValidator:self];
-    [sheet addField:@"name" label:@"Name" required:YES value:name help:@"The clone has a 32 GiB virtual disk."
+    [sheet addField:@"name" label:@"Name" required:YES value:name help:@"The virtual disk starts at 32 GiB and grows to fit your files."
         remedy:@"Use 1 to 80 characters on one line."];
+    NSButton *personal = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+    [personal setButtonType:NSSwitchButton];
+    [personal setTitle:@"Include my files and app settings"];
+    [personal setState:NSOffState];
+    [sheet addControl:@"personal" label:@"Home folder" control:personal
+        help:@"Only your files are copied. Standard keyrings and .ssh stay here, but apps may contain saved sign-ins or other secrets. Anyone with the clone can read its contents."];
     LMChoice *lifetime = [[[LMChoice alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
     [lifetime addItemsWithTitles:[NSArray arrayWithObjects:@"Keep in Library",@"Delete Permanently",nil]];
     [lifetime selectItemAtIndex:0];
@@ -1707,6 +1713,7 @@ static NSArray *ImageTypes(void) {
     if (![sheet confirmed]) return;
     NSString *name = [sheet stringForKey:@"name"];
     NSMutableArray *args = [NSMutableArray arrayWithObjects:@"--yes",[@"--name=" stringByAppendingString:name],@"--progress",nil];
+    if ([(NSButton *)[sheet controlForKey:@"personal"] state] == NSOnState) [args addObject:@"--personal"];
     if ([(LMChoice *)[sheet controlForKey:@"temporary"] indexOfSelectedItem] == 1) [args addObject:@"--temporary"];
     Replace(&profile,[NSDictionary dictionaryWithObject:name forKey:@"name"]);
     showingPoints = NO;

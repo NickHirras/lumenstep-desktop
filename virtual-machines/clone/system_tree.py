@@ -99,37 +99,37 @@ def public_tree(source, root):
     return total
 
 
-def accounts(source, root):
+def accounts(source, root, login):
     # Keep numeric service identities, stripping passwords, account details
     # and local group membership. All human logins are new inside the guest.
     passwd, groups, shadow = [], [], []
     for row in (source / 'etc/passwd').read_text().splitlines():
         name, _, uid, gid, _, home, shell = row.split(':')
         if int(uid) < 1000 or uid == '65534':
-            if name == 'clone':
-                raise ValueError('A system account already uses the name clone.')
+            if name == login:
+                raise ValueError('A system account already uses the guest name.')
             passwd.append(f'{name}:x:{uid}:{gid}::{home}:{shell}\n')
             shadow.append(f'{name}:!:19000:0:99999:7:::\n')
     for row in (source / 'etc/group').read_text().splitlines():
         name, _, gid, _ = row.split(':')
         if int(gid) < 1000 or gid == '65534':
-            if name == 'clone':
-                raise ValueError('A system group already uses the name clone.')
+            if name == login:
+                raise ValueError('A system group already uses the guest name.')
             groups.append(f'{name}:x:{gid}:\n')
-    (root / 'etc/passwd').write_text(''.join(passwd) + 'clone:x:1000:1000:Clone:/home/clone:/bin/bash\n')
-    (root / 'etc/group').write_text(''.join(groups) + 'clone:x:1000:\n')
-    (root / 'etc/shadow').write_text(''.join(shadow) + 'clone:!:19000:0:99999:7:::\n')
+    (root / 'etc/passwd').write_text(''.join(passwd) + f'{login}:x:1000:1000:Clone:/home/{login}:/bin/bash\n')
+    (root / 'etc/group').write_text(''.join(groups) + f'{login}:x:1000:\n')
+    (root / 'etc/shadow').write_text(''.join(shadow) + f'{login}:!:19000:0:99999:7:::\n')
     (root / 'etc/shadow').chmod(0o600)
-    (root / 'etc/sudoers').write_text('root ALL=(ALL:ALL) ALL\nclone ALL=(ALL:ALL) NOPASSWD: ALL\n')
+    (root / 'etc/sudoers').write_text(f'root ALL=(ALL:ALL) ALL\n{login} ALL=(ALL:ALL) NOPASSWD: ALL\n')
     (root / 'etc/sudoers').chmod(0o440)
 
 
-def assemble(source, root, options):
+def assemble(source, root, options, login='clone'):
     for path in ('etc/passwd', 'etc/group', 'var/lib/dpkg/info', 'boot'):
         if (source / path).resolve(strict=True) != source / path:
             raise ValueError('Cloning needs the standard system directory layout.')
     total = public_tree(source, root)
-    for path in ('dev proc sys run tmp root mnt media opt home/clone/.config boot/efi '
+    for path in ('dev proc sys run tmp root mnt media opt home boot/efi '
                  'var/log var/cache/apt/archives/partial var/lib/apt/lists/partial var/lib/dbus '
                  'var/lib/greetd var/tmp etc/greetd etc/systemd/system/greetd.service.d').split():
         (root / path).mkdir(parents=True, exist_ok=True)
@@ -139,7 +139,7 @@ def assemble(source, root, options):
     if (source / 'boot' / kernel).is_symlink():
         raise ValueError('The installed kernel needs repair.')
     shutil.copyfile(source / 'boot' / kernel, root / 'boot' / kernel)
-    accounts(source, root)
+    accounts(source, root, login)
     (root / 'etc/hostname').write_text('lumen-clone\n')
     (root / 'etc/hosts').write_text('127.0.0.1 localhost\n127.0.1.1 lumen-clone\n')
     (root / 'etc/machine-id').touch()
@@ -150,16 +150,19 @@ def assemble(source, root, options):
     (root / 'root').chmod(0o700)
     (root / 'etc/systemd/system/display-manager.service').symlink_to('/usr/lib/systemd/system/greetd.service')
     (root / 'etc/systemd/system/greetd.service.d/lumenstep.conf').symlink_to('/dev/null')
-    (root / 'etc/greetd/config.toml').write_text("""[terminal]
+    (root / 'etc/greetd/config.toml').write_text(f"""[terminal]
 vt = 7
 [default_session]
 command = "/usr/sbin/agreety --cmd /bin/bash"
 user = "_greetd"
 [initial_session]
 command = "/usr/bin/lumenstep-session"
-user = "clone"
+user = "{login}"
 """)
+    if options is None:
+        return total
     profile = root / 'home/clone/.config'
+    profile.mkdir(parents=True)
     (profile / 'lumenstep-desktop.json').write_text(json.dumps(options))
     (profile / 'lumenstep-welcome.json').write_text('{"version":1,"state":"seen"}')
     for path in [profile.parent, profile, *profile.iterdir()]:

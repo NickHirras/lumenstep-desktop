@@ -351,14 +351,18 @@ def receive_clone(stream, destination, progress):
     last, end, budget = 0, 0, 0
     incomplete = "The system copy didn’t finish. No machine was added."
     with destination.open("xb") as out:
+        prefix = stream.read(16)
+        require(len(prefix) == 16, incomplete)
+        size, marker = struct.unpack(">QQ", prefix)
+        require(marker == 0 and 32 * GiB <= size <= 512 * GiB and size % GiB == 0, incomplete)
         while True:
             header = stream.read(16)
             require(len(header) == 16, incomplete)
             offset, length = struct.unpack(">QQ", header)
-            if (offset, length) == (CLONE_SIZE, 0):
+            if (offset, length) == (size, 0):
                 require(end and not stream.read(1), incomplete)
                 break
-            require(offset >= end and length and offset + length <= CLONE_SIZE, incomplete)
+            require(offset >= end and length and offset + length <= size, incomplete)
             out.seek(offset)
             end = offset + length
             while length:
@@ -371,23 +375,27 @@ def receive_clone(stream, destination, progress):
                 out.write(chunk)
                 length -= len(chunk)
                 if progress and time.monotonic() - last >= .1:
-                    print(json.dumps(dict(done=end - length, total=CLONE_SIZE)), file=sys.stderr, flush=True)
+                    print(json.dumps(dict(done=end - length, total=size)), file=sys.stderr, flush=True)
                     last = time.monotonic()
-        out.truncate(CLONE_SIZE)
+        out.truncate(size)
         out.flush()
         os.fsync(out.fileno())
+    return size
 
 
-def prepare_clone(destination, progress):
+def prepare_clone(destination, progress, personal=False):
     prefs = json.dumps(desktop_preferences()).encode() + b"\n"
     with tempfile.TemporaryFile() as errors:
-        helper = subprocess.Popen(["/usr/bin/pkexec", "--disable-internal-agent", CLONE_HELPER],
+        command = ["/usr/bin/pkexec", "--disable-internal-agent", CLONE_HELPER]
+        if personal:
+            command.append("--personal")
+        helper = subprocess.Popen(command,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
         try:
             try:
                 with helper.stdin:
                     helper.stdin.write(prefs)
-                receive_clone(helper.stdout, destination, progress)
+                size = receive_clone(helper.stdout, destination, progress)
             except (ValueError, BrokenPipeError):
                 # Closing the reader also tells a still-copying privileged
                 # helper to release its snapshot. Never signal a root PID.
@@ -405,6 +413,7 @@ def prepare_clone(destination, progress):
                 require(helper.returncode != 127, "Administrator authorization is required to clone this computer.")
                 raise
             require(helper.wait() == 0, "Couldn’t finish the system copy. No machine was added.")
+            return size
         finally:
             helper.stdin.close()
             helper.stdout.close()
@@ -426,11 +435,12 @@ def clone(args):
     check_space(LIBRARY, GiB)
     with tempfile.TemporaryDirectory(dir=LIBRARY, prefix=".clone-") as temp:
         stage = Path(temp)
-        prepare_clone(stage / "disk", args.progress)
-        require(disk_info(stage / "disk", "raw") == CLONE_SIZE, "The system copy has the wrong size.")
+        size = prepare_clone(stage / "disk", args.progress, args.personal)
+        config.update(disk=size // GiB, personal=args.personal)
+        require(disk_info(stage / "disk", "raw") == size, "The system copy has the wrong size.")
         save(stage, config)
         if args.progress:
-            print(json.dumps(dict(done=CLONE_SIZE, total=CLONE_SIZE)), file=sys.stderr, flush=True)
+            print(json.dumps(dict(done=size, total=size)), file=sys.stderr, flush=True)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         move_exclusive(stage, folder)
         sync(LIBRARY)
@@ -1443,6 +1453,7 @@ def parse():
     clone_parser = commands.add_parser("clone", help="clone this computer into an offline sandbox", allow_abbrev=False)
     clone_parser.add_argument("--yes", action="store_true", help="confirm the reviewed system copy")
     clone_parser.add_argument("--name")
+    clone_parser.add_argument("--personal", action="store_true", help="include your files and settings, which may contain saved sign-ins")
     clone_parser.add_argument("--temporary", action="store_true", help="discard on power off")
     clone_parser.add_argument("--progress", action="store_true", help="report copy progress on stderr")
     for verb, help_text in (

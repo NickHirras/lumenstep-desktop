@@ -9,10 +9,17 @@ import tempfile
 import uuid
 
 MIB = 1 << 20
-DISK = 32 * 1024  # MiB
+GIB = 1024 * MIB
+MAX_CONTENT = 420 * GIB
 ESP = 64
 ROOT_START = 1 + ESP
-ROOT_SIZE = DISK - ROOT_START - 1  # leave room for the backup GPT
+
+
+def capacity(used):
+    # Leave room for filesystem overhead and new work, even on large homes.
+    if used > MAX_CONTENT:
+        raise ValueError('Your files and apps need more than the largest clone can hold.')
+    return max(32, (used * 6 // 5 + GIB - 1) // GIB + 6) * GIB
 
 
 def run(*args, **kwargs):
@@ -101,8 +108,9 @@ boot
     return esp
 
 
-def build(root: Path, output: Path):
+def build(root: Path, output: Path, size):
     """Both paths are created by the authorized helper in a private workspace."""
+    root_mib = size // MIB - ROOT_START - 1  # leave room for the backup GPT
     release = os.uname().release
     if (not (root / 'boot' / f'vmlinuz-{release}').is_file()
             or output.resolve().is_relative_to(root.resolve())
@@ -117,15 +125,15 @@ def build(root: Path, output: Path):
         initramfs(root, Path(tmp), release)
         esp = firmware(Path(tmp), fsid)
         with output.open('xb') as disk:
-            disk.truncate(DISK * MIB)
+            disk.truncate(size)
             disk.seek(MIB)
             with esp.open('rb') as source:
                 shutil.copyfileobj(source, disk)
     layout = f"""label: gpt
 start=2048,size={ESP * 2048},type=uefi
-start={ROOT_START * 2048},size={ROOT_SIZE * 2048},type=linux
+start={ROOT_START * 2048},size={root_mib * 2048},type=linux
 """
     run('sfdisk', '-q', '--wipe=never', '--wipe-partitions=never', output, input=layout.encode())
     run('mkfs.ext4', '-q', '-F', '-U', str(fsid), '-d', root,
         '-E', f'offset={ROOT_START * MIB},nodiscard,lazy_itable_init=1,lazy_journal_init=1',
-        output, f'{ROOT_SIZE}M')
+        output, f'{root_mib}M')

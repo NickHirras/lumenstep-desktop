@@ -6,7 +6,7 @@
   <vendor>LumenStep</vendor>
   <action id="org.lumenstep.clone.prepare">
     <description>Clone this computer in Virtual Machines</description>
-    <message>Authorize copying system apps to an offline virtual machine</message>
+    <message>Authorize an offline clone. It can include your files, app settings and saved sign-ins.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

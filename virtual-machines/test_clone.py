@@ -17,6 +17,8 @@ from unittest.mock import patch
 CLI = Path(__file__).with_name("lumen-vm").resolve()
 VM = runpy.run_path(str(CLI))["clone"].__globals__
 SIZE = 32 << 30
+PERSONAL = runpy.run_path(str(CLI.parent / "clone/personal.py"))
+DISK = runpy.run_path(str(CLI.parent / "clone/disk.py"))
 
 
 def extent(offset, data=b""):
@@ -34,25 +36,26 @@ class Clone(unittest.TestCase):
                         XDG_RUNTIME_DIR=str(self.home / "run"), PATH="/usr/bin:/bin")
         self.enterContext(patch.dict(os.environ, self.env, clear=True))
         self.enterContext(patch.dict(VM, LIBRARY=self.library, ARCH="amd64"))
-        self.payload = extent(0, b"hello") + extent(SIZE - 3, b"bye") + extent(SIZE)
+        self.payload = extent(SIZE) + extent(0, b"hello") + extent(SIZE - 3, b"bye") + extent(SIZE)
 
     def command(self, *args):
         result = subprocess.run([CLI, "--json", *args], env=self.env, capture_output=True, timeout=10)
         self.assertEqual(result.stderr, b"")
         return json.loads(result.stdout)
 
-    def clone(self, temporary=True, payload=None):
-        args = argparse.Namespace(yes=True, temporary=temporary, name="Experiment", progress=False)
+    def clone(self, temporary=True, payload=None, personal=False):
+        args = argparse.Namespace(yes=True, temporary=temporary, name="Experiment", progress=False, personal=personal)
 
-        def prepare(path, progress):
-            VM["receive_clone"](io.BytesIO(payload or self.payload), path, progress)
+        def prepare(path, progress, include):
+            self.assertEqual(include, personal)
+            return VM["receive_clone"](io.BytesIO(payload or self.payload), path, progress)
 
         with patch.dict(VM, prepare_clone=prepare, check_space=lambda *_: None), \
                 patch("os.path.isfile", return_value=True), patch("os.access", return_value=True), \
                 patch("signal.signal"):
             return VM["clone"](args)
 
-    def test_only_two_desktop_choices_can_leave_home(self):
+    def test_system_only_uses_two_desktop_choices(self):
         profile = self.home / ".config/lumenstep-desktop.json"
         profile.parent.mkdir()
         profile.write_text('{"size":52,"dodge":true,"token":"private","startup":"Trace"}')
@@ -71,9 +74,10 @@ class Clone(unittest.TestCase):
         popen = subprocess.Popen
         def stand_in(command, **kwargs):
             self.assertEqual(command, ["/usr/bin/pkexec", "--disable-internal-agent",
-                                       "/usr/lib/lumenstep/clone/prepare"])
+                                       "/usr/lib/lumenstep/clone/prepare"] + flags)
             return popen(["/usr/bin/python3", "-I", "-c", script], **kwargs)
 
+        flags = []
         with patch("subprocess.Popen", side_effect=stand_in):
             script = "import sys; sys.exit(126)"
             with self.assertRaisesRegex(ValueError, "Authorization canceled"):
@@ -87,12 +91,59 @@ class Clone(unittest.TestCase):
                       "assert json.load(sys.stdin) == dict(size=40, dodge=False); "
                       f"sys.stdout.buffer.write({self.payload!r})")
             VM["prepare_clone"](destination, False)
+            destination.unlink()
+            flags = ["--personal"]
+            VM["prepare_clone"](destination, False, True)
         self.assertEqual(destination.stat().st_size, SIZE)
+
+    def test_personal_capacity(self):
+        size = DISK["capacity"](48 << 30)
+        self.assertGreater(size, 48 << 30)
+        row = self.clone(personal=True, payload=extent(size) + extent(0, b"disk") + extent(size))
+        self.assertTrue(row["personal"] and row["temporary"])
+        self.assertEqual(row["disk_bytes"], size)
+        self.assertEqual(DISK["capacity"](1 << 30), SIZE)
+        with self.assertRaises(ValueError):
+            DISK["capacity"](DISK["MAX_CONTENT"] + 1)
+
+    def test_caller_identity(self):
+        for uid in (None, "", "0", "999", "65534", "../alice"):
+            with self.assertRaises(ValueError):
+                PERSONAL["caller"](uid)
+        user = argparse.Namespace(pw_name="alice", pw_dir="/home/alice", pw_uid=1001)
+        with patch("pwd.getpwuid", return_value=user):
+            self.assertIs(PERSONAL["caller"]("1001"), user)
+            user.pw_dir = "/home/bob"
+            with self.assertRaises(ValueError):
+                PERSONAL["caller"]("1001")
+            user.pw_name = "../bob"
+            user.pw_dir = "/home/../bob"
+            with self.assertRaises(ValueError):
+                PERSONAL["caller"]("1001")
+
+    def test_home_boundary(self):
+        user = argparse.Namespace(pw_uid=os.getuid(), pw_name="alice")
+        source = self.home / "alice"
+        source.symlink_to(self.home)
+        with self.assertRaises(ValueError):
+            PERSONAL["copy_home"](self.home, self.home, user, 512, lambda: None)
+        source.unlink()
+        source.mkdir()
+        (source / "large").write_bytes(bytes(513))
+        (self.home / "home").mkdir()
+        with self.assertRaisesRegex(ValueError, "largest clone"):
+            PERSONAL["copy_home"](self.home, self.home, user, 512, lambda: None)
+        for name in (".ssh", ".local/share/keyrings", "custom/lumenstep/virtual-machines",
+                     ".mozilla/firefox/user/cookies.sqlite-wal", ".config/chromium/Default/Login Data"):
+            self.assertTrue(PERSONAL["excluded"](name))
+        for name in ("Documents", ".config/editor", "GNUstep/Defaults", "Work/secret"):
+            self.assertFalse(PERSONAL["excluded"](name))
 
     def test_no_partial_import(self):
         self.assertIn("--yes", self.command("clone")["error"])
         for bad in (extent(SIZE), extent(0, b"abc"), self.payload[:-1], self.payload + b"x",
-                    extent(SIZE, b"x"), extent(0, b"xx") + extent(1, b"x") + extent(SIZE)):
+                    extent(513 << 30) + self.payload[16:], extent(SIZE + 1) + self.payload[16:],
+                    extent(SIZE) + extent(SIZE, b"x"), extent(SIZE) + extent(0, b"xx") + extent(1, b"x") + extent(SIZE)):
             with self.assertRaises(ValueError):
                 self.clone(payload=bad)
             self.assertEqual(list(self.library.iterdir()), [])

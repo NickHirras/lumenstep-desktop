@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Only in the outer, disposable KVM machine from fork/test.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "Clone test failed at line $LINENO" >&2' ERR
 grep -qw lumen.fork-test=1 /proc/cmdline
 [[ $(hostname) == fork-source && $(systemd-detect-virt) == kvm ]]
 cd /run/lumentest
@@ -21,7 +22,7 @@ RULE
     sleep 1
 }
 permission NO
-if vm clone --yes; then exit 1; fi
+if vm clone --personal --yes; then exit 1; fi
 test "$(vm --json list)" = '[]'
 permission YES
 # Interrupted privileged work is private and recoverable at boot.
@@ -29,10 +30,12 @@ scratch=/var/lib/lumenstep-clone
 install -d -m700 "$scratch"
 btrfs subvolume create "$scratch/work"
 btrfs subvolume snapshot -r / "$scratch/snapshot"
+btrfs subvolume snapshot -r /home "$scratch/home-snapshot"
 systemctl daemon-reload
 systemctl start lumenstep-clone-cleanup.service
 test ! -e "$scratch/snapshot"
 test ! -e "$scratch/work"
+test ! -e "$scratch/home-snapshot"
 # Never snapshot an in-flight package transaction.
 python3 - <<'CHECK'
 import fcntl, subprocess
@@ -49,6 +52,21 @@ for file in /root/key /home/other/data /home/tester/private /etc/NetworkManager/
 done
 echo private >/etc/fonts/secret
 chmod 600 /etc/fonts/secret
+runuser -u tester -- bash -e <<'DATA'
+cd /home/tester
+mkdir -p .config/sample .local/share/keyrings .ssh .mozilla/firefox/demo .cache GNUstep/Defaults Work
+echo '{"size":52,"dodge":true,"startup":"Files"}' >.config/lumenstep-desktop.json
+echo dark >.config/sample/theme
+echo workspace >GNUstep/Defaults/Sample
+echo 'My project' >'Work/Personal project'
+chmod 600 'Work/Personal project'
+ln -s /home/tester/Work Documents/project
+ln -s /home/other Documents/other
+mkfifo Documents/pipe
+for file in .ssh/id_test .local/share/keyrings/login.keyring .cache/transient .mozilla/firefox/demo/cookies.sqlite; do
+    echo secret >"$file"
+done
+DATA
 mkdir -p /mnt/check
 start() {
     vm start "$1"
@@ -81,28 +99,61 @@ m=json.load(sys.stdin)
 assert m.get("sandbox") and not m["guest_commands"] and m["network"] == "off", m
 print(m["id"])'
 }
-first=$(clone --name "Kept copy")
+first=$(clone --name "Kept copy" --personal)
+test ! -e "$scratch/home-snapshot"
 test ! -e /var/lib/lumenstep-clone/snapshot
 test ! -e /var/lib/lumenstep-clone/work
 # Inspect only our own new virtual drive inside the disposable machine.
 mount -o loop,ro,noload,offset=$((65*1024*1024)) "$library/$first/disk" /mnt/check
-for file in root/key home/other home/tester etc/NetworkManager/system-connections/secret usr/local/share/private etc/fonts/secret; do
+for file in root/key home/other home/tester/private etc/NetworkManager/system-connections/secret usr/local/share/private etc/fonts/secret; do
     test ! -e "/mnt/check/$file"
 done
 test ! -s /mnt/check/etc/machine-id
-grep -q '"size": 52' /mnt/check/home/clone/.config/lumenstep-desktop.json
-if grep -q tester /mnt/check/etc/{passwd,group,shadow}; then exit 1; fi
+check_home() {
+    local home=/mnt/check/home/tester
+    for file in .ssh .cache .local/share/keyrings .local/share/lumenstep/virtual-machines Documents/pipe .mozilla/firefox/demo/cookies.sqlite; do
+        test ! -e "$home/$file"
+    done
+    grep -qx original "$home/Documents/experiment"
+    grep -qx dark "$home/.config/sample/theme"
+    grep -qx workspace "$home/GNUstep/Defaults/Sample"
+    grep -qx 'My project' "$home/Work/Personal project"
+    test "$(stat -c '%u:%g:%a' "$home/Work/Personal project")" = 1000:1000:600
+    test "$(readlink "$home/Documents/project")" = /home/tester/Work
+    test "$(readlink "$home/Documents/other")" = /home/other
+    grep -q '"startup":"Files"' "$home/.config/lumenstep-desktop.json"
+    grep -q '^tester:!:' /mnt/check/etc/shadow
+}
+check_home
 umount /mnt/check
 start "$first" boot
 stop "$first"
+# Change the stopped guest's private disk, then boot it again alongside a
+# fresh clone. The edit must never reach the source or the second clone.
+mount -o loop,offset=$((65*1024*1024)) "$library/$first/disk" /mnt/check
+echo changed >/mnt/check/home/tester/Documents/experiment
+umount /mnt/check
 start "$first" reopened
-second=$(clone --name "Temporary copy" --temporary)
+second=$(clone --name "Temporary copy" --temporary --personal)
+mount -o loop,ro,noload,offset=$((65*1024*1024)) "$library/$second/disk" /mnt/check
+check_home
+umount /mnt/check
 start "$second" temporary
 test -d "$library/$first"
 stop "$second"
 test ! -e "$library/$second"
 stop "$first"
 test -s "$library/$first/disk"
+mount -o loop,ro,noload,offset=$((65*1024*1024)) "$library/$first/disk" /mnt/check
+grep -qx changed /mnt/check/home/tester/Documents/experiment
+umount /mnt/check
+grep -qx original /home/tester/Documents/experiment
+plain=$(clone --name "Without my files")
+mount -o loop,ro,noload,offset=$((65*1024*1024)) "$library/$plain/disk" /mnt/check
+test ! -e /mnt/check/home/tester
+grep -q '"size": 52' /mnt/check/home/clone/.config/lumenstep-desktop.json
+if grep -q tester /mnt/check/etc/{passwd,group,shadow}; then exit 1; fi
+umount /mnt/check
 test "$(cat /home/tester/private)" = private
 test "$(btrfs subvolume list / | wc -l)" -eq 2
-echo "PASS: two independent desktops, shutdown, reopen, private data exclusion and disposal"
+echo "PASS: two personal desktops, isolated edits, reopen, disposal and system-only fallback"

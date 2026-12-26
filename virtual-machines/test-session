@@ -83,16 +83,17 @@ wtype -k Return
 wait_for test -e /tmp/clone-args
 grep -qx -- --yes /tmp/clone-args
 grep -qx -- '--name=LumenStep Clone' /tmp/clone-args
-if grep -qx -- --temporary /tmp/clone-args; then exit 1; fi
+if grep -Eqx -- "--(personal|temporary)" /tmp/clone-args; then exit 1; fi
 sleep .5
 grim /out/clone-refused.png
 wtype -k Escape -s 350 -M ctrl -k k -m ctrl
 sleep .4
-wtype -k Tab -s 200 -k space -s 200 -k Down -s 200 -k Return
+wtype -k Tab -s 200 -k space -s 200 -k Tab -s 200 -k space -s 200 -k Down -s 200 -k Return
 sleep .4
 grim /out/clone-temporary.png
 wtype -k Tab -s 200 -k Return
 wait_for grep -qx -- --temporary /tmp/clone-args
+grep -qx -- --personal /tmp/clone-args
 grep -qx -- --progress /tmp/clone-args
 sleep .4
 grim /out/clone-copy.png
