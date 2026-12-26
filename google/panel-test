@@ -139,70 +139,105 @@ def check():
             profile_service.assert_called_with('name', 'Robin Hill')
             ui_call(lambda: desktop.settings.show(0))
             wait_page('Network')
-            # The panel is just 36 px tall. Exercise the Media Controls popover
-            # below it, catching popovers that open above the visible output.
-            # The packaged AppKit panel hosts a fullscreen layer for media.
-            # Exercise real pointer and keyboard input against its live device list.
-            controls = desktop.layers.controls
-            click(1351, 18)  # the middle of the sound item
-            wait_until(lambda: controls.output == 'HEADLESS-1')
+            # The panel is just 36 px tall and has one pill for the computer's everyday controls.
+            # Open Quick Settings below it with the pointer, catching a popover that opens above
+            # the visible output, then use real pointer and keyboard input on the live devices
+            # there and in its Sound & Media and Privacy & Camera areas.
+            quick = desktop.settings.quick_settings
+            subprocess.run(['grim', str(OUT / 'top-bar.png')], check=True)
+            # The pill ends at the clock and is wider on a computer with a battery. Press its right end.
+            click(1420, 18)
+            wait_until(lambda: quick.native_output == 'HEADLESS-1')
             time.sleep(.4)
-            subprocess.run(['grim', str(OUT / 'media-popover.png')], check=True)
-            anchor = controls.anchor
-            mute_x = anchor - 180 + 12 + 24
+            subprocess.run(['grim', str(OUT / 'quick-settings.png')], check=True)
+            # The card is 372 wide and centred on the pill, 6 below the panel, with 14 of padding:
+            # the rows NativeQuickSettings.inc lays out are 344 wide and begin at `left`.
+            left = max(8, min(1600 - 372 - 8, round(quick.native_anchor - 186))) + 14
+            state = ui_call(quick.popover_state)
+            row = 36 + 6 + 14 + 40 + (48 if state['brightness']['present'] else 0)  # the volume row, under the header
 
-            def level(y, value):
-                # Clicking the value field, then typing an exact percentage, commits on Return.
-                click(anchor + 135, y)
-                subprocess.run(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', '-s', '120',
-                                str(value), '-k', 'Return'], check=True)
-
-            def choose(kind, device, y, bottom):
-                sections, _ = controls.sections
-                group = next(group for group in sections if group['key'] == kind)
-                index = next(i for i, row in enumerate(group['devices']) if row['id'] == device)
-                click(anchor, y)
-                if kind == 'sink':
-                    subprocess.run(['grim', str(OUT / 'media-popover-expanded.png')], check=True)
-                click(anchor, bottom + index * 36 + 18)
-
-            # At 1600x1000 the synthetic speaker and microphone both have Test rows.
-            for kind, name, y in [('sink', 'speaker', 80), ('source', 'mic1', 216)]:
+            def mutes(kind, name, x, y):
                 for expected in ('yes', 'no'):
-                    click(mute_x, y)
+                    click(x, y)
                     wait_until(lambda: expected in audio(f'get-{kind}-mute', name))
-            for kind, name, y, percent in [('sink', 'speaker', 126, 45),
-                                            ('source', 'mic1', 262, 60),
-                                            ('source', 'mic1', 262, 100)]:
-                level(y, percent)
+
+            def level(kind, name, x, width, y, percent, most=100):
+                # A press on a slider sets it to where the pointer is.
+                click(round(x + width * percent / most), y)
                 wait_until(lambda: f'{percent}%' in audio(f'get-{kind}-volume', name))
+
+            mutes('sink', 'speaker', left + 19, row + 19)
+            level('sink', 'speaker', left + 38, 260, row + 19, 45)
+            click(left + 344 - 19, row + 19)  # Audio settings and output devices
+            wait_until(lambda: quick.view == 'sound')
+            time.sleep(.4)
+            subprocess.run(['grim', str(OUT / 'quick-settings-sound.png')], check=True)
+
+            # Sound & Media: for output, then input, a mute button beside the device, a slider
+            # under them, and the devices to choose from when the device row is pressed.
+            top = 36 + 6 + 14 + 42
+            between = 44 + 40 + 10
+
+            def choose(kind, device, y):
+                sections = ui_call(quick.popover_state)['subarea']['sections']
+                group = next(group for group in sections if group['key'] == kind)
+                index = next(i for i, each in enumerate(group['devices']) if each['id'] == device)
+                click(left + 190, y + 19)
+                if kind == 'sink':
+                    subprocess.run(['grim', str(OUT / 'quick-settings-sound-devices.png')], check=True)
+                click(left + 172, y + 84 + index * 34 + 16)
+
+            mutes('sink', 'speaker', left + 19, top + 19)
+            mutes('source', 'mic1', left + 19, top + between + 19)
+            level('sink', 'speaker', left, 344, top + 44 + 17, 50)
+            for percent in (60, 100):
+                level('source', 'mic1', left, 344, top + between + 44 + 17, percent, most=150)
             for device in ('headphones', 'speaker'):
-                choose('sink', device, 80, 176)
+                choose('sink', device, top)
                 wait_until(lambda: audio('get-default-sink') == device)
             for device in ('mic2', 'mic1'):
-                choose('source', device, 216, 312)
+                choose('source', device, top + between)
                 wait_until(lambda: audio('get-default-source') == device)
-            choose('webcam', '/dev/video2', 352, 376)
-            media_cfg = Path.home() / '.config/lumenstep-media.json'
-            wait_until(lambda: media_cfg.is_file() and json.loads(media_cfg.read_text()).get('webcam') == '/dev/video2')
 
-            # Also verify Dark mode rendering of the Media popover (with Output muted)
+            # Also verify Dark mode rendering of Sound & Media (with Output muted)
             ui_call(lambda: desktop.settings.appearance.set_mode('dark'))
-            click(mute_x, 80)
+            click(left + 19, top + 19)
             wait_until(lambda: 'yes' in audio('get-sink-mute', 'speaker'))
             time.sleep(.3)
-            subprocess.run(['grim', str(OUT / 'media-popover-dark.png')], check=True)
-            click(mute_x, 80)
+            subprocess.run(['grim', str(OUT / 'quick-settings-sound-dark.png')], check=True)
+            click(left + 19, top + 19)
             wait_until(lambda: 'no' in audio('get-sink-mute', 'speaker'))
             ui_call(lambda: desktop.settings.appearance.set_mode('light'))
             time.sleep(.2)
 
-            click(480,338)
-            wait_until(lambda: controls.output is None)
+            # Escape goes back to the first view. The webcam is chosen in Privacy & Camera.
+            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            wait_until(lambda: quick.view == 'main' and quick.native_output == 'HEADLESS-1')
+            ui_call(lambda: quick.open_subarea('privacy'))
+            wait_until(lambda: quick.view == 'privacy')
+            time.sleep(.4)
+            privacy = ui_call(quick.popover_state)['subarea']
+            assert not privacy.get('screenSharing') and not privacy.get('canStopSharing'), privacy
+            apps = [privacy.get('activeApps') or (), privacy.get('recentApps') or ()]
+            listed = sum(20 + len(each) * step + 6 for each, step in zip(apps, (30, 32)) if each) or 30
+            cameras = top + listed + 42 + 24  # under the apps and the microphone button
+            index = next(i for i, each in enumerate(privacy['webcam']['devices']) if each['id'] == '/dev/video2')
+            click(left + 172, cameras + 16)
+            time.sleep(.3)
+            subprocess.run(['grim', str(OUT / 'quick-settings-webcam.png')], check=True)
+            click(left + 172, cameras + 36 + index * 34 + 16)
+            media_cfg = Path.home() / '.config/lumenstep-media.json'
+            wait_until(lambda: media_cfg.is_file() and json.loads(media_cfg.read_text()).get('webcam') == '/dev/video2')
+
+            # Escape twice more: back to the first view, then closed.
+            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            wait_until(lambda: quick.view == 'main' and quick.native_output == 'HEADLESS-1')
+            subprocess.run(['wtype', '-k', 'Escape'], check=True)
+            wait_until(lambda: quick.native_output is None)
             ui_call(lambda: desktop.settings.show(2))
             wait_page('Lock Screen')
             time.sleep(.35)
-            print('Verified top bar Media Controls popover (output/input/webcam selection, volume, mute/unmute)')
+            print('Verified Quick Settings from the top bar (output/input/webcam selection, volume, mute/unmute)')
             # The disposable seat has no real lock daemon. Verify both the saved delay
             # and the request sent to the seat without ever locking a host display.
             idle_cfg = Path.home() / '.config/lumenstep-idle'
