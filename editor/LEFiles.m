@@ -406,7 +406,10 @@ static BOOL LEHasSessionContent(NSArray *items) {
             }
             if (found) break;
         }
-        if (!found && hub->front) { ownerWin = hub->front; found = hub->front->tab; }
+        // A tab that was named and has gone is not replaced by whichever is in front.
+        BOOL named = ([wantId isKindOfClass:[NSString class]] && [wantId length]) ||
+                     ([wantPath isKindOfClass:[NSString class]] && [wantPath length]);
+        if (!found && !named && hub->front) { ownerWin = hub->front; found = hub->front->tab; }
         if (!found || !ownerWin) {
             return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok", @"No open tab available to edit.", @"error", nil];
         }
@@ -424,6 +427,8 @@ static BOOL LEHasSessionContent(NSArray *items) {
             else if (NSMaxRange(range) > len) range.length = len - range.location;
         }
         [found edit:range with:newText];
+        // An edit that came from outside waits for the person to save or undo it. Auto Save leaves it alone.
+        found->doc->requiresSave = YES;
         [ownerWin modified];
         if (ownerWin->tab == found) [ownerWin showSelection];
         return [NSDictionary dictionaryWithObjectsAndKeys:

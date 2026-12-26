@@ -5092,7 +5092,18 @@ class MCPController:
             self._call_on_main(lambda: self.desktop and self.desktop.open('Editor', args=['-LumenNoRecent', 'YES', str(note_file)]))
             return {'ok': True, 'path': str(note_file)}
         if name == 'editor_edit_tab':
-            res = self._dbus_app_mcp_perform('org.lumenstep.editor', 'edit_tab', args)
+            tabs = (self._dbus_app_mcp_get_context('org.lumenstep.editor') or {}).get('tabs')
+            if tabs is None:
+                raise RuntimeError('LumenEditor is not currently open.')
+            tab_id, path = str(args.get('tab_id') or ''), str(args.get('path') or '')
+            tab = next((t for t in tabs if isinstance(t, dict) and t.get('tab_id') and (
+                t['tab_id'] == tab_id if tab_id else t.get('path') == path if path else t.get('active'))), None)
+            if tab is None:
+                raise ValueError('No such tab is open in Editor. editor_get_open_tabs lists them.')
+            # Any open tab may be edited: the change is a draft in a tab the person sees, and Editor leaves
+            # saving it to them. Editor is told which tab was meant, so one that closed is not swapped for another.
+            edit = {key: args[key] for key in ('text', 'mode') if key in args}
+            res = self._dbus_app_mcp_perform('org.lumenstep.editor', 'edit_tab', dict(edit, tab_id=tab['tab_id']))
             if res is None:
                 raise RuntimeError('LumenEditor is not currently open.')
             return res

@@ -295,6 +295,40 @@ class LumenMCPUnitTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.ctrl.execute_tool('windows_list', {}, session_token=tok_deny)
 
+    def test_an_edit_goes_to_the_tab_that_was_meant(self):
+        self.ctrl.set_enabled(True)
+        docs = self.home / 'Documents'
+        docs.mkdir(parents=True, exist_ok=True)
+        tabs = [
+            {'tab_id': 'v-note', 'path': str(docs / 'Note.md'), 'active': False},
+            {'tab_id': 'v-rc', 'path': str(self.home / '.bashrc'), 'active': True},
+            {'tab_id': 'v-new', 'path': '', 'active': False},
+        ]
+        safe = self.ctrl.register_session(thread_id='tabs-safe', mode_getter=lambda: 'safe', folders_getter=lambda: [docs])
+
+        def edit(**wanted):
+            return self.ctrl.execute_tool('editor_edit_tab', dict(wanted, text='x', mode='append'), session_token=safe)
+
+        with patch.object(self.ctrl, '_dbus_app_mcp_get_context', return_value={'tabs': tabs}), \
+                patch.object(self.ctrl, '_dbus_app_mcp_perform', return_value={'ok': True}) as perform:
+            # A tab that is not open is never swapped for the one in front.
+            for wanted in ({'tab_id': 'v-gone'}, {'path': str(docs / 'Closed.md')}):
+                with self.subTest(wanted=wanted), self.assertRaisesRegex(ValueError, 'No such tab'):
+                    edit(**wanted)
+            perform.assert_not_called()
+            # Editor is told the tab by its id: the one in front, one named, one found by its file, one with no file.
+            # A tab outside the conversation's folders is a draft like the others. Editor leaves saving it to the person.
+            for wanted, tab_id in (({}, 'v-rc'), ({'tab_id': 'v-note'}, 'v-note'),
+                                   ({'path': str(docs / 'Note.md')}, 'v-note'), ({'tab_id': 'v-new'}, 'v-new')):
+                with self.subTest(wanted=wanted):
+                    perform.reset_mock()
+                    self.assertTrue(edit(**wanted)['ok'])
+                    perform.assert_called_once_with(
+                        'org.lumenstep.editor', 'edit_tab', {'text': 'x', 'mode': 'append', 'tab_id': tab_id})
+        with patch.object(self.ctrl, '_dbus_app_mcp_get_context', return_value=None):
+            with self.assertRaisesRegex(RuntimeError, 'not currently open'):
+                edit()
+
     def test_app_open_hands_an_app_files_and_never_options_or_addresses(self):
         """A model's words reach an app's command line only as checked paths: Terminal runs what follows -e."""
         note = self.project / 'notes.md'
@@ -1718,6 +1752,10 @@ def run_live_wayland_bridge_test() -> None:
     note = Path.home() / 'Documents/MCPProbe.md'
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text('Initial line\n', encoding='utf-8')
+    # A file the person has open that the conversation was never given.
+    elsewhere = Path.home() / 'Elsewhere/Private.md'
+    elsewhere.parent.mkdir(parents=True, exist_ok=True)
+    elsewhere.write_text('Not for the conversation\n', encoding='utf-8')
 
     ed = subprocess.Popen(
         [
@@ -1726,7 +1764,9 @@ def run_live_wayland_bridge_test() -> None:
             '-GSTheme', '/work/build/Lumen.theme',
             '-GSSuppressAppIcon', 'YES',
             '-NSInterfaceStyleDefault', 'NSWindows95InterfaceStyle',
-            str(note),
+            # The person has Editor save by itself a second after a change.
+            '-Auto Save', 'After Delay', '-Delay', '1',
+            str(elsewhere), str(note),
         ],
         env=dict(os.environ, LUMEN_APP_ID='org.lumenstep.editor'),
         stdout=subprocess.DEVNULL,
@@ -1745,12 +1785,14 @@ def run_live_wayland_bridge_test() -> None:
         ctx = {}
         for _ in range(60):
             res = ctrl.execute_tool('editor_get_open_tabs', {}, session_token=tok)
-            if res.get('tabs'):
+            if len(res.get('tabs') or ()) == 2:
                 ctx = res
                 break
             time.sleep(0.15)
         assert ctx.get('tabs'), f'Expected live LumenEditor org.lumenstep.MCP export, got {ctx}'
         assert 'Initial line' in json.dumps(ctx), f'Missing note text in context: {ctx}'
+        tab_of = {tab['path']: tab['tab_id'] for tab in ctx['tabs']}
+        assert [tab['path'] for tab in ctx['tabs'] if tab['active']] == [str(note)], f'The note is not in front: {ctx}'
 
         edit_res = ctrl.execute_tool(
             'editor_edit_tab',
@@ -1758,9 +1800,32 @@ def run_live_wayland_bridge_test() -> None:
             session_token=tok,
         )
         assert edit_res.get('ok'), f'Live editor_edit_tab failed: {edit_res}'
+        assert edit_res.get('tab_id') == tab_of[str(note)], f'The edit went to another tab: {edit_res}'
 
         ctx2 = ctrl.execute_tool('editor_get_open_tabs', {}, session_token=tok)
         assert 'Appended line' in json.dumps(ctx2), f'Updated buffer not reflected in context: {ctx2}'
+
+        # A tab outside the conversation's folders may be edited too: it is a draft the person sees.
+        outside = ctrl.execute_tool(
+            'editor_edit_tab', {'tab_id': tab_of[str(elsewhere)], 'mode': 'append', 'text': 'A proposal\n'}, session_token=tok)
+        assert outside.get('ok') and outside.get('tab_id') == tab_of[str(elsewhere)], outside
+        # A tab that is gone is not replaced by the one in front.
+        try:
+            ctrl.execute_tool('editor_edit_tab', {'tab_id': 'no-such-tab', 'text': 'Slipped in\n'}, session_token=tok)
+            raise AssertionError('A tab that is not open was edited')
+        except ValueError:
+            pass
+
+        # Both edits wait in their tabs for the person. Auto Save, due a second after a change, writes neither.
+        time.sleep(4)
+        on_disk = note.read_text(encoding='utf-8')
+        assert on_disk == 'Initial line\n', f'Auto Save wrote an edit nobody approved to disk: {on_disk!r}'
+        on_disk = elsewhere.read_text(encoding='utf-8')
+        assert on_disk == 'Not for the conversation\n', f'Auto Save wrote an edit nobody approved to disk: {on_disk!r}'
+        private = ctrl.execute_tool('editor_read_tab', {'tab_id': tab_of[str(elsewhere)]}, session_token=tok)
+        assert private.get('dirty') and 'A proposal' in private.get('content', ''), private
+        still = ctrl.execute_tool('editor_read_tab', {'tab_id': tab_of[str(note)]}, session_token=tok)
+        assert still.get('dirty') and 'Appended line' in still.get('content', ''), still
 
         # Screen lock blocks live MCP execution immediately
         (run_dir / 'locked').write_text('1\n', encoding='utf-8')
