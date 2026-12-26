@@ -44,7 +44,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 import uuid
 import zlib
 
@@ -382,7 +382,12 @@ TOOL_DEFINITIONS: list[dict] = [
         'inputSchema': _schema(
             {
                 'app_name': {'type': 'string', 'description': 'Application display name.'},
-                'args': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional file paths or URIs.'},
+                'args': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'description': 'Optional paths of files or folders for Files, Editor or Preview to show. '
+                                   'Other apps take none. Options, commands and addresses are refused.',
+                },
             },
             ['app_name'],
         ),
@@ -4820,7 +4825,10 @@ class MCPController:
         if name == 'appearance_set':
             return self._call_on_main(lambda: self._tool_appearance_set(str(args.get('mode') or 'toggle')))
         if name == 'app_open':
-            return self._call_on_main(lambda: self._tool_app_open(args))
+            checked = self._app_open_targets(args.get('args'), full_access=full_access, allowed_folders=allowed_folders)
+            # Asking a folder that answers late what it is must not hold the shell's own loop.
+            targets = [(str(path), path.is_dir()) for path in checked]
+            return self._call_on_main(lambda: self._tool_app_open(args, targets))
 
         # --- Screen Capture & OCR ---
         if name == 'screen_list_outputs':
@@ -6811,11 +6819,47 @@ class MCPController:
         cur = self.desktop.settings.appearance.effective_scheme()
         return {'ok': True, 'effective_appearance': cur}
 
-    def _tool_app_open(self, args: dict) -> dict:
+    def _app_open_targets(self, raw, *, full_access: bool, allowed_folders: list[Path] | None) -> list[Path]:
+        """What `app_open` may hand an app: files and folders, each as a whole checked path.
+
+        The words come from a model and the tool asks nobody, so they must not mean anything
+        to the app but "show this". A word that starts with a hyphen is an option, and Terminal
+        runs what follows `-e`. An address makes the app fetch it, which sends words of the
+        model's choosing off the computer. Both are refused in every mode. See "Open, don't
+        run" in docs/hig/assistant.md.
+        """
+        if raw is None:
+            return []
+        if not isinstance(raw, (list, tuple)):
+            raise ValueError('app_open takes a list of file or folder paths.')
+        refusal = 'app_open opens files and folders only. Options, commands and addresses are refused.'
+        targets = []
+        for item in raw:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(refusal)
+            text = item.strip()
+            if text[:7].casefold() == 'file://':
+                parts = urlsplit(text)
+                if parts.netloc not in ('', 'localhost') or parts.query or parts.fragment:
+                    raise ValueError(refusal)
+                text = unquote(parts.path)
+            elif text.startswith('-') or re.match(r'[A-Za-z][A-Za-z0-9+.-]*:', text):
+                raise ValueError(refusal)
+            # A start script hands several paths on as lines, so a line break would make two of one.
+            if not text or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+                raise ValueError(refusal)
+            # The checked path is absolute, so it can never read as an option.
+            targets.append(self._check_safe_path(text, full_access=full_access, allowed_folders=allowed_folders))
+        return targets
+
+    # The apps that only show what they are handed. Calendar, Contacts and Reader take a file in,
+    # Fonts installs one, Listen and Watch fetch what a playlist names, and each has a tool of its own.
+    _APP_OPEN_SHOWS = ('Files', 'Editor', 'Preview')
+
+    def _tool_app_open(self, args: dict, targets: list[tuple[str, bool]]) -> dict:
         if self.desktop is None:
             return {'ok': False}
         want = str(args.get('app_name') or '').strip()
-        extra = [str(x) for x in (args.get('args') or ()) if isinstance(x, str)]
         if want.lower() in ('settings', 'system settings', 'preferences'):
             self.desktop.settings.show()
             return {'ok': True, 'app': 'System Settings'}
@@ -6836,7 +6880,14 @@ class MCPController:
                     break
         if matched is None:
             raise ValueError(f'Unknown application: {want}')
-        self.desktop.open(matched, args=extra if extra else None)
+        handed = [path for path, _ in targets]
+        if handed and matched not in self._APP_OPEN_SHOWS:
+            raise ValueError(f'app_open can hand a file or folder to Files, Editor or Preview only, not to {matched}. '
+                             'Open the app with no args, or use its own tool.')
+        if matched == 'Files' and not all(folder for _, folder in targets):
+            # Files steps into a disk image or an archive it is handed. Selected, a file is shown and nothing opens.
+            handed = ['--select', *handed]
+        self.desktop.open(matched, args=handed or None)
         return {'ok': True, 'app': matched}
 
     def _tool_settings_status(self) -> dict:

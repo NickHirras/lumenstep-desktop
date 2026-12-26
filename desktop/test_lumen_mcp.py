@@ -295,6 +295,92 @@ class LumenMCPUnitTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.ctrl.execute_tool('windows_list', {}, session_token=tok_deny)
 
+    def test_app_open_hands_an_app_files_and_never_options_or_addresses(self):
+        """A model's words reach an app's command line only as checked paths: Terminal runs what follows -e."""
+        note = self.project / 'notes.md'
+        note.write_text('Hello\n', encoding='utf-8')
+        outside = self.home / 'Outside.txt'
+        outside.write_text('Outside scope', encoding='utf-8')
+        key = self.home / '.ssh/id_ed25519'
+        key.parent.mkdir(mode=0o700, exist_ok=True)
+        key.write_text('made up', encoding='utf-8')
+        marker = self.project / 'made-by-app_open'
+
+        opened = []
+        self.ctrl.desktop = Mock()
+        self.ctrl.desktop.open.side_effect = lambda name, args=None: opened.append((name, args))
+        programs = Mock(PROGRAMS={name: () for name in (
+            'Editor', 'Files', 'Preview', 'Terminal', 'Calendar', 'Contacts', 'Reader', 'Fonts', 'Listen', 'Watch',
+            'Store', 'Recorder', 'ProjectCenter', 'Virtual Machines')})
+        self.enterContext(patch.dict(sys.modules, {'shell': programs}))
+        self.ctrl.set_enabled(True)
+        asked = []
+        tokens = {
+            mode: self.ctrl.register_session(
+                thread_id=f't-open-{mode}',
+                mode_getter=lambda mode=mode: mode,
+                folders_getter=lambda: [str(self.project)],
+                permission_requester=lambda *a, **kw: (asked.append(a) or False),
+            )
+            for mode in ('safe', 'full_access')
+        }
+
+        def ask(app, args, mode='safe'):
+            return self.ctrl.execute_tool('app_open', {'app_name': app, 'args': args}, session_token=tokens[mode])
+
+        refused = (
+            ['-e', '/usr/bin/touch', str(marker)],
+            ['-x', 'sh', '-c', f'touch "{marker}"'],
+            ['--', '/usr/bin/touch', str(marker)],
+            [str(note), '-e', '/usr/bin/touch', str(marker)],
+            ['--working-directory=/'],
+            ['-GSAppKitUserBundles', f'("{self.project}/Evil.bundle")'],
+            ['https://example.invalid/?said=' + 'hello'],
+            ['mailto:someone@example.invalid'],
+            ['sftp://example.invalid/home'],
+            ['lumen-calendar-draft:made-up'],
+            ['file://example.invalid/etc/passwd'],
+            [str(note) + '\n' + str(key.parent)],
+            ['file://' + str(note) + '%0A' + str(key.parent)],
+            [''],
+            [7],
+            'not a list',
+        )
+        for mode in tokens:
+            for args in refused:
+                with self.subTest(mode=mode, args=args), self.assertRaisesRegex(ValueError, 'files and folders|list of'):
+                    ask('Terminal', args, mode)
+        # Safe Mode keeps to the conversation's folders and away from keys, as every other tool does.
+        for path in (outside, key):
+            with self.subTest(path=path), self.assertRaises(PermissionError):
+                ask('Editor', [str(path)])
+        # Only an app that shows a file is handed one. Calendar would take the events in, Fonts would install.
+        events = self.project / 'made-up.ics'
+        events.write_text('BEGIN:VCALENDAR\nEND:VCALENDAR\n', encoding='utf-8')
+        for mode in tokens:
+            for app in programs.PROGRAMS:
+                if app not in ('Editor', 'Files', 'Preview'):
+                    with self.subTest(mode=mode, app=app), self.assertRaisesRegex(ValueError, 'Files, Editor or Preview'):
+                        ask(app, [str(events)], mode)
+        self.assertEqual(opened, [], 'a refused call opens nothing')
+        self.assertFalse(marker.exists())
+
+        self.assertEqual(ask('Editor', [str(note)]), {'ok': True, 'app': 'Editor'})
+        self.assertEqual(ask('Editor', ['file://' + str(note).replace('notes', 'n%6Ftes')]), {'ok': True, 'app': 'Editor'})
+        self.assertEqual(ask('Files', [str(self.project)]), {'ok': True, 'app': 'Files'})
+        # Files is shown a file in its folder. Handed one outright it would step into a disk image.
+        self.assertEqual(ask('Files', [str(events)]), {'ok': True, 'app': 'Files'})
+        self.assertEqual(ask('Preview', [str(note)]), {'ok': True, 'app': 'Preview'})
+        self.assertEqual(ask('Terminal', []), {'ok': True, 'app': 'Terminal'})
+        self.assertEqual(ask('Calendar', None), {'ok': True, 'app': 'Calendar'})
+        self.assertEqual(ask('Editor', [str(outside)], 'full_access'), {'ok': True, 'app': 'Editor'})
+        self.assertEqual(opened, [
+            ('Editor', [str(note)]), ('Editor', [str(note)]), ('Files', [str(self.project)]),
+            ('Files', ['--select', str(events)]), ('Preview', [str(note)]),
+            ('Terminal', None), ('Calendar', None), ('Editor', [str(outside)]),
+        ])
+        self.assertEqual(asked, [], 'opening asks nobody, which is why it must only open')
+
     def test_offline_stores_calendar_contacts_and_mail(self):
         self.ctrl.set_enabled(True)
         tok = self.ctrl.register_session(
