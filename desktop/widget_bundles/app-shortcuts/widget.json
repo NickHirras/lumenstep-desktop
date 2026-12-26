@@ -1,0 +1,985 @@
+{
+  "widget": 1,
+  "id": "app-shortcuts",
+  "name": "App Shortcuts",
+  "description": "Quick launcher tiles for favorite apps and actions with live reordering and inline additions.",
+  "category": "utilities_ai",
+  "order": 10,
+  "keywords": ["apps", "shortcuts", "launcher", "favorites", "quick launch", "scripts", "reorder", "tiles"],
+  "prompt_card": "Launch favorite apps and actions from a reorderable shortcut grid",
+  "sizes": ["small", "medium", "large"],
+  "preferred_size": "medium",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "event"
+  },
+  "source": {
+    "type": "launcher.shortcuts"
+  },
+  "grants": {},
+  "settings": {
+    "show_last_launched": {
+      "type": "choice",
+      "label": "Show last launched",
+      "choices": ["on", "off"],
+      "default": "on"
+    },
+    "time_format": {
+      "type": "choice",
+      "label": "Time format",
+      "choices": ["auto", "12h", "24h"],
+      "default": "auto"
+    },
+    "default_icon": {
+      "type": "choice",
+      "label": "Default icon",
+      "choices": ["sparkle", "bolt", "bookmark", "folder"],
+      "default": "sparkle"
+    }
+  },
+  "sample": {
+    "tiles_count": 8,
+    "tiles_count_text": "8 shortcuts",
+    "tiles_empty": false,
+    "tile_order": ["files", "mail", "calendar", "listen", "photos", "notes", "lumen", "terminal"],
+    "slots": [
+      {"id": "files", "label": "Files", "icon": "folder", "target": "lumen-files", "kind": "app", "slot_index": 0},
+      {"id": "mail", "label": "Mail", "icon": "mail", "target": "lumen-mail", "kind": "app", "slot_index": 1},
+      {"id": "calendar", "label": "Calendar", "icon": "calendar", "target": "lumen-calendar", "kind": "app", "slot_index": 2},
+      {"id": "listen", "label": "Listen", "icon": "music", "target": "Listen", "kind": "app", "slot_index": 3},
+      {"id": "photos", "label": "Photos", "icon": "photo", "target": "lumen-photos", "kind": "app", "slot_index": 4},
+      {"id": "notes", "label": "Notes", "icon": "bookmark", "target": "lumen-editor", "kind": "app", "slot_index": 5},
+      {"id": "lumen", "label": "Lumen", "icon": "sparkle", "target": "lumen-assistant", "kind": "action", "slot_index": 6},
+      {"id": "terminal", "label": "Terminal", "icon": "bolt", "target": "lumen-terminal", "kind": "script", "slot_index": 7}
+    ],
+    "shortcut_rows": [
+      {"title": "Files", "detail": "#1", "icon": "folder"},
+      {"title": "Mail", "detail": "#2", "icon": "mail"},
+      {"title": "Calendar", "detail": "#3", "icon": "calendar"},
+      {"title": "Listen", "detail": "#4", "icon": "music"},
+      {"title": "Photos", "detail": "#5", "icon": "photo"},
+      {"title": "Notes", "detail": "#6", "icon": "bookmark"},
+      {"title": "Lumen", "detail": "#7", "icon": "sparkle"},
+      {"title": "Terminal", "detail": "#8", "icon": "bolt"}
+    ],
+    "selected_id": "files",
+    "selected_index": 0,
+    "swap_target_index": 1,
+    "selected_label": "Files",
+    "selected_icon": "folder",
+    "selected_target": "lumen-files",
+    "selected_slot_text": "Slot 1/8 · Files",
+    "order_summary": "Order: Files › Mail › Calendar › Listen +4",
+    "can_move_prev": false,
+    "can_move_next": true,
+    "last_launched": null,
+    "last_launched_summary": "Ready · 8 shortcuts",
+    "status_text": "Enter Label or Label | target",
+    "error_text": "",
+    "has_error": false,
+    "no_error": true,
+    "add_hint": "Label | target",
+    "tile_0_present": true,
+    "tile_0_id": "files",
+    "tile_0_label": "Files",
+    "tile_0_short": "1",
+    "tile_0_icon": "folder",
+    "tile_0_target": "lumen-files",
+    "tile_0_kind": "app",
+    "tile_0_selected": true,
+    "tile_0_not_selected": false,
+    "tile_0_is_folder": true,
+    "tile_0_is_mail": false,
+    "tile_0_is_calendar": false,
+    "tile_0_is_music": false,
+    "tile_0_is_photo": false,
+    "tile_0_is_bookmark": false,
+    "tile_0_is_sparkle": false,
+    "tile_0_is_bolt": false,
+    "tile_1_present": true,
+    "tile_1_id": "mail",
+    "tile_1_label": "Mail",
+    "tile_1_short": "2",
+    "tile_1_icon": "mail",
+    "tile_1_target": "lumen-mail",
+    "tile_1_kind": "app",
+    "tile_1_selected": false,
+    "tile_1_not_selected": true,
+    "tile_1_is_folder": false,
+    "tile_1_is_mail": true,
+    "tile_1_is_calendar": false,
+    "tile_1_is_music": false,
+    "tile_1_is_photo": false,
+    "tile_1_is_bookmark": false,
+    "tile_1_is_sparkle": false,
+    "tile_1_is_bolt": false,
+    "tile_2_present": true,
+    "tile_2_id": "calendar",
+    "tile_2_label": "Calendar",
+    "tile_2_short": "3",
+    "tile_2_icon": "calendar",
+    "tile_2_target": "lumen-calendar",
+    "tile_2_kind": "app",
+    "tile_2_selected": false,
+    "tile_2_not_selected": true,
+    "tile_2_is_folder": false,
+    "tile_2_is_mail": false,
+    "tile_2_is_calendar": true,
+    "tile_2_is_music": false,
+    "tile_2_is_photo": false,
+    "tile_2_is_bookmark": false,
+    "tile_2_is_sparkle": false,
+    "tile_2_is_bolt": false,
+    "tile_3_present": true,
+    "tile_3_id": "listen",
+    "tile_3_label": "Listen",
+    "tile_3_short": "4",
+    "tile_3_icon": "music",
+    "tile_3_target": "Listen",
+    "tile_3_kind": "app",
+    "tile_3_selected": false,
+    "tile_3_not_selected": true,
+    "tile_3_is_folder": false,
+    "tile_3_is_mail": false,
+    "tile_3_is_calendar": false,
+    "tile_3_is_music": true,
+    "tile_3_is_photo": false,
+    "tile_3_is_bookmark": false,
+    "tile_3_is_sparkle": false,
+    "tile_3_is_bolt": false,
+    "tile_4_present": true,
+    "tile_4_id": "photos",
+    "tile_4_label": "Photos",
+    "tile_4_short": "5",
+    "tile_4_icon": "photo",
+    "tile_4_target": "lumen-photos",
+    "tile_4_kind": "app",
+    "tile_4_selected": false,
+    "tile_4_not_selected": true,
+    "tile_4_is_folder": false,
+    "tile_4_is_mail": false,
+    "tile_4_is_calendar": false,
+    "tile_4_is_music": false,
+    "tile_4_is_photo": true,
+    "tile_4_is_bookmark": false,
+    "tile_4_is_sparkle": false,
+    "tile_4_is_bolt": false,
+    "tile_5_present": true,
+    "tile_5_id": "notes",
+    "tile_5_label": "Notes",
+    "tile_5_short": "6",
+    "tile_5_icon": "bookmark",
+    "tile_5_target": "lumen-editor",
+    "tile_5_kind": "app",
+    "tile_5_selected": false,
+    "tile_5_not_selected": true,
+    "tile_5_is_folder": false,
+    "tile_5_is_mail": false,
+    "tile_5_is_calendar": false,
+    "tile_5_is_music": false,
+    "tile_5_is_photo": false,
+    "tile_5_is_bookmark": true,
+    "tile_5_is_sparkle": false,
+    "tile_5_is_bolt": false,
+    "tile_6_present": true,
+    "tile_6_id": "lumen",
+    "tile_6_label": "Lumen",
+    "tile_6_short": "7",
+    "tile_6_icon": "sparkle",
+    "tile_6_target": "lumen-assistant",
+    "tile_6_kind": "action",
+    "tile_6_selected": false,
+    "tile_6_not_selected": true,
+    "tile_6_is_folder": false,
+    "tile_6_is_mail": false,
+    "tile_6_is_calendar": false,
+    "tile_6_is_music": false,
+    "tile_6_is_photo": false,
+    "tile_6_is_bookmark": false,
+    "tile_6_is_sparkle": true,
+    "tile_6_is_bolt": false,
+    "tile_7_present": true,
+    "tile_7_id": "terminal",
+    "tile_7_label": "Terminal",
+    "tile_7_short": "8",
+    "tile_7_icon": "bolt",
+    "tile_7_target": "lumen-terminal",
+    "tile_7_kind": "script",
+    "tile_7_selected": false,
+    "tile_7_not_selected": true,
+    "tile_7_is_folder": false,
+    "tile_7_is_mail": false,
+    "tile_7_is_calendar": false,
+    "tile_7_is_music": false,
+    "tile_7_is_photo": false,
+    "tile_7_is_bookmark": false,
+    "tile_7_is_sparkle": false,
+    "tile_7_is_bolt": true
+  },
+  "empty": "No shortcuts configured",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Launch",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "text": "$last_launched_summary",
+              "role": "caption",
+              "tone": "secondary",
+              "icon": "sparkle",
+              "sizes": ["small"],
+              "keep": 2
+            },
+            {
+              "type": "text",
+              "text": "$last_launched_summary",
+              "role": "caption",
+              "tone": "secondary",
+              "icon": "sparkle",
+              "sizes": ["medium", "large"],
+              "keep": 1
+            },
+            {
+              "type": "text",
+              "text": "No shortcuts yet",
+              "role": "caption",
+              "tone": "secondary",
+              "showIf": "$tiles_empty",
+              "keep": 1
+            },
+            {
+              "type": "grid",
+              "columns": 2,
+              "gap": 6,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_0_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_0_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_1_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_1_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_2_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_2_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_3_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_3_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_bolt", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "grid",
+              "columns": 4,
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_0_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_0_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_1_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_1_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_2_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_2_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_3_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_3_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_4_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_4_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_5_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_5_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_6_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_6_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_7_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_7_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_bolt", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "grid",
+              "columns": 2,
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_0_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_0_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 0}, "showIf": "$tile_0_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_1_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_1_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 1}, "showIf": "$tile_1_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_2_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_2_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 2}, "showIf": "$tile_2_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_3_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_3_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 3}, "showIf": "$tile_3_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_4_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_4_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 4}, "showIf": "$tile_4_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_5_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_5_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 5}, "showIf": "$tile_5_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_6_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_6_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 6}, "showIf": "$tile_6_is_bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_7_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_7_label", "icon": "folder", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_folder", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "mail", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_mail", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "calendar", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_calendar", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "music", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_music", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "photo", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_photo", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "bookmark", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_bookmark", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "sparkle", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_sparkle", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "icon": "bolt", "style": "tonal", "action": "shortcuts.launch", "args": {"index": 7}, "showIf": "$tile_7_is_bolt", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "$order_summary",
+              "role": "caption",
+              "tone": "secondary",
+              "sizes": ["large"],
+              "keep": 2
+            },
+            {
+              "type": "list",
+              "items": "$shortcut_rows",
+              "max": 3,
+              "emptyText": "No shortcuts configured",
+              "sizes": ["large"],
+              "keep": 2
+            }
+          ]
+        }
+      },
+      {
+        "title": "Arrange",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "text",
+              "text": "$selected_slot_text",
+              "role": "caption",
+              "tone": "accent",
+              "keep": 1
+            },
+            {
+              "type": "row",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "‹", "style": "tonal", "action": "shortcuts.move_prev", "keep": 1},
+                {"type": "button", "label": "›", "style": "tonal", "action": "shortcuts.move_next", "keep": 1},
+                {"type": "button", "label": "Next", "style": "outlined", "action": "shortcuts.select", "args": {"delta": 1}, "keep": 1}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 2,
+              "children": [
+                {"type": "button", "label": "Swap", "style": "outlined", "action": "shortcuts.swap", "args": {"from_index": "$selected_index", "to_index": "$swap_target_index"}, "keep": 2},
+                {"type": "button", "label": "Del", "style": "subtle", "action": "shortcuts.remove_selected", "keep": 2}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "← Prev", "style": "tonal", "action": "shortcuts.move_prev", "keep": 1},
+                {"type": "button", "label": "Next →", "style": "tonal", "action": "shortcuts.move_next", "keep": 1},
+                {"type": "button", "label": "Swap", "style": "outlined", "action": "shortcuts.swap", "args": {"from_index": "$selected_index", "to_index": "$swap_target_index"}, "keep": 2},
+                {"type": "button", "label": "Remove", "style": "subtle", "action": "shortcuts.remove_selected", "keep": 2}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_0_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_0_short", "style": "primary", "action": "shortcuts.select", "args": {"index": 0}, "showIf": "$tile_0_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_0_short", "style": "tonal", "action": "shortcuts.select", "args": {"index": 0}, "showIf": "$tile_0_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_1_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_1_short", "style": "primary", "action": "shortcuts.select", "args": {"index": 1}, "showIf": "$tile_1_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_1_short", "style": "tonal", "action": "shortcuts.select", "args": {"index": 1}, "showIf": "$tile_1_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_2_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_2_short", "style": "primary", "action": "shortcuts.select", "args": {"index": 2}, "showIf": "$tile_2_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_2_short", "style": "tonal", "action": "shortcuts.select", "args": {"index": 2}, "showIf": "$tile_2_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_3_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_3_short", "style": "primary", "action": "shortcuts.select", "args": {"index": 3}, "showIf": "$tile_3_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_3_short", "style": "tonal", "action": "shortcuts.select", "args": {"index": 3}, "showIf": "$tile_3_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_4_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_4_short", "style": "primary", "action": "shortcuts.select", "args": {"index": 4}, "showIf": "$tile_4_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_4_short", "style": "tonal", "action": "shortcuts.select", "args": {"index": 4}, "showIf": "$tile_4_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_5_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_5_short", "style": "primary", "action": "shortcuts.select", "args": {"index": 5}, "showIf": "$tile_5_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_5_short", "style": "tonal", "action": "shortcuts.select", "args": {"index": 5}, "showIf": "$tile_5_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_6_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_6_short", "style": "primary", "action": "shortcuts.select", "args": {"index": 6}, "showIf": "$tile_6_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_6_short", "style": "tonal", "action": "shortcuts.select", "args": {"index": 6}, "showIf": "$tile_6_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_7_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_7_short", "style": "primary", "action": "shortcuts.select", "args": {"index": 7}, "showIf": "$tile_7_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_7_short", "style": "tonal", "action": "shortcuts.select", "args": {"index": 7}, "showIf": "$tile_7_not_selected", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "grid",
+              "columns": 2,
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_0_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_0_label", "style": "primary", "action": "shortcuts.select", "args": {"index": 0}, "showIf": "$tile_0_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_0_label", "style": "tonal", "action": "shortcuts.select", "args": {"index": 0}, "showIf": "$tile_0_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_1_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_1_label", "style": "primary", "action": "shortcuts.select", "args": {"index": 1}, "showIf": "$tile_1_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_1_label", "style": "tonal", "action": "shortcuts.select", "args": {"index": 1}, "showIf": "$tile_1_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_2_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_2_label", "style": "primary", "action": "shortcuts.select", "args": {"index": 2}, "showIf": "$tile_2_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_2_label", "style": "tonal", "action": "shortcuts.select", "args": {"index": 2}, "showIf": "$tile_2_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_3_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_3_label", "style": "primary", "action": "shortcuts.select", "args": {"index": 3}, "showIf": "$tile_3_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_3_label", "style": "tonal", "action": "shortcuts.select", "args": {"index": 3}, "showIf": "$tile_3_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_4_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_4_label", "style": "primary", "action": "shortcuts.select", "args": {"index": 4}, "showIf": "$tile_4_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_4_label", "style": "tonal", "action": "shortcuts.select", "args": {"index": 4}, "showIf": "$tile_4_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_5_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_5_label", "style": "primary", "action": "shortcuts.select", "args": {"index": 5}, "showIf": "$tile_5_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_5_label", "style": "tonal", "action": "shortcuts.select", "args": {"index": 5}, "showIf": "$tile_5_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_6_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_6_label", "style": "primary", "action": "shortcuts.select", "args": {"index": 6}, "showIf": "$tile_6_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_6_label", "style": "tonal", "action": "shortcuts.select", "args": {"index": 6}, "showIf": "$tile_6_not_selected", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "showIf": "$tile_7_present",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "$tile_7_label", "style": "primary", "action": "shortcuts.select", "args": {"index": 7}, "showIf": "$tile_7_selected", "keep": 1},
+                    {"type": "button", "label": "$tile_7_label", "style": "tonal", "action": "shortcuts.select", "args": {"index": 7}, "showIf": "$tile_7_not_selected", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Move ←", "style": "tonal", "action": "shortcuts.move_prev", "keep": 1},
+                {"type": "button", "label": "Move →", "style": "tonal", "action": "shortcuts.move_next", "keep": 1},
+                {"type": "button", "label": "Swap Next", "style": "outlined", "action": "shortcuts.swap", "args": {"from_index": "$selected_index", "to_index": "$swap_target_index"}, "keep": 2}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 2,
+              "children": [
+                {"type": "button", "label": "Remove selected", "style": "outlined", "action": "shortcuts.remove_selected", "keep": 2},
+                {"type": "button", "label": "Reset defaults", "style": "subtle", "action": "shortcuts.reset", "keep": 2}
+              ]
+            },
+            {
+              "type": "text",
+              "text": "$order_summary",
+              "role": "caption",
+              "tone": "secondary",
+              "sizes": ["large"],
+              "keep": 2
+            }
+          ]
+        }
+      },
+      {
+        "title": "Add",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "text": "$status_text",
+              "role": "caption",
+              "tone": "secondary",
+              "sizes": ["medium", "large"],
+              "showIf": "$no_error",
+              "keep": 2
+            },
+            {
+              "type": "text",
+              "text": "$error_text",
+              "role": "caption",
+              "tone": "danger",
+              "sizes": ["medium", "large"],
+              "showIf": "$has_error",
+              "keep": 1
+            },
+            {
+              "type": "textInput",
+              "stateKey": "new_shortcut",
+              "placeholder": "Label | target",
+              "submitLabel": "Add",
+              "action": "shortcuts.add",
+              "maxLength": 64,
+              "clearOnSubmit": true,
+              "sizes": ["small"],
+              "keep": 1
+            },
+            {
+              "type": "text",
+              "text": "$add_hint",
+              "role": "caption",
+              "tone": "secondary",
+              "sizes": ["small"],
+              "keep": 2
+            },
+            {
+              "type": "row",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Del", "style": "outlined", "action": "shortcuts.remove_selected", "keep": 1},
+                {"type": "button", "label": "Reset", "style": "subtle", "action": "shortcuts.reset", "keep": 1}
+              ]
+            },
+            {
+              "type": "textInput",
+              "stateKey": "new_shortcut",
+              "placeholder": "Notes or Label | lumen-notes",
+              "submitLabel": "Add",
+              "action": "shortcuts.add",
+              "maxLength": 64,
+              "clearOnSubmit": true,
+              "sizes": ["medium", "large"],
+              "keep": 1
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$tiles_count_text", "role": "caption", "tone": "secondary", "keep": 2},
+                {"type": "button", "label": "Remove", "style": "outlined", "action": "shortcuts.remove_selected", "keep": 1},
+                {"type": "button", "label": "Reset", "style": "subtle", "action": "shortcuts.reset", "keep": 1}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Remove selected", "style": "outlined", "action": "shortcuts.remove_selected", "keep": 1},
+                {"type": "button", "label": "Reset defaults", "style": "subtle", "action": "shortcuts.reset", "keep": 1}
+              ]
+            },
+            {
+              "type": "text",
+              "text": "$tiles_count_text",
+              "role": "caption",
+              "tone": "secondary",
+              "sizes": ["large"],
+              "keep": 2
+            },
+            {
+              "type": "list",
+              "items": "$shortcut_rows",
+              "max": 5,
+              "emptyText": "No shortcuts configured",
+              "sizes": ["large"],
+              "keep": 2
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
