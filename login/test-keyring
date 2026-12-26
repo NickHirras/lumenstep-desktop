@@ -5,8 +5,12 @@
 # lumenstep-shell depends on, with APT's recommendations off, and the setting LumenStep adds
 # to the keyring's unit. A disposable account then signs in with its password, which starts
 # its systemd user session, and saves a widget key: the Login keyring must be there and open
-# in the account's very first session, and again in its second. An account that signs in
-# without a password has no Login keyring, and looking for a key asks it nothing.
+# in the account's very first session, and again in its second. The account then changes its
+# own password the way System Settings → Users offers, with passwd on a terminal: the keyring
+# must take the new password with it, so that the next sign-in opens it and nothing asks for
+# the old one. A password that someone else set from outside does not do that, which shows
+# the check can fail. An account that signs in without a password has no Login keyring, and
+# looking for a key asks it nothing.
 # Needs network, no packages built.
 set -euo pipefail
 if [[ ${1:-} != inside ]]; then
@@ -37,7 +41,7 @@ if [[ ${1:-} != inside ]]; then
         fi
         sleep 2
     done
-    podman exec "$machine" timeout 240 bash /login/test-keyring inside
+    podman exec "$machine" timeout 420 bash /login/test-keyring inside
     exit
 fi
 
@@ -91,24 +95,104 @@ if [[ $1 == no-keyring && -e $HOME/.local/share/keyrings/login.keyring ]]; then
 fi
 XDG_RUNTIME_DIR=$(mktemp -d) LUMEN_WIDGET_KEYRING_TEST=1 timeout 60 python3 -B /tmp/desktop/test_widget_keyring.py "$1"
 SIGNED_IN
-chmod 755 /usr/local/bin/sign-in /usr/local/bin/signed-in
-# session ACCOUNT PASSWORD CHECK: sign in, check, sign out and wait for systemd to end the user session.
+# One made-up item that stays in the keyring from one session to the next. "read" says whether
+# the keyring opened with the sign-in and still holds it: 0 yes, 3 locked, 4 open without it.
+cat >/usr/local/bin/kept <<'KEPT'
+#!/usr/bin/python3
+import sys
+from contextlib import closing
+
+import secretstorage
+
+with closing(secretstorage.dbus_init()) as bus:
+    keyring = secretstorage.get_default_collection(bus)
+    if keyring.get_label() != 'Login' or keyring.is_locked():
+        sys.exit(3)
+    if sys.argv[1] == 'keep':
+        keyring.create_item('LumenStep keyring test', {'lumenstep-test': 'kept'}, b'made-up-secret', replace=True)
+    elif [item.get_secret() for item in keyring.search_items({'lumenstep-test': 'kept'})] != [b'made-up-secret']:
+        sys.exit(4)
+KEPT
+# What System Settings → Users starts in Terminal: passwd, on a terminal of its own, in the
+# account's session. Each thing it asks is answered in turn, and the last answer again
+# if it asks once more.
+cat >/usr/local/bin/change-password <<'CHANGE'
+#!/usr/bin/python3
+import os
+import pty
+import select
+import sys
+import time
+
+answers, asked, seen = sys.argv[1:], 0, b''
+child, terminal = pty.fork()
+if not child:
+    os.execvpe('/usr/bin/passwd', ['passwd'], dict(os.environ, LUMEN_CHANGE_PASSWORD='1'))
+deadline = time.monotonic() + 40
+while time.monotonic() < deadline:
+    if not select.select([terminal], [], [], 1)[0]:
+        continue
+    try:
+        chunk = os.read(terminal, 1024)
+    except OSError:
+        chunk = b''
+    if not chunk:
+        break
+    seen += chunk
+    if seen.rstrip().endswith(b':') and asked < 9:
+        os.write(terminal, answers[min(asked, len(answers) - 1)].encode() + b'\n')
+        asked, seen = asked + 1, b''
+else:
+    os.kill(child, 9)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+CHANGE
+chmod 755 /usr/local/bin/sign-in /usr/local/bin/signed-in /usr/local/bin/kept /usr/local/bin/change-password
+# session ACCOUNT PASSWORD COMMAND...: sign in, run it as the account, sign out and wait for systemd to end
+# the user session. Its exit status is the command's.
 session() {
-    sign-in "$1" "$2" signed-in "$3" || { echo "The session of $1 failed"; journalctl -b --no-pager -o cat | grep gkr-pam | tail -n 4; exit 1; }
+    local status=0
+    sign-in "$1" "$2" "${@:3}" || status=$?
     for (( i = 0; i < 150; i++ )); do
-        [[ -d /run/user/$(id -u "$1") ]] || return 0
+        [[ -d /run/user/$(id -u "$1") ]] || return "$status"
         sleep .2
     done
     echo "The session of $1 did not end"; exit 1
 }
+# checked ACCOUNT PASSWORD CHECK: a session in which the keyring must be there, open and working.
+checked() {
+    session "$1" "$2" signed-in "$3" || { echo "The session of $1 failed"; journalctl -b --no-pager -o cat | grep gkr-pam | tail -n 4; exit 1; }
+}
+random() { od -An -N10 -tx1 /dev/urandom | tr -d " \n"; }
+shadow() { getent shadow "$1" | cut -d: -f2; }
 useradd -m alex
-secret=$(od -An -N10 -tx1 /dev/urandom | tr -d " \n")
+secret=$(random)
 printf "alex:%s\n" "$secret" | chpasswd
-session alex "$secret" signed-in
+checked alex "$secret" signed-in
 echo "First session: the Login keyring was there and open."
-session alex "$secret" signed-in
+checked alex "$secret" signed-in
 echo "Second session: the same."
+
+# Changing one's own password, as System Settings → Users offers it.
+session alex "$secret" kept keep || { echo 'Could not keep an item in the Login keyring'; exit 1; }
+was=$(shadow alex)
+session alex "$secret" change-password "$secret" '' && { echo 'passwd took an empty password'; exit 1; }
+[[ $(shadow alex) == "$was" ]] || { echo 'A refused password change left the account changed'; exit 1; }
+changed=$(random)
+session alex "$secret" change-password "$secret" "$changed" || { echo 'passwd did not change the password'; exit 1; }
+session alex "$changed" kept read || {
+    echo 'After alex changed their password, the next sign-in did not open the Login keyring with what was in it'
+    journalctl -b --no-pager -o cat | grep gkr-pam | tail -n 4; exit 1; }
+checked alex "$changed" signed-in
+echo "After changing their own password: the next sign-in opened the Login keyring, and it kept what was in it."
+# The same keyring when the password is set from outside, as an administrator's passwd or chpasswd
+# does: it keeps the old one and stays shut. If this opened it, the check above would prove nothing.
+outside=$(random)
+printf "alex:%s\n" "$outside" | chpasswd
+status=0; session alex "$outside" kept read || status=$?
+[[ $status == 3 ]] || { echo "A password set from outside should leave the Login keyring shut, and gave $status"; exit 1; }
+echo "After a password set from outside: the Login keyring stayed shut, as expected."
+
 useradd -m sam
 passwd -d sam >/dev/null
-session sam '' no-keyring
+checked sam '' no-keyring
 echo "Verified the sign-in keyring on $(cat /etc/debian_version) with gnome-keyring $(dpkg-query -W -f='${Version}' gnome-keyring)"
