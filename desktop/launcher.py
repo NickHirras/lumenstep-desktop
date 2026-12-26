@@ -819,7 +819,7 @@ class Launcher:
             from media_keys import _load_symbolic_surface
             ink = self.desktop.settings.appearance.effective_palette()['fg_primary']
             name = {GRID: 'view-app-grid-symbolic', MORE: 'view-more-horizontal-symbolic',
-                    SETTINGS: 'preferences-system-symbolic'}[key]
+                    SETTINGS: 'org.lumenstep.settings-symbolic'}[key]
             image = _load_symbolic_surface(name, size, scale, (*[c/255 for c in ink], 1))
             if image:
                 return image

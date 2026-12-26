@@ -198,7 +198,7 @@ VECTOR_SVGS: dict[str, tuple[str, str, str]] = {
     'projectcenter': ('679aff', '4542bc', 'M11 11l-5 5 5 5m10-10 5 5-5 5M18 8l-4 16'),
     'interface-builder': ('e882c7', '693db1', 'M6 8h20v16H6zM6 13h20M13 13v11M17 17h5m-5 3h3'),
     'gorm': ('e882c7', '693db1', 'M6 8h20v16H6zM6 13h20M13 13v11M17 17h5m-5 3h3'),
-    'settings': ('7b8ba6', '3c475e', 'M16 12a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M16 6v3 M16 23v3 M6 16h3 M23 16h3 M9 9l2 2 M21 21l2 2 M23 9l-2 2 M11 21l-2 2'),
+    'settings': ('7b8ba6', '3c475e', 'M23.48,12.90 23.82,13.90 26.24,14.19 26.24,17.81 23.82,18.10 23.48,19.10 23.01,20.05 24.52,21.97 21.97,24.52 20.05,23.01 19.10,23.48 18.10,23.82 17.81,26.24 14.19,26.24 13.90,23.82 12.90,23.48 11.95,23.01 10.03,24.52 7.48,21.97 8.99,20.05 8.52,19.10 8.18,18.10 5.76,17.81 5.76,14.19 8.18,13.90 8.52,12.90 8.99,11.95 7.48,10.03 10.03,7.48 11.95,8.99 12.90,8.52 13.90,8.18 14.19,5.76 17.81,5.76 18.10,8.18 19.10,8.52 20.05,8.99 21.97,7.48 24.52,10.03 23.01,11.95Z M20 16a4 4 0 1 0-8 0 4 4 0 1 0 8 0Z'),
     'accounts': ('64b5ff', '2a59d6', 'M16 14a4 4 0 1 0 0-8 4 4 0 1 0 0 8z M8 24c0-4.2 3.6-7 8-7s8 2.8 8 7'),
     'capture': ('59c4ff', '1f5cd8', 'M7 10h18v12H7z M12 16a4 4 0 1 0 8 0 4 4 0 1 0-8 0 M11 10l1.5-2h7L21 10'),
 }
@@ -1015,7 +1015,7 @@ class AppResolver:
         desktop_id, info = self.resolve_desktop_entry(app_id, instance)
         icon = info.get_icon() if info is not None else None
         builtin_key = None
-        stock_symbol = 'preferences-system-symbolic'
+        stock_symbol = 'org.lumenstep.settings-symbolic'
         if desktop_id == 'org.lumenstep.settings.desktop' and (
                 icon is None or (isinstance(icon, Gio.ThemedIcon)
                                  and icon.get_names()[:1] == [stock_symbol])):

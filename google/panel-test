@@ -46,7 +46,7 @@ GNUSTEP_CONFIG_FILE="$root/runtime.conf" "$root/opt/lumen/gpbs" --no-fork &
 PYTHONPATH="$root/desktop" python3 -B - <<'PY'
 import gi
 import subprocess
-from unittest.mock import call, patch
+from unittest.mock import patch
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 from shell import Desktop, OUT
@@ -89,32 +89,6 @@ def check():
                 time.sleep(.35)
             def audio(*args):
                 return subprocess.check_output(['pactl',*args],text=True).strip()
-            GLib.idle_add(desktop.settings.show, 11)
-            time.sleep(.6)
-            assert (OUT/'settings-page').read_text() == 'Users'
-            def activate(query, *keys):
-                args = ['wtype', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '120', '-d', '22', query,
-                        '-s', '160', '-k', 'Return']
-                for key in keys:
-                    args.extend(('-s', '110', '-k', key))
-                subprocess.run(args, check=True)
-                time.sleep(.4)
-            deadline = time.monotonic() + 5
-            while desktop.settings.profile.get('name') != 'Robin Hill' and time.monotonic() < deadline:
-                time.sleep(.1)
-            assert desktop.settings.profile.get('name') == 'Robin Hill'
-            # Full name is below the pictures and out of sight; pressing Return commits it directly.
-            # A slow runner may still be drawing the profile it has just read. Drawing the page
-            # again takes the keyboard from the field, so the keys are pressed until it is saved.
-            deadline = time.monotonic() + 20
-            while call('name', 'Robin Hill') not in profile_service.mock_calls and time.monotonic() < deadline:
-                activate('full name', 'Return')
-                time.sleep(1)
-            profile_service.assert_called_with('name', 'Robin Hill')
-            GLib.idle_add(desktop.settings.show, 0)
-            time.sleep(.5)
-            # The panel is just 36 px tall. Exercise the Media Controls popover
-            # below it, catching popovers that open above the visible output.
             from pathlib import Path
             import json
             def ui_call(fn):
@@ -129,14 +103,44 @@ def check():
                     time.sleep(.05)
                 raise AssertionError('Timed out waiting for the shell main loop')
 
-            def wait_until(predicate, timeout=3.0):
+            def wait_until(predicate, timeout=5.0, state="panel state"):
                 deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline:
                     if predicate():
                         return
                     time.sleep(.1)
-                raise AssertionError('Timed out waiting for media state update')
+                raise AssertionError(f'Timed out waiting for {state} at panel-test line {predicate.__code__.co_firstlineno}')
 
+            def wait_page(title):
+                path = OUT / 'settings-page'
+                wait_until(lambda: path.is_file() and path.read_text() == title, state=title)
+
+            ui_call(lambda: desktop.settings.show(11))
+            wait_page('Users')
+            def activate(query, *keys):
+                args = ['wtype', '-M', 'ctrl', '-k', 'f', '-m', 'ctrl', '-s', '120', '-d', '22', query,
+                        '-s', '160', '-k', 'Return']
+                for key in keys:
+                    args.extend(('-s', '110', '-k', key))
+                subprocess.run(args, check=True)
+                time.sleep(.4)
+            # Wait for both sides of the profile read. The page title is
+            # written before the form is laid out. Send one save, then wait
+            # for the service to acknowledge it before leaving Users.
+            frames = OUT / 'settings-frames.json'
+            wait_until(lambda: ui_call(lambda: not desktop.settings.profile_busy and
+                                       desktop.settings.profile.get('name') == 'Robin Hill')
+                       and frames.is_file() and 'name' in json.loads(frames.read_text()),
+                       state='the full name field')
+            activate('full name', 'Return')
+            wait_until(lambda: ui_call(lambda: not desktop.settings.profile_busy and
+                                       desktop.settings.profile.get('statusFor') == 'user.name'),
+                       state='the name save')
+            profile_service.assert_called_with('name', 'Robin Hill')
+            ui_call(lambda: desktop.settings.show(0))
+            wait_page('Network')
+            # The panel is just 36 px tall. Exercise the Media Controls popover
+            # below it, catching popovers that open above the visible output.
             # The packaged AppKit panel hosts a fullscreen layer for media.
             # Exercise real pointer and keyboard input against its live device list.
             controls = desktop.layers.controls
@@ -196,7 +200,7 @@ def check():
             click(480,338)
             wait_until(lambda: controls.output is None)
             ui_call(lambda: desktop.settings.show(2))
-            wait_until(lambda: (OUT/'settings-page').is_file() and (OUT/'settings-page').read_text() == 'Lock Screen')
+            wait_page('Lock Screen')
             time.sleep(.35)
             print('Verified top bar Media Controls popover (output/input/webcam selection, volume, mute/unmute)')
             # The disposable seat has no real lock daemon. Verify both the saved delay
@@ -225,7 +229,7 @@ def check():
             print('Verified native microphone selection, level and mute')
             import xml.etree.ElementTree as ET
             activate('repeat rate', 'Right')
-            wait_until(lambda: (OUT/'settings-page').is_file() and (OUT/'settings-page').read_text() == 'Input Devices')
+            wait_page('Input Devices')
             activate('mouse speed', 'Left')
             activate('tap to click', 'space')
             activate('pointing stick speed', 'Right')
@@ -278,12 +282,8 @@ def check():
             # Pin one app so we can exercise right-clicking a dock icon while dodging.
             pin_key = next(k for k in sorted(desktop.launcher.catalog.apps)
                            if k != settings_id and k not in desktop.launcher.pins.order)
-            GLib.idle_add(desktop.launcher.change, pin_key)
-            for _ in range(30):
-                if pin_key in desktop.launcher.pins.order:
-                    break
-                time.sleep(.05)
-            assert pin_key in desktop.launcher.pins.order
+            ui_call(lambda: desktop.launcher.change(pin_key))
+            wait_until(lambda: ui_call(lambda: pin_key in desktop.launcher.pins.order), state='pinning the app')
             subprocess.run(['wlrctl','toplevel','maximize','app_id:LumenSettings'], check=True)
             time.sleep(.4)
             assert not dock_visible()
@@ -314,16 +314,14 @@ def check():
             move(f'{px} 960')
             move('rdown')
             move('rup')
-            time.sleep(.25)
-            assert ui_call(menu_visible), 'Dock context menu did not open'
+            wait_until(lambda: ui_call(menu_visible), state='opening the Dock menu')
             # Move well above the dock dodge zone into the top of the context menu.
             move(f'{px + 20} 883')
             assert dock_visible(), 'Dock hid while pointer moved up into its context menu'
             assert ui_call(menu_visible), 'Dock context menu disappeared after moving up into it'
             # Escape must close the focused context menu and let the dock hide without pointer movement.
             subprocess.run(['wtype', '-s', '100', '-k', 'Escape', '-s', '100', '-k', 'Shift_L'], check=True)
-            time.sleep(.25)
-            assert not ui_call(menu_visible), 'Escape did not close dock context menu'
+            wait_until(lambda: not ui_call(menu_visible), state='Escape to close the Dock menu')
             assert not dock_visible(), 'Dock did not hide after Escape dismissed context menu'
             # Re-open the context menu, move pointer above the dock, and keyboard-select Remove from Dock.
             move('800 999')
@@ -331,8 +329,7 @@ def check():
             move(f'{px} 960')
             move('rdown')
             move('rup')
-            time.sleep(.25)
-            assert ui_call(menu_visible), 'Dock context menu did not re-open'
+            wait_until(lambda: ui_call(menu_visible), state='reopening the Dock menu')
             move(f'{px + 20} 600')
             assert dock_visible(), 'Dock hid while context menu was open'
             def pin_steps_up():
@@ -344,11 +341,8 @@ def check():
                 wcmd += ['-s', '80', '-k', 'Up']
             wcmd += ['-s', '100', '-k', 'Return', '-s', '100', '-k', 'Shift_L']
             subprocess.run(wcmd, check=True)
-            for _ in range(30):
-                if pin_key not in desktop.launcher.pins.order:
-                    break
-                time.sleep(.05)
-            assert pin_key not in desktop.launcher.pins.order, 'End + Return in context menu did not activate Remove from Dock'
+            wait_until(lambda: ui_call(lambda: not menu_visible() and pin_key not in desktop.launcher.pins.order),
+                       state='End and Return to remove the app and close the Dock menu')
             assert not dock_visible(), 'Dock did not hide after keyboard-activating Remove from Dock'
             GLib.idle_add(desktop.preferences.update, 'dodge', 0)
             assert dock_visible()
@@ -364,11 +358,11 @@ def check():
                 move('scroll-down')
             subprocess.run(['grim', str(OUT / 'scrolled.png')], check=True)
             compact_click(90,440)  # Last row after scrolling to the bottom
-            assert (OUT/'settings-page').read_text() == 'Users'
+            wait_page('Users')
             for _ in range(12):
                 move('scroll-up')
             compact_click(90,177)  # The first row, back at the top
-            assert (OUT/'settings-page').read_text() == 'Network'
+            wait_page('Network')
             activate('tap to click')
             move('900 630')
             for _ in range(12):

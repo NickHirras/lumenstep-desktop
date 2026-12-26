@@ -1,0 +1,61 @@
+name: Prepare Podman images
+description: Restore one archive, rebuild changed recipes, and save it before proceeding.
+inputs:
+  group:
+    required: true
+    description: Image group in desktop/image_cache.py
+runs:
+  using: composite
+  steps:
+    - id: archive
+      shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+      run: |
+        prefix="lumen-v3-$(dpkg --print-architecture)-$GROUP-"
+        key=$(python3 -B desktop/image_cache.py ci-key --group "$GROUP")
+        echo "key=$prefix$key" >>"$GITHUB_OUTPUT"
+        # The base archive has many images. Reuse unchanged ones on a partial hit.
+        if [[ $GROUP == base ]]; then echo "prefix=$prefix" >>"$GITHUB_OUTPUT"; fi
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: restore
+      with:
+        path: ~/.cache/lumen-podman/${{ inputs.group }}.tar
+        key: ${{ steps.archive.outputs.key }}
+        restore-keys: ${{ steps.archive.outputs.prefix }}
+    - shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        dir=$HOME/.cache/lumen-podman
+        mkdir -p "$dir"
+        archive=$dir/$GROUP.tar
+        if [[ -f $archive ]]; then
+          podman load -q -i "$archive"
+          rm "$archive"
+        fi
+        image=docker.io/library/debian:trixie-slim
+        if ! podman image exists "$image" && ! podman pull "$image"; then
+          # Docker Hub can rate-limit anonymous pulls on shared runners.
+          digest=sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+          id=$(podman pull -q "public.ecr.aws/docker/library/debian@$digest")
+          podman tag "$id" "$image"
+        fi
+        python3 -B desktop/image_cache.py prepare "$GROUP"
+        if [[ $HIT != true ]]; then
+          # Reclaim intermediate compiler stages on the disposable runner.
+          podman image prune -f
+          tags=$(python3 -B desktop/image_cache.py ci-images --group "$GROUP")
+          read -ra images <<< "$tags"
+          podman save -q -m -o "$archive" "${images[@]}"
+        fi
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.restore.outputs.cache-hit != 'true'
+      with:
+        path: ~/.cache/lumen-podman/${{ inputs.group }}.tar
+        key: ${{ steps.archive.outputs.key }}
+    - shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+      run: rm -f "$HOME/.cache/lumen-podman/$GROUP.tar"

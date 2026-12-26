@@ -41,6 +41,14 @@ sha256sum -c SHA256SUMS
 
 Follow **Install local builds on Debian** in the extracted README.md. Install via APT, then select **LumenStep** at login. Choose **LumenStep (Preview)** for offline sample data. Keep only one version in the installation directory.
 
+### When a package run is slow
+
+On both architectures, **checks** runs the cache and ISO decision tests and `./lumen test` independently of **build**, which tests the Wayland backend and makes and exercises the packages. A new push to a pull request cancels its previous run. On main each job and architecture finishes its current work and keeps only the newest waiting push. Fast checks can therefore finish while an older commit is still packaging. Use the result of the whole workflow when choosing a build to release.
+
+The [image action](../.github/actions/images/action.yml) saves each archive as soon as its images are ready. The base archive can reuse unchanged images from an earlier key. Capture, Whisper and inference each cache only their installed files, keyed by source, recipe and restored parent image. A change to one leaves the other two alone. The first run after a cache eviction can take longer. Look for `Built localhost/…` in the preparation steps to see which images needed rebuilding.
+
+On amd64, `bash installer/build-engine --key` prints the key for the Calamares module. It covers the snapshot, build script, Containerfile and compiled inputs. The build checks the output files before reusing them. To force a local rebuild, remove `build/installer-engine/` first.
+
 ## Release procedure
 
 The [workflow](../.github/workflows/packages.yml) builds the Debian 13 packages for main, pull requests to main and manual runs. amd64 and arm64 build and run the same checks in parallel on native runners, so a release waits only for the slower one. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.

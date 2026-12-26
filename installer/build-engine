@@ -11,6 +11,22 @@ if [[ $(dpkg --print-architecture) != amd64 ]]; then
 fi
 image=localhost/lumen-installer-engine
 out=build/installer-engine
+# Keep the key and local reuse check together. These are the inputs copied
+# into the build, plus the pinned Debian snapshot and the recipe itself.
+key=$(sha256sum iso/snapshot installer/{Containerfile.engine,build-engine} \
+    installer/engine/{CMakeLists.txt,Pilot.cpp,Pilot.h,module.desc} | sha256sum | cut -d' ' -f1)
+if [[ ${1:-} == --key ]]; then
+    echo "$key"
+    exit
+fi
+manifest() {
+    sha256sum calamares-version modules/partition/{module.desc,libcalamares_viewmodule_lumenpilot.so}
+}
+if [[ -f $out/.key && $(<"$out/.key") == "$key" && -f $out/.manifest ]] &&
+   (cd "$out" && manifest | cmp -s - .manifest); then
+    echo "Reusing $out (Calamares $(cat "$out/calamares-version"))"
+    exit
+fi
 podman build -q --build-arg SNAPSHOT="$(cat iso/snapshot)" -t "$image" \
     -f installer/Containerfile.engine installer/engine >/dev/null
 rm -rf "$out"
@@ -19,4 +35,5 @@ container=$(podman create "$image" /bin/true)
 trap 'podman rm -f "$container" >/dev/null' EXIT
 podman cp "$container:/out/." "$out/"
 chmod -R u+rwX,go+rX "$out"
+(cd "$out" && manifest >.manifest && echo "$key" >.key)
 echo "Built $out (Calamares $(cat "$out/calamares-version"))"
