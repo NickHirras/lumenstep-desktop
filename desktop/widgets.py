@@ -161,6 +161,16 @@ MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
 MPRIS_PATH = '/org/mpris/MediaPlayer2'
 MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player'
 DBUS_PROPERTIES = 'org.freedesktop.DBus.Properties'
+UPOWER_BUS_NAME = 'org.freedesktop.UPower'
+UPOWER_PATH = '/org/freedesktop/UPower'
+UPOWER_IFACE = 'org.freedesktop.UPower'
+UPOWER_DEVICE_IFACE = 'org.freedesktop.UPower.Device'
+UPOWER_DEVICES_PREFIX = '/org/freedesktop/UPower/devices/'
+UPOWER_SOURCE_TYPES = frozenset({'power.batteries', 'power.devices'})
+UPOWER_WATCHED_PROPERTIES = frozenset({
+    'Percentage', 'State', 'IsPresent', 'Online',
+    'WarningLevel', 'BatteryLevel', 'PowerSupply', 'Model', 'IconName',
+})
 MPRIS_ACTIONS = {
     'media.play_pause': 'PlayPause',
     'media.previous': 'Previous',
@@ -3748,12 +3758,41 @@ TELEMETRY_SAMPLE = {
 TELEMETRY_THRESHOLDS = {'warning': 0.75, 'danger': 0.90}
 
 
+_BUILTIN_CATALOG_CACHE_LOCK = threading.Lock()
+_BUILTIN_CATALOG_CACHE_KEY: tuple[Any, ...] | None = None
+_BUILTIN_CATALOG_CACHE_VALUE: list[dict[str, Any]] | None = None
+
+
+def invalidate_builtin_catalog_cache() -> None:
+    global _BUILTIN_CATALOG_CACHE_KEY, _BUILTIN_CATALOG_CACHE_VALUE
+    with _BUILTIN_CATALOG_CACHE_LOCK:
+        _BUILTIN_CATALOG_CACHE_KEY = None
+        _BUILTIN_CATALOG_CACHE_VALUE = None
+
+
 def builtin_catalog() -> list[dict[str, Any]]:
     """Curated zero-code templates & Create My Widget prompt starters."""
-    tomorrow_10 = (datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
-    in_14_days = (datetime.now().astimezone().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=14)).isoformat()
-    match_kickoff = (datetime.now().astimezone().replace(hour=19, minute=30, second=0, microsecond=0) + timedelta(days=2)).isoformat()
-    docs_dir = str(Path.home() / 'Documents')
+    global _BUILTIN_CATALOG_CACHE_KEY, _BUILTIN_CATALOG_CACHE_VALUE
+    now_local = datetime.now().astimezone()
+    home_str = str(Path.home())
+    fmt_mode = clock_format.effective_clock_format()
+    reg_rev = PLUGIN_REGISTRY.revision
+    cache_key = (
+        id(PLUGIN_REGISTRY),
+        reg_rev,
+        now_local.year, now_local.month, now_local.day,
+        str(now_local.tzinfo), now_local.utcoffset(),
+        home_str,
+        fmt_mode,
+    )
+    with _BUILTIN_CATALOG_CACHE_LOCK:
+        if _BUILTIN_CATALOG_CACHE_KEY == cache_key and _BUILTIN_CATALOG_CACHE_VALUE is not None:
+            return list(_BUILTIN_CATALOG_CACHE_VALUE)
+
+    tomorrow_10 = (now_local.replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
+    in_14_days = (now_local.replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=14)).isoformat()
+    match_kickoff = (now_local.replace(hour=19, minute=30, second=0, microsecond=0) + timedelta(days=2)).isoformat()
+    docs_dir = str(Path(home_str) / 'Documents')
     ten, half_two = (clock_format.format_value(t) for t in ('10:00', '14:30'))
 
     builtins: list[dict[str, Any]] = [
@@ -4560,7 +4599,10 @@ def builtin_catalog() -> list[dict[str, Any]]:
             'allowed_visibilities': allowed_vis,
             'refresh': bundle.get('refresh') if isinstance(bundle.get('refresh'), dict) else {'mode': 'event'},
         })
-    return out
+    with _BUILTIN_CATALOG_CACHE_LOCK:
+        _BUILTIN_CATALOG_CACHE_KEY = cache_key
+        _BUILTIN_CATALOG_CACHE_VALUE = out
+    return list(out)
 
 
 # ============================================================================
@@ -4654,7 +4696,7 @@ def _synthesize_gauge(text: str, low: str) -> tuple[dict[str, Any], str]:
     topics = [(name, symbol, key) for words, name, symbol, key in _TELEMETRY_TOPICS if words.search(low)]
     if not _OTHER_DEVICE.search(low):
         if len(topics) > 1 or _SYSTEM_WORDS.search(low):
-            bundle = next(item['bundle'] for item in builtin_catalog() if item['template_id'] == 'system-telemetry')
+            bundle = deepcopy(next(item['bundle'] for item in builtin_catalog() if item['template_id'] == 'system-telemetry'))
             return bundle, 'Here are live CPU and memory gauges for this computer, with its battery level.'
         if topics:
             name, symbol, key = topics[0]
@@ -5340,6 +5382,9 @@ class WidgetBroker:
         self._wallpaper_drag_monitor: Any = None
         self._mpris_bus: Any = None
         self._mpris_subscriptions: list[int] = []
+        self._upower_bus: Any = None
+        self._upower_subscriptions: list[int] = []
+        self._upower_unavailable: bool = False
         self._continuity_hook: tuple[Any, Any, Any] | None = None
         self._continuity_attach_id = 0
         self._continuity_refresh_id = 0
@@ -5377,12 +5422,15 @@ class WidgetBroker:
         self._send_lock = threading.Lock()
         self._host_proc: subprocess.Popen[bytes] | None = None
         self._stopping = False
+        self._stop_event = threading.Event()
+        self._accept_thread: threading.Thread | None = None
         self._minute_timer_id: int = 0
         self._second_timer_id: int = 0
         self._polled_timer_id: int = 0
         self._polled_next_due: dict[str, float] = {}
         self._catalog_preview_state: dict[str, dict[str, Any]] = {}
         self._catalog_preview_cache: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+        self._catalog_registry_sig: tuple[int, int] | None = None
         self._plugin_registry = PLUGIN_REGISTRY
         self._trigger_timer_id: int = 0
         self._file_monitors: dict[str, Any] = {}
@@ -6434,16 +6482,20 @@ class WidgetBroker:
         if self.is_locked() or not self._widgets_shown():
             return
         changed = self.compute_occlusion()
-        event_source = {'mpris': 'media.mpris', 'continuity': 'continuity.peer'}.get(reason)
+        event_sources = {
+            'mpris': ('media.mpris',),
+            'continuity': ('continuity.peer',),
+            'upower': tuple(UPOWER_SOURCE_TYPES),
+        }.get(reason)
         with self._lock:
             for w in self._placed.values():
-                if event_source and (w.bundle.get('source') or {}).get('type') != event_source:
+                if event_sources and self._source_type(w.bundle) not in event_sources:
                     if reason != 'continuity' or w.moment != 'continuity_paired':
                         continue
                 if not w.retired and not w.occluded and self._matches_context(w):
                     self._refresh_widget(w, reason=reason)
                     changed = True
-        if event_source and changed:
+        if event_sources and changed:
             self.publish_state()
 
     def _refresh_widget(
@@ -6466,6 +6518,8 @@ class WidgetBroker:
         w.wakeup_count += 1
         src_cfg = w.bundle.get('source') or {'type': 'none'}
         src_type = str(src_cfg.get('type') or ('python' if src_cfg.get('file') else 'none'))
+        if src_type in UPOWER_SOURCE_TYPES:
+            self._upower_connection()
         eff_settings = _effective_settings(w.bundle, w.settings)
 
         try:
@@ -7106,6 +7160,79 @@ class WidgetBroker:
             if not {'Metadata', 'PlaybackStatus'}.intersection(changed.keys() | set(invalidated)):
                 return
         self._refresh_all_visible(reason='mpris')
+
+    def _upower_connection(self) -> Any:
+        if self._upower_bus is not None and not self._upower_bus.is_closed():
+            return self._upower_bus
+        if self._stopping or self._upower_unavailable or Gio is None:
+            return None
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        except Exception:
+            self._upower_unavailable = True
+            return None
+        if bus is None:
+            self._upower_unavailable = True
+            return None
+        subs: list[int] = []
+        try:
+            subs.append(bus.signal_subscribe(
+                UPOWER_BUS_NAME, UPOWER_IFACE, 'DeviceAdded', UPOWER_PATH, None,
+                Gio.DBusSignalFlags.NONE, self._on_upower_changed,
+            ))
+            subs.append(bus.signal_subscribe(
+                UPOWER_BUS_NAME, UPOWER_IFACE, 'DeviceRemoved', UPOWER_PATH, None,
+                Gio.DBusSignalFlags.NONE, self._on_upower_changed,
+            ))
+            subs.append(bus.signal_subscribe(
+                UPOWER_BUS_NAME, DBUS_PROPERTIES, 'PropertiesChanged', None, UPOWER_DEVICE_IFACE,
+                Gio.DBusSignalFlags.NONE, self._on_upower_changed,
+            ))
+        except Exception:
+            for subscription in subs:
+                try:
+                    bus.signal_unsubscribe(subscription)
+                except Exception:
+                    pass
+            self._upower_unavailable = True
+            return None
+        self._upower_bus = bus
+        self._upower_subscriptions = subs
+        return bus
+
+    def _detach_upower(self) -> None:
+        bus = self._upower_bus
+        subs = list(self._upower_subscriptions)
+        self._upower_subscriptions.clear()
+        self._upower_bus = None
+        if bus is not None:
+            for subscription in subs:
+                try:
+                    bus.signal_unsubscribe(subscription)
+                except Exception:
+                    pass
+
+    def _on_upower_changed(self, _bus: Any, _sender: str, path: str, _interface: str, signal: str,
+                           params: Any) -> None:
+        if self._stopping or self.is_locked():
+            return
+        if signal == 'PropertiesChanged':
+            if path and not path.startswith(UPOWER_DEVICES_PREFIX):
+                return
+            unpacked = params.unpack() if hasattr(params, 'unpack') else params
+            if not isinstance(unpacked, (tuple, list)) or len(unpacked) < 3:
+                return
+            iface_name, changed, invalidated = unpacked[0], unpacked[1], unpacked[2]
+            if iface_name and iface_name != UPOWER_DEVICE_IFACE:
+                return
+            changed_keys = set(changed.keys()) if isinstance(changed, dict) else set()
+            invalidated_keys = set(invalidated) if isinstance(invalidated, (list, tuple, set)) else set()
+            if not UPOWER_WATCHED_PROPERTIES.intersection(changed_keys | invalidated_keys):
+                return
+        elif signal not in ('DeviceAdded', 'DeviceRemoved'):
+            return
+        self._refresh_all_visible(reason='upower')
+        self._schedule_refresh_timers()
 
     def _active_mpris_player(self, bus: Any) -> tuple[str, dict[str, Any]] | None:
         flags = Gio.DBusCallFlags.NO_AUTO_START
@@ -8145,7 +8272,10 @@ class WidgetBroker:
             if self.personal and pw.kind == 'widget':
                 shutil.rmtree(self._bundle_dir(widget_id), ignore_errors=True)
             self._save_persisted()
+            has_upower_widget = any(self._source_type(w.bundle) in UPOWER_SOURCE_TYPES for w in self._placed.values())
 
+        if not has_upower_widget:
+            self._detach_upower()
         self._schedule_next_minute_tick()
         self.publish_state()
         self._retire_host_if_idle()
@@ -9694,6 +9824,10 @@ class WidgetBroker:
             pass
 
     def _build_catalog_payload_locked(self) -> list[dict[str, Any]]:
+        reg_sig = (id(self._plugin_registry), self._plugin_registry.revision)
+        if self._catalog_registry_sig != reg_sig:
+            self._catalog_preview_cache.clear()
+            self._catalog_registry_sig = reg_sig
         now_local = datetime.now().astimezone()
         time_key = (
             now_local.year, now_local.month, now_local.day,
@@ -9717,7 +9851,7 @@ class WidgetBroker:
             pstate = self._catalog_preview_state.get(tid, {})
             state_key = json.dumps(pstate, sort_keys=True, default=str) if pstate else ''
             cache_key = (
-                tid, time_key, state_key, item['category'],
+                reg_sig, tid, time_key, state_key, item['category'],
                 bnd.get('name', ''), bnd.get('description', ''), bnd.get('version', ''),
                 tuple(sizes_list), pref_sz,
             )
@@ -9935,8 +10069,10 @@ class WidgetBroker:
         srv.bind(str(self.socket_path))
         os.chmod(self.socket_path, 0o600)
         srv.listen(8)
+        srv.settimeout(0.25)
         self._server_sock = srv
         t = threading.Thread(target=self._accept_loop, name='lumen-widgets-sock', daemon=True)
+        self._accept_thread = t
         t.start()
 
     def _verify_same_uid(self, conn: socket.socket) -> bool:
@@ -9948,10 +10084,21 @@ class WidgetBroker:
             return False
 
     def _accept_loop(self) -> None:
-        while not self._stopping and self._server_sock is not None:
+        while not self._stopping and not self._stop_event.is_set():
+            srv = self._server_sock
+            if srv is None:
+                break
             try:
-                conn, _ = self._server_sock.accept()
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
             except OSError:
+                break
+            if self._stopping or self._stop_event.is_set():
+                try:
+                    conn.close()
+                except OSError:
+                    pass
                 break
             if not self._verify_same_uid(conn):
                 conn.close()
@@ -10543,6 +10690,7 @@ class WidgetBroker:
 
     def shutdown(self) -> None:
         self._stopping = True
+        self._stop_event.set()
         with self._lock:
             self._cancel_wallpaper_drop_timer()
         if self._wallpaper_drag_monitor is not None:
@@ -10553,6 +10701,7 @@ class WidgetBroker:
                 self._mpris_bus.signal_unsubscribe(subscription)
             self._mpris_subscriptions.clear()
             self._mpris_bus = None
+        self._detach_upower()
         if self._continuity_hook is not None:
             svc, prior, on_change = self._continuity_hook
             if svc.on_change is on_change:
@@ -10594,15 +10743,28 @@ class WidgetBroker:
             self._clients.clear()
         for c in clients:
             try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
                 c.close()
             except OSError:
                 pass
-        if self._server_sock is not None:
+        srv = self._server_sock
+        self._server_sock = None
+        if srv is not None:
             try:
-                self._server_sock.close()
+                srv.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            self._server_sock = None
+            try:
+                srv.close()
+            except OSError:
+                pass
+        accept_thread = self._accept_thread
+        self._accept_thread = None
+        if accept_thread is not None and accept_thread is not threading.current_thread():
+            accept_thread.join(timeout=1.0)
         try:
             self.socket_path.unlink(missing_ok=True)
         except OSError:

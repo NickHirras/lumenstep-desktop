@@ -3293,6 +3293,268 @@ def load(ctx):
             finally:
                 broker.shutdown()
 
+    def test_builtin_catalog_cache_hit_and_registry_revision_invalidation(self) -> None:
+        from widget_registry import WidgetPluginEntry
+
+        reg = widgets.PLUGIN_REGISTRY
+        temp_id = 'tmp-cache-test-widget'
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=root / 'run', personal=False)
+            try:
+                cat1 = widgets.builtin_catalog()
+                cat2 = widgets.builtin_catalog()
+                self.assertIs(cat1[0], cat2[0])
+
+                ui1 = broker.snapshot_for_ui(include_catalog=True)
+                self.assertIn('clock-world', broker._catalog_preview_cache)
+                cached_cw = broker._catalog_preview_cache['clock-world'][1]
+                ui2 = broker.snapshot_for_ui(include_catalog=True)
+                self.assertIs(
+                    next(c for c in ui2['catalog'] if c['template_id'] == 'clock-world'),
+                    cached_cw,
+                )
+                self.assertEqual(len(ui1['catalog']), len(ui2['catalog']))
+
+                rev0 = reg.revision
+                entry = WidgetPluginEntry(
+                    template_id=temp_id,
+                    bundle_dir=root / temp_id,
+                    manifest={
+                        'widget': 1,
+                        'id': temp_id,
+                        'name': 'Cache Probe',
+                        'description': 'Temporary widget for cache invalidation test.',
+                        'sizes': ['small', 'medium'],
+                        'source': {'type': 'none'},
+                        'grants': {},
+                        'sample': {'label': 'Ready'},
+                        'empty': 'Empty',
+                        'view': {'type': 'text', 'text': '$label', 'role': 'heading', 'tone': 'ink', 'keep': 1},
+                    },
+                    category='utilities_ai',
+                    prompt_card='Cache probe widget',
+                    keywords=['cache', 'probe'],
+                    order=200,
+                )
+                try:
+                    rev1 = reg.register(entry)
+                    self.assertGreater(rev1, rev0)
+                    cat3 = widgets.builtin_catalog()
+                    self.assertIsNot(cat3[0], cat1[0])
+                    self.assertIn(temp_id, [c['template_id'] for c in cat3])
+
+                    ui3 = broker.snapshot_for_ui(include_catalog=True)
+                    self.assertIn(temp_id, [c['template_id'] for c in ui3['catalog']])
+                    self.assertIsNot(broker._catalog_preview_cache['clock-world'][1], cached_cw)
+                finally:
+                    removed = reg.unregister(temp_id)
+                    self.assertTrue(removed)
+
+                rev2 = reg.revision
+                self.assertGreater(rev2, rev1)
+                cat4 = widgets.builtin_catalog()
+                self.assertNotIn(temp_id, [c['template_id'] for c in cat4])
+                ui4 = broker.snapshot_for_ui(include_catalog=True)
+                self.assertNotIn(temp_id, [c['template_id'] for c in ui4['catalog']])
+                self.assertNotIn(temp_id, broker._catalog_preview_cache)
+
+                cached_after_unreg = broker._catalog_preview_cache['clock-world'][1]
+                reg.reload()
+                self.assertGreater(reg.revision, rev2)
+                cat5 = widgets.builtin_catalog()
+                self.assertIsNot(cat5[0], cat4[0])
+                broker.snapshot_for_ui(include_catalog=True)
+                self.assertIsNot(broker._catalog_preview_cache['clock-world'][1], cached_after_unreg)
+            finally:
+                broker.shutdown()
+
+    def test_broker_shutdown_joins_socket_accept_thread(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=root / 'run', personal=False)
+            accept_thread = broker._accept_thread
+            self.assertIsNotNone(accept_thread)
+            self.assertEqual(accept_thread.name, 'lumen-widgets-sock')
+            self.assertTrue(accept_thread.is_alive())
+            broker.shutdown()
+            self.assertFalse(accept_thread.is_alive())
+
+    def test_upower_dbus_signals_refresh_batteries_and_fallback(self) -> None:
+        import shutil
+
+        batteries_plugin = widgets.PLUGIN_REGISTRY.get('batteries')
+        self.assertIsNotNone(batteries_plugin)
+        self.assertIsNotNone(batteries_plugin.module)
+        bat_mod = batteries_plugin.module
+        bat_manifest = json.loads((batteries_plugin.bundle_dir / 'widget.json').read_text(encoding='utf-8'))
+
+        class _FakeVariant:
+            def __init__(self, value: object) -> None:
+                self._value = value
+
+            def unpack(self) -> object:
+                return self._value
+
+        class _FakeBus:
+            def __init__(self) -> None:
+                self.closed = False
+                self.next_id = 1
+                self.subscriptions: list[dict[str, object]] = []
+                self.unsubscribed: list[int] = []
+
+            def is_closed(self) -> bool:
+                return self.closed
+
+            def signal_subscribe(
+                self, sender: object, iface: object, member: object, path: object,
+                arg0: object, flags: object, cb: object,
+            ) -> int:
+                sid = self.next_id
+                self.next_id += 1
+                self.subscriptions.append({
+                    'id': sid,
+                    'sender': sender,
+                    'iface': iface,
+                    'member': member,
+                    'path': path,
+                    'arg0': arg0,
+                    'flags': flags,
+                    'cb': cb,
+                })
+                return sid
+
+            def signal_unsubscribe(self, sid: int) -> None:
+                self.unsubscribed.append(sid)
+
+            def emit(self, member: str, path: str, iface: str, params: object = None) -> None:
+                for sub in self.subscriptions:
+                    if sub['member'] != member:
+                        continue
+                    if sub['path'] is not None and sub['path'] != path:
+                        continue
+                    if sub['iface'] != iface:
+                        continue
+                    sub['cb'](self, 'org.freedesktop.UPower', path, iface, member, params)
+
+        class _FakeGio:
+            class BusType:
+                SYSTEM = 'system'
+
+            class DBusSignalFlags:
+                NONE = 0
+
+            def __init__(self, bus: _FakeBus | None, exc: Exception | None = None) -> None:
+                self._bus = bus
+                self._exc = exc
+
+            def bus_get_sync(self, bus_type: object, _cancellable: object) -> _FakeBus:
+                if self._exc is not None:
+                    raise self._exc
+                assert bus_type == 'system'
+                return self._bus  # type: ignore[return-value]
+
+        def _write_bat(sup: Path, name: str, cap: int, *, scope: str, model: str = '') -> Path:
+            d = sup / name
+            d.mkdir(parents=True, exist_ok=True)
+            (d / 'type').write_text('Battery\n', encoding='utf-8')
+            (d / 'status').write_text('Discharging\n', encoding='utf-8')
+            (d / 'capacity').write_text(f'{cap}\n', encoding='utf-8')
+            (d / 'scope').write_text(f'{scope}\n', encoding='utf-8')
+            if model:
+                (d / 'model_name').write_text(f'{model}\n', encoding='utf-8')
+            return d
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sup = root / 'power_supply'
+            bat0 = _write_bat(sup, 'BAT0', 85, scope='System')
+            fake_bus = _FakeBus()
+            fake_gio = _FakeGio(fake_bus)
+            with patch.object(widgets, 'Gio', fake_gio), patch.object(bat_mod, 'POWER_SUPPLY_DIR', sup):
+                broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=root / 'run', personal=False)
+                try:
+                    inst = broker.install_widget(bat_manifest, size='medium')
+                    self.assertTrue(inst['ok'], inst)
+                    wid = inst['widget_id']
+                    pw = broker._placed[wid]
+
+                    self.assertEqual(len(fake_bus.subscriptions), 3)
+                    self.assertEqual(
+                        {(s['member'], s['iface'], s['path'], s['arg0']) for s in fake_bus.subscriptions},
+                        {
+                            ('DeviceAdded', widgets.UPOWER_IFACE, widgets.UPOWER_PATH, None),
+                            ('DeviceRemoved', widgets.UPOWER_IFACE, widgets.UPOWER_PATH, None),
+                            ('PropertiesChanged', widgets.DBUS_PROPERTIES, None, widgets.UPOWER_DEVICE_IFACE),
+                        },
+                    )
+                    self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                    self.assertEqual((broker._minute_timer_id, broker._second_timer_id, broker._polled_timer_id), (0, 0, 0))
+                    self.assertEqual(pw.last_good_data['dev1_pct'], 85)
+
+                    wakeups0 = pw.wakeup_count
+                    # Noisy property update outside watched set must be ignored.
+                    fake_bus.emit(
+                        'PropertiesChanged',
+                        '/org/freedesktop/UPower/devices/battery_BAT0',
+                        widgets.DBUS_PROPERTIES,
+                        _FakeVariant((widgets.UPOWER_DEVICE_IFACE, {'UpdateTime': 1234}, [])),
+                    )
+                    self.assertEqual(pw.wakeup_count, wakeups0)
+
+                    # Percentage change pushes an immediate refresh while staying event-driven.
+                    (bat0 / 'capacity').write_text('72\n', encoding='utf-8')
+                    with patch.object(broker, '_broadcast') as broadcast:
+                        fake_bus.emit(
+                            'PropertiesChanged',
+                            '/org/freedesktop/UPower/devices/battery_BAT0',
+                            widgets.DBUS_PROPERTIES,
+                            _FakeVariant((widgets.UPOWER_DEVICE_IFACE, {'Percentage': 72.0}, [])),
+                        )
+                    self.assertEqual(pw.last_good_data['dev1_pct'], 72)
+                    self.assertEqual(pw.wakeup_count, wakeups0 + 1)
+                    broadcast.assert_called_once()
+                    self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+
+                    # DeviceAdded and DeviceRemoved update connected peripherals immediately.
+                    periph = _write_bat(sup, 'hidpp_battery_0', 64, scope='Device', model='MX Mouse')
+                    fake_bus.emit('DeviceAdded', widgets.UPOWER_PATH, widgets.UPOWER_IFACE)
+                    self.assertEqual(pw.last_good_data['dev2_name'], 'MX Mouse')
+                    self.assertEqual(pw.last_good_data['dev2_pct'], 64)
+
+                    shutil.rmtree(periph)
+                    fake_bus.emit('DeviceRemoved', widgets.UPOWER_PATH, widgets.UPOWER_IFACE)
+                    self.assertFalse(pw.last_good_data['dev2_visible'])
+                finally:
+                    broker.shutdown()
+            self.assertEqual(len(fake_bus.unsubscribed), 3)
+            self.assertEqual(set(fake_bus.unsubscribed), {s['id'] for s in fake_bus.subscriptions})
+
+        # Fallback when system D-Bus / UPower is unavailable.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            empty_sup = root / 'empty_power_supply'
+            empty_sup.mkdir()
+            unavailable_gio = _FakeGio(None, RuntimeError('no system bus'))
+            with patch.object(widgets, 'Gio', unavailable_gio), patch.object(bat_mod, 'POWER_SUPPLY_DIR', empty_sup):
+                broker = widgets.WidgetBroker(widgets_dir=root / 'widgets', runtime_dir=root / 'run', personal=False)
+                try:
+                    inst = broker.install_widget(bat_manifest, size='medium')
+                    self.assertTrue(inst['ok'], inst)
+                    wid = inst['widget_id']
+                    pw = broker._placed[wid]
+                    self.assertIsNone(broker._upower_bus)
+                    self.assertTrue(broker._upower_unavailable)
+                    pol_alert = broker.effective_refresh_policy(pw)
+                    self.assertEqual(pol_alert['effective_mode'], 'polled')
+                    self.assertEqual(pol_alert['interval_seconds'], 30)
+                    self.assertEqual(pol_alert['coalesce_seconds'], 15)
+                    res_off = broker.perform_widget_action(wid, 'batteries.toggle_alerts', {})
+                    self.assertTrue(res_off['ok'])
+                    self.assertEqual(broker.effective_refresh_policy(pw)['effective_mode'], 'event')
+                finally:
+                    broker.shutdown()
+
 
 def _counter_widget(title: str = 'Sprint Counter') -> tuple[dict, str]:
     """A scripted widget with state, two actions and a wall time."""
