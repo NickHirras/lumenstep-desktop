@@ -1,0 +1,510 @@
+{
+  "widget": 1,
+  "id": "countdown-timers",
+  "name": "Countdown & Timers",
+  "description": "Adaptive countdown timer with ring progress, one-tap presets, custom inline timers, and quick alarms.",
+  "category": "time_weather",
+  "order": 2,
+  "keywords": ["timer", "countdown", "alarm", "pomodoro", "focus", "tea", "sprint", "kitchen", "reminder"],
+  "prompt_card": "Show a countdown timer with quick presets, inline custom timers, and quick alarms",
+  "sizes": ["small", "medium", "large", "wide"],
+  "preferred_size": "medium",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "adaptive",
+    "base": "minute",
+    "active": "second"
+  },
+  "source": {
+    "type": "timers.countdown"
+  },
+  "grants": {},
+  "settings": {
+    "time_format": {
+      "type": "choice",
+      "label": "Time format",
+      "choices": ["auto", "12h", "24h"],
+      "default": "auto"
+    },
+    "default_minutes": {
+      "type": "choice",
+      "label": "Default timer (min)",
+      "choices": ["3", "5", "15", "25"],
+      "default": "5"
+    },
+    "show_eta": {
+      "type": "choice",
+      "label": "Show finish time",
+      "choices": ["on", "off"],
+      "default": "on"
+    }
+  },
+  "sample": {
+    "active_label": "Break",
+    "active_remaining": "04:12",
+    "active_duration_text": "5 min",
+    "active_status": "Running",
+    "active_meta": "Running · Ends 10:15",
+    "active_headline": "Break · Running · Ends 10:15",
+    "active_summary": "Active: Break · 04:12",
+    "active_eta": "10:15",
+    "progress_fraction": 0.84,
+    "timer_running": true,
+    "timer_paused": false,
+    "timer_ringing": false,
+    "timer_not_ringing": true,
+    "primary_btn_label": "Pause",
+    "ringing_message": "",
+    "timer_error": "",
+    "timer_no_error": true,
+    "recent_rows": [
+      {"title": "Tea", "detail": "03:00", "icon": "drop"},
+      {"title": "Sprint", "detail": "15:00", "icon": "bolt"},
+      {"title": "Focus", "detail": "25:00", "icon": "star"}
+    ],
+    "alarm_summary": "1 alarm active",
+    "alarm_1_label": "07:30 Stretch",
+    "alarm_1_on": true,
+    "alarm_2_label": "12:30 Lunch",
+    "alarm_2_on": false,
+    "alarm_3_label": "17:00 Wrap",
+    "alarm_3_on": false,
+    "alarms_count": 3,
+    "alarm_error": "",
+    "alarm_no_error": true,
+    "alarm_ringing": false,
+    "alarm_ringing_label": ""
+  },
+  "empty": "Timers unavailable",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Timer",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "gauge",
+              "style": "ring",
+              "fraction": "$progress_fraction",
+              "value": "$active_remaining",
+              "tone": "accent",
+              "sizes": ["small"],
+              "keep": 1
+            },
+            {
+              "type": "row",
+              "gap": 4,
+              "sizes": ["small"],
+              "showIf": "$timer_not_ringing",
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "$primary_btn_label", "style": "primary", "action": "timers.toggle", "keep": 1},
+                {"type": "button", "label": "+1m", "style": "tonal", "action": "timers.add_minute", "keep": 1}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 4,
+              "sizes": ["small"],
+              "showIf": "$timer_ringing",
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Dismiss", "style": "primary", "action": "timers.dismiss", "keep": 1},
+                {"type": "button", "label": "Again", "style": "tonal", "action": "timers.restart", "keep": 1}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 10,
+              "sizes": ["medium", "large", "wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "gauge",
+                  "style": "ring",
+                  "fraction": "$progress_fraction",
+                  "tone": "accent",
+                  "keep": 1
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "number", "value": "$active_remaining", "role": "title", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$active_headline", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "showIf": "$timer_not_ringing",
+                      "keep": 1,
+                      "children": [
+                        {"type": "button", "label": "$primary_btn_label", "style": "primary", "action": "timers.toggle", "keep": 1},
+                        {"type": "button", "label": "Reset", "style": "outlined", "action": "timers.reset", "keep": 2},
+                        {"type": "button", "label": "+1m", "style": "tonal", "action": "timers.add_minute", "keep": 2}
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "showIf": "$timer_ringing",
+                      "keep": 1,
+                      "children": [
+                        {"type": "button", "label": "Dismiss", "style": "primary", "action": "timers.dismiss", "keep": 1},
+                        {"type": "button", "label": "Restart", "style": "tonal", "action": "timers.restart", "keep": 1}
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "sizes": ["wide"],
+                  "keep": 2,
+                  "children": [
+                    {"type": "text", "text": "Queue", "role": "caption", "tone": "secondary", "keep": 2},
+                    {"type": "list", "items": "$recent_rows", "max": 2, "emptyText": "No other timers", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "$ringing_message",
+              "role": "caption",
+              "tone": "danger",
+              "icon": "bolt",
+              "sizes": ["large"],
+              "showIf": "$timer_ringing",
+              "keep": 1
+            },
+            {
+              "type": "text",
+              "text": "Quick Timers",
+              "role": "caption",
+              "tone": "secondary",
+              "sizes": ["large"],
+              "keep": 2
+            },
+            {
+              "type": "grid",
+              "columns": 2,
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 2,
+              "children": [
+                {"type": "button", "label": "3m Tea", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "tea"}, "keep": 2},
+                {"type": "button", "label": "5m Break", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "break"}, "keep": 2},
+                {"type": "button", "label": "15m Sprint", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "sprint"}, "keep": 2},
+                {"type": "button", "label": "25m Focus", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "focus"}, "keep": 2}
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Recent Timers",
+              "role": "caption",
+              "tone": "secondary",
+              "sizes": ["large"],
+              "keep": 3
+            },
+            {
+              "type": "list",
+              "items": "$recent_rows",
+              "max": 3,
+              "emptyText": "No recent timers",
+              "sizes": ["large"],
+              "keep": 3
+            }
+          ]
+        }
+      },
+      {
+        "title": "Presets",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "Quick start", "role": "caption", "tone": "secondary", "keep": 2},
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "3m", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "tea"}, "keep": 1},
+                    {"type": "button", "label": "5m", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "break"}, "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "15m", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "sprint"}, "keep": 1},
+                    {"type": "button", "label": "25m", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "focus"}, "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium", "wide"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$active_summary", "role": "caption", "tone": "secondary", "icon": "clock", "showIf": "$timer_no_error", "keep": 2},
+                {"type": "text", "text": "$timer_error", "role": "caption", "tone": "danger", "icon": "bolt", "showIf": "$timer_error", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "sizes": ["medium"],
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "3m", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "tea"}, "keep": 1},
+                    {"type": "button", "label": "5m", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "break"}, "keep": 1},
+                    {"type": "button", "label": "15m", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "sprint"}, "keep": 2},
+                    {"type": "button", "label": "25m", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "focus"}, "keep": 2}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "sizes": ["wide"],
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "3m Tea", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "tea"}, "keep": 1},
+                    {"type": "button", "label": "5m Break", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "break"}, "keep": 1},
+                    {"type": "button", "label": "15m Sprint", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "sprint"}, "keep": 2},
+                    {"type": "button", "label": "25m Focus", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "focus"}, "keep": 2}
+                  ]
+                },
+                {
+                  "type": "textInput",
+                  "stateKey": "custom_timer",
+                  "placeholder": "10m Pasta or MM:SS label",
+                  "submitLabel": "Start",
+                  "action": "timers.add_custom",
+                  "maxLength": 40,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "Quick Presets", "role": "caption", "tone": "secondary", "keep": 1},
+                {
+                  "type": "grid",
+                  "columns": 2,
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "3m Tea", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "tea"}, "keep": 1},
+                    {"type": "button", "label": "5m Break", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "break"}, "keep": 1},
+                    {"type": "button", "label": "15m Sprint", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "sprint"}, "keep": 2},
+                    {"type": "button", "label": "25m Focus", "style": "tonal", "action": "timers.start_preset", "args": {"preset": "focus"}, "keep": 2}
+                  ]
+                },
+                {
+                  "type": "textInput",
+                  "stateKey": "custom_timer",
+                  "placeholder": "10m Pasta or MM:SS label",
+                  "submitLabel": "Start",
+                  "action": "timers.add_custom",
+                  "maxLength": 40,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {"type": "text", "text": "$timer_error", "role": "caption", "tone": "danger", "icon": "bolt", "showIf": "$timer_error", "keep": 1},
+                {"type": "text", "text": "Recent Timers", "role": "caption", "tone": "secondary", "keep": 2},
+                {"type": "list", "items": "$recent_rows", "max": 3, "emptyText": "No recent timers", "keep": 2}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Alarms",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "text",
+              "text": "$alarm_summary",
+              "role": "caption",
+              "tone": "accent",
+              "icon": "clock",
+              "sizes": ["small", "medium", "large"],
+              "keep": 1
+            },
+            {
+              "type": "toggle",
+              "label": "$alarm_1_label",
+              "checked": "$alarm_1_on",
+              "style": "switch",
+              "action": "timers.toggle_alarm",
+              "args": {"index": 0},
+              "sizes": ["small", "large"],
+              "keep": 1
+            },
+            {
+              "type": "row",
+              "gap": 8,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "toggle",
+                  "label": "$alarm_1_label",
+                  "checked": "$alarm_1_on",
+                  "style": "switch",
+                  "action": "timers.toggle_alarm",
+                  "args": {"index": 0},
+                  "keep": 1
+                },
+                {
+                  "type": "toggle",
+                  "label": "$alarm_2_label",
+                  "checked": "$alarm_2_on",
+                  "style": "switch",
+                  "action": "timers.toggle_alarm",
+                  "args": {"index": 1},
+                  "keep": 2
+                }
+              ]
+            },
+            {
+              "type": "toggle",
+              "label": "$alarm_2_label",
+              "checked": "$alarm_2_on",
+              "style": "switch",
+              "action": "timers.toggle_alarm",
+              "args": {"index": 1},
+              "sizes": ["large"],
+              "keep": 2
+            },
+            {
+              "type": "toggle",
+              "label": "$alarm_3_label",
+              "checked": "$alarm_3_on",
+              "style": "switch",
+              "action": "timers.toggle_alarm",
+              "args": {"index": 2},
+              "sizes": ["large"],
+              "keep": 3
+            },
+            {
+              "type": "textInput",
+              "stateKey": "new_alarm",
+              "placeholder": "HH:MM label",
+              "submitLabel": "Add",
+              "action": "timers.add_alarm",
+              "maxLength": 32,
+              "clearOnSubmit": true,
+              "sizes": ["medium", "large"],
+              "keep": 2
+            },
+            {
+              "type": "text",
+              "text": "$alarm_error",
+              "role": "caption",
+              "tone": "danger",
+              "icon": "bolt",
+              "sizes": ["large"],
+              "showIf": "$alarm_error",
+              "keep": 2
+            },
+            {
+              "type": "row",
+              "gap": 6,
+              "sizes": ["small", "medium", "large"],
+              "showIf": "$alarm_ringing",
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Dismiss", "style": "primary", "action": "timers.dismiss", "keep": 1}
+              ]
+            },
+            {
+              "type": "row",
+              "gap": 12,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "column",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$alarm_summary", "role": "caption", "tone": "accent", "icon": "clock", "keep": 1},
+                    {
+                      "type": "toggle",
+                      "label": "$alarm_1_label",
+                      "checked": "$alarm_1_on",
+                      "style": "switch",
+                      "action": "timers.toggle_alarm",
+                      "args": {"index": 0},
+                      "keep": 1
+                    },
+                    {
+                      "type": "toggle",
+                      "label": "$alarm_2_label",
+                      "checked": "$alarm_2_on",
+                      "style": "switch",
+                      "action": "timers.toggle_alarm",
+                      "args": {"index": 1},
+                      "keep": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "column",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "Add quick alarm", "role": "caption", "tone": "secondary", "showIf": "$alarm_no_error", "keep": 2},
+                    {"type": "text", "text": "$alarm_error", "role": "caption", "tone": "danger", "icon": "bolt", "showIf": "$alarm_error", "keep": 1},
+                    {
+                      "type": "textInput",
+                      "stateKey": "new_alarm",
+                      "placeholder": "HH:MM label",
+                      "submitLabel": "Add",
+                      "action": "timers.add_alarm",
+                      "maxLength": 32,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {
+                      "type": "row",
+                      "gap": 6,
+                      "showIf": "$alarm_ringing",
+                      "keep": 1,
+                      "children": [
+                        {"type": "button", "label": "Dismiss", "style": "primary", "action": "timers.dismiss", "keep": 1}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
