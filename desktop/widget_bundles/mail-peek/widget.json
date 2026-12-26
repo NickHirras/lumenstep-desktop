@@ -1,0 +1,363 @@
+{
+  "widget": 1,
+  "id": "mail-peek",
+  "name": "Mail Peek",
+  "description": "Read-only inbox preview with unread count, unread filter, message stepping, and quick open hooks — strictly Desktop-only.",
+  "category": "productivity",
+  "order": 8,
+  "keywords": ["mail", "email", "inbox", "unread", "messages", "preview", "peek", "read-only"],
+  "prompt_card": "Show unread mail count, inbox preview, unread-only filter, and read-only message peek",
+  "sizes": ["small", "medium", "large"],
+  "preferred_size": "medium",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop"],
+  "refresh": {
+    "mode": "polled",
+    "interval_seconds": 300,
+    "coalesce_seconds": 120
+  },
+  "source": {
+    "type": "mail.peek"
+  },
+  "grants": {},
+  "settings": {
+    "unread_only": {
+      "type": "choice",
+      "label": "Default filter",
+      "choices": ["off", "on"],
+      "default": "off"
+    },
+    "preview_count": {
+      "type": "choice",
+      "label": "Visible messages",
+      "choices": ["2", "3", "4"],
+      "default": "3"
+    },
+    "time_format": {
+      "type": "choice",
+      "label": "Time format",
+      "choices": ["auto", "12h", "24h"],
+      "default": "auto"
+    }
+  },
+  "sample": {
+    "unread_count": 3,
+    "unread_label": "3 unread",
+    "inbox_meta": "3 unread · 5 total",
+    "filter_badge": "All mail",
+    "has_messages": true,
+    "no_visible_messages": false,
+    "has_unread": true,
+    "all_caught_up": false,
+    "unread_only": false,
+    "messages_rows": [
+      {
+        "title": "Maya Lin · Q4 launch plan",
+        "detail": "09:42",
+        "icon": "mail",
+        "action": "mail_peek.open_message",
+        "target": "msg-1"
+      },
+      {
+        "title": "Devon Patel · Design review notes",
+        "detail": "08:15",
+        "icon": "mail",
+        "action": "mail_peek.open_message",
+        "target": "msg-2"
+      },
+      {
+        "title": "Build Bot · Release check passed",
+        "detail": "07:04",
+        "icon": "mail",
+        "action": "mail_peek.open_message",
+        "target": "msg-3"
+      },
+      {
+        "title": "Hannah Brooks · Studio booking",
+        "detail": "Yday",
+        "icon": "check",
+        "action": "mail_peek.open_message",
+        "target": "msg-4"
+      }
+    ],
+    "selected_pos": "1 / 5",
+    "selected_sender": "Maya Lin",
+    "selected_sender_line": "Maya Lin · 09:42",
+    "selected_subject": "Q4 launch plan",
+    "selected_snippet": "Draft timeline is ready for final review before Friday's demo. Please flag any blockers on the mobile checklist.",
+    "selected_state_label": "Unread",
+    "selected_is_unread": true,
+    "selected_is_read": false,
+    "selected_id": "msg-1",
+    "last_opened_label": "Opened: None yet",
+    "preview_count_label": "Showing up to 3 rows",
+    "refresh_label": "Polled every 5 min · Desktop only",
+    "read_only_note": "Read-only preview · No send or delete"
+  },
+  "empty": "No messages in inbox",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Inbox",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 3,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$unread_label", "role": "caption", "tone": "accent", "icon": "mail", "showIf": "$has_unread", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$unread_label", "role": "caption", "tone": "success", "icon": "check", "showIf": "$all_caught_up", "maxLines": 1, "keep": 1},
+                {"type": "number", "value": "$unread_count", "role": "title", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$selected_sender_line", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$selected_subject", "role": "label", "tone": "ink", "maxLines": 1, "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$inbox_meta", "role": "heading", "tone": "ink", "icon": "mail", "showIf": "$has_unread", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$inbox_meta", "role": "heading", "tone": "success", "icon": "check", "showIf": "$all_caught_up", "maxLines": 1, "keep": 1},
+                    {"type": "button", "label": "Open Mail", "style": "primary", "action": "mail_peek.open_inbox", "keep": 1}
+                  ]
+                },
+                {"type": "list", "items": "$messages_rows", "max": 2, "emptyText": "No messages in inbox", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$inbox_meta", "role": "caption", "tone": "accent", "icon": "mail", "showIf": "$has_unread", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$inbox_meta", "role": "caption", "tone": "success", "icon": "check", "showIf": "$all_caught_up", "maxLines": 1, "keep": 1},
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 1,
+                  "children": [
+                    {"type": "number", "value": "$unread_count", "role": "display", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$unread_label", "role": "heading", "tone": "ink", "maxLines": 1, "keep": 1}
+                  ]
+                },
+                {"type": "list", "items": "$messages_rows", "max": 4, "emptyText": "No messages in inbox", "keep": 1},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Unread only", "checked": "$unread_only", "style": "switch", "action": "mail_peek.toggle_unread_only", "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "button", "label": "Open Mail", "style": "primary", "action": "mail_peek.open_inbox", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Peek",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$selected_sender_line", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$selected_subject", "role": "label", "tone": "ink", "maxLines": 1, "keep": 1},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 4,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "mail_peek.prev_message", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "mail_peek.next_message", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 3,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$selected_sender_line", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$selected_pos", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 2}
+                  ]
+                },
+                {"type": "text", "text": "$selected_subject", "role": "label", "tone": "ink", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$selected_snippet", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "mail_peek.prev_message", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "mail_peek.next_message", "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "button", "label": "Open", "style": "primary", "action": "mail_peek.open_message", "showIf": "$has_messages", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$selected_sender_line", "role": "label", "tone": "accent", "icon": "mail", "showIf": "$selected_is_unread", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$selected_sender_line", "role": "label", "tone": "secondary", "icon": "check", "showIf": "$selected_is_read", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$selected_sender_line", "role": "label", "tone": "secondary", "showIf": "$no_visible_messages", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$selected_pos", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$selected_subject", "role": "title", "tone": "ink", "maxLines": 2, "keep": 1},
+                {"type": "text", "text": "$selected_snippet", "role": "body", "tone": "secondary", "maxLines": 4, "keep": 1},
+                {"type": "text", "text": "$selected_state_label", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 2},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "mail_peek.prev_message", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "mail_peek.next_message", "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "button", "label": "Open Mail", "style": "primary", "action": "mail_peek.open_message", "showIf": "$has_messages", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Filters",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "toggle", "label": "Unread", "checked": "$unread_only", "style": "switch", "action": "mail_peek.toggle_unread_only", "keep": 1},
+                {"type": "text", "text": "$filter_badge", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 1},
+                {"type": "spacer", "flex": true},
+                {"type": "button", "label": "Open Mail", "style": "primary", "action": "mail_peek.open_inbox", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Unread only", "checked": "$unread_only", "style": "switch", "action": "mail_peek.toggle_unread_only", "keep": 1},
+                    {"type": "text", "text": "$inbox_meta", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 2},
+                    {"type": "button", "label": "Reset", "style": "outlined", "action": "mail_peek.reset_filters", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$last_opened_label", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$read_only_note", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 1},
+                    {"type": "button", "label": "Open Mail", "style": "primary", "action": "mail_peek.open_inbox", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "INBOX FILTERS", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 1},
+                {"type": "toggle", "label": "Show unread messages only", "checked": "$unread_only", "style": "switch", "action": "mail_peek.toggle_unread_only", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$filter_badge", "role": "label", "tone": "ink", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$inbox_meta", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$preview_count_label", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 2},
+                {"type": "text", "text": "$refresh_label", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 2},
+                {"type": "text", "text": "$last_opened_label", "role": "caption", "tone": "ink", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$read_only_note", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 1},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Reset Filters", "style": "outlined", "action": "mail_peek.reset_filters", "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "button", "label": "Open Mail", "style": "primary", "action": "mail_peek.open_inbox", "keep": 1}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
