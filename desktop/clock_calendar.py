@@ -975,6 +975,9 @@ class CalendarPopover:
             self.desktop.notifications.hide()
         if getattr(self.desktop, 'privacy', None) and self.desktop.privacy.is_open():
             self.desktop.privacy.hide()
+        qs = getattr(getattr(self.desktop, 'settings', None), 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True and qs.is_open():
+            qs.hide()
         pc = self.desktop.settings.power_controls
         if pc.output is not None:
             pc.output = None

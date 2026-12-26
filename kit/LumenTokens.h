@@ -71,6 +71,8 @@ enum {
     LMSizePrintSheet = 760,
     LMSizePrintSplitMin = 560,
     LMSizePopover = 320,
+    LMSizeQuickSettings = 372,
+    LMSizeQuickTileHeight = 54,
     LMSizeToast = 360,
     LMSizeWidgetSmall = 168,
     LMSizeWidgetMedium = 360,

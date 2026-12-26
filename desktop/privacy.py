@@ -1643,6 +1643,9 @@ class PrivacyController:
             layers.panel.redraw()
             if self.native_output is not None:
                 self._send_native(present=True)
+        qs = getattr(getattr(self.desktop, 'settings', None), 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
 
     def is_reduced_motion(self) -> bool:
         return is_reduced_motion()
@@ -1714,6 +1717,9 @@ class PrivacyController:
             layers.panel.redraw()
             if self.native_output is not None:
                 self._send_native(present=True)
+        qs = getattr(getattr(self.desktop, 'settings', None), 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
 
     # --- Popover coordination ---
 
@@ -1735,6 +1741,9 @@ class PrivacyController:
             self.desktop.clock_popover.hide()
         if getattr(self.desktop, 'workspaces', None) and self.desktop.workspaces.is_open():
             self.desktop.workspaces.hide()
+        qs = getattr(getattr(self.desktop, 'settings', None), 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True and qs.is_open():
+            qs.hide()
 
     # --- AppKit popover bridge ---
 

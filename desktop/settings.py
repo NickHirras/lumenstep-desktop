@@ -387,6 +387,7 @@ class Settings:
         self.bluetooth_controls = status_controls.BluetoothControls(self)
         self.network_controls = status_controls.NetworkControls(self)
         self.casting_controls = status_controls.CastingControls(self)
+        self.quick_settings = status_controls.QuickSettingsControls(self, personal=PERSONAL)
         self._sync_bluetooth_indicator(self.bluetooth_service.state)
         self.refresh()
         GLib.timeout_add_seconds(4, self.refresh, True)
@@ -400,6 +401,9 @@ class Settings:
     def _on_bluetooth_changed(self, bt_state):
         self._sync_bluetooth_indicator(bt_state)
         self.bluetooth_controls.on_state_changed(bt_state)
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.panel.redraw()
@@ -440,6 +444,9 @@ class Settings:
         net = getattr(self, 'network_controls', None)
         if net is not None:
             net.on_status_updated()
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
         self._sync_continuity_timer()
         if self.channel:
             self.publish()
@@ -462,6 +469,9 @@ class Settings:
         cast_ctrl = getattr(self, 'casting_controls', None)
         if cast_ctrl is not None:
             cast_ctrl.on_state_changed()
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.panel.redraw()
@@ -533,6 +543,9 @@ class Settings:
         if layers:
             layers.controls.tick()
             layers.panel.redraw()
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
 
     def _stop_feedback_proc(self):
         proc = getattr(self, 'feedback_proc', None)
@@ -1087,6 +1100,9 @@ class Settings:
         cast_ctrl = getattr(self, 'casting_controls', None)
         if cast_ctrl is not None:
             cast_ctrl.hide()
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.hide()
         if page == PAGES['accounts']:
             self.online.refresh()
         if page == PAGES['about']:
@@ -1364,6 +1380,9 @@ class Settings:
     def power_changed(self):
         """Show an accepted power change everywhere without waiting for the next poll."""
         self.power_controls.refresh()
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
         layers = getattr(self.desktop, 'layers', None)
         if layers is not None:
             layers.panel.redraw()
@@ -1578,6 +1597,9 @@ class Settings:
         cast_ctrl = getattr(self, 'casting_controls', None)
         if cast_ctrl is not None:
             cast_ctrl.sync_appearance()
+        qs = getattr(self, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.sync_appearance()
         if not self.channel:
             return
         prefs = self.desktop.preferences

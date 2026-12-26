@@ -132,6 +132,155 @@ static void drawPrivacyCapIcon(NSString *cap, CGFloat cx, CGFloat cy, CGFloat si
     else if ([cap isEqual:@"screen"]) drawPrivacyScreenIcon(cx, cy, size, strokeColor);
 }
 
+static void drawStatusSpeakerIcon(CGFloat cx, CGFloat cy, CGFloat size, int volume, BOOL muted, NSColor *color) {
+    CGFloat s = size / 16.0;
+    [NSGraphicsContext saveGraphicsState];
+    [color setFill];
+    [color setStroke];
+    NSBezierPath *body = [NSBezierPath bezierPath];
+    [body moveToPoint:NSMakePoint(cx - 5.6 * s, cy - 2.2 * s)];
+    [body lineToPoint:NSMakePoint(cx - 3.0 * s, cy - 2.2 * s)];
+    [body lineToPoint:NSMakePoint(cx - 0.2 * s, cy - 4.8 * s)];
+    [body lineToPoint:NSMakePoint(cx - 0.2 * s, cy + 4.8 * s)];
+    [body lineToPoint:NSMakePoint(cx - 3.0 * s, cy + 2.2 * s)];
+    [body lineToPoint:NSMakePoint(cx - 5.6 * s, cy + 2.2 * s)];
+    [body closePath];
+    [body fill];
+    if (muted) {
+        NSBezierPath *xPath = [NSBezierPath bezierPath];
+        [xPath setLineWidth:MAX(1.2, 1.45 * s)];
+        [xPath setLineCapStyle:NSRoundLineCapStyle];
+        [xPath moveToPoint:NSMakePoint(cx + 2.0 * s, cy - 2.2 * s)];
+        [xPath lineToPoint:NSMakePoint(cx + 6.0 * s, cy + 2.2 * s)];
+        [xPath moveToPoint:NSMakePoint(cx + 6.0 * s, cy - 2.2 * s)];
+        [xPath lineToPoint:NSMakePoint(cx + 2.0 * s, cy + 2.2 * s)];
+        [xPath stroke];
+    } else {
+        int arcs = volume <= 0 ? 0 : (volume < 50 ? 1 : 2);
+        for (int i = 0; i < arcs; ++i) {
+            NSBezierPath *wave = [NSBezierPath bezierPath];
+            [wave setLineWidth:MAX(1.15, 1.4 * s)];
+            [wave setLineCapStyle:NSRoundLineCapStyle];
+            [wave appendBezierPathWithArcWithCenter:NSMakePoint(cx + 0.3 * s, cy)
+                                             radius:(3.0 + i * 2.5) * s
+                                         startAngle:-48 endAngle:48 clockwise:NO];
+            [wave stroke];
+        }
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+static void drawStatusAirplaneIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
+    CGFloat s = size / 16.0;
+    [NSGraphicsContext saveGraphicsState];
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    [p moveToPoint:NSMakePoint(cx - 1.0 * s, cy - 6.0 * s)];
+    [p lineToPoint:NSMakePoint(cx + 1.0 * s, cy - 6.0 * s)];
+    [p lineToPoint:NSMakePoint(cx + 1.2 * s, cy - 1.6 * s)];
+    [p lineToPoint:NSMakePoint(cx + 6.0 * s, cy + 1.2 * s)];
+    [p lineToPoint:NSMakePoint(cx + 6.0 * s, cy + 2.8 * s)];
+    [p lineToPoint:NSMakePoint(cx + 1.2 * s, cy + 1.3 * s)];
+    [p lineToPoint:NSMakePoint(cx + 1.0 * s, cy + 4.2 * s)];
+    [p lineToPoint:NSMakePoint(cx + 2.6 * s, cy + 5.4 * s)];
+    [p lineToPoint:NSMakePoint(cx + 2.6 * s, cy + 6.5 * s)];
+    [p lineToPoint:NSMakePoint(cx, cy + 5.7 * s)];
+    [p lineToPoint:NSMakePoint(cx - 2.6 * s, cy + 6.5 * s)];
+    [p lineToPoint:NSMakePoint(cx - 2.6 * s, cy + 5.4 * s)];
+    [p lineToPoint:NSMakePoint(cx - 1.0 * s, cy + 4.2 * s)];
+    [p lineToPoint:NSMakePoint(cx - 1.2 * s, cy + 1.3 * s)];
+    [p lineToPoint:NSMakePoint(cx - 6.0 * s, cy + 2.8 * s)];
+    [p lineToPoint:NSMakePoint(cx - 6.0 * s, cy + 1.2 * s)];
+    [p lineToPoint:NSMakePoint(cx - 1.2 * s, cy - 1.6 * s)];
+    [p closePath];
+    [color setFill];
+    [p fill];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+static void drawStatusMoonIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
+    CGFloat s = size / 16.0;
+    CGFloat r1 = 5.4 * s;
+    CGFloat ox = cx + 0.12 * r1;
+    CGFloat oy = cy - 0.05 * r1;
+    double a0 = -80.0 * M_PI / 180.0;
+    double a1 = -330.0 * M_PI / 180.0;
+    CGFloat ix = ox + 0.42 * r1 * cos(-25.0 * M_PI / 180.0);
+    CGFloat iy = oy + 0.42 * r1 * sin(-25.0 * M_PI / 180.0);
+    NSPoint ptA = NSMakePoint(ox + r1 * cos(a0), oy + r1 * sin(a0));
+    NSPoint ptB = NSMakePoint(ox + r1 * cos(a1), oy + r1 * sin(a1));
+    CGFloat r2 = hypot(ptB.x - ix, ptB.y - iy);
+    double ia0 = atan2(ptB.y - iy, ptB.x - ix);
+    double ia1 = atan2(ptA.y - iy, ptA.x - ix);
+    if (ia1 <= ia0) ia1 += 2.0 * M_PI;
+    [NSGraphicsContext saveGraphicsState];
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    const int outerSteps = 24;
+    for (int i = 0; i <= outerSteps; ++i) {
+        double a = a0 + (a1 - a0) * ((double)i / outerSteps);
+        NSPoint pt = NSMakePoint(ox + r1 * cos(a), oy + r1 * sin(a));
+        if (i == 0) [p moveToPoint:pt];
+        else [p lineToPoint:pt];
+    }
+    const int innerSteps = 20;
+    for (int i = 1; i <= innerSteps; ++i) {
+        double a = ia0 + (ia1 - ia0) * ((double)i / innerSteps);
+        [p lineToPoint:NSMakePoint(ix + r2 * cos(a), iy + r2 * sin(a))];
+    }
+    [p closePath];
+    [color setFill];
+    [p fill];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+static void drawStatusBatteryGlyph(NSRect box, int percent, BOOL charging, BOOL saver,
+                                   BOOL keepAwake, BOOL keepUnlocked, NSColor *ink, BOOL darkPanel) {
+    CGFloat bodyW = NSWidth(box) - 3.0;
+    CGFloat bodyH = NSHeight(box);
+    NSRect body = NSMakeRect(NSMinX(box), NSMinY(box), bodyW, bodyH);
+    NSRect nub = NSMakeRect(NSMaxX(body) + 0.8, NSMidY(body) - 2.0, 2.0, 4.0);
+    [[ink colorWithAlphaComponent:0.55] setStroke];
+    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(body, 0.5, 0.5) xRadius:2.4 yRadius:2.4];
+    [outline setLineWidth:1.1];
+    [outline stroke];
+    [[ink colorWithAlphaComponent:0.55] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:nub xRadius:0.8 yRadius:0.8] fill];
+    NSColor *fillColor = ink;
+    if (charging) {
+        fillColor = LMRawColor(darkPanel ? LMPaletteDarkSuccess : LMPaletteLightSuccess);
+    } else if (percent <= LMPowerCriticalPercent) {
+        fillColor = LMRawColor(darkPanel ? LMPaletteDarkDanger : LMPaletteLightDanger);
+    } else if (percent <= LMPowerLowPercent || saver) {
+        fillColor = LMRawColor(darkPanel ? LMPaletteDarkWarning : LMPaletteLightWarning);
+    }
+    int clamped = MAX(0, MIN(100, percent));
+    if (clamped > 0) {
+        CGFloat maxW = MAX(2.0, bodyW - 4.0);
+        CGFloat fw = MAX(2.0, round(maxW * (clamped / 100.0)));
+        NSRect fillRect = NSMakeRect(NSMinX(body) + 2.0, NSMinY(body) + 2.0, fw, MAX(2.0, bodyH - 4.0));
+        [fillColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:fillRect xRadius:1.2 yRadius:1.2] fill];
+    }
+    if (charging) {
+        CGFloat bx = NSMidX(body), by = NSMidY(body);
+        NSBezierPath *bolt = [NSBezierPath bezierPath];
+        [bolt moveToPoint:NSMakePoint(bx + 0.9, by - 3.6)];
+        [bolt lineToPoint:NSMakePoint(bx - 1.9, by + 0.3)];
+        [bolt lineToPoint:NSMakePoint(bx + 0.1, by + 0.3)];
+        [bolt lineToPoint:NSMakePoint(bx - 0.9, by + 3.6)];
+        [bolt lineToPoint:NSMakePoint(bx + 1.9, by - 0.3)];
+        [bolt lineToPoint:NSMakePoint(bx - 0.1, by - 0.3)];
+        [bolt closePath];
+        [[NSColor whiteColor] setFill];
+        [bolt fill];
+    } else if (keepUnlocked || keepAwake) {
+        NSColor *dotColor = keepUnlocked
+            ? LMRawColor(darkPanel ? LMPaletteDarkWarning : LMPaletteLightWarning)
+            : LMRawColor(darkPanel ? LMPaletteDarkSuccess : LMPaletteLightSuccess);
+        [dotColor setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMaxX(body) - 1.5, NSMinY(body) - 1.8, 4.4, 4.4)] fill];
+    }
+}
+
 static void drawActivityPlayIcon(CGFloat cx, CGFloat cy, CGFloat size, NSColor *color) {
     CGFloat halfH = size * 0.46;
     NSBezierPath *tri = [NSBezierPath bezierPath];
@@ -276,7 +425,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 
 @interface PanelView : NSView {
     PanelStatus *status;
-    PanelButton *bell, *star, *camera, *demoMode, *captureMic, *captureCam, *capturePause, *clipboardButton, *castButton, *bluetooth, *network, *sound, *battery, *clockButton, *workspaceButton, *privacyButton, *activityButton;
+    PanelButton *bell, *star, *camera, *demoMode, *captureMic, *captureCam, *capturePause, *clipboardButton, *castButton, *bluetooth, *network, *sound, *battery, *quickButton, *clockButton, *workspaceButton, *privacyButton, *activityButton;
     int lastGap;
     NativePanel *owner;
     NSDictionary *state;
@@ -333,6 +482,9 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         network = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         sound = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         battery = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        quickButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
+        [quickButton setLabel:@"Quick Settings"];
+        [quickButton setHidden:YES];
         clockButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
         [clockButton setLabel:@"Date and time, open calendar"];
         workspaceButton = [[[PanelButton alloc] initWithFrame:NSZeroRect] autorelease];
@@ -346,6 +498,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         [self addSubview:network];
         [self addSubview:sound];
         [self addSubview:battery];
+        [self addSubview:quickButton];
         [self addSubview:clockButton];
         [self addSubview:workspaceButton];
         [self addSubview:privacyButton];
@@ -374,6 +527,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
 - (BOOL)indicatorOpen:(NSString *)key {
     if ([key isEqual:@"notifications"] || [key isEqual:@"activity"])
         return number(state, @"activityOpen");
+    if ([key isEqual:@"quickSettings"])
+        return number(state, @"quickSettingsOpen");
     NSString *output = [(LayerWindow *)[self window] output];
     return key && [output isEqual:[[state objectForKey:@"openOutputs"] objectForKey:key]];
 }
@@ -514,6 +669,92 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         shellText(clock, NSMakeRect(textX, 0, width - textX, 36), normal);
     }
     CGFloat reserved = LMSizeControl;
+    BOOL hasQuick = NO;
+    NSDictionary *qs = [state objectForKey:@"quickSettings"];
+    if (!popup && [qs isKindOfClass:[NSDictionary class]] && number(qs, @"visible")) {
+        BOOL darkPanel = NO;
+        NSArray *pVals = [[state objectForKey:@"colors"] objectForKey:@"panel"];
+        if ([pVals count] >= 3) {
+            double lum = ([[pVals objectAtIndex:0] doubleValue]
+                        + [[pVals objectAtIndex:1] doubleValue]
+                        + [[pVals objectAtIndex:2] doubleValue]) / 3.0;
+            darkPanel = lum < 128.0;
+        }
+        BOOL btConn = number(qs, @"bluetoothConnected");
+        BOOL quietOn = number(qs, @"quietActive");
+        BOOL hasBat = number(qs, @"hasBattery");
+        int batPct = MAX(0, MIN(100, number(qs, @"batteryPercent")));
+        NSString *pctText = (hasBat && !compact) ? [NSString stringWithFormat:@"%d%%", batPct] : @"";
+        NSDictionary *pctFont = shellFont(11.5, YES, ink);
+        CGFloat pctW = [pctText length] ? (ceil(LMMeasureTabularString(pctText, pctFont).width) + 4.0) : 0.0;
+        CGFloat contentW = 16.0; // network
+        if (btConn) contentW += 16.0;
+        if (quietOn) contentW += 16.0;
+        contentW += 18.0; // sound
+        if (hasBat) contentW += 22.0 + pctW;
+        CGFloat pillW = 9.0 + contentW + 9.0;
+        if (end - pillW - 4.0 >= reserved) {
+            hasQuick = YES;
+            end -= pillW + 4.0;
+            NSRect hitRect = NSMakeRect(end, 0, pillW, 36);
+            NSRect pillRect = NSMakeRect(end + 0.5, 6.0, pillW - 1.0, 24.0);
+            NSString *accLabel = [qs objectForKey:@"accessibleLabel"] ?: @"Quick Settings";
+            NSDictionary *qsItem = [NSDictionary dictionaryWithObjectsAndKeys:
+                @"quickSettings", @"key",
+                [qs objectForKey:@"hint"] ?: accLabel, @"hint", nil];
+            [self addHit:qsItem rect:hitRect depth:0];
+            [quickButton setFrame:hitRect];
+            [quickButton setLabel:accLabel];
+
+            BOOL qsOpen = [self indicatorOpen:@"quickSettings"];
+            BOOL qsHover = [self highlight:qsItem depth:0];
+            NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pillRect
+                                                                     xRadius:12.0 yRadius:12.0];
+            [[ink colorWithAlphaComponent:qsOpen ? 0.26 : (qsHover ? 0.20 : (darkPanel ? 0.14 : 0.09))] setFill];
+            [pillPath fill];
+            [[ink colorWithAlphaComponent:qsOpen ? 0.34 : (darkPanel ? 0.20 : 0.16)] setStroke];
+            [pillPath setLineWidth:1.0];
+            [pillPath stroke];
+
+            CGFloat gx = end + 9.0;
+            CGFloat gy = 18.0;
+            NSString *netKind = [qs objectForKey:@"networkKind"] ?: @"offline";
+            if ([netKind isEqual:@"airplane"]) {
+                drawStatusAirplaneIcon(gx + 7.5, gy, 13.0, ink);
+            } else if ([netKind isEqual:@"ethernet"]) {
+                connDrawEthernet(gx + 7.5, gy, 13.0, ink);
+            } else if ([netKind isEqual:@"wifi"]) {
+                connDrawWifiSignal(number(qs, @"networkBars"), NO, gx + 7.5, gy, 13.5, ink,
+                                   [ink colorWithAlphaComponent:0.32]);
+            } else {
+                connDrawWifiSignal(0, NO, gx + 7.5, gy, 13.5, ink,
+                                   [ink colorWithAlphaComponent:0.32]);
+            }
+            gx += 16.0;
+            if (btConn) {
+                connDrawBtRune(gx + 6.5, gy, 0.85, ink);
+                gx += 16.0;
+            }
+            if (quietOn) {
+                drawStatusMoonIcon(gx + 6.5, gy, 12.0, ink);
+                gx += 16.0;
+            }
+            drawStatusSpeakerIcon(gx + 7.5, gy, 15.0, number(qs, @"volume"), number(qs, @"muted"), ink);
+            gx += 18.0;
+            if (hasBat) {
+                drawStatusBatteryGlyph(NSMakeRect(gx, gy - 5.0, 19.0, 10.0), batPct,
+                                       number(qs, @"charging"), number(qs, @"batterySaver"),
+                                       number(qs, @"keepAwake"), number(qs, @"keepUnlocked"),
+                                       ink, darkPanel);
+                gx += 22.0;
+                if ([pctText length]) {
+                    CGFloat th = LMMeasureTabularString(pctText, pctFont).height;
+                    LMDrawTabularString(pctText, NSMakePoint(round(gx), round(gy - th * 0.5)), pctFont);
+                }
+            }
+            end -= 2.0;
+        }
+    }
     BOOL hasDemo = NO, hasCamera = NO, hasCaptureMic = NO, hasCaptureCam = NO, hasCapturePause = NO, hasClipboard = NO;
     BOOL hasCast = NO, hasBluetooth = NO, hasNetwork = NO, hasSound = NO, hasBell = NO, hasBattery = NO;
     for (NSDictionary *item in [[state objectForKey:@"indicators"] reverseObjectEnumerator]) {
@@ -878,6 +1119,7 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
         ([bluetooth isHidden] == hasBluetooth) ||
         ([sound isHidden] == hasSound) || ([bell isHidden] == hasBell) ||
         ([network isHidden] == hasNetwork) || ([battery isHidden] == hasBattery) ||
+        ([quickButton isHidden] == hasQuick) ||
         ([workspaceButton isHidden] == hasWorkspaces) ||
         ([privacyButton isHidden] == hasPrivacy) ||
         ([activityButton isHidden] == hasActivity);
@@ -892,6 +1134,8 @@ static NSDictionary *panelOverflow(NSArray *items, int index) {
     [castButton setHidden:!hasCast];
     [bluetooth setHidden:!hasBluetooth];
     [network setHidden:!hasNetwork]; [battery setHidden:!hasBattery];
+    [quickButton setHidden:!hasQuick];
+    if (!hasQuick) [quickButton setFrame:NSZeroRect];
     [workspaceButton setHidden:!hasWorkspaces];
     if (!hasWorkspaces) [workspaceButton setFrame:NSZeroRect];
     [privacyButton setHidden:!hasPrivacy];

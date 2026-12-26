@@ -248,6 +248,46 @@ class MenuTest(unittest.TestCase):
             else:
                 os.environ['LUMEN_REDUCED_MOTION'] = old
 
+    def test_quick_settings_panel_model_dispatch_and_mock_safety(self):
+        desktop = MagicMock(activities=None, workspaces=None, privacy=None)
+        desktop.build_system_menu.return_value = []
+        desktop.global_menu = SimpleNamespace(views=[], current=None)
+        desktop.settings.appearance.effective_palette.return_value = dict.fromkeys(
+            ('panel_fg', 'menu_bg', 'menu_border', 'menu_fg', 'menu_accel', 'fg_disabled', 'accent', 'accent_fg'),
+            (0, 0, 0)) | {'panel_fill': (0, 0, 0, 1), 'scheme': 'light'}
+        desktop.notifications = SimpleNamespace(cue=None, history=None)
+        layers = MagicMock(desktop=desktop)
+        layers.controls.indicators.return_value = []
+        panel = NativePanel(layers)
+        self.addCleanup(panel.stop)
+
+        # MagicMock quick_settings must be ignored safely (no truthy mock payload).
+        panel.refresh()
+        sent = layers.send.call_args.kwargs
+        self.assertEqual(sent['quickSettings'], {'visible': False})
+        self.assertFalse(sent['quickSettingsOpen'])
+        self.assertNotIn('quickSettings', sent['openOutputs'])
+
+        # Real-shaped quick_settings emits model, openOutputs, and routes clicks/scrolls.
+        qs = MagicMock(_is_quick_settings=True, native_output='HEADLESS-1')
+        qs.panel_model.return_value = {'visible': True, 'networkKind': 'wifi', 'volume': 55}
+        desktop.settings.quick_settings = qs
+        panel.refresh()
+        sent = layers.send.call_args.kwargs
+        self.assertEqual(sent['quickSettings'], {'visible': True, 'networkKind': 'wifi', 'volume': 55})
+        self.assertTrue(sent['quickSettingsOpen'])
+        self.assertEqual(sent['openOutputs'].get('quickSettings'), 'HEADLESS-1')
+
+        panel.dispatch(dict(kind='panelIndicator', key='quickSettings', button=1, output='HEADLESS-1', x=1300))
+        qs.toggle_native.assert_called_once_with(layers, 'HEADLESS-1', 1300)
+        panel.dispatch(dict(kind='panelIndicator', key='quickSettings', button=3, output='HEADLESS-1', x=1300))
+        qs.hide.assert_called_once_with()
+        desktop.settings.show.assert_called_once_with()
+        panel.dispatch(dict(kind='panelIndicator', key='quickSettings', button=4, output='HEADLESS-1', x=1300))
+        panel.dispatch(dict(kind='panelIndicator', key='quickSettings', button=5, output='HEADLESS-1', x=1300))
+        self.assertEqual([c.args for c in desktop.settings.step_output_volume.call_args_list], [(5,), (-5,)])
+
+
     def test_mnemonics(self):
         self.assertEqual(label('_File__name'), 'File_name')
 

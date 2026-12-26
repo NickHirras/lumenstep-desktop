@@ -382,6 +382,7 @@ static double animationTime(void) {
 #include "NativeCalendar.inc"
 #include "NativeConnectivity.inc"
 #include "NativePanel.inc"
+#include "NativeQuickSettings.inc"
 // IME preedit belongs to the view. Only complete commits reach search.
 static BOOL appendSearchText(NSMutableString *query, NSString *text, NSUInteger limit) {
     if (![text length] || [query length] + [text length] > limit ||
@@ -441,6 +442,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     CastControls *casting;
     BluetoothControls *bluetooth;
     NetworkControls *network;
+    QuickSettingsControls *quickSettings;
     WorkspaceControls *workspaces;
     PrivacyControls *privacy;
     DictationPillController *dictation;
@@ -534,6 +536,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
     [calendar syncOutputs:walls];
     [bluetooth syncOutputs:walls];
     [network syncOutputs:walls];
+    [quickSettings syncOutputs:walls];
     [workspaces syncOutputs:walls];
     [privacy syncOutputs:walls];
     [dictation syncOutputs:walls];
@@ -601,6 +604,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [calendar close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
@@ -642,10 +646,25 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
         [casting close:@"dismiss"];
         [bluetooth close:@"dismiss"];
         [network close:@"dismiss"];
+        [quickSettings close:@"dismiss"];
         [workspaces close:@"dismiss"];
         [privacy close:@"dismiss"];
     } else if ([kind hasPrefix:@"panel"]) {
         [panel receive:message];
+    } else if ([kind isEqual:@"quickSettingsControls"]) {
+        if (number(message, @"present")) {
+            [panel close];
+            [controls close:@"dismiss"];
+            [power close:@"dismiss"];
+            [calendar close:@"dismiss"];
+            [casting close:@"dismiss"];
+            [bluetooth close:@"dismiss"];
+            [network close:@"dismiss"];
+            [workspaces close:@"dismiss"];
+            [privacy close:@"dismiss"];
+        }
+        if (!quickSettings) quickSettings = [QuickSettingsControls new];
+        [quickSettings receive:message];
     } else if ([kind isEqual:@"powerControls"]) {
         if (number(message, @"present")) {
             [panel close];
@@ -654,6 +673,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
@@ -667,6 +687,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
@@ -680,6 +701,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [calendar close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
@@ -693,6 +715,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [calendar close:@"dismiss"];
             [casting close:@"dismiss"];
             [network close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
@@ -706,6 +729,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [calendar close:@"dismiss"];
             [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
@@ -720,6 +744,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [privacy close:@"dismiss"];
         }
         if (!workspaces) workspaces = [WorkspaceControls new];
@@ -733,6 +758,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [workspaces close:@"dismiss"];
         }
         if (!privacy) privacy = [PrivacyControls new];
@@ -751,6 +777,7 @@ static void drawSearchText(NSString *query, NSString *marked, NSRect box, NSDict
             [casting close:@"dismiss"];
             [bluetooth close:@"dismiss"];
             [network close:@"dismiss"];
+            [quickSettings close:@"dismiss"];
             [workspaces close:@"dismiss"];
             [privacy close:@"dismiss"];
         }

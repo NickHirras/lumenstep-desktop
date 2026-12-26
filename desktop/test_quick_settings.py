@@ -1,0 +1,616 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Unit and headless Wayland tests for the unified Quick Settings panel & Edit tiles."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testenv
+testenv.isolate(integration=__name__ == '__main__' and sys.argv[1:2] not in ([], ['unit']))
+
+import quick_settings as qs_mod
+
+
+class _FakeLayers:
+    def __init__(self, desktop):
+        self.desktop = desktop
+        self.sizes = {'HEADLESS-1': (1440, 900)}
+        self.sent = []
+        self.panel = MagicMock()
+        self.controls = SimpleNamespace(output=None, _stop_media_tests=MagicMock())
+
+    def send(self, kind, **kwargs):
+        self.sent.append((kind, kwargs))
+
+
+class _FakeNotices:
+    def __init__(self):
+        self.dnd = False
+        self._dnd = False
+        self.dnd_until = 0.0
+        self.sharing_privacy = False
+        self.history = None
+        self.calls = []
+
+    def set_preference(self, key, value):
+        self.calls.append(('pref', key, value))
+        if key == 'dnd':
+            self.dnd = bool(value)
+            self._dnd = bool(value)
+            self.dnd_until = 0.0
+
+    def quiet_for(self, seconds):
+        self.calls.append(('quiet_for', seconds))
+        self.dnd = True
+        self._dnd = False
+        self.dnd_until = time.monotonic() + seconds
+
+    def hide(self):
+        self.history = None
+
+
+class _FakeFocus:
+    def __init__(self):
+        self.active = False
+        self.calls = []
+
+    def status(self):
+        return {
+            'active': self.active,
+            'paused': False,
+            'label': 'Focus · 25m' if self.active else 'Focus',
+            'remaining_seconds': 1500 if self.active else 0,
+        }
+
+    def start(self, duration_minutes=25, quiet=True):
+        self.calls.append(('start', duration_minutes, quiet))
+        self.active = True
+
+    def extend(self, minutes):
+        self.calls.append(('extend', minutes))
+
+    def stop(self):
+        self.calls.append(('stop',))
+        self.active = False
+
+
+class _FakeContinuity:
+    _is_continuity_service = True
+
+    def __init__(self):
+        self.enabled = True
+        self.available = True
+        self.visibility = 'hidden'
+        self.calls = []
+
+    def set_enabled(self, val):
+        self.calls.append(('enabled', bool(val)))
+        self.enabled = bool(val)
+
+    def set_visibility(self, val):
+        self.calls.append(('visibility', val))
+        self.visibility = val
+
+    def snapshot(self):
+        return {
+            'enabled': self.enabled,
+            'available': self.available,
+            'visibility': self.visibility,
+            'visibilityIndex': {'hidden': 0, 'paired': 1, 'everyone': 2}.get(self.visibility, 0),
+            'visibilityCountdown': '',
+            'pairedDevices': [{'id': 'p1', 'name': 'Pixel 9', 'online': True}],
+            'error': '',
+        }
+
+
+class _FakeCastingService:
+    _is_casting_service = True
+
+    def __init__(self):
+        self.calls = []
+
+    def scan(self, timeout=1.0):
+        self.calls.append(('scan', timeout))
+
+    def set_preference(self, key, val):
+        self.calls.append(('pref', key, val))
+
+    def start_screen_cast(self, target_id, **kwargs):
+        self.calls.append(('cast', target_id, kwargs))
+
+    def stop(self):
+        self.calls.append(('stop',))
+
+    def media_control(self, cmd):
+        self.calls.append(('media', cmd))
+
+
+class QuickSettingsUnitTests(unittest.TestCase):
+    def _make_rig(self, *, personal=False, config_path=None, has_battery=True, wifi_hw=True):
+        notices = _FakeNotices()
+        focus = _FakeFocus()
+        continuity = _FakeContinuity()
+        cast_svc = _FakeCastingService()
+        priv = MagicMock()
+        priv.is_open.return_value = False
+        priv.snapshot.return_value = {
+            'visible': False, 'caps': [], 'active_apps': [], 'recent_apps': [],
+            'screen_sharing': False, 'mic_muted': False,
+        }
+        dic = MagicMock()
+        dic.snapshot.return_value = {'enabled': True, 'state': 'idle', 'modelLabel': 'Whisper'}
+        leaving = SimpleNamespace(
+            installed=True, channel=object(), logout_action='logout',
+            capabilities={}, request=MagicMock(),
+        )
+        appearance = SimpleNamespace(
+            _dark=False, _tinted=False, state={'tinted': False},
+            effective_scheme=lambda: 'dark' if appearance._dark else 'light',
+            set_tinted=lambda v: (setattr(appearance, '_tinted', bool(v)), appearance.state.__setitem__('tinted', bool(v))),
+        )
+        desktop = SimpleNamespace(
+            layers=None,
+            notifications=notices,
+            focus_session=focus,
+            continuity=continuity,
+            privacy=priv,
+            dictation=dic,
+            leaving=leaving,
+            capture=SimpleNamespace(state='idle', on_trigger=MagicMock()),
+            clipboard=SimpleNamespace(enabled=False, show=MagicMock()),
+            clock_popover=MagicMock(is_open=MagicMock(return_value=False)),
+            workspaces=MagicMock(is_open=MagicMock(return_value=False)),
+            media_keys=SimpleNamespace(playing=MagicMock()),
+            captions=None,
+            toggle_scheme=lambda: setattr(appearance, '_dark', not appearance._dark),
+        )
+        layers = _FakeLayers(desktop)
+        desktop.layers = layers
+
+        net_state = {
+            'present': True, 'device': 'wlan0', 'deviceType': 'wifi',
+            'connection': 'Studio Wi-Fi', 'connectivityLabel': 'Internet access',
+            'ip': '192.168.1.42', 'manager': True,
+            'wifiHardware': wifi_hw, 'wireless': wifi_hw, 'wifiAllowed': True,
+            'networks': [
+                {'ssid': 'Studio Wi-Fi', 'bssid': '00:11', 'bars': 4, 'signal': 92, 'connected': True, 'saved': True},
+                {'ssid': 'Office 5G', 'bssid': '00:22', 'bars': 3, 'signal': 74, 'connected': False, 'saved': True},
+            ],
+            'phoneHotspot': {'available': True, 'deviceId': 'p1', 'name': 'Pixel 9', 'connected': False},
+            'vpns': [{'uuid': 'vpn-1', 'name': 'Work WireGuard', 'active': False}],
+            'error': '',
+        }
+        bt_state = {
+            'present': True, 'powered': True,
+            'connected': [{'path': '/dev/hp', 'name': 'Studio Headphones', 'battery': 85}],
+            'paired': [{'path': '/dev/kb', 'name': 'Lumen Keyboard', 'battery': 62}],
+            'error': '',
+        }
+        power_state = {
+            'hasBattery': has_battery,
+            'capacity': 78 if has_battery else None,
+            'charging': False,
+            'acOnline': not has_battery,
+            'summary': '78% · 4 hr left' if has_battery else 'AC power',
+            'saverActive': False,
+            'manualSaver': False,
+            'effectiveKeepAwake': False,
+            'effectiveKeepUnlocked': False,
+            'sessionEditable': True,
+            'brightness': 64 if has_battery else 0,
+            'editable': has_battery,
+            'device': 'amdgpu_bl1' if has_battery else '',
+        }
+        net_ctrl = MagicMock(native_output=None)
+        net_ctrl.popover_state.side_effect = lambda: dict(net_state)
+        net_ctrl.set_wifi_powered.side_effect = lambda v: net_state.__setitem__('wireless', bool(v))
+        bt_ctrl = MagicMock(native_output=None)
+        bt_ctrl.popover_state.side_effect = lambda: dict(bt_state)
+        bt_ctrl.set_powered.side_effect = lambda v: bt_state.__setitem__('powered', bool(v))
+        cast_ctrl = MagicMock(_is_casting_controls=True, native_output=None,
+                              source_mode='screen', include_audio=True,
+                              _outputs=['HEADLESS-1', 'DP-1'], selected_output='HEADLESS-1')
+        cast_ctrl.popover_state.return_value = {'present': True, 'enabled': True, 'session': {'state': 'idle'}, 'devices': []}
+        power_ctrl = MagicMock(output=None, serial=1, state=power_state)
+
+        settings = SimpleNamespace(
+            desktop=desktop,
+            appearance=appearance,
+            data={
+                'device': 'wlan0', 'deviceType': 'wifi', 'connection': 'Studio Wi-Fi',
+                'sink': {'selected': {'id': 'spk', 'label': 'Speakers', 'volume': 55, 'mute': False, 'available': True},
+                         'devices': [{'id': 'spk', 'label': 'Speakers', 'available': True}]},
+                'source': {'selected': {'id': 'mic', 'label': 'Mic', 'volume': 80, 'mute': False, 'available': True},
+                           'devices': [{'id': 'mic', 'label': 'Mic', 'available': True}]},
+                'webcam': {'selected': {'id': 'cam0', 'label': 'Integrated Camera', 'available': True},
+                           'devices': [{'id': 'cam0', 'label': 'Integrated Camera', 'available': True}]},
+                'captions': {'enabled': False, 'source': 'system'},
+            },
+            network_controls=net_ctrl,
+            bluetooth_controls=bt_ctrl,
+            casting_controls=cast_ctrl,
+            casting_service=cast_svc,
+            continuity_service=continuity,
+            power_controls=power_ctrl,
+            bluetooth_service=MagicMock(),
+            inputs=None,
+            channel=None,
+            show=MagicMock(),
+            lock=MagicMock(),
+            refresh=MagicMock(),
+            set_media_volume=MagicMock(),
+            set_media_mute=MagicMock(),
+            set_media_device=MagicMock(),
+            toggle_captions=MagicMock(),
+            publish=MagicMock(),
+            displays=None,
+        )
+        ctrl = qs_mod.QuickSettingsControls(settings, personal=personal, config_path=config_path)
+        settings.quick_settings = ctrl
+        return SimpleNamespace(
+            ctrl=ctrl, settings=settings, desktop=desktop, layers=layers,
+            notices=notices, focus=focus, continuity=continuity, cast_svc=cast_svc,
+            priv=priv, dic=dic, leaving=leaving, appearance=appearance,
+            net_ctrl=net_ctrl, bt_ctrl=bt_ctrl, cast_ctrl=cast_ctrl, power_ctrl=power_ctrl,
+            net_state=net_state, bt_state=bt_state, power_state=power_state,
+        )
+
+    def test_defaults_normalization_corrupt_json_and_persistence(self):
+        self.assertEqual(qs_mod.normalize_tile_order(['wifi', 'wifi', 'bogus', 'bluetooth']), ['wifi', 'bluetooth'])
+        self.assertEqual(qs_mod.normalize_tile_order(['only_one']), list(qs_mod.DEFAULT_TILES))
+        self.assertEqual(qs_mod.normalize_tile_order('not-a-list'), list(qs_mod.DEFAULT_TILES))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / 'quick-settings.json'
+            cfg.write_text('{bad json', encoding='utf-8')
+            self.assertEqual(qs_mod.load_quick_tiles(personal=True, config_path=cfg), list(qs_mod.DEFAULT_TILES))
+
+            # Personal saves atomically with 0600 permissions.
+            self.assertTrue(qs_mod.save_quick_tiles(['wifi', 'vpn', 'dark_theme'], personal=True, config_path=cfg))
+            self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
+            self.assertEqual(qs_mod.load_quick_tiles(personal=True, config_path=cfg), ['wifi', 'vpn', 'dark_theme'])
+
+            # Preview (personal=False, no config_path) never writes to disk.
+            with patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp}):
+                self.assertFalse(qs_mod.save_quick_tiles(['wifi', 'modes'], personal=False))
+                self.assertFalse((Path(tmp) / 'lumenstep' / qs_mod.CONFIG_FILENAME).exists())
+
+    def test_edit_tiles_add_remove_floor_reorder_move_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / 'qs.json'
+            rig = self._make_rig(personal=True, config_path=cfg)
+            ctrl = rig.ctrl
+            self.assertEqual(tuple(ctrl.active_tiles), qs_mod.DEFAULT_TILES)
+            self.assertTrue(ctrl.add_tile('vpn'))
+            self.assertFalse(ctrl.add_tile('vpn'))
+            self.assertFalse(ctrl.add_tile('unknown_tile'))
+            self.assertIn('vpn', ctrl.active_tiles)
+
+            self.assertTrue(ctrl.reorder_tile('vpn', 'wifi'))
+            self.assertEqual(ctrl.active_tiles[0], 'vpn')
+            self.assertTrue(ctrl.move_tile('vpn', 2))
+            self.assertEqual(ctrl.active_tiles[2], 'vpn')
+            self.assertFalse(ctrl.move_tile('vpn', 0))
+
+            # Enforce MIN_ACTIVE_TILES = 2 floor.
+            for tid in list(ctrl.active_tiles):
+                if len(ctrl.active_tiles) <= qs_mod.MIN_ACTIVE_TILES:
+                    self.assertFalse(ctrl.remove_tile(tid))
+                else:
+                    self.assertTrue(ctrl.remove_tile(tid))
+            self.assertEqual(len(ctrl.active_tiles), qs_mod.MIN_ACTIVE_TILES)
+            self.assertEqual(len(json.loads(cfg.read_text())['tiles']), qs_mod.MIN_ACTIVE_TILES)
+
+            ctrl.reset_tiles()
+            self.assertEqual(tuple(ctrl.active_tiles), qs_mod.DEFAULT_TILES)
+
+    def test_panel_model_variants(self):
+        rig = self._make_rig(has_battery=True)
+        model = rig.ctrl.panel_model()
+        self.assertTrue(model['visible'])
+        self.assertEqual(model['networkKind'], 'wifi')
+        self.assertEqual(model['networkBars'], 4)
+        self.assertTrue(model['bluetoothConnected'])
+        self.assertTrue(model['hasBattery'])
+        self.assertEqual(model['batteryPercent'], 78)
+        self.assertFalse(model['quietActive'])
+
+        # Ethernet + Quiet + Keep Unlocked + Charging
+        rig.settings.data['device'] = 'enp3s0'
+        rig.settings.data['deviceType'] = 'ethernet'
+        rig.notices.dnd = True
+        rig.power_state.update(charging=True, saverActive=True, effectiveKeepUnlocked=True)
+        m2 = rig.ctrl.panel_model()
+        self.assertEqual(m2['networkKind'], 'ethernet')
+        self.assertTrue(m2['quietActive'])
+        self.assertTrue(m2['charging'])
+        self.assertTrue(m2['batterySaver'])
+        self.assertIn('Keep Unlocked', m2['accessibleLabel'])
+
+        # Airplane mode
+        rig.ctrl._airplane_on = True
+        self.assertEqual(rig.ctrl.panel_model()['networkKind'], 'airplane')
+
+        # AC-only desktop hides battery gauge
+        desktop_rig = self._make_rig(has_battery=False)
+        self.assertFalse(desktop_rig.ctrl.panel_model()['hasBattery'])
+        self.assertFalse(desktop_rig.ctrl.popover_state()['batteryChip']['visible'])
+
+    def test_tile_toggles_subarea_forwards_stale_serial_and_mutual_dismiss(self):
+        rig = self._make_rig()
+        ctrl = rig.ctrl
+        rig.net_ctrl.native_output = 'HEADLESS-1'
+        rig.bt_ctrl.native_output = 'HEADLESS-1'
+        rig.power_ctrl.output = 'HEADLESS-1'
+        rig.layers.controls.output = 'HEADLESS-1'
+        rig.notices.history = object()
+
+        ctrl.toggle_native(rig.layers, 'HEADLESS-1', 1320)
+        self.assertTrue(ctrl.is_open())
+        rig.net_ctrl.hide.assert_called_once()
+        rig.bt_ctrl.hide.assert_called_once()
+        self.assertIsNone(rig.power_ctrl.output)
+        self.assertIsNone(rig.layers.controls.output)
+        self.assertIsNone(rig.notices.history)
+        serial = ctrl.serial
+
+        # Stale serial is ignored.
+        ctrl.dispatch_native({'serial': serial - 1, 'action': 'toggleTile', 'id': 'dark_theme'})
+        self.assertFalse(rig.appearance._dark)
+
+        # Toggle tiles across controllers.
+        for tid in ('wifi', 'bluetooth', 'modes', 'continuity', 'mic_access', 'dark_theme',
+                    'airplane_mode', 'airplane_mode', 'hotspot', 'vpn', 'battery_saver',
+                    'keep_awake', 'captions', 'dictation', 'accent_tint'):
+            ctrl.dispatch_native({'serial': serial, 'action': 'toggleTile', 'id': tid})
+        self.assertTrue(rig.appearance._dark)
+        self.assertTrue(rig.appearance._tinted)
+        rig.net_ctrl.set_wifi_powered.assert_called()
+        rig.bt_ctrl.set_powered.assert_called()
+        rig.net_ctrl.toggle_phone_hotspot.assert_called_once_with('p1', True)
+        rig.net_ctrl.toggle_vpn.assert_called_once_with('vpn-1', True)
+        rig.power_ctrl.set_battery_saver.assert_called_once_with(True)
+        rig.power_ctrl.set_stay_awake.assert_called_once_with('awake', '1h')
+        rig.settings.toggle_captions.assert_called_once()
+        rig.dic.toggle.assert_called_once()
+        rig.settings.set_media_mute.assert_called_once_with('source', True)
+
+        with patch.object(qs_mod, '_set_reduced_motion_default') as set_rm:
+            ctrl.dispatch_native({'serial': serial, 'action': 'toggleTile', 'id': 'reduce_motion'})
+            set_rm.assert_called_once()
+
+        # Activation tiles.
+        ctrl.dispatch_native({'serial': serial, 'action': 'activateTile', 'id': 'screen_capture'})
+        rig.desktop.capture.on_trigger.assert_called_once()
+        ctrl.toggle_native(rig.layers, 'HEADLESS-1', 1320)
+        serial = ctrl.serial
+        ctrl.dispatch_native({'serial': serial, 'action': 'activateTile', 'id': 'clipboard'})
+        rig.desktop.clipboard.show.assert_called_once()
+        ctrl.toggle_native(rig.layers, 'HEADLESS-1', 1320)
+        serial = ctrl.serial
+        ctrl.dispatch_native({'serial': serial, 'action': 'activateTile', 'id': 'displays'})
+        rig.settings.show.assert_called_with('displays')
+
+        # Sub-area forwards.
+        ctrl.toggle_native(rig.layers, 'HEADLESS-1', 1320)
+        serial = ctrl.serial
+        ctrl.dispatch_native({'serial': serial, 'action': 'networkAction', 'sub': 'connectWifi',
+                              'ssid': 'Office 5G', 'bssid': '00:22', 'password': 'pw'})
+        rig.net_ctrl.connect_wifi.assert_called_once()
+        ctrl.dispatch_native({'serial': serial, 'action': 'bluetoothAction', 'sub': 'disconnect', 'path': '/dev/hp'})
+        rig.bt_ctrl.disconnect_device.assert_called_once_with('/dev/hp')
+        ctrl.dispatch_native({'serial': serial, 'action': 'castAction', 'sub': 'setMode', 'mode': 'window'})
+        ctrl.dispatch_native({'serial': serial, 'action': 'castAction', 'sub': 'cast', 'targetId': 'tv1'})
+        ctrl.dispatch_native({'serial': serial, 'action': 'powerAction', 'sub': 'profile', 'profile': 'power-saver'})
+        rig.power_ctrl.change_profile.assert_called_once_with('power-saver')
+        ctrl.dispatch_native({'serial': serial, 'action': 'modesAction', 'sub': 'quietFor', 'seconds': 1800})
+        ctrl.dispatch_native({'serial': serial, 'action': 'modesAction', 'sub': 'focusStart', 'minutes': 25})
+        ctrl.dispatch_native({'serial': serial, 'action': 'continuityAction', 'sub': 'visibility', 'value': 'everyone'})
+        self.assertEqual(rig.continuity.visibility, 'everyone')
+        ctrl.dispatch_native({'serial': serial, 'action': 'privacyAction', 'sub': 'stopSharing'})
+        rig.priv.stop_sharing.assert_called_once()
+        ctrl.dispatch_native({'serial': serial, 'action': 'keyboardAction', 'sub': 'toggleDictation'})
+        ctrl.dispatch_native({'serial': serial, 'action': 'sessionAction', 'target': 'lock'})
+        rig.settings.lock.assert_called_once()
+
+
+def _run_shell_integration():
+    import gi
+    gi.require_version('Gio', '2.0')
+    gi.require_version('Gtk', '3.0')
+    from gi.repository import Gio, Gtk
+    import shell
+    from test_connectivity_ui import MockBlueZServer, sample_network_fixture
+
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    shots_dir = Path('/shots')
+    os.environ['LUMEN_BLUEZ_BUS'] = 'session'
+    os.environ['LUMEN_CONNECTIVITY_TEST'] = '1'
+    os.environ['LUMEN_RUN'] = str(runtime)
+    fixture_path = runtime / 'lumen-network-test.json'
+    fixture_path.write_text(json.dumps(sample_network_fixture()), encoding='utf-8')
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    mock = MockBlueZServer(bus, service_name='org.bluez')
+
+    def pump(seconds: float = 0.0, cond=None):
+        deadline = time.monotonic() + seconds
+        while True:
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            if cond is not None and cond():
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        if cond is not None:
+            raise AssertionError(f'Timed out waiting for condition; view={desktop.settings.quick_settings.view}')
+
+    def capture(filename: str):
+        subprocess.run(['grim', '-o', 'HEADLESS-1', str(shots_dir / filename)], check=True)
+
+    with patch.object(shell, 'choose_startup_app', return_value=None):
+        desktop = shell.Desktop()
+
+    try:
+        pump(5.0, lambda: desktop.layers is not None and bool(desktop.layers.sizes))
+        pump(4.0, lambda: desktop.settings.bluetooth_service.state['present'])
+        desktop.settings.refresh_once()
+        pump(1.5, lambda: desktop.settings.data.get('connection') == 'Studio Wi-Fi')
+
+        # Pause background refreshes & wait for in-flight poll before seeding synthetic fixtures.
+        pump(2.0, lambda: not desktop.settings.pending)
+        orig_refresh = desktop.settings.refresh
+        orig_update = desktop.settings.update
+        orig_pc_update = desktop.settings.power_controls.update
+        orig_pc_refresh = getattr(desktop.settings.power_controls, 'refresh', None)
+        desktop.settings.refresh = lambda *a, **k: None
+        desktop.settings.update = lambda *a, **k: None
+        desktop.settings.power_controls.update = lambda *a, **k: None
+        if orig_pc_refresh is not None:
+            desktop.settings.power_controls.refresh = lambda *a, **k: None
+
+        # Seed realistic sample audio output/input, webcam, and laptop battery so main + sub-areas look real.
+        desktop.settings.data['sink'] = {
+            'selected': {'id': 'spk', 'label': 'Built-in Speakers', 'volume': 64, 'mute': False, 'available': True, 'index': 1},
+            'devices': [
+                {'id': 'spk', 'label': 'Built-in Speakers', 'available': True},
+                {'id': 'hp', 'label': 'Studio Headphones', 'available': True},
+            ],
+        }
+        desktop.settings.data['source'] = {
+            'selected': {'id': 'mic', 'label': 'Internal Microphone', 'volume': 88, 'mute': False, 'available': True, 'index': 2},
+            'devices': [
+                {'id': 'mic', 'label': 'Internal Microphone', 'available': True},
+            ],
+        }
+        desktop.settings.data['webcam'] = {
+            'selected': {'id': 'cam0', 'label': 'Integrated Camera', 'available': True},
+            'devices': [
+                {'id': 'cam0', 'label': 'Integrated Camera', 'available': True},
+            ],
+        }
+        desktop.settings.power_controls.state = {
+            'hasBattery': True, 'capacity': 78, 'charging': False, 'acOnline': False,
+            'summary': '78% · 4 hr 15 min left', 'source': 'On battery',
+            'saverActive': False, 'manualSaver': False,
+            'effectiveKeepAwake': False, 'effectiveKeepUnlocked': False,
+            'sessionEditable': True, 'stayAwakeMode': 'off', 'stayAwakeDuration': '1h',
+            'profiles': ['power-saver', 'balanced', 'performance'],
+            'profileLabels': ['Saver', 'Balanced', 'Performance'],
+            'profile': 'balanced', 'profileEditable': True,
+            'brightness': 72, 'editable': True, 'device': 'amdgpu_bl1',
+        }
+        if desktop.settings.appearance.effective_scheme() == 'dark':
+            desktop.toggle_scheme()
+            pump(0.4)
+        qs = desktop.settings.quick_settings
+        qs.sync()
+        pump(0.4)
+
+        out_name = next(iter(desktop.layers.sizes))
+        panel_w = desktop.layers.sizes[out_name][0]
+        # Verify idle top panel carries no separate permanent device icons.
+        idle_keys = {i['key'] for i in desktop.layers.controls.indicators()}
+        for omitted in ('network', 'bluetooth', 'sound', 'battery', 'cast', 'capture'):
+            assert omitted not in idle_keys, f'unexpected idle indicator {omitted} in {idle_keys}'
+        print(f'1. Idle panel clean (keys={sorted(idle_keys)}); pill model={qs.panel_model()}')
+
+        # Capture the calm idle top panel + click the unified Quick Settings pill by pointer.
+        subprocess.run(['wlrctl', 'pointer', 'move', str(panel_w - 135), '18'], check=False)
+        capture('quick-settings-panel-idle-light.png')
+
+        qs.toggle_native(desktop.layers, out_name, panel_w - 135)
+        pump(0.8, lambda: qs.is_open())
+        pump(0.45)
+        capture('quick-settings-main-light.png')
+
+        desktop.toggle_scheme()
+        pump(0.6)
+        capture('quick-settings-main-dark.png')
+
+        # Edit tiles (Dark then Light) + add/remove/reset roundtrip.
+        qs.open_subarea('edit')
+        pump(0.45)
+        capture('quick-settings-edit-dark.png')
+        desktop.toggle_scheme()
+        pump(0.6)
+        capture('quick-settings-edit-light.png')
+
+        assert qs.add_tile('vpn')
+        assert qs.remove_tile('vpn')
+        qs.reset_tiles()
+        assert tuple(qs.active_tiles) == qs_mod.DEFAULT_TILES
+        print('2. Main & Edit tiles (Light/Dark + add/remove/reset) verified')
+
+        # Sub-areas: Wi-Fi (Light), Bluetooth (Dark), Sound (Light).
+        qs.open_subarea('network')
+        pump(0.55)
+        capture('quick-settings-subarea-wifi-light.png')
+
+        desktop.toggle_scheme()
+        qs.open_subarea('bluetooth')
+        pump(0.55)
+        capture('quick-settings-subarea-bluetooth-dark.png')
+
+        desktop.toggle_scheme()
+        qs.open_subarea('sound')
+        pump(0.55)
+        capture('quick-settings-subarea-sound-light.png')
+
+        # Stepped Escape unwind: sub-area -> main -> closed.
+        subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])
+        pump(2.0, lambda: qs.is_open() and qs.view == 'main')
+        subprocess.Popen(['wtype', '-s', '60', '-k', 'Escape'])
+        pump(2.0, lambda: not qs.is_open())
+        print('3. Sub-areas (Wi-Fi/Bluetooth/Sound) & stepped Escape unwind verified')
+
+        # Reduce Motion (0 ms instant settle).
+        os.environ['LUMEN_REDUCED_MOTION'] = 'YES'
+        try:
+            qs.toggle_native(desktop.layers, out_name, panel_w - 135)
+            pump(0.4, lambda: qs.is_open())
+            assert qs.popover_state()['reducedMotion'] is True
+            qs.hide()
+            pump(0.3, lambda: not qs.is_open())
+        finally:
+            os.environ.pop('LUMEN_REDUCED_MOTION', None)
+        print('4. Reduce Motion (0 ms settle) verified')
+    finally:
+        if 'orig_refresh' in locals():
+            desktop.settings.refresh = orig_refresh
+        if 'orig_update' in locals():
+            desktop.settings.update = orig_update
+        if 'orig_pc_update' in locals():
+            desktop.settings.power_controls.update = orig_pc_update
+        if 'orig_pc_refresh' in locals() and orig_pc_refresh is not None:
+            desktop.settings.power_controls.refresh = orig_pc_refresh
+        desktop.settings.quick_settings.hide()
+        desktop.settings.bluetooth_service.shutdown()
+        mock.stop()
+        fixture_path.unlink(missing_ok=True)
+        if desktop.layers:
+            desktop.layers.stop()
+
+
+if __name__ == '__main__':
+    mode = sys.argv[1] if len(sys.argv) > 1 else 'unit'
+    if mode == 'unit':
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(QuickSettingsUnitTests)
+        res = unittest.TextTestRunner(verbosity=2).run(suite)
+        raise SystemExit(0 if res.wasSuccessful() else 1)
+    if mode == 'shell':
+        _run_shell_integration()
+    else:
+        raise SystemExit(f'Unknown mode: {mode}')

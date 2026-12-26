@@ -455,6 +455,18 @@ class PowerSettingsTests(unittest.TestCase):
         self.assertFalse(self.settings.charge_limit_pending)
         self.assertTrue(self.settings.note)
 
+    def test_quick_settings_reexport_and_mutual_dismiss(self):
+        import quick_settings
+        self.assertIs(controls.QuickSettingsControls, quick_settings.QuickSettingsControls)
+        qs = Mock(_is_quick_settings=True)
+        qs.is_open.return_value = True
+        self.settings.quick_settings = qs
+        self.settings.desktop = Mock(notifications=None, clock_popover=None, workspaces=None, privacy=None)
+        helper = controls._ConnectivityPopoverBase.__new__(controls._ConnectivityPopoverBase)
+        helper.settings = self.settings
+        helper._close_competing()
+        qs.hide.assert_called_once_with()
+
 
 if __name__ == '__main__':
     unittest.main()

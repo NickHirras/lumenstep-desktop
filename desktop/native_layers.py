@@ -270,6 +270,8 @@ class NativeLayers:
             self.desktop.settings.bluetooth_controls.dispatch_native(message)
         elif kind == 'networkControls':
             self.desktop.settings.network_controls.dispatch_native(message)
+        elif kind == 'quickSettingsControls':
+            self.desktop.settings.quick_settings.dispatch_native(message)
         elif kind.startswith('dialog'):
             self.dialogs.dispatch(message)
         elif kind == 'size':
@@ -418,6 +420,9 @@ class NativeLayers:
         settings.casting_controls.hide()
         settings.bluetooth_controls.hide()
         settings.network_controls.hide()
+        qs = getattr(settings, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.hide()
 
     def _attempt_recover(self):
         if self._stopped or self.desktop.layers is not self:

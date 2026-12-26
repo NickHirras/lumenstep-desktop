@@ -297,6 +297,7 @@ class Desktop:
         self.activities = ActivitiesController(self)
         self.focus_session = FocusSessionController(self)
         self.focus_session.add_listener(self.clock_popover.on_focus_changed)
+        self.focus_session.add_listener(lambda *_: self.settings.quick_settings.on_external_change())
         self.print_feedback = printers.PrintFeedback(
             self.settings.printer_service, activities=self.activities, notices=self.notifications,
             show=lambda: self.settings.show('printers'))
@@ -504,6 +505,8 @@ class Desktop:
         self.settings.network_controls.sync_appearance()
         if getattr(self.settings, 'casting_controls', None):
             self.settings.casting_controls.sync_appearance()
+        if getattr(getattr(self.settings, 'quick_settings', None), '_is_quick_settings', False) is True:
+            self.settings.quick_settings.sync_appearance()
 
     def _running_windows(self, ident):
         target = (ident or '').strip().casefold()
@@ -646,6 +649,8 @@ class Desktop:
         self.settings.network_controls.hide()
         if getattr(self.settings, 'casting_controls', None):
             self.settings.casting_controls.hide()
+        if getattr(getattr(self.settings, 'quick_settings', None), '_is_quick_settings', False) is True:
+            self.settings.quick_settings.hide()
         self.clipboard.dismiss_quick_insert()
         self.clipboard.actions.dismiss()
         self.settings.bluetooth_service.shutdown()

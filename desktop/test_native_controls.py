@@ -100,6 +100,20 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(keys, ['capturePause', 'capture'])
         self.assertEqual([i['text'] for i in icons if i['key'].startswith('capture')], ['Resume', '00:05 · Paused'])
 
+    def test_idle_indicators_omit_unified_quick_settings_items(self):
+        self.desktop.tray.items = {}
+        self.desktop.clipboard = None
+        self.desktop.capture.state = 'idle'
+        self.settings.casting_controls = Mock()
+        self.settings.bluetooth = Mock()
+        self.settings.network = Mock()
+        self.settings.sound = Mock()
+        self.settings.battery = Mock()
+        icons = self.controls.indicators()
+        keys = {item['key'] for item in icons}
+        for omitted in ('cast', 'bluetooth', 'network', 'sound', 'battery', 'capture'):
+            self.assertNotIn(omitted, keys)
+
     def test_network_provider_and_direct_fallback(self):
         self.settings.network_applet = Mock(menu_path='/Menu')
         self.settings.network_applet.name = ':1.111'

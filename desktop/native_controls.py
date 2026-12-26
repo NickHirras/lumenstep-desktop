@@ -236,20 +236,10 @@ class NativeControls:
             paused, p_cap, p_title = capture.pause_indicator()
             icons.append(dict(key='capturePause', title=p_title, text=p_cap, size=22,
                               image=recording_pause_icon(paused)))
-        state, caption, title = capture.indicator()
-        icons.append(dict(key='capture', title=title, text=caption, size=22,
-                          image=camera_icon(state, capture.countdown_left, False)))
-        cast_model = getattr(settings, 'cast_indicator', None)
-        if getattr(cast_model, '_is_cast_indicator', False) is True:
-            if getattr(cast_model, 'surface', None) is not None:
-                icons.append(dict(key='cast', title=cast_model.title,
-                                  image=artwork(cast_model.surface), size=18))
-            else:
-                icons.append(indicator('cast', cast_model))
-        for key in ('bluetooth', 'network', 'sound', 'battery'):
-            model = getattr(settings, key)
-            if model:
-                icons.append(indicator(key, model))
+        if cap_state in ('countdown', 'recording', 'paused'):
+            state, caption, title = capture.indicator()
+            icons.append(dict(key='capture', title=title, text=caption, size=22,
+                              image=camera_icon(state, capture.countdown_left, False)))
         return icons
 
     def tick(self):

@@ -417,6 +417,9 @@ class WorkspaceController:
             self.hide()
             return
         self._close_competing()
+        qs = getattr(getattr(self.desktop, 'settings', None), 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True and qs.is_open():
+            qs.hide()
         pc = self.desktop.settings.power_controls
         if pc.output is not None:
             pc.output = None

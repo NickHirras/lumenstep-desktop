@@ -263,6 +263,9 @@ class Notifications(Store):
             self.label += f', {live_count} live activit{"y" if live_count == 1 else "ies"}'
         self.image = bell(palette, counts)
         self.desktop.layers.panel.redraw()
+        qs = getattr(getattr(self.desktop, 'settings', None), 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True:
+            qs.on_external_change()
         if self.history:
             self.history.dnd.set_active(self.dnd)
             self.history.sync()
@@ -379,6 +382,8 @@ class Notifications(Store):
                 or Gtk.grab_get_current()
                 or (getattr(d, 'clock_popover', None) and d.clock_popover.is_open())
                 or (getattr(d, 'privacy', None) and d.privacy.is_open())
+                or (getattr(getattr(getattr(d, 'settings', None), 'quick_settings', None), '_is_quick_settings', False) is True
+                    and d.settings.quick_settings.is_open())
                 or (d.layers and (d.layers.panel.popup or d.layers.controls.output or d.settings.power_controls.output)))
 
     def request(self, *args):

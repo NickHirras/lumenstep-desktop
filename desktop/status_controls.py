@@ -329,6 +329,9 @@ class _ConnectivityPopoverBase:
             other = getattr(self.settings, attr, None)
             if other is not None and other is not self and other.is_open():
                 other.hide()
+        qs = getattr(self.settings, 'quick_settings', None)
+        if getattr(qs, '_is_quick_settings', False) is True and qs.is_open():
+            qs.hide()
 
     def hide(self):
         if self.native_output is not None:
@@ -646,6 +649,9 @@ class CastingControls(_ConnectivityPopoverBase):
         elif action == 'scan' and svc is not None:
             svc.scan(timeout=1.2)
             self._send_native(present=True)
+
+
+from quick_settings import QuickSettingsControls  # noqa: E402,F401
 
 class NetworkControls(_ConnectivityPopoverBase):
     """Native popover controller replacing nm-applet menu."""
@@ -1183,3 +1189,6 @@ class CastingControls(_ConnectivityPopoverBase):
         elif action == 'scan' and svc is not None:
             svc.scan(timeout=1.2)
             self._send_native(present=True)
+
+
+from quick_settings import QuickSettingsControls  # noqa: E402,F401
