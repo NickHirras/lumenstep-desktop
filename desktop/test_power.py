@@ -965,11 +965,33 @@ class PowerManagerTests(unittest.TestCase):
         self.assertIsNone(power.panel_icon(full))
         def corner(battery, **flags):
             image = power.panel_icon(battery, **flags)
-            offset = 28 * image.get_rowstride() + 28 * image.get_n_channels()
+            offset = 6 * image.get_rowstride() + 30 * image.get_n_channels()
             return image.get_width(), tuple(image.get_pixels()[offset:offset + 3])
         self.assertEqual(corner(full, keep_awake=True, keep_unlocked=True), (36, (0xFF, 0xCB, 0x80)))
         self.assertEqual(corner(dict(present=False), keep_awake=True), (36, (0x73, 0xDE, 0xAD)))
         self.assertIsNotNone(power.panel_icon(dict(full, capacity=15)))
+
+    def test_panel_icon_keeps_the_power_source_visible_while_awake(self):
+        def source_corner(**battery):
+            image = power.panel_icon(dict(present=True, capacity=78, **battery), keep_awake=True)
+            stride, channels, pixels = image.get_rowstride(), image.get_n_channels(), image.get_pixels()
+            return b''.join(pixels[y * stride + 18 * channels:y * stride + 36 * channels] for y in range(18, 36))
+        corners = {source_corner(status='Discharging', ac_online=False),
+                   source_corner(status='Charging', ac_online=True),
+                   source_corner(status='Not charging', ac_online=True)}
+        self.assertEqual(len(corners), 3)
+
+    def test_plug_marks_external_power_that_is_not_charging(self):
+        def idle(**battery):
+            return power.is_plugged_in_idle(dict(present=True, capacity=78, **battery))
+        self.assertTrue(idle(status='Not charging', ac_online=True))
+        self.assertTrue(idle(status='Unknown', ac_online=True))
+        self.assertFalse(idle(status='Not charging', ac_online=False))
+        self.assertFalse(idle(status='Discharging', ac_online=False))
+        self.assertFalse(idle(status='Charging', ac_online=True))
+        self.assertFalse(idle(status='Full', ac_online=True))
+        self.assertFalse(power.is_plugged_in_idle(dict(present=False, ac_online=True)))
+        self.assertIsNotNone(power.panel_icon(dict(present=True, capacity=78, status='Not charging', ac_online=True)))
 
 
 if __name__ == '__main__':

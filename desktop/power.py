@@ -413,6 +413,12 @@ def is_discharging(battery):
     return bool(battery.get('present') and not on_external_power(battery))
 
 
+def is_plugged_in_idle(battery):
+    """Report external power that is not charging the battery, as at a charge limit."""
+    return bool(battery.get('present') and battery.get('ac_online')
+                and battery.get('status') not in ('Charging', 'Full'))
+
+
 def read_external_display(sysfs=SYS_ROOT):
     """Report whether a display other than the built-in panel is connected."""
     try:
@@ -1907,8 +1913,25 @@ PANEL_CRITICAL = (0xFF, 0x9B, 0xA9)
 PANEL_AWAKE = (0x73, 0xDE, 0xAD)
 
 
+def _plug_path(ctx):
+    """Trace an upright plug in the lower-right corner of an 18-unit icon."""
+    for x in (11.6, 14.6):
+        ctx.rectangle(x, 9, 1.4, 3)
+    ctx.new_sub_path()
+    ctx.move_to(10.4, 11.6)
+    ctx.line_to(17.2, 11.6)
+    ctx.line_to(17.2, 12.8)
+    ctx.arc(13.8, 12.8, 3.4, 0, math.pi)
+    ctx.close_path()
+    ctx.rectangle(13.1, 15.8, 1.4, 2.2)
+
+
 def panel_icon(battery, *, keep_awake=False, keep_unlocked=False, size=18, scale=2):
-    """Render the Power indicator at twice its logical size, or None for the plain icon."""
+    """Render the Power indicator at twice its logical size, or None for the plain icon.
+
+    The lower-right corner shows the power source: the theme's charging bolt, or a plug
+    while plugged in without charging. The stay-awake dot takes the upper-right corner.
+    """
     capacity = battery.get('capacity')
     tint = None
     if battery.get('present') and capacity is not None and is_discharging(battery):
@@ -1917,32 +1940,41 @@ def panel_icon(battery, *, keep_awake=False, keep_unlocked=False, size=18, scale
         elif capacity <= LOW_BATTERY_PERCENT:
             tint = PANEL_WARNING
     dot = PANEL_WARNING if keep_unlocked else PANEL_AWAKE if keep_awake else None
-    if tint is None and dot is None:
+    plug = is_plugged_in_idle(battery)
+    if tint is None and dot is None and not plug:
         return None
     pixels = size * scale
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, pixels, pixels)
     ctx = cairo.Context(surface)
+    rgb = [channel / 255 for channel in tint or (255, 255, 255)]
     try:
         info = Gtk.IconTheme.get_default().lookup_icon(
             panel_icon_name(battery), pixels, Gtk.IconLookupFlags.FORCE_SIZE)
-        ink = Gdk.RGBA(*(channel / 255 for channel in tint or (255, 255, 255)), 1)
+        ink = Gdk.RGBA(*rgb, 1)
         # Theme glyphs carry their own warning colors. Use one ink for all of them.
         pixbuf, _ = info.load_symbolic(ink, ink, ink, ink)
     except (AttributeError, GLib.Error):
         return None
     Gdk.cairo_set_source_pixbuf(ctx, pixbuf, 0, 0)
     ctx.paint()
-    if dot:
-        radius = 3.5 * scale
-        center = pixels - radius
-        # Cut a ring so the dot stays separate from the glyph.
+    ctx.scale(pixels / 18, pixels / 18)
+
+    def overlay(path, color):
+        # Cut a ring so the mark stays separate from the glyph.
+        path(ctx)
         ctx.set_operator(cairo.OPERATOR_CLEAR)
-        ctx.arc(center, center, radius + scale, 0, math.tau)
+        ctx.set_line_width(2)
+        ctx.stroke_preserve()
         ctx.fill()
         ctx.set_operator(cairo.OPERATOR_OVER)
-        ctx.set_source_rgb(*(channel / 255 for channel in dot))
-        ctx.arc(center, center, radius, 0, math.tau)
+        ctx.set_source_rgb(*color)
+        path(ctx)
         ctx.fill()
+
+    if plug:
+        overlay(_plug_path, rgb)
+    if dot:
+        overlay(lambda c: c.arc(14.5, 3.5, 3.5, 0, math.tau), [channel / 255 for channel in dot])
     surface.flush()
     return Gdk.pixbuf_get_from_surface(surface, 0, 0, pixels, pixels)
 
