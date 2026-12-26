@@ -4779,6 +4779,10 @@ class MCPController:
         if not expanded.is_absolute():
             expanded = (self.home_dir / expanded)
         resolved = expanded.resolve()
+        # A start script hands several paths on as lines, so a line break would make two paths of one,
+        # and the second was never checked. A link can hide one, so the place it leads to is looked at too.
+        if any(ord(ch) < 32 or ord(ch) == 127 for text in (str(raw_path), str(resolved)) for ch in text):
+            raise ValueError('A path with a line break or another control character in it is refused.')
         if not full_access:
             if is_protected_credential_path(resolved, home=self.home_dir):
                 raise PermissionError('Access to credential and key directories is blocked in Safe Mode.')
@@ -6833,6 +6837,8 @@ class MCPController:
         if not isinstance(raw, (list, tuple)):
             raise ValueError('app_open takes a list of file or folder paths.')
         refusal = 'app_open opens files and folders only. Options, commands and addresses are refused.'
+        if len(raw) > self._APP_OPEN_MOST:
+            raise ValueError(f'app_open takes at most {self._APP_OPEN_MOST} paths.')
         targets = []
         for item in raw:
             if not isinstance(item, str) or not item.strip():
@@ -6845,8 +6851,7 @@ class MCPController:
                 text = unquote(parts.path)
             elif text.startswith('-') or re.match(r'[A-Za-z][A-Za-z0-9+.-]*:', text):
                 raise ValueError(refusal)
-            # A start script hands several paths on as lines, so a line break would make two of one.
-            if not text or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            if not text:
                 raise ValueError(refusal)
             # The checked path is absolute, so it can never read as an option.
             targets.append(self._check_safe_path(text, full_access=full_access, allowed_folders=allowed_folders))
@@ -6855,6 +6860,7 @@ class MCPController:
     # The apps that only show what they are handed. Calendar, Contacts and Reader take a file in,
     # Fonts installs one, Listen and Watch fetch what a playlist names, and each has a tool of its own.
     _APP_OPEN_SHOWS = ('Files', 'Editor', 'Preview')
+    _APP_OPEN_MOST = 16
 
     def _tool_app_open(self, args: dict, targets: list[tuple[str, bool]]) -> dict:
         if self.desktop is None:

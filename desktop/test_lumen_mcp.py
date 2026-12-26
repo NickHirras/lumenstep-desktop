@@ -340,16 +340,34 @@ class LumenMCPUnitTests(unittest.TestCase):
             ['sftp://example.invalid/home'],
             ['lumen-calendar-draft:made-up'],
             ['file://example.invalid/etc/passwd'],
-            [str(note) + '\n' + str(key.parent)],
-            ['file://' + str(note) + '%0A' + str(key.parent)],
             [''],
             [7],
             'not a list',
+            [str(note)] * 17,
         )
         for mode in tokens:
             for args in refused:
-                with self.subTest(mode=mode, args=args), self.assertRaisesRegex(ValueError, 'files and folders|list of'):
+                with self.subTest(mode=mode, args=args), \
+                        self.assertRaisesRegex(ValueError, 'files and folders|list of|at most 16'):
                     ask('Terminal', args, mode)
+        # A line break would make two paths of one where a start script hands them on as lines. A link can hide it.
+        two = self.project / f'one\n{key.parent}'
+        two.parent.mkdir(parents=True, exist_ok=True)
+        two.mkdir(parents=True)
+        link = self.project / 'link'
+        link.symlink_to(two)
+        for mode in tokens:
+            for path in (str(two), 'file://' + str(note) + '%0A' + str(key.parent), str(link)):
+                with self.subTest(mode=mode, path=path), self.assertRaisesRegex(ValueError, 'line break'):
+                    ask('Files', [path], mode)
+            with self.subTest(mode=mode, tool='files_reveal'), self.assertRaisesRegex(ValueError, 'line break'):
+                self.ctrl.execute_tool('files_reveal', {'path': str(link)}, session_token=tokens[mode])
+        # A caller with no conversation behind it has no folders to keep to, and is held to the same words.
+        self.ctrl.set_allow_external_clis(True)
+        for app, args in (('Terminal', ['-e', '/usr/bin/touch', str(marker)]), ('Calendar', [str(note)]),
+                          ('Fonts', [str(note)]), ('Watch', ['https://example.invalid/list.m3u'])):
+            with self.subTest(external=app), self.assertRaisesRegex(ValueError, 'files and folders|Files, Editor or Preview'):
+                self.ctrl.execute_tool('app_open', {'app_name': app, 'args': args})
         # Safe Mode keeps to the conversation's folders and away from keys, as every other tool does.
         for path in (outside, key):
             with self.subTest(path=path), self.assertRaises(PermissionError):

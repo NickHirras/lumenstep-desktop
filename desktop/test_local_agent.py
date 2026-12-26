@@ -339,6 +339,15 @@ class Turns(TurnCase):
         self.assertEqual((first.count('no such tool'), first.count('not valid JSON')), (2, 1))
         self.assertIn('not a valid JSON object', second)
 
+    def test_only_the_tools_offered_this_turn_can_be_called(self):
+        """The tools server lists every tool. A model that names one it was not offered, from text it read, is told no."""
+        with patch.object(self.service, 'execute_tool', side_effect=AssertionError('sent')):
+            self.turn(native(('watch_play_channel', dict(channel_number=3))), 'Sorry.')
+        self.assertNotIn('watch_play_channel', [tool['function']['name'] for tool in self.requests[0][1]])
+        self.assertIn('watch_play_channel', [tool['name'] for tool in self.service.list_tools_for_session(None)])
+        self.assertEqual(self.events, [])
+        self.assertIn('no such tool', self.results()[0])
+
     def test_rounds_are_bounded_then_answered(self):
         call = native(*[('files_list', dict(path=str(self.folder)))] * 6)
         self.assertEqual(self.turn(call, call, call, call, 'One file.'), 'One file.')

@@ -483,7 +483,8 @@ def run_local_agent_turn(provider_id: str, req: TurnRequest, cb: TurnCallbacks, 
                                   attached_folders=req.attached_folders)
     if not tools:
         return plain()
-    allowed = {tool['name'] for tool in listed if isinstance(tool, dict) and isinstance(tool.get('name'), str)} - _HIDDEN
+    # Only what this turn offered. A model that names another listed tool, from memory or from text it read, is told no.
+    allowed = {tool['function']['name'] for tool in tools} - _HIDDEN
 
     # Only the managed worker is known to render tools. Its request carries them, and
     # connected services get them as text.
