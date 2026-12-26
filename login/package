@@ -367,6 +367,13 @@ else
 fi
 install -m644 google/{sync_service,model,eds,launch,profiles,hub,library_eds,google_card,mailbox_service,drive_mount,sign_in}.py "$root/google/"
 install -m644 google/README.md "$doc/README.md"
+if [[ ${LUMEN_RELEASE_GOOGLE:-} = 1 ]]; then
+    # LumenStep's registration with Google, for Drive, beside the sign-in that uses it (drive_mount.py).
+    # Public desktop registration only. Never include tokens or service-account keys.
+    cat >"$root/google/google-client.json"
+    test -s "$root/google/google-client.json"
+    chmod 644 "$root/google/google-client.json"
+fi
 # The keyring serves the Login keyring in an account's first session too. See the file.
 install -Dm644 login/gnome-keyring-daemon.conf "$dest/usr/lib/systemd/user/gnome-keyring-daemon.service.d/lumenstep-$name.conf"
 finish 'Online Accounts for mail, calendars, contacts and Google Drive' runtime
@@ -376,13 +383,6 @@ install -Dm755 google/installed "$dest/usr/bin/lumenstep-accounts"
 mkdir -p "$root/google"
 install -m644 google/{accounts,provider}.py "$root/google/"
 install -m644 google/README.md "$doc/README.md"
-if [[ ${LUMEN_RELEASE_GOOGLE:-} = 1 ]]; then
-    # Public desktop registration only. Never include tokens or service-account keys.
-    cat >"$root/google/google-client.json"
-    test -s "$root/google/google-client.json"
-    chmod 644 "$root/google/google-client.json"
-    extra+=(google)
-fi
 finish 'Optional direct Google API client' accounts
 
 # Saved copies of the system and the way back to one. The ISO installs it. On

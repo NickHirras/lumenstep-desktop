@@ -94,7 +94,7 @@ Recent pages and identifiers for unconfirmed changes are plaintext under the pri
 
 ## Optional direct Google API client
 
-The remaining setup and CLI commands are for developers who explicitly choose the standalone SDK integration or [read-only mode](#read-only-mode). Skip them for GOA. The separate `lumenstep-google` package supplies `lumenstep-accounts` as the installed equivalent of `./lumen accounts`. It uses a different login, profile and queue. Stop other sync sessions first. See [the optional registration checklist](RELEASE.md).
+The remaining setup and CLI commands are for developers who explicitly choose the standalone SDK integration or [read-only mode](#read-only-mode). Skip them for GOA. The separate `lumenstep-google` package supplies `lumenstep-accounts` as the installed equivalent of `./lumen accounts`. It uses a different login, profile and queue, and only a registration of your own in `~/.config/lumenstep/google-client.json`, never the one a release carries for Drive. Stop other sync sessions first. See [the optional registration checklist](RELEASE.md).
 
 ## Set up a development client
 

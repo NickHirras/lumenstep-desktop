@@ -125,6 +125,24 @@ class TestGoogle(unittest.TestCase):
                 transport.request("https://example.invalid/")
 
 
+class RegistrationTest(unittest.TestCase):
+    def test_only_the_developers_own_registration_is_used(self):
+        with tempfile.TemporaryDirectory() as folder:
+            own, packaged = Path(folder) / "own.json", Path(folder) / "packaged.json"
+            packaged.write_text(json.dumps({"installed": {"client_id": "release", "client_secret": "release"}}))
+            packaged.chmod(0o644)
+            # What a release carries is LumenStep's, for Drive and nothing else. It is never borrowed.
+            with patch.object(accounts, "CONFIG", own), patch.object(accounts, "PACKAGED", packaged, create=True):
+                with self.assertRaisesRegex(SystemExit, "No Google registration"):
+                    accounts.client()
+                own.write_text(json.dumps({"installed": {"client_id": "mine", "client_secret": "secret"}}))
+                own.chmod(0o600)
+                self.assertEqual(accounts.client()["client_id"], "mine")
+                own.chmod(0o644)
+                with self.assertRaisesRegex(SystemExit, "owner-only"):
+                    accounts.client()
+
+
 class ServiceTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

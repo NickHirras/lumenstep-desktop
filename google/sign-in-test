@@ -12,10 +12,19 @@ if [[ -z $image ]]; then
     python3 -B desktop/image_cache.py ensure localhost/lumen-goa-debs google/Containerfile.debs .
     python3 -B desktop/image_cache.py ensure "$image" google/Containerfile.test .
 fi
+# A registered build before it is signed (RELEASE.md): with LUMEN_SIGN_IN_PACKAGES=build/packages the
+# built packages are installed first, and the one test of what a release carries is run.
 podman run --rm --init --network=none --cpus=2 --device /dev/fuse --cap-add SYS_ADMIN -e LUMEN_SIGN_IN_TEST=1 -e LUMEN_INSTALLED=1 -e LUMEN_PERSONAL=1 \
+    -e LUMEN_SIGN_IN_PACKAGES \
     --add-host accounts.google.com:127.0.0.1 --add-host oauth2.googleapis.com:127.0.0.1 \
     --add-host www.googleapis.com:127.0.0.1 \
     -v "$PWD:/src:ro" "$image" bash -ec '
         export XDG_RUNTIME_DIR=$(mktemp -d)
+        if [[ -n ${LUMEN_SIGN_IN_PACKAGES:-} ]]; then
+            for package in accounts google; do
+                dpkg-deb -x "/src/$LUMEN_SIGN_IN_PACKAGES"/lumenstep-${package}_*.deb /
+            done
+            set -- FromSettings.test_with_only_the_registration_a_release_carries
+        fi
         cd /src/google
         python3 -Bu test_sign_in.py "$@"' sign-in-test "$@"
