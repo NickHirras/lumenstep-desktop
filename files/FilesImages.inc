@@ -12,7 +12,7 @@
 - (NSString *)writableDiskImage
 {
     NSString *image = isTrashDirectory([self currentPath]) ? nil : [self selectedDiskImage];
-    return image && !driveRoot(image) ? image : nil;
+    return image && !remoteRoot(image) ? image : nil;
 }
 
 // Drives answer from another process, so never ask on the main thread.
@@ -85,7 +85,7 @@
 - (void)openDiskImageAtPath:(NSString *)path
 {
     if (openingImage) return;
-    if (driveRoot(path)) { [self showStatus:@"Copy this image to your computer to open it"]; return; }
+    if (remoteRoot(path)) { [self showStatus:@"Copy this image to your computer to open it"]; return; }
     openingImage = YES;
     [self showStatus:[NSString stringWithFormat:@"Opening %@…",[path lastPathComponent]]];
     [NSThread detachNewThreadSelector:@selector(openDiskImageWorker:) toTarget:self withObject:path];

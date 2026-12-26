@@ -21,6 +21,8 @@
 #define LUMEN_PRINT_EXTERNAL_PROGRESS 1
 #import "../kit/LumenPrint.inc"
 #import "FilesTypes.inc"
+#import "ServerMount.inc"
+static NSString *const FilesConnect = @"Connect to Server…";
 #import "../kit/LumenRecents.h"
 #import "../kit/LumenStall.h"
 
@@ -960,7 +962,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
 - (BOOL)cancelTabDrag;
 @end
 
-@interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout, RunLoopEvents, LMSplitButtonMenuProvider, LMFormSheetValidator>
+@interface FilesDemo : NSView <NSTextFieldDelegate, LMAccessibleCollection, LMTransitionLayout, RunLoopEvents, LMSplitButtonMenuProvider, LMFormSheetValidator, FilesServerOwner>
 {
     NSMutableArray *tabs;
     NSUInteger activeTabIndex;
@@ -1004,6 +1006,8 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     NSString *pendingReveal;
     LMOpener *opening;
     BOOL openingShown;
+    FilesServer *connecting, *pendingServer;
+    LMFormSheet *serverSheet;
     NSTimer *driveTimer;
     NSTimer *continuityTimer;
     NSImage *thumbnail;
@@ -1763,6 +1767,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
     return separateTabHeight;
 }
 
+#import "FilesServers.inc"
 #import "FilesRecents.inc"
 #import "FilesArchive.inc"
 #import "FilesImages.inc"
@@ -2643,7 +2648,7 @@ static void tileLabel(NSString *label, NSRect tile, CGFloat offset, CGFloat size
 - (void)collectRecursiveMatchesInPath:(NSString *)dirPath query:(NSString *)query into:(NSMutableArray *)results depth:(int)depth
 {
     if (installedSession() && depth > 0 && [[self currentPath] isEqual:@"/"]) return;
-    if (driveRoot(dirPath)) return;
+    if (remoteRoot(dirPath)) return;
     if (depth > 8 || [results count] >= 500) return;
     int inside = -1;
     for (FSNode *node in [self rawSubnodesOfPath:dirPath]) {
@@ -2822,7 +2827,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
             [self navigate:NSHomeDirectory() record:YES];
             // Leaving on purpose is said by the eject itself.
             if (name && ![ejecting objectForKey:name])
-                [self showStatus:[NSString stringWithFormat:@"%@ was removed", name]];
+                [self showStatus:[NSString stringWithFormat:[mount objectForKey:@"network"] ? @"%@ was disconnected" : @"%@ was removed", name]];
             break;
         }
     }
@@ -2843,9 +2848,9 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     [[LMDisk shared] cancelUnder:root];
     if (!ejecting) ejecting = [NSMutableDictionary new];
     [ejecting setObject:[NSNull null] forKey:name];
-    [self showStatus:[NSString stringWithFormat:@"Ejecting %@…", name]];
+    [self showStatus:[NSString stringWithFormat:networkVolume(name) ? @"Disconnecting %@…" : @"Ejecting %@…", name]];
     [self setNeedsDisplay:YES];
-    [FilesDemo releaseVolume:[NSArray arrayWithObjects:name, arguments, root ?: @"", [NSNumber numberWithInt:0], nil]];
+    [FilesDemo releaseVolume:[NSArray arrayWithObjects:name, arguments, root ?: @"", [NSNumber numberWithInt:0], [NSNumber numberWithBool:networkVolume(name)], nil]];
 }
 
 // The window that asked may close while a slow drive hands its reads back.
@@ -2856,28 +2861,29 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     int waited = [[request objectAtIndex:3] intValue];
     if ([root length] && [[LMDisk shared] readingAt:root] && waited < 50) {
         [self performSelector:@selector(releaseVolume:) withObject:[NSArray arrayWithObjects:name, arguments, root,
-            [NSNumber numberWithInt:waited + 1], nil] afterDelay:0.1];
+            [NSNumber numberWithInt:waited + 1], [request objectAtIndex:4], nil] afterDelay:0.1];
         return;
     }
     [ejecting removeObjectForKey:name];
     NSTask *task = [[[NSTask alloc] init] autorelease];
     [task setLaunchPath:@"/usr/bin/gio"];
     [task setArguments:arguments];
+    BOOL network = [[request objectAtIndex:4] boolValue];
     [task setStandardError:[NSPipe pipe]];
     [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
     @try { [task launch]; }
     @catch (NSException *error) {
-        [[FilesDemo bestWindow] showStatus:[NSString stringWithFormat:@"Could not eject %@", name]];
+        [[FilesDemo bestWindow] showStatus:[NSString stringWithFormat:network ? @"Could not disconnect from %@" : @"Could not eject %@", name]];
         return;
     }
     [ejecting setObject:task forKey:name];
-    [[NSNotificationCenter defaultCenter] addObserver:[FilesDemo class] selector:@selector(ejectFinished:)
+    [[NSNotificationCenter defaultCenter] addObserver:[FilesDemo class] selector:network ? @selector(disconnected:) : @selector(ejectFinished:)
         name:NSTaskDidTerminateNotification object:task];
     [[FilesDemo bestWindow] setNeedsDisplay:YES];
 }
 
 // The window that asked may have closed by now, so the class reports the outcome.
-+ (void)ejectFinished:(NSNotification *)note
++ (void)released:(NSNotification *)note network:(BOOL)network
 {
     NSTask *task = [note object];
     NSString *name = [[[[ejecting allKeysForObject:task] lastObject] retain] autorelease];
@@ -2887,18 +2893,21 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     FilesDemo *view = [FilesDemo bestWindow];
     if ([task terminationStatus] == 0) {
         // An image has nothing to unplug.
-        [view showStatus:[NSString stringWithFormat:volumeImage(name) ? @"%@ is closed" : @"%@ can be removed", name]];
+        [view showStatus:[NSString stringWithFormat:network ? @"%@ is disconnected" : volumeImage(name) ? @"%@ is closed" : @"%@ can be removed", name]];
     } else {
         NSData *bytes = [[[task standardError] fileHandleForReading] availableData];
         NSString *reason = [[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] autorelease];
         BOOL busy = [reason rangeOfString:@"busy" options:NSCaseInsensitiveSearch].location != NSNotFound;
         [view showStatus:[NSString stringWithFormat:busy ? @"%@ is in use. Close its files and try again."
-                                                         : @"Could not eject %@", name]];
+                                                         : network ? @"Could not disconnect from %@" : @"Could not eject %@", name]];
         NSLog(@"Files: eject %@ failed: %@", name, reason);
     }
     [view checkDrives:nil];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"FilesVolumesChanged" object:nil];
 }
+
++ (void)ejectFinished:(NSNotification *)note { [self released:note network:NO]; }
++ (void)disconnected:(NSNotification *)note { [self released:note network:YES]; }
 
 - (void)ejectContextVolume:(id)sender { (void)sender; [self ejectVolume:volumeName(contextTargetPath)]; }
 - (void)ejectCurrentVolume:(id)sender { (void)sender; [self ejectVolume:volumeName([self currentPath])]; }
@@ -2914,9 +2923,9 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
     }
 
     NSMutableArray *visible = [NSMutableArray array];
-    if (tab && tab->searchRecursive && driveRoot([self currentPath])) {
+    if (tab && tab->searchRecursive && remoteRoot([self currentPath])) {
         tab->searchRecursive = NO;
-        [self showStatus:@"Drive searches this folder only"];
+        [self showStatus:@"Search is limited to this folder"];
     }
     if ([self inRecents]) {
         tab->searchRecursive = NO;
@@ -2964,7 +2973,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
         ? [arcFile stringByDeletingLastPathComponent]
         : rawPath;
     NSString *real = LMFSReal(watchTarget);
-    if ([real length] && isInsideRoot(real) && !driveRoot(real)) {
+    if ([real length] && isInsideRoot(real) && !remoteRoot(real)) {
         [set addObject:real];
     }
 }
@@ -3536,7 +3545,7 @@ static BOOL filesIsCastableExtension(NSString *ext, BOOL *outRequireVideo, NSStr
 
     if (node && [[collection selectedKeys] count] <= 1) {
         NSString *ext = extension(node);
-        if (driveRoot([node path])) {
+        if (remoteRoot([node path])) {
             // Selecting a cloud item should never download its contents.
             // Space or Open explicitly requests the file.
         } else if (![node isDirectory] && isImageExtension(ext)) {
@@ -4381,7 +4390,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 {
     NSMutableArray *chain = [NSMutableArray array];
     NSString *cur = resolveBrowsePath([self currentPath]);
-    NSString *root = driveRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
+    NSString *root = remoteRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
     FilesTab *tab = [self activeTab];
     if (tab && [tab->searchQuery length] > 0) {
         [chain addObject:cur];
@@ -4448,7 +4457,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSRect footerBand = LMLogicalRect([self bounds],
         NSMakeRect([self navigationWidth], y, MAX(0, width - [self navigationWidth]), Footer), rtl);
     NSString *cur = resolveBrowsePath([self currentPath]);
-    NSString *remote = driveRoot(cur);
+    NSString *remote = remoteRoot(cur);
     NSString *phoneRoot = remote ? nil : continuityMountRoot(cur);
     NSString *root = [self inRecents] ? FilesRecents : (remote ?: phoneRoot ?: navigationRoot());
     NSMutableArray *allParts = [NSMutableArray array];
@@ -4790,7 +4799,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSString *hint = waiting ? ([self waitingHint] ?: @"")
                        : !searching ? (browsingArc ? @"No files or folders are stored inside this archive."
                                                    : @"Drag files here to add them to this folder.")
-                       : ((driveRoot([self currentPath]) || (tab && tab->searchRecursive))
+                       : ((remoteRoot([self currentPath]) || (tab && tab->searchRecursive))
                             ? @"Try a shorter search, or press Esc to clear."
                             : @"Try Subfolders, or press Esc to clear.");
         if ([self inRecents]) {
@@ -5079,8 +5088,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     rowY += 23;
 
     LMDrawLabel(@"Size", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
-    NSString *sizeStr = [inspected isDirectory] && driveRoot([inspected path])
-        ? (selection ? @"On Drive" : [NSString stringWithFormat:@"%lu visible", (unsigned long)[items count]])
+    NSString *sizeStr = [inspected isDirectory] && remoteRoot([inspected path])
+        ? (selection ? (networkRoot([inspected path]) ? @"On server" : @"On Drive") : [NSString stringWithFormat:@"%lu visible", (unsigned long)[items count]])
         : (inspectedArcIdx && [inspected isArchive])
         ? [NSString stringWithFormat:@"%@ (%@ unpacked)",
             ([[inspected sizeDescription] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] ?: @"—"),
@@ -5095,7 +5104,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
 
     LMDrawLabel(@"Where", NSMakeRect(x + inset, rowY, 78, 18), LMFont(12, NO), LMRawColor(p.mutedStrong));
     NSString *wherePath = [self inRecents] ? recentWhere([inspected path], Preview-114) : [[inspected path] isEqual:driveRoot([inspected path])]
-        ? @"Google Drive" : [[inspected path] isEqual:documentsRoot()]
+        ? @"Google Drive" : [[inspected path] isEqual:networkRoot([inspected path])] ? @"Network" : [[inspected path] isEqual:documentsRoot()]
         ? [documentsRoot() lastPathComponent]
         : relativeDisplayPath([inspected parentPath]);
     LMDrawLabel(wherePath, NSMakeRect(x + 100, rowY, Preview - 114, 18), LMFont(12, NO), LMRawColor(p.ink));
@@ -5165,7 +5174,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     NSRectFill(NSMakeRect(NSMinX(footerBand), y, NSWidth(footerBand), LMStrokeRule));
 
     NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 13, y + 4, 24, Footer - 8), rtl);
-    if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:(driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())] &&
+    if (dropTargetKind == DropTargetFolder && [dropTargetPath isEqual:(remoteRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())] &&
         NSIntersectsRect(rootIconRect, dropTargetRect)) {
         [self drawDropOutline:rootIconRect radius:5];
     }
@@ -5207,6 +5216,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     } else if (hasLiveJob) {
         rightText = job->stopping ? @"Canceling…" : job->awaitingChoice ? @"Needs a decision" : (job->origin ?: @"Transferring…");
         rightHex = p.accentText;
+    } else if (connecting) {
+        rightText = [NSString stringWithFormat:@"Connecting to %@…", connecting->host];
+        rightHex = p.accentText;
     } else if ([statusMessage length]) {
         rightText = statusMessage;
         rightHex = p.accentText;
@@ -5230,6 +5242,8 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSUInteger selCount = [[collection selectedKeys] count] ? [[collection selectedKeys] count] : (selection ? 1 : 0);
         if ([self isBrowsingArchive]) {
             rightText = [rightText stringByAppendingString:@"  ·  Read-only archive"];
+        } else if (!selCount && networkRoot([self currentPath])) {
+            rightText = [rightText stringByAppendingString:@"  ·  Network folder"];
         } else if (!selCount && driveRoot([self currentPath])) {
             rightText = [rightText stringByAppendingString:@"  ·  Cloud storage"];
         }
@@ -5243,7 +5257,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         [NSDictionary dictionaryWithObject:LMFont(11, boldStatus) forKey:NSFontAttributeName]].width) + 6;
     CGFloat trailControlsW = hasLiveJob
         ? (NSWidth([footerCancelButton frame]) + (![transferProgress isHidden] ? NSWidth([transferProgress frame]) + 12 : 4) + 18)
-        : (openingShown && opening) ? NSWidth([footerCancelButton frame]) + 22 : 15;
+        : (connecting || (openingShown && opening)) ? NSWidth([footerCancelButton frame]) + 22 : 15;
     rightW = MIN(rightW, MAX(24, NSWidth(footerBand) - trailControlsW - 54));
     NSRect bgMask = LMLogicalRect(footerBand,
         NSMakeRect(NSMaxX(footerBand) - trailControlsW - rightW - 8, y + 1, rightW + 12, Footer - 1), rtl);
@@ -5379,6 +5393,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
         NSString *pressed = [pressedSidebarKey autorelease];
         pressedSidebarKey = nil;
         [self setNeedsDisplay:YES];
+        if ([pressed isEqual:@"connect"]) {
+            NSPoint up = [self convertPoint:[event locationInWindow] fromView:nil];
+            if ([pressed isEqual:[self sidebarRowKeyAt:up outPath:NULL]]) [self connectServer:self];
+            return;
+        }
         if ([pressed hasPrefix:@"eject:"]) {
             NSPoint up = [self convertPoint:[event locationInWindow] fromView:nil];
             if ([pressed isEqual:[self sidebarRowKeyAt:up outPath:NULL]]) [self ejectVolume:[pressed substringFromIndex:6]];
@@ -5426,11 +5445,11 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     if ([self pointInSidebar:p]) {
         NSString *path = nil;
         NSString *rowKey = [self sidebarRowKeyAt:p outPath:&path];
-        if (!path) return;
+        if (!rowKey) return;
         [pressedSidebarKey release];
         pressedSidebarKey = [rowKey copy];
         [self setNeedsDisplay:YES];
-        if ([rowKey hasPrefix:@"eject:"]) {
+        if (!path || [rowKey hasPrefix:@"eject:"]) {
             // Acts on release over the same control, like any button.
         } else if ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)) {
             [pressedSidebarKey release]; pressedSidebarKey = nil;
@@ -5706,9 +5725,9 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             NSString *volume = volumeName(path);
             if ([[[volumeRoots objectForKey:volume] objectForKey:@"path"] isEqual:path]) {
                 [self addContextSeparatorTo:entries];
-                [self addContextItemTo:entries title:@"Eject" shortcut:@"" action:@selector(ejectContextVolume:)
+                [self addContextItemTo:entries title:networkVolume(volume) ? @"Disconnect" : @"Eject" shortcut:@"" action:@selector(ejectContextVolume:)
                     enabled:![ejecting objectForKey:volume] checked:NO destructive:NO];
-                if (!volumeImage(volume))
+                if (!networkVolume(volume) && !volumeImage(volume))
                     [self addContextItemTo:entries title:@"Create Disk Image…" shortcut:@"" action:@selector(createContextDiskImage:)
                         enabled:![FilesActivity shared]->registration checked:NO destructive:NO];
             }
@@ -6294,7 +6313,7 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
             NSMakeRect([self navigationWidth], h - Footer, MAX(0, w - [self navigationWidth]), Footer), rtl);
         NSRect rootIconRect = LMLogicalRect(footerBand, NSMakeRect(NSMinX(footerBand) + 12, h - Footer + 4, 26, Footer - 8), rtl);
         if (NSPointInRect(p, rootIconRect)) {
-            NSString *dest = driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot();
+            NSString *dest = remoteRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot();
             if ([self canDropPaths:paths intoDirectory:dest]) {
                 dropTargetKind = DropTargetFolder;
                 dropTargetPath = [dest copy];
@@ -6403,10 +6422,10 @@ static void lmAppendBrowseSegmentsFromRoot(NSMutableArray *chain, NSString *root
     if (![activeDragPaths isEqual:paths] || (mods & (NSAlternateKeyMask|NSControlKeyMask|NSCommandKeyMask))) return NO;
     if (mods & NSShiftKeyMask) return YES;
     // The same disk, by the kernel's table of mounts: a drag never waits for a disk.
-    if (driveRoot(dropTargetPath)) return NO;
+    if (remoteRoot(dropTargetPath)) return NO;
     NSString *place = [[LMDisk shared] placeOfPath:dropTargetPath];
     for (NSString *source in paths)
-        if (driveRoot(source) || ![[[LMDisk shared] placeOfPath:source] isEqual:place]) return NO;
+        if (remoteRoot(source) || ![[[LMDisk shared] placeOfPath:source] isEqual:place]) return NO;
     return YES;
 }
 
@@ -7001,7 +7020,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
         }
         return;
     }
-    NSString *root = driveRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
+    NSString *root = remoteRoot(cur) ?: continuityMountRoot(cur) ?: navigationRoot();
     if (![cur length] || [cur isEqual:root]) return;
     NSString *parent = [cur stringByDeletingLastPathComponent];
     if (![parent length] || [parent isEqual:cur] || !isInsideRoot(parent)) return;
@@ -7083,6 +7102,14 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
     if (!pathEditing || committingPathEdit) return;
     committingPathEdit = YES;
     NSString *raw = [pathField stringValue] ?: @"";
+    NSString *address = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (installedSession() && serverLocation(address)) {
+        committingPathEdit = NO;
+        [self endPathEditAndFocusSelf:YES];
+        [pathField setStringValue:@""];
+        [self openServerAddress:address];
+        return;
+    }
     NSString *target = normalizeUserPathInput(raw, [self inRecents] ? documentsRoot() : [self currentPath]);
     if (![target length]) {
         committingPathEdit = NO;
@@ -7338,7 +7365,7 @@ static void LMConfigureScroller(NSScroller *scroller, NSRect frame, BOOL visible
 {
     if (![candidate length] || [candidate isEqual:FilesRecents] || LMArchiveIsVirtualPath(candidate)) return nil;
     NSString *real = LMFSReal(candidate);
-    if (!isInsideRoot(real) || driveRoot(real) || continuityMountRoot(real)) return nil;
+    if (!isInsideRoot(real) || remoteRoot(real) || continuityMountRoot(real)) return nil;
     for (NSString *parent = real; [parent length] > 1; parent = [parent stringByDeletingLastPathComponent])
         if (isTrashDirectory(parent)) return nil;
     BOOL isDir = NO;
@@ -8015,11 +8042,12 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
     if (sel_isEqual(action, @selector(goBack:))) return tab && tab->historyIndex > 0;
     if (sel_isEqual(action, @selector(goForward:))) return tab && tab->historyIndex + 1 < (NSInteger)[tab->history count];
     if (sel_isEqual(action, @selector(goUp:))) {
-        return ![resolveBrowsePath([self currentPath]) isEqual:(driveRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())];
+        return ![resolveBrowsePath([self currentPath]) isEqual:(remoteRoot([self currentPath]) ?: continuityMountRoot([self currentPath]) ?: navigationRoot())];
     }
+    if (sel_isEqual(action, @selector(connectServer:))) return !connecting;
     if (sel_isEqual(action, @selector(ejectCurrentVolume:))) {
         NSString *volume = volumeName([self currentPath]);
-        [item setTitle:volume ? [NSString stringWithFormat:@"Eject “%@”", volume] : @"Eject"];
+        [item setTitle:volume ? [NSString stringWithFormat:networkVolume(volume) ? @"Disconnect “%@”" : @"Eject “%@”", volume] : @"Eject"];
         return volume && ![ejecting objectForKey:volume];
     }
     if (sel_isEqual(action, @selector(sendSelectedToNearbyDevice:))) {
@@ -8197,6 +8225,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
             [menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
             [menu addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"];
             [menu addItemWithTitle:@"Enclosing Folder" action:@selector(goUp:) keyEquivalent:@""];
+            if (installedSession()) [menu addItemWithTitle:FilesConnect action:@selector(connectServer:) keyEquivalent:@"k"];
             [menu addItemWithTitle:@"Go to Location…" action:@selector(beginPathEdit:) keyEquivalent:@"l"];
             [menu addItemWithTitle:@"Recents" action:@selector(goRecents:) keyEquivalent:@""];
             [menu addItemWithTitle:(installedSession() ? @"Home" : [documentsRoot() lastPathComponent]) action:@selector(goHome:) keyEquivalent:@""];
@@ -8288,6 +8317,10 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         NSString *lower = [chars lowercaseString];
         if (getenv("LUMEN_DESKTOP") && (mods & NSCommandKeyMask) && [lower isEqual:@"q"]) {
             [NSApp terminate:self];
+            return YES;
+        }
+        if (installedSession() && !shifted && [lower isEqual:@"k"]) {
+            if (![event isARepeat]) [self connectServer:self];
             return YES;
         }
         if ([lower isEqual:@"l"]) {
@@ -8456,6 +8489,7 @@ static NSAttributedString *filesPaperRecolorAttributed(NSAttributedString *input
         if (pathEditing) { [self endPathEditAndFocusSelf:YES]; return; }
         if (renamingPath) { [self endRenameAndFocusSelf:YES]; return; }
         if ([[searchField stringValue] length] > 0) { [self clearSearch:self]; return; }
+        if (connecting) { [self stopServer:self]; return; }
         if (openingShown) { [self stopOpening:self]; return; }
         if ([self leaveUnopenedFolder]) return;
         if (clipboardIsCut && [clipboardPaths count]) {
@@ -8719,9 +8753,9 @@ static void parseLaunchOpenArguments(void)
     [[LMLifetime shared] handleTerminationOnMainThread];
     FilesDemo *view = [FilesDemo createDocumentWindowWithSize:NSMakeSize(1110, 645) template:nil];
     NSWindow *win = [view window];
-    [view consumeColdOpenTargets];
     [win setInitialFirstResponder:view];
     [win makeFirstResponder:view];
+    [view consumeColdOpenTargets];
     [win center];
     [win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];

@@ -43,6 +43,8 @@ After building packages, run `bash login/boot/test` for isolated installation, u
 
 The normal login runs trusted applications directly on Debian. Open **All Apps → Terminal** for your account shell. Files starts in your home, with **File System** for browsing from `/`. Use **Space** for Quick Look. The desktop uses your existing user bus and system bus. Changes to documents, file associations, audio and networking can affect other desktops. Store transactions require administrator authorization via polkit, kept for five minutes for software from the configured sources. An account that sudo already lets act as root without a password is not asked. See [When a password is asked](../store/README.md#when-a-password-is-asked). Review every change, including any packages APT proposes to remove.
 
+In Files, **Go → Connect to Server…** (Ctrl+K) opens [network folders](../files/README.md#network-folders) through the session's GVfs service. The Files package brings in GVfs backends, FUSE support and the OpenSSH client. Connected folders appear under **Locations** until disconnected or signed out.
+
 In Files, choose [**Go → Recents**](../files/README.md#recents) to find documents you opened or saved. **System Settings → Privacy** controls recording, retention and excluded folders. History is enabled by default for 30 days, up to 200 files. LumenStep stores its history under `$XDG_STATE_HOME/lumenstep/recents` (normally `~/.local/state/lumenstep/recents`). Clearing it leaves documents, session recovery and other desktops’ bookmark files intact.
 
 ### Reopen apps at login

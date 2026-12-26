@@ -36,6 +36,14 @@ A person who plugs in a USB stick looks for its name. List each attached volume 
 * If the volume is busy, keep the row and say what to do: **Name is in use. Close its files and try again.** Never force a release.
 * A window showing a volume that disappears, by eject or by pulling the plug, returns to Home.
 
+## A network folder is a Location
+
+Offer **Connect to Server…** in Locations, the compact Places menu and Go (Ctrl+K). Accept pasted addresses in the location field too. For Windows shares, let someone start with just a computer name and choose a folder. Keep sign-in separate from the address. Warn before an unencrypted connection and let the person cancel while a server answers.
+
+Give each connection one named row with its protocol, a persistent disconnect button and the usual folder commands. Keep the row selected down the folder tree. Disconnect works like Eject, with wording that says what happened to the connection. Saving an address, saving a password and keeping a folder in Favorites are independent choices.
+
+**Acceptance.** Run `bash files/network-ui-test`. Open a shared subfolder, copy in a file, disconnect and find the saved address. Start again from a computer name. Cancel an SFTP sign-in and reconnect. Decline an unencrypted connection, then connect as a guest using the keyboard. Open FTPS and both plain and secure WebDAV folders. Check a narrow window and repeat in dark appearance.
+
 ## Selection stays readable
 
 Draw names in ink with a persistent selection mark. Keep keyboard focus and insertion feedback separate. A redraw of the search editor, including the blinking caret, must leave the current folder and selected items intact. Respect the dirty region through every nested graphics state, even when a pane intersects none of it.

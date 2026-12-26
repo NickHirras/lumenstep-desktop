@@ -67,6 +67,10 @@
         [[menu addItemWithTitle:@"Recents" action:@selector(goRecents:) keyEquivalent:@""] setTarget:self];
     [menu addItem:[NSMenuItem separatorItem]];
     for (NSString *name in [self locationNames]) {
+        if ([name isEqual:FilesConnect]) {
+            [[menu addItemWithTitle:name action:@selector(connectServer:) keyEquivalent:@"k"] setTarget:self];
+            continue;
+        }
         id item = [menu addItemWithTitle:name action:@selector(chooseLocation:) keyEquivalent:@""];
         [item setTarget:self]; [item setRepresentedObject:favoritePath(name)];
     }
@@ -301,7 +305,7 @@
     BOOL canBack = tab && tab->historyIndex > 0;
     BOOL canFwd = tab && (tab->historyIndex + 1 < (NSInteger)[tab->history count]);
     BOOL recents = [self inRecents];
-    BOOL canUp = recents ? [[collection selectedKeys] count] == 1 : ![curReal isEqual:(driveRoot([self currentPath]) ?: navigationRoot())];
+    BOOL canUp = recents ? [[collection selectedKeys] count] == 1 : ![curReal isEqual:(remoteRoot([self currentPath]) ?: navigationRoot())];
 
     [locationButton setIcon:recents ? LMIconHistory : inArchive ? LMIconArchive : LMIconFolder];
     pathContainer->leadIcon = inArchive ? LMIconArchive : LMIconFolder;
@@ -498,7 +502,7 @@
                 rx -= 8;
             }
 
-            BOOL canShowScope = !recents && hasQuery && !driveRoot([self currentPath]) && (rx - leadEnd >= 290);
+            BOOL canShowScope = !recents && hasQuery && !remoteRoot([self currentPath]) && (rx - leadEnd >= 290);
             BOOL fullViewLabels = (w >= 1020) && !canShowScope && !showTrashBtns && !showArchiveBtn && (rx - leadEnd >= 380);
             CGFloat segW = fullViewLabels ? 270 : 108;
             NSInteger targetSeg = segmentIndexForViewMode(mode);
@@ -574,13 +578,13 @@
     CGFloat footY = h - Footer;
     NSRect footerBand = LMLogicalRect(bounds, NSMakeRect([self navigationWidth], footY, MAX(0, w - [self navigationWidth]), Footer), rtl);
     // A file being opened can be stopped from the same place as a transfer.
-    BOOL stoppable = !hasLiveJob && openingShown && opening;
+    BOOL stoppable = !hasLiveJob && (connecting || (openingShown && opening));
     [footerCancelButton setHidden:!hasLiveJob && !stoppable];
-    [footerCancelButton setAction:stoppable ? @selector(stopOpening:) : @selector(cancelTransfer:)];
+    [footerCancelButton setAction:stoppable ? (connecting ? @selector(stopServer:) : @selector(stopOpening:)) : @selector(cancelTransfer:)];
     [self layoutWaitingControls:p];
     if (stoppable) {
         CGFloat cancelW = 68;
-        [footerCancelButton configure:@"Stop Opening" label:@"Stop" selected:NO palette:p];
+        [footerCancelButton configure:connecting ? @"Stop Connecting" : @"Stop Opening" label:@"Stop" selected:NO palette:p];
         [footerCancelButton setEnabled:YES];
         [footerCancelButton setFrame:LMLogicalRect(footerBand,
             NSMakeRect(NSMaxX(footerBand) - 10 - cancelW, footY + 4, cancelW, Footer - 8), rtl)];
@@ -794,6 +798,17 @@
         NSString *raw = [entry isKindOfClass:[NSURL class]] ? [(NSURL *)entry absoluteString]
                       : ([entry isKindOfClass:[NSString class]] ? (NSString *)entry : nil);
         if (![raw length]) continue;
+        // External requests always need a deliberate Connect before contacting a server.
+        if (installedSession() && serverLocation(raw)) {
+            if ([urls count] == 1 && !revealMode && !connecting && !LMWindowHasActiveSheet([self window])) {
+                NSString *error = nil;
+                NSString *address = serverAddress(raw, @"smb", &error);
+                [self showServerForm:address error:error];
+                return YES;
+            }
+            lastError = @"Open one server address at a time.";
+            continue;
+        }
         NSString *resolved = localPathFromURIOrPath(raw);
         if (!resolved) {
             lastError = @"File unavailable in this workspace";
@@ -1122,6 +1137,7 @@
 {
     if ([note object] != [self window]) return;
     closingWindow = YES;
+    [self stopServer:nil];
     [self teardownDirectoryWatches];
     [self persistState];
     [statusTimer invalidate]; statusTimer = nil;

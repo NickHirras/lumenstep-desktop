@@ -27,7 +27,7 @@ def locations(mounts, fuse):
 
 
 # Names the Files sidebar already gives its own rows.
-BUILT_IN = ("Home", "Documents", "Pictures", "Downloads", "File System", "Devices", "Mounts", "Network", "Trash")
+BUILT_IN = ("Home", "Documents", "Pictures", "Downloads", "File System", "Devices", "Mounts", "Network", "Connect to Server…", "Trash")
 
 
 def image_file(device, sysfs=Path("/sys/block")):
@@ -41,17 +41,28 @@ def image_file(device, sysfs=Path("/sys/block")):
         return None
 
 
-def volumes(mounts, taken=()):
-    """Local volumes a person attached, each with the way to release it."""
+NETWORK = ("smb", "sftp", "ftp", "ftps", "ftpis", "dav", "davs", "afp", "nfs")
+
+
+def volumes(mounts, taken=(), fuse=None):
+    """Attached volumes and network shares with a usable session FUSE path."""
     result = {}
     for mount in mounts:
         root = mount.get_root()
         path = root.get_path()
-        if not root.has_uri_scheme("file") or not path or path == "/" or mount.is_shadowed():
+        if not path or path == "/" or mount.is_shadowed():
             continue
-        drive = mount.get_drive()
+        network = next((s for s in NETWORK if root.has_uri_scheme(s)), None) if fuse else None
+        if network:
+            if Path(path).parent != fuse or not mount.can_unmount():
+                continue
+        elif not root.has_uri_scheme("file"):
+            continue
+        drive = None if network else mount.get_drive()
         device = drive.get_identifier("unix-device") if drive else None
-        if mount.can_eject():
+        if network:
+            action = "unmount"
+        elif mount.can_eject():
             action = "eject"
         elif device and drive.can_stop():
             # A USB stick has no tray to open. Stopping it powers the port down.
@@ -60,7 +71,7 @@ def volumes(mounts, taken=()):
             action = "unmount"
         else:
             continue
-        volume = mount.get_volume()
+        volume = None if network else mount.get_volume()
         image = image_file(volume.get_identifier("unix-device")) if volume else None
         name = mount.get_name() or Path(path).name
         label = name
@@ -69,7 +80,8 @@ def volumes(mounts, taken=()):
             index += 1
             label = f"{name} ({index})"
         result[label] = dict(path=path, action=action, **({"device": device} if action == "stop" else {}),
-                             **({"image": image} if image else {}))
+                             **({"image": image} if image else {}),
+                             **({"network": network} if network else {}))
     return result
 
 
@@ -95,7 +107,7 @@ class Drives:
         except (OSError, ValueError):
             pass
         self.publish("drives.json", current)
-        self.publish("volumes.json", volumes(mounts, current))
+        self.publish("volumes.json", volumes(mounts, current, self.fuse))
         return True
 
     def publish(self, name, current):

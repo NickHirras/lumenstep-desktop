@@ -4,7 +4,8 @@
 - (NSArray *)locationNames
 {
     NSArray *names = favorites();
-    return [names subarrayWithRange:NSMakeRange(4,[names count]-4)];
+    NSArray *locations = [names subarrayWithRange:NSMakeRange(4,[names count]-4)];
+    return installedSession() ? [locations arrayByAddingObject:FilesConnect] : locations;
 }
 
 - (void)appendDefaultFavorites
@@ -245,6 +246,7 @@
     for (NSUInteger i = 0; i < [places count]; i++) {
         if (NSPointInRect(p, [self sideRow:i favorite:NO])) {
             NSString *name = [places objectAtIndex:i];
+            if ([name isEqual:FilesConnect]) return @"connect";
             if (outPath) *outPath = favoritePath(name);
             if ([volumeRoots objectForKey:name] && NSPointInRect(p, [self ejectRectInRow:[self sideRow:i favorite:NO]]))
                 return [@"eject:" stringByAppendingString:name];
@@ -321,9 +323,10 @@
         CGFloat y = NSMinY(pill);
         if (y > height || y + LMSizeTarget < NSMinY(sb)) continue;
         NSString *name = favorite ? nil : [places objectAtIndex:i - count];
-        NSString *path = favorite ? [favoritePaths objectAtIndex:i] : favoritePath(name);
+        BOOL connect = [name isEqual:FilesConnect];
+        NSString *path = favorite ? [favoritePaths objectAtIndex:i] : (connect ? nil : favoritePath(name));
         NSString *rowKey = favorite ? [@"fav:" stringByAppendingString:path]
-                                    : [@"loc:" stringByAppendingString:name];
+                                    : connect ? @"connect" : [@"loc:" stringByAppendingString:name];
         if (favorite) name = [self favoriteName:path];
         BOOL remote = !favorite && [driveRoots objectForKey:name] != nil;
         BOOL volume = !favorite && [volumeRoots objectForKey:name] != nil;
@@ -362,7 +365,7 @@
             [self drawDropOutline:pill radius:7];
         }
 
-        LMIcon icon = [path isEqual:FilesRecents] ? LMIconHistory : volume ? (volumeImage(name) ? LMIconArchive : LMIconDrive) : [path isEqual:documentsRoot()] ? LMIconHome :
+        LMIcon icon = [path isEqual:FilesRecents] ? LMIconHistory : (connect || (volume && networkVolume(name))) ? LMIconGlobe : volume ? (volumeImage(name) ? LMIconArchive : LMIconDrive) : [path isEqual:documentsRoot()] ? LMIconHome :
             [name isEqual:@"Pictures"] || [name isEqual:@"Assets"] ? LMIconImage :
             [name isEqual:@"Notes"] || [name isEqual:@"Documents"] ? LMIconDocument :
             [name isEqual:@"Archive"] || [name isEqual:@"File System"] ? LMIconArchive :
@@ -415,12 +418,22 @@
             LMDrawLabel(name, r1, LMFont(12, YES), LMRawColor(rowInk));
             LMDrawLabel([failedPath isEqual:path] ? @"Unavailable" : [self favoriteName:parent],
                         r2, LMFont(11, NO), LMRawColor(rowSub));
-        } else if (remote && [name hasPrefix:@"Google Drive · "]) {
+        } else if ((volume && networkVolume(name)) || (remote && [name hasPrefix:@"Google Drive · "])) {
+            NSString *title = @"Google Drive", *detail = nil;
+            if (volume) {
+                title = name;
+                detail = [[[volumeRoots objectForKey:name] objectForKey:@"network"] uppercaseString];
+                // Make room for both parts of GVfs names like “Family on studio”.
+                NSRange on = [name rangeOfString:@" on " options:NSBackwardsSearch];
+                if (on.location != NSNotFound) {
+                    title = [name substringToIndex:on.location];
+                    detail = [NSString stringWithFormat:@"%@ · %@", detail, [name substringFromIndex:NSMaxRange(on)]];
+                }
+            } else detail = [name substringFromIndex:[@"Google Drive · " length]];
             NSRect r1 = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + textLead, y + 1, textW, 15), rtl);
             NSRect r2 = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + textLead, y + 15, textW, 14), rtl);
-            LMDrawLabel(@"Google Drive", r1, LMFont(12, YES), LMRawColor(rowInk));
-            LMDrawLabel([name substringFromIndex:[@"Google Drive · " length]],
-                        r2, LMFont(10.5, NO), LMRawColor(rowSub));
+            LMDrawLabel(title, r1, LMFont(12, YES), LMRawColor(rowInk));
+            LMDrawLabel(detail, r2, LMFont(10.5, NO), LMRawColor(rowSub));
         } else {
             NSRect r1 = LMLogicalRect(pill, NSMakeRect(NSMinX(pill) + textLead, y + 6, textW, 20), rtl);
             LMDrawLabel(name, r1, LMFont(13, active), LMRawColor(rowInk));

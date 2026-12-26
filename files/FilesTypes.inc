@@ -319,7 +319,7 @@ static NSString *relativeDisplayPath(NSString *path)
     }
     NSString *root = LMFSReal(documentsRoot());
     NSString *real = LMFSReal(path);
-    root = driveRoot(real) ?: root;
+    root = remoteRoot(real) ?: root;
     NSString *rootName = displayPathName(root);
     if ([real isEqual:root]) return rootName;
     if ([real hasPrefix:[root stringByAppendingString:@"/"]]) {
@@ -424,11 +424,10 @@ static NSArray *favorites(void)
         NSMutableArray *names = [NSMutableArray arrayWithObjects:@"Home", @"Documents", @"Pictures", @"Downloads", @"File System", nil];
         if (driveRoots) [names addObjectsFromArray:[[driveRoots allKeys] sortedArrayUsingSelector:@selector(compare:)]];
         [names addObjectsFromArray:[[volumeRoots allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]];
-        for (NSString *entry in [NSArray arrayWithObjects:@"Devices", @"Mounts", @"Network", @"Trash", nil]) {
+        for (NSString *entry in [NSArray arrayWithObjects:@"Devices", @"Mounts", @"Trash", nil]) {
             NSString *path = nil;
             if ([entry isEqual:@"Devices"]) path = @"/media";
             if ([entry isEqual:@"Mounts"]) path = @"/mnt";
-            if ([entry isEqual:@"Network"]) path = [NSString stringWithFormat:@"%s/gvfs", getenv("XDG_RUNTIME_DIR")];
             if ([entry isEqual:@"Trash"]) path = [NSString stringWithUTF8String:getenv("LUMEN_TRASH") ?: ""];
             BOOL dir = NO;
             if (LMFSExists(path, &dir) && dir) [names addObject:entry];
@@ -447,7 +446,6 @@ static NSString *favoritePath(NSString *name)
         if ([name isEqual:@"File System"]) return @"/";
         if ([name isEqual:@"Devices"]) return @"/media";
         if ([name isEqual:@"Mounts"]) return @"/mnt";
-        if ([name isEqual:@"Network"]) return [NSString stringWithFormat:@"%s/gvfs", getenv("XDG_RUNTIME_DIR")];
         const char *dir = getenv([[@"LUMEN_" stringByAppendingString:[name uppercaseString]] UTF8String]);
         if (dir && dir[0] == '/') return [NSString stringWithUTF8String:dir];
     }

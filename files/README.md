@@ -60,9 +60,30 @@ Use `Ctrl+Z` and `Ctrl+Shift+Z` for Undo and Redo. Local Undo requires a matchin
 
 ## Filesystem access
 
-In an installed LumenStep login, Files starts in your home directory. **File System** opens `/`. The sidebar uses XDG user folders, attached volumes, `/media`, `/mnt`, the GVfs mount directory and local Trash when available. **File → Move to Trash** uses GIO. Remote shares must already be mounted. Hidden entries are off by default (`Ctrl+H` or **View → Show Hidden Files** toggles them) and symbolic links remain filtered from ordinary listings. Recursive search from `/` is limited to its immediate children.
+In an installed LumenStep login, Files starts in your home directory. **File System** opens `/`. The sidebar uses XDG user folders, attached volumes, `/media`, `/mnt`, connected servers and local Trash when available. **File → Move to Trash** uses GIO. Hidden entries are off by default (`Ctrl+H` or **View → Show Hidden Files** toggles them) and symbolic links remain filtered from ordinary listings. Recursive search from `/` is limited to its immediate children.
 
 Nested personal sessions use their own Documents folder. The offline demo starts in a temporary `/tmp/Studio` workspace.
+
+## Network folders
+
+In an installed LumenStep session, choose **Connect to Server…** under **Locations** or in the **Go** menu (Ctrl+K). In a narrow window, open **Places**. Enter a Windows computer or network drive name and choose a shared folder. If the server doesn't list its folders, enter the share name too, such as `office/Shared`.
+
+| To open | Example address |
+| --- | --- |
+| A Windows or NAS share | `\\office\Shared\Photos` or `smb://office/Shared/Photos` |
+| A folder over SSH, with a user name and custom port | `sftp://alex@studio:2222/home/alex/Projects` |
+| FTP over TLS or FTP | `ftps://studio/Photos` or `ftp://studio/Photos` |
+| Secure WebDAV or WebDAV | `davs://office/team/` or `dav://office/team/` |
+
+You can also paste a full address or Windows share path into **Go to Location…** (Ctrl+L). Running `lumen-files smb://office/Shared` opens the connection form for review. A full address selects its connection type. For a name without a prefix, use the **Connection type** menu.
+
+Sign in when asked or choose **Guest** if offered. For a work account, expand **Workplace domain** if you need to change it. Check a new SSH fingerprint with the server owner before accepting it. Plain FTP and WebDAV ask before connecting because the network can see your password and files.
+
+**Save this address for next time** adds a successful connection to **Saved servers**. Files keeps up to 20 addresses, including any user name, port and folder. Choose **Forget…** to remove one. Enter passwords only in the sign-in sheet. Remembering a password is a separate choice handled by the system when the server backend supports it.
+
+The server appears under **Locations** in every Files window. Open a folder, copy files or press Space to preview a selection. Access depends on the server's permissions. Search stays in the open folder. Press Escape or **Stop** to cancel a pending connection. Closing Files leaves connected folders available to other apps in the session. To disconnect, use the row's eject button, its **Disconnect** menu item or Ctrl+E while browsing the share.
+
+Files uses GIO and the session's GVfs FUSE mount. The shell publishes network folders alongside attached volumes in `volumes.json`. The offline demo and nested workspace don't connect to servers. After `./lumen files-test`, run `bash files/network-ui-test` to exercise the native UI with disposable Samba, OpenSSH, FTP, FTPS and WebDAV servers on a private loopback network. The test needs rootless Podman with `/dev/fuse`. Repeat with `LUMEN_TEST_APPEARANCE=dark` for reduced motion and dark appearance.
 
 ## Folders that answer late
 

@@ -322,12 +322,14 @@ static LMArchiveFormat lmFilesSelectableArchiveFormatAtIndex(NSInteger idx)
 
 - (BOOL)formSheet:(LMFormSheet *)sheet acceptsValue:(NSString *)value forKey:(NSString *)key
 {
+    if (sheet == serverSheet) return ![self serverAddressError:value];
     if (sheet == imageSheet) return [self imageFormErrorForKey:key value:value] == nil;
     return [self archiveFormErrorForSheet:sheet key:key value:value] == nil;
 }
 
 - (NSString *)formSheet:(LMFormSheet *)sheet remedyForKey:(NSString *)key value:(NSString *)value
 {
+    if (sheet == serverSheet) return [self serverAddressError:value];
     if (sheet == imageSheet) return [self imageFormErrorForKey:key value:value];
     return [self archiveFormErrorForSheet:sheet key:key value:value];
 }

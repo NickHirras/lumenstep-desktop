@@ -3,10 +3,34 @@
 #import "LMFSNode.h"
 #import "LMFSNode.inc"
 #import "FilesTypes.inc"
+#import "ServerAddress.inc"
 #include <assert.h>
+
+static void checkServerAddresses(void)
+{
+    NSString *error = nil;
+    assert(serverLocation(@"SFTP://host") && serverLocation(@"//host/share") && serverLocation(@"\\\\host\\share"));
+    assert(!serverLocation(@"file:///tmp") && !serverLocation(@"/tmp") && !serverLocation(@"///tmp") && !serverLocation(@"notes"));
+    assert([serverAddress(@" office ", @"smb", &error) isEqual:@"smb://office"] && !error);
+    assert([serverAddress(@"office/Team Files", @"smb", &error) isEqual:@"smb://office/Team%20Files"]);
+    assert([serverAddress(@"\\\\office\\Team Files\\100% #1", @"ftp", &error)
+        isEqual:@"smb://office/Team%20Files/100%25%20%231"]);
+    assert([serverAddress(@"SSH://alex@[::1]:2222/Work%20Files", @"smb", &error)
+        isEqual:@"sftp://alex@[::1]:2222/Work%20Files"]);
+    for (NSString *scheme in serverSchemes()) {
+        NSString *address = [scheme stringByAppendingString:@"://host/Team"];
+        assert([serverAddress(@"host/Team", scheme, &error) isEqual:address]);
+        assert([serverAddress(address, @"smb", &error) isEqual:address]);
+    }
+    for (NSString *bad in [NSArray arrayWithObjects:@"", @"http://host", @"file:///tmp", @"smb:///share",
+        @"sftp://me:secret@host", @"ftp://me%3Asecret@host", @"host:0", @"host:65536",
+        @"host/Team?token=abc", @"host/a%0Ab", @"host\n/Team", @"-host", @"a b/share", nil])
+        assert(!serverAddress(bad, @"smb", &error) && [error length]);
+}
 
 int main(void) {
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
+    checkServerAddresses();
     NSString *dir=[NSString stringWithUTF8String:getenv("LUMEN_RUN")];
     NSString *manifest=[dir stringByAppendingPathComponent:@"drives.json"];
     NSString *label=@"Google Drive · Fixture";

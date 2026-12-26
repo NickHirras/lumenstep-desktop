@@ -1364,6 +1364,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
             [order addObject:row->control];
         }
     }
+    if (alternativeButton) [order addObject:alternativeButton];
     if (cancelButton) [order addObject:cancelButton];
     if (confirmButton) [order addObject:confirmButton];
     return order;
@@ -1636,7 +1637,9 @@ static void LMAnnounce(NSView *view, NSString *text) {
     }
     if ([key isEqual:@"\r"] || [key isEqual:@"\n"] || [key isEqual:@"\003"]) {
         if (![event isARepeat]) {
-            if (explicitConfirmation && [[self window] firstResponder] != confirmButton)
+            if (alternativeButton && [[self window] firstResponder] == alternativeButton)
+                [alternativeButton performClick:self];
+            else if (explicitConfirmation && [[self window] firstResponder] != confirmButton)
                 [self cancel:self];
             else [self submitSheet:self];
         }

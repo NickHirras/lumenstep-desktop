@@ -156,6 +156,17 @@ int main(int argc, const char **argv) {
     assert(harness->callbackFired && !harness->wasConfirmed);
     assert([LMReview activeIn:win] == nil);
 
+    // A separate action such as Guest must be reachable without filling the form.
+    LMFormSheet *login = [LMFormSheet presentFormIn:win header:0 title:@"Sign In" explanation:nil
+        confirm:@"Sign In" target:harness action:@selector(sheetDone:)];
+    [login addField:@"name" label:@"User name" required:YES value:@"" help:nil remedy:@"Enter your name."];
+    [login offerAlternative:@"Guest"];
+    [login focusFieldForKey:@"name" selectingRange:NSMakeRange(0, 0)];
+    assert([login performKeyEquivalent:press(win, @"\t", 0)]);
+    assert([[(NSButton *)[win firstResponder] title] isEqual:@"Guest"]);
+    assert([login performKeyEquivalent:press(win, @"\r", 0)]);
+    assert([login choseAlternative] && !harness->wasConfirmed && ![LMReview activeIn:win]);
+
     for (int tab = 0; tab <= 1; tab++) {
         LMFormSheet *consent = [LMFormSheet presentFormIn:win header:0
             title:@"Show messages?" explanation:nil confirm:@"Show Messages"

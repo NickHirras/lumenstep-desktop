@@ -66,6 +66,22 @@ static NSString *volumeName(NSString *path)
     return nil;
 }
 
+static BOOL networkVolume(NSString *label)
+{
+    return [[[volumeRoots objectForKey:label] objectForKey:@"network"] isKindOfClass:[NSString class]];
+}
+
+static NSString *networkRoot(NSString *path)
+{
+    NSString *name = volumeName(path);
+    return networkVolume(name) ? [[volumeRoots objectForKey:name] objectForKey:@"path"] : nil;
+}
+
+static NSString *remoteRoot(NSString *path)
+{
+    return driveRoot(path) ?: networkRoot(path);
+}
+
 // The image file a volume was opened from, or nil for a real drive.
 static NSString *volumeImage(NSString *label)
 {
@@ -134,6 +150,7 @@ static NSString *displayPathName(NSString *path)
         if ([arcInner length]) return [arcInner lastPathComponent];
         return [driveNames objectForKey:arcFile] ?: [arcFile lastPathComponent];
     }
+    if ([path isEqual:networkRoot(path)]) return volumeName(path);
     return [driveNames objectForKey:path] ?: [path lastPathComponent];
 }
 

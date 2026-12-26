@@ -88,6 +88,7 @@ static BOOL filesPlaceIsUnreachable(int failure)
     case FolderOpening:
         return @"Press Esc to go back.";
     case FolderSilent:
+        if (networkRoot(cur)) return @"Files is still trying. Check your network connection, or go back.";
         if (online) return @"Files is still trying, and will show this folder as soon as it can.\nCheck the internet connection, or go back.";
         if (place) return @"Files is still trying, and will show this folder as soon as it can.\nThe drive may be busy or failing. You can go back.";
         return @"Files is still trying, and will show this folder as soon as it can.\nYou can go back and carry on.";
@@ -96,6 +97,7 @@ static BOOL filesPlaceIsUnreachable(int failure)
         if (filesPlaceIsUnreachable(folderFailure)) return @"Check the internet connection, then try again.";
         if (folderFailure == ENOENT || folderFailure == ENOTDIR) return @"It may have been moved, renamed or deleted.";
         if (folderFailure == EACCES || folderFailure == EPERM) return @"";
+        if (networkRoot(cur)) return @"Check your network connection, then try again.";
         if (online) return [NSString stringWithFormat:@"%@ reported a problem. Try again in a moment.", place ?: @"The account"];
         if (place) return [NSString stringWithFormat:@"%@ reported a problem reading it. Try again, or check the drive for damage.", place];
         return @"The disk reported a problem reading it. Try again.";
@@ -130,7 +132,8 @@ static BOOL filesPlaceIsUnreachable(int failure)
                             : LMDiskSilence - waited;
         if (next > 0) [self performSelector:@selector(folderPhaseTick) withObject:nil afterDelay:next + 0.01];
     } else {
-        [directoryProgress setWorkingDelayed:NO];
+        if (connecting) [directoryProgress setCompleted:0 total:0 label:@"Connecting"];
+        [directoryProgress setWorkingDelayed:connecting != nil];
     }
     if (shown && !waitingShown && getenv("LUMEN_FILES_TEST"))
         NSLog(@"FilesLoading: shown %@", displayPathName([self currentPath]));
