@@ -661,4 +661,6 @@ for part in (install, not_due, bad_requests, finishes, interrupted, adopts, netw
         traceback.print_exc()
 if failed:
     sys.exit('FAILED: ' + ', '.join(failed))
-print(f'Verified first start on Debian {open("/etc/debian_version").read().strip()}: {checked} groups of checks')
+os_name = next((l.split('=', 1)[1].strip('"') for l in open('/etc/os-release').read().splitlines()
+                 if l.startswith('PRETTY_NAME=')), open('/etc/debian_version').read().strip())
+print(f'Verified first start on {os_name}: {checked} groups of checks')

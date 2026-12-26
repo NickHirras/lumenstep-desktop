@@ -21,8 +21,8 @@ trap 'rm -rf "$stage"' EXIT
 if [[ $from == main ]]; then
     run=$(gh api "repos/$GH_REPO/actions/workflows/packages.yml/runs?event=push&branch=main&head_sha=$commit&status=success&per_page=1" \
         --jq '.workflow_runs[0].id // empty')
-    [[ -n $run ]] || { echo "The Debian packages run for $commit on main has not succeeded (yet)." >&2; exit 1; }
-    gh run download "$run" -n debian-amd64 -D "$stage/download"
+    [[ -n $run ]] || { echo "The Ubuntu packages run for $commit on main has not succeeded (yet)." >&2; exit 1; }
+    gh run download "$run" -n ubuntu-amd64 -D "$stage/download"
     bash .github/check-bundles "$stage/download" amd64
     tar -xzf "$stage/download/lumenstep-$suite-$version-amd64.tar.gz" -C "$stage"
     found=$stage/lumenstep-$suite-$version-amd64

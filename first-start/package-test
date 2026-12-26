@@ -31,7 +31,7 @@ name=lumenstep-first-start-test-$$
 trap 'podman rm -f "$name" >/dev/null 2>&1 || :' EXIT
 trap 'exit 1' TERM INT HUP
 podman run -d --name "$name" --systemd=always --cpus=4 -v "$deb:/tmp/first-start.deb:ro" -v "$PWD:/src:ro" \
-    "${LUMEN_TEST_IMAGE:-docker.io/library/debian:trixie}" bash /src/first-start/package-test start >/dev/null
+    "${LUMEN_TEST_IMAGE:-docker.io/library/ubuntu:26.04}" bash /src/first-start/package-test start >/dev/null
 for _ in {1..300}; do
     state=$(podman exec "$name" systemctl is-system-running 2>/dev/null || :)
     [[ $state == running || $state == degraded ]] && break

@@ -70,7 +70,8 @@ def _release():
     if not isinstance(assets, list):
         raise ValueError
     names = {item['name'] for item in assets if item['state'] == 'uploaded'}
-    expected = {arch: f'lumenstep-trixie-{tag[1:]}-{arch}.tar.gz' for arch in ('amd64', 'arm64')}
+    suite = 'trixie' if tag.startswith('v0.') else 'resolute'
+    expected = {arch: f'lumenstep-{suite}-{tag[1:]}-{arch}.tar.gz' for arch in ('amd64', 'arm64')}
     expected.update({'APT': 'lumenstep-apt.tar.gz', 'checksums': 'SHA256SUMS'})
     missing = [label for label, name in expected.items() if name not in names]
     return [f'{tag} · {_date(release["published_at"])}',

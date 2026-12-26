@@ -19,7 +19,7 @@ AS	en_US.UTF-8	en_US.UTF-8	en_US.UTF-8	en_US.UTF-8	en_US.UTF-8	-
 AT	en_GB.UTF-8	en_US.UTF-8	de_AT.UTF-8	de_AT.UTF-8	de_AT.UTF-8	de_AT.UTF-8
 AU	en_AU.UTF-8	en_AU.UTF-8	en_AU.UTF-8	en_AU.UTF-8	en_AU.UTF-8	en_AU.UTF-8
 AW	en_GB.UTF-8	en_US.UTF-8	nl_AW.UTF-8	nl_AW.UTF-8	nl_AW.UTF-8	nl_AW.UTF-8
-AX	en_DK.UTF-8	en_US.UTF-8	fi_FI.UTF-8	fi_FI.UTF-8	fi_FI.UTF-8	-
+AX	en_GB.UTF-8	en_US.UTF-8	fi_FI.UTF-8	fi_FI.UTF-8	fi_FI.UTF-8	-
 AZ	en_GB.UTF-8	en_US.UTF-8	az_AZ.UTF-8	az_AZ.UTF-8	az_AZ.UTF-8	az_AZ.UTF-8
 BA	en_GB.UTF-8	en_US.UTF-8	bs_BA.UTF-8	bs_BA.UTF-8	bs_BA.UTF-8	bs_BA.UTF-8
 BB	en_IN.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-	-
@@ -102,7 +102,7 @@ HK	en_HK.UTF-8	en_HK.UTF-8	en_HK.UTF-8	en_HK.UTF-8	en_HK.UTF-8	en_HK.UTF-8
 HN	en_IN.UTF-8	en_US.UTF-8	es_HN.UTF-8	es_HN.UTF-8	es_HN.UTF-8	es_HN.UTF-8
 HR	en_GB.UTF-8	en_US.UTF-8	hr_HR.UTF-8	hr_HR.UTF-8	hr_HR.UTF-8	hr_HR.UTF-8
 HT	en_GB.UTF-8	en_US.UTF-8	ht_HT.UTF-8	ht_HT.UTF-8	ht_HT.UTF-8	ht_HT.UTF-8
-HU	en_DK.UTF-8	en_US.UTF-8	hu_HU.UTF-8	hu_HU.UTF-8	hu_HU.UTF-8	hu_HU.UTF-8
+HU	en_GB.UTF-8	en_US.UTF-8	hu_HU.UTF-8	hu_HU.UTF-8	hu_HU.UTF-8	hu_HU.UTF-8
 ID	en_IL.UTF-8	en_US.UTF-8	id_ID.UTF-8	id_ID.UTF-8	id_ID.UTF-8	id_ID.UTF-8
 IE	en_IE.UTF-8	en_IE.UTF-8	en_IE.UTF-8	en_IE.UTF-8	en_IE.UTF-8	en_IE.UTF-8
 IL	en_IL.UTF-8	en_IL.UTF-8	en_IL.UTF-8	en_IL.UTF-8	en_IL.UTF-8	en_IL.UTF-8
@@ -111,7 +111,7 @@ IN	en_IN.UTF-8	en_IN.UTF-8	en_IN.UTF-8	en_IN.UTF-8	en_IN.UTF-8	en_IN.UTF-8
 IO	en_GB.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-	-
 IQ	en_IN.UTF-8	en_US.UTF-8	ar_IQ.UTF-8	ar_IQ.UTF-8	ar_IQ.UTF-8	ar_IQ.UTF-8
 IR	en_DK.UTF-8	en_US.UTF-8	fa_IR.UTF-8	fa_IR.UTF-8	fa_IR.UTF-8	fa_IR.UTF-8
-IS	en_GB.UTF-8	en_US.UTF-8	is_IS.UTF-8	is_IS.UTF-8	is_IS.UTF-8	is_IS.UTF-8
+IS	en_IL.UTF-8	en_US.UTF-8	is_IS.UTF-8	is_IS.UTF-8	is_IS.UTF-8	is_IS.UTF-8
 IT	en_GB.UTF-8	en_US.UTF-8	it_IT.UTF-8	it_IT.UTF-8	it_IT.UTF-8	it_IT.UTF-8
 JE	en_GB.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-
 JM	en_IN.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-	-
@@ -135,7 +135,7 @@ LI	en_GB.UTF-8	en_US.UTF-8	de_LI.UTF-8	de_LI.UTF-8	de_LI.UTF-8	de_LI.UTF-8
 LK	en_DK.UTF-8	en_US.UTF-8	si_LK.UTF-8	si_LK.UTF-8	si_LK.UTF-8	si_LK.UTF-8
 LR	en_IN.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_US.UTF-8	-	-
 LS	en_IN.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-	-
-LT	en_DK.UTF-8	en_US.UTF-8	lt_LT.UTF-8	lt_LT.UTF-8	lt_LT.UTF-8	lt_LT.UTF-8
+LT	en_GB.UTF-8	en_US.UTF-8	lt_LT.UTF-8	lt_LT.UTF-8	lt_LT.UTF-8	lt_LT.UTF-8
 LU	en_GB.UTF-8	en_US.UTF-8	fr_LU.UTF-8	fr_LU.UTF-8	fr_LU.UTF-8	fr_LU.UTF-8
 LV	en_GB.UTF-8	en_US.UTF-8	lv_LV.UTF-8	lv_LV.UTF-8	lv_LV.UTF-8	lv_LV.UTF-8
 LY	en_IN.UTF-8	en_US.UTF-8	ar_LY.UTF-8	ar_LY.UTF-8	ar_LY.UTF-8	ar_LY.UTF-8
@@ -199,7 +199,7 @@ SA	en_IN.UTF-8	en_US.UTF-8	ar_SA.UTF-8	ar_SA.UTF-8	ar_SA.UTF-8	ar_SA.UTF-8
 SB	en_IN.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-	-
 SC	en_SC.UTF-8	en_SC.UTF-8	en_SC.UTF-8	en_SC.UTF-8	en_SC.UTF-8	en_SC.UTF-8
 SD	en_IN.UTF-8	en_US.UTF-8	ar_SD.UTF-8	ar_SD.UTF-8	ar_SD.UTF-8	ar_SD.UTF-8
-SE	en_DK.UTF-8	en_US.UTF-8	sv_SE.UTF-8	sv_SE.UTF-8	sv_SE.UTF-8	sv_SE.UTF-8
+SE	en_SE.UTF-8	en_US.UTF-8	en_SE.UTF-8	en_SE.UTF-8	en_SE.UTF-8	en_SE.UTF-8
 SG	en_SG.UTF-8	en_SG.UTF-8	en_SG.UTF-8	en_SG.UTF-8	en_SG.UTF-8	en_SG.UTF-8
 SH	en_GB.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-
 SI	en_GB.UTF-8	en_US.UTF-8	sl_SI.UTF-8	sl_SI.UTF-8	sl_SI.UTF-8	sl_SI.UTF-8
@@ -207,7 +207,7 @@ SJ	en_GB.UTF-8	en_US.UTF-8	nb_NO.UTF-8	nb_NO.UTF-8	nb_NO.UTF-8	-
 SK	en_GB.UTF-8	en_US.UTF-8	sk_SK.UTF-8	sk_SK.UTF-8	sk_SK.UTF-8	sk_SK.UTF-8
 SL	en_IN.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-	-
 SM	en_GB.UTF-8	en_US.UTF-8	it_IT.UTF-8	it_IT.UTF-8	it_IT.UTF-8	-
-SN	en_GB.UTF-8	en_US.UTF-8	ff_SN.UTF-8	ff_SN.UTF-8	ff_SN.UTF-8	ff_SN.UTF-8
+SN	en_GB.UTF-8	en_US.UTF-8	wo_SN.UTF-8	wo_SN.UTF-8	wo_SN.UTF-8	wo_SN.UTF-8
 SO	en_IN.UTF-8	en_US.UTF-8	so_SO.UTF-8	so_SO.UTF-8	so_SO.UTF-8	so_SO.UTF-8
 SR	en_GB.UTF-8	en_US.UTF-8	en_GB.UTF-8	en_GB.UTF-8	-	-
 SS	en_IN.UTF-8	en_US.UTF-8	ar_SS.UTF-8	ar_SS.UTF-8	ar_SS.UTF-8	ar_SS.UTF-8

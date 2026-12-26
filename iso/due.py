@@ -19,7 +19,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 REPOSITORY = os.environ.get('GH_REPO') or 'NickHirras/lumenstep-desktop'
-DEBIAN = 'https://deb.debian.org/debian/dists/trixie/Release'
+UBUNTU = 'http://archive.ubuntu.com/ubuntu/dists/resolute-updates/Release'
 OLD_DAYS = 60
 # Only an ISO brings changes here to a USB drive or to a first start.
 LOOK = {
@@ -67,15 +67,15 @@ def day(snapshot):
     return datetime.datetime.strptime(snapshot, '%Y%m%dT%H%M%SZ').replace(tzinfo=datetime.timezone.utc)
 
 
-def debian_release():
-    """Debian 13's current point release and when it came out."""
-    with urllib.request.urlopen(DEBIAN, timeout=20) as answer:
+def ubuntu_release():
+    """Ubuntu 26.04 LTS's current point release and when it came out."""
+    with urllib.request.urlopen(UBUNTU, timeout=20) as answer:
         text = answer.read(4096).decode()
     fields = dict(line.split(': ', 1) for line in text.splitlines() if ': ' in line)
     return fields['Version'], email.utils.parsedate_to_datetime(fields['Date'])
 
 
-def reasons(iso, updater, snapshot, base, now, debian):
+def reasons(iso, updater, snapshot, base, now, ubuntu):
     """Why an ISO is due by rule. `iso` is the version the last one was made from."""
     if not updater:
         return [f'The installer on the {iso} ISO cannot update itself.']
@@ -85,9 +85,9 @@ def reasons(iso, updater, snapshot, base, now, debian):
     made = day(snapshot)
     age = (now - made).days
     if age > OLD_DAYS:
-        found.append(f"The last ISO's Debian packages are {age} days old.")
-    if debian and debian[1] > made:
-        found.append(f'Debian {debian[0]} came out after the last ISO was made.')
+        found.append(f"The last ISO's Ubuntu packages are {age} days old.")
+    if ubuntu and ubuntu[1] > made:
+        found.append(f'Ubuntu {ubuntu[0]} came out after the last ISO was made.')
     return found
 
 
@@ -98,15 +98,15 @@ def report():
         return
     now = datetime.datetime.now(datetime.timezone.utc)
     try:
-        debian = debian_release()
+        ubuntu = ubuntu_release()
     except (OSError, KeyError, ValueError) as problem:
-        debian = None
-        print(f'Could not ask Debian for its current release ({problem}). Check for a newer one by hand.\n')
+        ubuntu = None
+        print(f'Could not ask Ubuntu for its current release ({problem}). Check for a newer one by hand.\n')
     snapshot = at(tag, 'iso/snapshot')
     updater = at(tag, 'installer/app/update') is not None and snapshot is not None
     with open(os.path.join(ROOT, 'installer/base')) as file:
         base = file.read().strip()
-    found = reasons(tag.removeprefix('v'), updater, snapshot, base, now, debian)
+    found = reasons(tag.removeprefix('v'), updater, snapshot, base, now, ubuntu)
     look = {title: run('git', 'log', '--no-merges', '--format=%h %s', f'{tag}..HEAD', '--', *paths).splitlines()
             for title, paths in LOOK.items()}
     print(f'The last published ISO is on {tag}.\n')
@@ -125,7 +125,7 @@ def report():
     # A new ISO is only as fresh as the snapshot in the release it is made from.
     with open(os.path.join(ROOT, 'iso/snapshot')) as file:
         current = file.read().strip()
-    if reasons(tag.removeprefix('v'), True, current, tag.removeprefix('v'), now, debian):
+    if reasons(tag.removeprefix('v'), True, current, tag.removeprefix('v'), now, ubuntu):
         print(f'\nMove iso/snapshot ({current}) forward before tagging, or the new ISO starts out old.')
 
 

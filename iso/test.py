@@ -92,6 +92,7 @@ systemctl is-active -q apt-daily.timer apt-daily-upgrade.timer
 grep -q 'pam_faillock.so preauth' /etc/pam.d/common-auth
 grep -q "Restore LumenStep" /boot/grub/grub.cfg
 grep -q "^menuentry 'LumenStep GNU/Linux' " /boot/grub/grub.cfg
+never grep -q "^menuentry 'Ubuntu" /boot/grub/grub.cfg
 never grep -q "^menuentry 'Debian" /boot/grub/grub.cfg
 test -z "$(systemctl --failed --no-legend)"
 '''
@@ -426,12 +427,12 @@ def install(run, size='64G', model=DRIVE, disc=False):
     first_start(run, os.path.join(run.dir, 'drive.qcow2'), model)
     if disc:
         return
-    # An update to GRUB puts Debian's startup programs back where they are,
-    # under Debian's name, whatever the menu calls the system.
+    # An update to GRUB puts Ubuntu's startup programs back where they are,
+    # under Ubuntu's name, whatever the menu calls the system.
     folders = run.guest('DEBIAN_FRONTEND=noninteractive dpkg-reconfigure grub-efi-amd64 >/dev/null 2>&1; '
                         'ls /boot/efi/EFI | paste -sd" "', seconds=300)
     run.note(f'startup programs after a GRUB update: {folders}')
-    assert sorted(folders.lower().split()) == ['boot', 'debian'], folders
+    assert sorted(folders.lower().split()) == ['boot', 'ubuntu'], folders
     run.guest(INSTALLED)
     # Kept for the scenarios that start from an installed system.
     run.power('poweroff')

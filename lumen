@@ -46,9 +46,9 @@ if [[ ${1:-} == first-start-test ]]; then
     bash first-start/app/unit-test
     exec bash first-start/app/ui-test "$@"
 fi
-python3 -B desktop/image_cache.py ensure localhost/ubuntu-lumen-dev Containerfile .
+python3 -B desktop/image_cache.py ensure localhost/lumen-dev Containerfile .
 opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
-image=localhost/ubuntu-lumen-dev
+image=localhost/lumen-dev
 mode=${1:-run}
 case $mode in
   editor-test)

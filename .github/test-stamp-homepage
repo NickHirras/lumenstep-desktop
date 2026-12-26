@@ -7,18 +7,18 @@ desktop=${1:?Supply the path to a lumenstep-desktop .deb}
 version=$(dpkg-deb -f "$desktop" Version)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage"/{apt/trixie,apps/virtual-machines}
-cp "$desktop" "$stage/apt/trixie/lumenstep-desktop_${version}_all.deb"
+mkdir -p "$stage"/{apt/resolute,apps/virtual-machines}
+cp "$desktop" "$stage/apt/resolute/lumenstep-desktop_${version}_all.deb"
 page=apps/virtual-machines/index.html
 for platforms in '' amd64 arm64 'amd64 and arm64'; do
     cp docs/index.html "$stage/"
     cp "docs/$page" "$stage/$page"
     for arch in amd64 arm64; do
-        package="$stage/apt/trixie/lumenstep-virtual-machines_${version}_${arch}.deb"
+        package="$stage/apt/resolute/lumenstep-virtual-machines_${version}_${arch}.deb"
         if [[ $platforms == *"$arch"* ]]; then touch "$package"; else rm -f "$package"; fi
     done
     bash .github/stamp-homepage "$stage"
-    grep -qF "Try LumenStep v${version%-*}" "$stage/index.html"
+    grep -qF "Download LumenStep v${version%-*}" "$stage/index.html"
     if [[ -z $platforms ]]; then
         cmp "docs/$page" "$stage/$page"
         grep -qF 'sudo apt install ./lumenstep-virtual-machines_*.deb' "$stage/$page"

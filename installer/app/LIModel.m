@@ -575,8 +575,8 @@ static const long long LIStartupRoom = 32LL << 20;
         return nil;
     }
     for (id entry in starts) {
-        // LumenStep starts through Debian's signed programs, under Debian's name.
-        if ([[LIString(entry) lowercaseString] isEqual:@"debian"]) {
+        // LumenStep starts through Ubuntu's signed programs, under Ubuntu's name.
+        if ([[LIString(entry) lowercaseString] isEqual:@"ubuntu"]) {
             *stop = [LIStop shareStop:@"stop.sameStart" subject:subject];
             return nil;
         }

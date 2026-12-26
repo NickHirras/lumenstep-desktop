@@ -169,7 +169,7 @@ int main(void) {
     NSCAssert(LMParseNumber(@"1.234.567,89", &number) && fabs(number - 1234567.89) < 1e-6 && LMParseNumber(@"0,5", &number), @"a comma");
     roundTrip(day);
     live(@"Swiss by hand", "de_CH.UTF-8", "de_CH.UTF-8", "de_CH.UTF-8");
-    CHECK(LMFormatNumber(1234567.891, 2), @"1’234’567.89");
+    CHECK(LMFormatNumber(1234567.891, 2), @"1'234'567.89");
     roundTrip(day);
 
     // What is read, whatever the place.

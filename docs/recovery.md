@@ -1,4 +1,4 @@
-# Resume work after reinstalling Debian
+# Resume work after reinstalling Ubuntu 26.04 LTS
 
 ## Before wiping a workstation
 
@@ -7,7 +7,7 @@
 3. Check pending changes in Online Accounts. Resolve uncertain sends against Sent before retrying. Keep a private backup of ~/.local/share/lumenstep/online-accounts/ if needed. Reconnect through GOA after the reinstall. Never copy a live socket or assume queued changes reached Google.
 4. Save the matching release or Actions artifact off the machine if installing offline. Debian dependencies still need APT access or a local mirror. Actions artifacts expire. The repository holds the source and build instructions. It cannot restore local chat history, container caches or uncommitted work.
 
-## Fresh Debian 13
+## Fresh Ubuntu 26.04 LTS
 
 Keep any existing desktop available as a fallback. On a fresh development machine install the prerequisites as an administrator, then use a regular account for builds.
 
@@ -26,20 +26,20 @@ If rootless Podman fails, check the user's subordinate UID and GID ranges and st
 
 ## Use a hosted build
 
-Download from [Releases](https://github.com/NickHirras/lumenstep-desktop/releases) or the successful **Debian packages** run for your commit in [Actions](https://github.com/NickHirras/lumenstep-desktop/actions/workflows/packages.yml). For a branch build use the run's **debian-amd64** or **debian-arm64** artifact. From the clone you can also use the following commands.
+Download from [Releases](https://github.com/NickHirras/lumenstep-desktop/releases) or the successful **Ubuntu packages** run for your commit in [Actions](https://github.com/NickHirras/lumenstep-desktop/actions/workflows/packages.yml). For a branch build use the run's **ubuntu-amd64** or **ubuntu-arm64** artifact. From the clone you can also use the following commands.
 
 ```bash
 gh run list --workflow packages.yml --branch main --status success
 # Choose the run whose head SHA matches your intended commit. On arm64, replace amd64 below.
-gh run download RUN_ID -n debian-amd64 -D build/download
+gh run download RUN_ID -n ubuntu-amd64 -D build/download
 cd build/download
 sha256sum -c SHA256SUMS
-tar xzf lumenstep-trixie-*-amd64.tar.gz
-cd lumenstep-trixie-*-amd64
+tar xzf lumenstep-resolute-*-amd64.tar.gz
+cd lumenstep-resolute-*-amd64
 sha256sum -c SHA256SUMS
 ```
 
-Follow **Install local builds on Debian** in the extracted README.md. Install via APT, then select **LumenStep** at login. Choose **LumenStep (Preview)** for offline sample data. Keep only one version in the installation directory.
+Follow **Install on Ubuntu 26.04 LTS** in the extracted README.md. Install via APT, then select **LumenStep** at login. Choose **LumenStep (Preview)** for offline sample data. Keep only one version in the installation directory.
 
 ### When a package run is slow
 
@@ -51,7 +51,7 @@ On amd64, `bash installer/build-engine --key` prints the key for the Calamares m
 
 ## Release procedure
 
-The [workflow](../.github/workflows/packages.yml) builds the Debian 13 packages for main, pull requests to main and manual runs. amd64 and arm64 build and run the same checks in parallel on native runners, so a release waits only for the slower one. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Bump the Debian version in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
+The [workflow](../.github/workflows/packages.yml) builds the Ubuntu 26.04 LTS packages for main, pull requests to main and manual runs. amd64 and arm64 build and run the same checks in parallel on native runners, so a release waits only for the slower one. Only a pushed tag matching `v` followed by the exact login/version string publishes a GitHub Release. Its commit must be on main. Versions follow Ubuntu-aligned `YY.MM.PATCH-REV` numbering starting at `26.04.0-1`. Bump `login/version` in a reviewed commit before publishing changed binaries. Test the resulting main build and check the repository's tag rules first.
 
 The amd64 build also makes `lumenstep-installer`, the live session and installer of the USB drive, and the release's archive carries it: an installer on a USB drive looks there for a newer one and offers to [update itself](installer.md#updating-the-installer). `.github/check-bundles` and `login/sign-release` both stop a release whose amd64 bundle lacks it. It is the one package arm64 does not have. Like every package it is only seen as newer under a new version, so a fix to the installer reaches USB drives with the release that follows it.
 
@@ -70,7 +70,7 @@ tag="v$(cat login/version)"
 git tag -a "$tag" -m "LumenStep $tag" && git push origin "refs/tags/$tag"
 ```
 
-The publish job reuses the verified `debian-amd64` and `debian-arm64` build artifacts from the matching `main` commit run when available (falling back to a full build of both otherwise), signs each APT repository and attaches the combined archive to the release, automatically selecting matching release notes from `docs/release-<version>.md` (or `docs/release-<major.minor>.md` for `.0` releases). It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs directly on `docs/` updates to `main` and after successful release tag builds, deploying docs plus verified repositories from the latest release. After signature checks, `.github/stamp-homepage` reads both desktop metapackages, adds arm64 to the supported architectures when the release has it, adds the upstream version to the Try button and links to the matching release tag. Keep the release-version and arm64 markers when editing the button. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
+The publish job reuses the verified `ubuntu-amd64` and `ubuntu-arm64` build artifacts from the matching `main` commit run when available (falling back to a full build of both otherwise), signs each APT repository and attaches the combined archive to the release, automatically selecting matching release notes from `docs/release-<version>.md` (or `docs/release-<major.minor>.md` for `.0` releases). It needs only GitHub's workflow token and the `LUMEN_APT_SIGNING_SUBKEY` secret in the tag-restricted `apt-signing` environment. Never move published tags or reuse versions. The Website workflow runs directly on `docs/` updates to `main` and after successful release tag builds, deploying docs plus verified repositories from the latest release. After signature checks, `.github/stamp-homepage` reads both desktop metapackages, adds arm64 to the supported architectures when the release has it, adds the upstream version to the Download button and links to the matching release tag. Keep the release-version and arm64 markers when editing the page. If needed, rerun it manually. Keep Pages in GitHub Actions mode.
 
 The [Virtual Machines page](apps/virtual-machines/index.html) shows local build instructions until the signed repository includes the optional package. The same script switches to the APT command and names the available architectures. After editing the `vm-availability` paragraph or install command, run `bash .github/test-stamp-homepage build/packages/lumenstep-desktop_*_all.deb` to check both versions of the page.
 
@@ -82,7 +82,7 @@ Most releases need no ISO of their own: an installer on a USB drive updates itse
 ./lumen iso-due
 ```
 
-It names the rules that call for one: the last ISO's installer cannot update itself or is older than `installer/base`, its Debian packages are more than 60 days old, or Debian has had a point release since. It also lists changes to the live system, Welcome and first start, which reach new installations only with an ISO. Weigh those yourself, and any serious fix to a fresh or offline installation. The release's own workflow run repeats the answer in its summary.
+It names the rules that call for one: the last ISO's installer cannot update itself or is older than `installer/base`, its Ubuntu packages are more than 60 days old, or Ubuntu has had a point release since. It also lists changes to the live system, Welcome and first start, which reach new installations only with an ISO. Weigh those yourself, and any serious fix to a fresh or offline installation. The release's own workflow run repeats the answer in its summary.
 
 1. **Rehearse** when the ISO or its tests changed. Once the main build of the commit is green, run `gh workflow run iso.yml`. It builds and tests an ISO from main's packages and publishes nothing.
 2. **Build** after the release is out: `gh workflow run iso.yml -f release=v0.12.0-1`. It takes the packages from that release's signed archive and everything else from its tag, and runs the [virtual machine tests](installer.md#build-and-test) except those beside another system. Run `./lumen iso-test beside` locally when that part changed.

@@ -2,7 +2,7 @@
 # Offline build of patched labwc (native Wayland-only and XWayland-enabled)
 # on top of the cached labwc-toolchain stage.
 
-FROM localhost/ubuntu-lumen-labwc-toolchain:latest
+FROM localhost/lumen-labwc-toolchain:latest
 WORKDIR /native
 COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
 COPY desktop/greeter-background.h desktop/arrange.h desktop/session-windows.h desktop/beside.h desktop/window-spring.h \

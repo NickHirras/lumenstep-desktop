@@ -127,11 +127,18 @@ install -m755 login/boot/{postinst,prerm,postrm} "$dest/DEBIAN/"
 finish 'LumenStep Dusk themes for GRUB and Plymouth'
 
 begin branding all
+ver_short=${version%%-*}
+ver_series=$(cut -d. -f1-2 <<<"$ver_short")
+if [[ $ver_short == "$ver_series.0" ]]; then
+    ver_label="$ver_series LTS"
+else
+    ver_label="$ver_short LTS"
+fi
 cat >"$work/os-release" <<EOF
-PRETTY_NAME="LumenStep ${version%%-*} (26.04 LTS)"
+PRETTY_NAME="LumenStep $ver_label"
 NAME="LumenStep"
-VERSION_ID="26.04"
-VERSION="${version%%-*} (Ubuntu 26.04 LTS)"
+VERSION_ID="$ver_series"
+VERSION="$ver_short LTS (Resolute)"
 VERSION_CODENAME=resolute
 ID=lumenstep
 ID_LIKE="ubuntu debian"
@@ -144,9 +151,9 @@ EOF
 install -Dm644 "$work/os-release" "$dest/usr/lib/os-release"
 cat >"$work/lsb-release" <<EOF
 DISTRIB_ID=LumenStep
-DISTRIB_RELEASE=26.04
+DISTRIB_RELEASE=$ver_series
 DISTRIB_CODENAME=resolute
-DISTRIB_DESCRIPTION="LumenStep ${version%%-*} (26.04 LTS)"
+DISTRIB_DESCRIPTION="LumenStep $ver_label"
 EOF
 install -Dm644 "$work/lsb-release" "$root/branding/lsb-release"
 install -Dm644 login/branding/51lumenstep-ubuntu-origins "$dest/etc/apt/apt.conf.d/51lumenstep-ubuntu-origins"

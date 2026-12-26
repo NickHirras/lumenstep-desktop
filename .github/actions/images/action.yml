@@ -12,7 +12,7 @@ runs:
       env:
         GROUP: ${{ inputs.group }}
       run: |
-        prefix="lumen-v3-$(dpkg --print-architecture)-$GROUP-"
+        prefix="lumen-v4-$(dpkg --print-architecture)-$GROUP-"
         key=$(python3 -B desktop/image_cache.py ci-key --group "$GROUP")
         echo "key=$prefix$key" >>"$GITHUB_OUTPUT"
         # The base archive has many images. Reuse unchanged ones on a partial hit.
@@ -35,11 +35,10 @@ runs:
           podman load -q -i "$archive"
           rm "$archive"
         fi
-        image=docker.io/library/debian:trixie-slim
+        image=docker.io/library/ubuntu:26.04
         if ! podman image exists "$image" && ! podman pull "$image"; then
           # Docker Hub can rate-limit anonymous pulls on shared runners.
-          digest=sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
-          id=$(podman pull -q "public.ecr.aws/docker/library/debian@$digest")
+          id=$(podman pull -q public.ecr.aws/docker/library/ubuntu:26.04)
           podman tag "$id" "$image"
         fi
         python3 -B desktop/image_cache.py prepare "$GROUP"

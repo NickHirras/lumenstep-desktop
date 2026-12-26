@@ -12,7 +12,7 @@ LumenStep Desktop is an experimental Wayland desktop for Linux. Run the shell in
 
 ## Try it in a window
 
-On Linux, start from a Wayland session with Git, Python 3, rootless Podman and slirp4netns installed. The first build downloads Debian 13 packages and sources.
+On Linux, start from a Wayland session with Git, Python 3, rootless Podman and slirp4netns installed. The first build downloads Ubuntu 26.04 LTS packages and sources.
 
 ```sh
 git clone https://github.com/NickHirras/lumenstep-desktop.git
@@ -30,32 +30,32 @@ To try the new [Lumen console](#lumen-console) in the demo, open **Terminal** an
 
 `./lumen iso` builds a live ISO for amd64 PCs with UEFI. It starts LumenStep from a USB drive without changing the computer, with Secure Boot left on. **Install LumenStep** in the dock then puts it on a whole drive, or beside the Windows or Linux already there when that is safe: one question per page, nothing written before a confirmation that names the drive, and a system that keeps saved copies of itself before every update. **Restore LumenStep** goes back to one, from the desktop or from the startup menu when the desktop won't start. At the first sign-in on the installed system, **Welcome** offers a picture, online accounts and the assistant, each of which can be skipped and done later in System Settings, asks before sending a report of what the computer is made of, and shows where things are on the desktop. [The installer notes](docs/installer.md) cover the build, the drive layout and the tests, and [the Welcome notes](docs/welcome.md) the first sign-in. Encryption is not built yet. The [amd64 ISO](https://lumenstep.org/iso/) is available to try in Virtual Machines.
 
-## Install the Debian packages
+## Install on Ubuntu 26.04 LTS
 
-On Debian 13 (amd64 or arm64) with curl, [review the installer](https://lumenstep.org/install.sh) and run
+Start from the [Live ISO](https://lumenstep.org/iso/) on an amd64 UEFI PC, or add LumenStep to an existing **Ubuntu 26.04 LTS (Resolute)** system (`amd64` or `arm64`) with curl: [review the install script](https://lumenstep.org/install.sh) and run
 
 ```bash
 curl -fsSL https://lumenstep.org/install.sh | bash
 ```
 
-The script verifies and installs the LumenStep archive key and APT source, refreshes APT and asks you to confirm the desktop installation. Updates arrive through APT. If curl is missing, run `sudo apt install curl ca-certificates` first.
+The script verifies and installs the LumenStep archive key and APT source (`https://lumenstep.org/apt/resolute/`), refreshes APT and asks you to confirm the desktop installation. Releases use Ubuntu-aligned `YY.MM.PATCH-REV` versions starting at `26.04.0-1`. Updates arrive through APT. If curl is missing, run `sudo apt install curl ca-certificates` first.
 
-For a minimal Debian installation, leave desktop environments unchecked in the Debian installer. With default recommendations and no existing display manager, the 0.7 packages install Lumen Greeter on Wayland using greetd. Upgrades from 0.5 can keep using SDDM. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
+For a minimal Ubuntu server installation, leave desktop environments unchecked. With default recommendations and no existing display manager, the packages install Lumen Greeter on Wayland using greetd. Reboot after a fresh install, then select **LumenStep**. If you already have a Wayland-capable login manager, log out and select the session there.
 
-The full desktop includes the [LumenStep boot theme](login/README.md#startup-and-shutdown) even with `--no-install-recommends`. It applies the greeter’s Dusk artwork to GRUB and Plymouth system-wide. The minimal session leaves boot settings unchanged.
+The full desktop includes the [LumenStep boot theme](login/README.md#startup-and-shutdown) and OS branding (`lumenstep-branding`) even with `--no-install-recommends`. It applies the greeter’s Dusk artwork to GRUB and Plymouth system-wide. The minimal session leaves boot settings unchanged.
 
-[Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally. See [release notes](docs/release-0.7.md) for the Debian 13 install commands.
+[Download the latest release](https://github.com/NickHirras/lumenstep-desktop/releases/latest) or build locally.
 
-Install on **Debian 13 (Trixie), on amd64 or arm64,** with systemd-logind. Debian Sid is no longer supported. 0.9.0-2 was the last release with Sid packages. Back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [Read the 0.3 migration notes](login/README.md#upgrading-from-03) before upgrading. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
+Install on **Ubuntu 26.04 LTS (Resolute), on amd64 or arm64,** with systemd-logind. Back up your home first. **LumenStep runs directly as your Linux account.** Files, Terminal and other apps have normal access to your actual data and system services. [GitHub Releases](https://github.com/NickHirras/lumenstep-desktop/releases) provides checksummed bundles.
 
-1. Build with `./lumen packages`. The packages for Debian 13 are written to `build/packages/`.
-2. Copy that directory’s `.deb` files into an empty directory on the target machine. You can also extract the matching `build/lumenstep-trixie-<version>-<arch>.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Debian dependencies.
+1. Build with `./lumen packages`. The packages for Ubuntu 26.04 LTS are written to `build/packages/`.
+2. Copy that directory’s `.deb` files into an empty directory on the target machine. You can also extract the matching `build/lumenstep-resolute-<version>-<arch>.tar.gz` bundle and run `sha256sum -c SHA256SUMS` inside its directory. Open a Bash terminal there and install the full desktop with APT so it can resolve Ubuntu dependencies.
 
    ```bash
    sudo apt update
-   # On a minimal Debian system, include ./lumenstep-greeter_*.deb
+   # On a minimal Ubuntu system, include ./lumenstep-greeter_*.deb
    # in the same command below if you need a graphical login.
-   sudo apt install ./lumenstep-{desktop,boot,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal,welcome,inference}_*.deb
+   sudo apt install ./lumenstep-{desktop,boot,branding,session,accounts,compositor,shell,runtime,theme,calendar,contacts,controls,files,mail,store,editor,preview,reader,recorder,music,tv,camera,fonts,activity,calculator,dictionary,chess,terminal,welcome,inference}_*.deb
    ```
 
 3. Log out. Pick **LumenStep** in the login screen’s session selector and sign in. **LumenStep (Preview)** runs with temporary sample data. The installer leaves your existing default desktop unchanged.

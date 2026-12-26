@@ -32,7 +32,7 @@ if [[ ${1:-} == session ]]; then
 fi
 
 cd "$(dirname "$0")/.."
-image=${LUMEN_TEST_IMAGE:-localhost/ubuntu-lumen-desktop}
+image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 root_out=$PWD/build/casting
 rm -rf "$root_out" && mkdir -p "$root_out"
 

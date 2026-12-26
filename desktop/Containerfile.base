@@ -55,7 +55,7 @@ WORKDIR /locker
 COPY login/locker/ /locker/
 RUN bash /locker/build
 
-FROM localhost/ubuntu-lumen-dev:latest
+FROM localhost/lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
 # Keep /var/lib/apt/lists populated so offline LumenStore and drag-test have
 # the Debian package catalog while /var/cache/apt/archives stays clean.

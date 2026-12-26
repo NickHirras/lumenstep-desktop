@@ -3,7 +3,7 @@
 set -euo pipefail
 source login/suite
 mkdir -p "$vm"
-image=localhost/ubuntu-lumen-login-vm
+image=localhost/lumen-login-vm
 podman build -q -t "$image" -f login/Containerfile.vm .
 id=$(podman image inspect -f '{{.Id}}' "$image")
 if [[ -f "$vm"/disk.raw && -f "$vm"/image-id &&

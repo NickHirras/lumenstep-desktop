@@ -12,7 +12,7 @@ set -euo pipefail
 
 if [[ ${1:-} != inside ]]; then
     cd "$(dirname "$0")/.."
-    image=${LUMEN_FORMATS_TEST_IMAGE:-localhost/ubuntu-lumen-formats-test}
+    image=${LUMEN_FORMATS_TEST_IMAGE:-localhost/lumen-formats-test}
     podman build -q -t "$image" -f desktop/Containerfile.formats-test desktop
     exec podman run --rm --init --network=none --cpus=4 -v "$PWD/desktop:/desktop:ro" \
         -v "$PWD/installer/engine/finish:/finish:ro" -v "$PWD/kit/LumenFormatsTable.h:/kit/LumenFormatsTable.h:ro" \

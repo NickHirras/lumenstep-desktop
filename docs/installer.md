@@ -20,7 +20,7 @@ This page is for people working on it. It covers the build, the design, the driv
 
 The build is one command and its inputs are pinned:
 
-- Debian packages come from `snapshot.debian.org` at the date in `iso/snapshot`, and the base image is named by digest in `iso/Containerfile.live`.
+- Ubuntu packages come from the Ubuntu 26.04 LTS (`resolute`) archives (`iso/Containerfile.live`), and `iso/snapshot` records the build's timestamp.
 - LumenStep packages are built from the checkout by the usual package build, with `LUMEN_INSTALLER=1` adding `lumenstep-installer`.
 - File times and the ISO's identifiers come from the snapshot date. `squashfs` and `xorriso` run with fixed orders and times. The startup image is made with that date too, and the day each system account was created is set to it.
 - Nothing made at random during the build is kept. Debian's self-signed certificate (`ssl-cert`) is removed from the image, and the installer makes each installed computer its own.
@@ -39,15 +39,15 @@ The ISO is amd64 and UEFI only. Not every release has one. The [Live ISO workflo
 
 | Part | Source | Notes |
 | --- | --- | --- |
-| Startup | Debian's signed shim, GRUB and kernel, unmodified | Secure Boot works with the keys every PC ships with. Nothing is enrolled. |
+| Startup | Ubuntu's signed shim, GRUB and kernel, unmodified | Secure Boot works with the keys every PC ships with (`EFI/ubuntu`). Nothing is enrolled. |
 | Live system | `live-boot`, one squashfs | Runs from memory and the USB drive. Uses no swap and mounts no internal drive. |
 | Desktop | The same `lumenstep-*` packages as the APT archive | Signed in as a temporary `live` account with no password. |
-| Browser | Firefox ESR from Debian | Pinned beside Files in the dock. |
+| Browser | Epiphany (or Firefox / Chromium) | Pinned beside Files in the dock. |
 | Installer | `lumenstep-installer`, for the USB drive only | The app, its helpers and the engine configuration. Removed from the installed system. The archive carries it for one purpose: a USB drive [updating its installer](#updating-the-installer). |
 | Saved copies | `lumenstep-restore` | See [restore/README.md](../restore/README.md). |
-| Protection | `lumenstep-protection` | A 30-second wait after five wrong passwords, and updates installed on their own: Debian's security updates and LumenStep's own packages. Neither runs from the USB drive: its account has no password, and `lumenstep-installer` holds the update timers back. See [protection/README.md](../protection/README.md). |
+| Protection | `lumenstep-protection` | A 30-second wait after five wrong passwords, and updates installed on their own: Ubuntu's security updates and LumenStep's own packages. Neither runs from the USB drive: its account has no password, and `lumenstep-installer` holds the update timers back. See [protection/README.md](../protection/README.md). |
 | First start | `lumenstep-first-start` | For a computer set up for someone else: at the first start the owner joins a network, checks the time zone, gives a name and a password, and is signed in. Does nothing without the installer's marker, which the installer leaves when someone chooses [**Set Up for Someone Else**](#setting-up-for-someone-else). See [first-start/README.md](../first-start/README.md). |
-| Updates | Debian's archive and `lumenstep-archive` | An installed system updates from `deb.debian.org` and from LumenStep's signed archive, each day and without asking. Nothing restarts or logs anyone out: the desktop says once when a restart or a new login finishes an update. The build checks the archive key against the one `docs/install.sh` pins. |
+| Updates | Ubuntu's archive and `lumenstep-archive` | An installed system updates from Ubuntu's archive and from LumenStep's signed archive (`https://lumenstep.org/apt/resolute/`), each day and without asking. Nothing restarts or logs anyone out: the desktop says once when a restart or a new login finishes an update. The build checks the archive key against the one `docs/install.sh` pins. |
 
 ## Design
 
@@ -58,12 +58,12 @@ Install LumenStep (installer/app, GNUstep)       asks one question per page, run
    │  JSON lines over a pipe, password on stdin only
 engine (installer/engine/engine, Python, root)   checks the request, holds one lock, keeps the log
    │  starts, out of sight
-Calamares 3.3.14 from Debian                     does all the work with its stock modules
+Calamares 3.3.14 from Ubuntu                     does all the work with its stock modules
    └ lumenpilot (installer/engine/Pilot.cpp)     stands in for Calamares' pages: hands it the answers,
                                                  reports progress and the outcome
 ```
 
-Calamares was evaluated first, as asked, and chosen: it is in Debian 13, its partition module is the KDE Partition Manager core that Debian and many other systems ship, and its job list covers everything from the layout to the signed boot chain. Its own pages do not meet the brief (they speak of partitions and mount points), so it runs with `QT_QPA_PLATFORM=offscreen` and LumenStep draws every screen. `lumenpilot` is the one piece of C++: a Calamares view module, built against Debian's Calamares in `installer/Containerfile.engine`, that takes the place of the stock `partition` pages. It calls the same core functions the stock pages call. The ISO build fails if the Calamares on the image is not the version the module was built against.
+Calamares was evaluated first, as asked, and chosen: it is in Ubuntu 26.04 LTS, its partition module is the KDE Partition Manager core that Ubuntu and many other systems ship, and its job list covers everything from the layout to the signed boot chain. Its own pages do not meet the brief (they speak of partitions and mount points), so it runs with `QT_QPA_PLATFORM=offscreen` and LumenStep draws every screen. `lumenpilot` is the one piece of C++: a Calamares view module, built against Ubuntu's Calamares in `installer/Containerfile.engine`, that takes the place of the stock `partition` pages. It calls the same core functions the stock pages call. The ISO build fails if the Calamares on the image is not the version the module was built against.
 
 To install beside another system the same division holds. `lumenpilot` asks Calamares whether the other system's volume can give up room and how much, and when told to, has Calamares shrink it and lay LumenStep out in the space: the steps Calamares' own "install alongside" page takes. Whether it is safe to touch that volume at all is the engine's to answer before anything is asked of Calamares, and it answers with the tools each system ships for the purpose, none of which writes: `ntfsresize --info`, the first block of `hiberfil.sys` and `ntfs-3g.probe --readwrite` for Windows, `dumpe2fs -h` for ext4, `blkid` for a sleeping Linux, and a read-only look at the startup volume for whose startup programs it holds. `installer/engine/test_engine.py` runs those looks on scratch images and checks that not one byte of an image changes. `./lumen installer-test` runs it with this machine's tools, and `./lumen iso` runs it inside the live system it has just built, where a missing tool or a failed check stops the build.
 

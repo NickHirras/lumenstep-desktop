@@ -46,7 +46,20 @@ seen() {
     echo "Never reported in $2: $1"; return 1
 }
 env -u DISPLAY /tmp/clip-test -GSBackend libgnustep-wayland -GSSuppressAppIcon YES
-env -u DISPLAY /tmp/glyphs-test /out/glyphs.png -GSBackend libgnustep-wayland -GSSuppressAppIcon YES
+# Ubuntu enables LCD RGB subpixel antialiasing by default, which colors the
+# edges of monochrome text. Disable subpixel RGB while checking color emoji
+# versus monochrome outline fallback.
+cat >/tmp/glyphs-fonts.conf <<'FONTS'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+  <match target="font">
+    <edit name="rgba" mode="assign"><const>none</const></edit>
+  </match>
+</fontconfig>
+FONTS
+env -u DISPLAY FONTCONFIG_FILE=/tmp/glyphs-fonts.conf /tmp/glyphs-test /out/glyphs.png -GSBackend libgnustep-wayland -GSSuppressAppIcon YES
 # A real wheel through Weston: one event per notch, counted once, whatever the
 # compositor's axis calibration. Weston omits axis_source and sends discrete steps.
 env -u DISPLAY WAYLAND_DEBUG=client /tmp/scroll-live -GSBackend libgnustep-wayland -GSSuppressAppIcon YES \

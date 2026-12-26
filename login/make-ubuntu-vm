@@ -22,8 +22,8 @@ rm -rf "$context"
 mkdir -p "$context/packages"
 cp "$packages"/lumenstep-*_"$version"_*.deb "$context/packages/"
 
-rootfs_img=localhost/ubuntu-lumen-vm-rootfs
-tools_img=localhost/ubuntu-lumen-vm-tools
+rootfs_img=localhost/lumen-vm-rootfs
+tools_img=localhost/lumen-vm-tools
 
 echo "==> Building Ubuntu 26.04 LTS + LumenStep rootfs image..."
 podman build -t "$rootfs_img" -f login/Containerfile.ubuntu-vm "$context"

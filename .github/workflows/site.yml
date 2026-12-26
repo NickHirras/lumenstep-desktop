@@ -7,7 +7,7 @@ on:
       - '.github/stamp-homepage'
       - '.github/workflows/site.yml'
   workflow_run:
-    workflows: [Debian packages]
+    workflows: [Ubuntu packages]
     types: [completed]
   workflow_dispatch:
 
@@ -48,7 +48,7 @@ jobs:
         run: |
           gh release download --pattern lumenstep-apt.tar.gz
           tar -xzf lumenstep-apt.tar.gz -C docs apt
-          test -d docs/apt/trixie
+          test -d docs/apt/resolute || test -d docs/apt/trixie
           # Verify every repository in the release, including ones this branch no longer builds.
           for repository in docs/apt/*/; do
             (cd "$repository"

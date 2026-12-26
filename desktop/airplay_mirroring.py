@@ -259,8 +259,8 @@ def alac_frame(pcm: bytes) -> bytes:
 
 class AacEld:
     """An encoder of AAC-ELD: Fraunhofer's FDK AAC library, where the computer
-    has it (Debian's libfdk-aac2t64, in its non-free section, which the shell
-    package recommends). AAC-ELD is the form a sender gives a television a
+    has it (Ubuntu's libfdk-aac2 from universe, which the shell package
+    recommends). AAC-ELD is the form a sender gives a television a
     screen's sound in, and the television this was tried on plays no other.
     Nothing else encodes it, so the library is looked for when sound is wanted
     and never required: without it such a television gets the picture alone."""
@@ -316,7 +316,10 @@ class AacEld:
         self._ask(self._lib.aacEncOpen(ctypes.byref(self._handle), 0, 2))
         try:
             for setting, value in self._SETTINGS:
-                self._ask(self._lib.aacEncoder_SetParam(self._handle, setting, value))
+                error = self._lib.aacEncoder_SetParam(self._handle, setting, value)
+                # Ubuntu's fdk-aac-free omits SBR (already off) and answers 0x23 when asked for it.
+                if not (setting == 0x0104 and value == 0 and error == 0x23):
+                    self._ask(error)
             self._ask(self._lib.aacEncEncode(self._handle, None, None, None, None))     # takes the settings
             info = (ctypes.c_uint * 128)()                                              # AACENC_InfoStruct, with room
             self._ask(self._lib.aacEncInfo(self._handle, info))

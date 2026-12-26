@@ -9,7 +9,7 @@ aa_ER	DMY/	12	1	.		3	A4	metric
 aa_ET	DMY/	12	0	.	,	3	A4	metric
 af_ZA	YMD-	24	0	,	 	3	A4	metric
 agr_PE	DMY/	24	0	,	.	3	A4	metric
-ak_GH	MDY/	12	1	.	,	3	A4	metric
+ak_GH	DMY/	12	1	.	,	3	A4	metric
 am_ET	DMY/	12	0	.	,	3	A4	metric
 an_ES	DMY/	24	1	,	.	3	A4	metric
 anp_IN	DMY/	12	0	.	,	3	A4	metric
@@ -66,15 +66,15 @@ crh_RU	DMY.	24	1	,	 	3	A4	metric
 crh_UA	DMY.	24	1	,	.	3	A4	metric
 cs_CZ	DMY.	24	1	,	 	3	A4	metric
 csb_PL	YMD-	24	1	,	 	3	A4	metric
-cv_RU	DMY.	24	1	,	 	3	A4	metric
+cv_RU	YMD.	24	1	,	 	3	A4	metric
 cy_GB	DMY/	24	1	.	,	3	A4	metric
 da_DK	DMY.	24	1	,	.	3	A4	metric
 de_AT	DMY.	24	1	,	 	3	A4	metric
 de_BE	DMY.	24	1	,	.	3	A4	metric
-de_CH	DMY.	24	1	.	’	3	A4	metric
+de_CH	DMY.	24	1	.	'	3	A4	metric
 de_DE	DMY.	24	1	,	.	3	A4	metric
 de_IT	DMY.	24	1	,	.	3	A4	metric
-de_LI	DMY.	24	1	.	’	3	A4	metric
+de_LI	DMY.	24	1	.	'	3	A4	metric
 de_LU	DMY.	24	1	,	.	3	A4	metric
 doi_IN	DMY/	12	0	.	,	3	A4	metric
 dsb_DE	DMY.	24	1	,	.	3	A4	metric
@@ -96,11 +96,13 @@ en_NG	DMY/	24	1	.	,	3	A4	metric
 en_NZ	DMY/	12	1	.	,	3	A4	metric
 en_PH	MDY/	12	0	.	,	3	Letter	metric
 en_SC	DMY/	24	1	.	,	3	A4	metric
+en_SE	YMD-	24	1	,	 	3	A4	metric
 en_SG	DMY/	12	0	.	,	3	A4	metric
 en_US	MDY/	12	0	.	,	3	Letter	US
 en_ZA	YMD/	24	0	,	 	3	A4	metric
 en_ZM	DMY/	12	1	.	,	3	A4	metric
 en_ZW	DMY/	24	0	.	,	3	A4	metric
+eo_US	YMD-	12	0	,	 	3	Letter	US
 es_AR	DMY/	12	1	,	.	3	A4	metric
 es_BO	DMY/	12	1	,	.	3	Letter	metric
 es_CL	DMY-	12	1	,	.	3	Letter	metric
@@ -161,8 +163,8 @@ ia_FR	DMY-	24	1	,	.	3	A4	metric
 id_ID	DMY/	24	0	,	.	3	A4	metric
 ig_NG	DMY/	24	1	.	,	3	A4	metric
 ik_CA	DMY/	12	0	.	,	3	Letter	metric
-is_IS	DMY.	24	1	,	.	3	A4	metric
-it_CH	DMY.	24	1	.	’	3	A4	metric
+is_IS	DMY.	24	0	,	.	3	A4	metric
+it_CH	DMY.	24	1	.	'	3	A4	metric
 it_IT	DMY/	24	1	,	.	3	A4	metric
 iu_CA	MDY/	12	0	.	,	3	Letter	metric
 ja_JP	YMD/	24	0	.	,	3	A4	metric
@@ -173,7 +175,7 @@ kl_GL	YMD-	24	1	,	.	3	A4	metric
 km_KH	DMY/	12	0	.	,	3	A4	metric
 kn_IN	DMY/	12	0	.	,	3	A4	metric
 ko_KR	YMD.	12	0	.	,	3	A4	metric
-kok_IN	DMY-	12	0	.	,	3	A4	metric
+kok_IN	DMY-	12	0	.	,	3;2	A4	metric
 ks_IN	MDY/	12	0	.	،	3	A4	metric
 ku_TR	DMY.	24	1	,	.	3	A4	metric
 kv_RU	YMD-	24	1	,	 	3	A4	metric
@@ -222,7 +224,7 @@ nl_BE	DMY/	24	1	,	.	3	A4	metric
 nl_NL	DMY-	24	1	,	.	3	A4	metric
 nn_NO	DMY.	24	1	,	 	3	A4	metric
 nr_ZA	DMY/	24	0	.	,	3	A4	metric
-nso_ZA	YMD-	24	0	.	 	3	A4	metric
+nso_ZA	YMD-	24	0	.	,	3	A4	metric
 oc_FR	YMD-	24	1	,	 	3	A4	metric
 om_ET	MDY/	12	0	.	,	3	A4	metric
 om_KE	MDY/	24	0	.	,	3	A4	metric
@@ -249,9 +251,10 @@ sat_IN	DMY/	12	0	.	,	3	A4	metric
 sc_IT	DMY/	24	1	,	.	3	A4	metric
 scn_IT	DMY/	24	1	,	.	3	A4	metric
 sd_IN	MDY/	12	0	.	,	3	A4	metric
+sd_PK	YMD-	12	0	.	,	3	A4	metric
 se_NO	YMD-	24	1	,	 	3	A4	metric
 sgs_LT	YMD.	24	1	,	.	3	A4	metric
-shn_MM	YMD/	12	0	.	,	3	A4	metric
+shn_MM	YMD-	24	0	.	,	3	A4	metric
 shs_CA	DMY/	12	0	.	,	3	Letter	metric
 si_LK	YMD-	24	1	.	,	3	A4	metric
 sid_ET	DMY/	12	0	.	,	3	A4	metric
@@ -270,7 +273,7 @@ ss_ZA	DMY/	24	0	.	,	3	A4	metric
 ssy_ER	DMY/	12	1	.		3	A4	metric
 st_ZA	YMD-	24	0	.	,	3	A4	metric
 su_ID	DMY/	24	0	,	.	3	A4	metric
-sv_FI	YMD-	24	1	,	 	3	A4	metric
+sv_FI	DMY.	24	1	,	 	3	A4	metric
 sv_SE	YMD-	24	1	,	 	3	A4	metric
 sw_KE	DMY/	24	0	.	,	3	A4	metric
 sw_TZ	DMY/	24	1	.	,	3	A4	metric
@@ -287,7 +290,7 @@ ti_ET	MDY/	12	0	.	,	3	A4	metric
 tig_ER	DMY/	12	1	.		3	A4	metric
 tk_TM	DMY.	24	1	,	 	3	A4	metric
 tl_PH	MDY/	12	0	.	,	3	Letter	metric
-tn_ZA	YMD-	24	0	.	’	3	A4	metric
+tn_ZA	YMD-	24	0	.	'	3	A4	metric
 to_TO	DMY/	12	1	.	,	3	A4	metric
 tpi_PG	DMY/	12	0	.	,	3	A4	metric
 tr_CY	DMY.	12	1	,	.	3	A4	metric
@@ -303,7 +306,7 @@ uz_UZ	DMY/	24	1	,	 	3	A4	metric
 ve_ZA	DMY/	24	0	.	,	3	A4	metric
 vi_VN	DMY/	24	1	,	.	3	A4	metric
 wa_BE	DMY/	24	1	,	.	3	A4	metric
-wae_CH	YMD-	24	1	,	’	3	A4	metric
+wae_CH	YMD-	24	1	,	'	3	A4	metric
 wal_ET	DMY/	12	0	.	,	3	A4	metric
 wo_SN	DMY-	24	1	,	.	3	A4	metric
 xh_ZA	MDY/	24	0	.	 	3	A4	metric

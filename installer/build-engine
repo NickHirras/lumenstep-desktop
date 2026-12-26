@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Builds the install engine's Calamares module against the Debian snapshot the
-# ISO is made from, and leaves it in build/installer-engine for login/package.
+# Builds the install engine's Calamares module against Ubuntu 26.04 LTS,
+# and leaves it in build/installer-engine for login/package.
 # amd64 only, like the ISO.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,7 +12,7 @@ fi
 image=localhost/lumen-installer-engine
 out=build/installer-engine
 # Keep the key and local reuse check together. These are the inputs copied
-# into the build, plus the pinned Debian snapshot and the recipe itself.
+# into the build, plus iso/snapshot and the recipe itself.
 key=$(sha256sum iso/snapshot installer/{Containerfile.engine,build-engine} \
     installer/engine/{CMakeLists.txt,Pilot.cpp,Pilot.h,module.desc} | sha256sum | cut -d' ' -f1)
 if [[ ${1:-} == --key ]]; then

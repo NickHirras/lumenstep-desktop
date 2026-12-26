@@ -26,7 +26,7 @@ class ImageCacheTests(unittest.TestCase):
             os.chmod(f, 0o644)
             cf = root / "Containerfile"
             cf.write_text(
-                "FROM docker.io/library/debian:trixie-slim\n"
+                "FROM docker.io/library/ubuntu:26.04\n"
                 "COPY src /app/src\n",
                 encoding="utf-8",
             )
@@ -115,7 +115,7 @@ class ImageCacheTests(unittest.TestCase):
     def test_component_keys_only_follow_their_own_sources_and_parent(self):
         root = Path(__file__).resolve().parents[1]
         parents = {"docker.io/library/ubuntu:26.04": "ubuntu",
-                   "localhost/ubuntu-lumen-labwc-toolchain:latest": "toolchain"}
+                   "localhost/lumen-labwc-toolchain:latest": "toolchain"}
 
         def keys():
             with mock.patch.object(image_cache, "inspect_image_id", side_effect=parents.__getitem__):
@@ -133,7 +133,7 @@ class ImageCacheTests(unittest.TestCase):
             with self.subTest(group=group), mock.patch.object(Path, "read_bytes", changed):
                 after = keys()
                 self.assertEqual({k for k in before if before[k] != after[k]}, {group})
-        parents["localhost/ubuntu-lumen-labwc-toolchain:latest"] = "new toolchain"
+        parents["localhost/lumen-labwc-toolchain:latest"] = "new toolchain"
         after = keys()
         self.assertEqual({k for k in before if before[k] != after[k]}, {"capture"})
 
@@ -144,8 +144,8 @@ class ImageCacheTests(unittest.TestCase):
                 return [call.args[0] for call in build.call_args_list]
 
         base = prepared("base")
-        self.assertEqual(prepared("dev"), ["localhost/ubuntu-lumen-dev"])
-        base.remove("localhost/ubuntu-lumen-goa-debs")
+        self.assertEqual(prepared("dev"), ["localhost/lumen-dev"])
+        base.remove("localhost/lumen-goa-debs")
         for component in ("capture", "whisper", "inference"):
             base.extend(prepared(component))
         self.assertEqual(prepared("desktop"), base)

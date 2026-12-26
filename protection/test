@@ -10,7 +10,7 @@ if [[ ${1:-} != container ]]; then
     cd "$(dirname "$0")"
     exec podman run --rm --init -v "$deb:/tmp/protection.deb:ro" -v "$PWD/test:/test:ro" \
         -v "$PWD/../login/archive:/archive:ro" \
-        "${LUMEN_TEST_IMAGE:-docker.io/library/debian:trixie}" bash /test container
+        "${LUMEN_TEST_IMAGE:-docker.io/library/ubuntu:26.04}" bash /test container
 fi
 test -e /run/.containerenv
 trap 'echo "protection/test: the check at line $LINENO failed" >&2' ERR
@@ -96,11 +96,11 @@ origin=$(field Origin) label=$(field Label) site=$(sed -n 's|^uri=https://\([^/]
 ours="origin=$origin,label=$label,site=$site"
 patterns=$(sed -n 's/^Unattended-Upgrade::Origins-Pattern:: "\(.*\)";$/\1/p' <<<"$settings")
 [[ $(grep -cxF "$ours" <<<"$patterns") = 1 ]]
-grep -qxF 'origin=Debian,codename=${distro_codename}-security,label=Debian-Security' <<<"$patterns"
-grep -qxF 'origin=Debian,codename=${distro_codename},label=Debian' <<<"$patterns"
-! grep -vxF "$ours" <<<"$patterns" | grep -qv '^origin=Debian,codename=${distro_codename}'
-# Debian's own settings file is as Debian ships it.
+grep -qxF 'origin=LumenStep,label=LumenStep,site=lumenstep.org' <<<"$patterns"
+# Ubuntu's own settings file is as Ubuntu ships it.
 cmp /usr/share/unattended-upgrades/50unattended-upgrades /etc/apt/apt.conf.d/50unattended-upgrades
+allowed=$(apt-config dump | sed -n 's/^Unattended-Upgrade::Allowed-Origins:: "\(.*\)";$/\1/p')
+grep -qxF '${distro_id}:${distro_codename}-security' <<<"$allowed"
 # A new kernel says that a restart is needed, in the file the desktop watches.
 DPKG_MAINTSCRIPT_PACKAGE=linux-image-made-up DPKG_MAINTSCRIPT_NAME=postinst /etc/kernel/postinst.d/unattended-upgrades
 [[ -e /run/reboot-required ]] && grep -qx linux-image-made-up /run/reboot-required.pkgs
@@ -162,26 +162,26 @@ done
 # The site's name leads to this container and nowhere else.
 echo "127.0.0.1 $site elsewhere.example" >>/etc/hosts
 [[ $(getent hosts "$site") = 127.0.0.1* ]]
-archive apt/trixie "$origin" "$label" archive lumenstep-made-up lumenstep-takes-away
+archive apt/resolute "$origin" "$label" archive lumenstep-made-up lumenstep-takes-away
 archive near-origin "$origin Extras" "$label" archive near-origin
 archive near-label "$origin" "$label Extras" archive near-label
 archive elsewhere "$origin" "$label" archive elsewhere
 archive stranger "$origin" "$label" stranger stranger
 python3 -m http.server 80 --bind 127.0.0.1 --directory "$web" >"$work/served" 2>&1 &
 server=$!
-follow lumenstep "http://$site/apt/trixie/"
+follow lumenstep "http://$site/apt/resolute/"
 follow near-origin "http://$site/near-origin/"
 follow near-label "http://$site/near-label/"
 follow elsewhere http://elsewhere.example/elsewhere/
 follow stranger "http://$site/stranger/"
-# Debian's archive is left out of the run, so it does the same thing every day.
-mv /etc/apt/sources.list.d/debian.sources "$work/"
+# Ubuntu's archive is left out of the run, so it does the same thing every day.
+mv /etc/apt/sources.list.d/ubuntu.sources "$work/"
 for _ in $(seq 50); do
     if (exec 3<>/dev/tcp/127.0.0.1/80) 2>/dev/null; then break; fi
     sleep 0.1
 done
 apt-get update >"$work/update" 2>&1 || true
-grep -Eq 'GET /apt/trixie/(\./)?InRelease' "$work/served" || { cat "$work/update" "$work/served" >&2; exit 1; }
+grep -Eq 'GET /apt/resolute/(\./)?InRelease' "$work/served" || { cat "$work/update" "$work/served" >&2; exit 1; }
 # APT turns the stranger's signature away, so its package is not even on
 # offer. The others are, and it is the pattern that has to tell them apart.
 grep -E '^(W|E|Err):' "$work/update" | grep -q "http://$site/stranger" || { cat "$work/update" >&2; exit 1; }
@@ -201,7 +201,7 @@ for package in "${packages[@]}" lumenstep-in-the-way; do
     got=$(dpkg-query -W -f='${Version}' "$package")
     [[ $got = "$want" ]] || { echo "$package is at version $got, expected $want" >&2; cat "$work/run" >&2; exit 1; }
 done
-mv "$work/debian.sources" /etc/apt/sources.list.d/
+mv "$work/ubuntu.sources" /etc/apt/sources.list.d/
 
 # Removing the package takes the wait out of the sign-in rules again.
 apt-get remove -y -qq lumenstep-protection >/dev/null

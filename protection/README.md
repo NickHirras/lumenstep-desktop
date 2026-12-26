@@ -1,8 +1,8 @@
 # Protection
 
-What looks after a computer that LumenStep is the system of. This is the `lumenstep-protection` package. The [ISO](../docs/installer.md) installs it. The desktop does not depend on it, because both things below change the whole computer: on a Debian that somebody else set up, install it by name if you want them.
+What looks after a computer that LumenStep is the system of. This is the `lumenstep-protection` package. The [ISO](../docs/installer.md) installs it. The desktop does not depend on it, because both things below change the whole computer: on an Ubuntu system that somebody else set up, install it by name if you want them.
 
-Neither part is LumenStep's own machinery. Debian's tools do the work, and this package turns them on with settings.
+Neither part is LumenStep's own machinery. Ubuntu's tools do the work, and this package turns them on with settings.
 
 ## A wait after too many wrong passwords
 
@@ -62,6 +62,6 @@ Checked on 25 December 2026 in a virtual machine: a system installed from the IS
 
 ## Checking
 
-`bash protection/test build/packages/lumenstep-protection_*.deb` installs the package on a bare Debian in a container, with a made-up account, and gives wrong passwords to the real PAM: the wait and its sentence, the count forgotten by the right password, five tries again afterwards, the lock screen's side of it, SSH left out, and removal. It needs the network for Debian's packages. `./lumen iso-test protection` does the same by hand at the real sign-in screen and lock screen of an installed system in a virtual machine.
+`bash protection/test build/packages/lumenstep-protection_*.deb` installs the package on a bare Ubuntu 26.04 LTS container, with a made-up account, and gives wrong passwords to the real PAM: the wait and its sentence, the count forgotten by the right password, five tries again afterwards, the lock screen's side of it, SSH left out, and removal. It needs the network for Ubuntu's packages. `./lumen iso-test protection` does the same by hand at the real sign-in screen and lock screen of an installed system in a virtual machine.
 
-The same script checks the updates. The patterns in force are Debian's and LumenStep's and no others, with LumenStep's read from `login/archive` so that the two cannot drift apart, and Debian's settings file is unchanged. Then the real `unattended-upgrade` runs against archives made in the container and signed with keys made there, where the name `lumenstep.org` leads to the container itself. It must install the newer made-up package from the archive that is laid out, named and signed as LumenStep's is, and leave five others alone: one from an archive whose Origin only resembles LumenStep's, one whose Label does, one with LumenStep's name on another site, one signed with a key the system does not trust, and one from LumenStep's archive that would remove a package. LumenStep's real archive and key are never involved.
+The same script checks the updates. The patterns in force are Ubuntu's and LumenStep's and no others, with LumenStep's read from `login/archive` so that the two cannot drift apart, and Ubuntu's settings file is unchanged. Then the real `unattended-upgrade` runs against archives made in the container and signed with keys made there, where the name `lumenstep.org` leads to the container itself. It must install the newer made-up package from the archive that is laid out, named and signed as LumenStep's is, and leave five others alone: one from an archive whose Origin only resembles LumenStep's, one whose Label does, one with LumenStep's name on another site, one signed with a key the system does not trust, and one from LumenStep's archive that would remove a package. LumenStep's real archive and key are never involved.

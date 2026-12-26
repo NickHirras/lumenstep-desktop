@@ -27,7 +27,7 @@ if [[ ${1:-} != inside ]]; then
     machine=lumen-keyring-test-$$
     trap 'podman rm -f -t 0 "$machine" >/dev/null 2>&1 || :' EXIT
     podman run -d --name "$machine" --systemd=always --cpus=2 -e DEBIAN_FRONTEND=noninteractive -e KEYRING="$wanted" \
-        -v "$PWD/desktop:/desktop:ro" -v "$PWD/login:/login:ro" "docker.io/library/debian:$suite-slim" bash -ec '
+        -v "$PWD/desktop:/desktop:ro" -v "$PWD/login:/login:ro" "docker.io/library/ubuntu:26.04" bash -ec '
         apt-get -o APT::Update::Error-Mode=any update -qq
         apt-get install -y -qq --no-install-recommends systemd-sysv dbus dbus-user-session libpam-systemd greetd \
             python3 python3-pam $KEYRING >/dev/null
@@ -195,4 +195,4 @@ echo "After a password set from outside: the Login keyring stayed shut, as expec
 useradd -m sam
 passwd -d sam >/dev/null
 checked sam '' no-keyring
-echo "Verified the sign-in keyring on $(cat /etc/debian_version) with gnome-keyring $(dpkg-query -W -f='${Version}' gnome-keyring)"
+echo "Verified the sign-in keyring on $(. /etc/os-release && echo "$PRETTY_NAME") with gnome-keyring $(dpkg-query -W -f='${Version}' gnome-keyring)"

@@ -3,11 +3,15 @@
 # Run on the Pages staging tree after checking the signed SHA256SUMS files.
 set -euo pipefail
 cd "${1:-docs}"
-version=$(dpkg-deb -f apt/trixie/lumenstep-desktop_*_all.deb Version)
+suite_dir=apt/resolute
+if [[ ! -d $suite_dir ]]; then
+    suite_dir=apt/trixie
+fi
+version=$(dpkg-deb -f "$suite_dir"/lumenstep-desktop_*_all.deb Version)
 [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-[0-9]+$ ]] || exit 1
 display=${BASH_REMATCH[1]}
-grep -qF 'Try LumenStep<!--release-version-->' index.html
-if compgen -G 'apt/trixie/*_arm64.deb' >/dev/null; then
+grep -qF 'Download LumenStep<!--release-version-->' index.html
+if compgen -G "$suite_dir/*_arm64.deb" >/dev/null; then
     sed -i 's|<!--arm64-->| and arm64|' index.html
 fi
 sed -i "s|<!--release-version-->| v$display|;s|/releases/latest\"|/releases/tag/v$version\"|" index.html
@@ -17,7 +21,7 @@ vm_page=apps/virtual-machines/index.html
 grep -q '^<p id="vm-availability">.*</p>$' "$vm_page"
 platforms=
 for arch in amd64 arm64; do
-    if [[ -f "apt/trixie/lumenstep-virtual-machines_${version}_${arch}.deb" ]]; then
+    if [[ -f "$suite_dir/lumenstep-virtual-machines_${version}_${arch}.deb" ]]; then
         platforms="${platforms:+$platforms and }$arch"
     fi
 done

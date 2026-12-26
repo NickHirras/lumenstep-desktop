@@ -22,31 +22,31 @@ def release(tag, published, *assets, draft=False):
 
 
 class Due(unittest.TestCase):
-    def reasons(self, iso='0.12.0-1', updater=True, base='0.11.0-1', now=on(2027, 1, 20),
-                debian=('13.8', on(2026, 11, 21))):
-        return due.reasons(iso, updater, SNAPSHOT, base, now, debian)
+    def reasons(self, iso='26.04.1-1', updater=True, base='26.04.0-1', now=on(2027, 1, 20),
+                ubuntu=('26.04', on(2026, 11, 21))):
+        return due.reasons(iso, updater, SNAPSHOT, base, now, ubuntu)
 
     def test_ordinary_release_needs_none(self):
         self.assertEqual(self.reasons(), [])
-        self.assertEqual(self.reasons(base='0.12.0-1'), [])
+        self.assertEqual(self.reasons(base='26.04.1-1'), [])
 
     def test_iso_without_the_updater(self):
-        found = due.reasons('0.11.0-1', False, None, '0.11.0-1', on(2027, 1, 20), None)
+        found = due.reasons('26.04.0-1', False, None, '26.04.0-1', on(2027, 1, 20), None)
         self.assertEqual(len(found), 1)
         self.assertIn('cannot update itself', found[0])
 
     def test_raised_base(self):
-        self.assertIn('installer/base', self.reasons(base='0.12.0-2')[0])
-        # Versions are compared as Debian does, not as text.
-        self.assertEqual(self.reasons(iso='0.12.0-1', base='0.9.0-1'), [])
+        self.assertIn('installer/base', self.reasons(base='26.04.1-2')[0])
+        # Versions are compared as dpkg does, not as text.
+        self.assertEqual(self.reasons(iso='26.04.10-1', base='26.04.9-1'), [])
 
     def test_age(self):
         self.assertEqual(self.reasons(now=on(2027, 3, 11)), [])
         self.assertIn('61 days old', self.reasons(now=on(2027, 3, 12))[0])
 
-    def test_debian_point_release(self):
-        self.assertIn('Debian 13.9', self.reasons(debian=('13.9', on(2027, 1, 16)))[0])
-        self.assertEqual(self.reasons(debian=None), [])
+    def test_ubuntu_point_release(self):
+        self.assertIn('Ubuntu 26.04.1', self.reasons(ubuntu=('26.04.1', on(2027, 1, 16)))[0])
+        self.assertEqual(self.reasons(ubuntu=None), [])
 
     def test_newest_release_with_an_iso(self):
         iso = 'lumenstep-{}-amd64.iso'

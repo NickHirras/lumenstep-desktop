@@ -282,11 +282,11 @@ class PublicStatus(unittest.TestCase):
 
     def test_fixed_anonymous_requests_and_release_assets(self):
         date = '2026-12-24T12:34:56Z'
-        run = dict(name='Debian packages', id=12, head_sha=HEAD, head_branch='main', updated_at=date,
+        run = dict(name='Ubuntu packages', id=12, head_sha=HEAD, head_branch='main', updated_at=date,
                    status='completed', conclusion='success', html_url='https://secret.invalid')
-        files = ('lumenstep-trixie-1.0-1-amd64.tar.gz', 'lumenstep-trixie-1.0-1-arm64.tar.gz',
+        files = ('lumenstep-resolute-26.04.0-1-amd64.tar.gz', 'lumenstep-resolute-26.04.0-1-arm64.tar.gz',
                  'lumenstep-apt.tar.gz', 'SHA256SUMS')
-        release = dict(tag_name='v1.0-1', published_at=date, assets=[dict(name=f, state='uploaded') for f in files])
+        release = dict(tag_name='v26.04.0-1', published_at=date, assets=[dict(name=f, state='uploaded') for f in files])
         output = io.StringIO()
         with patch.object(ci, 'HTTPSConnection') as connect, patch('sys.stdout', output):
             response = connect.return_value.getresponse.return_value
@@ -300,8 +300,8 @@ class PublicStatus(unittest.TestCase):
             for call in calls:
                 self.assertEqual(set(call.kwargs['headers']), {'User-Agent', 'Accept'})
             self.assertEqual(connect.call_args.args, ('api.github.com',))
-        for part in ('1 at local HEAD', 'success · Debian packages', ci.WEB + '/actions/runs/12',
-                     'amd64, arm64, APT and checksums uploaded', 'v1.0-1'):
+        for part in ('1 at local HEAD', 'success · Ubuntu packages', ci.WEB + '/actions/runs/12',
+                     'amd64, arm64, APT and checksums uploaded', 'v26.04.0-1'):
             self.assertIn(part, output.getvalue())
         self.assertNotIn('secret', output.getvalue())
         release['assets'].pop()

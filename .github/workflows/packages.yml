@@ -1,4 +1,4 @@
-name: Debian packages
+name: Ubuntu packages
 on:
   push:
     branches: [main]
@@ -56,8 +56,8 @@ jobs:
           if [[ -n "$run_id" ]]; then
             reused=true
             for arch in amd64 arm64; do
-              dir=build/debian-$arch
-              if ! gh run download "$run_id" -n "debian-$arch" -D "$dir" ||
+              dir=build/ubuntu-$arch
+              if ! gh run download "$run_id" -n "ubuntu-$arch" -D "$dir" ||
                  ! bash .github/check-bundles "$dir" "$arch"; then
                 reused=false
                 break
@@ -75,19 +75,19 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.reuse.outputs.reused == 'true'
         with:
-          name: debian-amd64
+          name: ubuntu-amd64
           path: |
-            build/debian-amd64/*.tar.gz
-            build/debian-amd64/SHA256SUMS
+            build/ubuntu-amd64/*.tar.gz
+            build/ubuntu-amd64/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.reuse.outputs.reused == 'true'
         with:
-          name: debian-arm64
+          name: ubuntu-arm64
           path: |
-            build/debian-arm64/*.tar.gz
-            build/debian-arm64/SHA256SUMS
+            build/ubuntu-arm64/*.tar.gz
+            build/ubuntu-arm64/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
 
@@ -217,7 +217,7 @@ jobs:
       - name: Check the installer's decisions and its update helper
         if: matrix.arch == 'amd64'
         run: bash installer/app/unit-test
-      - name: Check installed Lumen console and upgrade from Debian packages
+      - name: Check installed Lumen console and upgrade from baseline packages
         run: |
           bash desktop/console-release-check build/packages/lumenstep-shell_*.deb
           bash desktop/console-upgrade-check
@@ -260,7 +260,7 @@ jobs:
           bash .github/check-bundles build "${{ matrix.arch }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: debian-${{ matrix.arch }}
+          name: ubuntu-${{ matrix.arch }}
           path: |
             build/*.tar.gz
             build/SHA256SUMS
@@ -286,17 +286,17 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: debian-*
+          pattern: ubuntu-*
           path: build
       - name: Verify and prepare archive tooling
         run: |
           for arch in amd64 arm64; do
-            bash .github/check-bundles "build/debian-$arch" "$arch"
-            mv "build/debian-$arch"/*.tar.gz build/
+            bash .github/check-bundles "build/ubuntu-$arch" "$arch"
+            mv "build/ubuntu-$arch"/*.tar.gz build/
           done
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends dpkg-dev gnupg
-      - name: Sign the Debian archives
+      - name: Sign the APT archives
         env:
           LUMEN_APT_SIGNING_SUBKEY: ${{ secrets.LUMEN_APT_SIGNING_SUBKEY }}
         run: bash login/sign-release

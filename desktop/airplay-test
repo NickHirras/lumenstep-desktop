@@ -14,7 +14,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-image=${LUMEN_AIRPLAY_TEST_IMAGE:-localhost/ubuntu-lumen-airplay-test}
+image=${LUMEN_AIRPLAY_TEST_IMAGE:-localhost/lumen-airplay-test}
 out=$PWD/build/airplay
 rm -rf "$out" && mkdir -p "$out"
 

@@ -8,7 +8,7 @@ if [[ ${1:-} != inside ]]; then
     pids=()
     for order in before after; do
         podman run --rm --init -v "$deb:/shell.deb:ro" -v "$(realpath "$0"):/test:ro" \
-            docker.io/library/debian:trixie bash /test inside "$order" &
+            docker.io/library/ubuntu:26.04 bash /test inside "$order" &
         pids+=("$!")
     done
     failed=0
@@ -16,7 +16,7 @@ if [[ ${1:-} != inside ]]; then
     exit "$failed"
 fi
 export DEBIAN_FRONTEND=noninteractive
-stock() { stat -c '%a %n' /etc/update-motd.d/*; cat /etc/motd; ls -d /etc/motd.d 2>/dev/null || true; }
+stock() { stat -c '%a %n' /etc/update-motd.d/*; [ ! -f /etc/motd ] || cat /etc/motd; ls -d /etc/motd.d 2>/dev/null || true; }
 login() {
     printf 'exit\n' | timeout 10 ssh -tt -o StrictHostKeyChecking=no -o LogLevel=ERROR alex@127.0.0.1 "$@" 2>&1
 }
@@ -59,7 +59,7 @@ python3 -c 'import json; r=json.load(open("/tmp/greeting")); assert r["report"][
 login >/tmp/greeting
 grep -q LumenStep /tmp/greeting
 [[ $(grep -c 'firmware upgrade' /tmp/greeting) == 1 ]]
-absent 'WARRANTY|^Linux ' /tmp/greeting
+absent 'WARRANTY|^Linux |Welcome to Ubuntu' /tmp/greeting
 login true >/tmp/greeting
 absent LumenStep /tmp/greeting
 # Upgrades respect a message that the administrator restored or wrote.
@@ -73,7 +73,6 @@ dpkg --purge lumenstep-shell >/dev/null
 test ! -d "${cache%/*}"
 if [[ $2 == after ]]; then stock | diff /tmp/stock -; fi
 login >/tmp/greeting
-grep -q WARRANTY /tmp/greeting
-grep -q '^Linux ' /tmp/greeting
+grep -qE 'WARRANTY|^Linux |Welcome to Ubuntu' /tmp/greeting
 absent LumenStep /tmp/greeting
 echo "Installed $2 OpenSSH: passed"

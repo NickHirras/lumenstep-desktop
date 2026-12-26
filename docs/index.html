@@ -8,7 +8,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-<meta name="description" content="Explore an experimental Linux desktop with native GNUstep, GTK and Qt applications. Try it in a window or install on Debian 13.">
+<meta name="description" content="Explore an experimental Linux desktop built on Ubuntu 26.04 LTS with native GNUstep, GTK and Qt applications. Download the Live ISO or install on Ubuntu 26.04 LTS.">
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -16,18 +16,18 @@
 <main>
 <header>
 <h1>A new desktop for Linux.</h1>
-<p>LumenStep brings GNUstep, GTK and Qt apps together on native Wayland. Explore the desktop in a window or try a full Debian login session.</p>
-<a class="cta" href="https://github.com/NickHirras/lumenstep-desktop#try-it-in-a-window">Try LumenStep<!--release-version--></a>
+<p>LumenStep brings GNUstep, GTK and Qt apps together on native Wayland, built on Ubuntu 26.04 LTS. Start from a live USB drive or try the desktop in a window.</p>
+<a class="cta" href="iso/">Download LumenStep<!--release-version--></a>
+<p class="more"><a href="iso/">Live ISO for amd64 UEFI PCs</a> · <a href="https://github.com/NickHirras/lumenstep-desktop#try-it-in-a-window">Try it in a window</a> · <a href="https://github.com/NickHirras/lumenstep-desktop/releases/latest">Release notes</a></p>
 </header>
 <div class="install" id="install">
-<h2>Install on Debian 13</h2>
+<h2>Already on Ubuntu 26.04 LTS?</h2>
 <div class="command">
 <code id="install-command">curl -fsSL https://lumenstep.org/install.sh | bash</code>
 <button hidden type="button" id="copy" aria-label="Copy install command"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="3" width="13" height="13" rx="2"/><path d="M5 8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2"/></svg><span aria-live="polite">Copy</span></button>
 </div>
-<p>For amd64<!--arm64-->, including minimal Debian with curl and sudo. Review the packages before confirming.</p>
-<p>From 0.11, the full desktop includes a <a href="startup/">system-wide boot theme</a>. Wait for APT to finish. Restart and choose <strong>LumenStep</strong> at sign-in.</p>
-<a href="/install.sh">Review installer</a> · <a href="https://github.com/NickHirras/lumenstep-desktop/releases/latest">Release notes and downloads</a>
+<p>For existing Ubuntu 26.04 LTS installs and virtual machines on amd64<!--arm64-->. Adds the signed LumenStep APT repository, <a href="startup/">system-wide Dusk boot theme</a> and login session.</p>
+<a href="/install.sh">Review install script</a> · <a href="iso/">Download Live ISO</a>
 </div>
 <script>
 const copyButton = document.getElementById('copy');
@@ -140,7 +140,7 @@ copyButton.addEventListener('click', async () => {
 <section>
 <div><h2>Make room for your work.</h2><p>Arrange displays, adjust scaling and try a new resolution. If you can’t see the result, the desktop restores your previous layout automatically.</p>
 <a href="https://github.com/NickHirras/lumenstep-desktop#system-settings-and-panel">Explore System Settings →</a></div>
-<img loading="lazy" src="screenshots/displays.png" width="1600" height="1000" alt="LumenStep display settings in the Debian test session">
+<img loading="lazy" src="screenshots/displays.png" width="1600" height="1000" alt="LumenStep display settings in the test session">
 </section>
 <section>
 <div><h2>Choose your colors.</h2><p>Pick an accent, tint the desktop, choose from eight built-in procedural wallpapers, or set light and dark modes to follow your daily schedule.</p>

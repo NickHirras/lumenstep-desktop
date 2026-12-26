@@ -557,7 +557,7 @@ def beside():
                                  ('bitlocker', 'stop.locked', '112-stop-bitlocker'),
                                  ('full', 'stop.room', '113-stop-room'),
                                  ('several', 'stop.several', '114-stop-several'),
-                                 ('debian', 'stop.sameStart', '115-stop-same-start'),
+                                 ('ubuntu', 'stop.sameStart', '115-stop-same-start'),
                                  ('old', 'stop.layout', '116-stop-layout')):
         app = Installer(drives=scenario)
         app.answer()
@@ -610,7 +610,7 @@ def beside():
     app.close()
 
     # Beside Linux.
-    app = Installer(drives='ubuntu')
+    app = Installer(drives='debian')
     app.answer()
     app.go('how')
     app.shot('121-how-linux')

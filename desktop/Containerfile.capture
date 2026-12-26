@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-FROM localhost/ubuntu-lumen-labwc-toolchain:latest AS screencopy
+FROM localhost/lumen-labwc-toolchain:latest AS screencopy
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libavcodec-dev libavfilter-dev libavutil-dev libdrm-dev libgbm-dev && \

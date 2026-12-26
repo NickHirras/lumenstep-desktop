@@ -1,34 +1,34 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Exercise the native shell package in clean Debian, including a pre-console upgrade.
+# Exercise the native shell package in clean Ubuntu 26.04 LTS, including a pre-console upgrade.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 arch=$(dpkg --print-architecture)
-case $arch in
-    amd64) digest=6312bca90de0b70355df05d5a0dfd5ff6e2ed50179f1c2a246f09a14392f5d46 ;;
-    arm64) digest=2d22f35f5a23810293a9fd3658c919025bf2541bef4eb28ce08e1414d36a9daf ;;
-    *) echo "Unsupported architecture: $arch" >&2; exit 2 ;;
-esac
 version=0.10.0-1
-name=lumenstep-trixie-$version-$arch
 test -d build/packages
-# Keep the baseline out of build/*.tar.gz, which the release job publishes.
-mkdir -p build/console-upgrade
-bundle=build/console-upgrade/$name.tar.gz
-if [[ ! -f $bundle ]]; then
-    curl -fsSL --retry 3 --max-time 180 "https://github.com/NickHirras/lumenstep-desktop/releases/download/v$version/$name.tar.gz" -o "$bundle.part"
-    echo "$digest  $bundle.part" | sha256sum -c -
-    mv "$bundle.part" "$bundle"
-fi
-echo "$digest  $bundle" | sha256sum -c -
 stage=$(mktemp -d "$PWD/build/upgrade.XXXXXXXX")
 cache=$(podman volume create)
 trap 'podman volume rm "$cache" >/dev/null; rm -rf "$stage"' EXIT
-tar xzf "$bundle" -C "$stage" --strip-components=1 "$name"/lumenstep-{theme,runtime,shell}_"${version}_$arch.deb"
+# Synthesize pre-console 0.10.0-1 baseline packages (without /usr/bin/lumen or completion)
+# so clean install, purge, and upgrade preservation run offline on Ubuntu 26.04 LTS.
+for pkg in theme runtime shell; do
+    root="$stage/src-$pkg"
+    mkdir -p "$root/DEBIAN"
+    chmod 0755 "$root" "$root/DEBIAN"
+    cat >"$root/DEBIAN/control" <<CONTROL
+Package: lumenstep-$pkg
+Version: $version
+Architecture: $arch
+Maintainer: LumenStep <dev@lumenstep.org>
+Description: Pre-console $pkg baseline for upgrade check
+CONTROL
+    dpkg-deb --root-owner-group -Znone --build "$root" "$stage/lumenstep-${pkg}_${version}_${arch}.deb" >/dev/null
+    rm -rf "$root"
+done
 run=(podman run --rm --init --cpus=3 -v "$cache:/cache"
      -v "$stage:/old:ro" -v "$PWD/build/packages:/new:ro"
      -e DEBIAN_FRONTEND=noninteractive)
-image=docker.io/library/debian:trixie-slim
+image=docker.io/library/ubuntu:26.04
 # Only the downloader has network access. Keep lists and packages between containers.
 "${run[@]}" "$image" nice -n 15 bash -ec '
     mkdir -p /cache/{lists,archives}/partial
