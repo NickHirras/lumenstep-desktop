@@ -62,6 +62,8 @@ static LMQuestionWindow *ask(QuestionHarness *harness, NSString *explanation, BO
         confirm:@"Find an App" target:harness action:@selector(answered:)];
     assert(question && [LMReview activeIn:window] == question);
     [question setConstructive:YES];
+    // It only shows a page, so it is the default, as lumen-open makes it.
+    [question setConfirmsOnReturn:YES];
     if (third) [question offerAlternative:@"Open in Editor"];
     [window present];
     return window;
@@ -95,25 +97,35 @@ int main(int argc, const char **argv) {
     assert([window styleMask] & NSClosableWindowMask);
     checkFits(window);
     CGFloat plain = NSHeight([[window contentView] bounds]);
-    // The keyboard starts on the safe answer, and the filled button is the verb.
-    assert([window firstResponder] == button([window contentView], @"Cancel"));
-    assert([(LMReviewButton *)button([window contentView], @"Find an App") lmButtonRole] == LMButtonRolePrimary);
+    // The keyboard starts on the verb that changes nothing, which is the one filled button.
+    NSButton *find = button([window contentView], @"Find an App");
+    assert([window firstResponder] == find && [window defaultButtonCell] == [find cell]);
+    assert([(LMReviewButton *)find lmButtonRole] == LMButtonRolePrimary);
 
-    // 2. Return, sent to the window as the first key, is the safe answer, and the window leaves with it.
+    // 2. Return, sent to the window as the first key, is that answer, and the window leaves with it.
     [window sendEvent:press(window, @"\r", 0)];
-    assert(harness->answers == 1 && !harness->confirmed && !harness->alternative);
+    assert(harness->answers == 1 && harness->confirmed && !harness->alternative);
     assert(![window isVisible] && harness->closes == 1);
 
     // 3. A longer explanation and a third answer make a taller window, never a scroller or a band.
     window = ask(harness, [why stringByAppendingString:[@" " stringByAppendingString:why]], YES);
     checkFits(window);
     assert(NSHeight([[window contentView] bounds]) > plain);
-    // Tab reaches the verb. Space presses it on release.
+    // Tab goes on to the third answer and then to Cancel, which Space presses.
     [window sendEvent:press(window, @"\t", 0)];
-    NSButton *find = button([window contentView], @"Find an App");
-    assert([window firstResponder] == find);
-    [find performClick:nil];
-    assert(harness->answers == 2 && harness->confirmed && ![window isVisible] && harness->closes == 2);
+    assert([window firstResponder] == button([window contentView], @"Open in Editor"));
+    [window sendEvent:press(window, @"\t", 0)];
+    NSButton *cancel = button([window contentView], @"Cancel");
+    assert([window firstResponder] == cancel);
+    [cancel performClick:nil];
+    assert(harness->answers == 2 && !harness->confirmed && ![window isVisible] && harness->closes == 2);
+    // Return is the default answer wherever the keyboard is.
+    window = ask(harness, why, NO);
+    [window sendEvent:press(window, @"\t", 0)];
+    assert([window firstResponder] == button([window contentView], @"Cancel"));
+    [window sendEvent:press(window, @"\r", 0)];
+    assert(harness->answers == 3 && harness->confirmed && ![window isVisible] && harness->closes == 3);
+    harness->answers = 2; harness->closes = 2;
 
     // 4. Escape cancels. So does Close, once.
     window = ask(harness, why, NO);
@@ -131,6 +143,8 @@ int main(int argc, const char **argv) {
     [button([window contentView], @"Open in Editor") performClick:nil];
     assert(harness->answers == 5 && harness->alternative && [window isVisible] && harness->closes == 4);
     assert(button([window contentView], @"Done") && !button([window contentView], @"Find an App"));
+    // Something said with Done alone keeps the keyboard on Done.
+    assert([window firstResponder] == button([window contentView], @"Done"));
     checkFits(window);
     assert(NSHeight([[window contentView] bounds]) < three && NSMaxY([window frame]) == top);
     [window sendEvent:press(window, @"\r", 0)];
@@ -143,8 +157,41 @@ int main(int argc, const char **argv) {
     assert(NSHeight([[window contentView] bounds]) > plain);
     [window close];
 
+    // 7. Only a verb that changes nothing can be the default. One that loses something never is,
+    // and a safe alternative keeps Return for itself.
+    harness->answers = 0;
+    NSWindow *plainWindow = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 420)
+        styleMask:NSTitledWindowMask | NSClosableWindowMask backing:NSBackingStoreBuffered defer:NO] autorelease];
+    [plainWindow makeKeyAndOrderFront:nil];
+    LMReview *losing = [LMReview presentIn:plainWindow header:0 title:@"Delete “Budget.docx”?"
+        explanation:@"It cannot be brought back." confirm:@"Delete" target:harness action:@selector(answered:)];
+    [losing setConfirmsOnReturn:YES];
+    assert([plainWindow firstResponder] == button([plainWindow contentView], @"Cancel"));
+    assert([losing performKeyEquivalent:press(plainWindow, @"\r", 0)]);
+    assert(harness->answers == 1 && !harness->confirmed && [LMReview activeIn:plainWindow] == nil);
+    LMReview *forward = [LMReview presentIn:plainWindow header:0 title:@"No app opens “Budget.docx” yet"
+        explanation:why confirm:@"Find an App" target:harness action:@selector(answered:)];
+    [forward setConstructive:YES];
+    [forward setConfirmsOnReturn:YES];
+    assert([plainWindow firstResponder] == button([plainWindow contentView], @"Find an App"));
+    // Escape still cancels, and taking the verb's harmlessness back takes the default back.
+    [forward setConstructive:NO];
+    assert([plainWindow firstResponder] == button([plainWindow contentView], @"Cancel"));
+    [forward setConstructive:YES];
+    [forward setConfirmsOnReturn:YES];
+    [forward offerSafeDefault:@"Keep Both"];
+    assert([plainWindow firstResponder] == button([plainWindow contentView], @"Keep Both"));
+    assert([forward performKeyEquivalent:press(plainWindow, @"\033", 0)]);
+    assert(harness->answers == 2 && !harness->confirmed && [LMReview activeIn:plainWindow] == nil);
+    forward = [LMReview presentIn:plainWindow header:0 title:@"No app opens “Budget.docx” yet"
+        explanation:why confirm:@"Find an App" target:harness action:@selector(answered:)];
+    [forward setConstructive:YES];
+    [forward setConfirmsOnReturn:YES];
+    assert([forward performKeyEquivalent:press(plainWindow, @"\r", 0)]);
+    assert(harness->answers == 3 && harness->confirmed);
+
     [[NSNotificationCenter defaultCenter] removeObserver:harness];
-    printf("LumenKit question window size, answers, keys, follow-up and text scale passed\n");
+    printf("LumenKit question window size, answers, keys, follow-up and text scale, and a verb as the default passed\n");
     [pool release];
     return 0;
 }

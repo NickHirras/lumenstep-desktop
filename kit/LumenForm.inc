@@ -949,8 +949,17 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
+// Return and the keyboard move to one answer together. Escape always cancels.
+- (void)makeDefault:(NSButton *)chosen {
+    for (NSButton *button in [NSArray arrayWithObjects:cancelButton, confirmButton, saveButton, nil])
+        [button setKeyEquivalent:button == chosen ? @"\r" : @""];
+    [[self window] setDefaultButtonCell:[chosen cell]];
+    [[self window] makeFirstResponder:chosen];
+    if ([chosen superview] == [body documentView]) [[body documentView] scrollRectToVisible:[chosen frame]];
+}
 - (void)offerSave:(NSString *)title {
     if (dismissed || !confirmButton || saveButton || ![title length]) return;
+    [self setConfirmsOnReturn:NO];
     saveButton = [self button:title action:@selector(selectSave:)];
     if ([saveButton superview] != [cancelButton superview]) [[cancelButton superview] addSubview:saveButton];
     [cancelButton setNextKeyView:saveButton];
@@ -962,16 +971,19 @@ static void LMAnnounce(NSView *view, NSString *text) {
     [self offerSave:title];
     safeDefault = YES;
     [self refreshColors:nil];
-    [cancelButton setKeyEquivalent:@""];
-    [[self window] setDefaultButtonCell:[saveButton cell]];
-    [saveButton setKeyEquivalent:@"\r"];
-    [[self window] makeFirstResponder:saveButton];
-    if ([saveButton superview] == [body documentView])
-        [[body documentView] scrollRectToVisible:[saveButton frame]];
+    [self makeDefault:saveButton];
 }
 - (void)setConstructive:(BOOL)flag {
     constructive = flag;
+    if (!flag) [self setConfirmsOnReturn:NO];
     [self refreshColors:nil];
+}
+// Never a default that loses, sends or changes something.
+- (void)setConfirmsOnReturn:(BOOL)flag {
+    flag = flag && constructive && confirmButton && !saveButton;
+    if (dismissed || flag == forwardDefault) return;
+    forwardDefault = flag;
+    [self makeDefault:flag ? confirmButton : cancelButton];
 }
 - (void)offerAlternative:(NSString *)title {
     if (dismissed || !confirmButton || alternativeButton || ![title length]) return;
@@ -1082,6 +1094,7 @@ static void LMAnnounce(NSView *view, NSString *text) {
     if ([key isEqual:@"\033"] || [key isEqual:@"\r"] || [key isEqual:@"\n"] || [key isEqual:@"\003"]) {
         if (![event isARepeat]) {
             if (safeDefault && ![key isEqual:@"\033"]) [saveButton performClick:self];
+            else if (forwardDefault && ![key isEqual:@"\033"]) [confirmButton performClick:self];
             else [self cancel:self];
         }
         return YES;

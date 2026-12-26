@@ -58,6 +58,8 @@ static NSDictionary *LMOpenerRun(NSString *mode, NSString *path, BOOL answer, in
     // Another decision is already over this window. Leave that one alone.
     if (!sheet) return LMOpenAsked;
     [sheet setConstructive:YES];
+    // Find an App only shows a page of the Store, so it is what Return chooses.
+    [sheet setConfirmsOnReturn:[answer objectForKey:@"find"] != nil];
     if ([answer objectForKey:@"alternative"]) [sheet offerAlternative:[answer objectForKey:@"alternative"]];
     if (review) *review = sheet;
     return LMOpenAsked;

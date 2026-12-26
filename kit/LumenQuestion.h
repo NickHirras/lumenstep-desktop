@@ -29,6 +29,6 @@
 // Pass nil for the verb to say something with Done alone.
 - (LMReview *)ask:(NSString *)title explanation:(NSString *)message confirm:(NSString *)verb
     target:(id)receiver action:(SEL)selector;
-// Center once and come forward, with the keyboard on the safe answer.
+// Center once and come forward, with the keyboard on the default answer.
 - (void)present;
 @end

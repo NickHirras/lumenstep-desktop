@@ -86,7 +86,7 @@
     CGFloat departFrom;
     NSTimer *timer;
     CGFloat headerInset;
-    BOOL detached, fitting;
+    BOOL detached, fitting, forwardDefault;
 }
 // Pass nil for the confirmation verb to show a read-only preview. Done,
 // Return and Escape dismiss it with confirmed and choseSave both false.
@@ -115,6 +115,11 @@
 // The verb loses nothing, such as Open or Skip. Paint it as the accent primary,
 // or in ink beside a safe alternative. Cancel stays the default.
 - (void)setConstructive:(BOOL)flag;
+// The verb is also where the keyboard starts and what Return chooses. Only for
+// a constructive verb that moves the person forward and changes nothing, on
+// the computer or off it, such as Find an App, which shows a page. Escape and
+// Close still cancel. Ignored for any other verb and beside a safe alternative.
+- (void)setConfirmsOnReturn:(BOOL)flag;
 // One more way to answer that loses nothing, such as Review Each or Back. A
 // plain button at the leading edge. Check choseAlternative first.
 - (void)offerAlternative:(NSString *)title;

@@ -291,6 +291,8 @@ static GAppInfo *LOTextApp(const char *type) {
     LMReview *review = [window ask:[words objectForKey:@"title"] explanation:[words objectForKey:@"message"]
         confirm:[words objectForKey:@"find"] target:self action:@selector(answered:)];
     [review setConstructive:YES];
+    // Find an App only shows a page of the Store, so it is what Return chooses.
+    [review setConfirmsOnReturn:[words objectForKey:@"find"] != nil];
     if ([words objectForKey:@"alternative"]) [review offerAlternative:[words objectForKey:@"alternative"]];
 }
 

@@ -556,12 +556,13 @@ print(len(catalog.apps))''', env=shell).split()[-1]
         firefox.click_download('Budget.docx')
         question('Budget.docx')
         shot('2-firefox-no-app-opens-this-yet')
-        # Return is Cancel: nothing opens and the Store is not asked.
-        answer('Return')
+        # Escape cancels: nothing opens and the Store is not asked.
+        answer('Escape')
         assert not asked_store()
+        # Return pressed at once is Find an App, which only shows the Store.
         firefox.click_download('Budget.docx')
         question('Budget.docx')
-        answer('Tab', 'space')
+        answer('Return')
         until(asked_store, 'the Store to be asked', 10)
         assert asked_store() == ['-OpensKind', WORD, '-KindName', 'Word documents', '-ForFile',
                                  f'{DOWNLOADS}/Budget.docx'], asked_store()

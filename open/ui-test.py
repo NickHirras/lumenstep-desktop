@@ -276,21 +276,24 @@ def window():
         app = opener(f'window-{mode}', 'Budget.docx')
         app.shot(f'window-word-{mode}')
         one_finished_thing(f'window-word-{mode}')
-        # Cancel holds Return and Escape, as in every sheet that leads out of the
-        # app: nothing opens, the Store is not asked, the file is as it was.
-        key('Escape' if mode == 'light' else 'Return')
+        # Escape cancels: nothing opens, the Store is not asked, the file is as it was. So does
+        # Cancel, which Tab reaches from Find an App.
+        key(*(('Escape',) if mode == 'light' else ('Tab', 'space')))
         app.gone()
         assert not lines(f'{FIX}/opened') and not lines(f'{FIX}/store-asked')
     assert open(f'{DOCS}/Budget.docx', 'rb').read() == before
 
-    # Tab and Space take the one accent action, to the Store, with the kind in everyday words.
+    # Find an App changes nothing, so it is the default: Return pressed at once goes to the Store,
+    # with the kind in everyday words. The keyboard starts there too, so Space does the same.
     appearance('light')
-    app = opener('window-find', 'Budget.docx')
-    key('Tab', 'space')
-    app.gone()
-    assert lines(f'{FIX}/store-asked') == kind_arguments(WORD, 'Word documents', 'Budget.docx'), \
-        lines(f'{FIX}/store-asked')
-    assert not lines(f'{FIX}/opened')
+    for pressed in ('Return', 'space'):
+        forget()
+        app = opener(f'window-find-{pressed}', 'Budget.docx')
+        key(pressed)
+        app.gone()
+        assert lines(f'{FIX}/store-asked') == kind_arguments(WORD, 'Word documents', 'Budget.docx'), \
+            (pressed, lines(f'{FIX}/store-asked'))
+        assert not lines(f'{FIX}/opened')
     assert open(f'{DOCS}/Budget.docx', 'rb').read() == before
 
     # A drawing can be shown as text by something installed: the plain second action.
@@ -305,7 +308,7 @@ def window():
     appearance('light')
     forget()
     app = opener('window-alternative', 'logo.svg')
-    key('Tab', 'Tab', 'space')
+    key('Tab', 'space')
     app.gone()
     assert lines(f'{FIX}/opened') == [f'org.lumenstep.editor {DOCS}/logo.svg'], lines(f'{FIX}/opened')
     assert not lines(f'{FIX}/store-asked')
@@ -326,7 +329,7 @@ def window():
     # The Store cannot be started: say so where the question was.
     appearance('light')
     app = opener('window-no-store', 'Budget.docx', LUMEN_OPEN_STORE='/nonexistent/store')
-    key('Tab', 'space')
+    key('Return')
     app.shot('window-no-store', settle=1.0)
     one_finished_thing('window-no-store')
     assert app.process.poll() is None, 'The window left without saying the Store could not be opened'
@@ -444,7 +447,7 @@ def claims():
     forget()
     app = asked_through_the_system('claims-word', 'Budget.docx')
     app.shot('claims-word')
-    key('Tab', 'space')
+    key('Return')
     left(app)
     assert lines(f'{FIX}/store-asked') == kind_arguments(WORD, 'Word documents', 'Budget.docx'), \
         lines(f'{FIX}/store-asked')
@@ -543,10 +546,10 @@ def files():
         key('Escape')
         time.sleep(.6)
         assert not lines(f'{FIX}/opened') and not lines(f'{FIX}/store-asked')
-        # Asked again, Tab and Space go to the Store for Word documents.
+        # Asked again, Return goes to the Store for Word documents.
         key('Return')
         time.sleep(.8)
-        key('Tab', 'space')
+        key('Return')
         until(lambda: lines(f'{FIX}/store-asked') == kind_arguments(WORD, 'Word documents', 'Budget.docx'),
               'the Store to be asked for Word documents')
         app.close()
@@ -669,7 +672,7 @@ def mail():
         assert not lines(f'{FIX}/opened') and not lines(f'{FIX}/store-asked')
         click(*picture)
         time.sleep(.6)
-        key('Tab', 'space')
+        key('Return')
         until(lambda: lines(f'{FIX}/store-asked'), 'the Store asked from Mail')
         asked = lines(f'{FIX}/store-asked')
         assert asked[:2] == ['-OpensKind', 'image/png'] and asked[-1] == f'{downloads}/lake-study.png', asked
@@ -756,7 +759,7 @@ def install():
     time.sleep(.6)
     subprocess.run(['import', '-window', question, f'{OUT}/install-question.png'], check=True)
     try:
-        key('Tab', 'space')
+        key('Return')
         first.wait(10)
         shop = until(lambda: window_of('^Lumen Store$'), 'the Store')
         until(lambda: 'Store: opens type=application/x-lumen-sample full-list=1 apps=lumen-sample-viewer' in text(),
