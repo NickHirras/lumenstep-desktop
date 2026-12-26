@@ -354,4 +354,151 @@ key Tab space
 await_log 'probe ready recovery=0'
 key alt+q
 closed
+
+# Update All. A made-up archive takes the place of Debian's from here on:
+# nothing below needs the Debian catalog, and the container is thrown away.
+await_count() {  # TEXT COUNT: the line has been written that many times
+    for _ in {1..100}; do
+        [[ $(grep -Fc "$1" "$log") -ge $2 ]] && return
+        kill -0 "$pid" || break
+        sleep .15
+    done
+    tail -20 "$log" >&2
+    echo "Missing $1 ($2 times)" >&2
+    exit 1
+}
+sample=(atlas engine darkroom ledger fonts data fragile core plugin studio)
+bash /work/store/sample-updates build /tmp/updates
+rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+echo 'deb [signed-by=/tmp/updates/key.gpg] file:/tmp/updates/repo trixie main' >/etc/apt/sources.list.d/sample.list
+apt-get -qq update
+apt-get -qq -y install lumen-sample-ledger >/dev/null
+bash /work/store/sample-updates publish /tmp/updates 2.0 kernel
+apt-get -qq update
+rm -rf "$XDG_STATE_HOME"
+
+# One update is opened and reviewed as itself: the action is not there, and
+# its keys do nothing.
+probe batchone -View updates
+await_log 'updates batch=1 held=0'
+snap update-all-one
+key alt+shift+u
+sleep 1
+if grep -Fq 'action=upgrade-all' "$log"; then echo 'Update All was offered for one update' >&2; exit 1; fi
+key alt+w
+closed
+
+apt-get -qq -y install $(printf 'lumen-sample-%s=1.0 ' "${sample[@]}") >/dev/null
+apt-mark auto lumen-sample-engine >/dev/null
+
+# The preview reads the same review and can change nothing.
+LUMEN_STORE_PREVIEW=1 start batchpreview bash /work/store/start -View updates
+await_log 'updates batch=8 held=1'
+key alt+shift+u
+await_log 'preview-ready action=upgrade-all target=8 updates route=preview'
+snap update-all-preview
+key Return
+key alt+w
+closed
+if grep -Fq 'transaction-done' "$log"; then exit 1; fi
+
+# The review, every update by name, back again, and Escape: nothing is sent.
+probe batch -View updates
+await_log 'updates batch=8 held=1'
+snap update-all-list
+key alt+shift+u
+await_log 'preview-ready action=upgrade-all'
+snap update-all-review
+key Tab Tab space
+await_count 'preview-ready action=upgrade-all' 2
+snap update-all-review-all
+key Tab Tab space
+await_count 'preview-ready action=upgrade-all' 3
+key Escape
+sleep .5
+if grep -Eq 'Rechecking|mock dispatch' "$log"; then exit 1; fi
+# One run. The window is closed during it and the work goes on in Activity.
+# The stand-in installs nothing, so the result must claim nothing.
+key alt+shift+u
+await_count 'preview-ready action=upgrade-all' 4
+key Tab space
+await_log 'mock dispatch upgrade-all'
+snap update-all-progress
+key alt+w
+focus 'Store Activity'
+snap update-all-activity
+key alt+w
+focus 'Lumen Store'
+await_log 'update-all settled done=0 total=8 status=100 interrupted=0'
+snap update-all-none
+focus 'Store Activity'
+snap update-all-none-activity
+key alt+w
+focus 'Lumen Store'
+await_log 'probe ready recovery=0'
+key alt+w
+closed
+test "$(grep -c 'mock dispatch' "$log")" = 1
+test "$(grep -c 'transaction-done' "$log")" = 1
+
+# Store is ended in the middle of a run. The next Store says so, from what is
+# really installed, and keeps no warning once it has.
+probe batchkill -View updates
+key alt+shift+u
+await_log 'preview-ready action=upgrade-all'
+key Tab space
+await_log 'mock dispatch upgrade-all'
+kill -9 "$pid"
+wait "$pid" 2>/dev/null || true
+pid=
+probe batchafter -View updates
+await_log 'update-all settled done=0 total=8 status=0 interrupted=1'
+await_log 'probe ready recovery=0'
+snap update-all-interrupted
+key alt+w
+closed
+if grep -q 'mock dispatch' "$log"; then exit 1; fi
+
+# A plan that would remove software stops in the window and sends nothing.
+LUMEN_PROBE_UPDATE_REMOVES=1 probe batchstop -View updates
+key alt+shift+u
+await_log 'update-all stopped removals=1'
+snap update-all-stopped
+key Return
+key alt+w
+closed
+if grep -Eq 'preview-ready|mock dispatch' "$log"; then exit 1; fi
+
+# Compact, then dark, then dark with 200% text and reduced motion.
+probe batchcompact -View updates
+xdotool windowsize "$win" 320 610
+key alt+shift+u
+await_log 'preview-ready action=upgrade-all'
+snap update-all-review-compact
+key Escape
+snap update-all-list-compact
+key alt+w
+closed
+echo 'dark 4263EB 1' > /tmp/lumen-appearance
+probe batchdark -View updates
+snap update-all-list-dark
+key alt+shift+u
+await_log 'preview-ready action=upgrade-all'
+snap update-all-review-dark
+key Escape
+key alt+w
+closed
+probe batchlarge -View updates -LumenTextScale 2 -LumenReducedMotion YES
+xdotool windowsize "$win" 320 610
+key alt+shift+u
+await_log 'preview-ready action=upgrade-all'
+snap update-all-review-large
+key Tab Tab space
+await_count 'preview-ready action=upgrade-all' 2
+snap update-all-review-all-large
+key Escape
+key alt+w
+closed
+if grep -q 'mock dispatch' "$log"; then exit 1; fi
+echo 'light 4263EB 1' > /tmp/lumen-appearance
 echo 'Store offline checks passed'

@@ -37,6 +37,7 @@ typedef enum {
     long long downloadSizeBytes;
     BOOL installed;
     BOOL upgradable;
+    BOOL heldBack;
     BOOL featured;
     BOOL detailsLoaded;
     StoreCategory category;
@@ -75,6 +76,10 @@ typedef enum {
 - (void)setInstalled:(BOOL)v;
 - (BOOL)isUpgradable;
 - (void)setUpgradable:(BOOL)v;
+// An update APT leaves out of an upgrade because it would remove something.
+// It is reviewed by itself and is never part of Update All.
+- (BOOL)isHeldBack;
+- (void)setHeldBack:(BOOL)v;
 - (BOOL)isFeatured;
 - (void)setFeatured:(BOOL)v;
 - (BOOL)detailsLoaded;
@@ -231,8 +236,12 @@ typedef enum {
     BOOL firmwareACMissing;
     BOOL ok;
     NSString *errorMessage;
+    NSDictionary *batch;
 }
 @property(copy) NSString *plan, *digest;
+// Update All: "apps" (names a person would know), "keptBack" (package names
+// left for a review of their own) and "blocked" (set when nothing may be applied).
+@property(retain) NSDictionary *batch;
 - (NSString *)action;
 - (void)setAction:(NSString *)v;
 - (NSString *)title;

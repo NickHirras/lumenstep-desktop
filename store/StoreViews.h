@@ -77,6 +77,16 @@
     NSUInteger listCount;
     NSDate *listsRefreshed;
     NSString *refreshOutcome;
+
+    // StoreUpdateAll.inc: every update under one review.
+    LMBarButton *updateAllButton;
+    NSUInteger batchCount;          // updates Update All would install
+    BOOL batchExpanded;             // the review lists every package
+    BOOL batchSettling;             // a run ended and the catalog is being read again
+    int batchStatus;
+    BOOL batchUnfinished;           // the result on show is of an Update All that did not install everything
+    NSInteger txUnitsDone;
+    NSString *txUnit;
 }
 - (StoreAPTBackend *)newBackend;
 - (BOOL)saveIssue:(NSString *)issue;
@@ -137,4 +147,21 @@
 - (NSString *)authorizationScopeFor:(NSString *)action;
 - (NSString *)idleStatus;
 - (NSString *)authorizationRouteName;
+@end
+
+// StoreUpdateAll.inc: Update All, its review, its progress and its result.
+@interface StoreAppController (UpdateAll)
+- (void)updateAll:(id)sender;
+- (BOOL)canUpdateAll;
+- (BOOL)showsUpdateAllButton;
+- (BOOL)isUpdateAll:(StoreTransactionPreview *)preview;
+- (NSString *)updateAllExplanation:(StoreTransactionPreview *)preview;
+- (NSString *)updateAllDocument:(StoreTransactionPreview *)preview;
+- (BOOL)explainUpdateAllStop:(StoreTransactionPreview *)preview;
+- (NSString *)updateAllTargets:(StoreTransactionPreview *)preview;
+- (NSString *)updateAllHeading;
+- (NSString *)updateAllSummary;
+- (NSString *)updateAllGuidance;
+- (void)finishUpdateAll:(StoreTransactionPreview *)preview status:(int)code output:(NSString *)output;
+- (BOOL)settleUpdateAll;
 @end

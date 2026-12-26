@@ -342,6 +342,11 @@ static StoreTaskResult *simulation(NSString *action, NSString *target) {
         @"-o", @"APT::Get::AllowUnauthenticated=false",
         @"-o", @"Acquire::AllowInsecureRepositories=false",
         @"-o", @"Acquire::AllowDowngradeToInsecureRepositories=false", nil];
+    // Update All: every update at once, and APT's upgrade never removes a package.
+    if ([action isEqual:@"upgrade-all"]) {
+        [args addObjectsFromArray:[NSArray arrayWithObjects:@"--no-remove", @"--with-new-pkgs", @"upgrade", nil]];
+        return [StoreTaskResult runExecutable:@"/usr/bin/apt-get" arguments:args];
+    }
     if ([action isEqual:@"upgrade-pkg"]) [args addObject:@"--only-upgrade"];
     [args addObject:[action isEqual:@"remove-pkg"] ? @"remove" : @"install"];
     [args addObject:@"--"];
@@ -354,6 +359,33 @@ static NSString *planRecords(NSString *output) {
     for (NSString *line in [output componentsSeparatedByString:@"\n"])
         if (store_plan_record([line UTF8String])) [plan appendFormat:@"%@\n", line];
     return plan;
+}
+
+// Updates APT leaves alone in an upgrade, because installing them would remove
+// something. apt-get names them on indented lines under one heading.
+static NSArray *keptBackPackages(NSString *output) {
+    NSMutableArray *names = [NSMutableArray array];
+    BOOL listing = NO;
+    for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
+        if ([line hasPrefix:@"The following packages have been kept back:"] || [line hasPrefix:@"Not upgrading:"]) {
+            listing = YES;
+        } else if (listing && [line hasPrefix:@"  "]) {
+            for (NSString *name in [line componentsSeparatedByString:@" "])
+                if ([StoreValidators isValidPackageName:name]) [names addObject:name];
+        } else listing = NO;
+    }
+    return names;
+}
+
+// "name [old] (new source [arch])" from an Inst record.
+static NSString *entryName(NSString *entry) {
+    return [[entry componentsSeparatedByString:@" "] firstObject] ?: @"";
+}
+static NSString *entryArchitecture(NSString *entry) {
+    NSRange open = [entry rangeOfString:@"[" options:NSBackwardsSearch];
+    NSRange close = [entry rangeOfString:@"]" options:NSBackwardsSearch];
+    if (open.location == NSNotFound || close.location == NSNotFound || close.location < open.location) return @"";
+    return [entry substringWithRange:NSMakeRange(NSMaxRange(open), close.location - NSMaxRange(open))];
 }
 
 static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview *preview) {
@@ -614,6 +646,8 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     NSMutableDictionary *byName = [NSMutableDictionary dictionaryWithCapacity:70000];
     NSSet *featuredSet = [NSSet setWithArray:[StoreValidators featuredPackageNames]];
     NSUInteger installedCount = 0;
+    // Packages their owner told dpkg to hold are not offered as updates.
+    NSMutableSet *onHold = [NSMutableSet set];
 
     // 1. Read installed packages via dpkg-query (fast, authoritative).
     StoreTaskResult *dpkgRes = [StoreTaskResult runExecutable:@"/usr/bin/dpkg-query"
@@ -632,6 +666,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
             if (![statusStr hasSuffix:@" ok installed"]) continue;
             NSString *pkgName = [cols objectAtIndex:0];
             if (![pkgName length]) continue;
+            if ([statusStr hasPrefix:@"hold "]) [onHold addObject:pkgName];
 
             StorePackage *pkg = [[[StorePackage alloc] init] autorelease];
             [pkg setName:pkgName];
@@ -779,8 +814,18 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     // 3. Check upgradable packages safely via apt-get -s upgrade (read-only).
     NSUInteger upgradableCount = 0;
     StoreTaskResult *upRes = [StoreTaskResult runExecutable:@"/usr/bin/apt-get"
-        arguments:[NSArray arrayWithObjects:@"-s", @"--no-show-upgraded", @"upgrade", nil]];
+        arguments:[NSArray arrayWithObjects:@"-s", @"--no-show-upgraded", @"--with-new-pkgs", @"upgrade", nil]];
+    NSUInteger batchCount = 0;
     if ([upRes status] == 0) {
+        // An update that would remove something is left out of an upgrade. It
+        // is still an update, to be reviewed by itself where the removal shows.
+        for (NSString *pkgName in keptBackPackages([upRes stdoutString])) {
+            StorePackage *pkg = [byName objectForKey:pkgName];
+            if (!pkg || ![pkg isInstalled] || [onHold containsObject:pkgName]) continue;
+            [pkg setUpgradable:YES];
+            [pkg setHeldBack:YES];
+            upgradableCount++;
+        }
         for (NSString *raw in [[upRes stdoutString] componentsSeparatedByString:@"\n"]) {
             if ([raw hasPrefix:@"Inst "]) {
                 NSArray *parts = [[raw substringFromIndex:5] componentsSeparatedByString:@" "];
@@ -796,6 +841,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
                         }
                         [pkg setUpgradable:YES];
                         upgradableCount++;
+                        batchCount++;
                     }
                 }
             }
@@ -829,6 +875,7 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
         repos, @"repositories",
         [NSNumber numberWithUnsignedInteger:installedCount], @"installedCount",
         [NSNumber numberWithUnsignedInteger:upgradableCount], @"upgradableCount",
+        [NSNumber numberWithUnsignedInteger:batchCount], @"batchCount",
         nil];
 
     [self performSelectorOnMainThread:@selector(deliverCatalog:) withObject:result waitUntilDone:NO];
@@ -1368,6 +1415,126 @@ static void parseAptSimulation(StoreTaskResult *result, StoreTransactionPreview 
     [pool drain];
 }
 
++ (NSString *)desktopEntryForPackage:(NSString *)name architecture:(NSString *)architecture {
+    if (![name length] || [name rangeOfString:@"/"].location != NSNotFound) return nil;
+    for (NSString *key in [NSArray arrayWithObjects:name,
+            [NSString stringWithFormat:@"%@:%@", name, architecture ?: @""], nil]) {
+        if ([key rangeOfString:@"/"].location != NSNotFound) continue;
+        NSString *list = [NSString stringWithFormat:@"/var/lib/dpkg/info/%@.list", key];
+        NSString *files = [NSString stringWithContentsOfFile:list encoding:NSUTF8StringEncoding error:NULL];
+        NSString *candidate = nil;
+        for (NSString *path in [files componentsSeparatedByString:@"\n"]) {
+            if (![[path stringByDeletingLastPathComponent] isEqual:@"/usr/share/applications"] ||
+                ![path hasSuffix:@".desktop"]) continue;
+            NSString *entry = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+            BOOL mainGroup = NO, executable = NO, hidden = NO;
+            for (NSString *line in [entry componentsSeparatedByString:@"\n"]) {
+                if ([line hasPrefix:@"["]) mainGroup = [line isEqual:@"[Desktop Entry]"];
+                if (!mainGroup) continue;
+                if ([line hasPrefix:@"Exec="] && [line length] > 5) executable = YES;
+                if ([line isEqual:@"Hidden=true"] || [line isEqual:@"NoDisplay=true"]) hidden = YES;
+            }
+            if (!executable || hidden) continue;
+            // A package can ship a preferences launcher before its main app.
+            NSString *stem = [[path lastPathComponent] stringByDeletingPathExtension];
+            if ([stem isEqual:name] || [stem hasSuffix:[@"." stringByAppendingString:name]]) return path;
+            if (!candidate) candidate = path;
+        }
+        if (candidate) return candidate;
+    }
+    return nil;
+}
+
++ (NSString *)nameInDesktopEntry:(NSString *)path {
+    NSString *entry = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    BOOL mainGroup = NO;
+    for (NSString *line in [entry componentsSeparatedByString:@"\n"]) {
+        if ([line hasPrefix:@"["]) mainGroup = [line isEqual:@"[Desktop Entry]"];
+        if (mainGroup && [line hasPrefix:@"Name="] && [line length] > 5)
+            return trimWhitespace([line substringFromIndex:5]);
+    }
+    return nil;
+}
+
+// The name a person knows an installed app by, or nil for a package that is
+// not an app of its own.
++ (NSString *)appNameForPackage:(NSString *)name architecture:(NSString *)architecture {
+    NSString *launcher = [self desktopEntryForPackage:name architecture:architecture];
+    if (!launcher) return nil;
+    NSString *known = [StoreValidators humanDisplayNameForPackage:name];
+    if (![known isEqual:name]) return known;
+    NSString *shown = [self nameInDesktopEntry:launcher];
+    return [shown length] ? shown : name;
+}
+
+- (void)previewUpdateAllAsync {
+    [NSThread detachNewThreadSelector:@selector(previewUpdateAllWorker:) toTarget:self withObject:nil];
+}
+
+- (void)previewUpdateAllWorker:(id)unused {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
+    [preview setAction:@"upgrade-all"];
+    [preview setTitle:@"Update All"];
+    StoreTaskResult *result = simulation(@"upgrade-all", nil);
+    parseAptSimulation(result, preview);
+    // Kept back because the update would remove something. A package an
+    // administrator put on hold is kept back too, and is nobody's question here.
+    NSMutableArray *kept = [NSMutableArray arrayWithArray:keptBackPackages([result stdoutString])];
+    StoreTaskResult *holds = [StoreTaskResult runExecutable:@"/usr/bin/apt-mark"
+        arguments:[NSArray arrayWithObject:@"showhold"]];
+    [kept removeObjectsInArray:[[holds stdoutString] componentsSeparatedByString:@"\n"]];
+    NSUInteger updates = [[preview toUpgrade] count];
+    NSMutableArray *keptNames = [NSMutableArray array];
+    for (NSString *name in kept) [keptNames addObject:[StoreAPTBackend appNameForPackage:name architecture:nil] ?: name];
+    NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:keptNames forKey:@"keptNames"];
+
+    if (![result status] && [[preview toRemove] count]) {
+        // APT's upgrade does not remove packages. If one day it proposes to,
+        // this is where it stops: the helper would refuse the plan as well.
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSString *entry in [preview toRemove]) [names addObject:entryName(entry)];
+        [preview setOk:NO];
+        [info setObject:names forKey:@"blocked"];
+        [preview setErrorMessage:[NSString stringWithFormat:
+            @"Updating everything at once would remove %@. Update All never removes software, so nothing was changed. Update apps one at a time to decide.",
+            [names componentsJoinedByString:@", "]]];
+    } else if (![result status] && !updates && ![[preview toInstall] count]) {
+        [preview setOk:NO];
+        [preview setErrorMessage:[kept count]
+            ? @"The updates that are left each need a review of their own. Open one in Updates to see what it would change."
+            : @"Everything is up to date. Nothing was changed."];
+    } else if (![result status] && [[preview plan] lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > STORE_PLAN_LIMIT) {
+        // Several hundred packages. The helper would refuse a plan this long.
+        [preview setErrorMessage:[NSString stringWithFormat:
+            @"There are %lu updates, more than Store can review in one go. Nothing was changed. Update a few apps by themselves first, then choose Update All again.",
+            (unsigned long)updates]];
+    } else if ([preview isOk]) {
+        // The apps a person would know by name, in alphabetical order.
+        NSMutableArray *apps = [NSMutableArray array];
+        NSUInteger appPackages = 0;
+        BOOL lumenstep = NO;
+        for (NSString *entry in [preview toUpgrade]) {
+            NSString *name = entryName(entry);
+            if ([name hasPrefix:@"lumenstep-"]) { lumenstep = YES; appPackages++; continue; }
+            NSString *shown = [StoreAPTBackend appNameForPackage:name architecture:entryArchitecture(entry)];
+            if (!shown) continue;
+            appPackages++;
+            if (![apps containsObject:shown]) [apps addObject:shown];
+        }
+        [apps sortUsingSelector:@selector(caseInsensitiveCompare:)];
+        if (lumenstep) [apps insertObject:@"LumenStep" atIndex:0];
+        [info setObject:apps forKey:@"apps"];
+        [info setObject:[NSNumber numberWithUnsignedInteger:appPackages] forKey:@"appPackages"];
+        [preview setTitle:updates == 1 ? @"Install 1 update" :
+            [NSString stringWithFormat:@"Install %lu updates", (unsigned long)updates]];
+        [preview setTargetName:[NSString stringWithFormat:@"%lu updates", (unsigned long)updates]];
+    }
+    [preview setBatch:info];
+    [self performSelectorOnMainThread:@selector(deliverPreview:) withObject:preview waitUntilDone:NO];
+    [pool drain];
+}
+
 - (void)previewAddRepoAsync:(NSString *)repoId
                         uri:(NSString *)uri
                       suite:(NSString *)suite
@@ -1749,6 +1916,14 @@ static double monotonicSecondsNow(void) {
                     [state setObject:[NSNumber numberWithInteger:clamped] forKey:@"completed"];
                     [state setObject:[NSNumber numberWithInteger:100] forKey:@"total"];
                     if ([msg length]) [state setObject:msg forKey:@"step"];
+                    // One "Installed" per package: how many are done, and which is under way.
+                    NSString *unit = [[[parts objectAtIndex:1] componentsSeparatedByString:@":"] firstObject];
+                    if ([StoreValidators isValidPackageName:unit]) {
+                        if ([msg hasPrefix:@"Installed "]) {
+                            [state setObject:[NSNumber numberWithInteger:
+                                [[state objectForKey:@"unitsDone"] integerValue] + 1] forKey:@"unitsDone"];
+                        } else [state setObject:unit forKey:@"unit"];
+                    }
                 } else if ([kind isEqual:@"pmerror"]) {
                     [state setObject:[NSNumber numberWithInt:StoreTxPhaseApplying] forKey:@"phase"];
                     if ([msg length]) [state setObject:msg forKey:@"step"];
@@ -1892,6 +2067,8 @@ static void consumeStreamLines(NSMutableData *pendingBytes,
     if ([action isEqual:@"install-pkg"] || [action isEqual:@"remove-pkg"] || [action isEqual:@"upgrade-pkg"]) {
         [helperArgs addObject:action];
         [helperArgs addObject:[preview targetName]];
+    } else if ([action isEqual:@"upgrade-all"]) {
+        [helperArgs addObject:@"upgrade-all"];
     } else if ([action isEqual:@"install-deb"]) {
         [helperArgs addObject:@"install-deb"];
         [helperArgs addObject:[preview targetPath]];

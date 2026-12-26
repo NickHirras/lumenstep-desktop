@@ -36,7 +36,7 @@
 }
 - (void)emitMockApplyingProgress:(StoreTransactionPreview *)tx {
     if ([self respondsToSelector:@selector(deliverTransactionUpdate:)]) {
-        NSDictionary *snap = [NSDictionary dictionaryWithObjectsAndKeys:
+        NSMutableDictionary *snap = [NSMutableDictionary dictionaryWithObjectsAndKeys:
             tx, @"preview",
             [NSNumber numberWithInt:StoreTxPhaseApplying], @"phase",
             [NSNumber numberWithBool:YES], @"helperStarted",
@@ -48,6 +48,11 @@
             @"Preparing to unpack .../fieldwork.deb ...\n"
             @"Unpacking lumen-fieldwork (1.0) ...", @"liveOutput",
             nil];
+        if ([[tx action] isEqual:@"upgrade-all"]) {
+            [snap setObject:[NSNumber numberWithInteger:3] forKey:@"unitsDone"];
+            [snap setObject:@"lumen-sample-ledger" forKey:@"unit"];
+            [snap setObject:@"Configuring lumen-sample-ledger (amd64)" forKey:@"step"];
+        }
         [self performSelector:@selector(deliverTransactionUpdate:) withObject:snap];
     }
 }
@@ -102,6 +107,21 @@
 - (void)checkTransactionAsync:(StoreTransactionPreview *)tx {
     [self performSelector:@selector(startCheck:) withObject:tx afterDelay:1];
 }
+// A plan that would remove software, which APT's upgrade does not propose
+// today. Update All must stop at it and say so.
+- (void)deliverRemovingPlan:(id)unused {
+    StoreTransactionPreview *preview = [[[StoreTransactionPreview alloc] init] autorelease];
+    [preview setAction:@"upgrade-all"];
+    [preview setTitle:@"Update All"];
+    [preview setToRemove:[NSArray arrayWithObject:@"lumen-sample-plugin [1.0]"]];
+    [preview setBatch:[NSDictionary dictionaryWithObject:[NSArray arrayWithObject:@"lumen-sample-plugin"] forKey:@"blocked"]];
+    [preview setErrorMessage:@"Updating everything at once would remove lumen-sample-plugin. Update All never removes software, so nothing was changed. Update apps one at a time to decide."];
+    [delegate backend:self didPreparePreview:preview];
+}
+- (void)previewUpdateAllAsync {
+    if (getenv("LUMEN_PROBE_UPDATE_REMOVES")) [self performSelector:@selector(deliverRemovingPlan:) withObject:nil afterDelay:0.2];
+    else [super previewUpdateAllAsync];
+}
 // The probe never goes online and never starts the helper.
 - (void)refreshListsAsync:(BOOL)automatic {
     NSLog(@"mock refresh automatic=%d", automatic);
@@ -129,6 +149,7 @@
               [[StoreAPTBackend helperClassForAction:@"install-pkg"] isEqual:@"packages"] &&
               [[StoreAPTBackend helperClassForAction:@"remove-pkg"] isEqual:@"packages"] &&
               [[StoreAPTBackend helperClassForAction:@"upgrade-pkg"] isEqual:@"packages"] &&
+              [[StoreAPTBackend helperClassForAction:@"upgrade-all"] isEqual:@"packages"] &&
               [[StoreAPTBackend helperClassForAction:@"fwupd-update-all"] isEqual:@"firmware"] &&
               [[StoreAPTBackend helperClassForAction:@"install-deb"] isEqual:@"sources"] &&
               [[StoreAPTBackend helperClassForAction:@"add-repo"] isEqual:@"sources"] &&
@@ -185,6 +206,13 @@
     NSCAssert([[tState objectForKey:@"phase"] intValue] == StoreTxPhaseApplying &&
               [[tState objectForKey:@"completed"] integerValue] == 88 &&
               [[tState objectForKey:@"step"] isEqual:@"Configuring gjs (1.90.1-1)"], @"Apply telemetry");
+    // One "Installed" per package is what "3 of 12 finished" counts.
+    NSCAssert([[tState objectForKey:@"unit"] isEqual:@"gjs"] && ![tState objectForKey:@"unitsDone"], @"Package under way");
+    [StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:APT_STATUS:pmstatus:gjs:90.0:Installed gjs (amd64)\n" intoState:tState];
+    [StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:APT_STATUS:pmstatus:dpkg-exec:90.0:Running dpkg\n" intoState:tState];
+    [StoreAPTBackend parseTelemetryLine:@"@@LUMEN_STORE:APT_STATUS:pmstatus:mutter:95.0:Installed mutter (amd64)\n" intoState:tState];
+    NSCAssert([[tState objectForKey:@"unitsDone"] integerValue] == 2 && [[tState objectForKey:@"unit"] isEqual:@"dpkg-exec"],
+              @"Packages finished");
     NSCAssert(![StoreAPTBackend parseTelemetryLine:@"Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 9102 (apt-get)\n"
                                          intoState:tState], @"Human lock line kept in log");
     NSCAssert([[tState objectForKey:@"phase"] intValue] == StoreTxPhaseWaitingLock &&
@@ -271,6 +299,18 @@
         firmwareLoading = prevFwLoading;
         firmwareProgressVisible = prevFwProg;
         [self selectCategory:StoreCategoryDiscover];
+    }
+    // Update All is there to be reached by Tab whenever it is shown, and it is
+    // shown only where there is more than one update to install.
+    NSCAssert(([updateAllButton isHidden] || [self showsUpdateAllButton]) &&
+              ([heading isHidden] || [updateAllButton isHidden] == ![self showsUpdateAllButton]) &&
+              [self showsUpdateAllButton] == (activeCategory == StoreCategoryUpdates && batchCount > 1 && ![searchQuery length]),
+              @"Update All is absent unless it has work");
+    if (![updateAllButton isHidden]) {
+        // Whatever is shown before it at this size and text scale leads to it.
+        NSCAssert([[updateAllButton previousKeyView] nextKeyView] == updateAllButton && [updateAllButton nextKeyView] &&
+                  [updateAllButton acceptsFirstResponder] && [updateAllButton isEnabled] == [self canUpdateAll],
+                  @"Update All by Tab");
     }
     NSLog(@"probe ready recovery=%d",needsReload);
 }

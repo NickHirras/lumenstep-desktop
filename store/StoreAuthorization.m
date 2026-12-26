@@ -194,7 +194,7 @@ static void refreshLine(NSString *line, void *context) {
 + (NSString *)helperClassForAction:(NSString *)action {
     if ([action isEqual:@"refresh"]) return @"catalog";
     if ([action isEqual:@"install-pkg"] || [action isEqual:@"remove-pkg"] ||
-        [action isEqual:@"upgrade-pkg"]) return @"packages";
+        [action isEqual:@"upgrade-pkg"] || [action isEqual:@"upgrade-all"]) return @"packages";
     if ([action hasPrefix:@"fwupd-"]) return @"firmware";
     if ([action isEqual:@"install-deb"] || [action isEqual:@"add-repo"] ||
         [action isEqual:@"remove-repo"]) return @"sources";

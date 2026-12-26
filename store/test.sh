@@ -169,6 +169,20 @@ dpkg-query -W -f='${Status}\n' lumen-repo-widget | grep -Fq 'install ok installe
 "$helper" packages remove-pkg lumen-repo-widget "$(review_plan remove lumen-repo-widget)"$'\n' 0<&- >>helper-tests.log 2>&1
 ! dpkg-query -W -f='${Status}\n' lumen-repo-widget 2>/dev/null | grep -Fq 'install ok installed'
 
+# Update All runs only under the packages class, and only with the plan of
+# updates that was reviewed: nothing here matches one, so nothing may change.
+# store/auth-test runs whole batches against a made-up archive.
+rc=0; "$helper" catalog upgrade-all "plan" 2>/dev/null || rc=$?
+test "$rc" = 2
+for bad in "stale plan" \
+    "Inst lumen-repo-widget (2.1.0-1 LumenFixture:trixie [all])"$'\n' \
+    "Remv lumen-repo-widget [2.1.0-1]"$'\n' \
+    "Conf lumen-repo-widget (2.1.0-1 LumenFixture:trixie [all])"$'\n'; do
+    rc=0; "$helper" packages upgrade-all "$bad" 2>>helper-tests.log || rc=$?
+    if [[ $rc != 42 ]]; then echo "FAIL: Update All ran with a plan nobody reviewed ($rc): $bad" >&2; exit 1; fi
+done
+! dpkg-query -W -f='${Status}\n' lumen-repo-widget 2>/dev/null | grep -Fq 'install ok installed'
+
 # Firmware helper security & argument-injection checks (with disposable container mock /usr/bin/fwupdmgr)
 if su -s /bin/bash lumen -c "$helper firmware fwupd-refresh" 2>/dev/null; then
     echo "FAIL: unprivileged user should not execute helper fwupd-refresh" >&2; exit 1

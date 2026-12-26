@@ -10,3 +10,5 @@ static inline int store_plan_record(const char *line) {
 }
 #define STORE_PLAN_LIMIT (96 * 1024)
 #define STORE_STALE 42
+// Another package manager held its lock for the whole wait. Nothing was changed.
+#define STORE_BUSY 43

@@ -29,6 +29,15 @@ int main(void) {
     assert(!package_arguments(&args, "install-pkg", "app", "Inst apple (2 Debian [amd64])\n"));
     assert(!package_arguments(&args, "install-pkg", "app", "Inst app (2/suite Debian [amd64])\n"));
 
+    // Update All takes a plan of installs and their configuration, and nothing else.
+    assert(batch_plan("Inst app [1] (2 Debian [amd64])\nInst new (2 Debian [amd64])\nConf app (2 Debian [amd64])\n"));
+    assert(!batch_plan("Inst app [1] (2 Debian [amd64])\nRemv old [1]\n"));
+    assert(!batch_plan("Purg old [1]\nInst app [1] (2 Debian [amd64])\n"));
+    assert(!batch_plan("Conf app (2 Debian [amd64])\n"));
+    assert(!batch_plan("Inst app [1] (2 Debian [amd64])"));
+    assert(!batch_plan("Inst app [1] (2 Debian [amd64])\n--allow-remove-essential\n"));
+    assert(!batch_plan("") && !batch_plan(NULL));
+
     // Firmware validator and JSON/plan matching checks (read-only).
     assert(valid_fwupd_device_id("2e5dfda6e06db5951d9defd894a45dc737a76da7"));
     assert(valid_fwupd_device_id("b7787ed5-7008-4da9-8475-b8779d835882"));

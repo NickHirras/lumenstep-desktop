@@ -30,6 +30,11 @@
 #define MAX_KEY_BYTES (1024LL * 1024LL)
 #define MAX_FWUPD_JSON_BYTES (2 * 1024 * 1024)
 #define MAX_FWUPD_DEVICES 64
+// How long Update All waits for another package manager before it gives up,
+// in seconds. A test builds the helper with a shorter wait.
+#ifndef UPGRADE_ALL_LOCK_WAIT
+#define UPGRADE_ALL_LOCK_WAIT 600
+#endif
 
 static char *const SAFE_ENV[] = {
     "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
@@ -173,7 +178,8 @@ static void emit_stage(const char *stage) {
     fflush(stderr);
 }
 
-static void report_apt_locks(void) {
+// Says who holds one of the package manager's locks, if anyone does.
+static bool report_apt_locks(void) {
     static const char *const locks[] = {
         "/var/lib/dpkg/lock-frontend",
         "/var/lib/dpkg/lock",
@@ -210,10 +216,22 @@ static void report_apt_locks(void) {
                     (long)fl.l_pid, comm[0] ? comm : "apt");
             fflush(stderr);
             close(fd);
-            return;
+            return true;
         }
         close(fd);
     }
+    return false;
+}
+
+// Another package manager may be at work, most often Debian's own automatic
+// updates. Wait for it before the plan is compared, so that what is compared
+// is what will be applied. Nothing is changed while waiting.
+static bool wait_for_package_managers(int seconds) {
+    for (int waited = 0; report_apt_locks(); waited += 2) {
+        if (waited >= seconds) return false;
+        sleep(2);
+    }
+    return true;
 }
 
 static void ensure_standard_fds(void) {
@@ -586,6 +604,46 @@ static int apply_plan(const char *action, const char *target, const char *plan) 
     emit_stage("committing");
     args.argv[1] = "-y";
     return run_apt_with_status(args.argv);
+}
+
+// Every update at once, under one review. The narrow form of it:
+// - APT's "upgrade" is used, which never removes a package, and --no-remove
+//   makes that a rule of this command as well.
+// - A reviewed plan that removes or purges anything is refused before APT is
+//   asked. So is one that installs nothing.
+// - The whole plan is compared after authorization, as for one package. No
+//   package is named on the command line, so APT's automatic marks stay as
+//   they were and nothing a person passes reaches APT as an option.
+static bool batch_plan(const char *plan) {
+    if (!plan || !*plan || strlen(plan) > STORE_PLAN_LIMIT) return false;
+    bool installs = false;
+    for (const char *line = plan; *line; ) {
+        const char *end = strchr(line, '\n');
+        if (!end) return false;
+        if (!strncmp(line, "Inst ", 5)) installs = true;
+        else if (strncmp(line, "Conf ", 5)) return false;
+        line = end + 1;
+    }
+    return installs;
+}
+
+static int cmd_upgrade_all(const char *plan) {
+    if (!batch_plan(plan)) return stale();
+    if (!wait_for_package_managers(UPGRADE_ALL_LOCK_WAIT)) {
+        fprintf(stderr, "Another program was still installing software. Nothing was changed.\n");
+        return STORE_BUSY;
+    }
+    char *argv[] = {
+        "/usr/bin/apt-get", "-s", "--no-show-upgraded",
+        "-o", "APT::Get::AllowUnauthenticated=false",
+        "-o", "Acquire::AllowInsecureRepositories=false",
+        "-o", "Acquire::AllowDowngradeToInsecureRepositories=false",
+        "--no-remove", "--with-new-pkgs", "upgrade", NULL
+    };
+    if (!matches_review(argv, plan, false)) return stale();
+    emit_stage("committing");
+    argv[1] = "-y";
+    return run_apt_with_status(argv);
 }
 
 static int cmd_install_deb(const char *raw_path, const char *plan) {
@@ -1218,6 +1276,7 @@ static const struct { const char *class, *command; int argc; } COMMANDS[] = {
     { "packages", "install-pkg", 5 },
     { "packages", "remove-pkg", 5 },
     { "packages", "upgrade-pkg", 5 },
+    { "packages", "upgrade-all", 4 },
     { "firmware", "fwupd-refresh", 3 },
     { "firmware", "fwupd-update", 6 },
     { "firmware", "fwupd-update-all", 4 },
@@ -1277,6 +1336,9 @@ static int run_command(int argc, char **argv) {
         if (!valid_pkg_name(argv[2])) return 2;
         return apply_plan(cmd, argv[2], argv[3]);
     }
+    if (strcmp(cmd, "upgrade-all") == 0 && argc == 3) {
+        return cmd_upgrade_all(argv[2]);
+    }
     if (strcmp(cmd, "install-deb") == 0 && argc == 5) {
         return with_snapshot(argv, true);
     }
@@ -1327,7 +1389,8 @@ int main(int argc, char **argv) {
     if (chdir("/") != 0) return 126;
 
     // Package names are checked before use and are the only argument logged.
-    bool named = !strcmp(argv[1], "packages") && valid_pkg_name(argv[3]);
+    // Update All names none: its third argument is the reviewed plan.
+    bool named = !strcmp(argv[1], "packages") && strcmp(argv[2], "upgrade-all") && valid_pkg_name(argv[3]);
     const char *subject = named ? argv[3] : "", *space = named ? " " : "";
     openlog("lumen-store-helper", LOG_PID, LOG_AUTHPRIV);
     syslog(LOG_NOTICE, "uid %ld through %s: %s %s%s%s", who.uid, who.route, argv[1], argv[2], space, subject);

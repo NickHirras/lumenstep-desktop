@@ -16,10 +16,15 @@ checks what store/auth-test can only imitate:
       next one in the same Store does not;
     - a new Store asks again, and closing the dialog installs nothing;
     - an account that sudo lets act as root without a password is not asked;
-    - an account that is not an administrator is asked for one who is.
+    - an account that is not an administrator is asked for one who is;
+    - Update All asks once for every update there is, and not at all within
+      the five minutes or for passwordless sudo; when one update cannot be
+      installed, the others are; and a restart that is wanted afterwards is
+      offered by the desktop's own notice.
 
-The packages come from an archive made and signed inside the machine. Nothing
-leaves it: it has no network.
+The packages come from archives made and signed inside the machine
+(store/sample-updates makes the one with updates in it). Nothing leaves it: it
+has no network.
 
 To try a Store built from this checkout on a drive installed from an earlier
 ISO, set LUMEN_STORE_BUILD to the directory `store/run build` filled
@@ -41,6 +46,11 @@ iso = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(iso)
 
 ADMIN, ADMIN_PASSWORD = 'ada', 'harbor light 7'
+# store/sample-updates: apps and what works behind them. An update of studio
+# would remove plugin, and the updates of darkroom bring codec.
+UPDATES = '/srv/store-updates'
+SAMPLE = 'atlas engine darkroom ledger fonts data fragile core plugin studio'.split()
+UPDATED = 'atlas engine darkroom ledger fonts data fragile core codec'.split()
 HELPER = '/usr/libexec/lumen-store-helper'
 POLICY = '/usr/share/polkit-1/actions/org.lumenstep.store.policy'
 
@@ -105,10 +115,45 @@ def sideload(run):
              + run.guest("dpkg-query -W -f='${Version}' lumenstep-store"))
 
 
+def sample_updates(run):
+    """A second archive, with nothing installed from it yet."""
+    shutil.copy(os.path.join(ROOT, 'store', 'sample-updates'), run.machine.share)
+    run.guest(f'''set -e
+        LUMEN_SAMPLE_UPDATES_ANYWHERE=1 bash /run/lumentest/sample-updates build {UPDATES}
+        install -m 644 {UPDATES}/key.gpg /etc/apt/keyrings/store-updates.gpg
+        printf 'Types: deb\\nURIs: file:{UPDATES}/repo\\nSuites: trixie\\nComponents: main\\nSigned-By: /etc/apt/keyrings/store-updates.gpg\\n' \\
+            >/etc/apt/sources.list.d/store-updates.sources''', seconds=180)
+
+
 def store(run):
     machine = run.machine
     login = iso.LOGIN
     uid = run.guest(f'id -u {login}')
+    ended = [0]
+
+    def publish(version, *extra):
+        """Updates appear in the archive, and the lists are read as the daily check would."""
+        run.guest(f'LUMEN_SAMPLE_UPDATES_ANYWHERE=1 bash /run/lumentest/sample-updates publish {UPDATES} {version} '
+                  f'{" ".join(extra)} && apt-get -qq update', seconds=180)
+
+    def at(version, names):
+        packages = ' '.join(f'lumen-sample-{name}' for name in names)
+        found = run.guest(f"dpkg-query -W -f='${{db:Status-Abbrev}}${{Version}}\\n' {packages} | sort -u", check=False)
+        return found.strip() == f'ii {version}'
+
+    def update_all(shot):
+        machine.key('ctrl', 'shift', 'u')
+        time.sleep(7)
+        run.shot(shot)
+
+    def wait_update_all(status, route, seconds=240):
+        """The run has ended, and Store has looked at the computer again."""
+        ended[0] += 1
+        said = "journalctl -b -t lumen-store-helper --no-pager | grep 'packages upgrade-all ended with status'"
+        run.wait_for(f'test "$({said} | wc -l)" -ge {ended[0]}', seconds, 'Update All to end')
+        last = run.guest(f'{said} | tail -1')
+        assert last.endswith(f'uid {uid} through {route}: packages upgrade-all ended with status {status}'), last
+        time.sleep(8)
 
     def prompts():
         """How many times anybody has typed a password for polkit since start."""
@@ -215,22 +260,75 @@ def store(run):
     assert prompts() == 2
     run.note('a new Store asked again; a dismissed prompt installed nothing')
 
-    # 4. sudo already lets this account act as root without a password.
+    # 4. Update All: every update there is under one review and one password.
+    # One of them wants a restart afterwards, which the desktop offers itself.
+    run.guest('apt-get -qq -y install ' + ' '.join(f'lumen-sample-{name}' for name in SAMPLE)
+              + ' >/dev/null && apt-mark auto lumen-sample-engine >/dev/null && touch /etc/lumen-sample-restart',
+              seconds=180)
+    publish('2.0', 'kernel')
+    notice = machine.guest('dpkg -L lumenstep-shell | grep -q /update_notice.py', check=False)[0] == 0
+    open_store()
+    machine.key('ctrl', '0')
+    time.sleep(3)
+    run.shot('updates-with-update-all')
+    update_all('update-all-review')
+    confirm()
+    wait_prompt('prompt-update-all')
+    machine.type(iso.PASSWORD)
+    machine.key('ret')
+    wait_update_all(0, 'polkit')
+    assert prompts() == 3, 'Update All did not ask exactly once'
+    assert at('2.0', UPDATED), 'not every update was installed'
+    assert at('1.0', ['studio', 'plugin']), 'Update All touched an update that removes software'
+    run.guest('test -e /run/reboot-required && apt-mark showauto | grep -qx lumen-sample-engine')
+    run.shot('update-all-done')
+    if notice:
+        run.wait_for(f'grep -q . /home/{login}/.local/state/lumenstep/update-notice.json', 20,
+                     'the desktop to say a restart is wanted')
+        run.note('Update All left a restart wanted, and the desktop said so with its own notice')
+    else:
+        run.note('NOT TESTED: this drive is from before the restart notice (93f8fc2), so only '
+                 '/run/reboot-required was checked after Update All')
+    # An update that cannot be installed: the others are, Store says which was
+    # not, and the same Store is not asked again within the five minutes.
+    run.guest('rm -f /etc/lumen-sample-restart; touch /etc/lumen-sample-fail')
+    publish('3.0')
+    machine.key('ctrl', 'r')
+    time.sleep(8)
+    update_all('update-all-review-second')
+    confirm()
+    wait_update_all(100, 'polkit')
+    assert prompts() == 3, 'a second Update All within five minutes asked again'
+    assert at('3.0', [name for name in UPDATED if name != 'fragile']), 'the updates that could be installed were not'
+    assert not installed('fragile'), 'the update that failed counts as installed'
+    run.shot('update-all-partly-failed')
+    run.note('administrator: one password for Update All, none for the next one; '
+             'a failed update was named and the rest were installed')
+    run.guest('rm -f /etc/lumen-sample-fail; dpkg --configure -a >/dev/null', seconds=180)
+
+    # 5. sudo already lets this account act as root without a password.
     run.guest(f'''set -e
         echo '{login} ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/store-test
         chmod 440 /etc/sudoers.d/store-test
         visudo -cf /etc/sudoers.d/store-test >/dev/null''')
+    publish('4.0')
     open_store()
     review('four', 'review-no-password')
     confirm()
     wait_installed('four')
-    assert prompts() == 2, 'an account with passwordless sudo was asked'
+    assert prompts() == 3, 'an account with passwordless sudo was asked'
     run.guest(f"journalctl -b -t lumen-store-helper --no-pager | "
               f"grep -q 'uid {uid} through sudo: packages install-pkg lumen-sample-four ended with status 0'")
     run.shot('installed-four-no-password')
-    run.note('passwordless sudo: reviewed, installed, never asked')
+    update_all('update-all-review-no-password')
+    confirm()
+    wait_update_all(0, 'sudo')
+    assert prompts() == 3, 'Update All asked an account with passwordless sudo'
+    assert at('4.0', UPDATED)
+    run.shot('update-all-done-no-password')
+    run.note('passwordless sudo: reviewed, installed, never asked, for one package and for Update All')
 
-    # 5. Not an administrator any more. The dialog asks for one who is.
+    # 6. Not an administrator any more. The dialog asks for one who is.
     # The session keeps the group it signed in with, so Store still puts its
     # question to sudo here. store/auth-test covers an account that never had it.
     run.guest(f'''set -e
@@ -245,11 +343,26 @@ def store(run):
     machine.type(ADMIN_PASSWORD)
     machine.key('ret')
     wait_installed('five')
-    assert prompts() == 3
+    assert prompts() == 4
     run.guest(f"journalctl -b -t polkitd --no-pager | grep 'successfully authenticated' | tail -1 | "
               f"grep -q 'unix-user:{ADMIN}'")
     run.shot('installed-five-by-an-administrator')
     run.note('standard account: the dialog asked for the administrator, whose password installed it')
+    # A new Store, so nothing is kept: Update All asks for the administrator, once.
+    publish('5.0')
+    open_store()
+    update_all('update-all-review-standard-account')
+    confirm()
+    wait_prompt('prompt-update-all-standard-account')
+    machine.type(ADMIN_PASSWORD)
+    machine.key('ret')
+    wait_update_all(0, 'polkit')
+    assert prompts() == 5, 'Update All did not ask a standard account exactly once'
+    assert at('5.0', UPDATED)
+    run.guest(f"journalctl -b -t polkitd --no-pager | grep 'successfully authenticated' | tail -1 | "
+              f"grep -q 'unix-user:{ADMIN}'")
+    run.shot('update-all-done-by-an-administrator')
+    run.note('standard account: Update All asked for the administrator once')
 
     record = run.guest("journalctl -b -t lumen-store-helper -t polkitd -t sudo --no-pager -o short-monotonic | "
                        "grep -E 'lumen-store-helper|successfully authenticated|COMMAND=' | cut -c1-260", check=False)
@@ -270,6 +383,7 @@ def main():
         run.machine.wait_agent(240)
         sideload(run)
         run.guest(ARCHIVE, seconds=180)
+        sample_updates(run)
         run.guest("pkaction --verbose --action-id org.lumenstep.store.manage-packages | "
                   "grep -Eq 'implicit active: +auth_admin_keep'")
         iso.sign_in(run)

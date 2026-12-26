@@ -48,6 +48,8 @@
 - (void)setInstalled:(BOOL)v { installed = v; }
 - (BOOL)isUpgradable { return upgradable; }
 - (void)setUpgradable:(BOOL)v { upgradable = v; }
+- (BOOL)isHeldBack { return heldBack; }
+- (void)setHeldBack:(BOOL)v { heldBack = v; }
 - (BOOL)isFeatured { return featured; }
 - (void)setFeatured:(BOOL)v { featured = v; }
 - (BOOL)detailsLoaded { return detailsLoaded; }
@@ -193,9 +195,9 @@
 @end
 
 @implementation StoreTransactionPreview
-@synthesize plan, digest;
+@synthesize plan, digest, batch;
 - (void)dealloc {
-    [plan release]; [digest release];
+    [plan release]; [digest release]; [batch release];
     [action release]; [title release]; [targetName release]; [targetPath release];
     [toInstall release]; [toUpgrade release]; [toRemove release];
     [downloadSummary release]; [diskSummary release]; [rawOutput release];

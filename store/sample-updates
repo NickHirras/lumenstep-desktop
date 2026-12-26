@@ -1,0 +1,127 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A made-up archive with updates in it, for the Update All tests. It needs
+# only dpkg-deb, sha256sum and gpg, so it also runs on an installed system in
+# a virtual machine. Only ever run it in a disposable container or machine:
+#
+#   store/sample-updates build DIR            version 1.0 of every package, signed
+#   store/sample-updates publish DIR VERSION  that version beside it, as an update
+#   store/sample-updates publish DIR VERSION kernel
+#                                             the same, and the update of -data
+#                                             brings in a made-up "linux-image-"
+#                                             package, which Store takes for a kernel
+#
+# DIR/repo is the archive (suite trixie, component main) and DIR/key.gpg its
+# public key. The packages hold a line of text each:
+#
+#   lumen-sample-atlas, -darkroom, -ledger    apps, each with a launcher
+#   lumen-sample-engine, -fonts, -data        what works behind them
+#   lumen-sample-fragile                      fails to install while /etc/lumen-sample-fail exists
+#   lumen-sample-core                         asks for a restart while /etc/lumen-sample-restart exists
+#   lumen-sample-studio, lumen-sample-plugin  an update of studio would remove plugin
+#   lumen-sample-codec                        new: an update of darkroom needs it
+set -euo pipefail
+mode=${1:?build or publish}
+dir=${2:?a directory}
+version=${3:-1.0}
+extra=${4:-}
+[[ -f /run/.containerenv || -n ${LUMEN_SAMPLE_UPDATES_ANYWHERE:-} ]] || {
+    echo "store/sample-updates is for disposable containers and test machines." >&2
+    exit 1
+}
+
+repo=$dir/repo
+index=$repo/dists/trixie/main/binary-amd64/Packages
+export GNUPGHOME=$dir/gnupg
+
+package() {  # NAME APP-NAME|- [CONTROL-LINE...]; a postinst in $postinst
+    local name=$1 app=$2; shift 2
+    local src=$dir/src deb=pool/${name}_${version}_all.deb
+    rm -rf "$src"
+    mkdir -p "$src/DEBIAN" "$src/usr/share/doc/$name"
+    {
+        printf 'Package: %s\nVersion: %s\nSection: utils\nPriority: optional\nArchitecture: all\n' "$name" "$version"
+        printf 'Maintainer: Store QA <qa@lumenstep.invalid>\n'
+        for line in "$@"; do echo "$line"; done
+        printf 'Description: Sample %s\n A package of one line of text for testing Store.\n' "${name#lumen-sample-}"
+    } >"$src/DEBIAN/control"
+    echo "$name $version" >"$src/usr/share/doc/$name/README"
+    if [[ $app != - ]]; then
+        mkdir -p "$src/usr/share/applications"
+        printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/bin/true\nIcon=application-x-executable\n' "$app" \
+            >"$src/usr/share/applications/$name.desktop"
+    fi
+    if [[ -n ${postinst:-} ]]; then
+        printf '#!/bin/sh\n%s\nexit 0\n' "$postinst" >"$src/DEBIAN/postinst"
+        chmod 755 "$src/DEBIAN/postinst"
+    fi
+    dpkg-deb --build --root-owner-group "$src" "$repo/$deb" >/dev/null
+    rm -rf "$src"
+    {
+        dpkg-deb -f "$repo/$deb"
+        echo "Filename: $deb"
+        echo "Size: $(stat -c %s "$repo/$deb")"
+        echo "SHA256: $(sha256sum "$repo/$deb" | cut -d' ' -f1)"
+        echo
+    } >>"$index"
+}
+
+sign() {
+    (
+        cd "$repo/dists/trixie"
+        {
+            echo 'Origin: StoreSample'; echo 'Suite: trixie'; echo 'Codename: trixie'
+            echo 'Architectures: amd64 all'; echo 'Components: main'; echo "Date: $(date -Ru)"; echo 'SHA256:'
+            printf ' %s %s main/binary-amd64/Packages\n' "$(sha256sum main/binary-amd64/Packages | cut -d' ' -f1)" \
+                "$(stat -c %s main/binary-amd64/Packages)"
+        } >Release
+        gpg --batch --yes --digest-algo SHA256 --clearsign -o InRelease Release 2>/dev/null
+    )
+    chmod -R a+rX "$repo"
+}
+
+if [[ $mode == build ]]; then
+    rm -rf "$dir"
+    mkdir -p "$repo/pool" "$(dirname "$index")" "$GNUPGHOME"
+    chmod 700 "$GNUPGHOME"
+    chmod a+rx "$dir"
+    gpg --batch --passphrase '' --quick-generate-key 'Store Sample Updates <qa@lumenstep.invalid>' default default never 2>/dev/null
+    gpg --batch --export 'Store Sample Updates' >"$dir/key.gpg"
+    chmod 644 "$dir/key.gpg"
+    : >"$index"
+    postinst=
+    package lumen-sample-engine -
+    package lumen-sample-atlas Atlas 'Depends: lumen-sample-engine'
+    package lumen-sample-darkroom Darkroom
+    package lumen-sample-ledger Ledger
+    package lumen-sample-fonts -
+    package lumen-sample-data -
+    package lumen-sample-fragile -
+    package lumen-sample-core -
+    package lumen-sample-plugin -
+    package lumen-sample-studio Studio
+    sign
+    exit 0
+fi
+
+[[ $mode == publish && -d $repo ]] || { echo "Usage: store/sample-updates build DIR | publish DIR VERSION [kernel]" >&2; exit 2; }
+postinst=
+package lumen-sample-engine -
+package lumen-sample-atlas Atlas "Depends: lumen-sample-engine (>= $version)"
+package lumen-sample-codec -
+package lumen-sample-darkroom Darkroom 'Depends: lumen-sample-codec'
+package lumen-sample-ledger Ledger
+package lumen-sample-fonts -
+if [[ $extra == kernel ]]; then
+    package linux-image-0.0.0-lumen-sample -
+    package lumen-sample-data - 'Depends: linux-image-0.0.0-lumen-sample'
+else
+    package lumen-sample-data -
+fi
+postinst='[ "$1" = configure ] && [ -e /etc/lumen-sample-fail ] && exit 1'
+package lumen-sample-fragile -
+postinst='[ "$1" = configure ] && [ -e /etc/lumen-sample-restart ] && touch /run/reboot-required'
+package lumen-sample-core -
+postinst=
+package lumen-sample-studio Studio 'Conflicts: lumen-sample-plugin'
+sign

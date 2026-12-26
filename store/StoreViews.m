@@ -79,34 +79,8 @@ static NSArray *launchArguments(StorePackage *pkg) {
     if (![name length] || [name rangeOfString:@"/"].location != NSNotFound) return nil;
     NSFileManager *fm = [NSFileManager defaultManager];
     if ([fm isExecutableFileAtPath:@"/usr/bin/gio"]) {
-        for (NSString *key in [NSArray arrayWithObjects:name,
-                [NSString stringWithFormat:@"%@:%@", name, [pkg architecture]], nil]) {
-            if ([key rangeOfString:@"/"].location != NSNotFound) continue;
-            NSString *list = [NSString stringWithFormat:@"/var/lib/dpkg/info/%@.list", key];
-            NSString *files = [NSString stringWithContentsOfFile:list encoding:NSUTF8StringEncoding error:NULL];
-            NSString *candidate = nil;
-            for (NSString *path in [files componentsSeparatedByString:@"\n"]) {
-                if (![[path stringByDeletingLastPathComponent] isEqual:@"/usr/share/applications"] ||
-                    ![path hasSuffix:@".desktop"]) continue;
-                NSString *entry = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
-                BOOL mainGroup = NO, executable = NO, hidden = NO;
-                for (NSString *line in [entry componentsSeparatedByString:@"\n"]) {
-                    if ([line hasPrefix:@"["]) mainGroup = [line isEqual:@"[Desktop Entry]"];
-                    if (!mainGroup) continue;
-                    if ([line hasPrefix:@"Exec="] && [line length] > 5) executable = YES;
-                    if ([line isEqual:@"Hidden=true"] || [line isEqual:@"NoDisplay=true"]) hidden = YES;
-                }
-                if (!executable || hidden) continue;
-                // A package can ship a preferences launcher before its main app.
-                NSString *stem = [[path lastPathComponent] stringByDeletingPathExtension];
-                if ([stem isEqual:name] || [stem hasSuffix:[@"." stringByAppendingString:name]]) {
-                    candidate = path;
-                    break;
-                }
-                if (!candidate) candidate = path;
-            }
-            if (candidate) return [NSArray arrayWithObjects:@"/usr/bin/gio", @"launch", candidate, nil];
-        }
+        NSString *entry = [StoreAPTBackend desktopEntryForPackage:name architecture:[pkg architecture]];
+        if (entry) return [NSArray arrayWithObjects:@"/usr/bin/gio", @"launch", entry, nil];
     }
     NSDictionary *apps = [NSDictionary dictionaryWithObjectsAndKeys:
         @"GWorkspace", @"gworkspace.app", @"SimpleAgenda", @"agenda.app", @"GNUMail", @"gnumail.app",
@@ -1798,6 +1772,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     [[browse addItemWithTitle:@"Open Local Package…" action:@selector(openLocal:) keyEquivalent:@"o"] setTarget:self];
     [[browse addItemWithTitle:@"Reload Catalog" action:@selector(refreshCatalog:) keyEquivalent:@"r"] setTarget:self];
     [[browse addItemWithTitle:@"Check for Updates" action:@selector(checkForUpdates:) keyEquivalent:@"R"] setTarget:self];
+    [[browse addItemWithTitle:@"Update All…" action:@selector(updateAll:) keyEquivalent:@"U"] setTarget:self];
     [browse addItem:[NSMenuItem separatorItem]];
     for (NSUInteger i = 0; i < categoryCount; i++) {
         StoreCategory cat = categories[i];
@@ -1815,6 +1790,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (![self canNavigate]) return NO;
     if ([item action] == @selector(refreshCatalog:)) return !loading && !refreshing;
     if ([item action] == @selector(checkForUpdates:)) return [self canCheckForUpdates];
+    if ([item action] == @selector(updateAll:)) return [self canUpdateAll];
     if ([item action] == @selector(menuCategory:)) [item setState:[item tag] == activeCategory && ![searchQuery length]];
     return YES;
 }
@@ -1892,6 +1868,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     clear = barButton(surface, @"Clear search", @"Clear", LMIconClose, YES, self, @selector(clearSearch:));
     reload = barButton(surface, @"Read this computer’s software lists again without going online (Ctrl+R)", @"Reload", LMIconRefresh, YES, self, @selector(refreshCatalog:));
     checkButton = barButton(surface, @"Download the latest software lists (Ctrl+Shift+R)", @"Check for Updates", LMIconDown, YES, self, @selector(checkForUpdates:));
+    updateAllButton = barButton(surface, @"Review and install every update at once (Ctrl+Shift+U)", @"Update All…", LMIconUp, NO, self, @selector(updateAll:));
+    [updateAllButton setPrimary:YES];
 
     filter = [[[StoreSegments alloc] initWithFrame:NSMakeRect(0, 0, 240, LMSizeTarget)
         labels:[NSArray arrayWithObjects:@"All", @"Installed", @"Available", nil]
@@ -1912,7 +1890,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSString *state = [[[NSProcessInfo processInfo] environment] objectForKey:@"XDG_STATE_HOME"];
     if (![state isAbsolutePath]) state = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
     NSString *path = [state stringByAppendingPathComponent:@"lumenstep/store/result.plist"];
-    checkpoint = [[LMCheckpoint alloc] initWithPath:path byteLimit:8192];
+    // Room for what Update All should leave installed: at most the size of a plan.
+    checkpoint = [[LMCheckpoint alloc] initWithPath:path byteLimit:128 * 1024];
     NSDictionary *record = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:path]
         options:NSPropertyListImmutable format:NULL error:NULL];
     if ([record isKindOfClass:[NSDictionary class]] && [[record objectForKey:@"issue"] isKindOfClass:[NSString class]]) {
@@ -2152,17 +2131,25 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     // Where there is nothing to filter yet, or in Updates, the same place holds Check for Updates.
     BOOL showCheck = list && !navOnly && [self showsCheckButton];
     BOOL showFilter = list && !navOnly && !showCheck && (searching || activeCategory < StoreCategoryInstalled);
+    // Update All sits after Check for Updates, as Update All Firmware does on its page.
+    BOOL showAll = list && !navOnly && [self showsUpdateAllButton];
     [checkButton setHidden:!showCheck];
     [checkButton setEnabled:[self canCheckForUpdates]];
+    [updateAllButton setHidden:!showAll];
+    [updateAllButton setEnabled:[self canUpdateAll]];
     [filter setHidden:!showFilter];
     [filter setEnabled:canNav];
     [heading setHidden:navOnly || !list];
     [subtitle setHidden:navOnly || !list];
     if (list && !navOnly) {
-        CGFloat fw = MIN(width, showCheck ? barButtonWidth([checkButton title], [checkButton icon], scale, LMSpace3)
-                                          : ceil(248 * scale));
-        BOOL trailing = showFilter || showCheck;
-        BOOL stack = trailing && (width - fw < LMLayoutListMin * scale);
+        CGFloat checkW = showCheck ? barButtonWidth([checkButton title], [checkButton icon], scale, LMSpace3) : 0;
+        CGFloat allW = showAll ? barButtonWidth([updateAllButton title], [updateAllButton icon], scale, LMSpace3) : 0;
+        CGFloat gap = showCheck && showAll ? LMSpace2 : 0;
+        BOOL wrapAll = gap > 0 && checkW + gap + allW > width;
+        CGFloat fw = MIN(width, !(showCheck || showAll) ? ceil(248 * scale) :
+            wrapAll ? MAX(checkW, allW) : checkW + gap + allW);
+        BOOL trailing = showFilter || showCheck || showAll;
+        BOOL stack = trailing && (wrapAll || width - fw < LMLayoutListMin * scale);
         CGFloat labelW = trailing && !stack ? (width - fw - LMSpace2) : width;
         NSString *title = searching ? @"Search results" : [StoreValidators titleForCategory:activeCategory];
         BOOL shortWindow = foot - y < LMSizeMessageRow * 3 * scale;
@@ -2182,9 +2169,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         } else if (searching && !results->grid.count) {
             hint = @"No matches. Clear the filter or try another name.";
         } else if (activeCategory == StoreCategoryUpdates && !results->grid.count && !searching) {
-            hint = @"No upgrades in the local indexes.";
+            hint = @"Everything is up to date.";
         } else if (!searching && activeCategory == StoreCategoryDiscover && ![filter selectedIndex]) {
             hint = @"Featured software from your APT catalog";
+        } else if (activeCategory == StoreCategoryUpdates && !searching) {
+            hint = results->grid.count == 1 ? @"1 update is ready" : F(@"%lu updates are ready", (unsigned long)results->grid.count);
         } else {
             hint = F(@"%lu packages in the local catalog", (unsigned long)results->grid.count);
         }
@@ -2200,8 +2189,16 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         }
         y += LMSpace3;
         NSRect filterLocal = NSMakeRect(stack ? x : (x + width - fw), stack ? y : (start + LMSpace2), fw, buttonH);
-        [showCheck ? (NSView *)checkButton : (NSView *)filter setFrame:LMLogicalRect(detailBand, filterLocal, rtl)];
-        if (stack) y += buttonH + LMSpace2;
+        if (showCheck || showAll) {
+            NSRect checkLocal = filterLocal, allLocal = filterLocal;
+            checkLocal.size.width = MIN(width, checkW);
+            allLocal.size.width = MIN(width, allW);
+            if (wrapAll) allLocal.origin.y += buttonH + LMSpace2;
+            else allLocal.origin.x += checkW + gap;
+            if (showCheck) [checkButton setFrame:LMLogicalRect(detailBand, checkLocal, rtl)];
+            if (showAll) [updateAllButton setFrame:LMLogicalRect(detailBand, allLocal, rtl)];
+        } else [filter setFrame:LMLogicalRect(detailBand, filterLocal, rtl)];
+        if (stack) y += (wrapAll ? 2 : 1) * (buttonH + LMSpace2);
     }
 
     NSRect body = NSMakeRect(NSMinX(layout.detail), y, NSWidth(layout.detail), MAX(1, foot - y));
@@ -2227,7 +2224,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         NSView *prior = nil, *first = nil;
         NSView *filterStop = ![filter isHidden] ? [filter selectedButton] : nil;
         NSArray *candidates = [NSArray arrayWithObjects:
-            navigation, back, searchField, clear, reload, checkButton,
+            navigation, back, searchField, clear, reload, checkButton, updateAllButton,
             filterStop ?: (NSView *)[NSNull null],
             results, activityButton, cancel, nil];
         for (id item in candidates) {
@@ -2706,6 +2703,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     replace(&repositories, [catalog objectForKey:@"repositories"]);
     navigation->installed = installedCount = [[catalog objectForKey:@"installedCount"] unsignedIntegerValue];
     navigation->updates = upgradableCount = [[catalog objectForKey:@"upgradableCount"] unsignedIntegerValue];
+    batchCount = [[catalog objectForKey:@"batchCount"] unsignedIntegerValue];
     NSMutableArray *featured = [NSMutableArray array];
     for (NSString *key in [StoreValidators featuredPackageNames]) {
         StorePackage *pkg = [packagesByName objectForKey:key];
@@ -2717,7 +2715,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         for (StorePackage *pkg in allPackages)
             if (![pkg isInstalled] && [featured count] < 8) [featured addObject:pkg];
     replace(&featuredPackages, featured);
-    if (recovering) {
+    if ([self settleUpdateAll]) {
+        recovering = NO;
+    } else if (recovering) {
         recovering = NO;
         if ([self saveIssue:nil]) {
             needsReload = failed = NO;
@@ -2738,6 +2738,8 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: catalog-loaded total=%lu installed=%lu upgradable=%lu lists=%lu featured=%lu",
         (unsigned long)[allPackages count], (unsigned long)installedCount, (unsigned long)upgradableCount,
         (unsigned long)listCount, (unsigned long)[featuredPackages count]);
+    if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: updates batch=%lu held=%lu", (unsigned long)batchCount,
+        (unsigned long)(upgradableCount - MIN(upgradableCount, batchCount)));
     if ([startupPackage length]) {
         StorePackage *pkg = [packagesByName objectForKey:startupPackage];
         replace(&startupPackage, nil);
@@ -3012,6 +3014,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     NSTimeInterval now = LMMotionNow();
     NSString *clock = formatElapsedClock(txStartedAt > 0 ? (now - txStartedAt) : 0);
     BOOL fwJob = [[pending action] hasPrefix:@"fwupd-"];
+    if ([self isUpdateAll:pending]) return [self updateAllHeading];
     if (cancelingAuth) return F(@"Canceling authorization · %@", clock);
     switch (txPhase) {
         case StoreTxPhaseAuthorizing:
@@ -3035,6 +3038,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 - (NSString *)liveApplyingSummary {
+    if ([self isUpdateAll:pending]) return [self updateAllSummary];
     NSString *title = [pending title] ?: @"Transaction";
     NSTimeInterval now = LMMotionNow();
     NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
@@ -3079,6 +3083,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     }
 }
 - (NSString *)liveTransactionGuidance {
+    if ([self isUpdateAll:pending]) return [self updateAllGuidance];
     NSTimeInterval now = LMMotionNow();
     NSTimeInterval elapsed = txStartedAt > 0 ? MAX(0.0, now - txStartedAt) : 0.0;
     NSTimeInterval quiet = txLastUpdateAt > 0 ? MAX(0.0, now - txLastUpdateAt) : elapsed;
@@ -3203,6 +3208,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)beginJob:(NSString *)label canStop:(BOOL)safe {
     NSAssert(!job, @"Concurrent Store transaction");
+    batchUnfinished = NO;
     job = [LMActivity begin:label owner:self show:@selector(reopen:) stop:safe ? @selector(cancelJob:) : NULL];
     [job setAppIdentifier:@"org.lumenstep.store"];
     if (applying) showProgress = YES;
@@ -3217,9 +3223,10 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     job = nil;
     showProgress = canceling = cancelingAuth = applying = inspecting = NO;
     txPhase = StoreTxPhaseNone;
-    txCompleted = txTotal = 0;
+    txCompleted = txTotal = txUnitsDone = 0;
     txStartedAt = txLastUpdateAt = 0;
     replace(&txStep, nil);
+    replace(&txUnit, nil);
     replace(&txLockHolder, nil);
     replace(&txLiveOutput, nil);
     [done finish];
@@ -3254,6 +3261,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)recordFailure:(NSString *)message details:(NSString *)details {
     failed = YES;
+    batchUnfinished = NO;
     replace(&outcome, message);
     replace(&diagnostic, details);
     [self layoutMainWindow];
@@ -3374,7 +3382,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
                         icon:-1 primary:NO];
         [activityPage endActions];
         if (failed || catalogError) {
-            [activityPage line:@"help" text:needsReload ?
+            [activityPage line:@"help" text:batchUnfinished ?
+                @"Updates that were installed stay installed. The details below say what stopped the others. When that is put right, choose Update All again." :
+                needsReload ?
                 @"Verify Installed and Repositories. If APT was interrupted, ask your administrator to check package state (for example dpkg --audit). Reload Catalog before starting a new review." :
                 @"No packages were modified. Check the details below, then return to Store when ready."];
         }
@@ -3567,6 +3577,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 - (void)backend:(StoreAPTBackend *)b didPreparePreview:(StoreTransactionPreview *)preview {
     if (!job || applying || pending || [self discardCanceled]) return;
     [self finishJob];
+    if ([self explainUpdateAllStop:preview]) return;
     if (![preview isOk]) {
         if (editingRepo) [form showResult:[preview errorMessage]];
         [self recordFailure:[preview errorMessage] details:[preview rawOutput]];
@@ -3646,6 +3657,9 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         } else if ([preview firmwareRequiresAC]) {
             [body appendString:@"\n\nAC power required: Keep your computer connected to mains power during the updates."];
         }
+    } else if ([self isUpdateAll:preview]) {
+        verb = @"Update All";
+        [body appendFormat:@"\n\n%@", [self updateAllExplanation:preview]];
     } else {
         if ([action isEqual:@"remove-pkg"]) verb = @"Remove";
         if ([action isEqual:@"upgrade-pkg"]) verb = @"Update";
@@ -3691,6 +3705,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         title:[preview title] explanation:body confirm:simulation ? nil : verb target:self action:@selector(reviewed:)];
     // Removing software or a source is the loss this sheet confirms. Installing and checking lose nothing.
     [sheet setConstructive:![verb hasPrefix:@"Remove"]];
+    if ([self isUpdateAll:preview]) {
+        // The names and versions of every package, for whoever asks. A preview has no second button to ask with.
+        if (batchExpanded || simulation) [sheet setDocument:[self updateAllDocument:preview]];
+        [sheet offerAlternative:batchExpanded ? @"Show Less" : @"Show All Updates"];
+    }
     [sheet setTextScale:scale touch:touch rightToLeft:rtl];
     if (!sheet) replace(&pending, nil);
     if (getenv("LUMEN_STORE_TEST")) NSLog(@"Store: preview-ready action=%@ target=%@ route=%@", action,
@@ -3698,6 +3717,14 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
 }
 - (void)reviewed:(LMReview *)review {
     BOOL isFwupdAction = [[pending action] hasPrefix:@"fwupd-"];
+    if ([review choseAlternative] && [self isUpdateAll:pending]) {
+        // The same frozen plan, shown with more or less of its detail.
+        StoreTransactionPreview *same = [[pending retain] autorelease];
+        batchExpanded = !batchExpanded;
+        replace(&pending, nil);
+        [self showReview:same];
+        return;
+    }
     if (![review confirmed] || !pending || getenv("LUMEN_STORE_PREVIEW") ||
         !(isFwupdAction ? [self canPlanFirmware] : [self canPlan])) {
         replace(&pending, nil);
@@ -3716,6 +3743,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     if ([[preview action] length]) [dict setObject:[preview action] forKey:@"action"];
     if ([[preview targetName] length]) [dict setObject:[preview targetName] forKey:@"target"];
     if ([[preview title] length]) [dict setObject:[preview title] forKey:@"title"];
+    if ([self isUpdateAll:preview]) [dict setObject:[self updateAllTargets:preview] forKey:@"targets"];
     replace(&recoveryRecord, dict);
     return [checkpoint flush:dict];
 }
@@ -3751,12 +3779,17 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
            info:(NSDictionary *)info {
     if (!applying || preview != pending || !job) return;
     txLastUpdateAt = LMMotionNow();
+    StoreTxPhase earlier = txPhase;
     if ([info objectForKey:@"phase"]) txPhase = [[info objectForKey:@"phase"] intValue];
+    if (getenv("LUMEN_STORE_TEST") && txPhase != earlier && txPhase == StoreTxPhaseWaitingLock)
+        NSLog(@"Store: waiting for another package manager holder=%@", [info objectForKey:@"lockHolder"]);
     if ([info objectForKey:@"completed"]) txCompleted = [[info objectForKey:@"completed"] integerValue];
     if ([info objectForKey:@"total"]) txTotal = [[info objectForKey:@"total"] integerValue];
     if ([info objectForKey:@"step"]) replace(&txStep, [info objectForKey:@"step"]);
     replace(&txLockHolder, [info objectForKey:@"lockHolder"]);
     if ([info objectForKey:@"liveOutput"]) replace(&txLiveOutput, [info objectForKey:@"liveOutput"]);
+    txUnitsDone = [[info objectForKey:@"unitsDone"] integerValue];
+    replace(&txUnit, [info objectForKey:@"unit"]);
 
     BOOL helperStarted = [[info objectForKey:@"helperStarted"] boolValue];
     if (helperStarted && [job canStop]) {
@@ -3816,6 +3849,11 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         [self finishJob];
         LMAnnounce(status, outcome);
         [self showActivity:nil];
+        return;
+    }
+
+    if ([self isUpdateAll:preview]) {
+        [self finishUpdateAll:preview status:code output:output];
         return;
     }
 
@@ -4033,3 +4071,4 @@ static NSDictionary *bridgeError(NSString *text) {
 @end
 
 #include "StoreCatalogRefresh.inc"
+#include "StoreUpdateAll.inc"

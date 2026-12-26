@@ -80,6 +80,13 @@ typedef enum {
 - (void)fetchFullScreenshotAsync:(StoreScreenshot *)shot packageName:(NSString *)pkgName;
 - (void)inspectLocalDebAsync:(NSString *)path;
 - (void)previewPackageActionAsync:(NSString *)action packageName:(NSString *)pkgName;
+// Update All: one plan for every update that removes nothing.
+- (void)previewUpdateAllAsync;
+// The launcher a person knows an installed package by: a visible desktop
+// entry it ships, and the name that entry shows. Nil when it has none.
++ (NSString *)desktopEntryForPackage:(NSString *)name architecture:(NSString *)architecture;
++ (NSString *)nameInDesktopEntry:(NSString *)path;
++ (NSString *)appNameForPackage:(NSString *)name architecture:(NSString *)architecture;
 - (void)previewAddRepoAsync:(NSString *)repoId
                         uri:(NSString *)uri
                       suite:(NSString *)suite

@@ -7,4 +7,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates gnupg apt-utils python3 pkexec sudo procps \
     && mkdir -p /usr/libexec /etc/apt/keyrings /usr/share/polkit-1/actions \
     && useradd -m -u 1000 lumen
-COPY store/org.lumenstep.store.policy /usr/share/polkit-1/actions/org.lumenstep.store.policy
+# polkit runs as its own account: the policy must be readable whatever mode the checkout gave it.
+COPY --chmod=644 store/org.lumenstep.store.policy /usr/share/polkit-1/actions/org.lumenstep.store.policy
