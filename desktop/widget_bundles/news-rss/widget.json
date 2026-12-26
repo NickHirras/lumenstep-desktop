@@ -1,0 +1,461 @@
+{
+  "widget": 1,
+  "id": "news-rss",
+  "name": "News & RSS",
+  "description": "Offline news and RSS headline digest with category filtering, story reader, safe HTTPS article launch, and feed controls.",
+  "category": "utilities_ai",
+  "order": 18,
+  "keywords": ["news", "rss", "feeds", "headlines", "reader", "articles", "tech", "science", "design"],
+  "prompt_card": "Show an offline News & RSS digest with category filters, story reader, and feed controls",
+  "sizes": ["medium", "large", "wide"],
+  "preferred_size": "large",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "polled",
+    "interval_seconds": 900,
+    "coalesce_seconds": 300
+  },
+  "source": {
+    "type": "news.rss_digest"
+  },
+  "grants": {},
+  "settings": {
+    "default_category": {
+      "type": "choice",
+      "label": "Default category",
+      "choices": ["All", "Tech", "Science", "Design"],
+      "default": "All"
+    },
+    "max_headlines": {
+      "type": "choice",
+      "label": "Visible headlines",
+      "choices": ["2", "3", "4"],
+      "default": "3"
+    }
+  },
+  "sample": {
+    "category": "All",
+    "category_label": "All",
+    "is_cat_all": true,
+    "not_cat_all": false,
+    "is_cat_tech": false,
+    "not_cat_tech": true,
+    "is_cat_science": false,
+    "not_cat_science": true,
+    "is_cat_design": false,
+    "not_cat_design": true,
+    "digest_meta": "All · 6 stories · 4 feeds",
+    "story_count_label": "6 stories",
+    "has_stories": true,
+    "no_stories": false,
+    "headlines_rows": [
+      {
+        "title": "Wayland cuts frame lag across laptops",
+        "detail": "12m",
+        "icon": "bolt",
+        "action": "newsrss.open_article",
+        "target": "story-1"
+      },
+      {
+        "title": "Infrared survey maps young star disks",
+        "detail": "28m",
+        "icon": "sparkle",
+        "action": "newsrss.open_article",
+        "target": "story-2"
+      },
+      {
+        "title": "Why tabular numerals steady dense cards",
+        "detail": "44m",
+        "icon": "star",
+        "action": "newsrss.open_article",
+        "target": "story-3"
+      }
+    ],
+    "selected_id": "story-1",
+    "selected_pos": "1 / 6",
+    "selected_category": "Tech",
+    "selected_source_short": "Systems · 12m",
+    "selected_source_line": "Tech · Systems · 12m",
+    "selected_title": "Wayland cuts frame lag across laptops",
+    "selected_summary": "New scheduling hints trim queued buffers on laptop displays, lowering latency without raising idle power draw.",
+    "selected_url": "https://systemsdispatch.example/articles/wayland-frame-pacing",
+    "selected_url_display": "systemsdispatch.example",
+    "last_opened_url": "",
+    "last_opened_title": "",
+    "last_opened_label": "Opened: None yet",
+    "feeds_count": 4,
+    "active_feeds_count": 4,
+    "feeds_summary": "4 / 4 feeds active",
+    "feeds_rows": [
+      {"title": "Systems", "detail": "Tech · On", "icon": "check"},
+      {"title": "Open Web", "detail": "Tech · On", "icon": "check"},
+      {"title": "Orbital", "detail": "Science · On", "icon": "check"},
+      {"title": "Form & Grid", "detail": "Design · On", "icon": "check"}
+    ],
+    "has_feed_1": true,
+    "feed_1_label": "Systems",
+    "feed_1_on": true,
+    "has_feed_2": true,
+    "feed_2_label": "Open Web",
+    "feed_2_on": true,
+    "has_feed_3": true,
+    "feed_3_label": "Orbital",
+    "feed_3_on": true,
+    "has_feed_4": true,
+    "feed_4_label": "Form & Grid",
+    "feed_4_on": true,
+    "custom_feeds_rows": [],
+    "feed_error": "",
+    "has_feed_error": false,
+    "no_feed_error": true,
+    "refresh_label": "Polled every 15 min · Coalesced 5 min"
+  },
+  "empty": "No matching stories",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Headlines",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$digest_meta", "role": "caption", "tone": "accent", "icon": "bookmark", "maxLines": 1, "keep": 1},
+                    {"type": "button", "label": "Filter", "style": "tonal", "action": "newsrss.cycle_category", "keep": 1},
+                    {"type": "button", "label": "Open", "style": "primary", "action": "newsrss.open_article", "showIf": "$has_stories", "keep": 1}
+                  ]
+                },
+                {"type": "list", "items": "$headlines_rows", "max": 2, "emptyText": "No matching stories", "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$digest_meta", "role": "caption", "tone": "accent", "icon": "bookmark", "maxLines": 1, "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "All", "style": "primary", "action": "newsrss.set_category", "args": {"category": "All"}, "showIf": "$is_cat_all", "keep": 1},
+                    {"type": "button", "label": "All", "style": "tonal", "action": "newsrss.set_category", "args": {"category": "All"}, "showIf": "$not_cat_all", "keep": 1},
+                    {"type": "button", "label": "Tech", "style": "primary", "action": "newsrss.set_category", "args": {"category": "Tech"}, "showIf": "$is_cat_tech", "keep": 1},
+                    {"type": "button", "label": "Tech", "style": "tonal", "action": "newsrss.set_category", "args": {"category": "Tech"}, "showIf": "$not_cat_tech", "keep": 1},
+                    {"type": "button", "label": "Science", "style": "primary", "action": "newsrss.set_category", "args": {"category": "Science"}, "showIf": "$is_cat_science", "keep": 1},
+                    {"type": "button", "label": "Science", "style": "tonal", "action": "newsrss.set_category", "args": {"category": "Science"}, "showIf": "$not_cat_science", "keep": 1},
+                    {"type": "button", "label": "Design", "style": "primary", "action": "newsrss.set_category", "args": {"category": "Design"}, "showIf": "$is_cat_design", "keep": 1},
+                    {"type": "button", "label": "Design", "style": "tonal", "action": "newsrss.set_category", "args": {"category": "Design"}, "showIf": "$not_cat_design", "keep": 1}
+                  ]
+                },
+                {"type": "list", "items": "$headlines_rows", "max": 4, "emptyText": "No matching stories", "keep": 1},
+                {
+                  "type": "column",
+                  "gap": 2,
+                  "keep": 2,
+                  "children": [
+                    {"type": "text", "text": "$selected_source_short", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 2},
+                    {"type": "text", "text": "$selected_title", "role": "label", "tone": "ink", "maxLines": 1, "keep": 2},
+                    {"type": "text", "text": "$selected_summary", "role": "caption", "tone": "secondary", "maxLines": 2, "keep": 2}
+                  ]
+                },
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "newsrss.prev_story", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "newsrss.next_story", "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "button", "label": "Open", "style": "primary", "action": "newsrss.open_article", "showIf": "$has_stories", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$digest_meta", "role": "caption", "tone": "accent", "icon": "bookmark", "maxLines": 1, "keep": 1},
+                    {"type": "button", "label": "All", "style": "primary", "action": "newsrss.set_category", "args": {"category": "All"}, "showIf": "$is_cat_all", "keep": 1},
+                    {"type": "button", "label": "All", "style": "tonal", "action": "newsrss.set_category", "args": {"category": "All"}, "showIf": "$not_cat_all", "keep": 1},
+                    {"type": "button", "label": "Tech", "style": "primary", "action": "newsrss.set_category", "args": {"category": "Tech"}, "showIf": "$is_cat_tech", "keep": 1},
+                    {"type": "button", "label": "Tech", "style": "tonal", "action": "newsrss.set_category", "args": {"category": "Tech"}, "showIf": "$not_cat_tech", "keep": 1},
+                    {"type": "button", "label": "Science", "style": "primary", "action": "newsrss.set_category", "args": {"category": "Science"}, "showIf": "$is_cat_science", "keep": 1},
+                    {"type": "button", "label": "Science", "style": "tonal", "action": "newsrss.set_category", "args": {"category": "Science"}, "showIf": "$not_cat_science", "keep": 1},
+                    {"type": "button", "label": "Design", "style": "primary", "action": "newsrss.set_category", "args": {"category": "Design"}, "showIf": "$is_cat_design", "keep": 1},
+                    {"type": "button", "label": "Design", "style": "tonal", "action": "newsrss.set_category", "args": {"category": "Design"}, "showIf": "$not_cat_design", "keep": 1},
+                    {"type": "button", "label": "Open", "style": "primary", "action": "newsrss.open_article", "showIf": "$has_stories", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 12,
+                  "align": "top",
+                  "keep": 1,
+                  "children": [
+                    {"type": "list", "items": "$headlines_rows", "max": 2, "emptyText": "No matching stories", "keep": 1},
+                    {
+                      "type": "column",
+                      "gap": 2,
+                      "keep": 2,
+                      "children": [
+                        {"type": "text", "text": "$selected_source_short", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 2},
+                        {"type": "text", "text": "$selected_title", "role": "label", "tone": "ink", "maxLines": 1, "keep": 2},
+                        {"type": "text", "text": "$selected_summary", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 2}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Reader",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$selected_source_line", "role": "caption", "tone": "accent", "icon": "bookmark", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$selected_title", "role": "label", "tone": "ink", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$selected_summary", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "newsrss.prev_story", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "newsrss.next_story", "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "button", "label": "Open", "style": "primary", "action": "newsrss.open_article", "showIf": "$has_stories", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$selected_source_line", "role": "caption", "tone": "accent", "icon": "bookmark", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$selected_pos", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$selected_title", "role": "heading", "tone": "ink", "maxLines": 2, "keep": 1},
+                {"type": "text", "text": "$selected_summary", "role": "body", "tone": "secondary", "maxLines": 4, "keep": 1},
+                {"type": "spacer", "size": 6},
+                {"type": "text", "text": "$selected_url_display", "role": "caption", "tone": "accent", "maxLines": 1, "keep": 2},
+                {"type": "text", "text": "$last_opened_label", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 2},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "newsrss.prev_story", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "newsrss.next_story", "keep": 1},
+                    {"type": "spacer", "flex": true},
+                    {"type": "button", "label": "Open Article", "style": "primary", "action": "newsrss.open_article", "showIf": "$has_stories", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$selected_source_line", "role": "caption", "tone": "accent", "icon": "bookmark", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$selected_pos", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 2},
+                    {"type": "button", "label": "Prev", "style": "tonal", "action": "newsrss.prev_story", "keep": 1},
+                    {"type": "button", "label": "Next", "style": "tonal", "action": "newsrss.next_story", "keep": 1},
+                    {"type": "button", "label": "Open", "style": "primary", "action": "newsrss.open_article", "showIf": "$has_stories", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$selected_title", "role": "heading", "tone": "ink", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$selected_summary", "role": "caption", "tone": "secondary", "maxLines": 2, "keep": 1}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Feeds",
+        "view": {
+          "type": "column",
+          "gap": 4,
+          "children": [
+            {
+              "type": "column",
+              "gap": 2,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$feeds_summary", "role": "caption", "tone": "accent", "icon": "bookmark", "showIf": "$no_feed_error", "maxLines": 1, "keep": 1},
+                    {"type": "text", "text": "$feed_error", "role": "caption", "tone": "danger", "icon": "bolt", "showIf": "$has_feed_error", "maxLines": 1, "keep": 1},
+                    {"type": "button", "label": "Reset", "style": "outlined", "action": "newsrss.reset_feeds", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "textInput",
+                  "stateKey": "new_feed_url",
+                  "placeholder": "https://example.org/rss.xml",
+                  "submitLabel": "Add",
+                  "action": "newsrss.add_feed",
+                  "maxLength": 240,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "$feed_1_label", "checked": "$feed_1_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 0}, "showIf": "$has_feed_1", "keep": 1},
+                    {"type": "toggle", "label": "$feed_2_label", "checked": "$feed_2_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 1}, "showIf": "$has_feed_2", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$feeds_summary", "role": "caption", "tone": "accent", "icon": "bookmark", "maxLines": 1, "keep": 1},
+                {"type": "toggle", "label": "$feed_1_label", "checked": "$feed_1_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 0}, "showIf": "$has_feed_1", "keep": 1},
+                {"type": "toggle", "label": "$feed_2_label", "checked": "$feed_2_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 1}, "showIf": "$has_feed_2", "keep": 1},
+                {"type": "toggle", "label": "$feed_3_label", "checked": "$feed_3_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 2}, "showIf": "$has_feed_3", "keep": 1},
+                {"type": "toggle", "label": "$feed_4_label", "checked": "$feed_4_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 3}, "showIf": "$has_feed_4", "keep": 1},
+                {"type": "text", "text": "$feed_error", "role": "caption", "tone": "danger", "icon": "bolt", "showIf": "$has_feed_error", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$refresh_label", "role": "caption", "tone": "secondary", "showIf": "$no_feed_error", "maxLines": 1, "keep": 2},
+                {
+                  "type": "textInput",
+                  "stateKey": "new_feed_url",
+                  "placeholder": "https://example.org/rss.xml",
+                  "submitLabel": "Add",
+                  "action": "newsrss.add_feed",
+                  "maxLength": 240,
+                  "clearOnSubmit": true,
+                  "keep": 1
+                },
+                {"type": "list", "items": "$custom_feeds_rows", "max": 1, "emptyText": "No custom feeds yet", "keep": 3},
+                {"type": "spacer", "flex": true},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$last_opened_label", "role": "caption", "tone": "secondary", "maxLines": 1, "keep": 2},
+                    {"type": "button", "label": "Reset Feeds", "style": "outlined", "action": "newsrss.reset_feeds", "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 4,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "$feed_1_label", "checked": "$feed_1_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 0}, "showIf": "$has_feed_1", "keep": 1},
+                    {"type": "toggle", "label": "$feed_2_label", "checked": "$feed_2_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 1}, "showIf": "$has_feed_2", "keep": 1},
+                    {"type": "toggle", "label": "$feed_3_label", "checked": "$feed_3_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 2}, "showIf": "$has_feed_3", "keep": 1},
+                    {"type": "toggle", "label": "$feed_4_label", "checked": "$feed_4_on", "style": "switch", "action": "newsrss.toggle_feed", "args": {"index": 3}, "showIf": "$has_feed_4", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "align": "center",
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "textInput",
+                      "stateKey": "new_feed_url",
+                      "placeholder": "https://example.org/rss.xml",
+                      "submitLabel": "Add",
+                      "action": "newsrss.add_feed",
+                      "maxLength": 240,
+                      "clearOnSubmit": true,
+                      "keep": 1
+                    },
+                    {"type": "button", "label": "Reset", "style": "outlined", "action": "newsrss.reset_feeds", "keep": 1}
+                  ]
+                },
+                {"type": "text", "text": "$feeds_summary", "role": "caption", "tone": "accent", "icon": "bookmark", "showIf": "$no_feed_error", "maxLines": 1, "keep": 1},
+                {"type": "text", "text": "$feed_error", "role": "caption", "tone": "danger", "icon": "bolt", "showIf": "$has_feed_error", "maxLines": 1, "keep": 1}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
