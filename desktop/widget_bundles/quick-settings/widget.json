@@ -1,0 +1,408 @@
+{
+  "widget": 1,
+  "id": "quick-settings",
+  "name": "Quick Settings",
+  "description": "Event-driven toggles for Internet, Wi-Fi Hotspot, VPN, Data Saver, and Notifications with Settings shortcuts.",
+  "category": "system_media",
+  "order": 9,
+  "keywords": ["quick", "settings", "internet", "wifi", "hotspot", "vpn", "data", "saver", "display", "touch", "notifications", "apps", "toggles"],
+  "prompt_card": "Show quick settings toggles for Internet, Hotspot, VPN, Data Saver, Notifications, Display & Touch, and App Info",
+  "sizes": ["medium", "wide", "large"],
+  "preferred_size": "wide",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "event"
+  },
+  "source": {
+    "type": "system.quick_settings"
+  },
+  "grants": {},
+  "settings": {
+    "data_limit_gb": {
+      "type": "choice",
+      "label": "Monthly data limit (GB)",
+      "choices": ["10", "20", "50", "100"],
+      "default": "20"
+    },
+    "default_network": {
+      "type": "choice",
+      "label": "Primary connection",
+      "choices": ["Wi-Fi", "Ethernet"],
+      "default": "Wi-Fi"
+    }
+  },
+  "sample": {
+    "active_summary": "3 of 5 active",
+    "active_summary_long": "3 of 5 active · Internet, VPN, Notifications",
+    "network_summary": "2 of 4 network on · Wi-Fi",
+    "device_summary": "Notifications on · Data Saver off",
+    "shortcut_status": "Jump to System Settings",
+    "last_panel_status": "No shortcut opened yet",
+    "internet_on": true,
+    "hotspot_on": false,
+    "vpn_on": true,
+    "data_saver_on": false,
+    "notifications_on": true,
+    "internet_detail": "Wi-Fi connected",
+    "hotspot_detail": "Off",
+    "vpn_detail": "Protected",
+    "data_saver_detail": "Standard use",
+    "notifications_detail": "Alerts allowed",
+    "data_used_gb": 12.4,
+    "data_limit_gb": 20.0,
+    "data_usage_short": "12.4 / 20 GB",
+    "data_usage_label": "Data Usage · 12.4 / 20 GB",
+    "data_usage_line": "Data: 12.4 / 20 GB (62%)",
+    "data_saver_status": "Data Saver off · Standard",
+    "status_rows": [
+      {"title": "Internet", "detail": "Wi-Fi on", "icon": "bolt"},
+      {"title": "Hotspot & VPN", "detail": "VPN on", "icon": "check"},
+      {"title": "Notifications", "detail": "Allowed", "icon": "sparkle"}
+    ]
+  },
+  "empty": "Quick Settings unavailable",
+  "view": {
+    "type": "carousel",
+    "stateKey": "page",
+    "controls": "auto",
+    "pages": [
+      {
+        "title": "Network",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$active_summary", "role": "caption", "tone": "accent", "icon": "bolt", "keep": 1},
+                {"type": "toggle", "label": "Internet", "checked": "$internet_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "internet"}, "keep": 1},
+                {"type": "progress", "value": "$data_used_gb", "max": "$data_limit_gb", "style": "linear", "tone": "accent", "keep": 2},
+                {"type": "text", "text": "$data_usage_short", "role": "caption", "tone": "secondary", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$data_usage_short", "role": "caption", "tone": "secondary", "icon": "chart", "keep": 1},
+                    {"type": "progress", "value": "$data_used_gb", "max": "$data_limit_gb", "style": "linear", "tone": "accent", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "grid",
+                  "columns": 2,
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Internet", "checked": "$internet_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "internet"}, "keep": 1},
+                    {"type": "toggle", "label": "Hotspot", "checked": "$hotspot_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "hotspot"}, "keep": 1},
+                    {"type": "toggle", "label": "VPN", "checked": "$vpn_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "vpn"}, "keep": 1},
+                    {"type": "toggle", "label": "Data Saver", "checked": "$data_saver_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "data_saver"}, "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$active_summary", "role": "caption", "tone": "accent", "icon": "bolt", "keep": 1},
+                    {"type": "text", "text": "$network_summary", "role": "caption", "tone": "secondary", "keep": 2}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 16,
+                  "keep": 1,
+                  "children": [
+                    {
+                      "type": "column",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {"type": "toggle", "label": "Internet", "checked": "$internet_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "internet"}, "keep": 1},
+                        {"type": "toggle", "label": "Wi-Fi Hotspot", "checked": "$hotspot_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "hotspot"}, "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "column",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {"type": "toggle", "label": "VPN", "checked": "$vpn_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "vpn"}, "keep": 1},
+                        {"type": "toggle", "label": "Data Saver", "checked": "$data_saver_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "data_saver"}, "keep": 1}
+                      ]
+                    },
+                    {
+                      "type": "column",
+                      "gap": 6,
+                      "keep": 1,
+                      "children": [
+                        {"type": "text", "text": "$data_usage_short", "role": "caption", "tone": "secondary", "icon": "chart", "keep": 1},
+                        {"type": "progress", "value": "$data_used_gb", "max": "$data_limit_gb", "style": "linear", "tone": "accent", "keep": 1},
+                        {"type": "button", "label": "Data Usage", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "data_usage"}, "keep": 1}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "Network", "role": "heading", "tone": "ink", "keep": 1},
+                    {"type": "text", "text": "$active_summary", "role": "caption", "tone": "accent", "icon": "bolt", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "grid",
+                  "columns": 2,
+                  "gap": 12,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Internet", "detail": "$internet_detail", "checked": "$internet_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "internet"}, "keep": 1},
+                    {"type": "toggle", "label": "Hotspot", "detail": "$hotspot_detail", "checked": "$hotspot_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "hotspot"}, "keep": 1},
+                    {"type": "toggle", "label": "VPN", "detail": "$vpn_detail", "checked": "$vpn_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "vpn"}, "keep": 1},
+                    {"type": "toggle", "label": "Data Saver", "detail": "$data_saver_detail", "checked": "$data_saver_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "data_saver"}, "keep": 1}
+                  ]
+                },
+                {"type": "spacer", "size": 4, "keep": 2},
+                {"type": "progress", "label": "$data_usage_label", "value": "$data_used_gb", "max": "$data_limit_gb", "style": "linear", "tone": "accent", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$data_saver_status", "role": "caption", "tone": "secondary", "icon": "chart", "keep": 2},
+                    {"type": "button", "label": "Data Usage", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "data_usage"}, "keep": 1}
+                  ]
+                },
+                {"type": "spacer", "size": 4, "keep": 2},
+                {"type": "toggle", "label": "Notifications", "detail": "$notifications_detail", "checked": "$notifications_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "notifications"}, "keep": 2},
+                {"type": "text", "text": "$last_panel_status", "role": "caption", "tone": "secondary", "icon": "sparkle", "keep": 3}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Device",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "toggle", "label": "Alerts", "checked": "$notifications_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "notifications"}, "keep": 1},
+                {"type": "button", "label": "Display", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "display"}, "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {
+                  "type": "row",
+                  "gap": 10,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Notifications", "checked": "$notifications_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "notifications"}, "keep": 1},
+                    {"type": "toggle", "label": "Data Saver", "checked": "$data_saver_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "data_saver"}, "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "text", "text": "$data_usage_short", "role": "caption", "tone": "secondary", "icon": "chart", "keep": 1},
+                    {"type": "progress", "value": "$data_used_gb", "max": "$data_limit_gb", "style": "linear", "tone": "accent", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Display & Touch", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "display"}, "keep": 1},
+                    {"type": "button", "label": "Data Usage", "style": "outlined", "action": "quick_settings.open_panel", "args": {"panel": "data_usage"}, "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$device_summary", "role": "caption", "tone": "accent", "icon": "check", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 12,
+                  "keep": 1,
+                  "children": [
+                    {"type": "toggle", "label": "Notifications", "checked": "$notifications_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "notifications"}, "keep": 1},
+                    {"type": "toggle", "label": "Data Saver", "checked": "$data_saver_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "data_saver"}, "keep": 1},
+                    {"type": "progress", "value": "$data_used_gb", "max": "$data_limit_gb", "style": "linear", "tone": "accent", "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Display & Touch", "style": "primary", "action": "quick_settings.open_panel", "args": {"panel": "display"}, "keep": 1},
+                    {"type": "button", "label": "Data Usage", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "data_usage"}, "keep": 1},
+                    {"type": "button", "label": "App Info", "style": "outlined", "action": "quick_settings.open_panel", "args": {"panel": "apps"}, "keep": 1}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "Device & Display", "role": "heading", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$device_summary", "role": "caption", "tone": "accent", "icon": "check", "keep": 1},
+                {"type": "spacer", "size": 4, "keep": 2},
+                {"type": "toggle", "label": "Notifications", "detail": "$notifications_detail", "checked": "$notifications_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "notifications"}, "keep": 1},
+                {"type": "toggle", "label": "Data Saver", "detail": "$data_saver_detail", "checked": "$data_saver_on", "style": "switch", "action": "quick_settings.toggle", "args": {"key": "data_saver"}, "keep": 1},
+                {"type": "spacer", "size": 4, "keep": 2},
+                {"type": "progress", "label": "$data_usage_label", "value": "$data_used_gb", "max": "$data_limit_gb", "style": "linear", "tone": "accent", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Display & Touch", "style": "primary", "action": "quick_settings.open_panel", "args": {"panel": "display"}, "keep": 1},
+                    {"type": "button", "label": "Data Usage", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "data_usage"}, "keep": 1}
+                  ]
+                },
+                {"type": "spacer", "size": 4, "keep": 2},
+                {"type": "text", "text": "$last_panel_status", "role": "caption", "tone": "secondary", "icon": "sparkle", "keep": 2}
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "title": "Shortcuts",
+        "view": {
+          "type": "column",
+          "gap": 6,
+          "children": [
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["small"],
+              "keep": 1,
+              "children": [
+                {"type": "button", "label": "Display", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "display"}, "keep": 1},
+                {"type": "button", "label": "App Info", "style": "outlined", "action": "quick_settings.open_panel", "args": {"panel": "apps"}, "keep": 1}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["medium"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$shortcut_status", "role": "caption", "tone": "accent", "icon": "sparkle", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Data Usage", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "data_usage"}, "keep": 1},
+                    {"type": "button", "label": "Display & Touch", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "display"}, "keep": 1}
+                  ]
+                },
+                {
+                  "type": "row",
+                  "gap": 6,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "App Info", "style": "outlined", "action": "quick_settings.open_panel", "args": {"panel": "apps"}, "keep": 1},
+                    {"type": "button", "label": "Reset Toggles", "style": "subtle", "action": "quick_settings.reset", "keep": 2}
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 8,
+              "sizes": ["wide"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "$shortcut_status", "role": "caption", "tone": "accent", "icon": "sparkle", "keep": 1},
+                {
+                  "type": "row",
+                  "gap": 8,
+                  "keep": 1,
+                  "children": [
+                    {"type": "button", "label": "Data Usage", "style": "primary", "action": "quick_settings.open_panel", "args": {"panel": "data_usage"}, "keep": 1},
+                    {"type": "button", "label": "Display & Touch", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "display"}, "keep": 1},
+                    {"type": "button", "label": "App Info", "style": "outlined", "action": "quick_settings.open_panel", "args": {"panel": "apps"}, "keep": 1},
+                    {"type": "button", "label": "Reset", "style": "subtle", "action": "quick_settings.reset", "keep": 2}
+                  ]
+                },
+                {"type": "text", "text": "$active_summary_long", "role": "caption", "tone": "secondary", "icon": "check", "keep": 2}
+              ]
+            },
+            {
+              "type": "column",
+              "gap": 6,
+              "sizes": ["large"],
+              "keep": 1,
+              "children": [
+                {"type": "text", "text": "Settings Shortcuts", "role": "heading", "tone": "ink", "keep": 1},
+                {"type": "text", "text": "$shortcut_status", "role": "caption", "tone": "accent", "icon": "sparkle", "keep": 1},
+                {"type": "button", "label": "Data Usage", "icon": "chart", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "data_usage"}, "keep": 1},
+                {"type": "button", "label": "Display & Touch", "icon": "sun", "style": "tonal", "action": "quick_settings.open_panel", "args": {"panel": "display"}, "keep": 1},
+                {"type": "button", "label": "App Info", "icon": "folder", "style": "outlined", "action": "quick_settings.open_panel", "args": {"panel": "apps"}, "keep": 1},
+                {"type": "spacer", "size": 6, "keep": 2},
+                {"type": "list", "items": "$status_rows", "max": 3, "emptyText": "No status available", "keep": 2}
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
