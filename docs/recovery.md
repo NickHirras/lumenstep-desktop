@@ -49,6 +49,8 @@ The amd64 build also makes `lumenstep-installer`, the live session and installer
 
 A released installer has to work on USB drives made from earlier releases, back to the version in `installer/base`. Before tagging, with an ISO of that earlier release in `build/iso/` and this release's packages in `build/packages` (`LUMEN_INSTALLER=1 ./lumen packages`), run `./lumen iso-test update`: it updates the older USB drive to the new installer from an archive made for the test and installs with it. If the new installer needs something the older live system lacks, set `installer/base` to this release's version in a reviewed commit instead. Older USB drives are then not offered it.
 
+Before tagging, run `./lumen iso-due` too. If it says an ISO is due, tell the maintainer and follow [Publish an ISO](#publish-an-iso): a newer `iso/snapshot` has to be in the commit that is tagged.
+
 Only the release maintainer should run these commands, from a clean checkout of the approved main commit with origin pointing to GitHub.
 
 ```bash
