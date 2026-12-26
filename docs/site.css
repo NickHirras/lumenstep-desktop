@@ -51,3 +51,15 @@ kbd{font:inherit;font-size:.9em;background:white;border:1px solid #cad5e4;border
 @media(max-width:600px){.tour label{font-size:.9rem;padding:10px}.tour{gap:4px}}
 @media(max-width:360px){.tour label{padding-inline:6px}}
 @media(forced-colors:active){.tour input:checked+label{text-decoration:underline}}
+
+.preview-label{margin:0 0 12px;text-wrap:balance;color:#007563;font-size:.93rem;font-weight:650}
+.clone-shots{position:relative;padding:0 9% 10% 0}
+.clone-shots img+img{position:absolute;right:0;bottom:0;width:40%;box-shadow:0 14px 44px #0a244d40}
+#clone,#virtual-machines{scroll-margin-top:32px}
+#clone{align-items:start}
+#clone .tour{width:100%;margin:0}
+#clone .tour .shot{width:fit-content;max-width:100%;margin:auto}
+#clone .tour img{max-width:100%;width:auto;margin:auto}
+#clone .tour label{padding-inline:12px}
+@media(max-width:420px){#clone .tour label{padding-inline:8px}#virtual-machines .cta{font-size:.9rem;padding-inline:16px}}
+#clone .tour figcaption{max-width:48ch}

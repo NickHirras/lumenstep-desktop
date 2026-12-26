@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Virtual Machines — LumenStep</title>
-<meta name="description" content="Try Linux in a window with LumenStep’s optional Virtual Machines app. Start from an ISO or a verified download, save restore points and test changes in an offline sandbox.">
+<meta name="description" content="Try Linux in a window with LumenStep’s optional Virtual Machines app. Explore the development preview of Clone This Computer and try changes on an offline copy of your desktop.">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../site.css">
 <link rel="stylesheet" href="../../tour.css">
@@ -14,8 +14,8 @@
 <main>
 <header>
 <h1><span>Virtual Machines</span></h1>
-<p>Try another operating system in a window. The installer sees a new virtual disk. Your computer’s drives and the original image stay separate.</p>
-<div class="links"><a href="#install">How to install</a><a href="#sandbox">Try a sandbox</a><a href="#automation">Scripts &amp; agents</a></div>
+<p>Try another operating system in a window, or start with a copy of your own LumenStep desktop. Each machine gets a separate virtual disk.</p>
+<div class="links"><a href="#clone">Clone This Computer</a><a href="#install">How to install</a><a href="#sandbox">Try a sandbox</a><a href="#automation">Scripts &amp; agents</a></div>
 </header>
 
 <fieldset class="tour">
@@ -46,8 +46,48 @@
 </figure>
 </fieldset>
 
+<section id="clone">
+<div>
+<p class="preview-label">Development preview · amd64</p>
+<h2>Clone This Computer</h2>
+<p>Experiment with your own apps and projects. Your computer keeps running while LumenStep takes a snapshot and builds an independent, offline virtual machine.</p>
+<p>Save your work. In Virtual Machines, choose <b>Machine → Clone This Computer…</b> or press <kbd>Ctrl+K</kbd>. Select <b>Include my files and app settings</b> to bring your projects along. Apps start fresh, so unsaved changes stay behind.</p>
+<p>Choose <b>Keep in Library</b> to come back later or <b>Delete Permanently</b> to erase the copy when it powers off. Closing the window leaves it running.</p>
+<p>Choose <b>Clone and Start</b> and approve the copy as an administrator. You can run several clones side by side.</p>
+</div>
+<fieldset class="tour">
+<legend>Follow a project into a personal clone</legend>
+<input id="clone-options" name="clone-view" type="radio" checked aria-describedby="clone-options-tip">
+<label for="clone-options">Clone settings</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/virtual-machines-clone.webp"><img loading="lazy" src="../../screenshots/tour/virtual-machines-clone.webp" width="440" height="535" alt="Clone This Computer with the name Writing setup, Include my files and app settings checked and Keep in Library selected"></a>
+<figcaption id="clone-options-tip">Personal files are optional. Leave the box unchecked for system apps, your Dock preferences and a fresh home folder.</figcaption>
+</figure>
+<input id="clone-files" name="clone-view" type="radio" aria-describedby="clone-files-tip">
+<label for="clone-files">Files</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/virtual-machines-clone-files.webp"><img loading="lazy" src="../../screenshots/tour/virtual-machines-clone-files.webp" width="1280" height="800" alt="Files inside the clone with Personal project selected in the Work folder"></a>
+<figcaption id="clone-files-tip">Your username and home folder path stay the same. Here’s the saved project in its usual Work folder inside the clone.</figcaption>
+</figure>
+<input id="clone-editor" name="clone-view" type="radio" aria-describedby="clone-editor-tip">
+<label for="clone-editor">Editor</label>
+<figure>
+<a class="shot" href="../../screenshots/tour/virtual-machines-clone-editor.webp"><img loading="lazy" src="../../screenshots/tour/virtual-machines-clone-editor.webp" width="1280" height="800" alt="Editor showing the text My project in the copied document"></a>
+<figcaption id="clone-editor-tip">Change a shortcut, try a new font or rewrite the document. The original file and editor preferences stay as you left them.</figcaption>
+</figure>
+</fieldset>
+</section>
+
+<div class="gallery">
+<article><h3>Who can read the copy?</h3>
+<p>Anyone with the disk can read it. The clone signs in automatically with administrator access. Other users’ files, standard keyrings and your <code>.ssh</code> folder stay behind, but apps may contain saved sign-ins. Networking, clipboard and file sharing are off by default.</p></article>
+<article><h3>What do I need?</h3>
+<p>This preview requires the optional Virtual Machines app, KVM and the Btrfs layout from the amd64 LumenStep installer. LumenStep sizes the virtual disk to fit your files, starting at 32 GiB. Allow room for two copies of the included data during setup.</p>
+<a href="https://github.com/NickHirras/lumenstep-desktop/blob/main/virtual-machines/README.md#what-comes-with-you">What gets copied and how much space it needs ↗</a></article>
+</div>
+
 <section id="sandbox">
-<div><h2>Try a change on a copy.</h2>
+<div><h2>Copy an existing virtual machine.</h2>
 <p>To test an update, choose <b>Machine → Create Sandbox…</b> while the machine is shut down. The copy includes its files and accounts. It stays offline with clipboard and file sharing disabled.</p>
 <p>Keep the copy as a regular machine or discard it to the system Trash. The original stays as you left it.</p></div>
 <a class="shot" href="../../screenshots/tour/virtual-machines-sandbox.webp"><img loading="lazy" src="../../screenshots/tour/virtual-machines-sandbox.webp" width="1160" height="736" alt="Create Sandbox explains what the copy includes and lets you name it before continuing"></a>
