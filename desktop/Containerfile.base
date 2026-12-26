@@ -2,11 +2,17 @@
 # Cached upstream C/C++ toolchains (wlroots, labwc source, swaylock)
 # and consolidated Debian runtime + development environment for LumenStep Desktop.
 
-FROM docker.io/library/debian:trixie-slim AS labwc-toolchain
+FROM docker.io/library/ubuntu:26.04 AS labwc-toolchain
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bzip2 ca-certificates curl gcc hwdata libpango1.0-dev libpng-dev \
-    libudev-dev libwlroots-0.18-dev libxml2-dev meson patch pkg-config \
+    bzip2 ca-certificates curl gcc glslang-tools hwdata libcairo2-dev \
+    libdisplay-info-dev libdrm-dev libegl-dev libgbm-dev libgles-dev \
+    libinput-dev liblcms2-dev libliftoff-dev libpango1.0-dev \
+    libpixman-1-dev libpng-dev libseat-dev libsfdo-dev libudev-dev \
+    libvulkan-dev libwayland-dev libxcb-composite0-dev libxcb-dri3-dev libxcb-errors-dev \
+    libxcb-ewmh-dev libxcb-icccm4-dev libxcb-present-dev libxcb-render0-dev libxcb-render-util0-dev \
+    libxcb-res0-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcb-xinput-dev \
+    libxkbcommon-dev libxml2-dev meson ninja-build patch pkg-config \
     wayland-protocols xwayland && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /src
@@ -16,13 +22,16 @@ RUN curl -fsSL https://deb.debian.org/debian/pool/main/w/wlroots/wlroots_0.18.2.
     mkdir -p /labwc-src && \
     curl -fsSL https://deb.debian.org/debian/pool/main/l/labwc/labwc_0.8.3.orig.tar.gz -o /labwc-src/labwc.tar.gz && \
     echo '746be2ff2d0c0c0b795c97fa24c7058f75586685c88a1194c243b6a846f938a5  /labwc-src/labwc.tar.gz' | sha256sum -c -
+RUN meson setup /tmp/wlr-sys /src --prefix=/usr --libdir=lib -Dbackends=drm,libinput,x11 \
+    -Dexamples=false -Dxwayland=enabled -Dwerror=false --buildtype=release && \
+    ninja -C /tmp/wlr-sys -j 6 install && ldconfig && rm -rf /tmp/wlr-sys
 
 FROM labwc-toolchain AS compositor
 COPY desktop/corners.h types/scene/
 COPY desktop/rounded.patch desktop/fractional-scale.patch desktop/software-renderer.patch /tmp/
 RUN patch -p1 < /tmp/rounded.patch && patch -p1 < /tmp/fractional-scale.patch && \
     patch -p1 < /tmp/software-renderer.patch && \
-    meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled --buildtype=release -Dc_args=-g
+    meson setup out -Dbackends=drm,libinput,x11 -Dexamples=false -Dxwayland=enabled -Dwerror=false --buildtype=release -Dc_args=-g
 COPY desktop/protocols/appmenu.xml types/seat/
 RUN cd types/seat && \
     curl -fsSL https://raw.githubusercontent.com/GNOME/gtk/3.24.49/gdk/wayland/protocol/gtk-shell.xml -o gtk.xml && \
@@ -36,7 +45,7 @@ RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
     patch -p1 < /tmp/greeter-gpu.patch && patch -p1 < /tmp/scene-hidden.patch && \
     ninja -C out -j 6 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 
-FROM docker.io/library/debian:trixie-slim AS locker
+FROM docker.io/library/ubuntu:26.04 AS locker
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gcc libcairo2-dev libpam0g-dev libwayland-dev \
@@ -46,7 +55,7 @@ WORKDIR /locker
 COPY login/locker/ /locker/
 RUN bash /locker/build
 
-FROM localhost/lumen-dev:latest
+FROM localhost/ubuntu-lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
 # Keep /var/lib/apt/lists populated so offline LumenStore and drag-test have
 # the Debian package catalog while /var/cache/apt/archives stays clean.
@@ -54,15 +63,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     adwaita-icon-theme appmenu-gtk3-module aspell-en at-spi2-core bubblewrap ca-certificates curl dbus-bin \
     dbus-daemon dconf-gsettings-backend dconf-service dict-gcide dict-wn dpkg-dev featherpad ffmpeg \
     fonts-dejavu-core fonts-liberation2 fonts-noto-color-emoji gir1.2-dbusmenu-glib-0.4 gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 gir1.2-poppler-0.18 gnupg gnustep-make \
-    gobjc grim gsettings-desktop-schemas gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly \
-    labwc libarchive-dev libaspell-dev libatk-bridge2.0-dev libcairo2-dev libdbusmenu-glib-dev libexif-dev libglib2.0-dev libgnustep-gui-dev \
+    gobjc grim gsettings-desktop-schemas gstreamer1.0-fdkaac gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly \
+    labwc libarchive-dev libaspell-dev libatk-bridge2.0-dev libcairo2-dev libdbusmenu-glib-dev libexif-dev libfdk-aac-dev libfdk-aac2 libglib2.0-dev libgnustep-gui-dev \
     libgomp1 libgphoto2-dev libgstreamer-plugins-base1.0-dev libgstreamer1.0-dev libjpeg-dev libmd4c-dev libnotify-bin libpng-dev \
     libpoppler-glib-dev libpulse-dev librsvg2-common libsndfile1-dev libtag-c-dev libv4l-dev libvterm-dev libvulkan1 \
-    libx11-dev make mousepad openssh-client patch pkg-config pulseaudio pulseaudio-utils \
+    libx11-dev make mesa-va-drivers mousepad openssh-client patch pkg-config pulseaudio pulseaudio-utils \
     python3-av python3-defusedxml python3-gi python3-gi-cairo python3-html5lib python3-pil python3-tinycss2 python3-xlib \
     qt6-gtk-platformtheme qt6-wayland stockfish tesseract-ocr tesseract-ocr-eng tmux weasyprint wl-clipboard \
     wlopm wlr-randr wlrctl wmctrl wtype xdg-desktop-portal xdg-desktop-portal-gtk xwayland zbar-tools && \
     apt-get clean && \
+    (id -u ubuntu >/dev/null 2>&1 && userdel -rf ubuntu || true) && \
     useradd -m -u 1000 lumen && \
     mkdir -p /etc/pulse/client.conf.d /seed /mail-seed /theme /opt/lumen /usr/lib/lumenstep && \
     printf 'autospawn = no\n' >/etc/pulse/client.conf.d/00-no-autospawn.conf && \

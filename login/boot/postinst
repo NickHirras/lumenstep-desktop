@@ -13,18 +13,29 @@ done
 
 # Only take over Plymouth on first installation. Remember whether to return
 # to distribution policy or to a specific theme selected by the administrator.
-state=/var/lib/lumenstep-boot
-if [ ! -f "$state/previous" ]; then
-    mkdir -p "$state"
-    previous=--reset
-    if grep -qs '^Theme[[:blank:]]*=' /etc/plymouth/plymouthd.conf; then
-        previous=$(plymouth-set-default-theme)
+# Debian ships plymouth-set-default-theme; Ubuntu manages default.plymouth with
+# update-alternatives (bgrt is priority 110, spinner 70).
+plymouth_file=/usr/share/plymouth/themes/lumenstep/lumenstep.plymouth
+if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+    state=/var/lib/lumenstep-boot
+    if [ ! -f "$state/previous" ]; then
+        mkdir -p "$state"
+        previous=--reset
+        if grep -qs '^Theme[[:blank:]]*=' /etc/plymouth/plymouthd.conf; then
+            previous=$(plymouth-set-default-theme)
+        fi
+        echo "$previous" > "$state/previous"
+        plymouth-set-default-theme lumenstep
     fi
-    echo "$previous" > "$state/previous"
-    plymouth-set-default-theme lumenstep
-fi
-if [ "$(plymouth-set-default-theme)" = lumenstep ]; then
-    update-initramfs -u -k all
+    if [ "$(plymouth-set-default-theme)" = lumenstep ]; then
+        update-initramfs -u -k all
+    fi
+elif command -v update-alternatives >/dev/null 2>&1 && [ -f "$plymouth_file" ]; then
+    update-alternatives --install /usr/share/plymouth/themes/default.plymouth \
+        default.plymouth "$plymouth_file" 200
+    if [ "$(readlink -f /usr/share/plymouth/themes/default.plymouth 2>/dev/null || :)" = "$plymouth_file" ]; then
+        update-initramfs -u -k all
+    fi
 fi
 if [ -f /boot/grub/grub.cfg ]; then
     update-grub

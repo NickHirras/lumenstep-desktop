@@ -2,7 +2,7 @@
 # Offline build of patched labwc (native Wayland-only and XWayland-enabled)
 # on top of the cached labwc-toolchain stage.
 
-FROM localhost/lumen-labwc-toolchain:latest
+FROM localhost/ubuntu-lumen-labwc-toolchain:latest
 WORKDIR /native
 COPY desktop/tile-geometry.h desktop/app-icons.h kit/LumenTokens.h include/
 COPY desktop/greeter-background.h desktop/arrange.h desktop/session-windows.h desktop/beside.h desktop/window-spring.h \
@@ -25,9 +25,9 @@ RUN tar xzf /labwc-src/labwc.tar.gz --strip-components=1 && \
     patch -p1 < /tmp/workspaces-ipc.patch && patch -p1 < /tmp/overview-gestures.patch && \
     patch -p1 < /tmp/greeter-background.patch && patch -p1 < /tmp/undock.patch && \
     patch -p1 < /tmp/shortcuts-inhibit.patch && \
-    meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
+    meson setup out --prefix=/usr --wrap-mode=nofallback -Dxwayland=disabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled -Dwerror=false && \
     ninja -C out -j 6 && \
-    meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled && \
+    meson setup compat --prefix=/usr --wrap-mode=nofallback -Dxwayland=enabled -Dicon=disabled -Dsvg=disabled -Dnls=disabled -Dwerror=false && \
     ninja -C compat -j 6 && \
     mkdir -p /out && cp out/labwc /out/labwc-native && cp compat/labwc /out/labwc-xwayland && \
     rm -rf /native/out /native/compat /tmp/*.patch

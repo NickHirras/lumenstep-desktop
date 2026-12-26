@@ -230,7 +230,7 @@ int main(int argc, const char **argv) {
     NSString *symPDF = [workDir stringByAppendingPathComponent:@"link.pdf"];
     [@"target" writeToFile:[workDir stringByAppendingPathComponent:@"real.txt"]
                 atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    symlink("real.txt", [symPDF fileSystemRepresentation]);
+    assert(symlink("real.txt", [symPDF fileSystemRepresentation]) == 0);
     assert(![sheet savePDFToPath:symPDF error:&err] && [err length] > 0);
     assert([sheet savePDFToPath:savedPDF error:&err] && err == nil);
     NSData *diskPDF = [NSData dataWithContentsOfFile:savedPDF];

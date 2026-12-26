@@ -27,7 +27,8 @@ lower() { echo "$1" | tr 'A-Z' 'a-z'; }
 # The folder GRUB itself was installed to, named as grub-install names it.
 # Where the menu shows another name for this system, startup-name.cfg passes
 # on the one the folder goes by.
-ours=$(lower "${LUMENSTEP_STARTUP_FOLDER:-${GRUB_DISTRIBUTOR:-debian}}" | cut -d' ' -f1)
+default_distro=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | head -1 | tr -d '"')
+ours=$(lower "${LUMENSTEP_STARTUP_FOLDER:-${GRUB_DISTRIBUTOR:-${default_distro:-debian}}}" | cut -d' ' -f1)
 own=$(findmnt -no SOURCE /boot/efi 2>/dev/null || :)
 
 # Windows started from this menu instead of by the computer measures

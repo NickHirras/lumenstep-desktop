@@ -24,21 +24,21 @@ import subprocess
 import sys
 
 
-DEV = ("localhost/lumen-dev", "Containerfile", ".", None)
+DEV = ("localhost/ubuntu-lumen-dev", "Containerfile", ".", None)
 DESKTOP_BASE = (
     DEV,
-    ("localhost/lumen-wayland", "wayland/Containerfile", ".", None),
-    ("localhost/lumen-gorm-build", "gorm/Containerfile", "gorm", None),
-    ("localhost/lumen-gorm-stage", "gorm/Containerfile.desktop", ".", None),
-    ("localhost/lumen-projectcenter-build", "projectcenter/Containerfile.build", "projectcenter", None),
-    ("localhost/lumen-projectcenter-stage", "projectcenter/Containerfile.desktop", ".", None),
-    ("localhost/lumen-labwc-toolchain", "desktop/Containerfile.base", ".", "labwc-toolchain"),
-    ("localhost/lumen-labwc", "desktop/Containerfile.labwc", ".", None),
-    ("localhost/lumen-desktop-base", "desktop/Containerfile.base", ".", None),
+    ("localhost/ubuntu-lumen-wayland", "wayland/Containerfile", ".", None),
+    ("localhost/ubuntu-lumen-gorm-build", "gorm/Containerfile", "gorm", None),
+    ("localhost/ubuntu-lumen-gorm-stage", "gorm/Containerfile.desktop", ".", None),
+    ("localhost/ubuntu-lumen-projectcenter-build", "projectcenter/Containerfile.build", "projectcenter", None),
+    ("localhost/ubuntu-lumen-projectcenter-stage", "projectcenter/Containerfile.desktop", ".", None),
+    ("localhost/ubuntu-lumen-labwc-toolchain", "desktop/Containerfile.base", ".", "labwc-toolchain"),
+    ("localhost/ubuntu-lumen-labwc", "desktop/Containerfile.labwc", ".", None),
+    ("localhost/ubuntu-lumen-desktop-base", "desktop/Containerfile.base", ".", None),
 )
-GOA_DEBS = ("localhost/lumen-goa-debs", "google/Containerfile.debs", ".", None)
+GOA_DEBS = ("localhost/ubuntu-lumen-goa-debs", "google/Containerfile.debs", ".", None)
 COMPONENTS = {
-    name: (f"localhost/lumen-{name}", f"desktop/Containerfile.{name}", ".", None)
+    name: (f"localhost/ubuntu-lumen-{name}", f"desktop/Containerfile.{name}", ".", None)
     for name in ("capture", "whisper", "inference")
 }
 # Local desktop builds skip the GOA test packages. CI saves each component
@@ -330,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
         print(compute_ci_key(Path(args.root).resolve(), args.group))
         return 0
     if args.cmd == "ci-images":
-        tags = ["docker.io/library/debian:trixie-slim"] if args.group in ("dev", "base") else []
+        tags = ["docker.io/library/ubuntu:26.04"] if args.group in ("dev", "base") else []
         tags.extend(r[0] + ":latest" for r in GROUPS[args.group])
         print(" ".join(tags))
         return 0

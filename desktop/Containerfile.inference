@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # One portable runtime with dynamically selected CPU kernels and Vulkan.
-FROM docker.io/library/debian:trixie-slim AS inference
+FROM docker.io/library/ubuntu:26.04 AS inference
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates cmake curl g++ glslc libvulkan-dev ninja-build pkg-config spirv-headers && \

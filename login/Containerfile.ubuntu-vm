@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Builds a standalone Ubuntu 26.04 LTS root filesystem with LumenStep packages
+# installed from a local signed APT repository.
+FROM docker.io/library/ubuntu:26.04
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Remove Docker's minimal-image exclusions so manpages/docs/locales behave like
+# an installed desktop, and drop the pre-created UID 1000 `ubuntu` account.
+RUN printf '%s\n' \
+        'Types: deb' \
+        'URIs: http://archive.ubuntu.com/ubuntu/' \
+        'Suites: resolute resolute-updates resolute-backports' \
+        'Components: main universe restricted multiverse' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+        '' \
+        'Types: deb' \
+        'URIs: http://security.ubuntu.com/ubuntu/' \
+        'Suites: resolute-security' \
+        'Components: main universe restricted multiverse' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+        >/etc/apt/sources.list.d/ubuntu.sources && \
+    rm -f /etc/dpkg/dpkg.cfg.d/excludes /etc/apt/apt.conf.d/docker-* && \
+    (id -u ubuntu >/dev/null 2>&1 && userdel -rf ubuntu || true) && \
+    apt-get update && apt-get -y dist-upgrade
+
+# Base Ubuntu 26.04 LTS desktop-capable system, generic kernel (includes
+# full hardware/audio/Wi-Fi modules), UEFI Secure Boot binaries, and VM agents.
+RUN apt-get update && apt-get -y install --no-install-recommends \
+    ubuntu-minimal ubuntu-standard \
+    systemd-sysv systemd-timesyncd libpam-systemd dbus-user-session udev kmod apparmor \
+    sudo locales tzdata console-setup keyboard-configuration ca-certificates \
+    linux-image-generic initramfs-tools zstd \
+    grub-efi-amd64 grub-efi-amd64-bin grub-efi-amd64-signed shim-signed efibootmgr \
+    plymouth plymouth-label plymouth-themes \
+    spice-vdagent qemu-guest-agent \
+    openssh-client curl git nano vim less bash-completion btop pciutils usbutils \
+    gnupg dpkg-dev && \
+    sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && \
+    locale-gen && \
+    update-locale LANG=en_US.UTF-8
+
+# Hostname, hosts, and basic keyboard/console config matching an installed system.
+RUN echo lumenstep-ubuntu >/etc/hostname && \
+    printf '127.0.0.1 localhost\n127.0.1.1 lumenstep-ubuntu\n' >/etc/hosts && \
+    printf 'XKBMODEL="pc105"\nXKBLAYOUT="us"\nXKBVARIANT=""\nXKBOPTIONS=""\nBACKSPACE="guess"\n' >/etc/default/keyboard && \
+    ln -sf /usr/share/zoneinfo/UTC /etc/localtime && \
+    echo UTC >/etc/timezone
+
+# Stage a locally signed APT repository holding every built LumenStep .deb so
+# apt and Lumen Store inside the VM see all optional packages cleanly.
+# The disposable signing key is deleted inside this same layer.
+COPY packages/ /var/lib/lumenstep/local-apt/
+RUN set -euo pipefail; \
+    repo=/var/lib/lumenstep/local-apt; \
+    cd "$repo"; \
+    GNUPGHOME=$(mktemp -d); \
+    export GNUPGHOME; \
+    chmod 700 "$GNUPGHOME"; \
+    trap 'gpgconf --kill gpg-agent >/dev/null 2>&1 || true; rm -rf "$GNUPGHOME"' EXIT; \
+    gpg --batch --passphrase '' --quick-generate-key 'LumenStep Local VM only' ed25519 sign 0; \
+    key=$(gpg --with-colons --list-keys | awk -F: '$1=="fpr"{print $10; exit}'); \
+    mkdir -p /etc/apt/keyrings; \
+    gpg --batch --export-options export-minimal --export "$key" >/etc/apt/keyrings/lumenstep-local.gpg; \
+    chmod 644 /etc/apt/keyrings/lumenstep-local.gpg; \
+    dpkg-scanpackages --multiversion . /dev/null >Packages; \
+    gzip -n -9 <Packages >Packages.gz; \
+    { \
+        echo 'Origin: LumenStep'; \
+        echo 'Label: LumenStep Local VM'; \
+        echo 'Suite: resolute'; \
+        echo 'Codename: resolute'; \
+        echo "Date: $(LC_ALL=C date -Ru)"; \
+        echo 'SHA256:'; \
+        for f in Packages Packages.gz; do \
+            printf ' %s %s %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(stat -c %s "$f")" "$f"; \
+        done; \
+    } >Release; \
+    gpg --batch --local-user "$key" --digest-algo SHA256 --clearsign -o InRelease Release; \
+    gpg --batch --local-user "$key" --armor --detach-sign -o Release.gpg Release; \
+    gpgv --keyring /etc/apt/keyrings/lumenstep-local.gpg InRelease; \
+    printf 'Types: deb\nURIs: file:%s\nSuites: ./\nSigned-By: /etc/apt/keyrings/lumenstep-local.gpg\n' \
+        "$repo" >/etc/apt/sources.list.d/lumenstep-local.sources; \
+    chmod a+r "$repo"/*
+
+# Install the full LumenStep desktop with Ubuntu recommendations, greeter,
+# boot theme, developer tools, inference runtime, and protection defaults.
+RUN apt-get update && \
+    apt-get -y --install-recommends install \
+        lumenstep-desktop lumenstep-greeter lumenstep-boot \
+        lumenstep-developer lumenstep-protection lumenstep-inference && \
+    dpkg-query -W -f='${Status}\n' intel-media-va-driver-non-free | grep -qx 'install ok installed' && \
+    dpkg-query -W -f='${Status}\n' gstreamer1.0-fdkaac | grep -qx 'install ok installed' && \
+    apt-get clean
+
+# Enable display manager, NetworkManager, time sync, and graphical boot target.
+# Create a fresh interactive admin user `lumen` (password: `lumen`) with no
+# prior LumenStep state so first login opens the real Welcome walkthrough.
+RUN systemctl enable greetd.service NetworkManager.service systemd-timesyncd.service && \
+    ln -sf /usr/lib/systemd/system/greetd.service /etc/systemd/system/display-manager.service && \
+    systemctl set-default graphical.target && \
+    (systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true) && \
+    groupadd -f lpadmin && \
+    useradd -m -u 1000 -s /bin/bash -c 'LumenStep' \
+        -G sudo,adm,lpadmin,video,render,audio,plugdev lumen && \
+    echo 'lumen:lumen' | chpasswd && \
+    mkdir -p /boot/grub/fonts /boot/grub/x86_64-efi && \
+    cp -a /usr/lib/grub/x86_64-efi/. /boot/grub/x86_64-efi/ && \
+    cp /usr/share/grub/unicode.pf2 /boot/grub/fonts/unicode.pf2 && \
+    sed -i -e 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=2/' \
+        -e 's/^GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=menu/' /etc/default/grub && \
+    (grep -q '^GRUB_TIMEOUT=' /etc/default/grub || echo 'GRUB_TIMEOUT=2' >>/etc/default/grub) && \
+    (grep -q '^GRUB_TIMEOUT_STYLE=' /etc/default/grub || echo 'GRUB_TIMEOUT_STYLE=menu' >>/etc/default/grub) && \
+    printf 'RESUME=none\n' >/etc/initramfs-tools/conf.d/noresume.conf && \
+    kver=$(ls /lib/modules | sort -V | tail -n1) && \
+    update-initramfs -u -k "$kver"

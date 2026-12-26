@@ -1,0 +1,154 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Build a standalone, UEFI-bootable Ubuntu 26.04 LTS + LumenStep QCOW2 image
+# completely unprivileged via Podman (no sudo, no losetup, no host mounts).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source login/suite
+
+if [[ $suite != resolute ]]; then
+    echo "Expected login/suite to target resolute, got: $suite" >&2
+    exit 2
+fi
+if ! ls "$packages"/lumenstep-desktop_"$version"_*.deb >/dev/null 2>&1; then
+    echo "Missing packages in $packages for $version. Run ./lumen packages first." >&2
+    exit 1
+fi
+
+out="$PWD/build/ubuntu-vm"
+context="$out/context"
+qcow="$out/lumenstep-ubuntu-26.04-lts-amd64.qcow2"
+rm -rf "$context"
+mkdir -p "$context/packages"
+cp "$packages"/lumenstep-*_"$version"_*.deb "$context/packages/"
+
+rootfs_img=localhost/ubuntu-lumen-vm-rootfs
+tools_img=localhost/ubuntu-lumen-vm-tools
+
+echo "==> Building Ubuntu 26.04 LTS + LumenStep rootfs image..."
+podman build -t "$rootfs_img" -f login/Containerfile.ubuntu-vm "$context"
+
+echo "==> Ensuring unprivileged disk assembler image..."
+podman build -q -t "$tools_img" -f - "$context" >/dev/null <<'DOCKERFILE'
+FROM docker.io/library/ubuntu:26.04
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    dosfstools e2fsprogs fdisk mtools qemu-utils uuid-runtime && \
+    rm -rf /var/lib/apt/lists/*
+DOCKERFILE
+
+echo "==> Exporting rootfs and assembling GPT + UEFI ESP + ext4 -> QCOW2..."
+container=$(podman create "$rootfs_img" /bin/true)
+trap 'podman rm -f "$container" >/dev/null 2>&1 || true' EXIT
+
+podman export "$container" | podman run --rm -i --network=none \
+    -v "$out:/export" "$tools_img" bash -euo pipefail -c '
+guest=/guest
+mkdir -p "$guest"
+tar -xpf - --same-owner --anchored --exclude='dev/*' --exclude='proc/*' --exclude='sys/*' -C "$guest"
+chroot "$guest" test -u /usr/bin/sudo
+chroot "$guest" test -u /usr/bin/pkexec
+rm -f "$guest/.dockerenv" "$guest/.containerenv" "$guest/usr/sbin/policy-rc.d" "$guest/etc/machine-id" "$guest/var/lib/dbus/machine-id"
+touch "$guest/etc/machine-id"
+ln -sf /etc/machine-id "$guest/var/lib/dbus/machine-id"
+mkdir -p "$guest/dev" "$guest/proc" "$guest/sys" "$guest/run" "$guest/boot/efi" "$guest/tmp"
+chmod 1777 "$guest/tmp"
+
+ROOT_UUID=$(uuidgen)
+ESP_ID=4C554D4E
+ESP_UUID=4C55-4D4E
+
+cat >"$guest/etc/fstab" <<FSTAB
+UUID=$ROOT_UUID  /          ext4  errors=remount-ro  0  1
+UUID=$ESP_UUID   /boot/efi  vfat  umask=0077         0  1
+FSTAB
+
+# Generate /boot/grub/grub.cfg with LumenStep Dusk theme and UUID root using a
+# temporary grub-probe wrapper, then restore the real grub-probe binary.
+mv "$guest/usr/sbin/grub-probe" "$guest/usr/sbin/grub-probe.real"
+cat >"$guest/usr/sbin/grub-probe" <<PROBE
+#!/bin/sh
+case "\$*" in
+    *--target=device*) echo /dev/sda2 ;;
+    *--target=fs_uuid*) echo $ROOT_UUID ;;
+    *--target=fs*) echo ext2 ;;
+    *--target=partmap*) echo gpt ;;
+    *--target=compatibility_hint*|*--target=drive*) echo hd0,gpt2 ;;
+    *--target=abstraction*) echo "" ;;
+    *--target=hints_string*) echo "" ;;
+    *) exit 0 ;;
+esac
+PROBE
+chmod 755 "$guest/usr/sbin/grub-probe"
+mkdir -p "$guest/dev/disk/by-uuid"
+touch "$guest/dev/disk/by-uuid/$ROOT_UUID"
+chroot "$guest" env GRUB_DISABLE_OS_PROBER=true /usr/sbin/update-grub
+rm -rf "$guest/dev/disk"
+mv "$guest/usr/sbin/grub-probe.real" "$guest/usr/sbin/grub-probe"
+
+chroot "$guest" /usr/bin/grub-script-check /boot/grub/grub.cfg
+grep -q "root=UUID=$ROOT_UUID" "$guest/boot/grub/grub.cfg" || {
+    echo "Expected root=UUID=$ROOT_UUID in grub.cfg" >&2
+    tail -40 "$guest/boot/grub/grub.cfg" >&2
+    exit 1
+}
+
+work=/export/.assemble
+rm -rf "$work"
+mkdir -p "$work"
+trap "rm -rf $work" EXIT
+
+# Build 256 MiB FAT32 EFI System Partition with Ubuntu signed shim & GRUB.
+truncate -s 256M "$work/esp.raw"
+mkfs.vfat -F 32 -i "$ESP_ID" -n EFI "$work/esp.raw" >/dev/null
+mmd -i "$work/esp.raw" ::/EFI ::/EFI/BOOT ::/EFI/ubuntu
+cat >"$work/stub-grub.cfg" <<STUB
+search.fs_uuid $ROOT_UUID root
+set prefix=(\$root)/boot/grub
+configfile \$prefix/grub.cfg
+STUB
+# Copy EFI binaries via chroot so absolute symlinks (e.g. shimx64.efi.signed ->
+# /etc/alternatives/...) resolve inside the guest rootfs, not the build container.
+mkdir -p "$work/efi"
+chroot "$guest" cat /usr/lib/shim/shimx64.efi.signed >"$work/efi/shimx64.efi"
+chroot "$guest" cat /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed >"$work/efi/grubx64.efi"
+chroot "$guest" cat /usr/lib/shim/fbx64.efi >"$work/efi/fbx64.efi"
+chroot "$guest" cat /usr/lib/shim/mmx64.efi >"$work/efi/mmx64.efi"
+chroot "$guest" cat /usr/lib/shim/BOOTX64.CSV >"$work/efi/BOOTX64.CSV"
+mcopy -i "$work/esp.raw" "$work/efi/shimx64.efi" ::/EFI/BOOT/BOOTX64.EFI
+mcopy -i "$work/esp.raw" "$work/efi/grubx64.efi" ::/EFI/BOOT/grubx64.efi
+mcopy -i "$work/esp.raw" "$work/efi/fbx64.efi" ::/EFI/BOOT/fbx64.efi
+mcopy -i "$work/esp.raw" "$work/efi/mmx64.efi" ::/EFI/BOOT/mmx64.efi
+mcopy -i "$work/esp.raw" "$work/stub-grub.cfg" ::/EFI/BOOT/grub.cfg
+mcopy -i "$work/esp.raw" "$work/efi/shimx64.efi" ::/EFI/ubuntu/shimx64.efi
+mcopy -i "$work/esp.raw" "$work/efi/grubx64.efi" ::/EFI/ubuntu/grubx64.efi
+mcopy -i "$work/esp.raw" "$work/efi/mmx64.efi" ::/EFI/ubuntu/mmx64.efi
+mcopy -i "$work/esp.raw" "$work/efi/BOOTX64.CSV" ::/EFI/ubuntu/BOOTX64.CSV
+mcopy -i "$work/esp.raw" "$work/stub-grub.cfg" ::/EFI/ubuntu/grub.cfg
+
+# Build sparse 31 GiB ext4 root partition populated from /guest.
+truncate -s 31G "$work/root.raw"
+mkfs.ext4 -q -F -U "$ROOT_UUID" -L lumenstep-root -d "$guest" "$work/root.raw"
+
+# Assemble sparse 32 GiB GPT disk image (1 MiB lead-in, 256 MiB ESP, 31 GiB root).
+truncate -s 32G "$work/disk.raw"
+sfdisk --quiet "$work/disk.raw" <<PART
+label: gpt
+unit: sectors
+start=2048, size=524288, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="EFI System Partition"
+start=526336, size=65011712, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="Ubuntu Root"
+PART
+dd if="$work/esp.raw" of="$work/disk.raw" bs=1M seek=1 conv=notrunc,sparse status=none
+dd if="$work/root.raw" of="$work/disk.raw" bs=1M seek=257 conv=notrunc,sparse status=none
+
+# Convert to uncompressed standalone QCOW2 v3 (required by vm_identify.py).
+qemu-img convert -f raw -O qcow2 -o compat=1.1,lazy_refcounts=off \
+    "$work/disk.raw" /export/lumenstep-ubuntu-26.04-lts-amd64.qcow2.tmp
+mv /export/lumenstep-ubuntu-26.04-lts-amd64.qcow2.tmp /export/lumenstep-ubuntu-26.04-lts-amd64.qcow2
+rm -rf "$work"
+ls -lh /export/lumenstep-ubuntu-26.04-lts-amd64.qcow2
+'
+
+echo "==> Inspecting QCOW2 with lumen-vm..."
+lumen-vm --json inspect "$qcow"
+echo "Built $qcow"

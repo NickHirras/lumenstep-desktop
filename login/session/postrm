@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+case "$1" in
+    remove|purge)
+        if [ -d /run/systemd/system ] &&
+           systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
+            systemctl reload NetworkManager.service >/dev/null 2>&1 || :
+        fi
+        ;;
+esac

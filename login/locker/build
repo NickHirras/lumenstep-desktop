@@ -14,5 +14,5 @@ sed -e '/^const float TYPE_INDICATOR_RANGE/,/^static void surface_frame_handle_d
 cat indicator.c >>lumen.c
 sed -n '/Send Wayland requests/,$p' render.c >>lumen.c
 mv lumen.c render.c
-meson setup out --buildtype=release --wrap-mode=nofallback -Dpam=enabled -Dgdk-pixbuf=disabled -Dman-pages=disabled
+meson setup out --buildtype=release --wrap-mode=nofallback -Dwerror=false -Dpam=enabled -Dgdk-pixbuf=disabled -Dman-pages=disabled
 ninja -C out

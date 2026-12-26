@@ -53,22 +53,20 @@ HOSTS
 # permissions, and nothing but root could then look a name up in it: APT,
 # which fetches as another account, could not find the archive.
 chmod 644 etc/hostname etc/hosts etc/resolv.conf
-# The installed system follows Debian 13 and its security updates, not the
-# dated snapshot this image was built from.
-# non-free is among its sections so that the AAC-ELD encoder the shell recommends, which
-# came from there, keeps receiving its updates.
-cat >etc/apt/sources.list.d/debian.sources <<'SOURCES'
+# The installed system follows Ubuntu 26.04 LTS and its security updates,
+# including restricted and multiverse for firmware and hardware casting codecs.
+cat >etc/apt/sources.list.d/ubuntu.sources <<'SOURCES'
 Types: deb
-URIs: https://deb.debian.org/debian/
-Suites: trixie trixie-updates
-Components: main contrib non-free non-free-firmware
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+URIs: http://archive.ubuntu.com/ubuntu/
+Suites: resolute resolute-updates resolute-backports
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 
 Types: deb
-URIs: https://security.debian.org/debian-security/
-Suites: trixie-security
-Components: main contrib non-free non-free-firmware
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+URIs: http://security.ubuntu.com/ubuntu/
+Suites: resolute-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SOURCES
 
 kernel=$(ls boot/vmlinuz-* | sort -V | tail -1)

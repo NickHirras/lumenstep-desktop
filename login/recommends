@@ -1,11 +1,13 @@
 # APT Recommends, one group per line. Alternatives allow existing providers.
 session=network-manager, wpasupplicant, polkitd, network-manager-applet, nm-connection-editor
 session=pipewire-pulse | pulseaudio, wireplumber
+shell=mesa-va-drivers, libfdk-aac2, gstreamer1.0-fdkaac
+shell.amd64=intel-media-va-driver-non-free | intel-media-va-driver, i965-va-driver-shaders | i965-va-driver
 
 # Desktop services and common hardware support
 # Prefer our Wayland greeter on a bare system. Respect an existing display manager.
 desktop=lumenstep-greeter | x-display-manager
-desktop=firefox-esr | chromium | www-browser
+desktop=epiphany-browser | firefox | chromium-browser | www-browser
 desktop=pipewire-audio | pulseaudio, rtkit, alsa-utils, pavucontrol
 desktop=lumenstep-inference
 desktop=upower, power-profiles-daemon | tuned-ppd | tlp
@@ -21,7 +23,3 @@ files=gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaud
 kit-dev=libarchive-dev, libv4l-dev
 tv=gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio | gstreamer1.0-alsa
 desktop=gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-libav, gstreamer1.0-pulseaudio
-# What AirPlay sends a television as sound is AAC-ELD, and the only encoder of it is Fraunhofer's,
-# which Debian keeps in non-free. Where that section is not enabled APT passes over this, and the
-# television then shows the screen while the sound stays on the computer.
-shell=libfdk-aac2t64

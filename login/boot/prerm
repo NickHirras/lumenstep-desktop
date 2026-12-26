@@ -3,14 +3,26 @@
 set -eu
 [ "$1" = remove ] || exit 0
 state=/var/lib/lumenstep-boot
-if [ "$(plymouth-set-default-theme)" = lumenstep ]; then
-    previous=$(cat "$state/previous" 2>/dev/null || echo --reset)
-    if [ "$previous" != lumenstep ] && [ -f "/usr/share/plymouth/themes/$previous/$previous.plymouth" ]; then
-        plymouth-set-default-theme "$previous"
-    else
-        plymouth-set-default-theme --reset
+plymouth_file=/usr/share/plymouth/themes/lumenstep/lumenstep.plymouth
+if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+    if [ "$(plymouth-set-default-theme)" = lumenstep ]; then
+        previous=$(cat "$state/previous" 2>/dev/null || echo --reset)
+        if [ "$previous" != lumenstep ] && [ -f "/usr/share/plymouth/themes/$previous/$previous.plymouth" ]; then
+            plymouth-set-default-theme "$previous"
+        else
+            plymouth-set-default-theme --reset
+        fi
+        update-initramfs -u -k all
     fi
-    update-initramfs -u -k all
+elif command -v update-alternatives >/dev/null 2>&1; then
+    was_active=0
+    if [ "$(readlink -f /usr/share/plymouth/themes/default.plymouth 2>/dev/null || :)" = "$plymouth_file" ]; then
+        was_active=1
+    fi
+    update-alternatives --remove default.plymouth "$plymouth_file" || true
+    if [ "$was_active" = 1 ]; then
+        update-initramfs -u -k all
+    fi
 fi
 rm -f "$state/previous"
 for prefix in '' 2x-; do

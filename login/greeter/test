@@ -4,7 +4,7 @@
 set -euo pipefail
 if [[ ${1:-} != container ]]; then
     exec podman run --rm --init --network=none -v "$PWD:/src:ro" \
-        "${LUMEN_GREETER_IMAGE:-localhost/lumen-desktop}" bash /src/login/greeter/test container
+        "${LUMEN_GREETER_IMAGE:-localhost/ubuntu-lumen-desktop}" bash /src/login/greeter/test container
 fi
 test -f /run/.containerenv
 python3 -B /src/login/greeter/test_power.py

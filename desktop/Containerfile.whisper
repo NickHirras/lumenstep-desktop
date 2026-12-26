@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-FROM docker.io/library/debian:trixie-slim AS whisper
+FROM docker.io/library/ubuntu:26.04 AS whisper
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates cmake curl g++ glslc libvulkan-dev make pkg-config spirv-headers && \

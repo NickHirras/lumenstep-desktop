@@ -1,4 +1,4 @@
-# Debian 13 runtime dependencies by binary package
+# Ubuntu 26.04 LTS (resolute) runtime dependencies by binary package
 # Whatever keeps secrets names both keyring packages: gnome-keyring is the service, and
 # libpam-gnome-keyring opens the Login keyring with the sign-in password. The second is only a
 # Recommends of the first, so an install without recommendations would otherwise ask the owner
@@ -11,11 +11,11 @@
 # applet, so APT cannot pick another desktop's polkit-1-auth-agent provider.
 session=mate-polkit, bubblewrap, dbus-user-session, dbus-daemon, libpam-systemd, swaylock, swayidle, wlopm, pkexec, pulseaudio-utils, ca-certificates
 xwayland=xwayland, libxcb1, libxcb-icccm4
-compositor=libudev1, libwlroots-0.18, libxml2, libpangocairo-1.0-0, libegl-mesa0, libgl1-mesa-dri, xkb-data
+compositor=libudev1, libxml2-16, libpangocairo-1.0-0, libegl1, libegl-mesa0, libgl1-mesa-dri, xkb-data, libseat1, libinput10, libdisplay-info3, libliftoff0, libpixman-1-0, libdrm2, libgbm1, libwayland-server0, libwayland-client0, libxkbcommon0, liblcms2-2, libvulkan1, libgles2, libxcb1, libxcb-composite0, libxcb-errors0, libxcb-ewmh2, libxcb-icccm4, libxcb-render-util0, libxcb-render0, libxcb-res0, libxcb-shm0, libxcb-xfixes0, libxcb-xinput0
 inference=bubblewrap, libstdc++6, libgcc-s1, libc6, libgomp1, libvulkan1, mesa-vulkan-drivers
 inference-ryzen=python3, libcurl4t64, libuuid1, libssl3t64, zlib1g, libzstd1
 inference-openvino=libtbb12, libze1, ocl-icd-libopencl1
-shell=bubblewrap, python3, locales, python3-pil, python3-defusedxml, python3-secretstorage, gnome-keyring, libpam-gnome-keyring, libarchive-tools, libpng16-16t64, libjpeg62-turbo, libmd4c0, libpulse0, libv4l-0t64, libvulkan1, libgomp1, mesa-vulkan-drivers, accountsservice, passwd, gir1.2-gmenu-3.0, dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, libglib2.0-bin, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-poppler-0.18, gir1.2-dbusmenu-glib-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps, grim, ffmpeg, libdrm2, libgbm1, wl-clipboard, tesseract-ocr, tesseract-ocr-eng, zbar-tools, curl
+shell=bubblewrap, python3, locales, python3-pil, python3-defusedxml, python3-secretstorage, gnome-keyring, libpam-gnome-keyring, libarchive-tools, libpng16-16t64, libjpeg-turbo8, libmd4c0, libpulse0, libv4l-0t64, libvulkan1, libgomp1, mesa-vulkan-drivers, accountsservice, passwd, gir1.2-gmenu-3.0, dbus-bin, dconf-gsettings-backend, dconf-service, xdg-desktop-portal, xdg-desktop-portal-gtk, libglib2.0-bin, python3-gi, python3-gi-cairo, python3-xlib, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-poppler-0.18, gir1.2-dbusmenu-glib-0.4, gsettings-desktop-schemas, adwaita-icon-theme, librsvg2-common, wlrctl, wlr-randr, wtype, procps, grim, ffmpeg, libdrm2, libgbm1, wl-clipboard, tesseract-ocr, tesseract-ocr-eng, zbar-tools, curl
 runtime=desktop-file-utils, shared-mime-info, libglib2.0-0t64, hicolor-icon-theme, gnustep-back0.32-cairo, libharfbuzz0b, libunistring5, fonts-noto-color-emoji, libdbusmenu-glib4, libatk-bridge2.0-0t64, libatk1.0-0t64, at-spi2-core
 theme=fonts-inter, fonts-dejavu-core, fonts-liberation2
 calendar=curl, ca-certificates

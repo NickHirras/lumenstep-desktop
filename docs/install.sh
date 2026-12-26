@@ -12,9 +12,9 @@ install_lumenstep() (
     esac
     (( $# == 0 )) || die 'Unexpected arguments. See --help.'
     source /etc/os-release
-    [[ ${ID:-} == debian && ${VERSION_CODENAME:-} == trixie ]] || die 'Requires Debian 13.'
+    [[ ${ID:-} == ubuntu && ${VERSION_CODENAME:-} == resolute ]] || die 'Requires Ubuntu 26.04 LTS (resolute).'
     arch=$(dpkg --print-architecture)
-    [[ $arch == amd64 || $arch == arm64 ]] || die 'Requires amd64 or arm64 Debian.'
+    [[ $arch == amd64 || $arch == arm64 ]] || die 'Requires amd64 or arm64 Ubuntu.'
     for cmd in curl sqv sha256sum; do
         command -v "$cmd" >/dev/null || die "Install curl, ca-certificates and sqv first."
     done
@@ -22,12 +22,12 @@ install_lumenstep() (
         command -v sudo >/dev/null || die 'Use sudo or run the reviewed script as administrator.'
         elevate=(sudo)
     fi
-    base=https://lumenstep.org/apt/trixie
+    base=https://lumenstep.org/apt/resolute
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     cd "$tmp"
     fetch() { curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 "$1" -o "$2"; }
-    echo 'Verifying the LumenStep archive for Debian 13...'
+    echo 'Verifying the LumenStep archive for Ubuntu 26.04 LTS...'
     fetch https://lumenstep.org/lumenstep-archive.gpg archive.gpg
     echo '449e0bc43b06103960524e2524c6d8ad5a68e13784af6834f038c47d093a8e14  archive.gpg' | sha256sum -c -
     fetch "$base/SHA256SUMS" SHA256SUMS

@@ -4,29 +4,27 @@
 # behavior belongs to the lumenstep-installer package, which is removed after
 # installation.
 #
-# Every Debian package comes from one dated archive snapshot (iso/snapshot), so
-# the same inputs give the same system.
-# Debian's non-free section is here for one library, the AAC-ELD encoder the shell recommends:
-# a television plays what an AirPlay sender mirrors only in that form.
-FROM docker.io/library/debian@sha256:44d3090379a2b9c3035efbb6c4176fcd8f10c4ee8cb929b545126f6dc320b02f
+# Ubuntu 26.04 LTS packages (including restricted and multiverse for hardware
+# firmware and the AAC-ELD encoder used by AirPlay mirroring).
+FROM docker.io/library/ubuntu:26.04
 ARG SNAPSHOT
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-* /etc/dpkg/dpkg.cfg.d/docker* && \
     printf '%s\n' \
         'Types: deb' \
-        "URIs: http://snapshot.debian.org/archive/debian/$SNAPSHOT/" \
-        'Suites: trixie trixie-updates' \
-        'Components: main contrib non-free non-free-firmware' \
-        'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+        'URIs: http://archive.ubuntu.com/ubuntu/' \
+        'Suites: resolute resolute-updates resolute-backports' \
+        'Components: main universe restricted multiverse' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
         '' \
         'Types: deb' \
-        "URIs: http://snapshot.debian.org/archive/debian-security/$SNAPSHOT/" \
-        'Suites: trixie-security' \
-        'Components: main contrib non-free non-free-firmware' \
-        'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
-        >/etc/apt/sources.list.d/debian.sources && \
-    printf '%s\n' 'Acquire::Check-Valid-Until "false";' 'Acquire::Retries "5";' \
+        'URIs: http://security.ubuntu.com/ubuntu/' \
+        'Suites: resolute-security' \
+        'Components: main universe restricted multiverse' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+        >/etc/apt/sources.list.d/ubuntu.sources && \
+    printf '%s\n' 'Acquire::Retries "5";' \
         'APT::Install-Recommends "true";' >/etc/apt/apt.conf.d/80lumenstep-iso && \
     apt-get update && apt-get -y dist-upgrade
 
@@ -42,16 +40,13 @@ RUN apt-get -y install --no-install-recommends \
 # Startup: Debian's signed shim, GRUB and kernel, unmodified, so Secure Boot
 # needs no keys enrolled. live-boot is what finds the system on the USB drive.
 RUN apt-get -y install --no-install-recommends \
-        linux-image-amd64 initramfs-tools live-boot live-boot-initramfs-tools \
+        linux-image-generic initramfs-tools live-boot live-boot-initramfs-tools \
         grub-efi-amd64 grub-efi-amd64-signed shim-signed efibootmgr mokutil os-prober \
         plymouth plymouth-label
 
 # Hardware support for real laptops and desktops.
 RUN apt-get -y install --no-install-recommends \
-        firmware-linux firmware-linux-nonfree firmware-misc-nonfree firmware-amd-graphics \
-        firmware-intel-graphics firmware-intel-misc firmware-iwlwifi firmware-realtek \
-        firmware-atheros firmware-brcm80211 firmware-mediatek firmware-sof-signed \
-        intel-microcode amd64-microcode wireless-regdb
+        linux-firmware intel-microcode amd64-microcode wireless-regdb
 
 # Storage, snapshots and the install engine.
 RUN apt-get -y install --no-install-recommends \
@@ -64,7 +59,9 @@ RUN apt-get -y install --no-install-recommends \
 RUN apt-get -y install \
         network-manager wpasupplicant polkitd pipewire-audio pipewire-pulse wireplumber rtkit \
         alsa-utils upower power-profiles-daemon bluez iw udisks2 udiskie gvfs gvfs-backends \
-        gvfs-fuse desktop-base fonts-noto-core fonts-noto-color-emoji firefox-esr \
+        gvfs-fuse fonts-noto-core fonts-noto-color-emoji epiphany-browser \
+        mesa-va-drivers libfdk-aac2 gstreamer1.0-fdkaac \
+        intel-media-va-driver-non-free i965-va-driver-shaders \
         cups ipp-usb python3-cups cups-pk-helper avahi-daemon libnss-mdns \
         printer-driver-cups-pdf printer-driver-all greetd mate-polkit swaybg
 

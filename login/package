@@ -74,6 +74,9 @@ CONTROL
     if [[ $name = sddm-theme ]]; then
         sed -i '/^Architecture:/a Provides: sddm-theme' "$dest/DEBIAN/control"
     fi
+    if [[ $name = shell ]]; then
+        sed -i '/^Architecture:/a Provides: notification-daemon' "$dest/DEBIAN/control"
+    fi
     sed -i '/^$/d' "$dest/DEBIAN/control"
     # Retain the original launcher for the private preview. Installed sessions
     # use the same scripts with their resources rooted under the Debian prefix.
@@ -279,6 +282,7 @@ echo "$version" >"$root/version"
 install -Dm644 login/lumenstep-preview.desktop "$dest/usr/share/wayland-sessions/lumenstep-preview.desktop"
 install -Dm644 login/lumenstep-mimeapps.list "$dest/usr/share/applications/lumenstep-mimeapps.list"
 install -Dm644 login/lumenstep-xdg-terminals.list "$dest/usr/share/xdg-terminal-exec/lumenstep-xdg-terminals.list"
+install -Dm644 login/20-lumenstep-devices.conf "$dest/usr/lib/NetworkManager/conf.d/20-lumenstep-devices.conf"
 install -Dm644 login/migrate.py "$root/migrate.py"
 install -Dm755 login/lock "$root/lock"
 install -Dm644 /opt/LumenGreeter.app/Resources/Dusk.png "$root/locker/Dusk.png"
@@ -288,6 +292,7 @@ install -Dm644 login/seat.py "$root/seat.py"
 install -Dm644 login/seat_power.py "$root/seat_power.py"
 install -Dm644 login/shell_supervisor.py "$root/shell_supervisor.py"
 install -Dm755 login/start-shell "$root/start-shell"
+install -m755 login/session/{postinst,postrm} "$dest/DEBIAN/"
 finish 'LumenStep minimal Wayland login session' compositor shell
 
 begin kit-dev all

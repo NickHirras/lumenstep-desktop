@@ -46,9 +46,9 @@ if [[ ${1:-} == first-start-test ]]; then
     bash first-start/app/unit-test
     exec bash first-start/app/ui-test "$@"
 fi
-python3 -B desktop/image_cache.py ensure localhost/lumen-dev Containerfile .
+python3 -B desktop/image_cache.py ensure localhost/ubuntu-lumen-dev Containerfile .
 opts=(--rm --network=none -v "$PWD:/work" -e HOME=/tmp)
-image=localhost/lumen-dev
+image=localhost/ubuntu-lumen-dev
 mode=${1:-run}
 case $mode in
   editor-test)
@@ -89,9 +89,9 @@ case $mode in
   desktop|desktop-native) exec bash desktop/run native ;;
   desktop-test|desktop-native-test) exec bash desktop/run native-test ;;
   packages|session-package|session-test|local-packages)
-    # Packages target Debian 13 only. The codename is accepted for old habits.
-    if [[ ${2:-trixie} != trixie ]]; then
-      echo "LumenStep packages are built for Debian 13 (trixie) only" >&2; exit 2
+    # Packages target Ubuntu 26.04 LTS (resolute) in this branch.
+    if [[ ${2:-resolute} != resolute ]]; then
+      echo "LumenStep packages in this branch are built for Ubuntu 26.04 LTS (resolute) only" >&2; exit 2
     fi
     if [[ $mode = local-packages ]]; then
       export LUMEN_LOCAL_SUFFIX="${LUMEN_LOCAL_SUFFIX:-local.$(date -u +%Y%m%d.%H%M%S)}"
