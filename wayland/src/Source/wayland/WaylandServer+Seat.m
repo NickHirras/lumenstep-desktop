@@ -59,9 +59,8 @@ seat_handle_capabilities(void *data, struct wl_seat *seat,
       wlconfig->pointer.scroll = (struct scroll_state){0};
     }
 
-  wl_display_dispatch_pending(wlconfig->display);
-  wl_display_flush(wlconfig->display);
-
+  // Never dispatch from here. A newer set of capabilities that is already waiting
+  // would be handled first, and this older one would then undo it.
   if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !wlconfig->keyboard)
     {
       wlconfig->keyboard = wl_seat_get_keyboard(seat);
