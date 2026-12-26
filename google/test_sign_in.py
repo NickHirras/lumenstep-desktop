@@ -10,6 +10,7 @@ import base64
 import configparser
 import contextlib
 import hashlib
+import html
 import http.client
 import io
 import json
@@ -100,6 +101,38 @@ def cut_off(key, email):
     os.kill(os.getpid(), 9)
 if after:
     drive_mount.authorize = cut_off
+# For a test with a real browser: write down everything that arrives at the address of a sign-in, whose
+# program sent it as far as the kernel tells, and what it was answered.
+knocks = os.environ.get("TEST_KNOCKS")
+if knocks:
+    import re, sign_in, time
+    def note(*words):
+        with open(knocks, "a") as out:
+            out.write(json.dumps([round(time.time(), 2), *words]) + "\\n")
+    read, whose, answered = sign_in.parsed, sign_in.stranger, sign_in.answer
+    def parsed(data):
+        request = read(data)
+        note("asked", data.split(b"\\r\\n")[0][:300].decode("latin-1") if request else "not a request: " + data[:12].hex(),
+             request[2] if request else [])
+        return request
+    def stranger(connection):
+        try:
+            held = sign_in.holder(connection)
+        except OSError as error:
+            held = type(error).__name__
+        refused = whose(connection)
+        note("held by", held, "refused" if refused else "of this account")
+        return refused
+    def answer(connection, status, body=b"", location=None):
+        title = re.search(rb"<h1>(.*?)</h1>", body)
+        note("answered", status, "sent on to " + location.split("?")[0] if location else title.group(1).decode() if title else "")
+        return answered(connection, status, body, location)
+    def admit(door, let_in=sign_in.Door.admit):
+        before = set(door.reading)
+        let_in(door)
+        if set(door.reading) - before:
+            note("connected")
+    sign_in.parsed, sign_in.stranger, sign_in.answer, sign_in.Door.admit = parsed, stranger, answer, admit
 print(json.dumps(hub.respond(json.load(sys.stdin))))
 '''
 (WORK / "hub.py").write_text(HUB)
@@ -142,7 +175,19 @@ class Answers(BaseHTTPRequestHandler):
                 code = secrets.token_urlsafe(24)
                 google.codes[code] = said
                 answer = dict(code=code, state=said["state"], scope=said["scope"])
-            self.reply(302, location=said["redirect_uri"] + "?" + urlencode(answer))
+            back = said["redirect_uri"] + "?" + urlencode(answer)
+            if google.page:
+                # For a real browser with a person at it: a page whose whole area is its Continue.
+                body = ("<!doctype html><meta charset=utf-8><title>Stand-in for Google</title>"
+                        f"<a href='{html.escape(back)}' style='position:fixed;inset:0;display:grid;place-items:center;"
+                        "font:32px sans-serif'>Continue</a>").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.reply(302, location=back)
         elif not self.account():
             self.reply(401, dict(error="no token"))
         elif url.path == "/drive/v3/about":
@@ -215,7 +260,7 @@ class Google(ThreadingHTTPServer):
 
     def settle(self):
         """The person is signed in to Google as the account in Settings, and Google gives what is asked."""
-        self.account, self.refuse, self.lasts, self.grants = EMAIL, False, 3599, None
+        self.account, self.refuse, self.lasts, self.grants, self.page = EMAIL, False, 3599, None, False
         del self.seen[:]
 
     def handle_error(self, request, address):
@@ -702,6 +747,27 @@ class Address(Fixture):
         for silent in crowd[3:]:
             silent.close()
 
+    def test_someone_who_takes_their_time_is_answered_the_first_time(self):
+        # Longer before each step than a request has to arrive in: a browser that is slow to start,
+        # a person who reads Google's page. A browser asks once, and a refusal is all it shows.
+        def unhurried(address):
+            time.sleep(2.5)
+            google = sent_on(address)
+            time.sleep(2.5)
+            return fetch(google_sends(google))
+        person = Person(unhurried)
+        with patch.object(sign_in, "REQUEST", 1):
+            self.authorize()
+            self.assertIn("Drive is on.", person.seen()[2])
+            # The page for an answer that comes too late, the same.
+            listener, authority = self.listening()
+            serving = threading.Thread(target=sign_in.afterwards, args=(listener, authority, drive_mount.PAGES.late, 6),
+                                       daemon=True)
+            serving.start()
+            time.sleep(2.5)
+            self.assertIn("Turn on Drive in Settings to try again.", fetch(f"http://{authority}/?code=late&state=gone")[2])
+            serving.join(10)
+
     def test_the_limit_holds_whoever_connects_and_a_request_has_its_seconds(self):
         crowd = []
         def crowds(address):
@@ -925,7 +991,7 @@ class Rclone(Fixture):
         self.assertEqual(working_files(), [])
 
 
-class FromSettings(Fixture):
+class Settings(Fixture):
     """The switch in Settings, through the model the shell keeps and the hub it runs."""
     def setUp(self):
         super().setUp()
@@ -964,6 +1030,8 @@ class FromSettings(Fixture):
         listed = subprocess.run(["pgrep", "-f", f"{WORK / 'hub.py'} control"], capture_output=True, text=True).stdout
         return listed.split()
 
+
+class FromSettings(Settings):
     def test_on(self):
         person = Person(approves)
         self.model.toggle(self.account, "files", 1)

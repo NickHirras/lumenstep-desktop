@@ -214,7 +214,7 @@ class Door:
             # cannot push out a request that has already arrived.
             for connection in sorted(ready, key=lambda one: one is self.listener):
                 if connection is self.listener:
-                    self.admit(now)
+                    self.admit()
                     continue
                 try:
                     chunk = connection.recv(4096)
@@ -228,7 +228,7 @@ class Door:
                     self.leave(connection)
                     return connection, parsed(entry[0])
 
-    def admit(self, now):
+    def admit(self):
         try:
             connection, _ = self.listener.accept()
             connection.setblocking(False)
@@ -239,7 +239,9 @@ class Door:
             oldest = next(iter(self.reading))
             self.leave(oldest)
             oldest.close()
-        self.reading[connection] = [b"", now + REQUEST]
+        # Counted from now, not from when the wait for someone began: that may be minutes ago, and
+        # whoever comes after a long quiet would be out of time before saying a word.
+        self.reading[connection] = [b"", time.monotonic() + REQUEST]
         self.selector.register(connection, selectors.EVENT_READ)
 
     def close(self):
