@@ -112,6 +112,44 @@ class ImageCacheTests(unittest.TestCase):
                 h2 = image_cache.compute_containerfile_hash(cf, root, offline_recipe=False)
             self.assertNotEqual(h1, h2)
 
+    def test_component_keys_only_follow_their_own_sources_and_parent(self):
+        root = Path(__file__).resolve().parents[1]
+        parents = {"docker.io/library/debian:trixie-slim": "debian",
+                   "localhost/lumen-labwc-toolchain:latest": "toolchain"}
+
+        def keys():
+            with mock.patch.object(image_cache, "inspect_image_id", side_effect=parents.__getitem__):
+                return {group: image_cache.compute_ci_key(root, group) for group in image_cache.GROUPS}
+
+        before = keys()
+        original = Path.read_bytes
+        for name, group in (("lumen-screencast.c", "capture"),
+                            ("lumen-whisper-stream.cpp", "whisper"),
+                            ("build-openvino", "inference")):
+            def changed(path):
+                data = original(path)
+                return data + b"change" if path == root / "desktop" / name else data
+
+            with self.subTest(group=group), mock.patch.object(Path, "read_bytes", changed):
+                after = keys()
+                self.assertEqual({k for k in before if before[k] != after[k]}, {group})
+        parents["localhost/lumen-labwc-toolchain:latest"] = "new toolchain"
+        after = keys()
+        self.assertEqual({k for k in before if before[k] != after[k]}, {"capture"})
+
+    def test_ci_prepares_every_local_dependency_before_packaging(self):
+        def prepared(group):
+            with mock.patch.object(image_cache, "ensure_image", return_value=False) as build:
+                self.assertEqual(image_cache.main(["prepare", group]), 0)
+                return [call.args[0] for call in build.call_args_list]
+
+        base = prepared("base")
+        self.assertEqual(prepared("dev"), ["localhost/lumen-dev"])
+        base.remove("localhost/lumen-goa-debs")
+        for component in ("capture", "whisper", "inference"):
+            base.extend(prepared(component))
+        self.assertEqual(prepared("desktop"), base)
+
     def test_ensure_skips_podman_build_when_label_matches(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

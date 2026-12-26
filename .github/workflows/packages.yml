@@ -10,10 +10,12 @@ on:
 permissions:
   contents: read
 
+# Serialize publication per tag and replace superseded PR runs. On main,
+# queue each job separately so fast checks can pass a long package build.
 concurrency:
-  group: packages-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  # A new push to a pull request replaces its build. On main the running build
-  # finishes and only the newest push waits behind it.
+  group: >-
+    packages-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) ||
+    startsWith(github.ref, 'refs/tags/') && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -89,6 +91,40 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  checks:
+    needs: prepare
+    if: >-
+      !cancelled() &&
+      (needs.prepare.result == 'skipped' ||
+       (needs.prepare.result == 'success' && needs.prepare.outputs.reused != 'true'))
+    # Each architecture builds and tests natively on its own runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    concurrency:
+      group: packages-checks-${{ github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: false
+    name: checks (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - run: python3 -B -m unittest desktop/test_image_cache.py installer/test_build_engine.py iso/test_due.py
+      - run: bash .github/prepare-podman
+      - name: Prepare test tools
+        uses: ./.github/actions/images
+        with:
+          group: dev
+      - run: ./lumen test
+
   build:
     needs: prepare
     if: >-
@@ -104,6 +140,9 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
+    concurrency:
+      group: packages-build-${{ github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: false
     name: build (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -112,41 +151,45 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Compute base container cache key
-        id: cache-key
-        run: |
-          echo "key=lumen-podman-v2-${{ matrix.arch }}-$(python3 -B desktop/image_cache.py ci-key)" >>"$GITHUB_OUTPUT"
-      - name: Restore cached base container images
-        id: podman-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - run: bash .github/prepare-podman
+      - name: Prepare desktop base and test dependencies
+        uses: ./.github/actions/images
         with:
-          path: ~/.cache/lumen-podman
-          key: ${{ steps.cache-key.outputs.key }}
-          restore-keys: |
-            lumen-podman-v2-${{ matrix.arch }}-
-      - name: Prepare rootless containers and base images
+          group: base
+      - name: Prepare screen capture
+        uses: ./.github/actions/images
+        with:
+          group: capture
+      - name: Prepare Whisper
+        uses: ./.github/actions/images
+        with:
+          group: whisper
+      - name: Prepare inference runtimes
+        uses: ./.github/actions/images
+        with:
+          group: inference
+      - name: Compute installer engine key
+        id: engine
+        if: matrix.arch == 'amd64'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns fuse-overlayfs dpkg-dev
-          podman unshare true
-          if [[ -f ~/.cache/lumen-podman/base-images.tar ]]; then
-            podman load -q -i ~/.cache/lumen-podman/base-images.tar
-            rm -f ~/.cache/lumen-podman/base-images.tar
-          fi
-          image=docker.io/library/debian:trixie-slim
-          if ! podman image exists "$image"; then
-            if ! podman pull "$image"; then
-              # Shared runners can exhaust Docker Hub's anonymous pull allowance.
-              # Use a pinned multi-architecture trixie-slim index on the public mirror.
-              digest=sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
-              id=$(podman pull -q "public.ecr.aws/docker/library/debian@$digest")
-              podman tag "$id" "$image"
-            fi
-          fi
-      - run: ./lumen test
-      # Keyboard, pointer, clipboard and drawing in the Wayland backend. Packaging
-      # reuses the image this builds.
-      - run: bash wayland/run
+          key=$(bash installer/build-engine --key)
+          echo "key=lumen-engine-amd64-$key" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: engine-cache
+        if: matrix.arch == 'amd64'
+        with:
+          path: build/installer-engine
+          key: ${{ steps.engine.outputs.key }}
+      - name: Prepare Calamares installer engine
+        if: matrix.arch == 'amd64'
+        run: bash installer/build-engine
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.arch == 'amd64' && steps.engine-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/installer-engine
+          key: ${{ steps.engine.outputs.key }}
+      # Use the cached Wayland backend and build the Gallery fixture on this runner.
+      - run: ./lumen wayland-test
       # amd64 also builds lumenstep-installer. The archive carries it so the
       # installer on a USB drive can update itself (docs/installer.md).
       - run: ./lumen packages
@@ -154,9 +197,7 @@ jobs:
           LUMEN_INSTALLER: ${{ matrix.arch == 'amd64' && '1' || '' }}
       - name: Check the installer's decisions and its update helper
         if: matrix.arch == 'amd64'
-        run: |
-          bash installer/app/unit-test
-          python3 -B -m unittest iso/test_due.py
+        run: bash installer/app/unit-test
       - name: Check installed Lumen console and upgrade from Debian packages
         run: |
           bash desktop/console-release-check build/packages/lumenstep-shell_*.deb
@@ -198,19 +239,6 @@ jobs:
         run: |
           (cd build && sha256sum *.tar.gz >SHA256SUMS)
           bash .github/check-bundles build "${{ matrix.arch }}"
-      - name: Export updated base container cache archive
-        if: steps.podman-cache.outputs.cache-hit != 'true'
-        run: |
-          podman image prune -f
-          mkdir -p ~/.cache/lumen-podman
-          # shellcheck disable=SC2046
-          podman save -q -m -o ~/.cache/lumen-podman/base-images.tar $(python3 -B desktop/image_cache.py ci-images)
-      - name: Save base container cache
-        if: steps.podman-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/lumen-podman
-          key: ${{ steps.cache-key.outputs.key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: debian-${{ matrix.arch }}
@@ -221,13 +249,14 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [prepare, build]
+    needs: [prepare, checks, build]
     if: >-
       !cancelled() &&
       github.event_name == 'push' &&
       startsWith(github.ref, 'refs/tags/v') &&
       needs.prepare.result == 'success' &&
-      (needs.prepare.outputs.reused == 'true' || needs.build.result == 'success')
+      (needs.prepare.outputs.reused == 'true' ||
+       (needs.checks.result == 'success' && needs.build.result == 'success'))
     environment: apt-signing
     runs-on: ubuntu-24.04
     permissions:

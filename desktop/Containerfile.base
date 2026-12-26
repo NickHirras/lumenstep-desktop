@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Cached upstream C/C++ toolchains (wlroots, labwc source, swaylock, whisper.cpp)
+# Cached upstream C/C++ toolchains (wlroots, labwc source, swaylock)
 # and consolidated Debian runtime + development environment for LumenStep Desktop.
 
 FROM docker.io/library/debian:trixie-slim AS labwc-toolchain
@@ -36,32 +36,6 @@ RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
     patch -p1 < /tmp/greeter-gpu.patch && \
     ninja -C out -j 6 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 
-FROM labwc-toolchain AS screencopy
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libavcodec-dev libavfilter-dev libavutil-dev libdrm-dev libgbm-dev && \
-    rm -rf /var/lib/apt/lists/*
-WORKDIR /sc
-COPY desktop/lumen-screencopy.c desktop/lumen-screencopy.h desktop/lumen-screencast.c /sc/
-RUN for spec in \
-        /src/protocol/wlr-screencopy-unstable-v1.xml:wlr-screencopy-unstable-v1 \
-        /usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml:xdg-output-unstable-v1 \
-        /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml:xdg-shell \
-        /src/protocol/wlr-layer-shell-unstable-v1.xml:wlr-layer-shell-unstable-v1 \
-        /usr/share/wayland-protocols/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml:idle-inhibit-unstable-v1 \
-        /usr/share/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml:linux-dmabuf-v1; do \
-        src=${spec%:*}; out=${spec#*:}; \
-        wayland-scanner client-header < "$src" > "$out-client.h" && \
-        wayland-scanner private-code < "$src" > "$out-code.c" || exit 1; \
-    done && \
-    protocols="wlr-screencopy-unstable-v1-code.c xdg-output-unstable-v1-code.c \
-        xdg-shell-code.c wlr-layer-shell-unstable-v1-code.c idle-inhibit-unstable-v1-code.c" && \
-    gcc -O2 -Wall -Wextra -o /tmp/lumen-screencopy lumen-screencopy.c $protocols \
-        $(pkg-config --cflags --libs wayland-client) && \
-    gcc -O2 -Wall -Wextra -DLUMEN_SCREENCAST -o /tmp/lumen-screencast \
-        lumen-screencopy.c lumen-screencast.c $protocols linux-dmabuf-v1-code.c \
-        $(pkg-config --cflags --libs wayland-client libavcodec libavfilter libavutil libdrm gbm)
-
 FROM docker.io/library/debian:trixie-slim AS locker
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -71,63 +45,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /locker
 COPY login/locker/ /locker/
 RUN bash /locker/build
-
-FROM docker.io/library/debian:trixie-slim AS whisper
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates cmake curl g++ glslc libvulkan-dev make pkg-config spirv-headers && \
-    rm -rf /var/lib/apt/lists/*
-WORKDIR /whisper
-RUN curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz -o whisper.tar.gz && \
-    echo '7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445  whisper.tar.gz' | sha256sum -c - && \
-    tar xzf whisper.tar.gz --strip-components=1 && rm -f whisper.tar.gz && \
-    perl -0777 -i -pe 's|src << "const unsigned char " << name << "_data\["[\s\S]*?src << std::dec << "\\n\};\\n\\n";|src << "__asm__(\\".section .rodata\\\\n.balign 4\\\\n.globl " << name << "_data\\\\n.type " << name << "_data, %object\\\\n" << name << "_data:\\\\n.incbin \\\\\\"" << path << "\\\\\\"\\\\n.size " << name << "_data, " << data.size() << "\\\\n.previous\\\\n\\");\\n\\n";|' ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp && \
-    jobs=$(awk '/MemAvailable/ {j=int($2/950000); print (j<1?1:(j>6?6:j))}' /proc/meminfo) && \
-    cmake -B build -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_SHARED_LIBS=OFF \
-        -DGGML_NATIVE=OFF \
-        -DGGML_VULKAN=ON \
-        -DWHISPER_BUILD_TESTS=OFF \
-        -DWHISPER_BUILD_SERVER=OFF \
-        -DWHISPER_BUILD_EXAMPLES=ON && \
-    cmake --build build -j "${jobs:-2}" --target whisper-cli && \
-    strip build/bin/whisper-cli
-COPY desktop/lumen-whisper-stream.cpp /whisper/lumen-whisper-stream.cpp
-RUN g++ -O3 -std=c++17 -fopenmp -Wall -Wextra \
-        -Iinclude -Iggml/include \
-        /whisper/lumen-whisper-stream.cpp \
-        build/src/libwhisper.a \
-        build/ggml/src/libggml.a \
-        build/ggml/src/libggml-cpu.a \
-        build/ggml/src/ggml-vulkan/libggml-vulkan.a \
-        build/ggml/src/libggml-base.a \
-        -lvulkan -lpthread -ldl -lm \
-        -o build/bin/lumen-whisper-stream && \
-    strip build/bin/lumen-whisper-stream
-
-# One portable runtime with dynamically selected CPU kernels and Vulkan.
-FROM docker.io/library/debian:trixie-slim AS inference
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates cmake curl g++ glslc libvulkan-dev ninja-build pkg-config spirv-headers && \
-    rm -rf /var/lib/apt/lists/*
-WORKDIR /llama
-RUN curl -fsSL https://github.com/ggml-org/llama.cpp/archive/refs/tags/v1.2.0.tar.gz -o source.tar.gz && \
-    echo '37b7738ab4410424bc0534720c39b9cfd0157f2ee99f971b2428f512c386f895  source.tar.gz' | sha256sum -c - && \
-    tar xzf source.tar.gz --strip-components=1 && rm source.tar.gz
-RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
-        -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON \
-        -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
-        -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF && \
-    jobs=$(awk '/MemAvailable/ {j=int($2/1400000); print (j<1?1:(j>6?6:j))}' /proc/meminfo) && \
-    CMAKE_BUILD_PARALLEL_LEVEL=2 nice -n 15 cmake --build build -j "$jobs" --target llama-server && \
-    mkdir /inference && cp -a build/bin/llama-server build/bin/*.so* /inference/ && \
-    find /inference -type f -exec strip --strip-unneeded {} + && \
-    cp LICENSE /inference/llama.cpp-LICENSE && cp -r licenses /inference/
-COPY desktop/build-openvino /tmp/build-openvino
-RUN bash /tmp/build-openvino
-COPY desktop/build-ryzen /tmp/build-ryzen
-RUN bash /tmp/build-ryzen
 
 FROM localhost/lumen-dev:latest
 ARG DEBIAN_FRONTEND=noninteractive
@@ -156,15 +73,8 @@ COPY --from=locker /locker/out/swaylock /opt/lumen/swaylock-lumen
 COPY --from=locker /locker/LICENSE /opt/lumen/swaylock-LICENSE
 COPY --from=compositor /src/LICENSE /opt/lumen/wlroots-LICENSE
 COPY --from=compositor /tmp/libwlroots-0.18.so /opt/lumen/libwlroots-0.18.so
-COPY --from=screencopy /tmp/lumen-screencopy /tmp/lumen-screencast /opt/lumen/
-COPY --from=whisper /whisper/build/bin/whisper-cli /opt/lumen/whisper-cli
-COPY --from=whisper /whisper/build/bin/lumen-whisper-stream /opt/lumen/lumen-whisper-stream
-COPY --from=inference /inference /opt/inference
-COPY --from=inference /inference-openvino /opt/inference-openvino
-COPY --from=inference /inference-ryzen /opt/inference-ryzen
-COPY --from=whisper /whisper/LICENSE /opt/lumen/whisper.cpp-LICENSE
-RUN chmod 755 /opt/lumen/swaylock-lumen /opt/lumen/lumen-screencopy /opt/lumen/lumen-screencast /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
-    chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE /opt/lumen/whisper.cpp-LICENSE
+RUN chmod 755 /opt/lumen/swaylock-lumen && \
+    chmod 644 /opt/lumen/swaylock-LICENSE /opt/lumen/wlroots-LICENSE
 # grub-btrfs lists Btrfs snapshots in the GRUB menu. Debian 13 does not package
 # it, so lumenstep-restore carries its one script, pinned to a commit and verified.
 RUN mkdir -p /opt/lumen/grub-btrfs && cd /opt/lumen/grub-btrfs && \

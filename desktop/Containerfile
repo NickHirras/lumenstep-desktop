@@ -11,7 +11,11 @@ COPY --from=localhost/lumen-wayland:latest /usr/local/lib/GNUstep/Bundles/libgnu
 COPY --from=localhost/lumen-wayland:latest /usr/local/bin/gpbs /opt/lumen/gpbs
 COPY --from=localhost/lumen-projectcenter-stage:latest /out/root/usr/local/ /usr/local/
 COPY --from=localhost/lumen-gorm-stage:latest /out/root/usr/local/ /usr/local/
-RUN ldconfig
+COPY --from=localhost/lumen-capture:latest /opt/lumen/ /opt/lumen/
+COPY --from=localhost/lumen-whisper:latest /opt/lumen/ /opt/lumen/
+COPY --from=localhost/lumen-inference:latest /opt/ /opt/
+RUN chmod 755 /opt/lumen/lumen-screencopy /opt/lumen/lumen-screencast /opt/lumen/whisper-cli /opt/lumen/lumen-whisper-stream && \
+    chmod 644 /opt/lumen/whisper.cpp-LICENSE && ldconfig
 
 COPY kit kit
 RUN bash kit/install-headers /usr/include/LumenStep

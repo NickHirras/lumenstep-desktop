@@ -24,8 +24,9 @@ import subprocess
 import sys
 
 
-CI_RECIPES: tuple[tuple[str, str, str, str | None], ...] = (
-    ("localhost/lumen-dev", "Containerfile", ".", None),
+DEV = ("localhost/lumen-dev", "Containerfile", ".", None)
+DESKTOP_BASE = (
+    DEV,
     ("localhost/lumen-wayland", "wayland/Containerfile", ".", None),
     ("localhost/lumen-gorm-build", "gorm/Containerfile", "gorm", None),
     ("localhost/lumen-gorm-stage", "gorm/Containerfile.desktop", ".", None),
@@ -34,8 +35,19 @@ CI_RECIPES: tuple[tuple[str, str, str, str | None], ...] = (
     ("localhost/lumen-labwc-toolchain", "desktop/Containerfile.base", ".", "labwc-toolchain"),
     ("localhost/lumen-labwc", "desktop/Containerfile.labwc", ".", None),
     ("localhost/lumen-desktop-base", "desktop/Containerfile.base", ".", None),
-    ("localhost/lumen-goa-debs", "google/Containerfile.debs", ".", None),
 )
+GOA_DEBS = ("localhost/lumen-goa-debs", "google/Containerfile.debs", ".", None)
+COMPONENTS = {
+    name: (f"localhost/lumen-{name}", f"desktop/Containerfile.{name}", ".", None)
+    for name in ("capture", "whisper", "inference")
+}
+# Local desktop builds skip the GOA test packages. CI saves each component
+# separately, with only its deliverables in the final scratch stage.
+GROUPS = {
+    "dev": (DEV,),
+    "base": (*DESKTOP_BASE, GOA_DEBS),
+    **{name: (recipe,) for name, recipe in COMPONENTS.items()},
+}
 
 
 def parse_logical_lines(text: str) -> list[str]:
@@ -181,7 +193,7 @@ def compute_containerfile_hash(
             base_ref = args[0]
             alias = args[2] if len(args) >= 3 and args[1].upper() == "AS" else None
 
-            if base_ref not in internal_stages and not base_ref.isdigit():
+            if base_ref != "scratch" and base_ref not in internal_stages and not base_ref.isdigit():
                 ref_id = base_ref if offline_recipe else inspect_image_id(base_ref)
                 digest.update(f"FROM_ID:{base_ref}={ref_id}\0".encode("utf-8"))
 
@@ -252,15 +264,17 @@ def ensure_image(
     return True
 
 
-def compute_ci_key(repo_root: Path) -> str:
+def compute_ci_key(repo_root: Path, group: str = "base") -> str:
     combined = hashlib.sha256()
     combined.update(b"lumen-ci-podman-v1\0")
-    for tag, cfile, ctx, target in CI_RECIPES:
+    # The base and dev archives carry their parents. Components load after
+    # base and depend on the actual restored Debian or toolchain image ID.
+    for tag, cfile, ctx, target in GROUPS[group]:
         h = compute_containerfile_hash(
             repo_root / cfile,
             repo_root / ctx,
             target=target,
-            offline_recipe=True,
+            offline_recipe=group not in COMPONENTS,
         )
         combined.update(f"{tag}:{h}\n".encode("utf-8"))
     return combined.hexdigest()
@@ -283,10 +297,14 @@ def main(argv: list[str] | None = None) -> int:
     p_hash.add_argument("--target", default=None)
     p_hash.add_argument("--offline-recipe", action="store_true")
 
-    p_ci = sub.add_parser("ci-key", help="Print combined CI cache key hash for base images")
+    p_ci = sub.add_parser("ci-key", help="Print the cache key for one group")
     p_ci.add_argument("--root", default=".")
 
-    sub.add_parser("ci-images", help="Print space-separated list of CI cached image tags")
+    images = sub.add_parser("ci-images", help="Print the image tags for one archive")
+    prepare = sub.add_parser("prepare", help="Build missing or stale images in dependency order")
+    for cmd in (p_ci, images):
+        cmd.add_argument("--group", choices=GROUPS, default="base")
+    prepare.add_argument("group", choices=[*GROUPS, "desktop"])
 
     args = parser.parse_args(argv)
     if args.cmd == "ensure":
@@ -309,11 +327,21 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.cmd == "ci-key":
-        print(compute_ci_key(Path(args.root).resolve()))
+        print(compute_ci_key(Path(args.root).resolve(), args.group))
         return 0
     if args.cmd == "ci-images":
-        tags = ["docker.io/library/debian:trixie-slim"] + [r[0] + ":latest" for r in CI_RECIPES]
+        tags = ["docker.io/library/debian:trixie-slim"] if args.group in ("dev", "base") else []
+        tags.extend(r[0] + ":latest" for r in GROUPS[args.group])
         print(" ".join(tags))
+        return 0
+    if args.cmd == "prepare":
+        if args.group == "desktop":
+            recipes = (*DESKTOP_BASE, *COMPONENTS.values())
+        else:
+            recipes = GROUPS[args.group]
+        for tag, cfile, ctx, target in recipes:
+            if ensure_image(tag, Path(cfile), Path(ctx), target):
+                print(f"Built {tag}", flush=True)
         return 0
     return 2
 
