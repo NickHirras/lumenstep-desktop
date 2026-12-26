@@ -844,7 +844,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     return self;
 }
 - (void)dealloc {
-    if (trackingTag) [self removeTrackingRect:trackingTag];
+    if (trackingTag && [self window]) [self removeTrackingRect:trackingTag];
     [widgetID release];
     [actionName release];
     [actionArgs release];
@@ -870,8 +870,22 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     if (moving) [self setNeedsDisplay:YES];
     return moving;
 }
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (!newWindow && trackingTag) {
+        [self removeTrackingRect:trackingTag];
+        trackingTag = 0;
+    }
+    [super viewWillMoveToWindow:newWindow];
+}
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    if (trackingTag) { [self removeTrackingRect:trackingTag]; trackingTag = 0; }
+    if ([self window] && !NSIsEmptyRect([self bounds])) {
+        trackingTag = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
+    }
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
     if (trackingTag) { [self removeTrackingRect:trackingTag]; trackingTag = 0; }
     if ([self window] && !NSIsEmptyRect([self bounds])) {
         trackingTag = [self addTrackingRect:[self bounds] owner:self userData:NULL assumeInside:NO];
@@ -1475,6 +1489,10 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     // changed keeps its fields, so a place being typed on the back of a card is not wiped.
     LMPalette now = LMPaletteCurrent();
     unsigned int paletteKey = now.windowBg ^ (now.accentFill << 1) ^ (now.ink << 2);
+    BOOL sameCard = widgetModel && isPreviewDraft == draft && isQuickPeek == peek
+        && formPaletteKey == paletteKey && NSEqualSizes(formSize, [self bounds].size)
+        && [model isEqual:widgetModel];
+    if (sameCard) return;
     BOOL sameForm = widgetModel && wBool(model, @"flipped") && wBool(widgetModel, @"flipped")
         && isPreviewDraft == draft && isQuickPeek == peek && formPaletteKey == paletteKey
         && NSEqualSizes(formSize, [self bounds].size)
@@ -2493,9 +2511,8 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
     // blended subtly with pal.windowBg so user surface tints carry into the well.
     BOOL dark = (((pal.windowBg >> 16) & 0xff) + ((pal.windowBg >> 8) & 0xff) + (pal.windowBg & 0xff)) < 384;
     NSColor *winCol = [LMRawColor(pal.windowBg) colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
-    NSColor *wellBase = dark
-        ? [NSColor colorWithCalibratedRed:0.086 green:0.110 blue:0.161 alpha:1.0]  // #161C29
-        : [NSColor colorWithCalibratedRed:0.918 green:0.933 blue:0.965 alpha:1.0]; // #EAEEF6
+    NSColor *wellRaw = LMRawColor(dark ? LMPaletteDarkWidgetWell : LMPaletteLightWidgetWell);
+    NSColor *wellBase = [wellRaw colorUsingColorSpaceName:NSCalibratedRGBColorSpace] ?: wellRaw;
     return winCol ? ([wellBase blendedColorWithFraction:0.16 ofColor:winCol] ?: wellBase) : wellBase;
 }
 
@@ -2842,7 +2859,8 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
                 LMDrawTabularString(wStr(node, @"percentText"), NSMakePoint(NSMaxX(fr) - 36, fr.origin.y), la);
             }
             NSRect tr = NSMakeRect(fr.origin.x, ty, fr.size.width, 6.0);
-            [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:3 yRadius:3] setClip];
+            [NSGraphicsContext saveGraphicsState];
+            [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:3 yRadius:3] addClip];
             [wTrackColor(pal) setFill];
             [[NSBezierPath bezierPathWithRoundedRect:tr xRadius:3 yRadius:3] fill];
             if (frac > 0.0) {
@@ -2850,7 +2868,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
                 [fg setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:fillR xRadius:3 yRadius:3] fill];
             }
-            [[NSBezierPath bezierPathWithRect:[self bounds]] setClip];
+            [NSGraphicsContext restoreGraphicsState];
         }
         return;
     }
@@ -3106,7 +3124,7 @@ static NSColor *wBlendColors(NSColor *a, NSColor *b, CGFloat t) {
         if (nx != renderedX || ny != renderedY) {
             renderedX = nx;
             renderedY = ny;
-            [GSCurrentServer() desktopKeyboard:(keyboardEnabled ? 2 : 0) forWindow:[self windowNumber] top:ny left:nx];
+            [GSCurrentServer() desktopKeyboard:((keyboardEnabled || tempInlineKeyboard) ? 2 : 0) forWindow:[self windowNumber] top:ny left:nx];
         }
         moving |= mx || my;
     }
@@ -5555,11 +5573,56 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         quitDeferred = YES;
         return;
     }
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [motionTimer invalidate];
     [motionTimer release];
     motionTimer = nil;
     [socketTimer invalidate];
+    [socketTimer release];
+    socketTimer = nil;
+    [WidgetBrokerClient shared]->delegate = nil;
+    [[WidgetBrokerClient shared] disconnect];
     [NSApp terminate:nil];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    (void)note;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [motionTimer invalidate];
+    [motionTimer release];
+    motionTimer = nil;
+    [socketTimer invalidate];
+    [socketTimer release];
+    socketTimer = nil;
+    [WidgetBrokerClient shared]->delegate = nil;
+    [[WidgetBrokerClient shared] disconnect];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [motionTimer invalidate];
+    [motionTimer release];
+    [socketTimer invalidate];
+    [socketTimer release];
+    [latestState release];
+    [surfaceWindows release];
+    [peekBarWindow release];
+    [studioWindow release];
+    [selectedCategory release];
+    [searchQuery release];
+    [snapGhostWindow release];
+    [snapGhostOutput release];
+    [dragPreview release];
+    [retiringDragPreview release];
+    [dragLastSentKey release];
+    [chosenPlacement release];
+    [wallpaperDropWindows release];
+    [reportedOutputs release];
+    [groupPopoverWindow release];
+    [focusGroupNameID release];
+    [workspaceStripWindow release];
+    [workspaceStripOutput release];
+    [super dealloc];
 }
 
 - (void)ensureMotionTimer {
