@@ -91,7 +91,7 @@ Press **Super+V** (or click the top-panel clipboard icon once enabled) to enable
 
 ## Online Accounts
 
-The full desktop starts the account service at login. Open **System Settings → Online Accounts** to connect Google, a compatible WebDAV calendar or address book, or an IMAP or POP mailbox with SMTP. Google sign-in needs a browser and an unlocked keyring, which signing in with your password provides. Open apps update automatically. Enable **Drive** on each Google account and complete its separate rclone sign-in to see that address in Files. Preview stays offline. See [Online Accounts](../google/README.md) or `/usr/share/doc/lumenstep-accounts/README.md` for limitations and recovery.
+The full desktop starts the account service at login. Open **System Settings → Online Accounts** to connect Google, a compatible WebDAV calendar or address book, or an IMAP or POP mailbox with SMTP. Google sign-in needs a browser and an unlocked keyring, which signing in with your password provides. Open apps update automatically. Where the build has a [registration with Google for Drive](../google/README.md#drive-and-large-folders), enable **Drive** on each Google account and answer Google's separate question in the browser to see that address in Files. Preview stays offline. See [Online Accounts](../google/README.md) or `/usr/share/doc/lumenstep-accounts/README.md` for limitations and recovery.
 
 ## Lumen Greeter
 

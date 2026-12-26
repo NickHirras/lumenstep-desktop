@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Dedicated, opt-in Google Drive mounts managed by rclone."""
-import configparser
 import contextlib
 import fcntl
 import http.client
@@ -10,7 +9,6 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -36,12 +34,11 @@ READY = "Drive is in Files · Changes upload on their own"
 CANCELLED = "Drive wasn't turned on."
 # How long the browser sign-in may take, in seconds: time to sign in, read Google's page and decide.
 # The page in Settings waits this long when the browser was closed or Google refused, which nobody
-# on this computer is ever told. With a registration of LumenStep's own, a person who presses
-# Continue after that still gets a page of ours (sign_in.AFTER). Without one, rclone listens and
-# their browser is then sent to an address that cannot be reached.
+# on this computer is ever told. A person who presses Continue after that still gets a page of ours
+# (sign_in.AFTER).
 SIGN_IN_LIMIT = 300
 SCOPE = "https://www.googleapis.com/auth/drive"
-# What the browser shows when the sign-in is LumenStep's own: what happened, then what to do.
+# What the browser shows at the end of the sign-in: what happened, then what to do.
 PAGES = sign_in.Pages(
     done=("Drive is on.", "You can close this page."),
     declined=("Drive wasn't turned on.", "You can close this page."),
@@ -96,14 +93,17 @@ def clients():
 
 
 def registered():
-    """Whether this computer has a registration of LumenStep's own with Google, usable or not."""
+    """Whether this computer has a registration of LumenStep's own with Google, usable or not.
+
+    Drive is offered only where it has one (profiles.accounts): the sign-in is LumenStep's, never rclone's.
+    """
     return any(os.path.lexists(candidate) for candidate in clients())
 
 
 def registration():
     """LumenStep's own Desktop registration as (id, secret): the person's file, then the packaged one.
 
-    Nothing when there is neither. Then rclone signs in, with the registration it shares with everyone.
+    Nothing when there is neither.
     """
     local = clients()[0]
     for candidate in clients():
@@ -134,8 +134,8 @@ def remote(client, granted):
             f"scope = drive\ntoken = {token}\n").encode()
 
 
-def ours(client, key, email):
-    """Sign in with LumenStep's own registration. The browser's last page is ours, and rclone only opens Drive."""
+def ask(client, key, email):
+    """The person's own consent to Drive, asked in their browser. Its last page is ours, and rclone only opens Drive."""
     saving = False
     try:
         # A token that lasts, asked for plainly, on the account the person already chose.
@@ -169,45 +169,18 @@ def ours(client, key, email):
         raise Notice(UNSAVED) from None
 
 
-def shared(key, email):
-    """Sign in through rclone with its shared registration. rclone owns the browser part and its last page."""
-    with tempfile.TemporaryDirectory(dir=os.environ["LUMEN_RUN"]) as work:
-        path = Path(work) / "rclone.conf"
-        try:
-            subprocess.run(["/usr/bin/rclone", "--config", str(path), "config", "create", "lumen", "drive",
-                            "scope", "drive", "config_is_local", "true"],
-                           env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=SIGN_IN_LIMIT, check=True)
-        except OSError as error:
-            log("could not run rclone", error)
-            raise Notice(NOT_SET_UP) from None
-        except Exception as error:
-            # Closed, refused, left too long, or no browser to show it in: the page was not finished.
-            log("rclone config did not finish the browser sign-in", error)
-            raise Notice(UNFINISHED) from None
-        try:
-            config = configparser.ConfigParser(interpolation=None)
-            config.read(path)
-            check_identity(json.loads(config["lumen"]["token"])["access_token"], email)
-            keyring().create_item("LumenStep Drive", attributes(key), path.read_bytes(), replace=True)
-        except Notice:
-            raise
-        except Exception as error:
-            log("identity check or keyring item failed after the browser sign-in", error)
-            raise Notice(UNSAVED) from None
-
-
 def authorize(key, email):
-    # This is a separate, user-initiated Drive consent. rclone owns the transfer session either way.
+    """Turn Drive on for this account: a separate sign-in that the person starts, with LumenStep's registration."""
     try:
         client = registration()
     except (KeyError, ValueError, TypeError, OSError, RecursionError) as error:
         log("client registration file unusable: check google-client.json and its permissions", error)
         raise Notice(NOT_SET_UP) from None
-    if client:
-        ours(client, key, email)
-    else:
-        shared(key, email)
+    if not client:
+        # Not offered without one (profiles.accounts), so it went away in this very moment.
+        log("no client registration: Drive is not offered on this computer")
+        raise Notice(NOT_SET_UP)
+    ask(client, key, email)
 
 
 def forget(key):
@@ -258,7 +231,10 @@ class Mounts:
             process = subprocess.Popen(
                 ["/usr/bin/rclone", "--config", str(config), "mount", "lumen:", str(mount),
                  "--cache-dir", str(cache), "--vfs-cache-mode", "writes", "--vfs-write-back", "3s",
-                 "--dir-cache-time", "1m", "--poll-interval", "30s", "--umask", "077",
+                 # Listings are kept for an hour, and Drive is asked every half minute what changed. The
+                 # hour is how long what that question misses can stay on show: see "What shows when" in
+                 # README.md before making it longer.
+                 "--dir-cache-time", "1h", "--poll-interval", "30s", "--umask", "077",
                  "--drive-use-trash", "--drive-export-formats", "url",
                  "--timeout", "30s", "--contimeout", "10s"],
                 pass_fds=(lock.fileno(),),

@@ -280,7 +280,7 @@ In a personal login, open **System Settings → Online Accounts**. Connect Googl
 | Search an IMAP mailbox while older messages are still off this computer. Read HTML newsletters or choose plain text across accounts. Load remote pictures on your terms, save attachments and return to drafts after restarting. | Show several calendars together. Select a busy day for its agenda or open Week to see overlapping appointments. |
 | **[Contacts](contacts/README.md)** | **[Files](files/README.md)** |
 | [![Contacts with a personal address book selected](docs/screenshots/tour/contacts.webp)](docs/screenshots/tour/contacts.webp) | [![Files showing two Google Drive locations](docs/screenshots/tour/files.webp)](docs/screenshots/tour/files.webp) |
-| Search a whole address book, including entries outside the current page. Check the account on a card before editing. | Enable Drive separately for each account. Pick a location by email address, browse folders and open Google documents in the browser. |
+| Search a whole address book, including entries outside the current page. Check the account on a card before editing. | Where the build is [registered with Google for Drive](google/README.md#drive-and-large-folders), enable Drive separately for each account. Pick a location by email address, browse folders and open Google documents in the browser. |
 
 See [account setup and limitations](google/README.md) for POP, SMTP, CalDAV, CardDAV, Drive consent and local storage. The [verification plan](docs/connected-apps.md) covers large accounts, failure recovery and the pre-release walkthrough.
 

@@ -93,7 +93,9 @@ static BOOL filesPlaceIsUnreachable(int failure)
         if (place) return @"Files is still trying, and will show this folder as soon as it can.\nThe drive may be busy or failing. You can go back.";
         return @"Files is still trying, and will show this folder as soon as it can.\nYou can go back and carry on.";
     case FolderFailed:
-        if (filesPlaceIsGone(folderFailure)) return online ? @"Turn it on again in System Settings → Online Accounts." : @"Connect it again to see its files.";
+        // Not "turn it on again": a Drive that stopped is tried again by itself, and one that was turned off
+        // can only be turned on where Online Accounts still offers Drive. The page says which.
+        if (filesPlaceIsGone(folderFailure)) return online ? @"Check Drive in System Settings → Online Accounts." : @"Connect it again to see its files.";
         if (filesPlaceIsUnreachable(folderFailure)) return @"Check the internet connection, then try again.";
         if (folderFailure == ENOENT || folderFailure == ENOTDIR) return @"It may have been moved, renamed or deleted.";
         if (folderFailure == EACCES || folderFailure == EPERM) return @"";

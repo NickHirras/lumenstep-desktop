@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Turn Drive on with a made-up registration of LumenStep's own, against a stand-in for Google, in a
 # container with no network in which Google's names lead to the container itself. The hub, the
-# Settings model, the sign-in and rclone are the real ones. See test_sign_in.py. Never a real account.
+# Settings model, the sign-in and rclone are the real ones, and rclone mounts the stand-in's Drive
+# inside the container, which needs /dev/fuse. See test_sign_in.py. Never a real account.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-}
@@ -11,7 +12,7 @@ if [[ -z $image ]]; then
     python3 -B desktop/image_cache.py ensure localhost/lumen-goa-debs google/Containerfile.debs .
     python3 -B desktop/image_cache.py ensure "$image" google/Containerfile.test .
 fi
-podman run --rm --init --network=none --cpus=2 -e LUMEN_SIGN_IN_TEST=1 -e LUMEN_INSTALLED=1 -e LUMEN_PERSONAL=1 \
+podman run --rm --init --network=none --cpus=2 --device /dev/fuse --cap-add SYS_ADMIN -e LUMEN_SIGN_IN_TEST=1 -e LUMEN_INSTALLED=1 -e LUMEN_PERSONAL=1 \
     --add-host accounts.google.com:127.0.0.1 --add-host oauth2.googleapis.com:127.0.0.1 \
     --add-host www.googleapis.com:127.0.0.1 \
     -v "$PWD:/src:ro" "$image" bash -ec '

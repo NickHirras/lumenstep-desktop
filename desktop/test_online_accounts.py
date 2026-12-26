@@ -105,9 +105,9 @@ class Fixture(unittest.TestCase):
         # The worker has one thread. A read queued last finishes after every earlier request.
         model.pool.submit(lambda: None).result(5)
 
-    def browser(self, does, registered=True):
+    def browser(self, does):
         """Turn Drive on for a hub whose sign-in waits for the browser, and wait until it does."""
-        Path(str(self.log) + '.state').write_text(json.dumps(dict(accounts=[ACCOUNT], registered=registered, browser=does)))
+        Path(str(self.log) + '.state').write_text(json.dumps(dict(accounts=[ACCOUNT], browser=does)))
         model = self.model()
         model.action('refresh', '')
         self.settle(model)
@@ -345,17 +345,18 @@ class ModelTests(Fixture):
         # Nobody knows what it saved before it went, so Drive is turned off for certain.
         self.assertEqual([(r['op'], r.get('enabled')) for r in self.requests()][1:], [('toggle', True), ('toggle', False)])
 
-    def test_without_a_registration_the_drive_switch_waits_as_before(self):
-        model = self.browser(0.6, registered=False)
-        waiting = model.snapshot()
-        # Nothing on the page can be used while the other program has the browser.
-        self.assertEqual((waiting['busy'], waiting['signIn']), (True, ''))
-        # Asked all the same, off stops nothing and waits its turn behind the sign-in.
-        model.action('toggle', [ACCOUNT['id'], 'files', False])
-        self.assertEqual(model.snapshot()['busy'], True)
+    def test_a_drive_that_is_not_offered_cannot_be_asked_for(self):
+        # A build without a registration with Google: the account service leaves Drive out of what it offers.
+        without = dict(ACCOUNT, available=['mail', 'calendar', 'contacts'])
+        Path(str(self.log) + '.state').write_text(json.dumps(dict(accounts=[without])))
+        model = self.model()
+        model.action('refresh', '')
         self.settle(model)
-        self.assertEqual((model.snapshot()['busy'], model.snapshot()['accounts'][0]['enabled']), (False, ['mail']))
-        self.assertEqual([(r['op'], r.get('enabled')) for r in self.requests()], [('list', None), ('toggle', True), ('toggle', False)])
+        self.assertEqual(model.snapshot()['accounts'][0]['available'], ['mail', 'calendar', 'contacts'])
+        with self.assertRaises(ValueError):
+            model.action('toggle', [ACCOUNT['id'], 'files', True])
+        self.assertEqual((model.snapshot()['busy'], model.snapshot()['signIn']), (False, ''))
+        self.assertEqual([r['op'] for r in self.requests()], ['list'])
 
     def test_add_sends_password_once_and_reports_success(self):
         model = self.model()

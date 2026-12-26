@@ -253,7 +253,7 @@ def accounts():
 
 
 def drive(account):
-    """Google Drive in Files is a switch of its own on an account that has it: on, off, or not there."""
+    """Google Drive in Files is a switch of its own on an account that is offered it: on, off, or not there."""
     return 'on' if 'files' in account['enabled'] else 'off' if 'files' in account['available'] else ''
 
 

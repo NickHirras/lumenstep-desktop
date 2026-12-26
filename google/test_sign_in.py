@@ -4,7 +4,8 @@
 google/sign-in-test runs this in a container with no network, in which Google's names lead to the
 container itself. The registration is made up, the browser is a stand-in that does what a person
 would, and the saved passwords are files in a folder. The hub, the Settings model, the sign-in and
-rclone are the real ones. Never a real account: anywhere else every test here is skipped.
+rclone are the real ones, and so is the mount of the stand-in's Drive. Never a real account: anywhere
+else every test here is skipped.
 """
 import base64
 import configparser
@@ -15,6 +16,7 @@ import http.client
 import io
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -51,6 +53,7 @@ import sign_in
 from profiles import Aside, Notice
 
 EMAIL, OTHER = "robin@example.invalid", "sam@example.invalid"
+FOLDER = "application/vnd.google-apps.folder"
 CLIENT = ("0123456789-madeup.apps.googleusercontent.com", "made-up-secret-0123456789")
 REGISTRATION = WORK / "home/.config/lumenstep/google-client.json"
 
@@ -193,17 +196,89 @@ class Answers(BaseHTTPRequestHandler):
         elif url.path == "/drive/v3/about":
             self.reply(200, dict(user=dict(emailAddress=self.account()), storageQuota=dict(limit="100", usage="1")))
         elif url.path == "/drive/v3/files/root":
-            self.reply(200, dict(id="root-of-" + self.account(), name="My Drive",
-                                 mimeType="application/vnd.google-apps.folder"))
+            self.reply(200, dict(id=ROOT, name="My Drive", mimeType=FOLDER))
         elif url.path == "/drive/v3/files":
-            self.reply(200, dict(files=[dict(id="one", name="Sample notes.txt", mimeType="text/plain", size="12",
-                                             modifiedTime="2026-01-02T03:04:05.000Z", md5Checksum="0" * 32,
-                                             parents=["root-of-" + self.account()], trashed=False)]))
+            # What a listing asks for, as far as rclone asks: the folders it is in, a name, folders or not.
+            asked = said.get("q", "")
+            within, named = re.findall(r"'([^']+)' in parents", asked), re.search(r"name='((?:[^'\\]|\\.)*)'", asked)
+            with google.lock:
+                self.reply(200, dict(files=[google.shown(ident) for ident, file in google.drive.items()
+                                            if not file["trashed"] and (not within or file["parent"] in within)
+                                            and (not named or file["name"] == re.sub(r"\\(.)", r"\1", named.group(1)))
+                                            and ("mimeType='" not in asked or file["type"] == FOLDER)
+                                            and ("mimeType!='" not in asked or file["type"] != FOLDER)]))
+        elif url.path == "/drive/v3/changes/startPageToken":
+            self.reply(200, dict(startPageToken=str(len(google.changes))))
+        elif url.path == "/drive/v3/changes":
+            # Everything since the page asked for, as Google tells it: what a file is now, never what it was.
+            with google.lock:
+                since = google.changes[int(said["pageToken"]):]
+                self.reply(200, dict(newStartPageToken=str(len(google.changes)), changes=[
+                    dict(fileId=ident, removed=ident not in google.drive,
+                         **(dict(file=google.shown(ident)) if ident in google.drive else {})) for ident in since]))
+        elif url.path.startswith("/drive/v3/files/") and url.path.split("/")[-1] in google.drive:
+            ident = url.path.split("/")[-1]
+            if said.get("alt") != "media":
+                return self.reply(200, google.shown(ident))
+            data = google.drive[ident]["data"]
+            self.send_response(200)
+            self.send_header("Content-Type", google.drive[ident]["type"])
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         else:
             self.reply(404, dict(error="not here"))
 
+    def sent(self):
+        """What came with the request: its form, or for an upload what the file is to be and what is in it."""
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            body = b""
+            while size := int(self.rfile.readline().split(b";")[0], 16):
+                body += self.rfile.read(size)
+                self.rfile.readline()
+            self.rfile.readline()
+        else:
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        kind = self.headers.get("Content-Type", "")
+        if kind.startswith("multipart/related"):
+            edge = b"--" + re.search(r'boundary="?([^";]+)', kind).group(1).encode()
+            about, data = (part.split(b"\r\n\r\n", 1)[1] for part in body.split(edge)[1:3])
+            return json.loads(about), data[:-2]
+        return (json.loads(body) if body else {}), None
+
+    def changed(self):
+        """A folder made, a file sent, or either renamed, moved, put in the trash or written over, by rclone."""
+        google, url = self.server, urlsplit(self.path)
+        said = {key: values[0] for key, values in parse_qs(url.query).items()}
+        google.seen.append((self.command, url.path))
+        if not self.account():
+            return self.reply(401, dict(error="no token"))
+        about, data = self.sent()
+        ident = url.path.split("/")[-1]
+        with google.lock:
+            if self.command == "POST":
+                ident = google.put(about["name"], about["parents"][0], data, about.get("mimeType"))
+            elif ident not in google.drive:
+                return self.reply(404, dict(error="not here"))
+            elif self.command == "DELETE":
+                google.erase(ident)
+                return self.reply(204)
+            else:
+                file = google.drive[ident]
+                file.update({key: about[theirs] for key, theirs in (("name", "name"), ("trashed", "trashed"),
+                                                                    ("modified", "modifiedTime")) if theirs in about})
+                file["parent"] = said.get("addParents", file["parent"])
+                if data is not None:
+                    file["data"] = data
+                google.changes.append(ident)
+            self.reply(200, google.shown(ident))
+
+    do_PATCH = do_DELETE = changed
+
     def do_POST(self):
         google = self.server
+        if "/drive/v3/files" in self.path:
+            return self.changed()
         form = {key: values[0] for key, values in
                 parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
         google.seen.append(("POST", self.path))
@@ -255,6 +330,7 @@ class Google(ThreadingHTTPServer):
         context.load_cert_chain(WORK / "cert.pem", WORK / "key.pem")
         self.socket = context.wrap_socket(self.socket, server_side=True)
         self.codes, self.tokens, self.refreshes, self.seen, self.asked = {}, {}, {}, [], {}
+        self.lock = threading.Lock()
         self.settle()
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -262,11 +338,45 @@ class Google(ThreadingHTTPServer):
         """The person is signed in to Google as the account in Settings, and Google gives what is asked."""
         self.account, self.refuse, self.lasts, self.grants, self.page = EMAIL, False, 3599, None, False
         del self.seen[:]
+        # The Drive: its files and folders, and everything that happened to them, in order.
+        self.drive, self.changes = {}, []
+        self.put("Sample notes.txt", ROOT, b"Sample notes")
+
+    def put(self, name, parent=None, data=b"", kind=None):
+        """A new file, or a folder when it has nothing in it to send. Its id."""
+        ident = "file-%d" % (len(self.drive) + len(self.changes))
+        self.drive[ident] = dict(name=name, parent=parent or ROOT, trashed=False, modified="2026-01-02T03:04:05.000Z",
+                                 data=data, type=kind or ("text/plain" if data is not None else FOLDER))
+        self.changes.append(ident)
+        return ident
+
+    def change(self, ident, **what):
+        """Something done to a file on the Drive's side: in Google's own pages, or on a phone."""
+        with self.lock:
+            self.drive[ident].update(what)
+            self.changes.append(ident)
+
+    def erase(self, ident):
+        """Gone for good, not to the trash."""
+        del self.drive[ident]
+        self.changes.append(ident)
+
+    def shown(self, ident):
+        file = self.drive[ident]
+        return dict(id=ident, name=file["name"], mimeType=file["type"], parents=[file["parent"]], trashed=file["trashed"],
+                    modifiedTime=file["modified"], createdTime="2026-01-02T03:04:05.000Z",
+                    **({} if file["type"] == FOLDER else
+                       dict(size=str(len(file["data"])), md5Checksum=hashlib.md5(file["data"]).hexdigest())))
+
+    def lists(self):
+        """How often a folder's listing was asked for."""
+        return self.seen.count(("GET", "/drive/v3/files"))
 
     def handle_error(self, request, address):
         pass    # a caller that does not trust the certificate hangs up, which is one of the tests
 
 
+ROOT = "root-of-the-drive"
 GOOGLE = Google()
 TRUSTED = str(WORK / "ca.pem")
 os.environ["SSL_CERT_FILE"] = TRUSTED
@@ -971,24 +1081,99 @@ class Rclone(Fixture):
                     for key, value in remote.items() if key != "team_drive"}
         self.assertEqual(shape(saved("other")), shape(config))
 
-    def test_without_a_registration_rclone_signs_in_as_it_did(self):
+
+    def test_a_drive_from_before_still_opens_where_there_is_no_registration(self):
+        # Turned on when rclone still signed in by itself, with the registration it shares with everyone.
+        (status, _, _), config = self.by_rclone("create", "lumen", "drive")
+        self.assertEqual(status, 200)
+        self.assertNotEqual(GOOGLE.asked["client_id"], CLIENT[0])
         REGISTRATION.unlink()
         self.assertFalse(drive_mount.registered())
+        before = openings()
+        # Nothing of LumenStep's is needed to open it: what was saved then is all a mount is given.
+        self.assertEqual(rclone(config, "lsf", "lumen:")[:2], (0, "Sample notes.txt\n"))
+        self.assertEqual(openings(), before)
 
-        def approves_rclone(address):
-            self.assertRegex(address, r"^http://127\.0\.0\.1:53682/auth\?state=")
-            status, headers, _ = fetch(address)
-            return fetch(google_sends(headers["Location"]))
-        person = Person(approves_rclone)
+
+class Mounted(Fixture):
+    """The Drive in Files: the real rclone, mounted as a session mounts it, on the stand-in for Drive."""
+    def setUp(self):
+        super().setUp()
+        person = Person(approves)
         self.authorize()
-        status, _, page = person.seen()
-        # rclone's own page and rclone's shared registration, as before.
-        self.assertEqual(status, 200)
-        self.assertIn("Success!", page)
-        self.assertNotEqual(GOOGLE.asked["client_id"], CLIENT[0])
-        self.assertNotIn("code_challenge", GOOGLE.asked)
-        self.assertEqual(rclone(saved(), "lsf", "lumen:")[:2], (0, "Sample notes.txt\n"))
-        self.assertEqual(working_files(), [])
+        person.seen()
+        self.letters = GOOGLE.put("Letters", ROOT, None)
+        self.archive = GOOGLE.put("Archive", ROOT, None)
+        self.draft = GOOGLE.put("Draft.txt", self.letters, b"Dear Sam")
+        self.old = GOOGLE.put("Old.txt", self.letters, b"Long ago")
+        session = Path(tempfile.mkdtemp(dir=WORK))
+        patcher = patch.dict(os.environ, XDG_RUNTIME_DIR=str(session))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (session / "login").mkdir()
+        self.mounts = drive_mount.Mounts(session / "login")
+        self.addCleanup(self.mounts.update, {})
+        self.until(lambda: self.mounts.update(dict(key=EMAIL)) or self.mounts.published, 30)
+        self.assertEqual(self.mounts.errors, {})
+        self.files = Path(self.mounts.published["Google Drive · " + EMAIL]["path"])
+
+    def until(self, true, seconds):
+        """How long it took to become true, looking four times a second."""
+        began = time.monotonic()
+        while not true():
+            self.assertLess(time.monotonic() - began, seconds, "it never showed")
+            time.sleep(0.25)
+        return time.monotonic() - began
+
+    def names(self, folder=""):
+        return sorted(os.listdir(self.files / folder))
+
+    def test_folder_listings_are_kept_and_what_changes_on_drive_still_shows_within_the_poll(self):
+        command = self.mounts.active["key"][0].args
+        self.assertEqual([command[command.index(option) + 1] for option in ("--dir-cache-time", "--poll-interval")],
+                         ["1h", "30s"])
+        self.assertEqual(self.names(), ["Archive", "Letters", "Sample notes.txt"])
+        self.assertEqual(self.names("Letters"), ["Draft.txt", "Old.txt"])
+        self.assertEqual(self.names("Archive"), [])
+        # Looking again asks Drive nothing: the listings are kept.
+        asked = GOOGLE.lists()
+        for folder in ("", "Letters", "Archive", "", "Letters"):
+            self.names(folder)
+        self.assertEqual(GOOGLE.lists(), asked)
+        # On the Drive's side, as from a phone or Google's own pages: a new file, a new folder, a file
+        # written over, one renamed and one put in the trash.
+        sample = next(ident for ident, file in GOOGLE.drive.items() if file["name"] == "Sample notes.txt")
+        with GOOGLE.lock:
+            GOOGLE.put("From the phone.txt", ROOT, b"Bread, milk")
+            GOOGLE.put("Photos", ROOT, None)
+            GOOGLE.put("Reply.txt", self.letters, b"Dear Robin")
+        GOOGLE.change(sample, name="Notes.txt", data=b"Sample notes, and more of them")
+        GOOGLE.change(self.old, trashed=True)
+        took = self.until(lambda: (self.names(), self.names("Letters")) == (
+            ["Archive", "From the phone.txt", "Letters", "Notes.txt", "Photos"], ["Draft.txt", "Reply.txt"]), 45)
+        self.assertEqual((self.files / "Notes.txt").read_bytes(), b"Sample notes, and more of them")
+        print(f"what changed on the Drive's side showed after {took:.0f} s", file=sys.stderr)
+
+    def test_what_changes_through_files_shows_at_once(self):
+        self.assertEqual(self.names("Letters"), ["Draft.txt", "Old.txt"])
+        (self.files / "Letters/New.txt").write_bytes(b"Written here")
+        (self.files / "Plans").mkdir()
+        (self.files / "Letters/Draft.txt").rename(self.files / "Letters/Sent.txt")
+        (self.files / "Letters/Old.txt").unlink()
+        self.assertEqual(self.names("Letters"), ["New.txt", "Sent.txt"])
+        self.assertEqual(self.names(), ["Archive", "Letters", "Plans", "Sample notes.txt"])
+        # And it reaches the Drive on its own, a few seconds later. What was removed is in its trash.
+        def there():
+            with GOOGLE.lock:
+                return sorted((file["name"], file["data"]) for file in GOOGLE.drive.values()
+                              if file["parent"] == self.letters and not file["trashed"])
+        self.until(lambda: there() == [("New.txt", b"Written here"), ("Sent.txt", b"Dear Sam")], 20)
+        self.assertTrue(GOOGLE.drive[self.old]["trashed"])
+        self.assertIn("Plans", [file["name"] for file in GOOGLE.drive.values() if file["type"] == FOLDER])
+        # What rclone was told about its own changes afterwards takes nothing away again.
+        time.sleep(35)
+        self.assertEqual(self.names("Letters"), ["New.txt", "Sent.txt"])
+        self.assertEqual((self.files / "Letters/New.txt").read_bytes(), b"Written here")
 
 
 class Settings(Fixture):
@@ -1005,7 +1190,6 @@ class Settings(Fixture):
         self.settle()
         self.assertEqual(self.model.snapshot()["error"], "")
         self.account = self.model.snapshot()["accounts"][0]["id"]
-        self.assertTrue(self.model.registered)
 
     def publish(self):
         self.published += 1
@@ -1177,26 +1361,48 @@ class FromSettings(Settings):
         self.settle()
         self.assertIsNone(saved(self.account))
 
-    def test_without_a_registration_the_switch_waits_as_it_did(self):
+    def offered(self):
+        return "files" in self.model.snapshot()["accounts"][0]["available"]
+
+    def test_without_a_registration_drive_is_not_offered(self):
+        self.assertTrue(self.offered())
         REGISTRATION.unlink()
         self.model.refresh()
         self.settle()
-        self.assertFalse(self.model.registered)
+        self.assertFalse(self.offered())
+        self.assertNotIn("registered", online_accounts.hub_call(dict(op="list"), 30, str(WORK / "hub.py")))
         before = openings()
+        with self.assertRaises(ValueError):
+            self.model.toggle(self.account, "files", 1)
+        # Asked all the same, the account service refuses. No browser is opened and nothing signs in instead.
+        asked = dict(op="toggle", id=self.account, service="files", enabled=True)
+        self.assertEqual(online_accounts.hub_call(asked, 30, str(WORK / "hub.py")), dict(error="This service is unavailable."))
+        self.assertEqual(openings(), before)
+        self.assertEqual((self.drive(), saved(self.account), working_files()), (False, None, []))
+
+    def test_a_drive_that_is_on_stays_without_a_registration_and_is_gone_once_off(self):
+        person = Person(approves)
         self.model.toggle(self.account, "files", 1)
-        waiting = self.model.snapshot()
-        self.assertEqual((waiting["busy"], waiting["signIn"]), (True, ""))
-        address = opened(before + 1)
-        # The page offers nothing while rclone waits. Asked all the same, off stops nothing and waits its
-        # turn, as before: the sign-in runs to its end, and then Drive is turned off.
-        self.model.toggle(self.account, "files", 0)
-        self.assertEqual(self.model.snapshot()["busy"], True)
-        self.assertEqual(len(self.controls()), 1)
-        status, headers, _ = fetch(address)
-        self.assertIn("Success!", fetch(google_sends(headers["Location"]))[2])
+        person.seen()
         self.settle()
-        self.assertFalse(self.drive())
+        self.assertTrue(self.drive())
+        REGISTRATION.unlink()
+        before = openings()
+        self.model.refresh()
+        self.settle()
+        # Still offered to this account, and still on: the row is there to say how Drive is and to turn it off.
+        self.assertTrue(self.offered() and self.drive())
+        self.assertEqual(self.model.snapshot()["accounts"][0]["drive"], dict(status="Getting Drive ready…", attention=False))
+        self.assertEqual(rclone(saved(self.account), "lsf", "lumen:")[:2], (0, "Sample notes.txt\n"))
+        self.model.toggle(self.account, "files", 0)
+        self.settle()
+        after = self.model.snapshot()
+        self.assertEqual((after["busy"], after["row"], after["error"]), (False, {}, ""))
+        self.assertFalse(self.offered() or self.drive())
         self.assertIsNone(saved(self.account))
+        with self.assertRaises(ValueError):
+            self.model.toggle(self.account, "files", 1)
+        self.assertEqual(openings(), before)
 
 
 if __name__ == "__main__":

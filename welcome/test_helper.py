@@ -231,7 +231,8 @@ class Helper(unittest.TestCase):
         answer = self.ask('accounts')
         self.assertEqual(answer, dict(event='accounts', accounts=[
             dict(id='id-alex@example.com', email='alex@example.com', provider='Google', drive='')]))
-        # Google Drive is there to turn on for an account that has it, and says so once it is on.
+        # That account is not offered Google Drive, as on a build without a registration with Google: nothing
+        # is said about it. Where it is offered it is there to turn on, and says so once it is on.
         for available, enabled, drive in ((['mail', 'files'], ['mail'], 'off'), (['mail', 'files'], ['files'], 'on')):
             self.accounts('alex@example.com', available=available, enabled=enabled)
             self.assertEqual(self.ask('accounts')['accounts'][0]['drive'], drive)

@@ -132,10 +132,9 @@ class OnlineAccounts:
         self.about = None
         self.writes = self.pending = self.added = 0
         self.reading = False
-        # Whether this computer has a registration of LumenStep's own with Google. Then the Drive sign-in is
-        # ours, and ``waiting`` is the one in the browser now: its account, its process and whether the person
-        # turned the switch off again.
-        self.registered, self.waiting = False, None
+        # The Drive sign-in that the browser has now: its account, its process and whether the person turned
+        # the switch off again.
+        self.waiting = None
         self.consent_process = None
         self.closed = False
 
@@ -148,7 +147,7 @@ class OnlineAccounts:
                     error=self.error if row else self.problem or self.error, note='' if row else self.note,
                     busy=self.pending > 0, consent=self.consent_running(), added=self.added,
                     # The account whose Drive switch stays usable while everything else waits: off stops the sign-in.
-                    signIn=waiting['id'] if waiting and not waiting['stopped'] and self.registered else '')
+                    signIn=waiting['id'] if waiting and not waiting['stopped'] else '')
 
     def close(self):
         self.closed = True
@@ -201,7 +200,6 @@ class OnlineAccounts:
         rows = reply.get('accounts')
         if isinstance(rows, list):
             self.accounts = [a for a in map(clean_account, rows) if a]
-            self.registered = reply.get('registered') is True
         elif self.accounts is None:
             self.accounts = []
         return isinstance(rows, list)
@@ -279,9 +277,7 @@ class OnlineAccounts:
             raise ValueError()
         on = bool(on)
         waiting = self.waiting
-        # Without a registration of LumenStep's own the sign-in cannot be stopped, the page offers nothing
-        # while it waits, and whatever is asked all the same waits its turn, as it always did.
-        if waiting and not waiting['stopped'] and self.registered:
+        if waiting and not waiting['stopped']:
             # While the browser has the sign-in, the one thing to do here is to turn that Drive off again.
             if (account_id, service, on) == (waiting['id'], 'files', False):
                 waiting['stopped'] = True

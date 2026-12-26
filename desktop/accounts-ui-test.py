@@ -78,9 +78,12 @@ class Driver:
         self.xdo('mousemove', '--window', self.window, str(x), str(y), 'sleep', '.1',
                  'mousedown', '1', 'sleep', '.1', 'mouseup', '1', 'sleep', '.3')
 
-    def frame(self, key):
+    def frames(self):
         with open(f'{OUT}/settings-frames.json', encoding='utf-8') as f:
-            return json.load(f)[key]
+            return json.load(f)
+
+    def frame(self, key):
+        return self.frames()[key]
 
     def said(self):
         """What the strip under the page says, and what each row says under itself."""
@@ -127,6 +130,63 @@ def expect(messages, key, value=None):
     raise AssertionError(f'{key} {value} not in {messages}')
 
 
+def check_offer(d):
+    """Drive is offered where LumenStep can sign in to it. Elsewhere only a Drive that is already on has a row."""
+    def google(**changes):
+        return [dict(ACCOUNTS[0], **changes), *ACCOUNTS[1:]]
+
+    def absent():
+        time.sleep(.5)
+        said = d.said()
+        assert switch not in d.frames() and switch not in said['rows'], (d.frames().keys(), said)
+        # Nothing is shown disabled and nothing says why: the page does not mention Drive at all.
+        assert not said['strip'] and not [row for row in said['rows'].values() if 'Drive' in row['words']], said
+    switch, below = f'accounts.toggle.files.{GOOGLE}', f'accounts.remove.{GOOGLE}'
+    d.under(switch, 'Turn on to see your Google Drive in Files.')
+    d.shot('accounts-drive-offered')
+    offered = d.frame(below)[1]
+    # A build without a registration with Google: the account service does not offer Drive.
+    without = google(available=['mail', 'calendar', 'contacts'])
+    d.send(state(accounts=without))
+    absent()
+    assert d.frame(below)[1] < offered, (d.frame(below), offered)
+    d.shot('accounts-drive-not-offered')
+    print('Verified an account that is not offered Drive has no Drive row, disabled or otherwise, and no sentence about it')
+    # There, a Drive that was turned on before is still on: its row is as it always was.
+    d.send(state(accounts=google(enabled=['mail', 'calendar', 'contacts', 'files'],
+                                 drive=dict(status=drive_mount.READY, attention=False))))
+    d.under(switch, drive_mount.READY)
+    assert d.frame(below)[1] == offered, (d.frame(below), offered)
+    d.shot('accounts-drive-already-on')
+    # Turn it off with the keyboard: from the account's menu, Tab goes down the switches to Drive.
+    d.click_key('accountPicker')
+    d.key('Escape')
+    for _ in range(4):
+        d.key('Tab')
+    d.messages(.1)
+    d.key('space')
+    expect(d.messages(), 'accounts.toggle', [GOOGLE, 'files', False])
+    d.send(state(accounts=google(), busy=True))
+    time.sleep(.3)
+    # Off, it is gone. Focus is not lost with it: it goes on to what followed the switch.
+    d.send(state(accounts=without))
+    absent()
+    d.shot('accounts-drive-turned-off')
+    d.messages(.1)
+    d.key('space')
+    time.sleep(.6)
+    subprocess.run(['import', '-window', 'root', f'{OUT}/accounts-drive-turned-off-focus.png'], check=True)
+    assert not [m for m in d.messages(.3) if m[0] == 'accounts.remove'], 'Disconnect asks first'
+    d.key('Tab')
+    d.key('space')
+    expect(d.messages(), 'accounts.remove', GOOGLE)
+    d.send(state())
+    d.under(switch, 'Turn on to see your Google Drive in Files.')
+    d.messages(.1)
+    print('Verified a Drive that is already on keeps its row where Drive is not offered, is turned off by keyboard '
+          'and is gone, with focus on Disconnect…')
+
+
 def check_drive(d):
     """Turning Drive on for a Google account: what the page says from the switch to the files in Files."""
     def google(**changes):
@@ -153,29 +213,29 @@ def check_drive(d):
     expect(d.messages(), 'accounts.toggle', [GOOGLE, 'files', True])
     # Google asks in the browser. Until that is over the row says what is happening, under the switch,
     # and the page holds still.
-    waiting = state(accounts=google(), busy=True, row=about(online_accounts.DRIVE_SIGN_IN, False))
+    # The sign-in can be stopped: while everything else waits, this one switch stays usable, and turning
+    # it off is the person's way out.
+    waiting = state(accounts=google(), busy=True, signIn=GOOGLE, row=about(online_accounts.DRIVE_SIGN_IN, False))
     d.send(waiting)
     settled(online_accounts.DRIVE_SIGN_IN)
     d.shot('accounts-drive-signing-in')
-    d.click_key(switch)
-    assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'a switch must wait for the sign-in'
-    print('Verified the Drive switch asks for Drive and waits for the browser, with the sentence under it')
-    # With a registration of LumenStep's own the sign-in is ours and can be stopped: while everything else
-    # waits, this one switch stays usable, and turning it off is the person's way out.
-    d.send(dict(waiting, online=dict(waiting['online'], signIn=GOOGLE)))
-    settled(online_accounts.DRIVE_SIGN_IN)
-    d.shot('accounts-drive-signing-in-ours')
     d.click_key(f'accounts.toggle.calendar.{GOOGLE}')
     assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'the other switches wait'
+    print('Verified the Drive switch asks for Drive and the page waits for the browser, with the sentence under it')
     d.click_key(switch)
     expect(d.messages(), 'accounts.toggle', [GOOGLE, 'files', False])
+    # Turned off, the sign-in is being stopped and nothing more can be asked of it.
+    d.send(state(busy=True))
+    settled('Turn on to see your Google Drive in Files.')
+    d.click_key(switch)
+    assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'a switch waits while its sign-in stops'
     d.send(state())
     settled('Turn on to see your Google Drive in Files.')
     # Cancel on Google's page: nothing went wrong, so the row says it plainly.
     d.send(state(row=about(drive_mount.CANCELLED, False)))
     settled(drive_mount.CANCELLED)
     d.shot('accounts-drive-cancelled')
-    print('Verified a sign-in of ours can be turned off while it waits, and that Cancel on Google\'s page is said plainly')
+    print('Verified a sign-in can be turned off while it waits, and that Cancel on Google\'s page is said plainly')
     d.send(state(accounts=drive('Getting Drive ready…')))
     settled('Getting Drive ready…')
     d.shot('accounts-drive-getting-ready')
@@ -301,6 +361,7 @@ def main():
         d.key('Home')
         d.key('Return')
         print('Verified an unavailable service cannot be switched')
+        check_offer(d)
         check_drive(d)
         d.click_key(f'accounts.remove.{GOOGLE}')
         time.sleep(.6)

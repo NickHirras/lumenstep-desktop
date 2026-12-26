@@ -6188,10 +6188,13 @@ static NSArray *bundledProfileAvatars(void) {
         for (int j=0;j<4;j++) {
             NSString *service=[services objectAtIndex:j], *name=[names objectAtIndex:j];
             BOOL offered=[available containsObject:service];
+            // Drive is there to be turned on, or to turn off one that is on. Where the account service
+            // offers neither, the row is left out, not shown disabled.
+            if (j==3 && !offered) continue;
             NSString *key=[NSString stringWithFormat:@"accounts.toggle.%@.%@",service,identity];
             BOOL on=offered && [enabled containsObject:service], wrong=NO;
             NSSwitch *b=[self check:name key:key on:on];
-            // While a Drive sign-in of ours is in the browser, its own switch stays usable: off stops the wait.
+            // While a Drive sign-in is in the browser, its own switch stays usable: off stops the wait.
             [b setEnabled:offered && (!busy || (j==3 && [text(online,@"signIn") isEqual:identity]))];
             // What this switch says goes under it: what turning it on asked for or why that failed, then how Drive is.
             NSString *words=@"";
@@ -6199,7 +6202,7 @@ static NSArray *bundledProfileAvatars(void) {
                 words=text(said,@"text"); wrong=number(said,@"error");
             } else if (j==3 && on) {
                 words=text(drive,@"status"); wrong=number(drive,@"attention");
-            } else if (j==3 && offered) words=@"Turn on to see your Google Drive in Files.";
+            } else if (j==3) words=@"Turn on to see your Google Drive in Files.";
             if ([form setNote:words error:wrong under:b key:key] && [words length]) [placed addObject:words];
             [b setToolTip:[NSString stringWithFormat:@"%@ for %@%@",name,email,offered ? @"" : @", unavailable"]];
         }
@@ -7732,6 +7735,7 @@ static NSArray *bundledProfileAvatars(void) {
         [self placeNotes];
     }
     BOOL lostFocus=inForm && ![order containsObject:focus];
+    NSString *lostKey=lostFocus ? [[[[controls allKeysForObject:focus] lastObject] retain] autorelease] : nil;
     if (lostFocus) [[self window] makeFirstResponder:nil];
     [form endUpdates]; [controls release]; controls=nextControls;
     NSString *message=[self message];
@@ -7748,8 +7752,14 @@ static NSArray *bundledProfileAvatars(void) {
     NSRect spoke=[form rowWithNewNote];
     if (NSIntersectsRect(spoke,[form visibleRect])) [form scrollRectToVisible:spoke];
     if (lostFocus && ![self displaySheet]) {
-        NSView *add=[controls objectForKey:@"recent.add"];
+        NSView *add=[controls objectForKey:@"recent.add"], *next=nil;
+        // A Drive that was turned off where Drive is not offered: its row has gone, and focus goes on to
+        // what followed it for that account.
+        NSString *drive=@"accounts.toggle.files.";
+        if ([lostKey hasPrefix:drive])
+            next=[controls objectForKey:[@"accounts.remove." stringByAppendingString:[lostKey substringFromIndex:[drive length]]]];
         if (page==19 && !changed && add) [self focusControl:add];
+        else if (!changed && next) [self focusControl:next];
         else [[self window] makeFirstResponder:([sidebar isHidden] ? (NSView *)back : list)];
     }
     if (visibleCount && page==9 && lastPage!=9 && number(state,@"accounts")) [self send:@"accounts.refresh" value:nil];

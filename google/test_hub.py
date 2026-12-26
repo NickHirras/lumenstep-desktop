@@ -478,55 +478,100 @@ class LibraryTests(unittest.TestCase):
         # A Drive that stopped is not an account that needs attention: mail, calendar and contacts still work.
         self.assertEqual((row["status"], row["attention"]), ("Connected", False))
 
-    @patch.object(drive_mount, "keyring")
-    @patch.object(drive_mount, "check_identity")
-    @patch.object(drive_mount, "ours")
-    @patch.object(drive_mount.subprocess, "run")
-    def test_drive_registration(self, run, ours, check, ring):
+    @patch.object(profiles, "Goa")
+    def test_drive_is_offered_with_a_registration_or_when_it_is_already_on(self, goa):
+        def account(kind, ident):
+            props = Mock(provider_type=kind, id=ident, identity=ident + "@work.example",
+                         presentation_identity=ident + "@work.example", attention_needed=False,
+                         mail_disabled=False, calendar_disabled=False, contacts_disabled=False)
+            return Mock(**{"get_account.return_value.props": props})
+        goa.Client.new_sync.return_value.get_accounts.return_value = [
+            account("google", "alex"), account("google", "sam"), account("nextcloud", "kim")]
+        local = self.root / ".config/lumenstep/google-client.json"
+        packaged = self.root / "packaged.json"
+        empty = dict(servers={}, disabled={})
+
+        def offered(config=empty):
+            return {item["email"].split("@")[0]: "files" in item["available"]
+                    for item, _ in profiles.accounts(config).values()}
+
+        with patch.dict(os.environ, HOME=str(self.root), LUMEN_RUN=str(self.root)), \
+                patch.object(drive_mount, "PACKAGED_CLIENT", packaged):
+            # A build without a registration does not offer Drive: there is nothing to sign in with.
+            self.assertEqual(offered(), dict(alex=False, sam=False, kim=False))
+            (alex, _), = (found for found in profiles.accounts(empty).values() if found[0]["email"].startswith("alex"))
+            (self.root / "accounts.json").write_text(json.dumps(empty))
+            with self.assertRaises(Notice) as refused:
+                profiles.control(dict(op="toggle", id=alex["id"], service="files", enabled=True))
+            self.assertEqual(str(refused.exception), "This service is unavailable.")
+            # A Drive that is already on stays: it is shown, it works and it can be turned off.
+            on = dict(empty, drives={alex["id"]: alex["email"]})
+            self.assertEqual(offered(on), dict(alex=True, sam=False, kim=False))
+            listed = profiles.accounts(on)[alex["id"]][0]
+            self.assertIn("files", listed["enabled"])
+            (self.root / "accounts.json").write_text(json.dumps(on))
+            with patch.object(drive_mount, "keyring") as ring:
+                left = Mock()
+                ring.return_value.search_items.return_value = [left]
+                reply = profiles.control(dict(op="toggle", id=alex["id"], service="files", enabled=False))
+                left.delete.assert_called_once_with()
+            # Once off it is gone, and what a list says is all the page goes by.
+            self.assertEqual(set(reply), {"accounts"})
+            self.assertEqual({item["email"]: "files" in item["available"] for item in reply["accounts"]},
+                             {"alex@work.example": False, "sam@work.example": False, "kim@work.example": False})
+            self.assertEqual(json.loads((self.root / "accounts.json").read_text())["drives"], {})
+            # With a registration, the packaged one or the person's own, every Google account is offered it.
+            for path in (packaged, local):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}")
+                self.assertEqual(offered(), dict(alex=True, sam=True, kim=False))
+                path.unlink()
+
+    @patch.object(drive_mount, "ask")
+    def test_drive_registration(self, ask):
         local = self.root / ".config/lumenstep/google-client.json"
         local.parent.mkdir(parents=True)
         packaged = self.root / "packaged.json"
         secret = "synthetic-client-secret"
-        written = b'[lumen]\ntype = drive\ntoken = {"access_token":"synthetic"}\n'
+
         def register(path, name):
             path.write_text(json.dumps({"installed": {"client_id": name + ".apps.googleusercontent.com",
                                                        "client_secret": secret}}))
             path.chmod(0o600)
 
-        def launch(argv, **options):
-            self.assertEqual(argv[3:6], ["config", "create", "lumen"])
-            self.assertFalse(Path(argv[2]).exists())
-            Path(argv[2]).write_bytes(written)
+        def refused():
+            said = io.StringIO()
+            drive_mount.log.last = None
+            with self.assertRaises(Notice) as notice, contextlib.redirect_stderr(said):
+                drive_mount.authorize("sample", "user@example.test")
+            self.assertEqual(str(notice.exception), drive_mount.NOT_SET_UP)
+            return said.getvalue()
 
-        run.side_effect = launch
         with patch.dict(os.environ, HOME=str(self.root), LUMEN_RUN=str(self.root)), \
-                patch.object(drive_mount, "PACKAGED_CLIENT", packaged):
-            # With no registration of LumenStep's own, rclone signs in with the one it shares, as it did.
+                patch.object(drive_mount, "PACKAGED_CLIENT", packaged), \
+                patch.object(drive_mount.subprocess, "run") as run:
+            # Without a registration there is no sign-in at all. The page does not offer Drive then, and
+            # nothing else signs in in its place.
             self.assertFalse(drive_mount.registered())
-            drive_mount.authorize("sample", "user@example.test")
-            self.assertEqual(check.call_args.args, ("synthetic", "user@example.test"))
-            ring().create_item.assert_called_once_with("LumenStep Drive", drive_mount.attributes("sample"),
-                                                       written, replace=True)
-            ours.assert_not_called()
-            # With one, the sign-in is ours: the packaged registration, and the person's own before it.
+            self.assertEqual(refused(), "Online Accounts drive no client registration: Drive is not offered on "
+                                        "this computer\n")
+            # With one: the packaged registration, and the person's own before it.
             for expected in ("package", "local"):
                 register(packaged if expected == "package" else local, expected)
                 self.assertTrue(drive_mount.registered())
                 drive_mount.authorize("sample", "user@example.test")
-                ours.assert_called_with((expected + ".apps.googleusercontent.com", secret), "sample", "user@example.test")
-            # A registration that cannot be trusted is not used, and rclone's is not used in its place.
+                ask.assert_called_with((expected + ".apps.googleusercontent.com", secret), "sample", "user@example.test")
+            # A registration that cannot be trusted is not used, and is still one: Drive says it isn't set up.
             local.chmod(0o644)
-            with self.assertRaises(Notice):
-                drive_mount.authorize("sample", "user@example.test")
+            self.assertIn("client registration file unusable", refused())
             register(local, "unsafe\nscope = drive")
-            with self.assertRaises(Notice):
-                drive_mount.authorize("sample", "user@example.test")
+            refused()
             local.unlink()
             local.symlink_to(packaged)
-            with self.assertRaises(Notice):
-                drive_mount.authorize("sample", "user@example.test")
+            refused()
             self.assertTrue(drive_mount.registered())
-            self.assertEqual((run.call_count, ours.call_count), (1, 2))
+            self.assertEqual(ask.call_count, 2)
+            run.assert_not_called()
 
     @patch.object(drive_mount.http.client, "HTTPSConnection")
     def test_drive_must_match(self, connection):
@@ -548,43 +593,54 @@ class LibraryTests(unittest.TestCase):
 
     @patch.object(drive_mount, "keyring")
     @patch.object(drive_mount, "check_identity")
-    @patch.object(drive_mount.subprocess, "run")
-    def test_a_drive_sign_in_that_fails_says_what_to_do_and_logs_why(self, run, check, ring):
+    @patch.object(drive_mount.sign_in, "exchange")
+    @patch.object(drive_mount.sign_in, "Browser")
+    def test_a_drive_sign_in_that_fails_says_what_to_do_and_logs_why(self, browser, exchange, check, ring):
+        asked = browser.return_value.__enter__.return_value
+        asked.strangers = 0
+        browser.return_value.__exit__.return_value = False
+        exchange.return_value = dict(access_token="fixture", refresh_token="fixture", expires_in=3600)
+
         def attempt():
             said = io.StringIO()
-            with self.assertRaises(Notice) as refused, contextlib.redirect_stderr(said), \
-                    patch.dict(os.environ, HOME=str(self.root), LUMEN_RUN=str(self.root)), \
-                    patch.object(drive_mount, "PACKAGED_CLIENT", self.root / "absent.json"):
-                drive_mount.authorize("sample", "user@example.test")
-            return str(refused.exception), said.getvalue()
+            drive_mount.log.last = None
+            with self.assertRaises(Notice) as refused, contextlib.redirect_stderr(said):
+                drive_mount.ask(("fixture.apps.googleusercontent.com", "synthetic-client-secret"),
+                                "sample", "user@example.test")
+            return refused.exception, said.getvalue()
 
         # The page in the browser was closed, refused or left too long.
-        for error in (subprocess.CalledProcessError(1, "rclone"),
-                      subprocess.TimeoutExpired("rclone", drive_mount.SIGN_IN_LIMIT)):
-            run.side_effect = error
-            self.assertEqual(attempt(), (drive_mount.UNFINISHED, "Online Accounts drive rclone config did not finish "
-                                         "the browser sign-in " + type(error).__name__ + "\n"))
+        asked.wait.side_effect = drive_mount.sign_in.Late()
+        notice, logged = attempt()
+        self.assertEqual((str(notice), logged), (drive_mount.UNFINISHED, "Online Accounts drive no answer came from "
+                                                 "the browser sign-in in time\n"))
         # Five minutes to sign in and read Google's page, and the shell waits longer than that for the answer.
-        self.assertEqual(run.call_args.kwargs["timeout"], drive_mount.SIGN_IN_LIMIT)
+        asked.wait.assert_called_with(drive_mount.SIGN_IN_LIMIT)
         self.assertGreaterEqual(drive_mount.SIGN_IN_LIMIT, 300)
         sys.path.append(str(Path(__file__).resolve().parent.parent / "desktop"))
         import online_accounts
         self.assertGreaterEqual(online_accounts.DRIVE_TIMEOUT, drive_mount.SIGN_IN_LIMIT + 30)
+        # The person pressed Cancel on Google's page: said plainly, not as something that went wrong.
+        asked.wait.side_effect = drive_mount.sign_in.Declined()
+        notice, logged = attempt()
+        self.assertIsInstance(notice, profiles.Aside)
+        self.assertEqual(str(notice), drive_mount.CANCELLED)
         # No page was ever shown.
-        run.side_effect = FileNotFoundError()
-        self.assertEqual(attempt()[0], drive_mount.NOT_SET_UP)
+        browser.return_value.__enter__.side_effect = drive_mount.sign_in.NoBrowser()
+        self.assertEqual(str(attempt()[0]), drive_mount.NOT_SET_UP)
+        browser.return_value.__enter__.side_effect = None
         # The page was finished, and what came of it could not be checked or kept.
-        run.side_effect = lambda argv, **options: Path(argv[2]).write_text('[lumen]\ntoken = {"access_token":"fixture"}\n')
+        asked.wait.side_effect = None
         check.side_effect = OSError("unreachable user@example.test")
-        message, logged = attempt()
-        self.assertEqual(message, drive_mount.UNSAVED)
-        self.assertEqual(logged, "Online Accounts drive identity check or keyring item failed after the browser "
-                                 "sign-in OSError\n")
+        notice, logged = attempt()
+        self.assertEqual(str(notice), drive_mount.UNSAVED)
+        self.assertEqual(logged, "Online Accounts drive token exchange, identity check or keyring item failed after "
+                                 "the browser sign-in OSError\n")
         check.side_effect = None
         ring.return_value.create_item.side_effect = RuntimeError()
-        self.assertEqual(attempt()[0], drive_mount.UNSAVED)
+        self.assertEqual(str(attempt()[0]), drive_mount.UNSAVED)
         ring.side_effect = Notice("Your saved passwords are locked.")
-        self.assertEqual(attempt()[0], "Your saved passwords are locked.")
+        self.assertEqual(str(attempt()[0]), "Your saved passwords are locked.")
 
     @patch.object(drive_mount, "keyring")
     @patch.object(drive_mount.subprocess, "Popen")

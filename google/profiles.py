@@ -54,6 +54,7 @@ def locked():
 
 
 def accounts(config):
+    from drive_mount import registered
     result = {}
     try:
         objects = Goa.Client.new_sync(None).get_accounts()
@@ -69,18 +70,21 @@ def accounts(config):
         if p.provider_type not in ("google", "webdav", "owncloud", "nextcloud"):
             continue
         google = p.provider_type == "google"
+        key = digest(json.dumps([p.provider_type, p.id, p.identity]))
         supported = []
         for name in SERVICES:
             if not google and name not in ("calendar", "contacts"):
                 continue
             if google and name == "files":
-                supported.append(name)
+                # Drive is offered where LumenStep has a registration of its own with Google to sign in
+                # with. Without one, only a Drive that is already on is: it works, and can be turned off.
+                if registered() or key in config.get("drives", {}):
+                    supported.append(name)
                 continue
             if getattr(p, name + "_disabled", False):
                 continue
             if getattr(obj, "get_" + name)():
                 supported.append(name)
-        key = digest(json.dumps([p.provider_type, p.id, p.identity]))
         result[key] = (dict(id=key, email=p.presentation_identity, provider="Google" if google else "WebDAV",
                             available=supported, attention=p.attention_needed), obj)
     for key, server in config["servers"].items():
@@ -183,9 +187,9 @@ def control(req):
                 if op == "toggle" and req["enabled"]:
                     authorize(key, item["email"])
                     config.setdefault("drives", {})[key] = item["email"]
-                elif "files" in item["available"]:
-                    # Whether or not this Drive is on record: a sign-in that was cut short after its last
-                    # step can have saved a token for a Drive that was never recorded.
+                elif item["provider"] == "Google":
+                    # Whether or not this Drive is on record, or offered: a sign-in that was cut short after
+                    # its last step can have saved a token for a Drive that was never recorded.
                     on_record = config.get("drives", {}).pop(key, None) is not None
                     try:
                         forget(key)
@@ -211,6 +215,4 @@ def control(req):
                 item["drive"] = (dict(status=failures[key], attention=True) if key in failures else
                                  dict(status=mount.get("status", "Drive is in Files") if mount else "Getting Drive ready…",
                                       attention=False))
-        from drive_mount import registered
-        # With a registration of LumenStep's own, the Drive sign-in is ours and can be stopped while it waits.
-        return {"accounts": [item for item, _ in found.values()], "registered": registered()}
+        return {"accounts": [item for item, _ in found.values()]}

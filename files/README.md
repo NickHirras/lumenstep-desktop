@@ -137,7 +137,7 @@ UDisks finds, opens and formats the drives, `xorriso` writes discs and `wimlib-i
 
 ## Google Drive
 
-In an installed personal session, enable **Drive** for a Google account in **System Settings → Online Accounts**. A second browser sign-in authorizes rclone. Use the address shown on the account card. Each Drive appears separately in Locations with its email address. The desktop manages the mounts, so you can leave personal rclone configurations alone.
+In an installed personal session, enable **Drive** for a Google account in **System Settings → Online Accounts**. Google asks once more in your browser, for the files. Use the address shown on the account card. A build of LumenStep that has no [registration with Google for Drive](../google/README.md#drive-and-large-folders) does not have that switch. Each Drive appears separately in Locations with its email address. The desktop manages the mounts, so you can leave personal rclone configurations alone.
 
 Search filters the open folder. Select a file to inspect its metadata, then open it or press Space to download its content. Supported Google document shortcuts open in the browser. Saves upload in the background. Check important transfers online before disconnecting. Resolve duplicate names in the same folder in the web interface. See [Online Accounts](../google/README.md) for permissions, storage and recovery.
 
