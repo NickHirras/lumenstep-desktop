@@ -699,9 +699,7 @@ static NSString *headword(id item) {
     if (!line && [[store unavailable] count]) line = [NSString stringWithFormat:@"Unavailable dictionaries · %@",
         [[store unavailable] componentsJoinedByString:@", "]];
     if (!line) {
-        NSString *count = [NSNumberFormatter localizedStringFromNumber:[NSNumber numberWithUnsignedInteger:[store totalEntryCount]]
-            numberStyle:NSNumberFormatterDecimalStyle];
-        line = [NSString stringWithFormat:@"Offline · %@ entries",count];
+        line = [NSString stringWithFormat:@"Offline · %@ entries",LMFormatInteger([store totalEntryCount])];
     }
     if (![line isEqual:[status stringValue]]) [status setMessage:line error:error];
 }

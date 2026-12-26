@@ -166,11 +166,9 @@ static NSString *describeFile(NSString *path)
     NSString *type = [[a fileType] isEqual:NSFileTypeDirectory] ? @"Folder" :
         [[a fileType] isEqual:NSFileTypeSymbolicLink] ? @"Link" : @"File";
     if (!a) return [path stringByAppendingString:@"\nUnavailable"];
-    NSDateFormatter *date = [[[NSDateFormatter alloc] init] autorelease];
-    [date setDateStyle:NSDateFormatterMediumStyle];
-    [date setTimeStyle:NSDateFormatterMediumStyle];
+    NSDate *changed = [a fileModificationDate];
     return [NSString stringWithFormat:@"%@\n%@ · %@ · %@",path,type,formatByteSize([a fileSize]),
-        [date stringFromDate:[a fileModificationDate]] ?: @"Unknown modification time"];
+        changed ? LMFormatDateTime(changed,nil,LMDateYear|LMDateSeconds) : @"Unknown modification time"];
 }
 
 // Two regular files of one size, changed in the same moment. A second copy

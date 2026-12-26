@@ -88,11 +88,30 @@ class Table(unittest.TestCase):
         self.assertEqual(of('GU'), 'en_US.UTF-8 en_US.UTF-8 en_US.UTF-8 en_US.UTF-8 en_US.UTF-8 -')
 
     def test_the_desktop_clock_follows_the_place(self):
-        # glibc writes these on a 24-hour clock. The people there do not.
-        for country in ('AU', 'NZ', 'SG', 'IN', 'US', 'CA'):
-            self.assertFalse(clock_format.prefers_24h(self.rows[country][0], lambda name: '%T'), country)
+        # glibc writes the first three on a 24-hour clock. The people there do not, and nor does the table.
+        for country in ('AU', 'NZ', 'SG', 'IN', 'US', 'CA', 'MX'):
+            self.assertEqual(clock_format.conventions(self.rows[country][0]).hours, 12, country)
         for country in ('GB', 'IE', 'DE', 'JP', 'FR', 'ZA'):
-            self.assertTrue(clock_format.prefers_24h(self.rows[country][0], lambda name: '%T'), country)
+            self.assertEqual(clock_format.conventions(self.rows[country][0]).hours, 24, country)
+
+    def test_every_locale_of_the_table_is_one_the_desktop_can_write(self):
+        known = clock_format._conventions_table()
+        for country, row in self.rows.items():
+            for locale in row:
+                if locale != '-':
+                    self.assertIn(locale.split('.')[0], known, country)
+            dates, numbers = (clock_format.conventions(locale) for locale in row[:2])
+            # Every country starts with the decimal point and a comma for thousands, whoever is asked.
+            self.assertEqual((numbers.decimal, numbers.thousands), ('.', ','), country)
+            # Day and month in figures are divided the way the English locale divides them.
+            self.assertIn(dates.separator, '/-', country)
+
+    def test_the_kit_has_the_same_table(self):
+        import formats
+        rows = formats.read_locales((HERE / 'formats-locales.tsv').read_text(encoding='utf-8'))
+        self.assertEqual(len(rows), len(clock_format._conventions_table()), 'a line of the table did not parse')
+        self.assertEqual((HERE.parent / 'kit' / 'LumenFormatsTable.h').read_text(encoding='utf-8'), formats.kit_header(rows))
+        self.assertEqual([row[0] for row in rows], sorted(row[0] for row in rows), 'the apps search it by name')
 
     def test_settings_name_every_variable(self):
         self.assertEqual(region_formats.settings('DE'), {

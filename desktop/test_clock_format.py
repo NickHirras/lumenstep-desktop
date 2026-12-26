@@ -29,14 +29,15 @@ class ClockFormatTest(unittest.TestCase):
         self.path = self.config / clock_format.PREFERENCE_FILE
 
     def test_auto_reads_the_locale_in_posix_order(self):
+        # A session with no locale, or the C locale, is written as the language is: the United States' way.
         for name, day in (('en_US.UTF-8', False), ('en_GB.UTF-8', True), ('de_DE.UTF-8', True),
-                          ('ja_JP.UTF-8', True), ('fr_CA.UTF-8', True), ('C.UTF-8', True), ('C', True), ('POSIX', True)):
+                          ('ja_JP.UTF-8', True), ('fr_CA.UTF-8', True), ('C.UTF-8', False), ('C', False), ('POSIX', False)):
             self.assertEqual(clock_format.locale_prefers_24h({'LANG': name}), day, name)
             with patch.dict(os.environ, LANG=name):
                 self.assertEqual(clock_format.format_time(EVENING), '17:15' if day else '5:15 PM', name)
         self.assertTrue(clock_format.locale_prefers_24h({'LANG': 'en_US.UTF-8', 'LC_TIME': 'de_DE.UTF-8'}))
         self.assertFalse(clock_format.locale_prefers_24h({'LC_ALL': 'en_US.UTF-8', 'LC_TIME': 'de_DE.UTF-8'}))
-        self.assertTrue(clock_format.locale_prefers_24h({}))
+        self.assertFalse(clock_format.locale_prefers_24h({}))
 
     def test_session_without_locale_variables_reads_the_system_default(self):
         configured = self.config / 'locale'
@@ -95,62 +96,59 @@ class ClockFormatTest(unittest.TestCase):
         self.assertEqual(clock_format.format_panel_clock(EVENING, mode='24h'), ('Wed  Dec 23     17:15', '17:15'))
 
     def test_an_english_place_with_a_12_hour_clock_keeps_it_whatever_glibc_writes(self):
-        def glibc(name):                # glibc gives every one of these a 24-hour clock
-            return '%T'
+        # glibc gives en_AU, en_NZ, en_SG, en_AG and en_ZM a 24-hour clock. The table is CLDR's, and the people's.
         for name, day in (('en_AU.UTF-8', False), ('en_NZ.UTF-8', False), ('en_SG.UTF-8', False), ('en_AG', False),
+                          ('en_ZM.UTF-8', False), ('en_HK.UTF-8', False), ('en_IN.UTF-8', False),
                           ('en_GB.UTF-8', True), ('en_IE.UTF-8', True), ('en_ZA.UTF-8', True), ('en_DK.UTF-8', True),
-                          ('ar_EG.UTF-8', True), ('ms_MY.UTF-8', True)):     # another language is read as written
-            self.assertEqual(clock_format.prefers_24h(name, glibc), day, name)
-        self.assertFalse(clock_format.prefers_24h('ar_EG.UTF-8', lambda name: '%Z %I:%M:%S %p'))
-        self.assertFalse(clock_format.prefers_24h('ms_MY.UTF-8', lambda name: ''))     # named but not installed
+                          ('ar_EG.UTF-8', False), ('ms_MY.UTF-8', False), ('es_MX.UTF-8', False)):
+            self.assertEqual(clock_format.locale_prefers_24h({'LC_TIME': name}), day, name)
 
-    def dates(self, pattern, origin=19971130, first=1):
-        """Read dates as a locale with this D_FMT would. Sunday starts the week unless told otherwise."""
-        def items(name, read):
-            import ctypes
-            day = ctypes.create_string_buffer(bytes([first]))
-            libc = Mock()
-            libc.nl_langinfo_l.side_effect = lambda item, handle: (
-                origin if item == clock_format._WEEK_1STDAY else ctypes.addressof(day))
-            return read(ctypes, libc, None)
-        for cached in (clock_format._name_order, clock_format._name_first_weekday):
-            cached.cache_clear()
-            self.addCleanup(cached.cache_clear)
-        self.enterContext(patch.object(clock_format, '_locale_text', return_value=pattern))
-        self.enterContext(patch.object(clock_format, '_locale_items', side_effect=items))
+    def place(self, name):
+        self.enterContext(patch.dict(os.environ, LC_TIME=name))
 
     def test_dates_are_written_in_the_order_of_the_place(self):
         day = datetime(2026, 12, 25, 14, 5)
-        self.dates('%d/%m/%y', first=2)                                         # en_GB
+        self.place('en_GB.UTF-8')
         self.assertEqual((clock_format.date_order(), clock_format.first_weekday()), ('DMY', 1))
         self.assertEqual(clock_format.format_date(day), '25 Dec')
         self.assertEqual(clock_format.format_date(day, weekday=True), 'Fri 25 Dec')
         self.assertEqual(clock_format.format_date(day, weekday=True, long=True, year=True), 'Friday, 25 December 2026')
-        self.assertEqual(clock_format.format_panel_clock(day, mode='24h')[0], 'Fri  25 Dec     14:05')
+        self.assertEqual(clock_format.format_panel_clock(day)[0], 'Fri  25 Dec     14:05')
+        # Hong Kong and the Philippines write a sentence for a date in glibc. The table has the order people use.
+        self.assertEqual([clock_format.date_order({'LC_TIME': name}) for name in ('en_HK.UTF-8', 'en_PH.UTF-8')],
+                         ['DMY', 'MDY'])
 
     def test_a_place_that_writes_the_year_first_keeps_the_month_before_the_day(self):
-        self.dates('%Y-%m-%d', first=2)                                         # en_DK
+        self.place('en_DK.UTF-8')        # what Japan, China and Sweden are given: 2026-12-25
         self.assertEqual((clock_format.date_order(), clock_format.first_weekday()), ('YMD', 1))
+        self.assertEqual(clock_format.time_conventions().separator, '-')
         self.assertEqual(clock_format.format_date(datetime(2026, 12, 25), weekday=True), 'Fri, Dec 25')
 
     def test_the_united_states_and_a_session_without_a_locale_keep_month_first(self):
         day = datetime(2026, 12, 25)
-        self.dates('%m/%d/%Y')
         self.assertEqual((clock_format.date_order(), clock_format.first_weekday()), ('MDY', 0))
         self.assertEqual(clock_format.format_date(day, weekday=True, long=True, year=True), 'Friday, December 25, 2026')
         self.assertEqual(clock_format.format_date(day, long=True, year=True), 'December 25, 2026')
-        for name in ('C.UTF-8', 'POSIX', 'xx_XX.UTF-8'):
-            with patch.object(clock_format, '_locale_text', return_value=''):
-                self.assertEqual((clock_format.date_order({'LANG': name}), clock_format.first_weekday({'LANG': 'C'})),
-                                 ('MDY', 0), name)
+        for name in ('', 'C.UTF-8', 'POSIX', 'xx_XX.UTF-8', '../../etc/passwd'):
+            self.assertEqual(clock_format.time_conventions({'LANG': name}), clock_format.UNITED_STATES, name)
 
     def test_the_week_starts_where_the_place_starts_it(self):
-        # glibc counts from a day that starts a week: a Sunday for most locales, a Monday for a few.
-        for origin, first, wanted in ((19971130, 1, 0), (19971130, 2, 1), (19971201, 1, 1), (19971130, 7, 6)):
-            self.dates('%d/%m/%y', origin, first)
-            self.assertEqual(clock_format.first_weekday({'LC_TIME': 'en_GB.UTF-8'}), wanted, (origin, first))
-        self.dates('%d/%m/%y', 0, 1)                                            # a locale that does not say
-        self.assertEqual(clock_format.first_weekday({'LC_TIME': 'en_GB.UTF-8'}), 0)
+        for name, wanted in (('en_US.UTF-8', 0), ('en_GB.UTF-8', 1), ('en_IN.UTF-8', 0), ('en_AU.UTF-8', 1),
+                             ('en_IL.UTF-8', 0), ('ar_EG.UTF-8', 6), ('sr_RS@latin', 1)):
+            self.assertEqual(clock_format.first_weekday({'LC_TIME': name}), wanted, name)
+
+    def test_the_table_is_whole_and_a_missing_one_is_the_language(self):
+        table = clock_format._conventions_table()
+        self.assertGreater(len(table), 300)
+        for name, has in table.items():
+            self.assertIn(has.order, ('DMY', 'MDY', 'YMD'), name)
+            self.assertTrue(has.decimal and has.decimal != has.thousands, name)
+            self.assertIn((has.paper, has.units), (('A4', 'metric'), ('Letter', 'metric'), ('Letter', 'US'), ('A4', 'US')), name)
+        self.assertEqual(table['en_IN'].group, 2)
+        clock_format._conventions_table.cache_clear()
+        self.addCleanup(clock_format._conventions_table.cache_clear)
+        with patch.object(clock_format, 'CONVENTIONS_FILE', self.config / 'missing.tsv'):
+            self.assertEqual(clock_format.conventions('en_GB.UTF-8'), clock_format.UNITED_STATES)
 
     def test_gsettings_sync_never_raises(self):
         from gi.repository import Gio

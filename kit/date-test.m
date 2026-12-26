@@ -7,7 +7,7 @@ int main(void) {
     assert(!LMParseCivilDay(@"2026-+1-02") && !LMParseCivilDay(@"2026- 1-02"));
     assert(!LMParseCivilDay(@"2025-02-29") && !LMParseCivilDay(@"2026-03-08x"));
     NSCalendarDate *day=LMParseCivilDay(@"2026-03-08");
-    assert(day && [LMParseCivilDay([LMCivilFormatter() stringFromDate:day]) isEqual:day]);
+    assert(day && [LMParseCivilDay(LMFormatCivilDay(day)) isEqual:day]);
     assert(![LMWallTimes(day,2,30,zone) count]);
     NSArray *fold=LMWallTimes(LMParseCivilDay(@"2026-11-01"),1,30,zone);
     assert([fold count]==2 && [[fold lastObject] timeIntervalSinceDate:[fold firstObject]]==3600);

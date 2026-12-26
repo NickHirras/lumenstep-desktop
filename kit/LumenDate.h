@@ -2,6 +2,7 @@
 #pragma once
 #import "LumenKit.h"
 #import "LumenAccessibleCollection.h"
+#import "LumenFormats.h"
 
 // A civil day is represented by its Gregorian components in UTC. Only
 // LMWallTimes gives a wall clock reading an instant in a named zone.
@@ -21,15 +22,13 @@ static inline NSCalendarDate *LMInZone(NSDate *instant, NSTimeZone *zone) {
     return date;
 }
 
-static inline NSDateFormatter *LMCivilFormatter(void) {
-    NSDateFormatter *formatter=[[[NSDateFormatter alloc] init] autorelease];
-    [formatter setLocale:[NSLocale currentLocale]];
-    [formatter setDateStyle:NSDateFormatterShortStyle];
-    [formatter setTimeZone:[NSTimeZone timeZoneForSecondsFromGMT:0]];
-    [formatter setLenient:NO];
-    return formatter;
+// A civil day in figures, as the place writes them: 25/12/2026. LMParseCivilDay reads it back.
+static inline NSString *LMFormatCivilDay(NSCalendarDate *day) {
+    return day ? LMFormatFigures([day yearOfCommonEra],[day monthOfYear],[day dayOfMonth]) : @"";
 }
 
+// A typed day: the place's figures, 2026-12-25 anywhere, or the month by
+// name. nil for anything else and for a day its month does not have.
 static inline NSCalendarDate *LMParseCivilDay(NSString *input) {
     NSString *s=[input stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     int y,m,d,n=0;
@@ -39,14 +38,10 @@ static inline NSCalendarDate *LMParseCivilDay(NSString *input) {
             unichar ch=[s characterAtIndex:i];
             if (ch<'0' || ch>'9') return nil;
         }
+        return sscanf([s UTF8String],"%4d-%2d-%2d%n",&y,&m,&d,&n)==3 && n==10 ? LMCivilDay(y,m,d) : nil;
     }
-    if ([s length]==10 && sscanf([s UTF8String],"%4d-%2d-%2d%n",&y,&m,&d,&n)==3 && n==10)
-        return LMCivilDay(y,m,d);
-    NSDateFormatter *formatter=LMCivilFormatter();
-    NSDate *date=[formatter dateFromString:s];
-    // Some formatters accept a valid prefix and ignore the trailing input.
-    if (!date || ![[formatter stringFromDate:date] isEqual:s]) return nil;
-    return LMInZone(date,[formatter timeZone]);
+    NSInteger year,month,day;
+    return LMParseDateParts(s,&year,&month,&day) ? LMCivilDay(year,month,day) : nil;
 }
 
 static inline NSArray *LMWallTimes(NSCalendarDate *day, NSInteger hour, NSInteger minute, NSTimeZone *zone) {

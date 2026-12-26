@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMailCore.h"
+#import "../kit/LumenFormats.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -747,14 +748,7 @@ static NSDate *parseMailDate(NSString *rawDate, NSString *envelopeLine) {
 
 static NSString *formatShortDate(NSDate *date) {
     if (!date) return @"";
-    static NSDateFormatter *shortFmt = nil;
-    if (!shortFmt) {
-        shortFmt = [[NSDateFormatter alloc] init];
-        [shortFmt setLocale:[[[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"] autorelease]];
-        [shortFmt setTimeZone:[NSTimeZone localTimeZone]];
-        [shortFmt setDateFormat:@"MMM d"];
-    }
-    return [shortFmt stringFromDate:date] ?: @"";
+    return LMFormatDate(date, nil, 0);
 }
 
 static NSString *extractEmailAddress(NSString *raw) {

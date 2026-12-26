@@ -99,9 +99,11 @@ static NSString *VMSize(NSNumber *value) {
     return [NSString localizedStringWithFormat:@"%llu B", bytes];
 }
 
-static NSString *VMPointDate(NSDictionary *point, NSDateFormatterStyle style) {
+// When a restore point was made. parts is LMDateFigures where there is little
+// room, LMDateYear for a sentence and LMDateYear | LMDateLong to be read aloud.
+static NSString *VMPointDate(NSDictionary *point, unsigned parts) {
     NSDate *date = [NSDate dateWithTimeIntervalSince1970:[[point objectForKey:@"created"] doubleValue]];
-    return [NSDateFormatter localizedStringFromDate:date dateStyle:style timeStyle:NSDateFormatterShortStyle];
+    return LMFormatDateTime(date, nil, parts);
 }
 
 static NSString *VMPointName(NSArray *points, NSDictionary *point) {
@@ -284,7 +286,7 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
 - (NSString *)lumenAccessibilityLabelAtIndex:(NSUInteger)i {
     NSDictionary *point = [points objectAtIndex:i];
     return [NSString stringWithFormat:@"%@, %@, %@ on this computer%@",
-        VMPointName(points,point), VMPointDate(point,NSDateFormatterLongStyle),
+        VMPointName(points,point), VMPointDate(point,LMDateYear|LMDateLong),
         VMSize([point objectForKey:@"storage_bytes"]),
         [[point objectForKey:@"automatic"] boolValue] ? @", created automatically" : @""];
 }
@@ -314,8 +316,7 @@ static LMScrollView *VMScroller(NSView *parent, NSView *page) {
         NSRect sizeBox = NSMakeRect(trailing-sizeWidth,y-LMTypeLabelHeight,sizeWidth,LMTypeLabelHeight);
         NSRect name = NSMakeRect(x,NSMinY(sizeBox),MAX(1,NSMinX(sizeBox)-x-LMSpace2),LMTypeLabelHeight);
         NSRect metadata = NSMakeRect(x,y+LMSpace1,trailing-x,LMTypeCaptionHeight);
-        NSDateFormatterStyle style = NSWidth(row) < LMLayoutDetailMin ? NSDateFormatterShortStyle : NSDateFormatterMediumStyle;
-        NSString *date = VMPointDate(point,style);
+        NSString *date = VMPointDate(point,NSWidth(row) < LMLayoutDetailMin ? LMDateFigures : LMDateYear);
         if ([[point objectForKey:@"automatic"] boolValue]) date = [date stringByAppendingString:@" · Automatic"];
         LMDrawLabel(VMPointName(points,point),LMLogicalRect(row,name,rtl),nameFont,LMColorInk());
         LMDrawLabel(size,LMLogicalRect(row,sizeBox,rtl),metaFont,LMColorMuted());

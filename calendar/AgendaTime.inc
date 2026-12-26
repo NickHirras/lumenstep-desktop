@@ -11,16 +11,15 @@
     [picker openFrom:sender day:LMParseCivilDay([dateTarget stringValue]) target:self action:@selector(dayPicked:)];
 }
 - (void)dayPicked:(LMDatePicker *)picker {
-    [dateTarget setStringValue:isoDay([picker civilDay])];
+    [dateTarget setStringValue:LMFormatCivilDay([picker civilDay])];
     if (dateTarget==startDayField) [self startChanged:nil];
     else [self endChanged:nil];
     [self markDraftDirty];
 }
 - (NSArray *)matches:(BOOL)start {
     NSTextField *field=start?startDayField:endDayField;
-    NSInteger h=[[(start?startHour:endHour) selectedItem] tag]%12;
+    NSInteger h=clockHour(start?startHour:endHour,start?startPeriod:endPeriod);
     NSInteger m=[[(start?startMinute:endMinute) selectedItem] tag];
-    if ([[(start?startPeriod:endPeriod) selectedItem] tag]) h+=12;
     return LMWallTimes(LMParseCivilDay([field stringValue]),h,m,[self zone]);
 }
 - (void)refreshOffsets:(BOOL)start preserving:(NSDate *)date {
@@ -53,7 +52,7 @@
     [window makeFirstResponder:field];
     NSCalendarDate *day=LMParseCivilDay([field stringValue]);
     if (!day || [day yearOfCommonEra]<1900 || [day yearOfCommonEra]>2200 || [allDayButton state]==NSOnState)
-        return [NSString stringWithFormat:@"%@ date must be in 1900–2200. Try 2026-12-14.",label];
+        return [NSString stringWithFormat:@"%@ date must be in 1900–2200. Try %@.",label,LMFormatFigures(2026,12,14)];
     if ([[self matches:start] count]==2) {
         [window makeFirstResponder:start?startFold:endFold];
         return [NSString stringWithFormat:@"%@ time occurs twice. Choose its UTC offset.",label];

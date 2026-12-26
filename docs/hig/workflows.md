@@ -335,6 +335,21 @@ In System Settings, search for "time zone", "timezone", "clock", "date" and "tra
 
 **Rejected** — A world map asks for pointer precision and says nothing to a screen reader. A list of every zone or city makes the person search for themselves. An estimate applied without asking is wrong often enough, behind a VPN or a mobile connection, to need the one glance.
 
+## Dates, times and numbers
+
+**One account writes one way.** A date, a time and a number read the same in the panel, in a notification and in every LumenStep app: in the order, on the clock and with the marks of the place the account's formats belong to, and in the words of the language. Nobody should meet 12/25 in one window and 25/12 in the next, or 2:05 PM beside 14:05.
+
+* Write every date, time and grouped number a person reads through the shared formats: [LumenFormats](../../kit/README.md) in an app, [clock_format.py](../../desktop/clock_format.py) in the shell. Both read one table. Foundation's own formatters and its calendar's first weekday follow the language alone, so never use them for this, and never write a pattern, an AM or a PM of your own.
+* Prefer words to figures. "25 Dec" and "Dec 25" cannot be misread, and 05/04 can. Use figures where a date is typed or the room is small, and always with the year in full.
+* 12 or 24 hours is the place's until the person chooses in **Clock format**, and then theirs everywhere. Where an hour is chosen, offer 1 to 12 with AM and PM beside it, or 00 to 23 with nothing beside it.
+* A week starts on the place's first day in a month grid, a week view, a date picker and on paper. What marks a weekend follows the day, not the column.
+* A field reads what it shows. A typed date is read in the order the field shows one, and 2026-12-25 or a month by name is read anywhere. A time with AM or PM is read on the 12-hour clock and one without on the 24-hour clock. Refuse what cannot be read with an example in the place's own form.
+* A unit a person reads, such as a temperature, starts as the place measures and stays what the person then chooses.
+* A date written for a program, such as a file name, an export, a log or a sort key, keeps its fixed form whatever the place.
+* Never show the name of a locale. Say the country.
+
+**Acceptance.** With Britain's formats (`region-formats show --country GB`), open Calendar on a day with a morning event: the week and the month start on Monday, the timetable reads 09:00 and 14:00, the event reads 09:30 on "Monday, 14 December 2026", and its editor shows 14/12/2026 with hours 00 to 23 and no AM or PM. Type 15/12/2026, then 2026-12-16, then 17 Dec 2026: each is that day. In Files a file changed on Christmas afternoon reads "25 Dec 2026, 14:05". With the United States' formats the same read Sunday, 9 AM, 9:30 AM, "Monday, December 14, 2026", 12/14/2026 and "Dec 25, 2026, 2:05 PM". Choose **24-hour** in Clock format: the panel and an open app read 14:05 within two seconds. `kit/formats-test.m` inside `./lumen kit-test` writes and reads back each form under the United States, Britain, Germany, Japan, India, Mexico and Australia and for every locale of the table, and `bash calendar/test-appointment` opens a British Calendar.
+
 ## Continue on another device
 
 **Move the place in the work, with the user's permission.** Someone reading a document on a phone can open it at the same paragraph on the desktop. This is an optional capability. [Local recovery](README.md#6-save-and-resume) works independently.

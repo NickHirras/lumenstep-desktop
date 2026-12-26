@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LRModels.h"
+#import "../kit/LumenFormats.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -64,13 +65,7 @@ static NSString *lrISO8601FromEpoch(NSTimeInterval epoch) {
 }
 
 static NSString *lrShortLocalDateFromEpoch(NSTimeInterval epoch) {
-    time_t sec = (time_t)llround(epoch);
-    struct tm tmLoc;
-    memset(&tmLoc, 0, sizeof(tmLoc));
-    localtime_r(&sec, &tmLoc);
-    char buf[48];
-    strftime(buf, sizeof(buf), "%b %d, %H:%M", &tmLoc);
-    return [NSString stringWithUTF8String:buf];
+    return LMFormatDateTime([NSDate dateWithTimeIntervalSince1970:llround(epoch)], nil, 0);
 }
 
 NSString *LRCaptureSourceKey(LRCaptureSource source) {

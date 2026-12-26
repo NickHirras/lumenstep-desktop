@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LPModels.h"
+#import "../kit/LumenFormats.h"
 #include <poppler.h>
 #include <cairo.h>
 #include <cairo-pdf.h>
@@ -773,11 +774,9 @@ static NSBitmapImageRep *bitmapRepFromCairoARGB32Surface(cairo_surface_t *surfac
 
 - (NSString *)formatPopplerDateTime:(GDateTime *)dt {
     if (!dt) return @"";
-    gchar *s = g_date_time_format(dt, "%Y-%m-%d %H:%M");
-    NSString *res = s ? [NSString stringWithUTF8String:s] : @"";
-    if (s) g_free(s);
+    NSDate *date = [NSDate dateWithTimeIntervalSince1970:g_date_time_to_unix(dt)];
     g_date_time_unref(dt);
-    return res;
+    return LMFormatDateTime(date, nil, LMDateYear);
 }
 
 - (BOOL)loadPDFAtPath:(NSString *)path password:(NSString *)password error:(NSError **)outError {

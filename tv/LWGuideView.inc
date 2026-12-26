@@ -77,10 +77,7 @@ static NSTimeInterval LWGuideDefaultNowStart(NSTimeInterval now) {
 }
 
 static NSString *LWGuideFormatHourMinute(NSTimeInterval ts) {
-    NSDate *d = [NSDate dateWithTimeIntervalSince1970:ts];
-    NSDateFormatter *fmt = [[[NSDateFormatter alloc] init] autorelease];
-    [fmt setDateFormat:@"HH:mm"];
-    return [fmt stringFromDate:d];
+    return LMFormatTime([NSDate dateWithTimeIntervalSince1970:ts], nil, NO);
 }
 
 static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval end) {
@@ -94,9 +91,7 @@ static NSString *LWGuideFormatRangeLabel(NSTimeInterval start, NSTimeInterval en
     if ([c1 year] == [c2 year] && [c1 month] == [c2 month] && [c1 day] == [c2 day]) {
         dayStr = @"Today";
     } else {
-        NSDateFormatter *df = [[[NSDateFormatter alloc] init] autorelease];
-        [df setDateFormat:@"EEE MMM d"];
-        dayStr = [df stringFromDate:dStart];
+        dayStr = LMFormatDate(dStart, nil, LMDateWeekday);
     }
     return [NSString stringWithFormat:@"%@ · %@ – %@",
         dayStr, LWGuideFormatHourMinute(start), LWGuideFormatHourMinute(end)];

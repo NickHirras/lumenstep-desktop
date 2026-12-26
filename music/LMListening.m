@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "LMListening.h"
+#import "../kit/LumenFormats.h"
 #include <math.h>
 
 // A damaged timeline or note must not prevent recovery of unrelated books.
@@ -181,8 +182,9 @@ static BOOL validBook(NSDictionary *record) {
         BOOL live=[t isLiveProgram];
         NSString *field=live?@"end":@"start";
         NSDate *date=[NSDate dateWithTimeIntervalSince1970:[[[t source] objectForKey:field] doubleValue]];
-        return [date descriptionWithCalendarFormat:live?@"Live until %H:%M":@"%a %d %b · %H:%M"
-            timeZone:[NSTimeZone localTimeZone] locale:nil];
+        NSString *time=LMFormatTime(date,nil,NO);
+        return live?[@"Live until " stringByAppendingString:time]:
+            [NSString stringWithFormat:@"%@ · %@",LMFormatDate(date,nil,LMDateWeekday),time];
     }
     if ([t isNavigation]) return [[t source] objectForKey:@"detail"]?:([[[t source] objectForKey:@"kind"] isEqual:@"shelf"]?@"Browse":@"Chapters");
     if ([[[t source] objectForKey:@"kind"] isEqual:@"song"]) return [t formattedDuration];

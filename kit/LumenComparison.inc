@@ -2,6 +2,7 @@
 #pragma once
 #import "LumenComparison.h"
 #import "LumenClipboard.h"
+#import "LumenFormats.h"
 #import "LumenLayout.h"
 
 // Keep line endings in the comparison. In particular, a final newline is
@@ -373,14 +374,11 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
     [history setBackgroundColor:LMColorSidebarBg()];
     while ([[list subviews] count]) [[[list subviews] lastObject] removeFromSuperview];
     NSInteger selected = 0;
-    NSDateFormatter *stamp = [[[NSDateFormatter alloc] init] autorelease];
-    [stamp setDateStyle:NSDateFormatterShortStyle];
-    [stamp setTimeStyle:NSDateFormatterMediumStyle];
     for (NSDictionary *entry in versions) {
         NSInteger number = [[list subviews] count];
         if ([identifier isEqual:[entry objectForKey:@"id"]]) selected = number;
         LMVersionRow *row = [[[LMVersionRow alloc] initWithFrame:NSZeroRect] autorelease];
-        row->date = [[stamp stringFromDate:[entry objectForKey:@"date"]] copy];
+        row->date = [LMFormatDateTime([entry objectForKey:@"date"], nil, LMDateFigures | LMDateSeconds) copy];
         NSString *author = [entry objectForKey:@"author"];
         NSString *reason = [entry objectForKey:@"reason"];
         row->reason = [([author length] ? [NSString stringWithFormat:@"%@ · %@",reason,author] : reason) copy];
@@ -392,9 +390,8 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
         [row setAction:@selector(activate:)];
         [list addSubview:row];
     }
-    [stamp setTimeStyle:NSDateFormatterNoStyle];
-    NSString *oldest = [versions count] ? [stamp stringFromDate:[[versions lastObject] objectForKey:@"date"]] : nil;
-    NSString *latest = [versions count] ? [stamp stringFromDate:[[versions firstObject] objectForKey:@"date"]] : nil;
+    NSString *oldest = [versions count] ? LMFormatDateFigures([[versions lastObject] objectForKey:@"date"], nil) : nil;
+    NSString *latest = [versions count] ? LMFormatDateFigures([[versions firstObject] objectForKey:@"date"], nil) : nil;
     [scope release];
     scope = [[versions count] ? [NSString stringWithFormat:@"Local %@%@",oldest,
         [latest isEqual:oldest] ? @"" : [@"–" stringByAppendingString:latest]] : @"No local versions" copy];

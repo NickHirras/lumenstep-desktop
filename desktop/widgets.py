@@ -3698,6 +3698,7 @@ def run_python_provider(
     args.extend([
         '--ro-bind', str(helper_path), '/opt/lumen_widget.py',
         '--ro-bind', str(helper_path.with_name('clock_format.py')), '/opt/clock_format.py',
+        '--ro-bind-try', str(helper_path.with_name('formats-locales.tsv')), '/opt/formats-locales.tsv',
         '--ro-bind', str(script_path.resolve()), '/widget/source.py',
         '--dev', '/dev',
         '--tmpfs', '/tmp',

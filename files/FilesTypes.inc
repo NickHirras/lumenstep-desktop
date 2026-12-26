@@ -258,15 +258,8 @@ static NSString *modifiedDate(FSNode *node, BOOL full, BOOL time)
 {
     NSDate *date = [node modificationDate];
     if (!date) return @"—";
-    static NSDateFormatter *formats[4];
-    int i = (full ? 2 : 0) + (time ? 1 : 0);
-    if (!formats[i]) {
-        formats[i] = [NSDateFormatter new];
-        [formats[i] setLocale:[NSLocale currentLocale]];
-        [formats[i] setDateStyle:full ? NSDateFormatterLongStyle : NSDateFormatterMediumStyle];
-        [formats[i] setTimeStyle:time ? NSDateFormatterShortStyle : NSDateFormatterNoStyle];
-    }
-    return [formats[i] stringFromDate:date];
+    unsigned parts = LMDateYear | (full ? LMDateLong : 0);
+    return time ? LMFormatDateTime(date,nil,parts) : LMFormatDate(date,nil,parts);
 }
 static NSString *formatDate(FSNode *node, BOOL full) { return modifiedDate(node,full,NO); }
 

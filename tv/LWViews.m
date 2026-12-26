@@ -13,6 +13,7 @@
 #import "../kit/LumenProgress.inc"
 #import "../kit/LumenCheckpoint.inc"
 #import "../kit/LumenField.inc"
+#import "../kit/LumenFormats.h"
 #include <math.h>
 #include <stdlib.h>
 #include <sys/stat.h>

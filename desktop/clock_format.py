@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """12-hour or 24-hour wall times and the order of a date, shared by the panel, popovers, Settings and widgets.
 
-`auto` reads the locale. A `12h` or `24h` choice is a desktop preference in
+How a place writes a date and a time comes from one table,
+`formats-locales.tsv` beside this file: the order of day, month and year, the
+12 or 24 hour clock and the day a week starts on, for the locale named by
+LC_ALL, LC_TIME or LANG. LumenStep's apps read the same table through
+kit/LumenFormats.h, so the panel and an app never disagree. The installer
+sets the locale for the place: see region_formats.py, and formats.py for how
+the table is made.
+
+`auto` follows that table. A `12h` or `24h` choice is a desktop preference in
 `lumenstep-clock.json`; the system locale and LC_TIME are never written.
-Whether the day or the month comes first, and the day a week starts on, are
-the locale's: the installer sets it for the place, see region_formats.py.
 
 The widget sandbox loads this module too, so it needs only the standard library.
 """
@@ -18,29 +24,57 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 VALID_CLOCK_FORMATS = ('auto', '12h', '24h')
 PREFERENCE_FILE = 'lumenstep-clock.json'
 SYSTEM_LOCALE_FILES = (Path('/etc/locale.conf'), Path('/etc/default/locale'))
 INTERFACE_SCHEMA = 'org.gnome.desktop.interface'
-
-# <time.h> and <langinfo.h> values on Linux with glibc.
-_LC_TIME_MASK = 1 << 2
-_D_FMT = 0x20029
-_T_FMT = 0x2002A
-_WEEK_1STDAY = 0x20066      # the date of a day that starts a week, as a number: 19971130 was a Sunday
-_FIRST_WEEKDAY = 0x20068    # one byte: which day after that one a week starts on, from 1
-# Places that keep a 12-hour clock. An English locale of one is always read
-# this way: glibc writes en_AU, en_NZ, en_SG, en_AG and en_ZM on a 24-hour
-# clock, and CLDR and the people there do not. desktop/formats.py checks the
-# two agree for every English locale. Otherwise this is used only for a locale
-# that is named but not installed.
-_TWELVE_HOUR_TERRITORIES = frozenset(
-    'US CA AU NZ IN PK BD PH MY EG SA AE KW QA BH OM JO AG SG ZM HK'.split())
+CONVENTIONS_FILE = Path(__file__).with_name('formats-locales.tsv')
 _WALL_TIME = re.compile(r'(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?')
 
 _session_mode: str | None = None  # Preview sessions keep the choice here and write nothing
+
+
+class Conventions(NamedTuple):
+    """How a locale writes. One line of formats-locales.tsv."""
+    order: str              # 'DMY', 'MDY' or 'YMD'
+    separator: str          # between the parts of a date in figures
+    hours: int              # 12 or 24
+    first_weekday: int      # 0 for Sunday to 6 for Saturday
+    decimal: str
+    thousands: str
+    group: int              # 3, or 2 for 12,34,567
+    paper: str              # 'A4' or 'Letter'
+    units: str              # 'metric' or 'US'
+
+
+# The language this desktop speaks. A session with no locale, the C locale and
+# a name the table does not have are all written this way.
+UNITED_STATES = Conventions('MDY', '/', 12, 0, '.', ',', 3, 'Letter', 'US')
+
+
+@lru_cache(maxsize=1)
+def _conventions_table() -> dict[str, Conventions]:
+    found = {}
+    try:
+        lines = CONVENTIONS_FILE.read_text(encoding='utf-8').split('\n')
+    except (OSError, ValueError):
+        return found
+    for line in lines:
+        fields = line.split('\t')
+        if line.startswith('#') or len(fields) != 9:
+            continue
+        name, written, hours, first, decimal, thousands, group, paper, units = fields
+        if re.fullmatch(r'[DMY]{3}.', written) and hours in ('12', '24') and first in '0123456' and len(first) == 1:
+            found[name] = Conventions(written[:3], written[3], int(hours), int(first), decimal, thousands,
+                                      2 if group == '3;2' else 3, paper, units)
+    return found
+
+
+def conventions(name: str) -> Conventions:
+    """How the locale called `name` writes: `en_GB.UTF-8`, `de_DE` or `sr_RS@latin`."""
+    return _conventions_table().get(re.split(r'[.@]', name or '', maxsplit=1)[0], UNITED_STATES)
 
 
 def _locale_name(env: Mapping[str, str]) -> str:
@@ -60,103 +94,27 @@ def _system_locale_name() -> str:
     return ''
 
 
-@lru_cache(maxsize=16)
-def _name_prefers_24h(name: str) -> bool:
-    return prefers_24h(name, _time_pattern)
-
-
-def prefers_24h(name: str, time_pattern) -> bool:
-    """Whether a locale writes times on a 24-hour clock. `time_pattern(name)` is its T_FMT, or '' when unknown."""
-    base = re.split(r'[.@]', name, maxsplit=1)[0]
-    if base in ('', 'C', 'POSIX'):
-        return True
-    language, _, territory = base.partition('_')
-    if language == 'en' and territory in _TWELVE_HOUR_TERRITORIES:
-        return False
-    if pattern := time_pattern(name):
-        return re.search(r'%[-_0^#EO]*[rIlpP]', pattern) is None
-    return territory not in _TWELVE_HOUR_TERRITORIES or language == 'fr'
-
-
-def _time_pattern(name: str) -> str:
-    return _locale_text(name, _T_FMT)
-
-
-def _locale_items(name: str, read):
-    """What `read(libc, handle)` finds in a locale, through newlocale(), which leaves this process's locale alone."""
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None)
-        libc.newlocale.restype = ctypes.c_void_p
-        libc.newlocale.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
-        libc.nl_langinfo_l.restype = ctypes.c_void_p
-        libc.nl_langinfo_l.argtypes = (ctypes.c_int, ctypes.c_void_p)
-        libc.freelocale.restype = None
-        libc.freelocale.argtypes = (ctypes.c_void_p,)
-        handle = libc.newlocale(_LC_TIME_MASK, name.encode(), None)
-        if not handle:
-            return None
-        try:
-            return read(ctypes, libc, handle)
-        finally:
-            libc.freelocale(handle)
-    except (ImportError, OSError, AttributeError, ValueError):
-        return None
-
-
-def _locale_text(name: str, item: int) -> str:
-    """One of the locale's patterns, such as T_FMT. '' for a locale that is not installed."""
-    return _locale_items(name, lambda ctypes, libc, handle: (
-        ctypes.string_at(libc.nl_langinfo_l(item, handle) or b'').decode('utf-8', 'replace'))) or ''
-
-
-@lru_cache(maxsize=16)
-def _name_order(name: str) -> str:
-    base = re.split(r'[.@]', name, maxsplit=1)[0]
-    # C writes month first, like the United States English this desktop speaks.
-    pattern = '' if base in ('', 'C', 'POSIX') else re.sub(r'%[-_0^#EO]+', '%', _locale_text(name, _D_FMT))
-    day, month, year = pattern.find('%d'), min(
-        (at for at in map(pattern.find, ('%m', '%b', '%B')) if at >= 0), default=-1), pattern.lower().find('%y')
-    if min(day, month) < 0:
-        return 'MDY'
-    return 'YMD' if 0 <= year < min(day, month) else 'DMY' if day < month else 'MDY'
-
-
-def date_order(env: Mapping[str, str] | None = None) -> str:
-    """`DMY`, `MDY` or `YMD`: how the user's LC_ALL, LC_TIME or LANG writes a date."""
+def time_conventions(env: Mapping[str, str] | None = None) -> Conventions:
+    """How the user's LC_ALL, LC_TIME or LANG writes dates and times."""
     name = _locale_name(os.environ if env is None else env)
     if not name and env is None:
         name = _system_locale_name()
-    return _name_order(name)
+    return conventions(name)
 
 
-@lru_cache(maxsize=16)
-def _name_first_weekday(name: str) -> int:
-    def read(ctypes, libc, handle):
-        origin = (libc.nl_langinfo_l(_WEEK_1STDAY, handle) or 0) & 0xFFFFFFFF     # a 32-bit number in a pointer
-        first = ctypes.string_at(libc.nl_langinfo_l(_FIRST_WEEKDAY, handle), 1)[0]
-        year, month, day = origin // 10000, origin // 100 % 100, origin % 100
-        return (date(year, month, day).isoweekday() + first - 1) % 7 if 1 <= first <= 7 else 0
-    try:
-        return 0 if re.split(r'[.@]', name, maxsplit=1)[0] in ('', 'C', 'POSIX') else _locale_items(name, read) or 0
-    except (ValueError, TypeError, OverflowError):
-        return 0
+def date_order(env: Mapping[str, str] | None = None) -> str:
+    """`DMY`, `MDY` or `YMD`: the order the user's place writes a date in."""
+    return time_conventions(env).order
 
 
 def first_weekday(env: Mapping[str, str] | None = None) -> int:
     """The day a week starts on where the user is: 0 for Sunday, 1 for Monday, up to 6 for Saturday."""
-    name = _locale_name(os.environ if env is None else env)
-    if not name and env is None:
-        name = _system_locale_name()
-    return _name_first_weekday(name)
+    return time_conventions(env).first_weekday
 
 
 def locale_prefers_24h(env: Mapping[str, str] | None = None) -> bool:
-    """Whether the user's LC_ALL, LC_TIME or LANG writes times on a 24-hour clock."""
-    name = _locale_name(os.environ if env is None else env)
-    if not name and env is None:
-        name = _system_locale_name()
-    return _name_prefers_24h(name)
+    """Whether the user's place writes times on a 24-hour clock."""
+    return time_conventions(env).hours == 24
 
 
 def _preference_path(config_home: Path | None) -> Path:
