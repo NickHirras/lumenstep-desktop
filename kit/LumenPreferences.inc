@@ -36,9 +36,30 @@
 }
 @end
 
+// The mark that goes with the words of an error under a row.
+@interface LMPreferenceMark : NSView
+@end
+@implementation LMPreferenceMark
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    LMPalette p=LMPaletteCurrent();
+    CGFloat side=MIN(NSWidth([self bounds]),NSHeight([self bounds])), stroke=MAX(LMStrokeRule,side/9);
+    NSColor *danger=LMRawColor(p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger);
+    NSBezierPath *ring=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(NSMakeRect(0,0,side,side),stroke,stroke)];
+    [danger setStroke]; [ring setLineWidth:stroke]; [ring stroke];
+    [danger setFill];
+    NSRectFill(NSMakeRect((side-stroke)/2,side*.26,stroke,side*.3));
+    NSRectFill(NSMakeRect((side-stroke)/2,side*.64,stroke,stroke));
+}
+@end
+
 @interface LMPreferenceRow : NSObject {
 @public
-    LMPreferenceLabel *label, *detail;
+    LMPreferenceLabel *label, *detail, *note;
+    LMPreferenceMark *mark;
+    NSArray *noteRoom;
+    NSString *noteKey;
+    BOOL noteError;
     NSArray *controls;
     CGFloat size, minimum, height, gap, topGap;
     BOOL bold, muted, stacked, separated, sample, hugControls, ungrouped;
@@ -60,7 +81,10 @@
     if ([label superview] && [detail superview]!=[label superview])
         [[label superview] addSubview:detail];
 }
-- (void)dealloc { [label release]; [detail release]; [controls release]; [super dealloc]; }
+- (void)dealloc {
+    [label release]; [detail release]; [note release]; [mark release]; [noteRoom release]; [noteKey release]; [controls release];
+    [super dealloc];
+}
 @end
 
 static CGFloat lmPrefButtonWidth(NSButton *button, NSFont *font, CGFloat scale) {
@@ -84,8 +108,25 @@ static CGFloat lmPrefChoiceWidth(NSPopUpButton *popup, NSFont *font, CGFloat sca
 
 @interface LMPreferences : NSView {
     NSMutableArray *entries;
+    NSMutableDictionary *said, *saying, *room;
+    LMPreferenceRow *spoke;
     BOOL grouped;
 }
+// What one row has to say about itself now: what it does, that it is waiting, what it needs or
+// that it failed. The words sit under the row, across its width, and belong to it: an error is
+// in the danger role with a mark, anything else is muted. Give every row that can speak its
+// note at each update, empty when it has nothing to say, under a key of its own. Words that
+// take the place of others are announced once. What a row says when the page opens is not.
+// A note opens room under its row, and the row keeps the room of the tallest thing it has said
+// until -forgetNotes, so shorter words, or none, move nothing. A row that says something in
+// every state has its room from the start.
+- (void)setNote:(NSString *)text error:(BOOL)error under:(NSView *)control key:(NSString *)key;
+// Leaving the page: rows give back the room their notes opened.
+- (void)forgetNotes;
+// The last row whose note changed in the last update, to bring wholly into view, or an empty rectangle.
+- (NSRect)rowWithNewNote;
+// The label with what the row of this control says now, or nil when it says nothing.
+- (NSTextField *)noteUnder:(NSView *)control error:(BOOL *)error;
 - (void)setGrouped:(BOOL)flag;
 - (BOOL)isGrouped;
 - (void)beginUpdates;
@@ -103,6 +144,7 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
 - (id)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
         entries=[NSMutableArray new]; [self setAutoresizesSubviews:NO];
+        said=[NSMutableDictionary new]; saying=[NSMutableDictionary new]; room=[NSMutableDictionary new];
     }
     return self;
 }
@@ -112,9 +154,41 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
     [self setNeedsDisplay:YES];
 }
 - (BOOL)isGrouped { return grouped; }
-- (void)dealloc { [entries release]; [super dealloc]; }
+- (void)dealloc { [entries release]; [said release]; [saying release]; [room release]; [super dealloc]; }
 - (BOOL)isFlipped { return YES; }
-- (void)beginUpdates { [entries removeAllObjects]; }
+- (void)beginUpdates { [entries removeAllObjects]; [saying removeAllObjects]; spoke=nil; }
+- (LMPreferenceRow *)entryWith:(NSView *)view {
+    for (LMPreferenceRow *row in entries)
+        if ([row->controls containsObject:view]) return row;
+    return nil;
+}
+- (void)setNote:(NSString *)text error:(BOOL)error under:(NSView *)control key:(NSString *)key {
+    LMPreferenceRow *row=[self entryWith:control];
+    if (!row || ![key length]) return;
+    text=text ?: @"";
+    // Everything this row has said on this visit: it keeps room for the tallest at any width.
+    NSMutableArray *words=[room objectForKey:key];
+    if ([text length] && ![words containsObject:text]) {
+        if (!words) [room setObject:(words=[NSMutableArray array]) forKey:key];
+        [words addObject:text];
+    }
+    [row->noteRoom release]; row->noteRoom=[words copy];
+    [row->noteKey release]; row->noteKey=[key copy];
+    [saying setObject:text forKey:key];
+    if (![words count]) return;
+    if (!row->note) row->note=[[LMPreferenceLabel alloc] initWithFrame:NSZeroRect];
+    [row->note setStringValue:text]; [row->note setToolTip:[text length] ? text : nil];
+    row->noteError=error && [text length];
+    if (row->noteError && !row->mark) row->mark=[[LMPreferenceMark alloc] initWithFrame:NSZeroRect];
+}
+- (void)forgetNotes { [room removeAllObjects]; [said removeAllObjects]; }
+- (NSTextField *)noteUnder:(NSView *)control error:(BOOL *)error {
+    LMPreferenceRow *row=[self entryWith:control];
+    if (!row || ![[row->note stringValue] length]) return nil;
+    if (error) *error=row->noteError;
+    return row->note;
+}
+- (NSRect)rowWithNewNote { return spoke ? spoke->frame : NSZeroRect; }
 - (void)endUpdates {
     NSMutableSet *live=[NSMutableSet set];
     for (LMPreferenceRow *row in entries) {
@@ -123,8 +197,19 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
             if ([row->detail superview]!=self) [self addSubview:row->detail];
             [live addObject:row->detail];
         }
+        if (row->note) { [self addSubview:row->note]; [live addObject:row->note]; }
+        if (row->noteError) { [self addSubview:row->mark]; [live addObject:row->mark]; }
         [live addObjectsFromArray:row->controls];
     }
+    // Say words that took the place of others once, in the order of the rows.
+    for (LMPreferenceRow *row in entries) {
+        NSString *text=row->note ? [row->note stringValue] : @"", *before=row->noteKey ? [said objectForKey:row->noteKey] : nil;
+        if (![text length] || !before || [before isEqual:text]) continue;
+        spoke=row;
+        NSAccessibilityPostNotificationWithUserInfo(row->note,NSAccessibilityAnnouncementRequestedNotification,
+            [NSDictionary dictionaryWithObject:text forKey:NSAccessibilityAnnouncementKey]);
+    }
+    [said setDictionary:saying];
     NSWindow *win=[self window];
     id responder=[win firstResponder];
     NSText *editor=win ? [win fieldEditor:NO forObject:nil] : nil;
@@ -160,9 +245,8 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
     return row;
 }
 - (NSRect)rowForView:(NSView *)view {
-    for (LMPreferenceRow *row in entries)
-        if ([row->controls containsObject:view]) return row->frame;
-    return NSZeroRect;
+    LMPreferenceRow *row=[self entryWith:view];
+    return row ? row->frame : NSZeroRect;
 }
 - (void)fitWidth:(CGFloat)width minimumHeight:(CGFloat)height scale:(CGFloat)scale rtl:(BOOL)rtl {
     CGFloat w=LMFormWidth(width,LMPageInset(width)), x=floor((width-w)/2);
@@ -382,6 +466,27 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                 }
                 y=NSMaxY(area);
             }
+        }
+        if (row->note) {
+            // Under the label and the control, which stay where they were without it.
+            CGFloat side=round(LMTypeCaptionSize*scale)+2, lead=side+LMSpace1, nw=MAX(1,rw-lead);
+            NSDictionary *face=[NSDictionary dictionaryWithObject:detailFont forKey:NSFontAttributeName];
+            CGFloat nh=0;
+            for (NSString *words in row->noteRoom)
+                nh=MAX(nh,ceil([words boundingRectWithSize:NSMakeSize(MAX(1,nw-LMSpace2),CGFLOAT_MAX)
+                    options:NSStringDrawingUsesLineFragmentOrigin attributes:face].size.height)+2);
+            y+=LMSpace1;
+            CGFloat inset=row->noteError ? lead : 0;
+            [row->note setFont:detailFont];
+            [row->note setAlignment:rtl ? NSRightTextAlignment : NSLeftTextAlignment];
+            [row->note setTextColor:LMRawColor(row->noteError ? (p.dark ? LMPaletteDarkDanger : LMPaletteLightDanger) : p.muted)];
+            [row->note setFrame:NSMakeRect(rtl ? rx : rx+inset,y,rw-inset,nh)];
+            if (row->noteError) {
+                CGFloat line=ceil([detailFont defaultLineHeightForFont]);
+                [row->mark setFrame:NSMakeRect(rtl ? rx+rw-side : rx,y+floor((line-side)/2)+1,side,side)];
+                [row->mark setNeedsDisplay:YES];
+            }
+            y+=nh;
         }
         if (plated) {
             y+=round((nextPlated ? 10 : 12)*scale);

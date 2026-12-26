@@ -30,6 +30,11 @@ ELSEWHERE = "Drive is open in another session of this account on this computer. 
 STOPPED = "Drive stopped and is trying again. If this stays, check that you're online, or turn Drive off, then on."
 NOT_OPENED = "Drive couldn't open and is trying again. If this stays, turn Drive off, then on."
 READY = "Drive is in Files · Changes upload on their own"
+# How long the browser sign-in may take, in seconds: time to sign in, read Google's page and decide.
+# When it is up nothing listens for Google's answer any more, and the browser of a person who then
+# presses Continue is sent to an address that cannot be reached. The page in Settings waits this
+# long when the browser was closed or Google refused, which rclone is never told.
+SIGN_IN_LIMIT = 300
 
 
 def log(reason, error=None):
@@ -115,7 +120,7 @@ def authorize(key, email):
             subprocess.run(["/usr/bin/rclone", "--config", str(path), "config", *action,
                             "scope", "drive", "config_is_local", "true"],
                            env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=165, check=True)
+                           stderr=subprocess.DEVNULL, timeout=SIGN_IN_LIMIT, check=True)
         except OSError as error:
             log("could not run rclone", error)
             raise Notice(NOT_SET_UP) from None

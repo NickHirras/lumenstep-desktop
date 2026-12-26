@@ -167,7 +167,7 @@ The window is a [fixed-size dialog](#minimum-bounds-and-small-windows). It shows
 
 ### Feedback must never move the work
 
-**Opening, updating, dismissing or expiring a notice must cause zero layout shift.** The control under the pointer stays there. Keep the caret, selection, scroll anchor, pane bounds and window size unchanged. This applies from the first frame, including launch, reconnect and session restore. Never insert a temporary row above the content, even with a smooth transition.
+**Opening, updating, dismissing or expiring a notice must cause zero layout shift.** The control under the pointer stays there. Keep the caret, selection, scroll anchor, pane bounds and window size unchanged. This applies from the first frame, including launch, reconnect and session restore. Never insert a temporary row above the content, even with a smooth transition. What a setting says about itself goes [under its own row](controls.md#what-a-row-says), which holds its label and control still and keeps the room it has opened.
 
 Choose the surface by what changed. A change to the work itself can move content. Archiving removes a row. The confirmation that follows must move nothing.
 

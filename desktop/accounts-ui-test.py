@@ -32,7 +32,7 @@ ACCOUNTS = [
 
 
 def state(**online):
-    base = dict(loaded=True, accounts=ACCOUNTS, error='', note='', busy=False, consent=False, added=0)
+    base = dict(loaded=True, accounts=ACCOUNTS, row={}, error='', note='', busy=False, consent=False, added=0)
     base.update(online)
     return dict(accounts=1, personal=1, seat=1, manager=0, inputs={}, note='', page=9, online=base)
 
@@ -82,6 +82,22 @@ class Driver:
         with open(f'{OUT}/settings-frames.json', encoding='utf-8') as f:
             return json.load(f)[key]
 
+    def said(self):
+        """What the strip under the page says, and what each row says under itself."""
+        time.sleep(.4)
+        with open(f'{OUT}/settings-notes.json', encoding='utf-8') as f:
+            return json.load(f)
+
+    def under(self, key, words, error=False):
+        """The row of this control says these words under itself, as an error or not, and the strip does not."""
+        said = self.said()
+        row = said['rows'].get(key)
+        assert row and (row['words'], row['error']) == (words, error), (key, words, error, said)
+        assert said['strip'] != words, said
+        _, cy, _, height = self.frame(key)
+        assert row['top'] >= cy + height / 2 - 1, (key, row, self.frame(key))
+        return row
+
     def click_key(self, key, dx=0):
         cx, cy, _, _ = self.frame(key)
         self.click(cx + dx, cy)
@@ -115,35 +131,76 @@ def check_drive(d):
     """Turning Drive on for a Google account: what the page says from the switch to the files in Files."""
     def google(**changes):
         return [dict(ACCOUNTS[0], enabled=['mail', 'calendar', 'contacts', 'files'], **changes), *ACCOUNTS[1:]]
-    switch = f'accounts.toggle.files.{GOOGLE}'
+    def about(sentence, error, service='files'):
+        return dict(id=GOOGLE, service=service, text=sentence, error=error)
+
+    def drive(sentence, attention=False):
+        return google(drive=dict(status=sentence, attention=attention))
+    switch, below = f'accounts.toggle.files.{GOOGLE}', f'accounts.remove.{GOOGLE}'
     address = ACCOUNTS[0]['email']
+    # Off, the row says what turning it on is for, so its room is there before anything happens.
+    d.under(switch, 'Turn on to see your Google Drive in Files.')
+    still, lower = d.frame(switch), [d.frame(below)[1]]
+
+    def settled(words, error=False):
+        """The sentence is under the switch, which has not moved. What is below never moves back up."""
+        d.under(switch, words, error)
+        assert d.frame(switch) == still, (words, d.frame(switch), still)
+        lower.append(d.frame(below)[1])
+        assert lower[-1] >= lower[-2], (words, lower)
     d.messages(.1)
     d.click_key(switch)
     expect(d.messages(), 'accounts.toggle', [GOOGLE, 'files', True])
-    # Google asks in the browser. Until that is over the page says what is happening and holds still.
-    waiting = state(accounts=google(), busy=True, note=online_accounts.DRIVE_SIGN_IN)
+    # Google asks in the browser. Until that is over the row says what is happening, under the switch,
+    # and the page holds still.
+    waiting = state(accounts=google(), busy=True, row=about(online_accounts.DRIVE_SIGN_IN, False))
     d.send(waiting)
+    settled(online_accounts.DRIVE_SIGN_IN)
     d.shot('accounts-drive-signing-in')
     d.click_key(switch)
     assert not [m for m in d.messages(.4) if m[0] == 'accounts.toggle'], 'a switch must wait for the sign-in'
-    print('Verified the Drive switch asks for Drive and waits for the browser')
-    d.send(state(accounts=google(status='Getting Drive ready…')))
+    print('Verified the Drive switch asks for Drive and waits for the browser, with the sentence under it')
+    d.send(state(accounts=drive('Getting Drive ready…')))
+    settled('Getting Drive ready…')
     d.shot('accounts-drive-getting-ready')
-    d.send(state(accounts=google(status=drive_mount.READY)))
+    d.send(state(accounts=drive(drive_mount.READY)))
+    settled(drive_mount.READY)
     d.shot('accounts-drive-ready')
-    d.send(state(accounts=google(attention=True, status=drive_mount.STOPPED)))
+    # Drive stopped. That is about Drive and not about the account, whose own line stays as it was.
+    d.send(state(accounts=drive(drive_mount.STOPPED, True)))
+    settled(drive_mount.STOPPED, error=True)
     d.shot('accounts-drive-stopped')
-    # The sign-in went wrong: Drive is off again, and the page says what to do.
+    # The sign-in went wrong: Drive is off again, and the row says what to do.
     for name, sentence in (('different-account', drive_mount.DIFFERENT.format(email=address)),
                            ('not-finished', drive_mount.UNFINISHED), ('not-set-up', drive_mount.NOT_SET_UP)):
-        d.send(state(error=sentence))
+        d.send(state(row=about(sentence, True)))
+        settled(sentence, error=True)
         d.shot(f'accounts-drive-{name}')
-    d.xdo('windowsize', d.window, '320', '560', 'sleep', '.4')
+    d.send(state())
+    settled('Turn on to see your Google Drive in Files.')
+    assert lower[-1] == max(lower), lower
+    regular = d.under(switch, 'Turn on to see your Google Drive in Files.')['height']
+    print('Verified every Drive sentence is under the Drive switch, which never moved, and that the row '
+          f'kept the room of its longest sentence: what is below went from {lower[0]} to {lower[-1]}')
+    # A compact window: the sentence wraps under its row.
+    d.xdo('windowsize', d.window, '320', '760', 'sleep', '.4')
     d.send(waiting)
+    assert d.under(switch, online_accounts.DRIVE_SIGN_IN)['height'] > regular, 'a long sentence takes more lines at 320'
     d.shot('accounts-drive-signing-in-compact')
-    d.send(state(error=drive_mount.UNFINISHED))
+    d.send(state(row=about(drive_mount.UNFINISHED, True)))
+    d.under(switch, drive_mount.UNFINISHED, error=True)
     d.shot('accounts-drive-not-finished-compact')
     d.xdo('windowsize', d.window, '825', '1000', 'sleep', '.6')
+    # Another switch that could not be changed says so under itself.
+    refused = "That didn't work. Unlock your saved passwords if asked, then try again."
+    d.send(state(row=about(refused, True, 'contacts')))
+    d.under(f'accounts.toggle.contacts.{GOOGLE}', refused, error=True)
+    d.under(switch, 'Turn on to see your Google Drive in Files.')
+    d.shot('accounts-switch-refused')
+    # What a switch of another account said has no row on this page, so the strip says it.
+    d.send(state(row=dict(id=IMAP, service='mail', text=refused, error=True)))
+    assert d.said()['strip'] == refused and switch in d.said()['rows'], d.said()
+    print('Verified another switch says what went wrong under itself, and the strip speaks for a switch not on the page')
     d.send(state())
     time.sleep(.3)
     d.messages(.1)

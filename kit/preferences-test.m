@@ -8,6 +8,20 @@
 - (NSView *)choiceFocus { return [self superview]; }
 @end
 
+// Three switch rows. The first says these words, the second can speak and has nothing to say.
+static LMPreferenceRow *noted(LMPreferences *page, NSArray *switches, NSString *words, BOOL error, CGFloat width,
+        LMPreferenceRow **silent) {
+    [page beginUpdates];
+    LMPreferenceRow *speaking=[page addRow:@"Files" controls:[NSArray arrayWithObject:[switches objectAtIndex:0]]];
+    if (words) [page setNote:words error:error under:[switches objectAtIndex:0] key:@"files"];
+    *silent=[page addRow:@"Photos" controls:[NSArray arrayWithObject:[switches objectAtIndex:1]]];
+    [page setNote:@"" error:NO under:[switches objectAtIndex:1] key:@"photos"];
+    [page addRow:@"Music" controls:[NSArray arrayWithObject:[switches objectAtIndex:2]]];
+    [page endUpdates];
+    [page fitWidth:width minimumHeight:300 scale:1 rtl:NO];
+    return speaking;
+}
+
 int main(void) {
     NSAutoreleasePool *pool=[NSAutoreleasePool new];
     [NSApplication sharedApplication];
@@ -139,5 +153,57 @@ int main(void) {
     NSCAssert(NSWidth([act frame]) < 240,@"Action buttons hug their intrinsic title width");
     NSCAssert(NSMinY([swRow->detail frame]) >= NSMaxY([swRow->label frame]),@"Detail sits directly beneath its label");
     NSCAssert(NSWidth([entry frame]) > NSWidth([save frame]) * 2,@"Field gets remaining space while Save hugs its title");
+
+    // What a row says about itself sits under it and moves nothing above it.
+    NSString *plain=@"Turn on to see your files here.", *asked=@"A page opens in your browser to ask once more. Choose the same account there.";
+    NSString *failed=@"That didn't work. Check that you're online, then turn it on again.";
+    NSSwitch *quiet=[[[NSSwitch alloc] initWithFrame:NSZeroRect] autorelease], *below=[[[NSSwitch alloc] initWithFrame:NSZeroRect] autorelease];
+    NSArray *three=[NSArray arrayWithObjects:sw,quiet,below,nil];
+    LMPreferenceRow *speaking=nil, *silent=nil;
+#define say(words,error,width) speaking=noted(page,three,words,error,width,&silent)
+    [page setGrouped:YES];
+    say(nil,NO,680);
+    NSRect bare=[sw frame], label=[speaking->label frame];
+    CGFloat next=NSMinY([below frame]);
+    NSCAssert(!speaking->note && !silent->note,@"A row with nothing to say has no line under it");
+    say(plain,NO,680);
+    LMPalette palette=LMPaletteCurrent();
+    NSColor *danger=LMRawColor(palette.dark ? LMPaletteDarkDanger : LMPaletteLightDanger);
+    NSCAssert(NSEqualRects([sw frame],bare) && NSEqualRects([speaking->label frame],label),@"The label and the switch stay where they were");
+    NSCAssert(NSMinY([speaking->note frame])>=MAX(NSMaxY(bare),NSMaxY(label)) && NSMaxY([speaking->note frame])<NSMinY([quiet frame]),
+        @"The words are under their own row and above the next");
+    NSCAssert(NSMinX([speaking->note frame])==NSMinX(label) && NSMaxX([speaking->note frame])==NSMaxX(bare),@"The words take the width of the row");
+    NSCAssert([speaking->note superview]==page && [[speaking->note stringValue] isEqual:plain] && ![speaking->mark superview] &&
+        [[speaking->note textColor] isEqual:LMRawColor(palette.muted)] && ![[speaking->note textColor] isEqual:danger],
+        @"Plain words are muted, with no mark and no red");
+    NSCAssert(NSIsEmptyRect([page rowWithNewNote]),@"What a row says when it first shows is not announced");
+    CGFloat roomy=NSMinY([below frame]), line=NSHeight([speaking->note frame]);
+    NSCAssert(roomy>next,@"The words open room under their row");
+    say(failed,YES,680);
+    NSCAssert([[speaking->note textColor] isEqual:danger] && [speaking->mark superview]==page &&
+        NSMaxX([speaking->mark frame])<=NSMinX([speaking->note frame]) && NSMinX([speaking->mark frame])==NSMinX(label) &&
+        NSMinY([speaking->mark frame])>=NSMinY([speaking->note frame]),@"An error is in the danger role with a mark before its words");
+    NSCAssert(NSEqualRects([page rowWithNewNote],speaking->frame),@"Words that take the place of others are announced");
+    NSCAssert(NSMinY([below frame])==roomy && NSEqualRects([sw frame],bare),@"New words of the same length move nothing");
+    say(failed,YES,680);
+    NSCAssert(NSIsEmptyRect([page rowWithNewNote]),@"The same words are announced once");
+    say(@"",NO,680);
+    NSCAssert(NSMinY([below frame])==roomy && ![[speaking->note stringValue] length] && ![speaking->mark superview],
+        @"Words that go away leave their room and take their mark");
+    say(asked,NO,320);
+    NSCAssert(NSHeight([speaking->note frame])>=2*line-2 && NSMaxX([speaking->note frame])<=320 &&
+        NSMaxY([speaking->note frame])<NSMinY([quiet frame]) && NSMinY([speaking->note frame])>=NSMaxY([sw frame]),
+        @"Long words wrap under the row at compact width");
+    CGFloat wrapped=NSMinY([below frame]);
+    say(plain,NO,320);
+    NSCAssert(NSMinY([below frame])==wrapped,@"A shorter sentence keeps the room of the longest");
+    [page forgetNotes];
+    say(nil,NO,680);
+    NSCAssert(NSMinY([below frame])==next && !speaking->note,@"Leaving the page gives the room back");
+    [page fitWidth:680 minimumHeight:300 scale:1 rtl:YES];
+    say(failed,YES,680);
+    [page fitWidth:680 minimumHeight:300 scale:1 rtl:YES];
+    NSCAssert(NSMinX([speaking->mark frame])>=NSMaxX([speaking->note frame]) && NSMaxX([speaking->mark frame])==NSMaxX([speaking->label frame]),
+        @"The mark leads the words from the right in a right-to-left layout");
     [pool drain]; return 0;
 }

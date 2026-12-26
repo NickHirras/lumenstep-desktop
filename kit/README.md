@@ -22,7 +22,7 @@ The code-built and visual starters have distinct sources. Interface Builder edit
 | Live appearance, typography and custom drawing | [LumenKit.h](LumenKit.h) · `LMPaletteCurrent()`, `LMRawColor`, `LMFont`, `LMFontWeight`, `LMStableTextWidth`, `LMTabularDigitAdvance`, `LMMeasureTabularString`, `LMDrawTabularString`, `LMFitTabular`, `LMAppearanceDidChangeNotification` | Resolve semantic roles again when notified. Preserve authored content colors. Use `LMFontWeight` for `Inter`/`Inter Display` optical sizing and `LMStableTextWidth` / tabular helpers for zero-jitter controls and live numeric readouts. |
 | Spacing, size, type, palette, opacity, motion, time, scroll and drag metrics | [LumenTokens.h](LumenTokens.h) | Use named constants. `LMSpace4` means index 4 of the spacing scale. Timings are milliseconds. Convert once at the timer boundary. |
 | RGB colors | [LumenKit.h](LumenKit.h) · `LMColorFromHex`, `LMHexFromColor` | Accept three or six RGB digits with an optional `#` and format as `#RRGGBB`. Use the shared AppKit Colors panel for [screen sampling](../docs/hig/capture.md#sample-a-color). |
-| Mixed preference rows | [LumenPreferences.inc](LumenPreferences.inc) · `LMPreferences`, `LMPreferenceRow`, `LMPreferenceChoice` | Enable `-setGrouped:YES` for shared rounded group plates, attach inline muted subtitles with `-[LMPreferenceRow setDetail:]`, set `hugControls=YES` for intrinsic-width button bars and `ungrouped=YES` for self-framed hero/card views, keep the command model in the app and [reflow on resize](#build-a-preference-pane). |
+| Mixed preference rows | [LumenPreferences.inc](LumenPreferences.inc) · `LMPreferences`, `LMPreferenceRow`, `LMPreferenceChoice` | Enable `-setGrouped:YES` for shared rounded group plates, attach inline muted subtitles with `-[LMPreferenceRow setDetail:]`, put what a row says about itself now under it with `-setNote:error:under:key:`, set `hugControls=YES` for intrinsic-width button bars and `ungrouped=YES` for self-framed hero/card views, keep the command model in the app and [reflow on resize](#build-a-preference-pane). |
 | Single-selection list and plain-text detail | [LumenReader.h](LumenReader.h) and [LumenReader.inc](LumenReader.inc) · `LMReader`, `LMArticle` | Supply ordered local snapshots, unique keys and a localized reading sample. Use `showReader:` and `showList:` for menu commands. |
 | Custom list and grid selection | [LumenSelection.h](LumenSelection.h) and [LumenSelection.inc](LumenSelection.inc) · `LMSelection`, `LMCollectionLayout` | Publish ordered snapshots of unique, stable string keys. Keep the model per view and draw your own item contents. |
 | Private utility recovery | [LumenCheckpoint.h](LumenCheckpoint.h) and [LumenCheckpoint.inc](LumenCheckpoint.inc) | One bounded, private property list per owner. Use a document workflow for user files. |
@@ -237,6 +237,18 @@ NSSize viewport = [scroll contentSize];
 [page fitWidth:viewport.width minimumHeight:viewport.height scale:textScale rtl:rightToLeft];
 [page scrollRectToVisible:[page rowForView:delivery]];
 ```
+
+What a row has to say about itself now goes [under that row](../docs/hig/controls.md#what-a-row-says), not in a strip under the page. Give the note at every update, with an empty string when the row has nothing to say, under a key that stays the same while the row is the same setting:
+
+```objc
+[page beginUpdates];
+[page addRow:@"Drive" controls:[NSArray arrayWithObject:drive]];
+[page setNote:failed ? reason : waiting ? @"Google asks once more in your browser." : @"Turn on to see your Google Drive in Files."
+    error:failed under:drive key:@"drive"];
+[page endUpdates];
+```
+
+The form draws an error in the danger color with its mark and everything else muted, announces words that take the place of others once, and keeps the most room the row has needed, so the label and the control never move. Call `-forgetNotes` when the person leaves the page. After the layout, `-rowWithNewNote` is the row whose words just changed: bring it wholly into view if it is already partly in view.
 
 Recompute frames after a resize or text scale change. Reveal the row only when moving focus. The form removes retired controls at `endUpdates`. It lays out rows in reading order, stacks wide labels and wraps groups of buttons. Use `row->stacked = YES` to keep the label above linked controls. Supply a slider followed by its numeric entry for exact adjustments. For an all-text form use `LMForm` below. See [System Settings](../desktop/LumenSettings.m) for compact navigation, service updates and reserved feedback.
 

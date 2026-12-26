@@ -187,11 +187,11 @@ def control(req):
         mounted = json.loads(manifest.read_bytes()) if manifest.exists() else {}
         errors = manifest.with_name("drive-errors.json")
         failures = json.loads(errors.read_bytes()) if errors.exists() else {}
+        # Drive speaks for itself, under its own switch: the account's line stays about the account.
         for key, (item, _) in found.items():
             if "files" in item["enabled"] and not item["attention"]:
-                if key in failures:
-                    item.update(attention=True, status=failures[key])
-                    continue
                 mount = mounted.get("Google Drive · " + item["email"])
-                item["status"] = mount.get("status", "Drive is in Files") if mount else "Getting Drive ready…"
+                item["drive"] = (dict(status=failures[key], attention=True) if key in failures else
+                                 dict(status=mount.get("status", "Drive is in Files") if mount else "Getting Drive ready…",
+                                      attention=False))
         return {"accounts": [item for item, _ in found.values()]}

@@ -20,10 +20,13 @@ HUB = '/usr/lib/lumenstep/google/hub.py'
 CONSENT = 'gnome-online-accounts-gtk'
 SERVICES = ('mail', 'calendar', 'contacts', 'files')
 LIST_TIMEOUT, WRITE_TIMEOUT, ADD_TIMEOUT = 20, 30, 90
+# Turning Drive on waits for a sign-in in the browser. The account service gives that
+# SIGN_IN_LIMIT seconds in google/drive_mount.py, then checks the account and saves it.
+DRIVE_TIMEOUT = 340
 UNAVAILABLE = 'Online Accounts is not installed. Install the lumenstep-accounts package.'
 FAILED = 'The account service did not answer. Try again in a moment.'
-# Shown from the moment Drive is switched on until the browser sign-in is over, in the order it happens.
-# The page has two lines for it, at any width.
+# Shown under the Drive switch from the moment it is turned on until the browser sign-in is over,
+# in the order it happens.
 DRIVE_SIGN_IN = 'Google asks once more in your browser, to show Drive in Files. Choose the same account.'
 # What the hub says for the log: a fixed word for the part, then why, in words of its own choosing.
 LOG_LINE = re.compile(r'Online Accounts [a-z]+ [\w .,:-]{1,160}')
@@ -63,10 +66,13 @@ def clean_account(raw):
     def services(key):
         listed = raw.get(key)
         return [s for s in SERVICES if isinstance(listed, list) and s in listed]
+    drive = raw.get('drive') if isinstance(raw.get('drive'), dict) else {}
     return dict(id=raw['id'][:256], email=str(raw.get('email') or '')[:254],
                 provider=str(raw.get('provider') or 'Account')[:24],
                 enabled=services('enabled'), available=services('available'),
-                attention=bool(raw.get('attention')), status=str(raw.get('status') or '')[:160])
+                attention=bool(raw.get('attention')), status=str(raw.get('status') or '')[:160],
+                # What Drive says about itself, apart from the account. It goes under the Drive switch.
+                drive=dict(status=str(drive.get('status') or '')[:160], attention=bool(drive.get('attention'))))
 
 
 def port(value, default):
@@ -115,14 +121,20 @@ class OnlineAccounts:
         # A failed read says why the list may be stale. A failed action stays visible
         # until the next one, even though the list reload that follows succeeds.
         self.accounts, self.error, self.problem, self.note = None, '', '', ''
+        # The switch the note or the problem is about, as (account, service), or nothing when it is about the page.
+        self.about = None
         self.writes = self.pending = self.added = 0
         self.reading = False
         self.consent_process = None
         self.closed = False
 
     def snapshot(self):
-        return dict(loaded=self.accounts is not None, accounts=self.accounts or [], error=self.problem or self.error,
-                    note=self.note, busy=self.pending > 0, consent=self.consent_running(), added=self.added)
+        """What the page shows. ``row`` is what one switch says, for under it; ``error`` and ``note`` are about the page."""
+        said = self.problem or self.note
+        row = dict(id=self.about[0], service=self.about[1], text=said, error=bool(self.problem)) if self.about and said else {}
+        return dict(loaded=self.accounts is not None, accounts=self.accounts or [], row=row,
+                    error=self.error if row else self.problem or self.error, note='' if row else self.note,
+                    busy=self.pending > 0, consent=self.consent_running(), added=self.added)
 
     def close(self):
         self.closed = True
@@ -209,22 +221,23 @@ class OnlineAccounts:
         if account is None or service not in account['available'] or on not in (0, 1):
             raise ValueError()
         on = bool(on)
-        self.note, self.problem = '', ''
+        self.note, self.problem, self.about = '', '', (account_id, service)
         consent = service == 'files' and on
         if consent:
             self.note = DRIVE_SIGN_IN
         # Move the switch immediately. The service reply settles it.
         account['enabled'] = [s for s in SERVICES if s == service and on or
                               s != service and s in account['enabled']]
-        self._submit(dict(op='toggle', id=account_id, service=service, enabled=on), 205 if consent else WRITE_TIMEOUT, True)
+        self._submit(dict(op='toggle', id=account_id, service=service, enabled=on), DRIVE_TIMEOUT if consent else WRITE_TIMEOUT, True)
 
     def remove(self, account_id):
         if self.known(account_id) is None:
             raise ValueError()
-        self.note, self.problem = '', ''
+        self.note, self.problem, self.about = '', '', None
         self._submit(dict(op='remove', id=account_id), WRITE_TIMEOUT, True)
 
     def add(self, form):
+        self.about = None
         try:
             request = mail_request(form)
         except ValueError as error:
@@ -240,6 +253,7 @@ class OnlineAccounts:
         """Open the provider's own browser sign-in window, then reload the list."""
         if self.consent_running():
             return
+        self.about = None
         binary = shutil.which(self.consent_command)
         if not binary:
             self.problem = 'Install gnome-online-accounts-gtk to add Google or CalDAV accounts.'

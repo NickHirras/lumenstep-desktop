@@ -338,7 +338,8 @@ def check_minute(d):
     after = clock('America/Chicago')
     assert after != before
     assert IN_USE.format(name='Central Time', clock=after) in texts(d), (after, texts(d))
-    d.key('Escape')
+    # The sheet takes a moment to go, and what a screen reader sees cannot be read while it goes.
+    assert d.press('Escape') == [] and closed(d)
     assert f'Central Time · {after}' in texts(d), (after, texts(d))
     print('the clock turns with the minute')
 

@@ -418,6 +418,30 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(Notice):
             profiles.control(dict(request, host="https://wrong/"))
 
+    def test_drive_speaks_for_itself_and_the_account_keeps_its_own_line(self):
+        def listed():
+            found = dict(a=(dict(id="a", email="alex@work.example", provider="Google", attention=False,
+                                 enabled=["mail", "files"], available=["mail", "files"], status="Connected"), None),
+                         b=(dict(id="b", email="sam@work.example", provider="Google", attention=False,
+                                 enabled=["mail"], available=["mail", "files"], status="Connected"), None),
+                         c=(dict(id="c", email="kim@work.example", provider="Google", attention=True,
+                                 enabled=["mail", "files"], available=["mail", "files"], status="Sign in again"), None))
+            with patch.object(profiles, "accounts", return_value=found), patch.dict(os.environ, LUMEN_RUN=str(self.root)):
+                return {item["id"]: item for item in profiles.control(dict(op="list"))["accounts"]}
+        rows = listed()
+        self.assertEqual(rows["a"]["drive"], dict(status="Getting Drive ready…", attention=False))
+        # Drive is off, or the account itself has to sign in again: Drive has nothing of its own to say.
+        self.assertNotIn("drive", rows["b"])
+        self.assertNotIn("drive", rows["c"])
+        (self.root / "drive-mounts.json").write_text(json.dumps(
+            {"Google Drive · alex@work.example": dict(path="/run/drive", status=drive_mount.READY)}))
+        self.assertEqual(listed()["a"]["drive"], dict(status=drive_mount.READY, attention=False))
+        (self.root / "drive-errors.json").write_text(json.dumps(dict(a=drive_mount.STOPPED)))
+        row = listed()["a"]
+        self.assertEqual(row["drive"], dict(status=drive_mount.STOPPED, attention=True))
+        # A Drive that stopped is not an account that needs attention: mail, calendar and contacts still work.
+        self.assertEqual((row["status"], row["attention"]), ("Connected", False))
+
     @patch.object(drive_mount, "keyring")
     @patch.object(drive_mount, "check_identity")
     @patch.object(drive_mount.subprocess, "run")
@@ -502,10 +526,17 @@ class LibraryTests(unittest.TestCase):
             return str(refused.exception), said.getvalue()
 
         # The page in the browser was closed, refused or left too long.
-        for error in (subprocess.CalledProcessError(1, "rclone"), subprocess.TimeoutExpired("rclone", 165)):
+        for error in (subprocess.CalledProcessError(1, "rclone"),
+                      subprocess.TimeoutExpired("rclone", drive_mount.SIGN_IN_LIMIT)):
             run.side_effect = error
             self.assertEqual(attempt(), (drive_mount.UNFINISHED, "Online Accounts drive rclone config did not finish "
                                          "the browser sign-in " + type(error).__name__ + "\n"))
+        # Five minutes to sign in and read Google's page, and the shell waits longer than that for the answer.
+        self.assertEqual(run.call_args.kwargs["timeout"], drive_mount.SIGN_IN_LIMIT)
+        self.assertGreaterEqual(drive_mount.SIGN_IN_LIMIT, 300)
+        sys.path.append(str(Path(__file__).resolve().parent.parent / "desktop"))
+        import online_accounts
+        self.assertGreaterEqual(online_accounts.DRIVE_TIMEOUT, drive_mount.SIGN_IN_LIMIT + 30)
         # No page was ever shown.
         run.side_effect = FileNotFoundError()
         self.assertEqual(attempt()[0], drive_mount.NOT_SET_UP)

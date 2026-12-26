@@ -25,7 +25,10 @@ with open(log, "a") as out:
     out.write(json.dumps(request) + "\\n")
 state = json.load(open(log + ".state"))
 op = request["op"]
-if op == "toggle":
+if op == "toggle" and request["service"] == "contacts":
+    print(json.dumps({"error": "That didn't work. Try again."}))
+    sys.exit(0)
+elif op == "toggle":
     for a in state["accounts"]:
         if a["id"] == request["id"]:
             a["enabled"] = [s for s in a["enabled"] if s != request["service"]] + (
@@ -129,6 +132,11 @@ class ValidationTests(unittest.TestCase):
                                    available='nope', attention=1, status='s' * 500))
         self.assertEqual((row['enabled'], row['available'], row['attention']), (['mail'], [], True))
         self.assertEqual(len(row['status']), 160)
+        # What Drive says about itself comes apart from the account's own line.
+        self.assertEqual(row['drive'], dict(status='', attention=False))
+        row = O.clean_account(dict(id='x', drive=dict(status='d' * 500, attention=1, more='x')))
+        self.assertEqual(row['drive'], dict(status='d' * 160, attention=True))
+        self.assertEqual(O.clean_account(dict(id='x', drive='text'))['drive'], dict(status='', attention=False))
         self.assertIsNone(O.clean_account(dict(email='no id')))
         self.assertIsNone(O.clean_account('text'))
 
@@ -170,26 +178,48 @@ class ModelTests(Fixture):
         self.assertEqual(model.snapshot()['accounts'][0]['enabled'], ['mail'])
         # Drive has a sign-in of its own in the browser. Until it is over the page says what is
         # happening and what to do, in the order it happens.
+        # It is about that one switch, so it is for under that switch and not for the page.
         model.action('toggle', [ACCOUNT['id'], 'files', True])
         waiting = model.snapshot()
-        self.assertEqual(waiting['note'], 'Google asks once more in your browser, to show Drive in Files. '
-                         'Choose the same account.')
-        self.assertTrue(waiting['busy'])
-        self.assertNotIn('rclone', waiting['note'])
+        self.assertEqual(waiting['row'], dict(id=ACCOUNT['id'], service='files', error=False, text=(
+            'Google asks once more in your browser, to show Drive in Files. Choose the same account.')))
+        self.assertEqual((waiting['note'], waiting['error'], waiting['busy']), ('', '', True))
+        self.assertNotIn('rclone', waiting['row']['text'])
         self.settle(model)
-        self.assertEqual((model.snapshot()['note'], model.snapshot()['error']), ('', ''))
-        self.assertIn('files', model.snapshot()['accounts'][0]['enabled'])
+        done = model.snapshot()
+        self.assertEqual((done['row'], done['note'], done['error']), ({}, '', ''))
+        self.assertIn('files', done['accounts'][0]['enabled'])
         # Switching Drive off asks nothing of anyone.
         model.action('toggle', [ACCOUNT['id'], 'files', False])
-        self.assertEqual(model.snapshot()['note'], '')
+        self.assertEqual((model.snapshot()['row'], model.snapshot()['note']), ({}, ''))
         self.settle(model)
+        # A switch that could not be changed says so under itself, and keeps saying it after the list is read again.
+        model.action('toggle', [ACCOUNT['id'], 'contacts', True])
+        self.settle(model)
+        self.settle(model)
+        refused = model.snapshot()
+        self.assertEqual(refused['row'], dict(id=ACCOUNT['id'], service='contacts', error=True,
+                                              text="That didn't work. Try again."))
+        self.assertEqual((refused['error'], refused['note']), ('', ''))
+        self.assertNotIn('contacts', refused['accounts'][0]['enabled'])
+        # A list that cannot be read is about the page. What the switch said stays under the switch.
+        hub = self.hub.read_text()
+        self.hub.write_text('import sys\nsys.exit(1)\n')
+        model.action('refresh', '')
+        self.settle(model)
+        self.assertEqual((model.snapshot()['error'], model.snapshot()['row']['text']), (O.FAILED, "That didn't work. Try again."))
+        self.hub.write_text(hub)
+        model.action('refresh', '')
+        self.settle(model)
+        self.assertEqual(model.snapshot()['error'], '')
         for bad in ([ACCOUNT['id'], 'weather', True], ['other', 'mail', True], [ACCOUNT['id'], 'mail', 'yes']):
             with self.assertRaises(ValueError):
                 model.action('toggle', bad)
         model.action('remove', ACCOUNT['id'])
         self.settle(model)
         self.assertEqual(model.snapshot()['accounts'], [])
-        self.assertEqual(model.snapshot()['note'], 'Account disconnected from LumenStep.')
+        # What is said about the account as a whole is for the page.
+        self.assertEqual((model.snapshot()['note'], model.snapshot()['row']), ('Account disconnected from LumenStep.', {}))
         with self.assertRaises(ValueError):
             model.action('remove', ACCOUNT['id'])
 

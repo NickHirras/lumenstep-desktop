@@ -4143,7 +4143,9 @@ static NSArray *bundledProfileAvatars(void) {
         } else {
             [busyIndicator setWorkingDelayed:NO];
         }
-        BOOL showBusy=pageBusy && ![busyIndicator isHidden];
+        // The indicator shows itself a moment after the work starts. Its place is kept from the start,
+        // so it never appears wherever it was last.
+        BOOL showBusy=pageBusy;
         CGFloat footer=([feedback isHidden] && !showBusy) ? 0 : 2*line+LMSpace4;
         CGFloat measure=LMFormWidth(w,LMPageInset(w));
         if (footer>0) {
@@ -4188,7 +4190,8 @@ static NSArray *bundledProfileAvatars(void) {
         }
     }
     if (getenv("LUMEN_SESSION_TEST") && [self window]) {
-        NSMutableDictionary *frames=[NSMutableDictionary dictionary];
+        // For a test: where each control is, what the strip says and what each row says under itself.
+        NSMutableDictionary *frames=[NSMutableDictionary dictionary], *rows=[NSMutableDictionary dictionary];
         CGFloat winH=NSHeight([[[self window] contentView] bounds]);
         for (NSString *k in controls) {
             id obj=[controls objectForKey:k];
@@ -4196,6 +4199,15 @@ static NSArray *bundledProfileAvatars(void) {
             NSView *v=(NSView *)obj;
             if (![v window] || [v isHiddenOrHasHiddenAncestor]) continue;
             NSRect wr=[v convertRect:[v bounds] toView:nil];
+            BOOL wrong=NO;
+            NSTextField *says=[form noteUnder:v error:&wrong];
+            if (says) {
+                NSRect nr=[says convertRect:[says bounds] toView:nil];
+                [rows setObject:[NSDictionary dictionaryWithObjectsAndKeys:[says stringValue],@"words",
+                    [NSNumber numberWithBool:wrong],@"error",
+                    [NSNumber numberWithInt:(int)llround(winH-NSMaxY(nr))],@"top",
+                    [NSNumber numberWithInt:(int)llround(NSHeight(nr))],@"height",nil] forKey:k];
+            }
             [frames setObject:[NSArray arrayWithObjects:
                 [NSNumber numberWithInt:(int)llround(NSMidX(wr))],
                 [NSNumber numberWithInt:(int)llround(winH-NSMidY(wr))],
@@ -4206,6 +4218,14 @@ static NSArray *bundledProfileAvatars(void) {
         if (json) {
             NSString *fpath=[NSString stringWithFormat:@"%s/settings-frames.json",getenv("LUMEN_OUT") ?: "/out"];
             [json writeToFile:fpath atomically:YES];
+        }
+        // Written only when it changes, so a layout pass that changes nothing costs a test nothing.
+        static NSData *written;
+        json=[NSJSONSerialization dataWithJSONObject:[NSDictionary dictionaryWithObjectsAndKeys:
+            [status stringValue] ?: @"",@"strip",rows,@"rows",nil] options:0 error:NULL];
+        if (json && ![json isEqual:written]) {
+            [written release]; written=[json retain];
+            [json writeToFile:[NSString stringWithFormat:@"%s/settings-notes.json",getenv("LUMEN_OUT") ?: "/out"] atomically:YES];
         }
     }
     [self setNeedsDisplay:YES];
@@ -6082,6 +6102,7 @@ static NSArray *bundledProfileAvatars(void) {
         [accountID release]; accountID=[text(account,@"id") copy];
         NSArray *enabled=field(account,@"enabled"), *available=field(account,@"available");
         NSString *identity=text(account,@"id"), *email=text(account,@"email");
+        NSDictionary *said=field(online,@"row"), *drive=field(account,@"drive");
 
         NSString *provider=text(account,@"provider"), *line=text(account,@"status");
         if ([line length]) provider=[NSString stringWithFormat:@"%@  ·  %@%@",provider,number(account,@"attention") ? @"Needs attention · " : @"",line];
@@ -6089,9 +6110,18 @@ static NSArray *bundledProfileAvatars(void) {
         for (int j=0;j<4;j++) {
             NSString *service=[services objectAtIndex:j], *name=[names objectAtIndex:j];
             BOOL offered=[available containsObject:service];
-            NSSwitch *b=[self check:name key:[NSString stringWithFormat:@"accounts.toggle.%@.%@",service,identity]
-                on:offered && [enabled containsObject:service]];
+            NSString *key=[NSString stringWithFormat:@"accounts.toggle.%@.%@",service,identity];
+            BOOL on=offered && [enabled containsObject:service], wrong=NO;
+            NSSwitch *b=[self check:name key:key on:on];
             [b setEnabled:offered && !busy];
+            // What this switch says goes under it: what turning it on asked for or why that failed, then how Drive is.
+            NSString *words=@"";
+            if ([text(said,@"id") isEqual:identity] && [text(said,@"service") isEqual:service]) {
+                words=text(said,@"text"); wrong=number(said,@"error");
+            } else if (j==3 && on) {
+                words=text(drive,@"status"); wrong=number(drive,@"attention");
+            } else if (j==3 && offered) words=@"Turn on to see your Google Drive in Files.";
+            [form setNote:words error:wrong under:b key:key];
             [b setToolTip:[NSString stringWithFormat:@"%@ for %@%@",name,email,offered ? @"" : @", unavailable"]];
         }
         NSButton *remove=[self button:@"Disconnect…" key:[@"accounts.remove." stringByAppendingString:identity]];
@@ -7432,6 +7462,7 @@ static NSArray *bundledProfileAvatars(void) {
         [draft removeObjectForKey:@"password"];
         [[controls objectForKey:@"draft.password"] setStringValue:@""];
     }
+    if (changed) [form forgetNotes];
     [form beginUpdates]; [order removeAllObjects];
     nextControls=[NSMutableDictionary new];
     const SettingsPage *item=visibleCount ? visible[selected].item : NULL;
@@ -7465,6 +7496,9 @@ static NSArray *bundledProfileAvatars(void) {
     [self layoutPanes];
     if (changed) [form scrollPoint:NSZeroPoint];
     else [form scrollPoint:priorScroll];
+    // A row at the edge of the view shows all of what it has just said. A row out of view moves nothing.
+    NSRect spoke=[form rowWithNewNote];
+    if (NSIntersectsRect(spoke,[form visibleRect])) [form scrollRectToVisible:spoke];
     if (lostFocus && ![self displaySheet]) {
         NSView *add=[controls objectForKey:@"recent.add"];
         if (page==19 && !changed && add) [self focusControl:add];
@@ -7806,6 +7840,9 @@ static NSArray *bundledProfileAvatars(void) {
         NSDictionary *online=field(state,@"online");
         if ([formError length]) return formError;
         if ([text(online,@"error") length]) return text(online,@"error");
+        // What a switch says is under it. Here only when that switch is not on the page.
+        NSDictionary *said=field(online,@"row");
+        if ([said count] && (adding || ![text(said,@"id") isEqual:accountID])) return text(said,@"text");
         return text(online,@"note");
     }
     if (page==11) return text(field(state,@"profile"),@"status");
