@@ -3,7 +3,8 @@
 
 Nothing here can change an account: the helper is welcome/app/test/fake-helper.
 No camera is opened either: the camera is a drawn picture, or one that gives
-no picture. Run through welcome/app/ui-test.
+no picture. No screen is locked: the lock is the file a locked session keeps,
+in the test's own runtime folder. Run through welcome/app/ui-test.
 """
 import glob
 import json
@@ -21,6 +22,8 @@ PICTURES = f'{APP}/Resources/Pictures'
 MENU = 20
 # What the camera sees in these tests: a drawn figure, with a red square at its left so a mirrored photo shows.
 CAMERA = f'{tempfile.mkdtemp(prefix="welcome-camera-")}/camera.png'
+# What a session keeps for as long as its screen is locked.
+LOCKED = f'{RUNTIME}/locked'
 subprocess.run(['convert', '-size', '640x480', 'gradient:#dbe7f5-#9db7d8',
                 '-fill', '#f2c9a0', '-draw', 'circle 350,200 350,290',
                 '-fill', '#3b5b92', '-draw', 'ellipse 350,480 170,150 0,360',
@@ -135,6 +138,13 @@ class Welcome:
             except OSError:
                 pass
         return 'lumen-camera' in names
+
+    def camera_closes(self, seconds=2):
+        """The camera closes within that time."""
+        end = time.time() + seconds
+        while self.camera_open() and time.time() < end:
+            time.sleep(.05)
+        return not self.camera_open()
 
     def saved_picture(self):
         """The picture the helper was last given, as it was then."""
@@ -398,6 +408,50 @@ def photo():
     app.key('ctrl+w')
     app.ended()
     assert not app.changes() and not photos()
+
+    # A locked screen closes the camera, and unlocking does not open it: the page says the camera is off,
+    # and its button turns it on before it takes a photo again.
+    app = Welcome(source=CAMERA)
+    app.go('picture')
+    app.go('photo', 'Tab', 'Tab', 'space')
+    assert app.camera_open()
+    open(LOCKED, 'w').close()
+    try:
+        assert app.camera_closes(), 'The camera stayed open on a locked screen'
+        assert app.page() == 'photo'
+    finally:
+        os.unlink(LOCKED)
+    time.sleep(1)
+    assert not app.camera_open(), 'Unlocking opened the camera'
+    app.shot('98-photo-camera-off')
+    # Return turns the camera on and takes nothing. The next Return takes the photo.
+    app.stay('photo', 'Return')
+    assert app.camera_open(), 'The button did not turn the camera on'
+    app.shot('99-photo-on-again', settle=.5)
+    app.go('taken')
+    # A photo is not a camera: it stays through a lock, and is used as before.
+    open(LOCKED, 'w').close()
+    time.sleep(.5)
+    os.unlink(LOCKED)
+    app.stay('taken')
+    assert not app.camera_open() and not photos()
+    app.go('picture')
+    assert len(photos()) == 1 and not app.changes()
+    # Asked for while the screen is locked, the camera stays closed, and Space turns it on once unlocked.
+    open(LOCKED, 'w').close()
+    try:
+        app.go('photo', 'Tab', 'Tab', 'space')
+        time.sleep(.5)
+        assert not app.camera_open(), 'The camera opened on a locked screen'
+    finally:
+        os.unlink(LOCKED)
+    app.stay('photo', 'space')
+    assert app.camera_open()
+    # Leaving the page still closes it.
+    app.go('picture', 'Escape')
+    assert not app.camera_open()
+    app.close()
+    assert not photos()
 
     # A camera that gives no picture: the page says so, Return has nothing to take and the way back works.
     app = Welcome()
@@ -728,6 +782,15 @@ def looks(name, mode, size, motion=True):
     # The camera and the photo, then back with the photo given up.
     app.go('photo', 'Tab', 'Tab', 'space')
     app.shot(f'{name}-2a-photo', settle=.5)
+    # The camera turned off because nobody could see it, and turned on again.
+    open(LOCKED, 'w').close()
+    try:
+        assert app.camera_closes()
+    finally:
+        os.unlink(LOCKED)
+    app.shot(f'{name}-2a-photo-off', settle=.5)
+    app.stay('photo', 'Return')
+    assert app.camera_open()
     app.go('taken')
     app.shot(f'{name}-2b-taken')
     app.go('picture', 'Escape')

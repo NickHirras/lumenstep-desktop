@@ -1,10 +1,26 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Drive System Settings -> Users -> Take a Photo headlessly, by keyboard and
-# pointer, with a made-up account. No camera is opened: the camera is a drawn
-# picture, or one that gives no picture. Nothing is saved to any account: the
-# test reads what Settings would send. Screenshots go to build/users-photo-ui/.
+# pointer, with a made-up account, then run the shell, the compositor and
+# Settings together and take the window out of sight. No camera is opened: the
+# camera is a drawn picture, or one that gives no picture. No screen is
+# locked: the lock is the file a locked session keeps, in the test's own
+# folder. Nothing is saved to any account: the test reads what Settings would
+# send. Screenshots go to build/users-photo-ui/.
 set -euo pipefail
+
+if [[ ${1:-} == session ]]; then
+    trap '/opt/lumen/labwc-native --exit 2>/dev/null || true' EXIT
+    export LUMEN_DESKTOP=1 LUMEN_NATIVE=1 GDK_BACKEND=wayland
+    export LUMEN_RUN="$XDG_RUNTIME_DIR" PATH="/opt/lumen:$PATH"
+    mkdir -p "$HOME/.local/share/applications" "$HOME/GNUstep/Library"
+    /opt/lumen/gpbs --no-fork >/out/pasteboard.log 2>&1 &
+    wlr-randr --output HEADLESS-1 --custom-mode 1440x900 --pos 0,0
+    python3 -Bu /desktop/test_users_photo_session.py /out | tee /out/session.log
+    touch /out/passed
+    exit 0
+fi
+
 cd "$(dirname "$0")/.."
 image=${LUMEN_TEST_IMAGE:-localhost/lumen-desktop}
 out=$PWD/build/users-photo-ui
@@ -40,5 +56,24 @@ podman run --rm --init --network=none --cpus=4 \
             python3 -Bu /desktop/test_users_photo_ui.py /out/LumenSettings.app /work/build/Lumen.theme /out 2>&1 | tee /out/log
     '
 if grep -Eiq 'exception|unrecognized selector' "$out/log"; then echo 'System Settings reported an error' >&2; exit 1; fi
+
+echo "=== Shell, compositor and Settings together: a camera nobody can see ==="
+rm -f "$out/passed"
+podman run --rm --init --network=none --cpus=4 \
+    --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+    --security-opt mask=/usr/bin/Xwayland \
+    -e HOME=/home/lumen -e XDG_RUNTIME_DIR=/tmp/runtime \
+    -e WLR_RENDERER=pixman -e WLR_BACKENDS=headless -e WLR_HEADLESS_OUTPUTS=1 -e LUMEN_SESSION=1 \
+    -v "$PWD/desktop:/desktop:ro" -v "$PWD/docs/hig:/docs/hig:ro" \
+    -v "$PWD/build/Lumen.theme:/work/build/Lumen.theme:ro" \
+    -v "$out/LumenSettings.app:/opt/LumenSettings.app:ro" -v "$out:/out" \
+    "$image" bash -ec '
+        mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/GNUstep/Library" "$HOME/.config"
+        python3 /desktop/decorations.py
+        cp -r /desktop/config /tmp/config
+        LD_LIBRARY_PATH=/opt/lumen timeout 150 dbus-run-session -- /opt/lumen/labwc-native -C /tmp/config \
+            -S "bash /desktop/users-photo-ui-test session" 2>/out/labwc.log
+    '
+test -f "$out/passed" || { tail -40 "$out/labwc.log"; tail -20 "$out/session.log"; exit 1; }
 
 ls -l "$out"/*.png

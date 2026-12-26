@@ -305,6 +305,7 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
 - (void)offerPicture:(NSString *)path image:(NSImage *)image photo:(BOOL)photo;
 - (void)takePhoto;
 - (void)usePhoto;
+- (void)syncCamera;
 - (void)showAccounts;
 - (void)continueFromAssistant;
 - (void)settingsFinished;
@@ -502,13 +503,19 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     LMSetupPhoto *body = [[[LMSetupPhoto alloc] initWithFrame:NSZeroRect] autorelease];
     [[body cameraView] setName:LWText(@"photo.camera") starting:LWText(@"photo.starting") live:LWText(@"photo.live")
         silent:LWText(@"photo.silent") still:LWText(@"photo.still")];
+    [[body cameraView] setPausedSentence:LWText(@"photo.paused")];
     return body;
 }
 
 // The live picture. The camera is opened when this page is shown and closed when it is left.
+// It also closes by itself when nobody can see the picture, and then the page's button opens it.
 - (LMSetupPage *)photoPage {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center removeObserver:self name:LMCameraDidPauseNotification object:nil];
     [photoBody release];
     photoBody = [[self cameraBody] retain];
+    [center addObserver:self selector:@selector(cameraPaused:) name:LMCameraDidPauseNotification
+        object:[photoBody cameraView]];
     LMSetupPage *page = [self page:LWPhoto shape:4 icon:LMIconPerson];
     page->body = [photoBody retain];
     page->primary = [LWText(@"photo.take") copy];
@@ -623,7 +630,10 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     BOOL first = [flow page] == nil;
     [flow setBusy:NO];
     [flow present:page forward:forward animated:!first];
-    if ([identifier isEqual:LWPhoto]) [[photoBody cameraView] startWithDevice:model->camera];
+    if ([identifier isEqual:LWPhoto]) {
+        [[photoBody cameraView] startWithDevice:model->camera];
+        [self syncCamera];
+    }
     if ([identifier isEqual:LWAccounts]) {
         [self showAccounts];
         if (!onlineTask) onlineTask = [self run:@"online" arguments:nil input:nil];
@@ -767,7 +777,26 @@ static void LWDrawSymbol(LWSymbol symbol, NSRect rect, NSColor *ink, NSColor *gr
     if (![flow isBusy] && model->camera) [self show:LWPhoto forward:YES];
 }
 
+// The page's button takes the photo. Once the camera has closed by itself, it turns the camera on.
+- (void)syncCamera {
+    LMSetupPage *page = [flow page];
+    if (![page->identifier isEqual:LWPhoto]) return;
+    NSString *verb = LWText([[photoBody cameraView] state] == LMCameraPaused ? @"photo.on" : @"photo.take");
+    if ([page->primary isEqual:verb]) return;
+    [page->primary release];
+    page->primary = [verb copy];
+    [flow refreshActions];
+}
+- (void)cameraPaused:(NSNotification *)note { [self syncCamera]; }
+
 - (void)takePhoto {
+    LMCameraView *view = [photoBody cameraView];
+    if ([view state] == LMCameraPaused) {
+        // The person asks for the camera again.
+        [view startWithDevice:model->camera];
+        [self syncCamera];
+        return;
+    }
     // Until a picture arrives there is nothing to take, and its place on the page says why.
     NSImage *photo = [[photoBody cameraView] takePhoto];
     if (!photo) return;

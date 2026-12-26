@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // The camera class, its view, the setup page body and the photo sheet, with a
-// stand-in for the camera. Nothing here opens a real one.
+// stand-in for the camera. Nothing here opens a real one. The lock screen is a
+// stand-in too: the file a locked session keeps, in the test's own folder.
 //
 //     camera-test --device /dev/videoN [seconds]
 //
@@ -39,13 +40,14 @@
 
 @interface Asker : NSObject {
 @public
-    NSUInteger answers;
+    NSUInteger answers, pauses;
     BOOL confirmed;
     NSString *path;
 }
 @end
 @implementation Asker
 - (void)dealloc { [path release]; [super dealloc]; }
+- (void)paused:(NSNotification *)note { pauses++; }
 - (void)answered:(LMPhotoSheet *)sheet {
     answers++;
     confirmed = [sheet confirmed];
@@ -311,6 +313,7 @@ int main(int argc, const char *argv[]) {
     writePicture([pictures stringByAppendingPathComponent:@"1.png"], 640, 480, 10);
     writePicture([pictures stringByAppendingPathComponent:@"2.png"], 640, 480, 200);
     setenv("XDG_RUNTIME_DIR", made, 1);
+    unsetenv("LUMEN_RUN");
     setenv("LUMEN_CAMERA_SOURCE", [pictures fileSystemRepresentation], 1);
     LMCamera *camera = [[[LMCamera alloc] initWithDevice:@"/dev/video-none"] autorelease];
     NSCAssert(![camera isOpen] && ![camera nextPicture], @"a camera starts closed");
@@ -347,7 +350,8 @@ int main(int argc, const char *argv[]) {
 
     // The view: starting, live, then the photo, with the camera closed.
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 640)
-        styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+        styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
+        backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO];
     [window makeKeyAndOrderFront:nil];
     NSView *holder = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 520, 640)] autorelease];
@@ -423,6 +427,75 @@ int main(int argc, const char *argv[]) {
     [view stop];
     NSCAssert([view state] == LMCameraOff && LMMotionNow() - began < 0.5, @"the way out is prompt");
     setenv("LUMEN_CAMERA_SOURCE", [pictures fileSystemRepresentation], 1);
+
+    // A camera is never open while nobody can see its picture. A minimized
+    // window closes it, and only being asked opens it again.
+    Asker *watcher = [[Asker new] autorelease];
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:watcher selector:@selector(paused:) name:LMCameraDidPauseNotification object:view];
+    [view setPausedSentence:@"The camera is off."];
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    [window miniaturize:nil];
+    NSCAssert([window isMiniaturized] && [view state] == LMCameraPaused && ![view camera] && ![view photo] && ![view takePhoto]
+        && [[view accessibilityHelp] isEqual:@"The camera is off."] && watcher->pauses == 1,
+        @"minimizing closes the camera, and the view says it is off");
+    [view startWithDevice:@"/dev/video-none"];
+    NSCAssert([view state] == LMCameraPaused && ![view camera] && watcher->pauses == 1,
+        @"asked for in a minimized window, the camera stays closed");
+    [window deminiaturize:nil];
+    spin(0.4);
+    NSCAssert(![window isMiniaturized] && [view state] == LMCameraPaused && ![view camera],
+        @"the window coming back does not open the camera");
+    [window display];
+    drawn = [view bitmapImageRepForCachingDisplayInRect:[view bounds]];
+    [view cacheDisplayInRect:[view bounds] toBitmapImageRep:drawn];
+    middle = pixel(drawn, (int)[drawn pixelsWide] / 2, 12);
+    NSCAssert(abs(middle[0] - middle[1]) < 60, @"no picture is left on show, only its place");
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    NSCAssert([view state] == LMCameraLive && [[view camera] isOpen], @"asking again opens it");
+
+    // The screen locking closes it: the session's own mark, watched for and never polled.
+    NSString *mark = [folder stringByAppendingPathComponent:@"locked"];
+    [@"" writeToFile:[folder stringByAppendingPathComponent:@"sharing"] atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    spin(0.4);
+    NSCAssert([view state] == LMCameraLive, @"another of the session's marks is not a lock");
+    [@"" writeToFile:mark atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    began = LMMotionNow();
+    UNTIL([view state] == LMCameraPaused, 3);
+    NSCAssert([view state] == LMCameraPaused && ![view camera] && watcher->pauses == 2 && LMMotionNow() - began < 0.5,
+        @"locking closes the camera at once");
+    [view startWithDevice:@"/dev/video-none"];
+    NSCAssert([view state] == LMCameraPaused && ![view camera], @"asked for on a locked screen, the camera stays closed");
+    [files removeItemAtPath:mark error:NULL];
+    spin(0.4);
+    NSCAssert([view state] == LMCameraPaused && ![view camera], @"unlocking does not open the camera");
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    NSCAssert([view state] == LMCameraLive, @"asking again opens it");
+
+    // The compositor showing the window on no screen, and the app being hidden, are the same case.
+    [center postNotificationName:@"LumenWindowDidLeaveScreens" object:[[NSWindow new] autorelease]];
+    NSCAssert([view state] == LMCameraLive, @"another window leaving the screen is not this one");
+    [center postNotificationName:@"LumenWindowDidLeaveScreens" object:window];
+    NSCAssert([view state] == LMCameraPaused && ![view camera] && watcher->pauses == 3, @"a window on no screen closes the camera");
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    [center postNotificationName:NSApplicationDidHideNotification object:NSApp];
+    NSCAssert([view state] == LMCameraPaused && ![view camera] && watcher->pauses == 4, @"hiding the app closes the camera");
+
+    // A photo is not a camera: it stays through all of it.
+    [view startWithDevice:@"/dev/video-none"];
+    UNTIL([view state] == LMCameraLive, 3);
+    photo = [view takePhoto];
+    [@"" writeToFile:mark atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    spin(0.4);
+    [center postNotificationName:@"LumenWindowDidLeaveScreens" object:window];
+    NSCAssert(photo && [view state] == LMCameraStill && [view photo] == photo && watcher->pauses == 4, @"a photo stays on show");
+    [files removeItemAtPath:mark error:NULL];
+    [center removeObserver:watcher];
+    [view stop];
 
     // The page body keeps the picture square, in the middle, with room for a line under it.
     LMSetupPhoto *body = [[[LMSetupPhoto alloc] initWithFrame:NSMakeRect(0, 0, 560, 440)] autorelease];
@@ -592,6 +665,38 @@ int main(int argc, const char *argv[]) {
         @"live widescreen webcam photo auto-centers on the off-center mirrored face");
     press(portraitSheet, @"\033", 0);
     setenv("LUMEN_CAMERA_SOURCE", [pictures fileSystemRepresentation], 1);
+
+    // The sheet stays when the camera closes by itself, and its verb turns the camera on.
+    sheet = [LMPhotoSheet presentPhotoIn:window header:0 device:@"/dev/video-none" title:@"Take a Photo"
+        explanation:nil take:@"Take Photo" use:@"Use Photo" retake:@"Retake" unsaved:@"The photo couldn't be saved."
+        target:asker action:@selector(answered:)];
+    [sheet setPausedSentence:@"The camera is off." turnOn:@"Turn On Camera"];
+    [sheet start];
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    NSUInteger before = asker->answers;
+    [center postNotificationName:@"LumenWindowDidLeaveScreens" object:window];
+    NSCAssert([[sheet cameraView] state] == LMCameraPaused && ![[sheet cameraView] camera] && [LMReview activeIn:window] == sheet
+        && [[[sheet verb] title] isEqual:@"Turn On Camera"] && [[sheet retake] isHidden] && [window firstResponder] == [sheet verb]
+        && [[[sheet cameraView] accessibilityHelp] isEqual:@"The camera is off."] && asker->answers == before,
+        @"the sheet stays, says the camera is off and offers to turn it on");
+    press(sheet, @"\t", 0);
+    press(sheet, @"\t", 0);
+    NSCAssert([window firstResponder] == [sheet verb], @"still two stops");
+    NSCAssert(press(sheet, @"\r", 0) && [[sheet cameraView] state] == LMCameraStarting && [[[sheet verb] title] isEqual:@"Take Photo"]
+        && asker->answers == before, @"Return turns the camera on, and the verb takes the photo again");
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    [@"" writeToFile:mark atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    UNTIL([[sheet cameraView] state] == LMCameraPaused, 3);
+    NSCAssert([[sheet cameraView] state] == LMCameraPaused && [[[sheet verb] title] isEqual:@"Turn On Camera"],
+        @"a locked screen closes the sheet's camera too");
+    [files removeItemAtPath:mark error:NULL];
+    spin(0.3);
+    NSCAssert([[sheet cameraView] state] == LMCameraPaused, @"and unlocking leaves it closed");
+    [[sheet verb] performClick:nil];
+    UNTIL([[sheet cameraView] state] == LMCameraLive, 3);
+    NSCAssert(press(sheet, @"\r", 0) && [[sheet cameraView] state] == LMCameraStill && [[[sheet verb] title] isEqual:@"Use Photo"],
+        @"a click turns it on as well, and the photo is taken as before");
+    press(sheet, @"\033", 0);
     asker->answers = 2; // Keep subsequent answer counter expectations aligned.
 
     // The owner closing takes the sheet and the camera with it.
@@ -626,6 +731,7 @@ int main(int argc, const char *argv[]) {
     [files removeItemAtPath:folder error:NULL];
     [window release];
     [pool drain];
-    printf("LumenKit camera square, mirror, stand-in, view states, photo file, page body, smart portrait crop and photo sheet passed\n");
+    printf("LumenKit camera square, mirror, stand-in, view states, closing when unseen, photo file, page body, "
+        "smart portrait crop and photo sheet passed\n");
     return 0;
 }

@@ -14,6 +14,11 @@
 // open only while the live picture is on show: it closes when the photo is
 // taken and however the sheet ends. Give the sheet the window's key-down
 // events first, as for any LMReview.
+//
+// The camera also closes when nobody can see the picture, as LumenCamera.h
+// describes. The sheet stays, the picture's place says the camera is off and
+// the verb becomes the one that turns it on, so the camera opens again only
+// because the person asked.
 
 // The smallest picture the sheet shows before its body scrolls instead.
 enum { LMPhotoSheetSideMin = 160 };
@@ -22,7 +27,7 @@ enum { LMPhotoSheetSideMin = 160 };
     LMCameraView *camera;
     NSButton *retakeButton;
     NSTextField *caption;
-    NSString *device, *takeVerb, *useVerb, *problem, *path, *liveExplanation;
+    NSString *device, *takeVerb, *useVerb, *turnOnVerb, *problem, *path, *liveExplanation;
     CGFloat side;
 }
 // The verb is `take` while the picture is live and `use` once there is a
@@ -38,6 +43,10 @@ enum { LMPhotoSheetSideMin = 160 };
     title:(NSString *)title explanation:(NSString *)message use:(NSString *)use
     target:(id)receiver action:(SEL)selector;
 - (LMCameraView *)cameraView;
+// The sentence shown in the picture's place once the camera has closed
+// because nobody could see it, and the verb that opens it again. Call before
+// -start.
+- (void)setPausedSentence:(NSString *)sentence turnOn:(NSString *)verb;
 - (void)start;
 // The photo as a PNG, once -confirmed. See LMCameraSavePhoto.
 - (NSString *)photoPath;

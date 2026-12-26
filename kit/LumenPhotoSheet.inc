@@ -7,6 +7,7 @@
 @interface LMPhotoSheet ()
 - (void)lmSync;
 - (void)lmRetake:(id)sender;
+- (void)lmPaused:(NSNotification *)note;
 @end
 
 @implementation LMPhotoSheet
@@ -30,6 +31,8 @@
     sheet->camera = [[[LMCameraView alloc] initWithFrame:NSZeroRect] autorelease];
     [sheet->camera setInteractiveCrop:YES];
     [page addSubview:sheet->camera];
+    [[NSNotificationCenter defaultCenter] addObserver:sheet selector:@selector(lmPaused:)
+        name:LMCameraDidPauseNotification object:sheet->camera];
     sheet->caption = LMFormLabel(page, @"");
     [sheet->caption setAlignment:NSCenterTextAlignment];
     // Offered only once there is a photo to take again.
@@ -67,12 +70,22 @@
     return sheet;
 }
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:LMCameraDidPauseNotification object:nil];
     [camera stop];
-    [device release]; [takeVerb release]; [useVerb release]; [problem release]; [path release]; [liveExplanation release];
+    [device release]; [takeVerb release]; [useVerb release]; [turnOnVerb release]; [problem release]; [path release];
+    [liveExplanation release];
     [super dealloc];
 }
 - (LMCameraView *)cameraView { return camera; }
 - (NSString *)photoPath { return confirmed ? path : nil; }
+- (void)setPausedSentence:(NSString *)sentence turnOn:(NSString *)verb {
+    [camera setPausedSentence:sentence];
+    [turnOnVerb autorelease]; turnOnVerb = [verb copy];
+}
+// The camera closed because nobody could see its picture. The verb now turns it on.
+- (void)lmPaused:(NSNotification *)note {
+    if (!dismissed) [self lmSync];
+}
 - (void)start {
     if (dismissed || !device) return;
     [camera startWithDevice:device];
@@ -83,7 +96,8 @@
     BOOL photo = [camera state] == LMCameraStill;
     NSWindow *owner = [self window];
     BOOL held = retakeButton && [owner firstResponder] == retakeButton;
-    [confirmButton setTitle:photo ? useVerb : takeVerb];
+    BOOL off = [camera state] == LMCameraPaused && [turnOnVerb length];
+    [confirmButton setTitle:photo ? useVerb : off ? turnOnVerb : takeVerb];
     if (retakeButton && explanation)
         [explanation setStringValue:photo ? @"Drag to reposition, or scroll to zoom." : (liveExplanation ?: @"")];
     alternativeButton = (photo && retakeButton) ? retakeButton : nil;
@@ -106,9 +120,14 @@
     [self start];
     [[self window] makeFirstResponder:confirmButton];
 }
-// Take the photo, then use it. While no picture is arriving the verb does nothing.
+// Take the photo, then use it. While no picture is arriving the verb does
+// nothing, and once the camera has closed by itself the verb opens it.
 - (void)confirm:(id)sender {
     if (dismissed) return;
+    if ([camera state] == LMCameraPaused) {
+        [self start];
+        return;
+    }
     if ([camera state] != LMCameraStill) {
         if ([camera takePhoto]) [self lmSync];
         return;

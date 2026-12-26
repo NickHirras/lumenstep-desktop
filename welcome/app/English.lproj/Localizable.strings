@@ -92,6 +92,9 @@
 "photo.live" = "The camera is on.";
 "photo.silent" = "No picture is arriving from the camera. If another app is using it, close that app.";
 "photo.still" = "Your photo.";
+/* The camera closed by itself because nobody could see its picture, and the button that opens it again. */
+"photo.paused" = "The camera is off. It turns off whenever this window can't be seen.";
+"photo.on" = "Turn On Camera";
 
 "taken.title" = "Use this photo?";
 "taken.message" = "This is how it will look next to your name.";

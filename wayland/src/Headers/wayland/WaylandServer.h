@@ -222,6 +222,7 @@ struct window
   BOOL terminated;
   int pending_width, pending_height;
   BOOL maximized, fullscreen, toplevel_state_changed;
+  int shown; // outputs that show some part of a toplevel
   struct zxdg_toplevel_decoration_v1 *decoration;
   struct org_kde_kwin_appmenu *appmenu;
   struct zwp_keyboard_shortcuts_inhibitor_v1 *shortcutsInhibitor;

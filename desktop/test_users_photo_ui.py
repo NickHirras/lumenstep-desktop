@@ -2,6 +2,8 @@
 """Drive System Settings -> Users -> Take a Photo through its state socket, the keyboard and AT-SPI.
 
 No camera is opened: the camera is a drawn picture, or one that gives no picture.
+No screen is locked: the lock is the file a locked session keeps, in the test's
+own runtime folder.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import testenv
 testenv.isolate(integration=True)
 
 from settings_ui_driver import OUT, Atspi, Driver, appearance, page
+from gi.repository import GLib
 
 USERS = 11
 RUNTIME = os.environ['XDG_RUNTIME_DIR']
@@ -31,6 +34,10 @@ STARTING = 'Starting the camera…'
 LIVE = 'The camera is on'
 SILENT = 'No picture is arriving from the camera. If another app is using it, close that app.'
 STILL = 'The photo you took'
+OFF = 'The camera is off. It turns off whenever this window can’t be seen.'
+TURN_ON = 'Turn On Camera'
+# What a session keeps for as long as its screen is locked.
+LOCKED = Path(RUNTIME, 'locked')
 # What the camera sees: a drawn figure, with a red square at its left so a mirrored photo shows.
 CAMERA = f'{tempfile.mkdtemp(prefix="users-camera-")}/camera.png'
 subprocess.run(['convert', '-size', '640x480', 'gradient:#dbe7f5-#9db7d8',
@@ -77,8 +84,12 @@ def says(d, sentence, seconds=3.0):
 def closed(d):
     """The sheet has left the window. It takes a moment to go."""
     for _ in range(20):
-        if SHEET not in d.names():
-            return True
+        try:
+            if SHEET not in d.names():
+                return True
+        except GLib.GError:
+            # One of its parts went while the names were being read.
+            pass
         time.sleep(0.1)
     return False
 
@@ -228,6 +239,70 @@ def check_cancel(d):
     print('Escape, Close and Cancel change nothing and close the camera')
 
 
+def lock(d):
+    """Lock and unlock, as far as an app can tell. The camera closes, and unlocking does not open it."""
+    LOCKED.touch()
+    try:
+        says(d, OFF)
+        assert not camera_open(d), 'The camera stayed open on a locked screen'
+    finally:
+        LOCKED.unlink()
+    time.sleep(1)
+    assert not camera_open(d), 'Unlocking opened the camera'
+    says(d, OFF)
+
+
+def check_unseen(d):
+    """A camera nobody can see is closed, and opens again only because the person asks."""
+    open_sheet(d)
+    says(d, LIVE)
+    lock(d)
+    # The sheet stays. Its verb turns the camera on, and keeps the keyboard.
+    names = d.names()
+    assert SHEET in names and TURN_ON in names and 'Cancel' in names, names
+    assert 'Take Photo' not in names and 'Retake' not in names and 'Use Photo' not in names, names
+    d.focused(TURN_ON)
+    d.shot('sheet-camera-off')
+    for stop in ('Cancel', TURN_ON):
+        d.key('Tab')
+        d.focused(stop)
+    assert not d.messages(0.1) and not photos()
+    # Return turns it on and takes nothing. The verb takes the photo again.
+    assert d.press('Return') == []
+    assert camera_open(d)
+    says(d, LIVE)
+    d.focused('Take Photo')
+    assert TURN_ON not in d.names()
+    # A photo is not a camera: it stays through a lock.
+    assert d.press('Return') == []
+    says(d, STILL)
+    LOCKED.touch()
+    time.sleep(0.6)
+    LOCKED.unlink()
+    says(d, STILL)
+    d.focused('Use Photo')
+    # Retake, a lock, then Space and a click on the button, which turn the camera on too.
+    d.key('Tab')
+    d.focused('Retake')
+    assert d.press('space') == []
+    says(d, LIVE)
+    lock(d)
+    d.focused(TURN_ON)
+    assert d.press('space') == []
+    says(d, LIVE)
+    lock(d)
+    box = d.node(TURN_ON).get_extents(Atspi.CoordType.SCREEN)
+    d.xdo('mousemove', str(box.x + box.width // 2), str(box.y + box.height // 2), 'sleep', '.3', 'click', '1')
+    says(d, LIVE)
+    d.xdo('mousemove', '5', '5')
+    # Cancel still leaves everything as it was.
+    lock(d)
+    assert d.press('Escape') == [] and closed(d)
+    assert not camera_open(d) and not photos()
+    d.focused(BUTTON)
+    print('a locked screen closes the camera, and only Turn On Camera opens it again')
+
+
 def check_pointer(d):
     """The same by pointer, aimed through each control's reported position."""
     def click(name):
@@ -265,6 +340,7 @@ def check_pointer(d):
     time.sleep(0.4)
     assert SHEET in d.names()
     d.key('Escape')
+    assert closed(d)
     d.xdo('mousemove', '5', '5')
     print('pointer and assistive action')
 
@@ -293,6 +369,13 @@ def check_sizes(d):
     box = inside(d, 'Camera')
     assert box.width == box.height and box.width >= 160, (box.width, box.height)
     d.shot('sheet-live-dark-320')
+    # The camera off, at the same size: the sentence fits the picture's place and the verb fits the window.
+    lock(d)
+    for name in (SHEET, 'Camera', 'Cancel', TURN_ON):
+        inside(d, name)
+    d.shot('sheet-camera-off-dark-320')
+    assert d.press('Return') == []
+    says(d, LIVE)
     assert d.press('Return') == []
     for name in ('Camera', 'Retake', 'Cancel', 'Use Photo'):
         inside(d, name)
@@ -324,7 +407,7 @@ if __name__ == '__main__':
     appearance('light')
     d = Driver(LUMEN_CAMERA_SOURCE=CAMERA)
     try:
-        for check in (check_page, check_search, check_take, check_cancel, check_pointer, check_sizes):
+        for check in (check_page, check_search, check_take, check_cancel, check_pointer, check_unseen, check_sizes):
             check(d)
     except AssertionError:
         print('last messages:', d.last)

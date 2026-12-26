@@ -31,9 +31,9 @@ RUN cd types/seat && \
         wayland-scanner private-code "$proto.xml" "$proto-code.c" || exit 1; done
 COPY desktop/appmenu.h types/seat/
 COPY desktop/greeter-gpu.h backend/session/
-COPY desktop/appmenu.patch desktop/keyboard-enter.patch desktop/greeter-gpu.patch /tmp/
+COPY desktop/appmenu.patch desktop/keyboard-enter.patch desktop/greeter-gpu.patch desktop/scene-hidden.patch /tmp/
 RUN patch -p1 < /tmp/appmenu.patch && patch -p1 < /tmp/keyboard-enter.patch && \
-    patch -p1 < /tmp/greeter-gpu.patch && \
+    patch -p1 < /tmp/greeter-gpu.patch && patch -p1 < /tmp/scene-hidden.patch && \
     ninja -C out -j 6 && cp -L out/libwlroots-0.18.so /tmp/libwlroots-0.18.so
 
 FROM docker.io/library/debian:trixie-slim AS locker

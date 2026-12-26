@@ -196,6 +196,34 @@ static void handle_global_remove(void *data, struct wl_registry *registry,
 static const struct wl_registry_listener registry_listener = {
     handle_global, handle_global_remove};
 
+/* A toplevel that no screen shows any more. The compositor takes a surface off
+   an output once nothing of it is drawn there, so after the last one the
+   window is minimized, on another workspace, covered whole, or its screens
+   are gone. A window moving between two screens can be on neither for a
+   moment, so the count is read again on the next turn of the run loop. */
+static void
+toplevel_surface_enter(void *data, struct wl_surface *surface, struct wl_output *output)
+{
+  struct window *window = data;
+  window->shown++;
+}
+
+static void
+toplevel_surface_leave(void *data, struct wl_surface *surface, struct wl_output *output)
+{
+  struct window *window = data;
+  if (window->shown > 0 && --window->shown == 0)
+    [window->instance performSelector:@selector(toplevelLeftScreens:)
+                           withObject:[NSNumber numberWithInt:window->window_id]
+                           afterDelay:0
+                              inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode,
+                                        NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil]];
+}
+
+static const struct wl_surface_listener toplevel_surface_listener = {
+  .enter = toplevel_surface_enter, .leave = toplevel_surface_leave
+};
+
 struct window *get_window_with_id(WaylandConfig *wlconfig, int winid) {
   struct window *window;
 
@@ -1030,6 +1058,17 @@ WaylandServer (SurfaceRoles)
 	 || window->popup != NULL;
 }
 
+/* Tell the app, which may be showing something that should stop when nobody
+   can see it. See LumenWindowDidLeaveScreens in wayland/README.md. */
+- (void)toplevelLeftScreens:(NSNumber *)number
+{
+  struct window *window = get_window_with_id(wlconfig, [number intValue]);
+  if (!window || window->terminated || window->shown > 0) return;
+  [[NSNotificationCenter defaultCenter]
+    postNotificationName:@"LumenWindowDidLeaveScreens"
+                  object:GSWindowWithNumber(window->window_id)];
+}
+
 - (void)createTopLevel:(struct window *)window
 {
   int win = window->window_id;
@@ -1055,7 +1094,8 @@ WaylandServer (SurfaceRoles)
       return;
     }
 
-  wl_surface_set_user_data(window->surface, window);
+  window->shown = 0;
+  wl_surface_add_listener(window->surface, &toplevel_surface_listener, window);
   if (window->xdg_surface == NULL)
     {
       window->xdg_surface

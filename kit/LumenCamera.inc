@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -940,6 +941,69 @@ enum {
     LMCameraPillMode = 3
 };
 
+NSString * const LMCameraDidPauseNotification = @"LMCameraDidPauseNotification";
+// From the Wayland backend, about a window that no screen shows any more.
+static NSString * const LMCameraWindowLeftScreens = @"LumenWindowDidLeaveScreens";
+static NSString * const LMCameraSessionDidLock = @"LMCameraSessionDidLock";
+
+// The session marks a locked screen with a file named "locked" in its runtime
+// folder: login/lock makes it before the lock screen is up and removes it at
+// unlock. Going idle, sleep and a lock asked of logind all lock that way. The
+// folder is watched, never polled. A session with no such folder has no lock
+// screen either, and the rules about the window still hold there.
+@interface LMCameraLockWatch : NSObject <RunLoopEvents>
++ (void)begin;
++ (BOOL)locked;
+@end
+
+static int LMCameraLockFD = -1;
+
+@implementation LMCameraLockWatch
++ (NSString *)folder {
+    const char *run = getenv("LUMEN_RUN");
+    if (!run || *run != '/') run = getenv("XDG_RUNTIME_DIR");
+    return run && *run == '/' ? [[NSFileManager defaultManager] stringWithFileSystemRepresentation:run length:strlen(run)] : nil;
+}
++ (BOOL)locked {
+    NSString *folder = [self folder];
+    return folder && !access([[folder stringByAppendingPathComponent:@"locked"] fileSystemRepresentation], F_OK);
+}
++ (void)begin {
+    static LMCameraLockWatch *watch;
+    if (watch) return;
+    watch = [self new];
+    NSString *folder = [self folder];
+    if (!folder) return;
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) return;
+    if (inotify_add_watch(fd, [folder fileSystemRepresentation], IN_CREATE | IN_MOVED_TO) < 0) {
+        close(fd);
+        return;
+    }
+    LMCameraLockFD = fd;
+    // A sheet or a menu being tracked must not keep a camera open on a locked screen.
+    for (NSString *mode in [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode,
+             NSEventTrackingRunLoopMode, nil])
+        [[NSRunLoop mainRunLoop] addEvent:(void *)(intptr_t)fd type:ET_RDESC watcher:watch forMode:mode];
+}
+- (void)receivedEvent:(void *)data type:(RunLoopEventType)type extra:(void *)extra forMode:(NSString *)mode {
+    // Names are at most NAME_MAX long, so this holds several events and always one.
+    char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    BOOL locked = NO;
+    ssize_t count;
+    while ((count = read(LMCameraLockFD, buffer, sizeof buffer)) > 0) {
+        for (char *at = buffer; at < buffer + count;) {
+            const struct inotify_event *event = (const struct inotify_event *)at;
+            // Too many to keep is told without a name: look instead.
+            if (event->mask & IN_Q_OVERFLOW) locked = locked || [LMCameraLockWatch locked];
+            else if (event->len && !strcmp(event->name, "locked")) locked = YES;
+            at += sizeof *event + event->len;
+        }
+    }
+    if (locked) [[NSNotificationCenter defaultCenter] postNotificationName:LMCameraSessionDidLock object:nil];
+}
+@end
+
 @implementation LMCameraView
 - (id)initWithFrame:(NSRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
@@ -952,6 +1016,8 @@ enum {
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(lmRepaint:) name:LMAppearanceDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(lmLeave:) name:NSApplicationWillTerminateNotification object:nil];
+    [center addObserver:self selector:@selector(lmAway:) name:NSApplicationDidHideNotification object:nil];
+    [center addObserver:self selector:@selector(lmAway:) name:LMCameraSessionDidLock object:nil];
     return self;
 }
 - (void)dealloc {
@@ -959,7 +1025,7 @@ enum {
     [self stop];
     [picture release];
     [sourceRep release];
-    [viewName release]; [starting release]; [live release]; [silent release]; [still release];
+    [viewName release]; [starting release]; [live release]; [silent release]; [still release]; [paused release];
     [super dealloc];
 }
 - (BOOL)isFlipped { return YES; }
@@ -1061,10 +1127,20 @@ enum {
 // A view that is not in a window shows nothing, so its camera is closed.
 - (void)viewWillMoveToWindow:(NSWindow *)next {
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-    if ([self window]) [center removeObserver:self name:NSWindowWillCloseNotification object:[self window]];
-    if (next) [center addObserver:self selector:@selector(lmLeave:) name:NSWindowWillCloseNotification object:next];
-    else [self stop];
+    NSArray *away = [NSArray arrayWithObjects:NSWindowDidMiniaturizeNotification, LMCameraWindowLeftScreens, nil];
+    if ([self window]) {
+        [center removeObserver:self name:NSWindowWillCloseNotification object:[self window]];
+        for (NSString *name in away) [center removeObserver:self name:name object:[self window]];
+    }
+    if (next) {
+        [center addObserver:self selector:@selector(lmLeave:) name:NSWindowWillCloseNotification object:next];
+        for (NSString *name in away) [center addObserver:self selector:@selector(lmAway:) name:name object:next];
+    } else [self stop];
     [super viewWillMoveToWindow:next];
+}
+- (void)setPausedSentence:(NSString *)sentence {
+    [paused autorelease]; paused = [sentence copy];
+    [self setNeedsDisplay:YES];
 }
 - (void)setName:(NSString *)name starting:(NSString *)first live:(NSString *)second
          silent:(NSString *)third still:(NSString *)fourth {
@@ -1077,7 +1153,8 @@ enum {
 }
 - (NSString *)lmSentence {
     return state == LMCameraStarting ? starting : state == LMCameraLive ? live
-        : state == LMCameraSilent ? silent : state == LMCameraStill ? still : nil;
+        : state == LMCameraSilent ? silent : state == LMCameraStill ? still
+        : state == LMCameraPaused ? paused : nil;
 }
 - (void)lmEnter:(LMCameraState)next {
     if (state == next) return;
@@ -1102,33 +1179,46 @@ enum {
     [camera release];
     camera = nil;
 }
+- (void)lmForgetPicture {
+    [picture release];
+    picture = nil;
+    [sourceRep release];
+    sourceRep = nil;
+    hasAutoCrop = NO;
+    cropDirty = NO;
+    draggingCrop = NO;
+    pressedControl = 0;
+}
 - (void)stop {
     [self lmClose];
     if (state == LMCameraStill) return;
-    [picture release];
-    picture = nil;
-    [sourceRep release];
-    sourceRep = nil;
-    hasAutoCrop = NO;
-    cropDirty = NO;
-    draggingCrop = NO;
-    pressedControl = 0;
+    [self lmForgetPicture];
     [self lmEnter:LMCameraOff];
+}
+// Nobody can see the picture any more: the camera closes, and stays closed
+// until the person asks for it again. A photo is not a camera, and stays.
+- (void)lmAway:(NSNotification *)note {
+    if (!camera) return;
+    [self lmClose];
+    [self lmForgetPicture];
+    [self lmEnter:LMCameraPaused];
+    [[NSNotificationCenter defaultCenter] postNotificationName:LMCameraDidPauseNotification object:self];
+    // What the app changed in answer, such as a button's words, followed no input event either.
+    [[self window] update];
 }
 - (void)startWithDevice:(NSString *)path {
     [self lmClose];
-    [picture release];
-    picture = nil;
-    [sourceRep release];
-    sourceRep = nil;
-    hasAutoCrop = NO;
+    [self lmForgetPicture];
     fileSource = NO;
-    cropDirty = NO;
-    draggingCrop = NO;
-    pressedControl = 0;
     cropCenterX = 0.5;
     cropCenterY = 0.5;
     cropZoom = 1.0;
+    [LMCameraLockWatch begin];
+    // Asked for where nobody could see it, the camera stays closed.
+    if ([[self window] isMiniaturized] || [LMCameraLockWatch locked]) {
+        [self lmEnter:LMCameraPaused];
+        return;
+    }
     camera = [[LMCamera alloc] initWithDevice:path];
     [camera open];
     since = LMMotionNow();
@@ -1425,7 +1515,8 @@ enum {
             [centered setAlignment:NSCenterTextAlignment];
             NSDictionary *attributes = [NSDictionary dictionaryWithObjectsAndKeys:
                 LMFont(side < 240 ? LMTypeLabelSize : LMTypeBodySize, NO), NSFontAttributeName,
-                LMRawColor(state == LMCameraSilent ? p.ink : p.muted), NSForegroundColorAttributeName,
+                // What is waited for is quiet. What needs the person is not.
+                LMRawColor(state == LMCameraStarting ? p.muted : p.ink), NSForegroundColorAttributeName,
                 centered, NSParagraphStyleAttributeName, nil];
             // Inside the corners, where a square of words still fits.
             NSRect room = NSInsetRect(face, round(side * 0.14), round(side * 0.14));
