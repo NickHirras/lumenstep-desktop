@@ -292,6 +292,9 @@ install -Dm644 login/seat.py "$root/seat.py"
 install -Dm644 login/seat_power.py "$root/seat_power.py"
 install -Dm644 login/shell_supervisor.py "$root/shell_supervisor.py"
 install -Dm755 login/start-shell "$root/start-shell"
+PYTHONPATH=desktop python3 -IB login/build-snap-themes.py "${version%%-*}" "$root/snap"
+install -Dm755 login/snap-sync-themes "$root/snap/sync-themes"
+install -Dm644 -t "$dest/usr/lib/systemd/system" login/systemd/lumenstep-snap-themes.path login/systemd/lumenstep-snap-themes.service
 install -m755 login/session/{postinst,postrm} "$dest/DEBIAN/"
 finish 'LumenStep minimal Wayland login session' compositor shell
 

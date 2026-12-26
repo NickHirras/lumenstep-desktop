@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch installed Snaps for LumenStep theme integration
+
+[Path]
+PathChanged=/var/lib/snapd/snaps
+Unit=lumenstep-snap-themes.service
+
+[Install]
+WantedBy=multi-user.target

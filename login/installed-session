@@ -18,7 +18,7 @@ if [[ -n ${DISPLAY:-} ]]; then
     export GDK_BACKEND=wayland,x11 QT_QPA_PLATFORM='wayland;xcb'
     dbus-update-activation-environment --systemd DISPLAY || true
 fi
-dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_CONFIG_DIRS XDG_DATA_DIRS QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME || true
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE XDG_CONFIG_DIRS XDG_DATA_DIRS QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME || true
 if command -v xdg-user-dirs-update >/dev/null; then
     xdg-user-dirs-update || echo 'Unable to update XDG folders' >&2
 fi

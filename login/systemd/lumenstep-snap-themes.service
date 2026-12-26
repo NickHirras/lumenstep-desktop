@@ -1,0 +1,7 @@
+[Unit]
+Description=Connect Snap applications to LumenStep GTK and icon themes
+After=snapd.service snapd.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/lib/lumenstep/snap/sync-themes

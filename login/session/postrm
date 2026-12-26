@@ -3,9 +3,19 @@
 set -eu
 case "$1" in
     remove|purge)
-        if [ -d /run/systemd/system ] &&
-           systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
-            systemctl reload NetworkManager.service >/dev/null 2>&1 || :
+        if [ -d /run/systemd/system ]; then
+            systemctl stop lumenstep-snap-themes.path >/dev/null 2>&1 || :
+            if systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
+                systemctl reload NetworkManager.service >/dev/null 2>&1 || :
+            fi
+        fi
+        rm -f /etc/systemd/system/multi-user.target.wants/lumenstep-snap-themes.path
+        if [ "$1" = purge ]; then
+            rm -f /var/lib/lumenstep/snap-themes.sha256
+            rmdir --ignore-fail-on-non-empty /var/lib/lumenstep 2>/dev/null || :
+            if [ -d /run/systemd/system ] && [ -S /run/snapd.socket ] && command -v snap >/dev/null 2>&1; then
+                snap remove --purge lumenstep-themes >/dev/null 2>&1 || :
+            fi
         fi
         ;;
 esac

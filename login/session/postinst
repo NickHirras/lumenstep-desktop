@@ -1,7 +1,18 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
-if [ "$1" = configure ] && [ -d /run/systemd/system ] &&
-   systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
-    systemctl reload NetworkManager.service >/dev/null 2>&1 || :
+if [ "$1" = configure ]; then
+    mkdir -p /etc/systemd/system/multi-user.target.wants
+    ln -sf /usr/lib/systemd/system/lumenstep-snap-themes.path \
+        /etc/systemd/system/multi-user.target.wants/lumenstep-snap-themes.path
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || :
+        systemctl start lumenstep-snap-themes.path >/dev/null 2>&1 || :
+        if [ -S /run/snapd.socket ]; then
+            systemctl start --no-block lumenstep-snap-themes.service >/dev/null 2>&1 || :
+        fi
+        if systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
+            systemctl reload NetworkManager.service >/dev/null 2>&1 || :
+        fi
+    fi
 fi

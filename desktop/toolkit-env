@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Publish toolkit resources in this login or preview runtime directory.
 export XDG_CURRENT_DESKTOP=LumenStep GSETTINGS_BACKEND=dconf
+# Chromium only defaults to GTK window controls when GetDesktopEnvironment()
+# recognizes XDG_CURRENT_DESKTOP or DESKTOP_SESSION; xubuntu selects GTK 3
+# without altering XDG_CURRENT_DESKTOP=LumenStep or xdg-open.
+export DESKTOP_SESSION="${DESKTOP_SESSION:-xubuntu}"
 export XDG_CONFIG_DIRS="$XDG_RUNTIME_DIR/lumen-config:${XDG_CONFIG_DIRS:-/etc/xdg}"
 export XDG_DATA_DIRS="$XDG_RUNTIME_DIR/lumen-config:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 mkdir -p "$XDG_RUNTIME_DIR/lumen-config/xdg-desktop-portal"
 printf '[preferred]\ndefault=gtk\n' >"$XDG_RUNTIME_DIR/lumen-config/xdg-desktop-portal/lumenstep-portals.conf"
 export QT_QPA_PLATFORM=wayland QT_QPA_PLATFORMTHEME=gtk3
 # Nested labwc creates the Wayland socket after dbus-run-session starts.
-dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_CONFIG_DIRS XDG_DATA_DIRS GSETTINGS_BACKEND
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_CONFIG_DIRS XDG_DATA_DIRS GSETTINGS_BACKEND

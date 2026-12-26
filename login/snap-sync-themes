@@ -1,0 +1,156 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Install and connect the LumenStep theme content Snap when snapd has GUI Snaps."""
+from __future__ import annotations
+
+import fcntl
+import http.client
+import json
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+SNAP_NAME = "lumenstep-themes"
+THEME_SLOTS = ("gtk-3-themes", "icon-themes")
+SNAPD_SOCKET = Path("/run/snapd.socket")
+LOCK_PATH = Path("/run/lumenstep-snap-themes.lock")
+SNAP_FILE = Path("/usr/lib/lumenstep/snap/lumenstep-themes.snap")
+SOURCE_HASH = Path("/usr/lib/lumenstep/snap/lumenstep-themes.sha256")
+STATE_HASH = Path("/var/lib/lumenstep/snap-themes.sha256")
+IDLE_TIMEOUT_S = 180.0
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path: Path, timeout: float = 15.0) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = str(socket_path)
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def snapd_get(socket_path: Path, endpoint: str) -> dict:
+    conn = _UnixHTTPConnection(socket_path)
+    try:
+        conn.request("GET", endpoint, headers={"Host": "localhost"})
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8")
+        if resp.status >= 400:
+            raise RuntimeError(f"snapd {endpoint} returned HTTP {resp.status}: {body}")
+        return json.loads(body)
+    finally:
+        conn.close()
+
+
+def wait_for_idle(socket_path: Path, timeout: float = IDLE_TIMEOUT_S, poll: float = 1.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        payload = snapd_get(socket_path, "/v2/changes?select=in-progress")
+        if not payload.get("result"):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll)
+
+
+def collect_target_plugs(connections_result: dict) -> list[tuple[str, str, str]]:
+    targets: list[tuple[str, str, str]] = []
+    for plug in connections_result.get("plugs") or []:
+        snap = plug.get("snap")
+        plug_name = plug.get("plug")
+        if not snap or not plug_name or snap == SNAP_NAME:
+            continue
+        if plug.get("interface") != "content":
+            continue
+        attrs = plug.get("attrs") or {}
+        content_tag = attrs.get("content", plug_name)
+        if content_tag in THEME_SLOTS:
+            targets.append((snap, plug_name, content_tag))
+    return targets
+
+
+def sync(
+    socket_path: Path = SNAPD_SOCKET,
+    snap_bin: str | None = None,
+    snap_file: Path = SNAP_FILE,
+    source_hash_file: Path = SOURCE_HASH,
+    state_hash_file: Path = STATE_HASH,
+    lock_path: Path = LOCK_PATH,
+    timeout: float = IDLE_TIMEOUT_S,
+    poll: float = 1.0,
+) -> int:
+    if snap_bin is None:
+        snap_bin = shutil.which("snap")
+    if not socket_path.exists() or not snap_bin or not snap_file.is_file() or not source_hash_file.is_file():
+        return 0
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        if not wait_for_idle(socket_path, timeout=timeout, poll=poll):
+            print("Timed out waiting for snapd changes to settle.", file=sys.stderr)
+            return 1
+
+        snaps_result = snapd_get(socket_path, "/v2/snaps").get("result") or []
+        installed = {s.get("name") for s in snaps_result if s.get("name")}
+        if "bare" not in installed:
+            return 0
+
+        conn_result = snapd_get(socket_path, "/v2/connections?select=all").get("result") or {}
+        targets = collect_target_plugs(conn_result)
+        if not targets:
+            return 0
+
+        desired_hash = source_hash_file.read_text(encoding="utf-8").strip()
+        current_hash = (
+            state_hash_file.read_text(encoding="utf-8").strip()
+            if state_hash_file.is_file()
+            else ""
+        )
+        if SNAP_NAME not in installed or current_hash != desired_hash:
+            if not wait_for_idle(socket_path, timeout=timeout, poll=poll):
+                print("Timed out waiting for snapd before installing themes.", file=sys.stderr)
+                return 1
+            subprocess.run([snap_bin, "install", "--dangerous", str(snap_file)], check=True)
+            state_hash_file.parent.mkdir(parents=True, exist_ok=True)
+            state_hash_file.write_text(f"{desired_hash}\n", encoding="utf-8")
+            conn_result = snapd_get(socket_path, "/v2/connections?select=all").get("result") or {}
+
+        undesired = {
+            (
+                (item.get("plug") or {}).get("snap"),
+                (item.get("plug") or {}).get("plug"),
+                (item.get("slot") or {}).get("snap"),
+                (item.get("slot") or {}).get("slot"),
+            )
+            for item in (conn_result.get("undesired") or [])
+        }
+        plug_map = {
+            (p.get("snap"), p.get("plug")): p
+            for p in (conn_result.get("plugs") or [])
+        }
+        for snap_name, plug_name, content_tag in collect_target_plugs(conn_result):
+            plug_entry = plug_map.get((snap_name, plug_name)) or {}
+            existing = plug_entry.get("connections") or []
+            if any(c.get("snap") == SNAP_NAME and c.get("slot") == content_tag for c in existing):
+                continue
+            if (snap_name, plug_name, SNAP_NAME, content_tag) in undesired:
+                continue
+            if not wait_for_idle(socket_path, timeout=timeout, poll=poll):
+                print("Timed out waiting for snapd before connecting themes.", file=sys.stderr)
+                return 1
+            subprocess.run(
+                [snap_bin, "connect", f"{snap_name}:{plug_name}", f"{SNAP_NAME}:{content_tag}"],
+                check=True,
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(sync())
