@@ -1,0 +1,304 @@
+{
+  "widget": 1,
+  "id": "tile-game",
+  "name": "Tile Game",
+  "description": "Classic 4×4 sliding 15-tile puzzle with solvable shuffles, move counter, elapsed timer, and win celebration.",
+  "category": "utilities_ai",
+  "order": 20,
+  "keywords": ["tile", "game", "puzzle", "15-puzzle", "sliding", "board", "brain", "break"],
+  "prompt_card": "Play a classic 4×4 sliding 15-tile puzzle on the desktop",
+  "sizes": ["small", "large"],
+  "preferred_size": "large",
+  "visibility": "desktop",
+  "allowed_visibilities": ["desktop", "lock_screen", "both"],
+  "refresh": {
+    "mode": "adaptive",
+    "base": "event",
+    "active": "second"
+  },
+  "source": {
+    "type": "game.tile15"
+  },
+  "grants": {},
+  "settings": {
+    "highlight_correct": {
+      "type": "choice",
+      "label": "Highlight solved tiles",
+      "choices": ["on", "off"],
+      "default": "on"
+    }
+  },
+  "sample": {
+    "board": [1, 2, 3, 4, 5, 0, 10, 8, 6, 7, 11, 12, 9, 13, 14, 15],
+    "blank_index": 5,
+    "moves": 0,
+    "moves_text": "Moves: 0",
+    "timer_text": "00:00",
+    "elapsed_sec": 0,
+    "in_place": 8,
+    "in_place_text": "8/15 in place",
+    "progress_fraction": 0.5333,
+    "status": "ready",
+    "status_label": "Ready",
+    "hint_text": "Tap a tile next to ·",
+    "best_moves": null,
+    "won": false,
+    "not_won": true,
+    "win_celebrating": false,
+    "win_settled": false,
+    "win_progress": 0.0,
+    "win_phase": 0,
+    "win_pulse_on": false,
+    "win_banner": "Solved in 0 moves · 00:00!",
+    "tile_0_label": "1", "tile_0_is_blank": false, "tile_0_is_placed": true, "tile_0_is_normal": false,
+    "tile_1_label": "2", "tile_1_is_blank": false, "tile_1_is_placed": true, "tile_1_is_normal": false,
+    "tile_2_label": "3", "tile_2_is_blank": false, "tile_2_is_placed": true, "tile_2_is_normal": false,
+    "tile_3_label": "4", "tile_3_is_blank": false, "tile_3_is_placed": true, "tile_3_is_normal": false,
+    "tile_4_label": "5", "tile_4_is_blank": false, "tile_4_is_placed": true, "tile_4_is_normal": false,
+    "tile_5_label": "·", "tile_5_is_blank": true, "tile_5_is_placed": false, "tile_5_is_normal": false,
+    "tile_6_label": "10", "tile_6_is_blank": false, "tile_6_is_placed": false, "tile_6_is_normal": true,
+    "tile_7_label": "8", "tile_7_is_blank": false, "tile_7_is_placed": true, "tile_7_is_normal": false,
+    "tile_8_label": "6", "tile_8_is_blank": false, "tile_8_is_placed": false, "tile_8_is_normal": true,
+    "tile_9_label": "7", "tile_9_is_blank": false, "tile_9_is_placed": false, "tile_9_is_normal": true,
+    "tile_10_label": "11", "tile_10_is_blank": false, "tile_10_is_placed": true, "tile_10_is_normal": false,
+    "tile_11_label": "12", "tile_11_is_blank": false, "tile_11_is_placed": true, "tile_11_is_normal": false,
+    "tile_12_label": "9", "tile_12_is_blank": false, "tile_12_is_placed": false, "tile_12_is_normal": true,
+    "tile_13_label": "13", "tile_13_is_blank": false, "tile_13_is_placed": false, "tile_13_is_normal": true,
+    "tile_14_label": "14", "tile_14_is_blank": false, "tile_14_is_placed": false, "tile_14_is_normal": true,
+    "tile_15_label": "15", "tile_15_is_blank": false, "tile_15_is_placed": false, "tile_15_is_normal": true
+  },
+  "empty": "Tile Game unavailable",
+  "view": {
+    "type": "column",
+    "gap": 4,
+    "children": [
+      {
+        "type": "column",
+        "gap": 6,
+        "sizes": ["small"],
+        "keep": 1,
+        "children": [
+          {"type": "text", "text": "$in_place_text", "role": "caption", "tone": "accent", "icon": "sparkle", "showIf": "$not_won", "keep": 1},
+          {"type": "text", "text": "Solved!", "role": "caption", "tone": "success", "icon": "trophy", "showIf": "$won", "keep": 1},
+          {"type": "number", "value": "$timer_text", "role": "title", "tone": "ink", "keep": 1},
+          {"type": "text", "text": "$moves_text", "role": "caption", "tone": "secondary", "keep": 1},
+          {"type": "progress", "value": "$in_place", "max": 15, "style": "linear", "tone": "accent", "showIf": "$not_won", "keep": 1},
+          {"type": "progress", "value": "$win_progress", "max": 1, "style": "linear", "tone": "success", "showIf": "$won", "keep": 1},
+          {"type": "button", "label": "Shuffle", "style": "tonal", "action": "tilegame.shuffle", "keep": 1}
+        ]
+      },
+      {
+        "type": "column",
+        "gap": 10,
+        "sizes": ["large"],
+        "keep": 1,
+        "children": [
+          {
+            "type": "row",
+            "gap": 8,
+            "keep": 1,
+            "children": [
+              {"type": "text", "text": "$moves_text", "role": "medium", "tone": "ink", "keep": 1},
+              {"type": "number", "value": "$timer_text", "role": "heading", "tone": "ink", "keep": 1},
+              {"type": "button", "label": "Shuffle", "style": "tonal", "action": "tilegame.shuffle", "keep": 1}
+            ]
+          },
+          {"type": "text", "text": "$in_place_text", "role": "caption", "tone": "secondary", "icon": "sparkle", "showIf": "$not_won", "keep": 1},
+          {"type": "text", "text": "$win_banner", "role": "caption", "tone": "success", "icon": "trophy", "showIf": "$won", "keep": 1},
+          {"type": "progress", "value": "$in_place", "max": 15, "style": "linear", "tone": "accent", "showIf": "$not_won", "keep": 1},
+          {"type": "progress", "value": "$win_progress", "max": 1, "style": "linear", "tone": "success", "showIf": "$won", "keep": 1},
+          {"type": "spacer", "size": 12, "flex": true, "keep": 2},
+          {
+            "type": "column",
+            "gap": 4,
+            "keep": 1,
+            "children": [
+              {
+                "type": "row",
+                "gap": 4,
+                "keep": 1,
+                "children": [
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 0}, "showIf": "$tile_0_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_0_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 0}, "showIf": "$tile_0_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_0_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 0}, "showIf": "$tile_0_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 1}, "showIf": "$tile_1_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_1_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 1}, "showIf": "$tile_1_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_1_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 1}, "showIf": "$tile_1_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 2}, "showIf": "$tile_2_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_2_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 2}, "showIf": "$tile_2_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_2_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 2}, "showIf": "$tile_2_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 3}, "showIf": "$tile_3_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_3_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 3}, "showIf": "$tile_3_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_3_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 3}, "showIf": "$tile_3_is_placed", "keep": 1}
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "row",
+                "gap": 4,
+                "keep": 1,
+                "children": [
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 4}, "showIf": "$tile_4_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_4_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 4}, "showIf": "$tile_4_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_4_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 4}, "showIf": "$tile_4_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 5}, "showIf": "$tile_5_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_5_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 5}, "showIf": "$tile_5_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_5_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 5}, "showIf": "$tile_5_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 6}, "showIf": "$tile_6_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_6_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 6}, "showIf": "$tile_6_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_6_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 6}, "showIf": "$tile_6_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 7}, "showIf": "$tile_7_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_7_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 7}, "showIf": "$tile_7_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_7_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 7}, "showIf": "$tile_7_is_placed", "keep": 1}
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "row",
+                "gap": 4,
+                "keep": 1,
+                "children": [
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 8}, "showIf": "$tile_8_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_8_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 8}, "showIf": "$tile_8_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_8_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 8}, "showIf": "$tile_8_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 9}, "showIf": "$tile_9_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_9_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 9}, "showIf": "$tile_9_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_9_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 9}, "showIf": "$tile_9_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 10}, "showIf": "$tile_10_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_10_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 10}, "showIf": "$tile_10_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_10_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 10}, "showIf": "$tile_10_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 11}, "showIf": "$tile_11_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_11_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 11}, "showIf": "$tile_11_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_11_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 11}, "showIf": "$tile_11_is_placed", "keep": 1}
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "row",
+                "gap": 4,
+                "keep": 1,
+                "children": [
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 12}, "showIf": "$tile_12_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_12_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 12}, "showIf": "$tile_12_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_12_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 12}, "showIf": "$tile_12_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 13}, "showIf": "$tile_13_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_13_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 13}, "showIf": "$tile_13_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_13_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 13}, "showIf": "$tile_13_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 14}, "showIf": "$tile_14_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_14_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 14}, "showIf": "$tile_14_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_14_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 14}, "showIf": "$tile_14_is_placed", "keep": 1}
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "keep": 1,
+                    "children": [
+                      {"type": "button", "label": "·", "style": "outlined", "action": "tilegame.tap", "args": {"index": 15}, "showIf": "$tile_15_is_blank", "keep": 1},
+                      {"type": "button", "label": "$tile_15_label", "style": "tonal", "action": "tilegame.tap", "args": {"index": 15}, "showIf": "$tile_15_is_normal", "keep": 1},
+                      {"type": "button", "label": "$tile_15_label", "style": "primary", "action": "tilegame.tap", "args": {"index": 15}, "showIf": "$tile_15_is_placed", "keep": 1}
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {"type": "spacer", "size": 12, "flex": true, "keep": 2},
+          {
+            "type": "row",
+            "gap": 8,
+            "keep": 1,
+            "children": [
+              {"type": "text", "text": "$hint_text", "role": "caption", "tone": "secondary", "keep": 1},
+              {"type": "button", "label": "Reset", "style": "outlined", "action": "tilegame.reset", "keep": 1}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
